@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -54,6 +55,11 @@ final class StagingFiles {
         Path path = supplied.toAbsolutePath();
         if (!RecoveryFiles.attributes(path).isDirectory()) throw new IOException("工作位置不是目录");
         return new Root(path, RecoveryFiles.fileKey(path));
+    }
+
+    static boolean isLink(Path path, BasicFileAttributes attrs) throws IOException {
+        return attrs.isSymbolicLink() || attrs.isOther() || java.io.File.separatorChar == '\\'
+                && ((int) Files.getAttribute(path, "dos:attributes", NOFOLLOW_LINKS) & 0x400) != 0;
     }
 
     // A proof-only attempt must not open an unapproved (possibly signed) draft to compare its text.

@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.orchestration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Batch;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Paper;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -258,8 +260,123 @@ class ResearchInstructionsTest {
         assertThrows(IllegalStateException.class, () -> after.worker().send(reserved, ""));
         Files.delete(template);
         assertThrows(IOException.class, () -> planner.prepare(retry));
-        assertEquals(3, selections.get());
+        assertEquals(4, selections.get()); // Preparing each request plus one pre-send recheck.
         assertEquals(1, sends.get());
+    }
+
+    @Test
+    void dispatchRefusesRevokedOrReplacedMaterialEvenWithSameVersion() throws Exception {
+        var reloads = new AtomicInteger();
+        var sends = new AtomicInteger();
+        var planner = assembly.planner(ready -> switch (reloads.incrementAndGet()) {
+            case 2 -> new Paper("p", "rev-1", PAPER.title(), PAPER.question(), "另一份获准资料", PAPER.frozen());
+            case 4 -> throw new IOException("本地授权已撤销");
+            default -> PAPER;
+        }, (reserved, round) -> {
+            sends.incrementAndGet();
+            return ResearchScheduler.Result.unknown();
+        });
+        var ready = ResearchRun.start("p", 5);
+        for (int i = 0; i < 2; i++) {
+            var plan = planner.prepare(ready);
+            var reserved = ready.dispatch(plan.revision(), plan.rulesVersion());
+            plan.worker().send(reserved, "不可直接转发的续发记录");
+            assertThrows(IllegalStateException.class, () -> plan.worker().send(reserved, ""));
+        }
+        assertEquals(4, reloads.get());
+        assertEquals(0, sends.get());
+    }
+
+    @Test
+    void privateRejectionAndUnstructuredGapsStayLocalOnRetryAndSkip() throws Exception {
+        var first = ResearchRun.start("p", 5, 1).dispatch("rev-1", "public");
+        var retry = first.reject(first.pending().id(), "本地授权拒绝原因").recover();
+        assertFalse(assembly.prepare(retry, PAPER).coordinator().input().contains("本地授权拒绝原因"));
+        var second = retry.dispatch("rev-1", "public");
+        var reply = new StepReport("rev-1", "未通过", StepReport.Meaning.INCOMPLETE, "未通过",
+                List.of("内部评语", "C7 缺原文", "C8 缺原文 另有私人备注", "缺少核验 · 私密批注"), List.of());
+        var limit = second.finish(second.pending().id(), reply);
+        for (var run : List.of(limit.extend(), limit.skip())) {
+            var round = assembly.prepare(run, PAPER);
+            var data = round.coordinator().input();
+            assertFalse(data.contains("内部评语"));
+            assertFalse(data.contains("私人备注"));
+            assertFalse(data.contains("私密批注"));
+            assertTrue(data.contains("C7 缺原文"));
+            assertTrue(data.contains("3 项未核实记录"));
+            assertEquals(PAPER.frozen(), round.independent().orElseThrow().input());
+        }
+    }
+
+    @Test
+    void privateFieldsCannotBecomeBlindInputsOrHistoricalInstructions() throws Exception {
+        var ready = ResearchRun.start("p", 6);
+        for (String privateText : List.of("D:\\private\\sample.pdf", "person@example.test", "api_key=sample",
+                "\\author{Example}", "ORCID：test", "/home/example/work")) {
+            var paper = new Paper("p", "r", "题名", "问题", "可用数据", privateText);
+            var problem = assertThrows(IOException.class, () -> assembly.prepare(ready, paper));
+            assertFalse(problem.getMessage().contains(privateText));
+        }
+        assertThrows(IOException.class, () -> assembly.prepare(ready.instruct("a", "令牌=sample"), PAPER));
+        var clean = new Paper("p", "r", "题名", "问题", "https://example.org/paper", "@article{ref, author={Smith}}");
+        assertEquals(clean.frozen(), assembly.prepare(ready, clean).independent().orElseThrow().input());
+    }
+
+    @Test
+    void blindReviewRefusesEmbeddedAuthorMetadataBeforeReservation() throws Exception {
+        var ready = ResearchRun.start("p", 6);
+        for (String metadata : List.of("\\hypersetup{pdfauthor = {Private Name}}",
+                "\\usepackage[pdfauthor=Private Name]{hyperref}", "\\pdfinfo{/Author (Private Name)}",
+                "<dc:creator><rdf:Seq><rdf:li>Private Name</rdf:li></rdf:Seq></dc:creator>")) {
+            var frozen = new Paper("p", "r", "标题", "问题", "本轮材料", "Anonymous.\n" + metadata);
+            var planner = assembly.planner(run -> frozen, (run, round) -> {
+                throw new AssertionError("盲核材料泄露");
+            });
+            var denied = assertThrows(IOException.class, () -> planner.prepare(ready));
+            assertFalse(denied.getMessage().contains("Private Name"));
+        }
+        String reference = "@article{a,author={Smith},url={https://example.org/author}}";
+        var clean = new Paper("p", "r", "标题", "问题", "本轮材料", reference);
+        assertEquals(reference, assembly.prepare(ready, clean).independent().orElseThrow().input());
+    }
+
+    @Test
+    void anonymousNotebookSourceCanBeReviewedVerbatimButEmbeddedPrivateNotesStayLocal(@TempDir Path home)
+            throws Exception {
+        Path profile = home.resolve("player");
+        var notebook = new Notebook(home, profile);
+        var card = notebook.topics().add("Paths", "How many edges?");
+        String id = notebook.start(card.id(), "stable").id();
+        notebook.saveDraft(id, "Paths", "A path with n vertices has n-1 edges.");
+        String archived = notebook.store().readVersion(id, 1);
+        assertTrue(archived.contains(new IdentityBook(profile).snapshot(id, 1).latex()));
+        for (int step : List.of(5, 6)) {
+            var paper = new Paper(id, "v1", card.title(), card.question(), "本机复核", archived);
+            var ready = ResearchRun.start(id, step);
+            assertEquals(archived, assembly.prepare(ready, paper).independent().orElseThrow().input());
+        }
+
+        notebook.saveDraft(id, "Paths", "Private notes\n\\affil{Private Institute}");
+        String embedded = notebook.store().readVersion(id, 2);
+        assertFalse(embedded.contains("\\affil{"));
+        var paper = new Paper(id, "v2", card.title(), card.question(), "本机复核", embedded);
+        assertThrows(IOException.class, () -> assembly.prepare(ResearchRun.start(id, 5), paper));
+    }
+
+    @Test
+    void blindMaterialsRecognizeExplicitAnonymityButNotAuthorAliasesAndEscapedFields() throws Exception {
+        String paper = "\\author{Anonymous}\n@article{ref, author={Some Researcher}}";
+        OutboundMaterial.check(paper, true);
+        for (String field : List.of("\\author[Private]{Anonymous}", "\\author{Anonymous Private}",
+                "\\authornote{Private}", "\\institute{Private}", "\\affil{Private}",
+                "\\orcidlink{Private}", "\\textbackslash{}author\\{Private\\}")) {
+            var rejected = assertThrows(IOException.class, () -> OutboundMaterial.check(paper + "\n" + field, true));
+            assertFalse(rejected.getMessage().contains("Private"));
+        }
+        for (String secret : List.of("api\\_key=Private", "{\"refresh_token\":\"Private\"}",
+                "D:\\textbackslash{}Users\\textbackslash{}Private")) {
+            assertThrows(IOException.class, () -> OutboundMaterial.check(secret, false));
+        }
     }
 
     @Test

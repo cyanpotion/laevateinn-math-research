@@ -87,13 +87,13 @@ public final class ResearchInstructions {
         @Override public String toString() { return summary(); }
     }
 
-    /** Reload the current approved selection before every dispatch, including retries. */
+    /** Reload the approved selection for preparation and again after reservation. Must be read-only. */
     @FunctionalInterface
     public interface Selection {
         Material load(ResearchRun ready) throws IOException, InterruptedException;
     }
 
-    /** A caller-supplied executor handles actual tools, role isolation and local receipt checks. */
+    /** The executor keeps the checkpoint local and sends only the respective role's message to each session. */
     @FunctionalInterface
     public interface Sender {
         ResearchScheduler.Result send(ResearchRun reserved, Round round) throws IOException, InterruptedException;
@@ -109,12 +109,26 @@ public final class ResearchInstructions {
         Objects.requireNonNull(selection);
         Objects.requireNonNull(sender);
         return ready -> {
-            var round = prepare(ready, selection.load(ready));
+            var approved = selection.load(ready);
+            var round = prepare(ready, approved);
             var expected = ready.dispatch(round.revision(), round.rules().digest());
             var started = new AtomicBoolean();
             return new ResearchScheduler.Prepared(round.revision(), round.rules().digest(), (reserved, ignored) -> {
                 if (!expected.equals(reserved) || !started.compareAndSet(false, true)) {
                     throw new IllegalStateException("本次资料与预留请求不符或已经使用");
+                }
+                // A player may revoke a selection while the scheduler persists the reservation.
+                // No transport has started yet, so refuse locally without charging this slot.
+                try {
+                    if (!approved.equals(selection.load(ready))
+                            || !round.rules().equals(rules.snapshot(ready.step(), RuleLoader.Role.COORDINATOR))) {
+                        return ResearchScheduler.Result.rejected("本轮授权资料或规范已变化，请重新核对");
+                    }
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                    return ResearchScheduler.Result.rejected("核对本轮授权时已取消");
+                } catch (IOException | RuntimeException unavailable) {
+                    return ResearchScheduler.Result.rejected("无法重新核对本轮授权或规范");
                 }
                 return sender.send(reserved, round);
             });
@@ -236,11 +250,16 @@ public final class ResearchInstructions {
 
     private static String coordinatorInput(ResearchRun run, Material material) throws IOException {
         var data = new LinkedHashMap<String, Object>();
+        OutboundMaterial.check(material.revision(), false);
         data.put("本轮获准版本", material.revision());
         if (material instanceof Batch batch) {
+            OutboundMaterial.check(batch.request(), false);
             data.put("本批剩余张数", batch.target() - batch.verified());
             data.put("本批选题要求与返回格式", batch.request());
         } else if (material instanceof Paper paper) {
+            for (String field : List.of(paper.id(), paper.title(), paper.question(), paper.context(), paper.frozen())) {
+                OutboundMaterial.check(field, false);
+            }
             data.put("论文编号", paper.id());
             data.put("题目", paper.title());
             data.put("研究目标", paper.question());
@@ -261,7 +280,7 @@ public final class ResearchInstructions {
                     data.put("衍生决定", "玩家已选择 A，原题被覆盖，原稿验收结论不继承。");
                 }
                 case INSTRUCT -> instructions.add(event.instruction().text());
-                case SKIP -> skipped.put(event.step(), event.gaps());
+                case SKIP -> skipped.put(event.step(), OutboundMaterial.gaps(event.gaps()));
                 case RETRY, BLOCK, QUARANTINE, REJECT, INTERRUPT -> {
                     if (event.step() == run.step()) {
                         data.put("上轮判定", outcome(event, material.revision()));
@@ -270,9 +289,10 @@ public final class ResearchInstructions {
                 default -> { }
             }
         }
+        for (String instruction : instructions) OutboundMaterial.check(instruction, false);
         data.put("玩家补充指令", instructions);
         data.put("人工跳过步骤与缺口", skipped);
-        data.put("本步待处理项", run.gaps());
+        data.put("本步待处理项", OutboundMaterial.gaps(run.gaps()));
         return JSON.writeValueAsString(data);
     }
 
@@ -305,6 +325,7 @@ public final class ResearchInstructions {
         if ((step != 5 && step != 6) || !(material instanceof Paper paper) || paper.frozen().isBlank()) {
             return Optional.empty();
         }
+        OutboundMaterial.check(paper.frozen(), true);
         var independent = rules.snapshot(step, RuleLoader.Role.INDEPENDENT);
         if (!coordinator.digest().equals(independent.digest())) {
             throw new IOException("两位复核人读取的规范版本不同，请重新准备本轮");

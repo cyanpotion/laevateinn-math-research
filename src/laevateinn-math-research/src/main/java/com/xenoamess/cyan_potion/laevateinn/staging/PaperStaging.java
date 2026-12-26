@@ -1,8 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn.staging;
 
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -17,14 +20,17 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
  * Prepares and compares one anonymous working copy. No paper content is executed or written back.
  * A trusted caller must supply anonymized, approved text and a private parent directory. Keep
  * writers stopped during preparation and review. OS isolation and separate authorization are
- * required for tool execution. Retain the copy until conflicts have been resolved.
+ * required for tool execution. Retain the copy until conflicts have been resolved. Close the
+ * staging area after acceptance, rejection or cancellation once all tool processes have stopped.
  */
-public final class PaperStaging {
+public final class PaperStaging implements AutoCloseable {
     private final StagingFiles.Root paper;
     private final StagingFiles.Root copy;
     private final Optional<StagingFiles.Draft> unselectedDraft;
     private final Map<String, String> original;
     private final byte[] manifestDigest;
+    private enum State { OPEN, DISCARDING, CLOSED }
+    private State state = State.OPEN;
 
     private PaperStaging(StagingFiles.Root paper, StagingFiles.Root copy, Map<String, String> original,
                          byte[] manifestDigest, Optional<StagingFiles.Draft> unselectedDraft) {
@@ -98,14 +104,25 @@ public final class PaperStaging {
         paper.verify();
         parent.verify();
         var copy = StagingFiles.directory(Files.createTempDirectory(parent.path(), "review-"));
-        for (var entry : inputs.entrySet()) {
-            Path file = StagingFiles.resolve(copy.path(), entry.getKey());
-            Files.createDirectories(file.getParent());
-            StagingFiles.checkFolder(file.getParent());
-            Files.writeString(file, entry.getValue(), CREATE_NEW, NOFOLLOW_LINKS);
+        var staging = new PaperStaging(paper, copy, inputs, digest, draft);
+        try {
+            for (var entry : inputs.entrySet()) {
+                copy.verify();
+                Path file = StagingFiles.resolve(copy.path(), entry.getKey());
+                Files.createDirectories(file.getParent());
+                StagingFiles.checkFolder(file.getParent());
+                Files.writeString(file, entry.getValue(), CREATE_NEW, NOFOLLOW_LINKS);
+            }
+            copy.verify();
+            return staging;
+        } catch (IOException | RuntimeException failure) {
+            try {
+                staging.close();
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
         }
-        copy.verify();
-        return new PaperStaging(paper, copy, inputs, digest, draft);
     }
 
     /** The private copy. Never grant a tool access to the source paper or the parent of this path. */
@@ -114,7 +131,8 @@ public final class PaperStaging {
     }
 
     /** Compare against the approved input. Reject unsafe outputs and deletion requests. */
-    public Review review() throws IOException {
+    public synchronized Review review() throws IOException {
+        if (state != State.OPEN) throw new IOException("工作副本已停用，不能继续核对或接受修改");
         paper.verify();
         copy.verify();
         var proposed = new TreeMap<String, String>();
@@ -172,7 +190,7 @@ public final class PaperStaging {
      * A caller saving accepted changes must hold the paper writer lock across revalidation and saving,
      * and independently verify the current manuscript digest under that lock.
      */
-    public List<Change> verifiedChanges(Review approved) throws IOException {
+    public synchronized List<Change> verifiedChanges(Review approved) throws IOException {
         if (!approved.belongsTo(this) || !approved.conflicts.isEmpty()) {
             throw new IOException("工作副本不匹配或原稿存在冲突");
         }
@@ -181,5 +199,48 @@ public final class PaperStaging {
             throw new IOException("核对后文件发生变化，请保留双方并重新审阅");
         }
         return current.changes;
+    }
+
+    /**
+     * Discard this private copy only. Never follow links or clean a replacement directory.
+     * All approvals expire immediately, even when cleanup fails. Cleanup may be retried after
+     * stopping writers and resolving the reported obstacle.
+     */
+    @Override
+    public synchronized void close() throws IOException {
+        if (state == State.CLOSED) return;
+        state = State.DISCARDING;
+        paper.verify();
+        copy.verify();
+        // The default walker does not follow symbolic links. Also check for Windows junctions
+        // before visiting their children. Delete link entries only, never their targets.
+        Files.walkFileTree(copy.path(), new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) throws IOException {
+                copy.verify();
+                if (StagingFiles.isLink(dir, attributes)) {
+                    Files.delete(dir);
+                    return FileVisitResult.SKIP_SUBTREE;
+                }
+                StagingFiles.directory(dir);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                copy.verify();
+                Files.delete(file);
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, IOException error) throws IOException {
+                if (error != null) throw error;
+                copy.verify();
+                Files.delete(dir);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        state = State.CLOSED;
     }
 }
