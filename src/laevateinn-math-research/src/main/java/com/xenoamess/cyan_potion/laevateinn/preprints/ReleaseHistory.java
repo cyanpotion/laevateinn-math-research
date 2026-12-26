@@ -40,11 +40,12 @@ final class ReleaseHistory {
             String id = receipt.depositId() > 0 ? " · 编号 " + receipt.depositId() : "";
             return prefix + last.recordedAt() + id + "\n" + switch (receipt.stage()) {
                 case CREATING -> "草稿创建结果未知。请先在原账号查找草稿，勿重复创建。";
-                case DRAFT -> "已有草稿编号。请核对草稿和文件，上传结果仍需确认。";
-                case UPLOADED -> "已收到上传回执。请回读草稿中的文件和元数据，尚未核实公开状态。";
+                case DRAFT -> "已有远端草稿编号，尚未确认公开。请核对草稿和文件，上传结果仍需确认。";
+                case UPLOADED -> "已收到上传回执。请回读远端草稿中的文件和元数据，尚未核实公开状态。";
                 case PUBLISHING -> "发布结果未知。请只查询原编号的公开记录，勿重新发布。";
                 case PENDING -> "发布请求已受理，等待公开记录和 DOI 核验。请只查询原记录。";
-                case VERIFIED -> "本机曾核验该版本，本次未联网复核。\n版本 DOI " + receipt.doi()
+                case VERIFIED -> (site == Site.SANDBOX ? "沙盒测试记录，不计入正式预印本。" : "正式站公开预印本记录。")
+                        + "本机曾核验该版本，本次未联网复核。\n版本 DOI " + receipt.doi()
                         + (receipt.conceptDoi().isEmpty() ? "" : "\n系列 DOI " + receipt.conceptDoi())
                         + "\n" + receipt.publicUrl();
             };

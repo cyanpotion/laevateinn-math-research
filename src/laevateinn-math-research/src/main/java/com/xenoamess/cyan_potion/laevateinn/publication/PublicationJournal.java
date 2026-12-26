@@ -1,8 +1,10 @@
 package com.xenoamess.cyan_potion.laevateinn.publication;
 
-import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Confirmation;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Plan;
@@ -68,19 +70,27 @@ public final class PublicationJournal {
                          String doi, String conceptDoi) {
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper()
-            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
             .enable(DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
-            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES);
+            .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .build();
+    private static final String CHECK_ORIGINAL = "发布日志无法核对。请保留日志，在原账号核查草稿与公开记录，勿重复提交。";
     private static final int MAX_BYTES = 16 * 1024;
     private final Path file;
+    private final Object directoryKey;
     private final Site site;
     private final String paperId;
     private final String version;
     private final String sha256;
     private final String binding;
+    // A disappearing log is an unresolved release even if the next filesystem read reports "absent".
+    private volatile boolean observed;
 
     /**
      * Selects an edition within an authorized, player-specific local journal directory.
@@ -103,11 +113,32 @@ public final class PublicationJournal {
         this.sha256 = sha256;
         String edition = hash(site.name(), this.paperId, this.version);
         binding = hash(edition, identifier(accountId), sha256);
-        Path root = Files.createDirectories(directory.toAbsolutePath());
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("发布日志必须位于本机玩家档案目录。");
+        Path root = directory.toAbsolutePath().normalize();
+        try {
+            // Check existing ancestors before creating the first missing component.
+            try {
+                RecoveryFiles.attributes(root);
+            } catch (NoSuchFileException missing) {
+                Files.createDirectories(root);
+            }
+            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) throw new IOException();
+            directoryKey = RecoveryFiles.fileKey(root);
+            file = root.resolve(edition + ".jsonl");
+            observed = !Files.notExists(file, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException | SecurityException unsafe) {
+            throw new IOException("无法核对本机玩家档案目录。请检查原目录及其权限，勿重复提交。");
         }
-        file = root.toRealPath().resolve(edition + ".jsonl");
+    }
+
+    // The user can move or restore a profile while a remote request is in flight. A path alone
+    // cannot identify its owner. A second hard link would also expose any appended checkpoint.
+    private void checkStorage(boolean existingFile) throws IOException {
+        try {
+            if (!directoryKey.equals(RecoveryFiles.fileKey(file.getParent()))) throw new IOException();
+            if (existingFile) RecoveryFiles.fileKey(file);
+        } catch (IOException | SecurityException unsafe) {
+            throw new IOException(CHECK_ORIGINAL);
+        }
     }
 
     /**
@@ -136,10 +167,20 @@ public final class PublicationJournal {
      * @throws IOException if the journal is unavailable, inconsistent or bound to another account or PDF
      */
     public List<Checkpoint> history() throws IOException {
+        checkStorage(false);
         try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
+            observed = true;
+            checkStorage(true);
             return read(channel);
         } catch (NoSuchFileException absent) {
+            checkStorage(false);
+            if (observed) {
+                throw new IOException(CHECK_ORIGINAL);
+            }
             return List.of();
+        } catch (IOException failed) {
+            // Never expose parser excerpts, private paths or guessed remote identifiers.
+            throw new IOException(CHECK_ORIGINAL);
         }
     }
 
@@ -164,8 +205,15 @@ public final class PublicationJournal {
     }
 
     Receipt publish(String planDigest, Release release) throws IOException {
-        if (recovery() != Recovery.CONFIRM_NEW || !sha256.equals(planDigest)) {
-            throw new IOException("本版已提交过或 PDF 已变化。请核对发布日志。");
+        switch (recovery()) {
+            case LOCATE_DRAFT -> throw new IOException("创建结果未知。请在原账号查找草稿，勿重复创建。");
+            case INSPECT_DRAFT, INSPECT_UPLOAD -> throw new IOException("本版已有原草稿。请核对草稿编号、文件及元数据。");
+            case CHECK_PUBLICATION -> throw new IOException("发布结果未知。请只查询原编号的公开记录，勿重复发布。");
+            case CHECK_DOI -> throw new IOException("发布请求已受理。请只查询原记录的 DOI，勿重复发布。");
+            case OPEN_RECORD -> throw new IOException("本版已核验，请打开原 DOI 记录。");
+            case CONFIRM_NEW -> {
+                if (!sha256.equals(planDigest)) throw new IOException("PDF 已变化，请重新核对发布预览。");
+            }
         }
         try {
             return release.send(receipt -> {
@@ -223,14 +271,18 @@ public final class PublicationJournal {
     void checkpoint(Receipt receipt) throws IOException {
         validate(receipt);
         boolean first = receipt.stage() == Stage.CREATING;
+        if (first && observed) throw new IOException(CHECK_ORIGINAL);
+        checkStorage(!first);
         // CREATE_NEW is the cross-process reservation. Never reopen or replace an existing reservation.
         try (FileChannel channel = first
                 ? FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
                 : FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
              var lock = channel.tryLock()) {
+            observed = true;
             if (lock == null) {
                 throw new IOException("发布日志正在使用中。");
             }
+            checkStorage(true);
             if (!first) {
                 Receipt last = read(channel).getLast().receipt;
                 if (receipt.stage() == Stage.VERIFIED && receipt.equals(last)) {
@@ -246,8 +298,11 @@ public final class PublicationJournal {
                 channel.write(line);
             }
             channel.force(true);
+            checkStorage(true);
         } catch (FileAlreadyExistsException | OverlappingFileLockException conflict) {
             throw new IOException("本版发布操作已登记或正在执行。请先核对原记录。");
+        } catch (IOException | SecurityException failed) {
+            throw new IOException(CHECK_ORIGINAL);
         }
     }
 
@@ -294,12 +349,25 @@ public final class PublicationJournal {
         }
         boolean validId = receipt.stage() == Stage.CREATING ? receipt.depositId() == 0 : receipt.depositId() > 0;
         boolean validDoi = receipt.stage() == Stage.VERIFIED
-                ? receipt.doi().matches("10\\.[0-9]{1,12}/zenodo\\." + receipt.depositId())
-                && (receipt.conceptDoi().isEmpty() || receipt.conceptDoi().matches("10\\.[0-9]{1,12}/zenodo\\.[0-9]{1,19}"))
+                ? verifiedIdentifiers(receipt)
                 : receipt.doi().isEmpty() && receipt.conceptDoi().isEmpty();
         if (!validId || !validDoi) {
             throw new IOException("记录编号或 DOI 与发布阶段不符。");
         }
+    }
+
+    // Only accept the supported site-specific Zenodo identifiers. A series DOI is optional
+    // but must never be substituted for the DOI of this exact edition.
+    private boolean verifiedIdentifiers(Receipt receipt) {
+        String prefix = switch (site) {
+            case PRODUCTION -> "10.5281/zenodo.";
+            case SANDBOX -> "10.5072/zenodo.";
+        };
+        if (!receipt.doi().equals(prefix + receipt.depositId())) return false;
+        String series = receipt.conceptDoi();
+        if (series.isEmpty()) return true;
+        return series.startsWith(prefix) && !series.equals(receipt.doi())
+                && series.substring(prefix.length()).matches("[1-9][0-9]{0,18}");
     }
 
     private static void transition(Receipt prior, Receipt next) throws IOException {

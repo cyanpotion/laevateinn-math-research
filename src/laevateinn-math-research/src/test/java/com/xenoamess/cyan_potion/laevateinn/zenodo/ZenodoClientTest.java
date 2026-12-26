@@ -188,6 +188,105 @@ class ZenodoClientTest {
     }
 
     @Test
+    void unreviewedPublicFieldsInInitialDraftPreventUploadingThePdf() throws IOException {
+        List<Consumer<ObjectNode>> changes = List.of(
+                metadata -> metadata.put("notes", "private-note"),
+                metadata -> metadata.putArray("references").add("private-review"),
+                metadata -> metadata.putArray("grants").addObject().put("id", "private-grant"),
+                metadata -> metadata.putArray("subjects").addObject().put("term", "private-project"),
+                metadata -> metadata.put("contributors", "private-contributor"),
+                metadata -> metadata.putObject("communities"));
+        for (var change : changes) {
+            var server = new MockApi();
+            server.onCreate = change;
+            try (var client = server.connect()) {
+                var plan = preview(client);
+                IOException failure = assertThrows(IOException.class,
+                        () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+                assertEquals(Stage.DRAFT, log.getLast().stage());
+                assertEquals(List.of("POST /api/deposit/depositions"), server.requests);
+                assertFalse(failure.toString().contains("private-"));
+                assertNull(server.pdf);
+                assertEquals(0, server.publications);
+            }
+        }
+    }
+
+    @Test
+    void inconsistentFileAliasesAndRoundedSizesStopBeforePublication() throws IOException {
+        List<Consumer<ObjectNode>> changes = List.of(
+                file -> file.put("key", "private-supplement.pdf"),
+                file -> file.put("size", file.path("filesize").asLong() + 1),
+                file -> file.put("filesize", file.path("filesize").asLong() + 0.25));
+        for (var change : changes) {
+            var server = new MockApi();
+            server.onRead = draft -> change.accept((ObjectNode) draft.at("/files/0"));
+            try (var client = server.connect()) {
+                var plan = preview(client);
+                var failure = assertThrows(IOException.class,
+                        () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+                assertEquals(Stage.UPLOADED, log.getLast().stage());
+                assertFalse(failure.getMessage().contains("private-"));
+                assertEquals(0, server.publications);
+            }
+        }
+    }
+
+    @Test
+    void reportsWhichPublicFieldChangedWithoutPrintingItsValue() throws IOException {
+        remote.onRead = draft -> {
+            var attachment = (ObjectNode) draft.at("/files/0");
+            attachment.put("key", "main.pdf").put("size", attachment.path("filesize").asLong());
+        };
+        remote.onPublic = metadata -> metadata.put("description", "private-description");
+        try (var client = remote.connect()) {
+            var plan = preview(client);
+            var failure = assertThrows(IOException.class,
+                    () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+            assertEquals(Stage.PENDING, log.getLast().stage());
+            assertTrue(failure.getMessage().contains("摘要"), failure.getMessage());
+            assertFalse(failure.getMessage().contains("private-description"));
+            remote.onPublic = metadata -> metadata.putArray("grants").addObject().put("id", "private-funding");
+            var changed = assertThrows(IOException.class, () -> client.verifyPublic(plan, 123));
+            assertTrue(changed.getMessage().contains("资助"), changed.getMessage());
+            assertFalse(changed.getMessage().contains("private-funding"));
+            remote.onPublic = metadata -> {
+                metadata.putArray("grants");
+                metadata.putArray("subjects");
+            };
+            assertEquals(Stage.VERIFIED, client.verifyPublic(plan, 123).stage());
+            assertEquals(1, remote.publications);
+        }
+    }
+
+    @Test
+    void publicMetadataDiscrepancyCanOnlyBeRecheckedAnonymously() throws IOException {
+        remote.onPublic = metadata -> metadata.put("notes", "private-review");
+        try (var client = remote.connect()) {
+            var plan = preview(client);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            var error = assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+            assertFalse(error.toString().contains("private-review"));
+            assertEquals(Stage.PENDING, journal.history().getLast().receipt().stage());
+        }
+        try (var client = remote.connect()) {
+            var plan = preview(client);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+            assertThrows(IOException.class, () -> journal.verifyPublic(client, plan));
+            remote.onPublic = metadata -> {
+                metadata.put("notes", "");
+                metadata.putArray("contributors");
+                metadata.putArray("communities");
+                metadata.putArray("references");
+            };
+            assertEquals(Stage.VERIFIED, journal.verifyPublic(client, plan).stage());
+            assertEquals(1, remote.publications);
+            assertEquals(4, remote.anonymousReads);
+        }
+    }
+
+    @Test
     void byteMismatchOnEitherSideStopsPublicationEvenWithExpectedChecksum() throws IOException {
         remote.changedDownload = true;
         try (var client = remote.connect()) {
@@ -206,6 +305,30 @@ class ZenodoClientTest {
                 }
             }));
             assertEquals(0, remote.publications);
+        }
+    }
+
+    @Test
+    void aLocalEditDuringJournalPersistenceBlocksTheNextWrite() throws IOException {
+        byte[] original = Files.readAllBytes(file);
+        byte[] replacement = PaperPdf.draft("Test preprint", "Revised manuscript.");
+        for (Stage stage : List.of(Stage.CREATING, Stage.DRAFT, Stage.PUBLISHING)) {
+            Files.write(file, original);
+            var server = new MockApi();
+            try (var client = server.connect()) {
+                Plan plan = preview(client);
+                assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, receipt -> {
+                    log.add(receipt);
+                    if (receipt.stage() == stage) {
+                        assertDoesNotThrow(() -> Files.write(file, replacement));
+                    }
+                }), stage.name());
+                assertEquals(stage, log.getLast().stage());
+                if (stage == Stage.CREATING) assertTrue(server.requests.isEmpty());
+                if (stage != Stage.PUBLISHING) assertNull(server.pdf);
+                else assertArrayEquals(original, server.pdf);
+                assertEquals(0, server.publications);
+            }
         }
     }
 
@@ -265,6 +388,8 @@ class ZenodoClientTest {
         private boolean notIndexed;
         private boolean changedDownload;
         private Consumer<ObjectNode> onRead = draft -> { };
+        private Consumer<ObjectNode> onCreate = metadata -> { };
+        private Consumer<ObjectNode> onPublic = metadata -> { };
 
         ZenodoClient connect() {
             return new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), this);
@@ -301,6 +426,7 @@ class ZenodoClientTest {
                     draft.put("id", 123).put("owner", 7).put("submitted", false);
                     draft.putObject("links").put("bucket", bucket);
                     draft.putArray("files");
+                    onCreate.accept((ObjectNode) draft.path("metadata"));
                     yield new ZenodoApi.Reply(201, JSON.writeValueAsBytes(draft));
                 }
                 case "PUT /api/files/abc/main.pdf" -> {
@@ -338,6 +464,7 @@ class ZenodoClientTest {
                     metadata.remove(List.of("upload_type", "publication_type"));
                     metadata.putObject("resource_type").put("type", "publication").put("subtype", "preprint");
                     metadata.putObject("license").put("id", "cc-by-4.0");
+                    onPublic.accept(metadata);
                     record.putArray("files").addObject().put("key", "main.pdf").put("size", pdf.length)
                             .put("checksum", "md5:" + md5());
                     yield new ZenodoApi.Reply(200, JSON.writeValueAsBytes(record));

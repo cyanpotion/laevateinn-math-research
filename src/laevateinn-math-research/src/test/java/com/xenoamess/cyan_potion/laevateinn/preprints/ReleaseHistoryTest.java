@@ -85,6 +85,22 @@ class ReleaseHistoryTest {
     }
 
     @Test
+    void onlyProductionVerificationDescribesAPublicPreprint() throws IOException {
+        String production = "673dfe3f29c45b26729694f0d10a248833b893a65f8a3ddbf04a3c4b241e4b40.jsonl";
+        String binding = "1dc4ad285f43ba3d4bd09f1f325965126376d6d205028503f9bc2f5aef5a995f";
+        for (Stage stage : Stage.values()) {
+            Path sandbox = checkpoint(stage);
+            Files.writeString(sandbox.resolveSibling(production), Files.readString(sandbox)
+                    .replace(BINDING, binding).replace("10.5072/", "10.5281/"));
+            String text = ReleaseHistory.report(profile, "paper", 3, DIGEST, "account", Site.PRODUCTION);
+            assertEquals(stage == Stage.VERIFIED, text.contains("正式站公开预印本记录"));
+            assertFalse(report().contains("正式站公开预印本记录"));
+            if (stage == Stage.DRAFT) assertTrue(text.contains("远端草稿"));
+        }
+        assertTrue(report().contains("不计入正式预印本"));
+    }
+
+    @Test
     void conflictsOrTornCheckpointsNeverImplyNoAttemptOrDisclosePrivateData() throws IOException {
         Path file = checkpoint(Stage.VERIFIED);
         String secret = "private-test-id";

@@ -9,7 +9,6 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,6 +24,7 @@ final class ReleaseMetadata {
             "(?iu)\\b(?:chatgpt|codex|openai|gpt-?\\d*|lævateinn|laevateinn)\\b|莱雯婷");
     private final Map<String, String> values;
     private final List<Author> authors;
+    private final List<String> keywords;
     private final Optional<Metadata> metadata;
 
     private ReleaseMetadata(Map<String, String> values, List<Author> authors) {
@@ -42,10 +42,10 @@ final class ReleaseMetadata {
         if (!values.get("许可").matches("[A-Za-z0-9.+-]{0,80}")) {
             throw new IllegalArgumentException("请核对 Zenodo 许可标识。");
         }
-        List<String> keywords = Arrays.stream(values.get("关键词").split("[;；]"))
+        keywords = Arrays.stream(values.get("关键词").split("[;；]"))
                 .map(String::strip).filter(k -> !k.isEmpty()).toList();
         metadata = missing().isEmpty()
-                ? Optional.of(new Metadata(values.get("英文题名"), values.get("摘要"), values.get("AI 披露"),
+                ? Optional.of(new Metadata(title(), abstractText(), values.get("AI 披露"),
                         this.authors, keywords, parsed, values.get("许可")))
                 : Optional.empty();
     }
@@ -56,9 +56,15 @@ final class ReleaseMetadata {
 
     static ReleaseMetadata parse(String form) {
         if (form == null || form.length() > 131_072) throw new IllegalArgumentException("请检查元数据长度。");
+        return read(form);
+    }
+
+    // ReleaseDraft limits bytes and verifies the binding. Older saved forms can exceed the editor's input
+    // limit after adding instructions, author separators and affiliation spacing. Keep field checks intact.
+    static ReleaseMetadata read(String form) {
         var fields = new HashMap<String, StringBuilder>();
         var authors = new ArrayList<Author>();
-        var ids = new HashSet<String>();
+        var ids = new HashMap<String, Integer>();
         StringBuilder continuation = null;
         for (String row : form.lines().toList()) {
             if (row.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE
@@ -81,13 +87,14 @@ final class ReleaseMetadata {
             String value = line.substring(equal + 1).strip();
             if (key.equals("作者")) {
                 if (value.isEmpty()) continue;
-                String[] parts = value.split("\\|", -1);
-                if (parts.length > 3 || ASSISTANT.matcher(parts[0]).find()) {
-                    throw new IllegalArgumentException("请按格式逐行填写人类作者，AI 工具只在披露中说明。");
-                }
-                var person = new Author(parts[0], parts.length > 1 ? parts[1] : "", parts.length > 2 ? parts[2] : "");
-                if (!person.orcid().isEmpty() && !ids.add(person.orcid())) {
-                    throw new IllegalArgumentException("作者 ORCID 重复，请核对署名。");
+                int number = authors.size() + 1;
+                var person = author(value, number);
+                if (!person.orcid().isEmpty()) {
+                    var earlier = ids.putIfAbsent(person.orcid(), number);
+                    if (earlier != null) {
+                        throw new IllegalArgumentException("第 " + number + " 位作者的 ORCID 与第 "
+                                + earlier + " 位作者重复，请核对署名。");
+                    }
                 }
                 authors.add(person);
             } else {
@@ -106,10 +113,34 @@ final class ReleaseMetadata {
         return new ReleaseMetadata(values, authors);
     }
 
+    private static Author author(String value, int number) {
+        String location = "第 " + number + " 位作者";
+        String[] parts = value.split("\\|", -1);
+        if (parts.length > 3 || ASSISTANT.matcher(parts[0]).find()) {
+            throw new IllegalArgumentException(location + "请按格式填写人类作者，AI 工具只在披露中说明。");
+        }
+        String units = parts.length > 1 ? parts[1].strip() : "";
+        if (!units.isEmpty()) {
+            var names = Arrays.stream(units.split("[;；]", -1)).map(String::strip).toList();
+            if (names.stream().anyMatch(String::isEmpty)) {
+                throw new IllegalArgumentException(location + "的单位列表含空项，请用分号分隔多个单位。");
+            }
+            if (names.stream().anyMatch(name -> name.matches("(?i)(?:https?://)?orcid\\.org/.*|(?:[0-9]{4}-){3}[0-9]{3}[0-9X]"))) {
+                throw new IllegalArgumentException(location + "的单位栏包含 ORCID，无单位时请在姓名后填写 ||ORCID。");
+            }
+            units = String.join("; ", names);
+        }
+        try {
+            return new Author(parts[0], units, parts.length > 2 ? parts[2] : "");
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException(location + "的资料无效。" + invalid.getMessage());
+        }
+    }
+
     String form() {
         StringBuilder result = new StringBuilder("""
                 # 只填拟公开内容。可留空暂存，请勿填写邮箱、私人地址或令牌。
-                # 每位人类作者一行，依次填写 姓, 名|单位|ORCID 。单位和 ORCID 可留空。
+                # 每位人类作者一行，依次填写 姓, 名|单位|ORCID 。多个单位用分号分隔。单位和 ORCID 可留空。
                 """);
         if (authors.isEmpty()) result.append("作者=\n");
         for (Author person : authors) {
@@ -121,6 +152,12 @@ final class ReleaseMetadata {
         for (String key : KEYS) result.append(key).append('=').append(values.get(key).replace("\n", "\n|")).append('\n');
         return result.toString();
     }
+
+    String title() { return values.get("英文题名"); }
+
+    String abstractText() { return values.get("摘要"); }
+
+    List<String> keywords() { return keywords; }
 
     List<Author> authors() { return authors; }
 
@@ -138,7 +175,11 @@ final class ReleaseMetadata {
     }
 
     String summary() {
-        if (!complete()) return "公开元数据待补充 " + String.join("、", missing()) + "。";
-        return "公开元数据必填项已填写，共 " + authors.size() + " 位作者。仅检查格式，仍需核对署名、研究贡献、披露和许可。";
+        String fields = complete() ? "公开元数据必填项已填写。" : "公开元数据待补充 " + String.join("、", missing()) + "。";
+        if (authors.isEmpty()) return fields;
+        long units = authors.stream().filter(a -> !a.affiliation().isEmpty()).count();
+        long identifiers = authors.stream().filter(a -> !a.orcid().isEmpty()).count();
+        return fields + "共 " + authors.size() + " 位作者，其中 " + units + " 位填写单位，"
+                + identifiers + " 位填写 ORCID。仅检查格式和校验位，仍需核对署名、研究贡献、披露和许可。";
     }
 }

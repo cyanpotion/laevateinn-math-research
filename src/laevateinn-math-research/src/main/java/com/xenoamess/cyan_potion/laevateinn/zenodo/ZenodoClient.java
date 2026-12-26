@@ -276,13 +276,15 @@ public final class ZenodoClient implements AutoCloseable {
                 || review.passedReferenceAuditId().isBlank() || checkpoint == null) {
             throw new IOException("请核对本版研究证据、引用回执、发布授权及操作记录。");
         }
-        byte[] pdf = plan.unchangedPdf();
+        plan.unchangedPdf();
         if (!started.add(plan.edition)) {
             throw new IOException("本版已有发布操作，请核对原草稿或公开记录。");
         }
         checkpoint.accept(receipt(plan, Stage.CREATING, 0));
         ObjectNode payload = JSON.createObjectNode();
         payload.set("metadata", plan.metadata);
+        // Persisting each checkpoint may block while the author edits or replaces the local file.
+        plan.unchangedPdf();
         JsonNode draft = api.json("POST", DEPOSITS, JSON.writeValueAsBytes(payload), 201);
         long id = draft.path("id").asLong();
         if (id <= 0) {
@@ -291,6 +293,7 @@ public final class ZenodoClient implements AutoCloseable {
         checkpoint.accept(receipt(plan, Stage.DRAFT, id));
         checkDraft(draft, plan, id, 0);
         String file = api.filePath(draft);
+        byte[] pdf = plan.unchangedPdf();
         api.upload(file, pdf);
         checkpoint.accept(receipt(plan, Stage.UPLOADED, id));
         if (!Arrays.equals(pdf, api.download(file, plan.size))) {
@@ -306,6 +309,7 @@ public final class ZenodoClient implements AutoCloseable {
         checkFile(readback, plan);
         plan.unchangedPdf();
         checkpoint.accept(receipt(plan, Stage.PUBLISHING, id));
+        plan.unchangedPdf();
         api.publish(path);
         Receipt pending = receipt(plan, Stage.PENDING, id);
         checkpoint.accept(pending);
@@ -370,14 +374,21 @@ public final class ZenodoClient implements AutoCloseable {
 
     private static void checkFile(JsonNode record, Plan plan) throws IOException {
         JsonNode files = record.path("files");
+        if (!files.isArray() || files.size() != 1) throw new IOException("Zenodo 附件数量与预览不符。");
         JsonNode file = files.path(0);
-        String name = file.path("filename").asText(file.path("key").asText(""));
-        long size = file.path("filesize").asLong(file.path("size").asLong(-1));
+        if (!matchesFileField(file, "filename", "key", "main.pdf"))
+            throw new IOException("Zenodo 附件名与预览不符。");
+        if (!matchesFileField(file, "filesize", "size", Integer.toString(plan.size)))
+            throw new IOException("Zenodo 附件字节数与预览不符。");
         String checksum = file.path("checksum").asText("").replaceFirst("^md5:", "");
-        if (!files.isArray() || files.size() != 1 || !"main.pdf".equals(name)
-                || size != plan.size || !plan.md5.equalsIgnoreCase(checksum)) {
-            throw new IOException("Zenodo 附件名称、数量、字节数或校验值不一致。");
-        }
+        if (!plan.md5.equalsIgnoreCase(checksum)) throw new IOException("Zenodo 附件校验值与预览不符。");
+    }
+
+    // The deposit and public APIs use different keys. If both occur, neither may contradict the preview.
+    private static boolean matchesFileField(JsonNode file, String draft, String published, String expected) {
+        return (file.has(draft) || file.has(published))
+                && (!file.has(draft) || expected.equals(file.path(draft).asText()))
+                && (!file.has(published) || expected.equals(file.path(published).asText()));
     }
 
     private static String digest(String algorithm, byte[] bytes) {

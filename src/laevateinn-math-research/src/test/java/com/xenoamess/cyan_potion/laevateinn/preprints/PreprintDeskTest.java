@@ -16,6 +16,35 @@ import static org.junit.jupiter.api.Assertions.*;
 final class PreprintDeskTest {
     @TempDir Path home;
 
+    @Test void expandedEditorTextCannotReplaceAReadableDraftWithOneThatCannotReopen() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = notebook.importPdf(Files.write(home.resolve("test.pdf"), PaperPdf.draft("Test", "Abstract"))).id();
+        String draft = PreprintDesk.template(notebook, id, 1, home, profile).replace("英文题名=", "英文题名=Previous");
+        assertTrue(PreprintDesk.save(notebook, id, 1, home, profile, draft).startsWith("已保存"));
+        String original = PreprintDesk.template(notebook, id, 1, home, profile);
+        // Pasting a compact form fits the input limit, but generated guidance pushes it over on reopen.
+        String field = "abc ".repeat(8186).strip();
+        String compact = "英文题名=" + field + "\n摘要=" + field + "\nAI 披露=" + field + "\n关键词=" + field;
+        String formatted = ReleaseMetadata.parse(compact).form();
+        assertTrue(compact.length() < 131_072 && formatted.length() > 131_072);
+        String prefix = original.substring(0, original.indexOf("# 只填拟公开内容"));
+        String result = PreprintDesk.save(notebook, id, 1, home, profile, prefix + compact);
+        assertTrue(result.startsWith("未保存"), result);
+        assertEquals(original, PreprintDesk.template(new Notebook(home, profile), id, 1, home, profile));
+
+        // Older clients accepted compact input and stored the expanded form. It must remain recoverable.
+        String hash = PreprintPdf.digest(notebook, id, 1);
+        ReleaseDraft.save(profile, id, 1, hash, ReleaseDraft.read(profile, id, 1, hash),
+                "站点=沙盒\n本机账号=\n" + formatted);
+        var reopened = new Notebook(home, profile);
+        String recovered = PreprintDesk.template(reopened, id, 1, home, profile);
+        assertTrue(recovered.endsWith(formatted));
+        assertTrue(PreprintDesk.save(reopened, id, 1, home, profile,
+                recovered.replace(field, "shorter")).startsWith("已保存"));
+        assertTrue(PreprintDesk.template(reopened, id, 1, home, profile).contains("英文题名=shorter"));
+    }
+
     @Test void reviewAndSaveStayLocalAndKeepPublicFieldsOutOfTheReport() throws IOException {
         var game = Files.isDirectory(Path.of("math_research_public")) ? Path.of(".") : Path.of("src/laevateinn-math-research");
         var profile = home.resolve("profile");
@@ -40,7 +69,7 @@ final class PreprintDeskTest {
         assertTrue(result.startsWith("已保存"), result);
         assertTrue(result.contains("必填项已填写"));
         assertTrue(result.contains("正式站"));
-        assertTrue(result.contains("未上传"));
+        assertTrue(result.contains("本次仅准备本机草稿，未上传或公开"));
         for (String privateField : new String[]{"Example Lab", "Test, Author", "my-label", "Some paths",
                 "Editing assistance only", home.toString()}) assertFalse(result.contains(privateField));
         assertFalse(Files.exists(profile.resolve("publications")));

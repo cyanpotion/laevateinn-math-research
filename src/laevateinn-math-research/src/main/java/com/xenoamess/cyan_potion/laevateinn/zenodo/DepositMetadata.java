@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
-import java.util.List;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.JSON;
 
@@ -66,24 +65,30 @@ final class DepositMetadata {
     }
 
     static void check(JsonNode remote, ObjectNode expected) throws IOException {
-        for (String field : List.of("title", "publication_date", "access_right", "creators")) {
-            if (!expected.path(field).equals(remote.path(field))) {
-                throw new IOException("Zenodo 回读字段与预览不符，已停止核验。" + field);
-            }
-        }
+        checkField(expected.path("title").equals(remote.path("title")), "英文题名");
+        checkField(expected.path("publication_date").equals(remote.path("publication_date")), "发布日期");
+        checkField(expected.path("access_right").equals(remote.path("access_right")), "公开范围");
+        checkField(expected.path("creators").equals(remote.path("creators")), "作者顺序、署名、单位或 ORCID");
         JsonNode type = remote.path("resource_type");
         JsonNode license = remote.path("license");
-        boolean matches = "publication".equals(remote.path("upload_type").asText(type.path("type").asText()))
-                && "preprint".equals(remote.path("publication_type").asText(type.path("subtype").asText()))
-                && expected.path("license").asText().equalsIgnoreCase(license.isObject()
-                ? license.path("id").asText() : license.asText())
-                && description(remote).equals(description(expected))
-                && array(remote, "keywords").equals(array(expected, "keywords"))
-                && array(remote, "contributors").isEmpty()
-                && array(remote, "communities").isEmpty();
-        if (!matches) {
-            throw new IOException("Zenodo 稿件类型、许可、公开说明或其他元数据与预览不符。");
-        }
+        JsonNode notes = remote.path("notes");
+        checkField("publication".equals(remote.path("upload_type").asText(type.path("type").asText()))
+                && "preprint".equals(remote.path("publication_type").asText(type.path("subtype").asText())), "稿件类型");
+        checkField(expected.path("license").asText().equalsIgnoreCase(license.isObject()
+                ? license.path("id").asText() : license.asText()), "许可");
+        checkField(description(remote).equals(description(expected)), "摘要或 AI 使用说明");
+        checkField(array(remote, "keywords").equals(array(expected, "keywords")), "关键词");
+        checkField(notes.isMissingNode() || notes.isNull() || notes.isTextual() && notes.textValue().isBlank(), "备注");
+        checkField(emptyList(remote, "references"), "参考文献列表");
+        checkField(emptyList(remote, "contributors"), "贡献者");
+        checkField(emptyList(remote, "communities"), "社区");
+        checkField(emptyList(remote, "grants"), "资助项目");
+        checkField(emptyList(remote, "subjects"), "主题分类");
+    }
+
+    private static void checkField(boolean matches, String label) throws IOException {
+        // Show the player where to look without copying private or untrusted response values.
+        if (!matches) throw new IOException("Zenodo 回读的" + label + "与预览不符，请核对远端记录。");
     }
 
     private static String description(JsonNode metadata) {
@@ -92,5 +97,12 @@ final class DepositMetadata {
 
     private static JsonNode array(JsonNode data, String name) {
         return data.has(name) ? data.path(name) : JSON.createArrayNode();
+    }
+
+    // The preview offers none of these public fields. JsonNode.isEmpty() alone also
+    // accepts nonempty scalar values and would hide a changed remote representation.
+    private static boolean emptyList(JsonNode data, String name) {
+        var value = data.path(name);
+        return value.isMissingNode() || value.isNull() || value.isArray() && value.isEmpty();
     }
 }

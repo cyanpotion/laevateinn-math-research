@@ -42,6 +42,24 @@ class PreprintPdfTest {
     }
 
     @Test
+    void enteredPropertiesAreComparedEvenWhenTheReleaseIsMissingRequiredFields() throws Exception {
+        var notebook = archive(pdf(false));
+        var profile = root.resolve("profile");
+        var form = PreprintDesk.template(notebook, "paper", 1, root, profile)
+                .replace("作者=", "作者=Example, Alice")
+                .replace("英文题名=", "英文题名=On trees")
+                .replace("摘要=", "摘要=Abstract")
+                .replace("关键词=", "关键词=trees；graphs");
+        String matched = PreprintDesk.save(notebook, "paper", 1, root, profile, form);
+        assertTrue(matched.contains("待补充") && matched.contains("结构检查未发现"), matched);
+        assertFalse(matched.contains("逐字对照"));
+        String changed = PreprintDesk.template(notebook, "paper", 1, root, profile).replace("graphs", "cycles");
+        String warning = PreprintDesk.save(notebook, "paper", 1, root, profile, changed);
+        assertTrue(warning.contains("文档属性"), warning);
+        assertFalse(warning.contains("cycles"));
+    }
+
+    @Test
     void reportsOnlyCategoriesWhenReviewCommentsAndUnconfirmedNamesArePresent() throws Exception {
         var bytes = pdf(true);
         var notebook = archive(bytes);

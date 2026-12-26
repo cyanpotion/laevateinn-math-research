@@ -190,6 +190,108 @@ class PublicationJournalTest {
     }
 
     @Test
+    void onlyTheOriginalDraftOrRecordMayBeCheckedAfterAnAmbiguousAttempt() throws IOException {
+        for (Stage stage : Stage.values()) {
+            reopen().checkpoint(receipt(stage));
+            IOException blocked = assertThrows(IOException.class, () ->
+                    reopen().publish(DIGEST, ignored -> fail("A prior release exists")));
+            String action = switch (stage) {
+                case CREATING -> "查找草稿";
+                case DRAFT, UPLOADED -> "原草稿";
+                case PUBLISHING -> "只查询";
+                case PENDING, VERIFIED -> "DOI";
+            };
+            assertTrue(blocked.getMessage().contains(action));
+        }
+    }
+
+    @Test
+    void unknownStateAndCoercedIdsCannotBeUsedEvenForRemoteReads() throws IOException {
+        reopen().checkpoint(receipt(Stage.CREATING));
+        reopen().checkpoint(receipt(Stage.DRAFT));
+        Path journal = file();
+        String valid = Files.readString(journal);
+        for (String damaged : List.of(valid.replace("DRAFT", "UNKNOWN"),
+                valid.replace("\"depositId\":71", "\"depositId\":71.9"),
+                valid.replace("\"depositId\":71", "\"depositId\":\"71\""),
+                valid.replace("\"depositId\":0", "\"depositId\":null"))) {
+            assertNotEquals(valid, damaged);
+            Files.writeString(journal, damaged);
+            assertThrows(IOException.class, () -> reopen().verifyPublic(DIGEST, id -> fail("Untrusted ID")));
+            IOException error = assertThrows(IOException.class, () ->
+                    reopen().publish(DIGEST, ignored -> fail("Unknown publication result")));
+            assertTrue(error.getMessage().contains("勿重复"));
+            assertEquals(damaged, Files.readString(journal));
+        }
+    }
+
+    @Test
+    void missingPreviouslyObservedReservationIsNotANewEdition() throws IOException {
+        var writer = reopen();
+        writer.checkpoint(receipt(Stage.CREATING));
+        var reader = reopen();
+        assertEquals(Recovery.LOCATE_DRAFT, reader.recovery());
+        Files.move(file(), directory.resolve("moved"));
+        for (var journal : List.of(reader, writer)) {
+            assertThrows(IOException.class, journal::recovery);
+            assertThrows(IOException.class, () -> journal.publish(DIGEST, ignored -> fail("Lost journal")));
+        }
+    }
+
+    @Test
+    void movedProfileCannotRedirectAReservationBetweenReviewAndCreation() throws IOException {
+        Path active = Files.createDirectory(directory.resolve("current"));
+        var pending = new PublicationJournal(active, ACCOUNT, Site.SANDBOX, PAPER, VERSION, DIGEST);
+        assertEquals(Recovery.CONFIRM_NEW, pending.recovery());
+        assertThrows(IOException.class, () -> pending.publish(DIGEST, save -> {
+            // Simulate a profile migration while the user is confirming the preview.
+            Files.move(active, directory.resolve("original"));
+            Files.createDirectory(active);
+            save.accept(receipt(Stage.CREATING));
+            return fail("Never create a remote draft under the replacement profile");
+        }));
+        assertThrows(IOException.class, pending::recovery);
+        try (var files = Files.list(active)) {
+            assertTrue(files.findAny().isEmpty());
+        }
+    }
+
+    @Test
+    void sharedJournalCannotLeakLaterCheckpointsToAnotherFolder() throws IOException {
+        var journal = reopen();
+        journal.checkpoint(receipt(Stage.CREATING));
+        Path original = file();
+        byte[] before = Files.readAllBytes(original);
+        Path copy = Files.createLink(directory.resolve("shared-copy"), original);
+        assertThrows(IOException.class, journal::history);
+        assertThrows(IOException.class, () -> journal.checkpoint(receipt(Stage.DRAFT)));
+        assertArrayEquals(before, Files.readAllBytes(copy));
+        Files.delete(copy);
+        assertEquals(Recovery.LOCATE_DRAFT, reopen().recovery());
+    }
+
+    @Test
+    void redirectedParentCannotCreateAnOutsideJournal() throws Exception {
+        Path outside = Files.createDirectory(directory.resolve("other-profile"));
+        Path alias = directory.resolve("current");
+        if (java.io.File.separatorChar == '\\') {
+            var child = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                    alias.toString(), outside.toString()).start();
+            assertEquals(0, child.waitFor());
+        } else {
+            Files.createSymbolicLink(alias, outside);
+        }
+        try {
+            var failure = assertThrows(IOException.class, () -> new PublicationJournal(
+                    alias.resolve("publications"), ACCOUNT, Site.SANDBOX, PAPER, VERSION, DIGEST));
+            assertFalse(failure.toString().contains(directory.toString()));
+            assertTrue(Files.notExists(outside.resolve("publications")));
+        } finally {
+            Files.delete(alias);
+        }
+    }
+
+    @Test
     void concurrentClientsCanReserveAnEditionOnlyOnce() throws Exception {
         CountDownLatch ready = new CountDownLatch(2);
         AtomicInteger requests = new AtomicInteger();

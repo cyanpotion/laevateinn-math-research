@@ -76,6 +76,34 @@ class ReleaseMetadataTest {
     }
 
     @Test
+    void multipleAffiliationsStayWithTheRightAuthorInTheOriginalOrder() {
+        var draft = ReleaseMetadata.parse(SAMPLE.replace("Test Institute", "North Lab ； South Institute")
+                .replace("Sample, Bob", "Sample, Bob|East Lab"));
+        var people = draft.metadata().orElseThrow().authors();
+        assertEquals("North Lab; South Institute", people.getFirst().affiliation());
+        assertEquals("East Lab", people.getLast().affiliation());
+        assertEquals("", people.getLast().orcid());
+        assertEquals(people, ReleaseMetadata.parse(draft.form()).authors());
+        assertTrue(draft.summary().contains("2 位填写单位，1 位填写 ORCID"));
+        assertFalse(draft.summary().contains("North Lab"));
+    }
+
+    @Test
+    void authorErrorsLocateTheProblemWithoutReturningIdentifiersOrAffiliations() {
+        for (String field : List.of("Example, Bob|Lab|0000-0002-1694-2330", "Example, Bob|Lab|0000-0002-1694-233X",
+                "Example, Bob|0000-0002-1694-233X", "Example, Bob|One Lab;;Other Lab", "Bob|Lab")) {
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> ReleaseMetadata.parse(SAMPLE.replace("Sample, Bob", field)));
+            assertTrue(error.getMessage().contains("第 2 位作者"));
+            assertFalse(error.getMessage().contains("Bob"));
+            assertFalse(error.getMessage().contains("0000"));
+            assertFalse(error.getMessage().contains("Lab"));
+            if (field.contains("0000")) assertTrue(error.getMessage().contains("ORCID"));
+            if (field.contains("Lab|0000-0002-1694-233X")) assertTrue(error.getMessage().contains("第 1 位作者"));
+        }
+    }
+
+    @Test
     void likelySecretsAndPrivateContactNeverAppearInDiagnostics() {
         for (String secret : List.of("person@example.invalid", "person＠example.invalid", "api_key=test",
                 "access_token=test", "Bearer sample", "F:\\test\\notes", "x".repeat(60), "密码：fake")) {
