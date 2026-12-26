@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
@@ -25,13 +25,31 @@ function shuffle() {
   return slots;
 }
 
-// Each worker has its own process.env for the game, Git and the stdio MCP adapter.
-async function launch(directory, tag, test) {
+async function prepareGame(home) {
+  await mkdir(home, { recursive: true });
+  await cp(resolve(root, 'src', moduleName, 'math_research_public'), resolve(home, 'math_research_public'), { recursive: true });
+}
+
+// Each worker launches the game and its MCP adapter together, before starting any other client.
+async function launch(directory, tag, test, { home = resolve(directory, 'game'), saves = 0 } = {}) {
   const start = performance.now();
-  const session = resolve(directory, tag + '-session.json');
+  const profile = resolve(directory, 'profile');
+  const temp = resolve(directory, 'tmp');
+  const user = resolve(directory, 'user');
+  const cache = resolve(directory, 'fontcache');
+  for (const path of [profile, temp, user, cache]) await mkdir(path, { recursive: true });
+  Object.assign(process.env, {
+    TEMP: temp, TMP: temp, TMPDIR: temp, HOME: user, USERPROFILE: user, CODEX_HOME: resolve(user, '.codex'),
+    JAVA_TOOL_OPTIONS: ['java.io.tmpdir=' + temp, 'user.home=' + user, 'pdfbox.fontcache=' + cache]
+      .map(property => '"-D' + property + '"').join(' '),
+  });
+  for (const key of ['_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete process.env[key];
+  // DesktopPaths requires both the game and the private profile below the session's parent.
+  // Shared writers use separate descriptors at the shared run root, never in each other's profile.
+  const session = resolve(dirname(home), basename(directory) + '-' + tag + '-session.json');
   const classPath = runtimeClassPath(moduleName, 'engine-mcp', 'base');
   const engine = spawnRuntimeJava(['-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
-    '--headless', '--session', session, '--home', resolve(directory, 'game'), '--profile', resolve(directory, 'profile')],
+    '--headless', '--session', session, '--home', home, '--profile', profile],
     { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(done => engine.once('close', done));
   let client, clientClosed, log = '';
@@ -54,7 +72,7 @@ async function launch(directory, tag, test) {
     await test(client, state);
     const events = (await client.tool('engine_events')).structuredContent.data;
     await saveJson(resolve(directory, tag + '-events.json'), events);
-    assert.equal(events.filter(event => event.command === 'save_draft').length, tag === 'create' ? count * 2 : 0);
+    assert.equal(events.filter(event => event.command === 'save_draft').length, saves);
     assert.ok(events.every(event => event.result.ok && event.arguments.id !== 'folder'));
     const finished = Date.now();
     await client.command('quit');
@@ -73,17 +91,7 @@ async function room({ name, directory }) {
   const start = performance.now();
   const home = resolve(directory, 'game');
   const profile = resolve(directory, 'profile');
-  const temp = resolve(directory, 'tmp');
-  const user = resolve(directory, 'user');
-  const cache = resolve(directory, 'fontcache');
-  for (const path of [home, profile, temp, user, cache]) await mkdir(path, { recursive: true });
-  await cp(resolve(root, 'src', moduleName, 'math_research_public'), resolve(home, 'math_research_public'), { recursive: true });
-  Object.assign(process.env, {
-    TEMP: temp, TMP: temp, TMPDIR: temp, HOME: user, USERPROFILE: user, CODEX_HOME: resolve(user, '.codex'),
-    JAVA_TOOL_OPTIONS: ['java.io.tmpdir=' + temp, 'user.home=' + user, 'pdfbox.fontcache=' + cache]
-      .map(property => '"-D' + property + '"').join(' '),
-  });
-  for (const key of ['_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete process.env[key];
+  await prepareGame(home);
 
   const orders = [shuffle(), shuffle(), shuffle()];
   const poolFile = resolve(profile, 'topics/pool.json');
@@ -179,7 +187,7 @@ async function room({ name, directory }) {
     await client.screenshot(resolve(directory, restart ? 'latest.png' : 'left-on-old-edition.png'));
   }
 
-  summary.create = await launch(directory, 'create', (client, state) => exercise(client, state, false));
+  summary.create = await launch(directory, 'create', (client, state) => exercise(client, state, false), { saves: count * 2 });
   summary.restart = await launch(directory, 'restart', (client, state) => exercise(client, state, true));
   summary.ids = cards.map(card => card.paperId);
   const shelf = resolve(home, 'researches');
@@ -208,6 +216,94 @@ async function room({ name, directory }) {
   return summary;
 }
 
+// One new test installation, two private profiles and two overlapping JVMs editing the same paper.
+async function sharedCollection(directory) {
+  const home = resolve(directory, 'game');
+  const aDir = resolve(directory, 'A'), bDir = resolve(directory, 'B');
+  await prepareGame(home);
+  const drafts = [
+    'A: The first three rows have one, two and three seats.',
+    'A: The first three rows have 1 + 2 + 3 = 6 seats.',
+    'B: The first three rows have 6 seats. Adding the fourth gives 10.',
+  ];
+  const summary = {};
+  async function verifyDesk(client, edition) {
+    const state = await client.state();
+    assert.equal(state.screen, 'DESK');
+    assert.equal(state.kind, 'NOTES');
+    assert.equal(state.papers, 1);
+    assert.equal(state.edition, edition);
+    assert.equal(state.versions, edition);
+    assert.equal(state.busy, false);
+    assert.equal(state.shellEnabled, false);
+  }
+  async function reopen(client, edition) {
+    await client.command('press', { id: 'library' });
+    assert.equal((await client.state()).screen, 'LIBRARY');
+    await client.command('press', { id: 'book_0' });
+    await verifyDesk(client, edition);
+  }
+  async function save(client, edition) {
+    await client.command('save_draft', { title, body: drafts[edition - 1] });
+    await verifyDesk(client, edition);
+  }
+
+  summary.a = await launch(aDir, 'writer', async (a, state) => {
+    assert.equal(state.papers, 0);
+    assert.equal(state.cards, 0);
+    await a.command('press', { id: 'pool' });
+    await a.command('add_topic', { title: '共享座位表', question: '前四排分别有一至四个座位，共有多少座位？' });
+    await a.command('press', { id: 'start' });
+    await save(a, 1);
+    const pool = await readJson(resolve(aDir, 'profile/topics/pool.json'));
+    summary.paperId = pool.cards[0].paperId;
+    const paper = resolve(home, 'researches', 'paper-' + summary.paperId);
+    const snapshot = () => Promise.all(['paper.json', 'manuscript/main.tex', 'manuscript/main.pdf', '.git/logs/HEAD']
+      .map(path => readFile(resolve(paper, path))));
+
+    summary.b = await launch(bDir, 'writer', async (b, other) => {
+      assert.equal(other.cards, 0, 'The two editors must have separate profiles');
+      assert.equal(other.papers, 1);
+      await reopen(b, 1);
+      await verifyDesk(a, 1);
+      await save(a, 2);
+      await verifyDesk(b, 1);
+      const before = await snapshot();
+      await assert.rejects(b.command('save_draft', { title, body: 'B: Discard this stale edit.' }),
+        /Research room action unavailable/);
+      assert.deepEqual(await snapshot(), before, 'The rejected save changed the paper or Git history');
+      assert.deepEqual((await readdir(resolve(paper, 'editions'))).sort(), ['v001', 'v002']);
+      await b.screenshot(resolve(bDir, 'stale-rejected.png'));
+      await reopen(b, 2);
+      await save(b, 3);
+    }, { home, saves: 1 });
+    await reopen(a, 3);
+  }, { home, saves: 2 });
+
+  assert.notEqual(summary.a.pid, summary.b.pid);
+  summary.restart = await launch(aDir, 'restart', async (client, state) => {
+    assert.equal(state.cards, 1);
+    await reopen(client, 3);
+    await client.screenshot(resolve(aDir, 'reloaded-v3.png'));
+    const paper = resolve(home, 'researches', 'paper-' + summary.paperId);
+    const manifest = await readJson(resolve(paper, 'paper.json'));
+    assert.equal(manifest.paper_id, summary.paperId);
+    assert.deepEqual(manifest.versions.map(version => version.number), [1, 2, 3]);
+    for (const [i, body] of drafts.entries()) {
+      const archive = resolve(paper, 'editions/v00' + (i + 1));
+      const source = await readFile(resolve(archive, 'main.tex'), 'utf8');
+      assert.ok(source.includes(body), 'Wrong source for shared edition ' + (i + 1));
+      const pdf = await readFile(resolve(archive, 'main.pdf'));
+      assert.equal(pdf.toString('ascii', 0, 5), '%PDF-');
+      if (i === drafts.length - 1) {
+        assert.equal(await readFile(resolve(paper, 'manuscript/main.tex'), 'utf8'), source);
+        assert.ok(pdf.equals(await readFile(resolve(paper, 'manuscript/main.pdf'))));
+      }
+    }
+  }, { home });
+  return summary;
+}
+
 if (isMainThread) {
   const { values } = parseArgs({ options: { 'artifacts-dir': { type: 'string' } } });
   const target = resolve(values['artifacts-dir'] ?? 'F:/cp-audit-tmp');
@@ -228,8 +324,9 @@ if (isMainThread) {
   const overlap = stage => Math.min(...rooms.map(room => room[stage].finished)) - Math.max(...rooms.map(room => room[stage].ready));
   const overlapMs = overlap('create');
   assert.ok(overlapMs > 0, 'The two live workloads must overlap');
+  const shared = await sharedCollection(resolve(artifacts, 'shared'));
   const report = { runtime: 'headless', papersPerRoom: count, overlapMs, restartOverlapMs: overlap('restart'),
-    elapsedMs: elapsed(start), rooms };
+    elapsedMs: elapsed(start), rooms, shared };
   await saveJson(resolve(artifacts, 'report.json'), report);
   if (rooms.some(room => room.sameTitleRejected)) {
     console.warn('Pool rejected same-title cards with distinct questions. Added row numbers to those card labels.');
