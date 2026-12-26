@@ -17,6 +17,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.stream.Collectors;
 
 /** Launches the native app-server directly. Never source a login shell or a user's Codex profile. */
 final class CodexProcess {
@@ -26,7 +27,9 @@ final class CodexProcess {
             "shell_tool", "unified_exec", "shell_snapshot", "shell_snapshot_v2", "code_mode",
             "js_repl", "apply_patch_freeform", "view_image", "web_search", "apps", "plugins", "hooks",
             "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "memories", "image_generation",
-            "remote_control", "remote_plugin", "skill_mcp_dependency_install");
+            "remote_control", "remote_plugin", "skill_mcp_dependency_install", "goals");
+    // The native release otherwise injects its bundled skill catalogue, including the absolute home path.
+    private static final List<String> BUNDLED_SKILLS = List.of("imagegen", "openai-docs", "skill-creator", "skill-installer");
 
     private CodexProcess() {
     }
@@ -72,6 +75,8 @@ final class CodexProcess {
         for (String feature : DISABLED) {
             command.addAll(List.of("-c", "features." + feature + "=false"));
         }
+        command.addAll(List.of("-c", BUNDLED_SKILLS.stream().map(name -> "{name='" + name + "',enabled=false}")
+                .collect(Collectors.joining(",", "skills.config=[", "]"))));
         var builder = new ProcessBuilder(command).directory(work.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         Map<String, String> env = builder.environment();
         String systemRoot = env.get("SystemRoot");
@@ -211,7 +216,8 @@ final class CodexProcess {
                 || !"read-only".equals(config.path("sandbox_mode").textValue())
                 || !"never".equals(config.path("approval_policy").textValue())
                 || !"disabled".equals(config.path("web_search").textValue())
-                || !isFalse(config.path("allow_login_shell")) || !config.path("mcp_servers").isObject()
+                || !isFalse(config.path("allow_login_shell")) || !isFalse(config.path("include_environment_context"))
+                || !bundledSkillsDisabled(config.at("/skills/config")) || !config.path("mcp_servers").isObject()
                 || !config.path("mcp_servers").isEmpty() || !config.path("plugins").isEmpty()
                 || !config.path("hooks").isEmpty() || !config.path("notify").isEmpty()
                 || DISABLED.stream().anyMatch(key -> !isFalse(config.path("features").path(key)))) {
@@ -231,5 +237,14 @@ final class CodexProcess {
 
     private static boolean isFalse(JsonNode node) {
         return node.isBoolean() && !node.booleanValue();
+    }
+
+    private static boolean bundledSkillsDisabled(JsonNode entries) {
+        if (!entries.isArray() || entries.size() != BUNDLED_SKILLS.size()) return false;
+        var remaining = new HashSet<>(BUNDLED_SKILLS);
+        for (var entry : entries) {
+            if (!remaining.remove(entry.path("name").textValue()) || !isFalse(entry.path("enabled"))) return false;
+        }
+        return remaining.isEmpty();
     }
 }

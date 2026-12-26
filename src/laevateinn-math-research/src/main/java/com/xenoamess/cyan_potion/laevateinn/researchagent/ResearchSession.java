@@ -23,6 +23,7 @@ interface ResearchSession extends AutoCloseable {
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
     boolean authorized();
     void startThread(String model) throws IOException;
+    void startRoundThread(String model, String instructions) throws IOException;
     void startTurn(String text, String effort) throws IOException;
     CodexAppServer.Completion awaitCompletion(Duration timeout, Consumer<String> delta) throws IOException;
     void steer(String text) throws IOException;
@@ -67,6 +68,10 @@ interface ResearchSession extends AutoCloseable {
 
         @Override public void startThread(String model) throws IOException {
             server.startThread(model);
+        }
+
+        @Override public void startRoundThread(String model, String instructions) throws IOException {
+            server.startRoundThread(model, instructions);
         }
 
         @Override public void startTurn(String text, String effort) throws IOException {

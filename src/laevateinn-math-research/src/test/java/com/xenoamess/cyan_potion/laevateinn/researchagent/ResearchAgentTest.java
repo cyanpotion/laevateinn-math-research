@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -202,6 +203,62 @@ class ResearchAgentTest {
             var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
             assertInstanceOf(InterruptedException.class, failure.getCause());
             assertEquals(List.of("thread:chosen", "turn:high", "await", "closed"), session.events);
+        }
+    }
+
+    @Test void isolatedRoundKeepsApprovedRolesSeparateAndReturnsOnlyTheExactFinalPayload() throws Exception {
+        var message = new ResearchInstructions.Message("  独立复核\n只返回 JSON。\n", "  Synthetic lemma.\n");
+        String raw = " \n{\"status\":\"incomplete\",\"data\":{}}\n";
+        session.result = new Completion("completed", raw);
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            for (var invalid : List.of(new ResearchInstructions.Message("", "input"),
+                    new ResearchInstructions.Message("instructions", " "))) {
+                assertThrows(IllegalArgumentException.class, () -> agent.executeRound(invalid, LIMIT, IGNORE));
+            }
+            assertFalse(Files.exists(state));
+            var preview = new StringBuilder();
+            var pending = pool.submit(() -> agent.executeRound(message, LIMIT, preview::append));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            assertEquals(message.instructions(), session.instructions);
+            assertEquals(message.input(), session.input);
+            assertEquals("preview", preview.toString());
+            agent.steer("clarify the lemma");
+            session.finish.countDown();
+            assertEquals(raw, pending.get(5, TimeUnit.SECONDS));
+            assertEquals(List.of("round:chosen", "turn:xhigh", "await", "steer:clarify the lemma", "closed"),
+                    session.events);
+            assertThrows(IOException.class, () -> agent.executeRound(message, LIMIT, IGNORE));
+            assertThrows(IOException.class, () -> agent.run(1, "other", LIMIT, IGNORE));
+        }
+        var next = new Stub();
+        try (var duplicate = bind(request, next)) {
+            assertThrows(IOException.class, () -> duplicate.executeRound(message, LIMIT, IGNORE));
+            assertEquals(0, next.opens);
+        }
+    }
+
+    @Test void automaticRoundDiscardsLateTextAfterCancellationDeadlineOrLossOfGrant() throws Exception {
+        var message = new ResearchInstructions.Message("role", "input");
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var preview = new StringBuilder();
+            var pending = pool.submit(() -> agent.executeRound(message, LIMIT, preview::append));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            agent.cancel();
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals("preview", preview.toString());
+            assertEquals(List.of("round:chosen", "turn:xhigh", "await", "interrupt", "closed"), session.events);
+        }
+        var late = new Stub();
+        late.fail = "late";
+        try (var agent = bind(UUID.randomUUID(), late)) {
+            assertThrows(IOException.class, () -> agent.executeRound(message, Duration.ofNanos(1), part -> fail()));
+        }
+        var revoked = new Stub();
+        try (var agent = bind(UUID.randomUUID(), revoked)) {
+            assertThrows(IOException.class, () -> agent.executeRound(message, LIMIT, part -> revoked.allowed = false));
         }
     }
 
@@ -419,6 +476,7 @@ class ResearchAgentTest {
         int opens, released;
         Path directory;
         String input;
+        String instructions;
         String fail = "";
         boolean waiting;
         volatile boolean allowed = true;
@@ -427,6 +485,10 @@ class ResearchAgentTest {
 
         @Override public boolean authorized() { return allowed; }
         @Override public void startThread(String model) { events.add("thread:" + model); }
+        @Override public void startRoundThread(String model, String base) {
+            events.add("round:" + model);
+            instructions = base;
+        }
         @Override public void steer(String text) throws IOException {
             events.add("steer:" + text);
             if (fail.equals("blocked-steer")) {

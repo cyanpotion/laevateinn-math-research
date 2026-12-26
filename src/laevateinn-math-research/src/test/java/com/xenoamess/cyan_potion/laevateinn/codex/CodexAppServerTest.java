@@ -98,6 +98,45 @@ class CodexAppServerTest {
     }
 
     @Test
+    void isolatedRoundRequiresEphemeralThreadWithoutMixingInputIntoBaseInstructions(@TempDir Path root)
+            throws IOException {
+        for (boolean ephemeral : List.of(false, true)) {
+            var wire = new FakeProcess();
+            try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+                wire.send(JSON.writeValueAsString(Map.of("id", 1, "result", Map.of(
+                        "thread", Map.of("id", "T", "ephemeral", ephemeral), "model", "chosen",
+                        "modelProvider", CodexProcess.PROVIDER, "cwd", root.toString(),
+                        "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n");
+                if (!ephemeral) {
+                    assertThrows(IOException.class, () -> server.startRoundThread("chosen", "instructions"));
+                    assertFalse(wire.isAlive());
+                    continue;
+                }
+                String instructions = "  Approved rules\n第二行\n";
+                String paper = "\n  Synthetic draft.\n";
+                assertEquals("T", server.startRoundThread("chosen", instructions));
+                var thread = wire.sent(0);
+                assertEquals("thread/start", thread.path("method").textValue());
+                assertEquals(instructions, thread.at("/params/baseInstructions").textValue());
+                assertTrue(thread.at("/params/ephemeral").booleanValue());
+                assertEquals("read-only", thread.at("/params/sandbox").textValue());
+                assertEquals("never", thread.at("/params/approvalPolicy").textValue());
+                assertFalse(thread.toString().contains("Synthetic draft"));
+                wire.send("{\"id\":2,\"result\":{\"turn\":{\"id\":\"A\"}}}\n");
+                server.startTurn(paper, "high");
+                var turn = wire.sent(1);
+                assertEquals("turn/start", turn.path("method").textValue());
+                assertEquals(1, turn.at("/params/input").size());
+                assertEquals(paper, turn.at("/params/input/0/text").textValue());
+                assertEquals("high", turn.at("/params/effort").textValue());
+                assertEquals("readOnly", turn.at("/params/sandboxPolicy/type").textValue());
+                assertFalse(turn.at("/params/sandboxPolicy/networkAccess").asBoolean(true));
+                assertFalse(turn.toString().contains("Approved rules"));
+            }
+        }
+    }
+
+    @Test
     void steersFiltersOtherTurnsAndDeniesRequestsDuringStreaming(@TempDir Path root) throws IOException {
         var wire = new FakeProcess();
         try (var server = new CodexAppServer(new CodexStdio(wire), root)) {

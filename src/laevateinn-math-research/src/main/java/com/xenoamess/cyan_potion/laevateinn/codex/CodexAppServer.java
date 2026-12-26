@@ -76,15 +76,21 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Start a thread for the explicitly selected model and return its persistent ID. */
     public String startThread(String model) throws IOException {
-        return thread(null, model);
+        return thread(null, model, null);
+    }
+
+    /** One isolated role with its own instructions. The model must never inherit another role's thread. */
+    public String startRoundThread(String model, String instructions) throws IOException {
+        if (instructions == null || instructions.isBlank()) throw new IllegalArgumentException("Empty instructions");
+        return thread(null, model, instructions);
     }
 
     /** Resume only an application-owned thread previously saved under this registration. */
     public String resumeThread(String id, String model) throws IOException {
-        return thread(Objects.requireNonNull(id), model);
+        return thread(Objects.requireNonNull(id), model, null);
     }
 
-    private synchronized String thread(String resumeId, String model) throws IOException {
+    private synchronized String thread(String resumeId, String model, String instructions) throws IOException {
         if (threadId != null) {
             throw new IllegalStateException("A conversation is already open");
         }
@@ -93,6 +99,11 @@ public final class CodexAppServer implements AutoCloseable {
         if (resumeId != null) {
             params.put("threadId", resumeId);
             params.put("excludeTurns", true);
+        } else if (instructions != null) {
+            params.put("baseInstructions", instructions);
+            params.put("ephemeral", true);
+            // Avoid a second generated developer message. The native sandbox policy remains enforced and checked.
+            params.put("config", Map.of("include_permissions_instructions", false));
         }
         JsonNode result = rpc.request(resumeId == null ? "thread/start" : "thread/resume", params);
         try {
@@ -101,6 +112,7 @@ public final class CodexAppServer implements AutoCloseable {
             // The read-only policy defaults to false only when this field is omitted.
             JsonNode network = sandbox.path("networkAccess");
             if ((resumeId != null && !resumeId.equals(id)) || !model.equals(required(result, "model"))
+                    || (instructions != null && !result.at("/thread/ephemeral").booleanValue())
                     || !CodexProcess.PROVIDER.equals(required(result, "modelProvider"))
                     || !work.equals(responsePath(result, "cwd")) || !"never".equals(required(result, "approvalPolicy"))
                     || !"readOnly".equals(required(sandbox, "type"))

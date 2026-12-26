@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
@@ -91,10 +92,28 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
-        if (step < 1 || step > 7 || questionAndApprovedDraft == null || questionAndApprovedDraft.isBlank()
-                || timeout == null || !timeout.isPositive() || timeout.compareTo(Duration.ofNanos(Long.MAX_VALUE)) > 0
-                || delta == null) {
-            throw new IllegalArgumentException("请提供第 1 至 7 步的问题、正数时限和回复接收器。");
+        if (step < 1 || step > 7) throw new IllegalArgumentException("请选择第 1 至 7 步。");
+        return submit(step, null, questionAndApprovedDraft, timeout, delta);
+    }
+
+    /**
+     * Execute one already approved, role-specific message in a new read-only thread without search.
+     * The caller binds its own rule revision and checks the unmodified final text. Streamed text is preview only.
+     * Use a separate agent and request ID for each independent reviewer.
+     */
+    public String executeRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
+            throws IOException, InterruptedException {
+        if (message == null || message.instructions() == null || message.instructions().isBlank()) {
+            throw new IllegalArgumentException("请提供已核对的本轮研究指令。");
+        }
+        return submit(0, message.instructions(), message.input(), timeout, delta);
+    }
+
+    private String submit(int discussionStep, String instructions, String input, Duration timeout, Consumer<String> delta)
+            throws IOException, InterruptedException {
+        if (input == null || input.isBlank() || timeout == null || !timeout.isPositive()
+                || timeout.compareTo(Duration.ofNanos(Long.MAX_VALUE)) > 0 || delta == null) {
+            throw new IllegalArgumentException("请提供研究资料、正数时限和回复接收器。");
         }
         synchronized (this) {
             if (stage != Stage.NEW) {
@@ -107,11 +126,12 @@ public final class ResearchAgent implements AutoCloseable {
         ResearchSession completed;
         try {
             checkOpen();
-            var round = ResearchPrompt.prepareRound(rules, step, false);
-            var prompt = round.prompt();
-            String text = prompt.instructions() + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n"
-                    + questionAndApprovedDraft;
-            var result = execute(claimDirectory(), text, timeout, delta);
+            // Only interactive discussions need the local prompt. Automatic rounds already include their
+            // own approved rules, and adding coordinator material here would contaminate a blind review.
+            var discussion = instructions == null ? ResearchPrompt.prepareRound(rules, discussionStep, false) : null;
+            String text = discussion == null ? input : discussion.prompt().instructions()
+                    + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n" + input;
+            var result = execute(claimDirectory(), instructions, text, timeout, delta);
             checkOpen();
             if (expired()) throw timeout();
             synchronized (controls) {
@@ -133,9 +153,12 @@ public final class ResearchAgent implements AutoCloseable {
                 if (!result.successful() || result.text() == null || result.text().isBlank()) {
                     throw new IOException("Codex 未返回完整答复，未采用预览文字。");
                 }
-                proposal = "Codex 只读讨论 · 本轮未联网检索\n" + prompt.header() + result.text();
+                proposal = result.text();
             }
-            proposal = round.revisionNotice(rules) + proposal;
+            if (discussion != null) {
+                proposal = discussion.revisionNotice(rules) + "Codex 只读讨论 · 本轮未联网检索\n"
+                        + discussion.prompt().header() + proposal;
+            }
         } finally {
             shutdown();
         }
@@ -167,7 +190,8 @@ public final class ResearchAgent implements AutoCloseable {
         }
     }
 
-    private CodexAppServer.Completion execute(Path directory, String text, Duration timeout, Consumer<String> delta)
+    private CodexAppServer.Completion execute(Path directory, String instructions, String text, Duration timeout,
+                                              Consumer<String> delta)
             throws IOException, InterruptedException {
         boolean attempted = false;
         try {
@@ -182,7 +206,8 @@ public final class ResearchAgent implements AutoCloseable {
             }
             checkOpen();
             requireGrant(opened);
-            opened.startThread(model);
+            if (instructions == null) opened.startThread(model);
+            else opened.startRoundThread(model, instructions);
             checkOpen();
             requireGrant(opened);
             attempted = true;
