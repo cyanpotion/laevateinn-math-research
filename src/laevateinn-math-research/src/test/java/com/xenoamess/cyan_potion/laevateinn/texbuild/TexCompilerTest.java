@@ -1,11 +1,17 @@
 package com.xenoamess.cyan_potion.laevateinn.texbuild;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationText;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -126,13 +132,63 @@ class TexCompilerTest {
         }
     }
 
+    @Test void normalizesKnownTeXLiveInfoWithoutCreatingPreviousRevisions() throws IOException {
+        try (var doc = new PDDocument()) {
+            doc.addPage(new PDPage());
+            doc.addPage(new PDPage());
+            var info = doc.getDocumentInformation();
+            info.setCreator("TeX");
+            info.setProducer("pdfTeX-1.40.26");
+            info.setTrapped("False");
+            info.setCustomMetadataValue("PTEX.Fullbanner", "This is pdfTeX, Version 3.141592653-2.6-1.40.26 "
+                    + "(TeX Live 2024/Debian) kpathsea version 6.4.0");
+            var out = new ByteArrayOutputStream();
+            doc.save(out);
+            byte[] raw = out.toByteArray();
+            assertTrue(PdfDisclosure.inspect(raw, List.of(), "", "", List.of()).contains(PdfDisclosure.Risk.PROPERTIES));
+            byte[] result = CompiledPdf.finish(raw);
+            assertTrue(PdfDisclosure.inspect(result, List.of(), "", "", List.of()).isEmpty());
+            try (var clean = Loader.loadPDF(result)) {
+                assertEquals(2, clean.getNumberOfPages());
+                assertFalse(clean.getDocument().getTrailer().containsKey(COSName.PREV));
+                assertFalse(clean.getDocument().getTrailer().containsKey(COSName.INFO));
+            }
+        }
+    }
+
+    @Test void removingDefaultPropertiesCannotHideReviewNotesOrUndeclaredAuthors() throws IOException {
+        for (String field : List.of("Author", "Creator", "Reviewer", "Annotation", "PTEX.Fullbanner")) {
+            try (var doc = new PDDocument()) {
+                doc.addPage(new PDPage());
+                var info = doc.getDocumentInformation();
+                info.setProducer("MiKTeX pdfTeX-1.40.25");
+                info.setCreator("TeX");
+                String privateName = "unapproved@example.invalid";
+                if (field.equals("Annotation")) {
+                    var note = new PDAnnotationText();
+                    note.setContents(privateName);
+                    doc.getPage(0).getAnnotations().add(note);
+                } else {
+                    info.setCustomMetadataValue(field, "This is MiKTeX-pdfTeX " + privateName);
+                }
+                var out = new ByteArrayOutputStream();
+                doc.save(out);
+                var error = assertThrows(IOException.class, () -> CompiledPdf.finish(out.toByteArray()));
+                assertFalse(error.getMessage().contains(privateName));
+            }
+        }
+    }
+
     @Test void compilesInstalledTemplateIntoReadablePdfWithMatchingHashes() throws Exception {
         assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
         String source = ArticleSource.write(TITLE, BODY);
         var result = TexCompiler.compile(TITLE, BODY, source);
         byte[] pdf = result.pdf();
+        assertTrue(PdfDisclosure.inspect(pdf, List.of("Example, Ada"), TITLE, "", List.of()).isEmpty());
         try (var document = Loader.loadPDF(pdf)) {
             assertEquals(1, document.getNumberOfPages());
+            assertFalse(document.getDocument().getTrailer().containsKey(COSName.PREV));
+            assertFalse(document.getDocument().getTrailer().containsKey(COSName.INFO));
             var text = new PDFTextStripper().getText(document);
             assertTrue(text.contains(TITLE));
             assertTrue(text.contains("Proof"));

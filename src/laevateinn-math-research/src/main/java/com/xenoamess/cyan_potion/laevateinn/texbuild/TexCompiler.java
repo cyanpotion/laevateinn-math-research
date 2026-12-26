@@ -115,7 +115,7 @@ public final class TexCompiler {
             }
         }
         verifyBuild(work, installation);
-        byte[] pdf = PaperPdf.readValidated(work.resolve("main.pdf"));
+        byte[] pdf = CompiledPdf.finish(PaperPdf.readValidated(work.resolve("main.pdf")));
         int pages = PaperPdf.preview(pdf, 0, 128).pageCount();
         if (Thread.interrupted()) throw new InterruptedException();
         String log = "engine=" + installation.name() + "\nshellEscape=disabled\nsourceSha256=" + sha256(bytes)
