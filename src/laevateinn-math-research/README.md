@@ -15,6 +15,7 @@
 | 设置权限、导入已有论文、直接改 LaTeX、参加多智能体圆桌、查看失败档案 | [研究桌上的共同写作](docs/research-desk.md) |
 | 看书、取文件、搬家、恢复旧稿，以及每篇论文独立的本地 Git | [书架与本地论文库](docs/library.md) |
 | 为目标期刊生成投稿包、登记在投进展、自动返修与统计录用情况 | [投稿与返修](docs/submission.md) |
+| 选刊费用限制、累计发表支出、引用与 h-index、年度报告和回忆录 | [学术生涯档案](docs/career.md) |
 | 预先填写自己的 Zenodo API Key，选好论文版本后一键公开预印本 | [Zenodo 发布](docs/zenodo.md) |
 | 玩家自己的英文署名、Title、机构、通信地址、ORCID 与匿名稿 | [身份卡与署名](docs/identity.md) |
 | 博士的 Live2D 互动、作息、私人信箱、本地语音、长期记忆、百篇纪念和研究室装修 | [博士和研究室](docs/companion.md) |

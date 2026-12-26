@@ -36,7 +36,7 @@
 | --- | --- | --- |
 | 0 选题 | `R/TOPIC_REVIEW.md`、`R/TOPIC_SELECTION.md`、`R/Research_Scouting_Index.md`、`R/JOURNAL_POOL.md`、`papers/INDEX.md`、`analysis/review_topics.py` | 对照本地论文清单、在写目标和历史池。查旧批次候选、证据、落选原因与复评条件。用原工具生成并核对批次报告 |
 | 1 开题写稿 | `R/ITERATION_PROTOCOL.md`、`R/LITERATURE_MONITORING.md`、`R/REFERENCE_AUDIT.md`、`L/paper_checklist.md`、`R/Research_Storage.md` | 读所选卡和前作，建立或续读 `P/research/state.json`、`P/research/claims.json` 与研究日志。查原文、做实验、记录证明，重建正文和 PDF |
-| 2 选刊 | `R/TOPIC_SELECTION.md` 的单刊并行与三档选刊、`R/JOURNAL_POOL.md`、相关 `R/scouting/` 批次里的 `venues.md` | 读最新版摘要、贡献边界、项目安排与投稿记录，逐刊打开当前作者指南和政策原文。历史期刊池只提供线索 |
+| 2 选刊 | `R/TOPIC_SELECTION.md` 的单刊并行与三档选刊、`R/JOURNAL_POOL.md`、相关 `R/scouting/` 批次里的 `venues.md` | 读最新版摘要、贡献边界、项目安排与投稿记录，逐刊打开当前作者指南、收费页和政策原文，对照本篇预算与访问要求。历史期刊池只提供线索 |
 | 3 优化 | `R/ITERATION_PROTOCOL.md`、`R/REVIEW_RUBRIC.md`、`R/RESEARCH_REVIEW_V2.json`、`L/paper_checklist.md` | 读主线、已证贡献、薄弱环节、期刊依据、估计目标与上轮差异。逐项检查本轮改进和停手依据 |
 | 4 形式化 | `AGENTS.md` 的覆盖与重放要求、`R/ITERATION_PROTOCOL.md`、`R/PALOMAR_RELEASE_GUIDE.md`、`R/Research_Storage.md` | 对齐 `P/research/claims.json`、正文、附录和补编，按 `P/lean/` 锁定版本执行本机重放、公理审计、声明比对和 Comparator。只执行本地部分 |
 | 5 反复审计 | `R/REVIEW_RUBRIC.md`、`R/RESEARCH_REVIEW_V2.json`、`R/ITERATION_PROTOCOL.md` 的冻结审核、`analysis/render_review_zh.py` | 在隔离的只读稿件上审阅。计算各维度和综合分，保存意见、修改、复验与同口径比较记录 |
