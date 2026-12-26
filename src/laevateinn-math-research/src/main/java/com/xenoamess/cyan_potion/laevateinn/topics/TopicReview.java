@@ -37,14 +37,42 @@ final class TopicReview {
                     print(key, band, sep='\\t', file=out)
             """;
     private static final Pattern GRADE = Pattern.compile(
-            "^\\| (T\\d+) \\| [^|]* \\| (?:\\d+|—) \\| ([ABCDX]|待补) \\| .*");
+            "^\\| (T\\d+) \\| [^|]* \\| (\\d+|—) \\| ([ABCDX]|待补) \\| (\\d+ [ABCDX]|—) \\| .*");
+    private static final List<String> DIMENSIONS = List.of(
+            "问题动机", "新增内容", "数学后果", "适用范围", "文献排查", "先导证据", "证明路线", "形式化可行性");
     private static final Pattern SOURCE = Pattern.compile("https?://[^/\\s]+/\\S+", Pattern.CASE_INSENSITIVE);
     private final Path folder;
     private final Path interpreter;
 
+    // Read both scores from the checked report, never from a model-supplied grade or a second formula.
+    record Assessment(String total, String grade, String conservative) {
+        String summary() {
+            if (total.equals("—")) return "原分有缺项，未计算总分";
+            return "总分 " + total + " / 100，保守复算（新增内容降低一级） " + conservative.replace("X", "冻结");
+        }
+    }
+
     record Row(String key, String title, String question, String field, String source, String evidence,
                String reason, String condition, String overlap, String previousId, String previousBatchId, String change,
-               String decision, boolean frozen, String candidateLine, String reviewLine) {
+               String decision, String freeze, String scores, String candidateLine, String reviewLine) {
+        boolean frozen() {
+            return !freeze.isBlank() && !freeze.equals("—");
+        }
+
+        // The existing card reader shows the rationale, while the original evidence and attribution stay verbatim.
+        String rationale(Assessment assessment, String retainedSource) {
+            StringBuilder out = new StringBuilder();
+            if (frozen()) out.append("冻结理由　").append(freeze).append('\n');
+            out.append(reason).append('\n').append(key).append("  ·  ");
+            if (assessment == null) {
+                out.append("评审处置与档位不符，未纳入审核报告");
+            } else {
+                out.append(assessment.summary()).append("  ·  处置 ").append(decision);
+            }
+            out.append('\n').append(scores);
+            if (!source.equals(retainedSource)) out.append("\n本次核对来源　").append(source);
+            return out.toString();
+        }
     }
 
     TopicReview(Path publicRules, Path folder) throws IOException {
@@ -77,7 +105,7 @@ final class TopicReview {
         String decision = choice(item, "decision", Set.of("优先审议", "条件预研", "未入选"));
         String freeze = optional(item, "freeze");
         JsonNode points = item.path("points");
-        if (!points.isArray() || points.size() != 8) {
+        if (!points.isArray() || points.size() != DIMENSIONS.size()) {
             throw new IllegalArgumentException("缺少八维原分");
         }
         List<String> review = new ArrayList<>();
@@ -96,10 +124,16 @@ final class TopicReview {
         if ((review.get(2).equals("0") || review.get(8).equals("0")) && !frozen) {
             throw new IllegalArgumentException("零分冻结须提供理由");
         }
+        var scores = new ArrayList<String>();
+        for (int i = 0; i < DIMENSIONS.size(); i++) {
+            String raw = review.get(i + 1);
+            scores.add(DIMENSIONS.get(i) + " " + (raw.isEmpty() ? "待补" : raw));
+        }
+        scores.add("把握度 " + confidence);
         review.addAll(List.of(confidence, freeze, decision, reason, condition, evidence));
         return new Row(key, title, question, field, source, evidence, reason, condition, overlap,
                 optional(item, "previousId"), item.has("previousBatchId") ? optional(item, "previousBatchId") : null,
-                optional(item, "change"), decision, frozen,
+                optional(item, "change"), decision, freeze, String.join("，", scores),
                 line(List.of(key, title, source)), line(review));
     }
 
@@ -166,7 +200,7 @@ final class TopicReview {
         return eligible;
     }
 
-    Map<String, String> review(List<Row> proposals, List<String> issues) throws IOException {
+    Map<String, Assessment> review(List<Row> proposals, List<String> issues) throws IOException {
         run("--init");
         List<Row> rows = checkDecisions(proposals, issues);
         if (rows.isEmpty()) return Map.of();
@@ -177,10 +211,12 @@ final class TopicReview {
         run();
         run("--check");
 
-        Map<String, String> grades = new HashMap<>();
+        Map<String, Assessment> grades = new HashMap<>();
         for (String line : Files.readAllLines(folder.resolve("topic-review.md"))) {
             var match = GRADE.matcher(line);
-            if (match.matches() && grades.put(match.group(1), match.group(2)) != null) {
+            if (!match.matches()) continue;
+            var assessment = new Assessment(match.group(2), match.group(3), match.group(4));
+            if (grades.put(match.group(1), assessment) != null) {
                 throw new IOException("审核报告重复编号");
             }
         }

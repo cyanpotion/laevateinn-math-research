@@ -163,6 +163,51 @@ class TopicPoolTest {
     }
 
     @Test
+    void hundredLocatesMixedExclusionsInSourceOrderAndPreservesHistoryOnReuse() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var old = pool.add("old", "original question");
+        var rows = new ObjectNode[100];
+        for (int i = 0; i < rows.length; i++) rows[i] = row("题目 " + i, "44444444");
+        rows[0].put("field", "其他");
+        rows[1] = row("题目 0", "44444444");
+        rows[2] = row("old", "44444444").put("previousId", old.id());
+        rows[3] = row("old", "44444444").put("previousId", old.id()).put("change", "查到补遗");
+        rows[9].put("overlap", "uncertain");
+        rows[49].put("question", "题目 0");
+        rows[93].put("decision", "优先审议");
+        rows[99].remove("title");
+        var batch = pool.accept(100, "", List.of(), Map.of("图论", 99, "分析", 1), response(rows));
+        assertEquals(List.of("T1 主领域不在目标内", "T3 旧题复评缺少变化依据", "T10 与前作的重合情况待核",
+                "T50 与本批 T2 重复", "T94 的处置 优先审议 与 B 档不符", "T100 缺少 title"), batch.issues());
+        assertEquals(6, batch.deficit());
+        assertEquals(94, batch.cards().size());
+        assertEquals(Map.of("图论", 5, "分析", 1), batch.remaining());
+        assertEquals(old.id(), batch.cards().get(1).id());
+        assertEquals("original question", batch.cards().get(1).question());
+        var summary = batch.selectionSummary();
+        assertTrue(summary.contains("图论  ·  实得 94 / 99，缺额 5"));
+        assertEquals(summary, Files.readString(profile.resolve("topics").resolve(batch.id()).resolve("selection.txt")));
+        pool.accept(10, "", List.of(), response(row("old", "55555555").put("previousId", old.id())
+                .put("previousBatchId", batch.id()).put("change", "再核对")));
+        var reopened = new TopicPool(profile, RULES);
+        assertEquals("A", reopened.cards().getFirst().grade());
+        assertEquals(batch, reopened.batches().getFirst());
+        assertEquals("B", reopened.batches().getFirst().cards().get(1).grade());
+    }
+
+    @Test
+    void zeroResultsKeepTheDeficitSeparateFromTheNumberOfRejectedCandidates() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var batch = pool.accept(100, "", List.of(), response(row("empty", "4444444")));
+        assertEquals(100, batch.deficit());
+        assertTrue(batch.selectionSummary().contains("登记数量比目标少 99 题"));
+        assertTrue(batch.selectionSummary().contains("未收录 1 题"));
+        assertTrue(batch.report().isEmpty());
+        assertEquals(batch.selectionSummary(), Files.readString(profile.resolve("topics").resolve(batch.id())
+                .resolve("selection.txt")));
+    }
+
+    @Test
     void rejectedRecommendationsCannotBypassFreezesOrFillMissingEvidence() throws IOException {
         var pool = new TopicPool(profile, RULES);
         var batch = pool.accept(30, "", List.of(), response(
@@ -199,6 +244,91 @@ class TopicPoolTest {
         assertThrows(IOException.class, () -> pool.accept(10, "", List.of(), response(row("x", "55555555"))));
         assertTrue(pool.cards().isEmpty());
         assertTrue(pool.batches().isEmpty());
+    }
+
+    @Test
+    void renamedQuestionsStillBelongToTheSamePaperAcrossBatchesAndManualEntry() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var original = pool.accept(10, "", List.of(), response(
+                row("叶子计数", "44444444").put("question", "树上有多少叶子？"))).cards().getFirst();
+        var revised = pool.accept(10, "", List.of(), response(
+                row("树的叶数", "44444444").put("question", "如何界定叶数？")
+                        .put("previousId", original.id()).put("previousBatchId", original.batchId())
+                        .put("change", "改写题名并澄清假设"))).cards().getFirst();
+        assertEquals(original.id(), revised.id());
+        var reopened = new TopicPool(profile, RULES);
+        reopened.trash(revised.id());
+        assertThrows(IllegalStateException.class, () -> reopened.add("树上有多少叶子", "另一种表述"));
+        assertThrows(IllegalStateException.class, () -> reopened.add("新题名", "树的叶数！"));
+        reopened.restore(revised.id());
+        reopened.markStarted(revised.id(), "p1");
+        var next = reopened.accept(10, "", List.of(), response(
+                row("叶子计数", "44444444"), row("换题名", "44444444").put("question", "树上有多少叶子？"),
+                row("如何界定叶数", "44444444"), row("另一个问题", "44444444")));
+        assertEquals(9, next.deficit());
+        assertEquals(List.of("T1 重复题目已开题", "T2 重复题目已开题", "T3 重复题目已开题"), next.issues());
+        assertEquals("另一个问题", next.cards().getFirst().title());
+    }
+
+    @Test
+    void reappraisalChecksOriginalPaperAndPreservesAnotherCardsIdentity() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var one = pool.add("匹配", "最长交错路");
+        var two = pool.add("树", "叶数");
+        var result = pool.accept(10, "", List.of("匹 配"), response(
+                row("改名", "55555555").put("previousId", one.id()).put("change", "改写"),
+                row("叶数", "55555555").put("previousId", one.id()).put("change", "更名"),
+                row("树", "55555555").put("question", "匹配").put("previousId", two.id()).put("change", "改写")));
+        assertEquals(10, result.deficit());
+        assertEquals(List.of(one, two), pool.cards());
+        assertTrue(result.issues().getFirst().contains("已知论文"));
+    }
+
+    @Test
+    void aVetoFollowsTheReviewedRevisionEvenWhenBothFieldsAreRewritten() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var manual = pool.add("多边形", "如何三角剖分？");
+        var result = pool.accept(10, "", List.of(), response(
+                row("凸多边形剖分", "55555550").put("freeze", "形式化路径缺失")
+                        .put("previousId", manual.id()).put("previousBatchId", "").put("change", "限定为凸多边形"),
+                row("多边形", "44444444").put("previousId", manual.id()).put("change", "更正假设")));
+        assertEquals(10, result.deficit());
+        var reopened = new TopicPool(profile, RULES);
+        assertEquals("冻结", reopened.cards().getFirst().grade());
+        assertThrows(IllegalStateException.class, () -> reopened.markStarted(manual.id(), "p1"));
+        var recovery = reopened.accept(10, "", List.of(), response(
+                row("多边形", "44444444").put("previousId", manual.id()).put("previousBatchId", result.id())
+                        .put("change", "已核对前置引理")));
+        assertEquals("B", recovery.cards().getFirst().grade());
+    }
+
+    @Test
+    void cardDetailsCarryTheAuditedScoresAndFreezingReasonThroughReopening() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var earlier = pool.add("路径", "旧的路径问题", "手录出处");
+        var result = pool.accept(10, "", List.of(), response(
+                row("树", "44445554").put("decision", "优先审议").put("grade", "D").put("total", 1),
+                row("路径", "55555550").put("freeze", "约束无法形式化").put("reason", "先检查定义")));
+        var reopened = new TopicPool(profile, RULES);
+        var updated = reopened.cards().getFirst();
+        assertEquals(earlier.id(), updated.id());
+        assertEquals("手录出处", updated.source());
+        assertEquals("冻结", updated.grade());
+        assertTrue(updated.reason().contains("约束无法形式化"));
+        assertTrue(updated.reason().contains("先检查定义"));
+        assertTrue(updated.reason().contains("形式化可行性 0"));
+        assertTrue(updated.reason().contains("https://example.org/test"));
+        var rated = reopened.cards().getLast();
+        assertEquals(result.cards().getFirst(), rated);
+        assertEquals("A", rated.badge());
+        assertTrue(rated.reason().contains("85 / 100"));
+        assertTrue(rated.reason().contains("81 B"));
+        assertTrue(rated.reason().contains("问题动机 4"));
+        assertTrue(rated.reason().contains("证明路线 5"));
+        assertTrue(rated.reason().contains("把握度 中"));
+        assertTrue(rated.reason().contains("优先审议"));
+        assertTrue(rated.reason().contains("T1"));
+        assertEquals("第 2 节", rated.evidence());
     }
 
     private static String response(ObjectNode... candidates) {

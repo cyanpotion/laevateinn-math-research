@@ -3,10 +3,12 @@ package com.xenoamess.cyan_potion.laevateinn.topics;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
@@ -39,6 +41,7 @@ public final class TopicPool {
     private final Object profileLock;
     private final Path publicRules;
     private final Path folder;
+    private final Object folderKey;
     private final Path stateFile;
 
     /** A card’s manual origin is independent of any later research assessment. */
@@ -76,6 +79,23 @@ public final class TopicPool {
             return target - cards.size();
         }
 
+        /** Local decision log. T numbers are one-based positions in the original research.json. */
+        public String selectionSummary() {
+            var out = new StringBuilder("选题结果  ·  ").append(cutoff)
+                    .append("\n目标 ").append(target).append(" 张，登记 ").append(registered)
+                    .append(" 题，收录 ").append(cards.size()).append(" 张，缺额 ").append(deficit()).append(" 张。");
+            remaining().forEach((field, missing) -> out.append('\n').append(field).append("  ·  实得 ")
+                    .append(targets.get(field) - missing).append(" / ").append(targets.get(field))
+                    .append("，缺额 ").append(missing));
+            if (registered < target) {
+                out.append("\n登记数量比目标少 ").append(target - registered).append(" 题。");
+            }
+            out.append("\n未收录 ").append(issues.size()).append(" 题。编号对应 research.json 的候选顺序。");
+            issues.stream().sorted(Comparator.comparingInt(TopicPool::issueNumber))
+                    .forEach(issue -> out.append('\n').append(issue));
+            return out.toString();
+        }
+
         /** Remaining places per field, in panel order. Empty for unrestricted draws. */
         public Map<String, Integer> remaining() {
             var counts = new LinkedHashMap<>(targets);
@@ -90,9 +110,26 @@ public final class TopicPool {
     /** Use the bundled public rules root, not a user-authored script directory. */
     public TopicPool(Path profile, Path publicRules) throws IOException {
         this.publicRules = publicRules;
-        folder = Files.createDirectories(profile.resolve("topics")).toRealPath();
+        folder = profile.toAbsolutePath().normalize().resolve("topics");
+        // Check the existing parent before creating any missing directories. Do not resolve a
+        // junction first: that could turn another player's pool into our authorized history.
+        Path ancestor = folder;
+        while (ancestor.getParent() != null && Files.notExists(ancestor, LinkOption.NOFOLLOW_LINKS)) {
+            ancestor = ancestor.getParent();
+        }
+        if (ancestor.getParent() != null && !RecoveryFiles.attributes(ancestor).isDirectory()) {
+            throw new IOException("思维池档案目录不可用");
+        }
+        Files.createDirectories(folder);
+        folderKey = RecoveryFiles.fileKey(folder);
         profileLock = PROFILE_LOCKS.computeIfAbsent(folder, _ -> new Object());
         stateFile = folder.resolve("pool.json");
+    }
+
+    private void checkFolder() throws IOException {
+        if (!folderKey.equals(RecoveryFiles.fileKey(folder))) {
+            throw new IOException("思维池目录已更换，请重新打开玩家档案");
+        }
     }
 
     /** All current cards, including trash and paper links. */
@@ -119,7 +156,7 @@ public final class TopicPool {
             if (state.frozen().contains(key(title)) || state.frozen().contains(key(question))) {
                 throw new IllegalStateException("此题已冻结，请补证复评");
             }
-            if (state.cards().stream().anyMatch(c -> matches(c, title, question))) {
+            if (new History(state).conflict(title, question, null) != null) {
                 throw new IllegalStateException("思维池或垃圾桶中已有此题");
             }
             Card card = new Card(UUID.randomUUID().toString(), title, question, "", source, "待评",
@@ -248,7 +285,9 @@ public final class TopicPool {
             throw new IllegalArgumentException("需要 candidates 数组，单次最多登记 1000 题");
         }
         String id = UUID.randomUUID().toString();
+        checkFolder();
         Path directory = Files.createDirectory(folder.resolve(id));
+        Object batchKey = RecoveryFiles.fileKey(directory);
         Files.writeString(directory.resolve("research.json"), json, StandardOpenOption.CREATE_NEW);
         List<String> issues = new ArrayList<>();
         List<TopicReview.Row> rows = new ArrayList<>();
@@ -265,72 +304,93 @@ public final class TopicPool {
         if (rows.stream().anyMatch(row -> !row.previousId().isEmpty())) {
             for (Card card : cards()) originals.put(card.id(), card);
         }
-        Map<String, String> grades = rows.isEmpty() ? Map.of()
+        Map<String, TopicReview.Assessment> grades = rows.isEmpty() ? Map.of()
                 : new TopicReview(publicRules, directory).review(rows, issues);
         String report = grades.isEmpty() ? "" : directory.resolve("topic-review.md").toString();
 
         // A paper may have started while the search or the local review was running.
         return change(state -> {
             List<Card> accepted = new ArrayList<>();
-            Set<String> seen = new HashSet<>();
-            paperSnapshot.forEach(title -> seen.add(key(title)));
+            Set<String> papers = new HashSet<>();
+            paperSnapshot.forEach(title -> papers.add(key(title)));
+            Map<String, String> seen = new HashMap<>();
             // A contradictory second assessment cannot override a veto in the same research response.
-            Map<String, TopicReview.Row> freezes = new HashMap<>();
+            Set<String> freezes = new HashSet<>();
+            var history = new History(state);
+            Set<Integer> written = new HashSet<>();
+            papers.forEach(title -> written.addAll(history.matches(title)));
             for (var row : rows) {
                 // An invalid recommendation cannot cancel the underlying freeze.
-                if (row.frozen() || "X".equals(grades.get(row.key()))) {
-                    freezes.put(key(row.title()), row);
-                    freezes.put(key(row.question()), row);
+                var assessment = grades.get(row.key());
+                if (!row.frozen() && (assessment == null || !"X".equals(assessment.grade()))) continue;
+                String title = key(row.title());
+                String question = key(row.question());
+                freezes.add(title);
+                freezes.add(question);
+                Set<Integer> affected = new HashSet<>(history.matches(title));
+                affected.addAll(history.matches(question));
+                // Rewording both fields can hide a veto. Only follow an explicit, still-current revision.
+                Integer linked = history.ids.get(row.previousId());
+                if (linked != null) {
+                    Card current = state.cards().get(linked);
+                    if (current.batchId().equals(row.previousBatchId()) && current.equals(originals.get(current.id()))) {
+                        affected.add(linked);
+                    }
                 }
-            }
-            state.frozen().addAll(freezes.keySet());
-            // Index the committed cards once. Normalizing the full pool per proposal holds up other writers.
-            Map<String, Integer> ids = new HashMap<>();
-            Map<String, Integer> titles = new HashMap<>();
-            Map<String, Integer> questions = new HashMap<>();
-            for (int i = 0; i < state.cards().size(); i++) {
-                Card card = state.cards().get(i);
-                String title = key(card.title());
-                String question = key(card.question());
-                ids.put(card.id(), i);
-                titles.put(title, i);
-                questions.put(question, i);
-                var freeze = freezes.getOrDefault(title, freezes.get(question));
-                if (freeze != null && !card.started()) {
+                for (int i : affected) {
+                    Card card = state.cards().get(i);
+                    if (card.started()) continue;
+                    freezes.add(key(card.title()));
+                    freezes.add(key(card.question()));
                     state.cards().set(i, new Card(card.id(), card.title(), card.question(), card.field(), card.source(),
-                            "冻结", card.manual(), card.trashed(), "", freeze.evidence(), freeze.reason(), freeze.condition(), id));
+                            "冻结", card.manual(), card.trashed(), "", row.evidence(),
+                            row.rationale(assessment, card.source()), row.condition(), id));
                 }
             }
+            state.frozen().addAll(freezes);
             for (var row : rows) {
-                String grade = grades.get(row.key());
-                if (grade == null) continue; // A conflicting decision was rejected and logged before review.
-                String exclusion = exclusion(row, grade, seen, freezes.keySet(), state.frozen());
-                Integer index = ids.get(row.previousId());
+                var assessment = grades.get(row.key());
+                if (assessment == null) continue; // A conflicting decision was rejected and logged before review.
+                String grade = assessment.grade();
+                String exclusion = exclusion(row, grade, papers, seen, freezes, state.frozen());
+                Integer index = history.ids.get(row.previousId());
                 Card previous = index == null ? null : state.cards().get(index);
-                Integer titleMatch = titles.get(key(row.title()));
-                Integer questionMatch = questions.get(key(row.question()));
-                if (exclusion == null && ((titleMatch != null && !titleMatch.equals(index))
-                        || (questionMatch != null && !questionMatch.equals(index))
-                        || (previous == null && !row.previousId().isEmpty())
-                        || (previous != null && (previous.started() || previous.trashed() || row.change().isBlank())))) {
-                    exclusion = "已有题目、已开题、已丢弃或缺少复评依据";
+                if (exclusion == null) {
+                    Integer conflict = history.conflict(row.title(), row.question(), index);
+                    if (conflict != null) {
+                        Card matched = state.cards().get(conflict);
+                        exclusion = matched.started() ? "重复题目已开题" : matched.trashed()
+                                ? "重复题目在垃圾桶中" : "思维池已有此题，请关联原卡复评";
+                    } else if (previous == null && !row.previousId().isEmpty()) {
+                        exclusion = "找不到复评原卡";
+                    } else if (previous != null) {
+                        if (previous.started()) exclusion = "原卡已开题";
+                        else if (previous.trashed()) exclusion = "原卡在垃圾桶中";
+                        else if (written.contains(index)) exclusion = "原卡与已知论文重复";
+                        else if (row.change().isBlank()) exclusion = "旧题复评缺少变化依据";
+                    }
                 }
                 if (exclusion == null && previous != null && (!previous.equals(originals.get(previous.id()))
                         || (row.previousBatchId() != null && !row.previousBatchId().equals(previous.batchId())))) {
                     exclusion = "原卡已更新，请按最新记录重新复评";
                 }
                 if (exclusion == null && !targets.isEmpty() && remaining.getOrDefault(row.field(), 0) == 0) {
-                    exclusion = "主领域不在目标内或已满";
+                    exclusion = remaining.containsKey(row.field()) ? "主领域名额已满" : "主领域不在目标内";
                 }
                 if (exclusion != null || accepted.size() >= count) {
                     issues.add(row.key() + " " + (exclusion == null ? "超出本批名额" : exclusion));
                     continue;
                 }
+                // An invalid reappraisal or an out-of-quota field must not reserve a later valid slot.
+                seen.put(key(row.title()), row.key());
+                seen.put(key(row.question()), row.key());
                 boolean manual = previous != null && previous.manual();
+                String source = manual ? previous.source() : row.source();
+                String rationale = row.rationale(assessment, source);
                 Card card = new Card(previous == null ? UUID.randomUUID().toString() : previous.id(),
                         manual ? previous.title() : row.title(), manual ? previous.question() : row.question(),
-                        row.field(), manual ? previous.source() : row.source(), grade, manual, false, "",
-                        row.evidence(), previous == null ? row.reason() : "旧题复评 " + row.change() + " " + row.reason(),
+                        row.field(), source, grade, manual, false, "",
+                        row.evidence(), previous == null ? rationale : "旧题复评 " + row.change() + " " + rationale,
                         row.condition(), id);
                 if (previous == null) {
                     state.cards().add(card);
@@ -342,15 +402,28 @@ public final class TopicPool {
                 state.frozen().remove(key(row.title()));
                 state.frozen().remove(key(row.question()));
             }
+            issues.sort(Comparator.comparingInt(TopicPool::issueNumber));
             Batch batch = new Batch(id, count, focus, cutoff, candidates.size(), accepted, issues, report,
                     weightSnapshot, targets);
+            if (!batchKey.equals(RecoveryFiles.fileKey(directory))) throw new IOException("选题审核目录已更换");
+            Files.writeString(directory.resolve("selection.txt"), batch.selectionSummary(), StandardOpenOption.CREATE_NEW);
             state.batches().add(batch);
             return batch;
         });
     }
 
-    private static String exclusion(TopicReview.Row row, String grade, Set<String> seen,
-                                    Set<String> vetoes, Set<String> frozen) {
+    private static int issueNumber(String issue) {
+        int end = issue.indexOf(' ');
+        if (!issue.startsWith("T") || end < 2 || end > 5) return Integer.MAX_VALUE;
+        try {
+            return Integer.parseInt(issue, 1, end, 10);
+        } catch (NumberFormatException legacy) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    private static String exclusion(TopicReview.Row row, String grade, Set<String> papers,
+                                    Map<String, String> seen, Set<String> vetoes, Set<String> frozen) {
         String title = key(row.title());
         String question = key(row.question());
         if (vetoes.contains(title) || vetoes.contains(question)) {
@@ -359,15 +432,14 @@ public final class TopicPool {
         if ((frozen.contains(title) || frozen.contains(question)) && row.change().isBlank()) {
             return "旧题已冻结，缺少复评依据";
         }
-        if (!row.overlap().equals("clear") || !TopicReview.hasSource(row) || grade.equals("待补")) {
-            return "重合、待核或证据待补";
-        }
-        if (title.isBlank() || question.isBlank() || seen.contains(title) || seen.contains(question)) {
-            return "与已知论文或本批重复，或缺少有效题目";
-        }
-        seen.add(title);
-        seen.add(question);
-        return null;
+        if (row.overlap().equals("duplicate")) return "与前作重复";
+        if (row.overlap().equals("uncertain")) return "与前作的重合情况待核";
+        if (!TopicReview.hasSource(row)) return "缺少可定位的前作链接";
+        if (grade.equals("待补")) return "八项原分待补";
+        if (title.isBlank() || question.isBlank()) return "缺少有效题名或问题";
+        if (papers.contains(title) || papers.contains(question)) return "与已知论文重复";
+        String prior = seen.getOrDefault(title, seen.get(question));
+        return prior == null ? null : "与本批 " + prior + " 重复";
     }
 
     private static void validate(int count, String focus, Collection<String> paperTitles) {
@@ -383,8 +455,42 @@ public final class TopicPool {
         }
     }
 
-    private static boolean matches(Card card, String title, String question) {
-        return key(card.title()).equals(key(title)) || key(card.question()).equals(key(question));
+    /** A renamed card retains its old titles and questions as aliases of the current card, including in trash. */
+    private static final class History {
+        private final Map<String, Integer> ids = new HashMap<>();
+        private final Map<String, Set<Integer>> names = new HashMap<>();
+
+        History(State state) {
+            for (int i = 0; i < state.cards().size(); i++) {
+                Card card = state.cards().get(i);
+                ids.put(card.id(), i);
+                remember(card, i);
+            }
+            for (Batch batch : state.batches()) {
+                for (Card card : batch.cards()) {
+                    Integer current = ids.get(card.id());
+                    if (current != null) remember(card, current);
+                }
+            }
+        }
+
+        private void remember(Card card, int index) {
+            names.computeIfAbsent(key(card.title()), _ -> new HashSet<>()).add(index);
+            names.computeIfAbsent(key(card.question()), _ -> new HashSet<>()).add(index);
+        }
+
+        Set<Integer> matches(String normalized) {
+            return names.getOrDefault(normalized, Set.of());
+        }
+
+        Integer conflict(String title, String question, Integer original) {
+            for (String text : List.of(title, question)) {
+                for (Integer index : matches(key(text))) {
+                    if (!index.equals(original)) return index;
+                }
+            }
+            return null;
+        }
     }
 
     private static String key(String text) {
@@ -393,10 +499,26 @@ public final class TopicPool {
     }
 
     private State read() throws IOException {
-        if (Files.notExists(stateFile)) return new State(new ArrayList<>(), new ArrayList<>(), new HashSet<>());
-        try (var stream = Files.newInputStream(stateFile)) {
-            return JSON.readValue(stream, State.class);
+        if (Files.notExists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
+            return new State(new ArrayList<>(), new ArrayList<>(), new HashSet<>());
         }
+        Object key = RecoveryFiles.fileKey(stateFile);
+        State state;
+        try (var stream = Files.newInputStream(stateFile, LinkOption.NOFOLLOW_LINKS)) {
+            state = JSON.readerFor(State.class)
+                    .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
+                            DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
+                            DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+                    .readValue(stream);
+            if (state == null || state.cards().contains(null) || state.batches().contains(null)
+                    || state.frozen().contains(null)) throw new IOException();
+        } catch (IOException unreadable) {
+            // Jackson may quote private questions in both syntax and mapping errors, including nested causes.
+            throw new IOException("思维池档案无法读取，原文件已保留。请检查 pool.json 或从备份恢复。");
+        }
+        if (!key.equals(RecoveryFiles.fileKey(stateFile))) throw new IOException("读取时思维池档案已更换");
+        return state;
     }
 
     @FunctionalInterface
@@ -408,22 +530,38 @@ public final class TopicPool {
     // Coordinate both reads and writes. File locks alone cannot queue overlapping locks in one JVM.
     private <T> T locked(Operation<T> operation) throws IOException {
         synchronized (profileLock) {
-            try (var channel = FileChannel.open(folder.resolve("pool.lock"),
-                    StandardOpenOption.CREATE, StandardOpenOption.WRITE); var _ = channel.lock()) {
-                return operation.run();
+            checkFolder();
+            Path lock = folder.resolve("pool.lock");
+            try (var channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                    LinkOption.NOFOLLOW_LINKS); var _ = channel.lock()) {
+                checkFolder();
+                RecoveryFiles.fileKey(lock);
+                T value = operation.run();
+                checkFolder();
+                return value;
             }
         }
     }
 
-    private <T> T change(Function<State, T> operation) throws IOException {
+    @FunctionalInterface
+    private interface Change<T> {
+        T apply(State state) throws IOException;
+    }
+
+    private <T> T change(Change<T> operation) throws IOException {
         return locked(() -> {
             State state = read();
             T result = operation.apply(state);
+            checkFolder();
             Path temporary = Files.createTempFile(folder, "pool-", ".tmp");
             try {
-                JSON.writeValue(temporary.toFile(), state);
+                try (var output = Files.newOutputStream(temporary, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                    JSON.writeValue(output, state);
+                }
+                checkFolder();
                 Files.move(temporary, stateFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
+                checkFolder();
                 Files.deleteIfExists(temporary);
             }
             return result;
