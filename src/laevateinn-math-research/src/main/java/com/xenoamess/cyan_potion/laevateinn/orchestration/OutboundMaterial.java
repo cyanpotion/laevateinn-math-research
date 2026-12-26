@@ -12,8 +12,15 @@ import java.util.regex.Pattern;
 
 /** Last check for accidental private data. Does not grant permission to send a document. */
 public final class OutboundMaterial {
+    // A TeX function such as f:\mathbb{R}\to\mathbb{R} begins like a Windows drive.
+    // Allow only complete mappings with a mathematical terminator. A macro alone may be a folder.
+    private static final String TEX_SPACE = "\\\\(?:mathbb|mathcal|mathbf|mathrm|mathfrak)\\\\?\\{[a-zA-Z]\\\\?}"
+            + "(?:(?:\\^|\\\\textasciicircum\\{\\})[a-zA-Z0-9])?";
+    private static final Pattern DRIVE = Pattern.compile("(?<![a-zA-Z])[a-zA-Z]:(?!"
+            + TEX_SPACE + "\\s*+\\\\(?:to|rightarrow|longrightarrow)\\s*+(?:" + TEX_SPACE + "|[a-zA-Z])"
+            + "(?=$|\\s|[$,;)]|\\\\[$)\\]]|\\.(?=\\s|$)))[/\\\\]");
     private static final Pattern PRIVATE = Pattern.compile(
-            "(?i)\\b[a-z]:[/\\\\]|file:/|(?:^|[\\s(])(?:~?/|\\\\\\\\)(?:home|users|root|mnt|var|tmp)[/\\\\]|"
+            "(?i)file:/|(?:^|[\\s(])(?:~?/|\\\\\\\\)(?:home|users|root|mnt|var|tmp)[/\\\\]|"
                     + "[\\w.+-]@[\\w-]+\\.[\\w-]+|\\b(?:bearer\\s+|sk-[a-z\\d_-]{10,}|github_pat_|ghp_)|"
                     + "(?:access[_ -]?token|refresh[_ -]?token|api[_ -]?key|password|口令|令牌|密钥|密码)[\"']?\\s*[:=]|"
                     + "-----BEGIN [A-Z ]*PRIVATE KEY|AUTHOR_PROFILE\\.md|acknowledgments\\.tex");
@@ -41,8 +48,9 @@ public final class OutboundMaterial {
         String normalized = Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "");
         // The plain-text editor escapes literal commands and punctuation in archived TeX.
         // Inspect both representations but preserve the authorized original byte for byte.
-        if (sensitive(normalized, blind) || normalized.indexOf('\\') >= 0 && sensitive(normalized
-                .replace("\\textbackslash{}", "\\").replace("\\_", "_")
+        String commands = normalized.replace("\\textbackslash{}", "\\");
+        if (DRIVE.matcher(commands).find() || sensitive(normalized, blind)
+                || normalized.indexOf('\\') >= 0 && sensitive(commands.replace("\\_", "_")
                 .replace("\\{", "{").replace("\\}", "}"), blind)) {
             throw new IOException("本轮资料可能含私人信息、凭据或未匿名的盲核材料，请核对后重新授权。");
         }

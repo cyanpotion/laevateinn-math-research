@@ -169,7 +169,11 @@ public final class Advisor implements AutoCloseable {
 
     /** Whether this session has separately authorized plan usage. */
     public boolean planEnabled() {
-        return !closed && service.apply(selectedId).account().map(ChatGptAuth.Account::planEnabled).orElse(false);
+        if (closed) return false;
+        if (accounts == null) return service.apply(null).account().map(ChatGptAuth.Account::planEnabled).orElse(false);
+        // A token refresh on another worker can clear the roster selection independently.
+        return selectedProfile().filter(p -> p.id().equals(selectedId)).flatMap(Profile::identity)
+                .map(ChatGptAuth.Account::planEnabled).orElse(false);
     }
 
     /** Selected slug, or the preference label before a compatible default is available. */
@@ -462,9 +466,25 @@ public final class Advisor implements AutoCloseable {
             }
             Request request = checkActive();
             try {
-                return header + service.apply(owner).reply(selected.slug(), selected.effort(), instructions, input, search, text -> {
+                String answer = service.apply(owner).reply(selected.slug(), selected.effort(), instructions, input, search, text -> {
                     if (currentRequest() == request) delta.accept(text);
                 });
+                synchronized (this) {
+                    checkActive();
+                    if (!Objects.equals(owner, selectedId) || !planEnabled()) {
+                        throw new Notice("原账号的选择或授权已变化，本轮回复未采用。");
+                    }
+                }
+                // Check the body before adding a nonempty local provenance header. A completed
+                // transport can still contain an unfinished manuscript or only invisible text.
+                if (answer == null || answer.codePoints().noneMatch(cp -> !Character.isSpaceChar(cp)
+                        && !Character.isWhitespace(cp) && !Character.isIdentifierIgnorable(cp))) {
+                    throw new Notice("未取得可读的回复，本轮结果未采用。");
+                }
+                if (step > 0 && unfinishedDraft(answer)) {
+                    throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
+                }
+                return header + answer;
             } catch (Failure failure) {
                 if (failure.kind() == ResponsesClient.Kind.MODEL) {
                     synchronized (this) {
@@ -474,6 +494,17 @@ public final class Advisor implements AutoCloseable {
                 throw failure;
             }
         });
+    }
+
+    private static boolean unfinishedDraft(String answer) {
+        boolean open = false;
+        var lines = answer.lines().iterator();
+        while (lines.hasNext()) {
+            String line = lines.next();
+            if (line.equals("<<<DRAFT>>>")) open = true;
+            if (line.equals("<<<END_DRAFT>>>")) open = false;
+        }
+        return open;
     }
 
     @FunctionalInterface
@@ -536,18 +567,27 @@ public final class Advisor implements AutoCloseable {
             throw new Notice(failure.getMessage());
         } catch (Failure failure) {
             synchronized (this) {
-                checkActive();
-                if (failure.kind() == ResponsesClient.Kind.USAGE_LIMIT || failure.kind() == ResponsesClient.Kind.AUTHORIZATION) {
-                    fetching = null;
-                    catalog = Catalog.EMPTY;
-                }
-                if (accounts != null && failure.kind() == ResponsesClient.Kind.USAGE_LIMIT) {
+                boolean limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
+                boolean saved = true;
+                if (limited && accounts != null) {
+                    // A confirmed usage stop belongs to the requesting registration even if the
+                    // turn was cancelled. Keep interruption from closing the local file channel.
+                    boolean interrupted = Thread.interrupted();
                     try {
                         accounts.markUsageLimited(owner);
                     } catch (IOException error) {
-                        throw new Notice("此账号已达用量上限，已暂停请求。暂停状态未写入本机档案。");
+                        saved = false;
+                    } finally {
+                        if (interrupted) Thread.currentThread().interrupt();
                     }
                 }
+                // A stale request must not invalidate another registration's model catalog.
+                checkActive();
+                if (limited || failure.kind() == ResponsesClient.Kind.AUTHORIZATION) {
+                    fetching = null;
+                    catalog = Catalog.EMPTY;
+                }
+                if (!saved) throw new Notice("此账号已达用量上限，已暂停请求。暂停状态未写入本机档案。");
             }
             throw new Notice(diagnostic(failure));
         } catch (IOException | RuntimeException error) {
@@ -575,7 +615,8 @@ public final class Advisor implements AutoCloseable {
             case RATE_LIMIT -> "请求过于频繁，请稍后重试。";
             case TEMPORARY -> "服务暂时不可用，请稍后重试。";
             case AUTHORIZATION -> "方案授权无效，请重新登录并授权。";
-            case RESTRICTED -> "当前请求受限，请检查账号权限和请求内容。";
+            case RESTRICTED -> "refusal".equals(failure.code()) ? "模型拒绝了本次请求，已显示的片段未采用。"
+                    : "当前请求受限，请检查账号权限和请求内容。";
             case UNSUPPORTED, TOOL -> "当前方案或模型不支持本次请求所需的功能。";
             case MODEL -> "模型或推理强度不可用，请刷新目录并手动选择。";
             case INCOMPLETE -> switch (Objects.toString(failure.code(), "")) {

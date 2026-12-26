@@ -192,6 +192,31 @@ class AdvisorTest {
         }
     }
 
+    @Test void headerCannotPromoteInvisibleTextOrAnUnclosedDraftToAProposal() throws Exception {
+        Path root = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(root.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"3":["revise.md"]}}
+                """);
+        Files.writeString(root.resolve("common.md"), "PUBLIC_RULE");
+        Files.writeString(root.resolve("revise.md"), "REVISION_RULE");
+        try (var advisor = new Advisor(home, service)) {
+            advisor.login();
+            String fragment = "待核对。\r\n<<<DRAFT>>>\r\nTrees\r\nA tree is";
+            for (String answer : List.of("\u200b\u00a0 \t", fragment, fragment + "\r\n<<<END_DRA")) {
+                service.answer = answer;
+                var preview = new StringBuilder();
+                assertThrows(Advisor.Notice.class, () -> advisor.research(3, "version one", preview::append));
+                assertEquals("预览", preview.toString());
+            }
+            service.answer = fragment + " connected.\r\n<<<END_DRAFT>>>";
+            assertTrue(advisor.research(3, "version two", IGNORE).endsWith(service.answer));
+            service.answer = "只提供审阅建议，不附英文稿。";
+            assertTrue(advisor.research(3, "version three", IGNORE).endsWith(service.answer));
+            service.answer = fragment;
+            assertEquals(fragment, advisor.chat("讨论标记", IGNORE));
+        }
+    }
+
     @Test void partialDeltasCannotTurnFailuresIntoAnswersAndMessagesAreSafe() throws Exception {
         try (var advisor = new Advisor(home, service)) {
             advisor.login();

@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
@@ -21,6 +22,12 @@ import java.util.function.Consumer;
  * Keep the request ID with the task across restarts. Never recreate it on a connection error.
  */
 public final class ResearchAgent implements AutoCloseable {
+    /** Only locally fixed messages may be shown in place of a generic discussion failure. */
+    public static final class Notice extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        private Notice(String message) { super(message); }
+    }
+
     private enum Stage { NEW, STARTING, RUNNING, CANCELLING, FINISHED, CLOSED }
 
     private final RuleLoader rules;
@@ -33,6 +40,8 @@ public final class ResearchAgent implements AutoCloseable {
     private final Object controls = new Object();
     private volatile Stage stage = Stage.NEW;
     private volatile boolean cancelRequested;
+    // Published with RUNNING. A queued terminal frame may arrive after the local wait expires.
+    private long deadline;
     private boolean sendingInstruction;
     private ResearchSession session;
     private Thread worker;
@@ -65,7 +74,15 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** True only while a steerable turn is awaiting its terminal event. */
     public boolean running() {
-        return stage == Stage.RUNNING && !cancelRequested;
+        return stage == Stage.RUNNING && !cancelRequested && !expired();
+    }
+
+    private boolean expired() {
+        return System.nanoTime() - deadline >= 0;
+    }
+
+    private static IOException timeout() {
+        return new IOException("Codex 讨论超时，未采用迟到回复。请核对原请求，未自动重投。");
     }
 
     /**
@@ -95,9 +112,12 @@ public final class ResearchAgent implements AutoCloseable {
             String text = prompt.instructions() + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n"
                     + questionAndApprovedDraft;
             var result = execute(claimDirectory(), text, timeout, delta);
+            checkOpen();
+            if (expired()) throw timeout();
             synchronized (controls) {
                 synchronized (this) {
                     checkOpen();
+                    if (expired()) throw timeout();
                     completed = session;
                     stage = Stage.FINISHED;
                 }
@@ -107,6 +127,9 @@ public final class ResearchAgent implements AutoCloseable {
                 if (result.failureKind() == CodexAppServer.FailureKind.AUTHORIZATION) {
                     throw new IOException("本次研究的 ChatGPT 授权已失效，未采用回复。");
                 }
+                if (result.failureKind() == CodexAppServer.FailureKind.RESTRICTED) {
+                    throw new Notice("本轮讨论触及只读工具权限或服务策略限制，未采用回复，未自动重投。");
+                }
                 if (!result.successful() || result.text() == null || result.text().isBlank()) {
                     throw new IOException("Codex 未返回完整答复，未采用预览文字。");
                 }
@@ -114,7 +137,7 @@ public final class ResearchAgent implements AutoCloseable {
             }
             proposal = round.revisionNotice(rules) + proposal;
         } finally {
-            close();
+            shutdown();
         }
         // Closing the process and releasing the advisor may race with logout or cancellation.
         requireGrant(completed);
@@ -166,6 +189,7 @@ public final class ResearchAgent implements AutoCloseable {
             opened.startTurn(text, effort);
             synchronized (this) {
                 checkOpen();
+                deadline = System.nanoTime() + timeout.toNanos();
                 stage = Stage.RUNNING;
             }
             return opened.awaitCompletion(timeout, part -> {
@@ -174,8 +198,17 @@ public final class ResearchAgent implements AutoCloseable {
                     delta.accept(part);
                 }
             });
+        } catch (InterruptedException stopped) {
+            throw new InterruptedException("本轮研究已停止。");
         } catch (IOException | RuntimeException error) {
             checkOpen();
+            if (stage == Stage.RUNNING && (expired() || error instanceof CodexExchangeException failure
+                    && failure.reason() == CodexExchangeException.Reason.DEADLINE)) throw timeout();
+            if (attempted && stage == Stage.STARTING && error instanceof CodexExchangeException reply
+                    && reply.stage() == CodexExchangeException.Stage.REPLY
+                    && reply.reason() == CodexExchangeException.Reason.REJECTED) {
+                throw new Notice("Codex 已明确拒绝启动本轮讨论，未自动重投。请核对模型和请求设置。");
+            }
             throw new IOException(attempted
                     ? "Codex 请求可能已送达，未确认完整结果。请核对记录，未自动重投。"
                     : "无法启动只读研究，请检查 ChatGPT 方案授权和 Codex 配置。");
@@ -203,7 +236,7 @@ public final class ResearchAgent implements AutoCloseable {
                 if (!running()) throw new IOException();
                 requireGrant(target);
             } catch (IOException | RuntimeException error) {
-                close();
+                shutdown();
                 throw new IOException("补充说明送达情况不明，本轮已停止，未自动重投。");
             } finally {
                 synchronized (this) {
@@ -224,7 +257,7 @@ public final class ResearchAgent implements AutoCloseable {
         // The transport serializes RPC replies. An interrupt behind an unacknowledged steer
         // would wait for its full timeout. Closing instead wakes both pending receivers.
         if (blocked) {
-            close();
+            shutdown();
             throw new IOException("已停止本机进程，未确认服务端中断。");
         }
         synchronized (controls) {
@@ -243,7 +276,7 @@ public final class ResearchAgent implements AutoCloseable {
             } catch (IOException | RuntimeException error) {
                 throw new IOException("已停止本机进程，未确认服务端中断。");
             } finally {
-                close();
+                shutdown();
             }
         }
     }
@@ -263,6 +296,14 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** Hard-stop pending work, including startup. Retain the private request directory for reconciliation. */
     @Override public void close() {
+        try {
+            shutdown();
+        } catch (IOException failed) {
+            throw new IllegalStateException(failed.getMessage());
+        }
+    }
+
+    private void shutdown() throws IOException {
         ResearchSession target;
         synchronized (this) {
             if (stage == Stage.CLOSED) {
@@ -277,11 +318,13 @@ public final class ResearchAgent implements AutoCloseable {
             session = null;
         }
         try {
-            if (target != null) {
-                target.close();
+            try {
+                if (target != null) target.close();
+            } finally {
+                release.accept(this);
             }
-        } finally {
-            release.accept(this);
+        } catch (RuntimeException failed) {
+            throw new IOException("未确认本机 Codex 进程已关闭。请核对原请求，未自动重投。");
         }
     }
 }

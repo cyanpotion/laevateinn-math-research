@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.advisor;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -35,6 +37,7 @@ class AdvisorAccountsTest {
     private Consumer<String> buffered;
     private UUID delayedLogin;
     private final CompletableFuture<Void> startLogin = new CompletableFuture<>();
+    private final CompletableFuture<Void> deliverLimit = new CompletableFuture<>();
     private final CountDownLatch preview = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
 
@@ -263,6 +266,75 @@ class AdvisorAccountsTest {
         }
     }
 
+    @Test void interruptedLimitIsPersistedWithoutDeliveringLateTextOrPausingAnotherAccount() throws Exception {
+        UUID original;
+        try (var advisor = open()) {
+            original = advisor.addAccount("A");
+            UUID other = advisor.addAccount("B");
+            advisor.login(original);
+            advisor.login(other);
+            advisor.selectAccount(original);
+            advisor.select(original.toString(), "high");
+            var oldText = new StringBuilder();
+            boolean interrupted;
+            try {
+                assertThrows(InterruptedException.class, () -> advisor.chat(original, "limit", oldText::append));
+            } finally {
+                interrupted = Thread.interrupted();
+            }
+            assertTrue(interrupted);
+            assertTrue(advisor.usageLimited());
+            assertTrue(advisor.listModels().isEmpty());
+            assertThrows(Advisor.Notice.class, () -> advisor.chat(original, "retry", IGNORE));
+            advisor.selectAccount(other);
+            assertFalse(advisor.usageLimited());
+            advisor.select(other.toString(), "high");
+            assertEquals(other.toString(), advisor.chat(other, "flush", IGNORE));
+            assertEquals("", oldText.toString());
+            assertEquals(2, requests);
+        }
+        try (var reopened = open()) {
+            assertEquals(List.of(original), reopened.profiles().stream().filter(ChatGptAccounts.Profile::usageLimited)
+                    .map(ChatGptAccounts.Profile::id).toList());
+        }
+    }
+
+    @Test void bufferedLimitAfterLogoutDoesNotClearTheReplacementCatalog() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+            UUID a = advisor.addAccount("A"), b = advisor.addAccount("B");
+            advisor.login(a);
+            advisor.login(b);
+            advisor.selectAccount(a);
+            advisor.select(a.toString(), "high");
+            var stale = pool.submit(() -> advisor.chat(a, "delayed limit", IGNORE));
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                advisor.logout(a);
+                advisor.selectAccount(b);
+                advisor.select(b.toString(), "high");
+            } finally {
+                deliverLimit.complete(null);
+            }
+            var failed = assertThrows(ExecutionException.class, () -> stale.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failed.getCause());
+            assertEquals(List.of(a), advisor.profiles().stream().filter(ChatGptAccounts.Profile::usageLimited)
+                    .map(ChatGptAccounts.Profile::id).toList());
+            assertEquals(b.toString(), advisor.listModels().getFirst().slug());
+            assertEquals(b.toString(), advisor.chat(b, "next", IGNORE));
+        }
+    }
+
+    private static Failure usageStop() {
+        // Build the same typed failure as the Responses decoder without creating a network client.
+        try {
+            var constructor = Failure.class.getDeclaredConstructor(Kind.class, String.class);
+            constructor.setAccessible(true);
+            return constructor.newInstance(Kind.USAGE_LIMIT, "subscription_sharing_usage_limit_exceeded");
+        } catch (ReflectiveOperationException unavailable) {
+            throw new AssertionError(unavailable);
+        }
+    }
+
     @Test void lateCatalogCannotOverwriteANewerRefresh() throws Exception {
         try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
             UUID owner = advisor.addAccount("A");
@@ -279,6 +351,40 @@ class AdvisorAccountsTest {
             var failure = assertThrows(ExecutionException.class, () -> prior.get(5, TimeUnit.SECONDS));
             assertInstanceOf(Advisor.Notice.class, failure.getCause());
             assertEquals(owner.toString(), advisor.listModels().getFirst().slug());
+        }
+    }
+
+    @Test void aRevokedSelectionCannotDeliverAnOlderManuscriptResponse() throws Exception {
+        Path root = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(root.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"3":["revise.md"]}}
+                """);
+        Files.writeString(root.resolve("common.md"), "PUBLIC_RULE");
+        Files.writeString(root.resolve("revise.md"), "REVISION_RULE");
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+            UUID a = advisor.addAccount("A");
+            UUID b = advisor.addAccount("B");
+            advisor.login(a);
+            advisor.login(b);
+            advisor.selectAccount(a);
+            advisor.select(a.toString(), "high");
+            var pending = pool.submit(() -> advisor.research(a, 3, "pause", IGNORE));
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                // Simulate lost authorization independently of Advisor.logout and a new selection.
+                accounts.logout(a);
+                accounts.login(a);
+                accounts.select(b);
+                assertFalse(advisor.planEnabled());
+            } finally {
+                release.countDown();
+            }
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(Advisor.Notice.class, failure.getCause());
+            assertTrue(advisor.listModels().isEmpty());
+            advisor.selectAccount(b);
+            advisor.select(b.toString(), "high");
+            assertTrue(advisor.research(b, 3, "new manuscript", IGNORE).endsWith(b.toString()));
         }
     }
 
@@ -343,6 +449,17 @@ class AdvisorAccountsTest {
             requests++;
             assertEquals("synthetic-" + owner, accounts.accessToken(owner));
             assertFalse(instructions.contains("same@example.test"));
+            if ("limit".equals(input) || "delayed limit".equals(input)) {
+                var stop = usageStop();
+                buffered = delta;
+                if ("delayed limit".equals(input)) {
+                    preview.countDown();
+                    deliverLimit.join();
+                }
+                Thread.currentThread().interrupt();
+                delta.accept("cancelled text");
+                throw stop;
+            }
             if ("buffer".equals(input)) {
                 buffered = delta;
                 delta.accept("A");

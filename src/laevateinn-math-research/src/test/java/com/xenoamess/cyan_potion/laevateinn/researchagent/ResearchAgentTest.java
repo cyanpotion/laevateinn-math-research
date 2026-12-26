@@ -3,6 +3,10 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -289,6 +293,35 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void rejectedStartAndRestrictedCompletionKeepTheirClaimAndOnlyShowLocalReasons() throws Exception {
+        var constructor = CodexExchangeException.class.getDeclaredConstructor(Stage.class, Reason.class);
+        constructor.setAccessible(true);
+        for (int status : List.of(-1, 0, 403)) {
+            var stub = new Stub();
+            if (status < 0) stub.startError = constructor.newInstance(Stage.REPLY, Reason.REJECTED);
+            else stub.result = new Completion("failed", "SENSITIVE", FailureKind.RESTRICTED, status);
+            UUID id = UUID.randomUUID();
+            try (var agent = bind(id, stub)) {
+                var error = assertThrows(ResearchAgent.Notice.class,
+                        () -> agent.run(1, "SENSITIVE draft", LIMIT, IGNORE));
+                String message = error.getMessage();
+                assertTrue(message.contains(status < 0 ? "明确拒绝" : "工具权限或服务策略限制"));
+                assertTrue(message.contains("未自动重投"));
+                assertFalse(message.contains("可能已送达") || message.contains("用量") || message.contains("SENSITIVE"));
+                assertNull(error.getCause());
+            }
+            assertEquals(status < 0 ? List.of("thread:chosen", "turn:xhigh", "closed")
+                    : List.of("thread:chosen", "turn:xhigh", "await", "closed"), stub.events);
+            assertEquals(1, stub.released);
+            assertTrue(Files.isDirectory(stub.directory));
+            var duplicate = new Stub();
+            try (var retry = bind(id, duplicate)) {
+                assertThrows(IOException.class, () -> retry.run(1, "draft", LIMIT, IGNORE));
+                assertEquals(0, duplicate.opens);
+            }
+        }
+    }
+
     @Test void droppedAckAndDisconnectedStreamRemainClaimedAfterRestart() throws Exception {
         for (String failure : List.of("start", "stream")) {
             Stub lost = new Stub();
@@ -327,6 +360,56 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void expiredDiscussionRejectsLatePreviewSteerAndCompletionWithoutReusingTheClaim() throws Exception {
+        session.waiting = true;
+        session.fail = "late";
+        var preview = new StringBuilder();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.run(1, "draft", Duration.ofNanos(1), preview::append));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            try {
+                assertFalse(agent.running());
+                assertThrows(IOException.class, () -> agent.steer("late instruction"));
+            } finally {
+                session.finish.countDown();
+            }
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(IOException.class, failure.getCause());
+            assertTrue(failure.getCause().getMessage().contains("超时"));
+            assertEquals("", preview.toString());
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "closed"), session.events);
+            assertEquals(1, session.released);
+        }
+        Stub second = new Stub();
+        try (var retry = bind(request, second)) {
+            assertThrows(IOException.class, () -> retry.run(1, "draft", LIMIT, IGNORE));
+            assertEquals(0, second.opens);
+        }
+    }
+
+    @Test void cleanupFailureCannotReturnDraftOrDiscloseProcessDiagnostics() {
+        session.fail = "close";
+        try (var agent = bind(request, session)) {
+            var error = assertThrows(IOException.class, () -> agent.run(1, "draft", LIMIT, IGNORE));
+            assertFalse(error.toString().contains("SENSITIVE"));
+            assertNull(error.getCause());
+            assertFalse(agent.running());
+            assertEquals(1, session.released);
+            assertThrows(IOException.class, () -> agent.run(1, "draft", LIMIT, IGNORE));
+        }
+    }
+
+    @Test void interruptedLaunchDoesNotPassThroughPrivateDiagnostics() {
+        try (var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "high",
+                directory -> { throw new InterruptedException("SENSITIVE " + directory); },
+                unused -> session.released++)) {
+            var failure = assertThrows(InterruptedException.class, () -> agent.run(1, "draft", LIMIT, IGNORE));
+            assertFalse(failure.getMessage().contains("SENSITIVE"));
+            assertFalse(failure.getMessage().contains(home.toString()));
+            assertEquals(1, session.released);
+        }
+    }
+
     private static final class Stub implements ResearchSession {
         final List<String> events = new ArrayList<>();
         final CountDownLatch entered = new CountDownLatch(1);
@@ -339,6 +422,7 @@ class ResearchAgentTest {
         String fail = "";
         boolean waiting;
         volatile boolean allowed = true;
+        IOException startError;
         Completion result = new Completion("completed", "final");
 
         @Override public boolean authorized() { return allowed; }
@@ -358,19 +442,28 @@ class ResearchAgentTest {
             }
         }
         @Override public void interrupt() { events.add("interrupt"); }
-        @Override public void close() { events.add("closed"); closed.countDown(); }
+        @Override public void close() {
+            events.add("closed");
+            closed.countDown();
+            if (fail.equals("close")) throw new IllegalStateException("SENSITIVE");
+        }
 
         @Override public void startTurn(String text, String effort) throws IOException {
             events.add("turn:" + effort);
             input = text;
+            if (startError != null) throw startError;
             if (fail.equals("start")) {
                 throw new IOException("SENSITIVE");
             }
         }
 
         @Override public Completion awaitCompletion(Duration timeout, Consumer<String> delta) throws IOException {
-            assertEquals(LIMIT, timeout);
+            assertEquals(fail.equals("late") ? Duration.ofNanos(1) : LIMIT, timeout);
             events.add("await");
+            if (fail.equals("late")) {
+                long start = System.nanoTime();
+                while (System.nanoTime() - start < timeout.toNanos()) Thread.onSpinWait();
+            }
             delta.accept("preview");
             entered.countDown();
             if (fail.equals("stream")) {
