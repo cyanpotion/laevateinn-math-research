@@ -66,7 +66,7 @@ class LocalProofVerifierTest {
                 true, List.of(), List.of(new Claim("A", "Result.self", sha256(HEADER.getBytes(UTF_8)), true)));
         put("lean/Challenge.lean", HEADER + " := by sorry\n");
         put("lean/Solution.lean", HEADER + " := by\n  rfl\n");
-        put("lean/lake-manifest.json", "{\"packages\":[]}");
+        put("lean/lake-manifest.json", "{\"version\":\"1.2.0\",\"packages\":[]}");
         put("lean/comparator.json", CONFIG);
         put("lean/lakefile.lean", "this paper's build script must never run");
     }
@@ -174,13 +174,35 @@ class LocalProofVerifierTest {
         for (var bad : Map.of("lean/comparator.json", CONFIG.replace("{", "{\"external_kernels\":{\"x\":[\"tool\"]},"),
                 "lean/Solution.lean", HEADER + " := by sorry",
                 "lean/Challenge.lean", "theorem Result.self : True := by sorry",
-                "lean/lake-manifest.json", "{\"packages\":[{\"name\":\"remote\"}]}",
+                "lean/lake-manifest.json", "{\"version\":\"1.2.0\",\"packages\":[{\"name\":\"remote\"}]}",
                 "manuscript/main.tex", "Another theorem").entrySet()) {
             String original = Files.readString(root.resolve(bad.getKey()));
             put(bad.getKey(), bad.getValue());
             var outcome = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> fail("unexpected invocation"));
             assertFalse(outcome.result().passed());
             put(bad.getKey(), original);
+        }
+    }
+
+    @Test void incompatibleSchemaNeverStartsAProcessAndLegacyVersionBytesReachTheSandboxUnchanged() throws Exception {
+        for (String invalid : List.of("{\"packages\":[]}", "{\"version\":\"2.0.0\",\"packages\":[]}",
+                "{\"schemaVersion\":4,\"packages\":[]}", "{\"version\":null,\"packages\":[]}")) {
+            put("lean/lake-manifest.json", invalid);
+            var outcome = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> fail("unexpected invocation"));
+            assertTrue(outcome.result().report().contains("格式版本"));
+            assertTrue(JSON.readValue(outcome.replayBytes(), Replay.class).runs().isEmpty());
+            assertFalse(outcome.result().passed());
+        }
+        String legacy = "{\"schemaVersion\":6, \"packages\":[]}\n";
+        put("lean/lake-manifest.json", legacy);
+        var outcome = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> {
+            String encoded = new String(bytes, UTF_8).lines().skip(1).findFirst().orElseThrow();
+            assertArrayEquals(legacy.getBytes(UTF_8), Base64.getDecoder().decode(encoded));
+            return ok(answer(argv));
+        });
+        assertTrue(outcome.result().passed(), outcome.result()::report);
+        for (var run : JSON.readValue(outcome.replayBytes(), Replay.class).runs()) {
+            assertEquals(sha256(legacy.getBytes(UTF_8)), run.inputs().manifestSha256());
         }
     }
 

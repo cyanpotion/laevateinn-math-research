@@ -32,7 +32,7 @@ class ProofStageTest {
             {"challenge_module":"Challenge","solution_module":"Solution",
              "theorem_names":["Example.identity"],"permitted_axioms":[]}
             """;
-    private static final String MANIFEST = "{\"packages\":[]}";
+    private static final String MANIFEST = "{\"version\":\"1.2.0\",\"packages\":[]}";
     private static final String BODY = "Theorem 1. One equals one.";
     private static final String PROPOSAL = """
             {"claims":[{"line":1,"statement":"Theorem 1. One equals one.","target":"Example.identity"}]}

@@ -121,7 +121,7 @@ final class PublicProofReplayTest {
                 "paperId", paper.id(), "edition", edition, "sourceSha256", main, "claims", claims)));
         byte[] inventory = JSON.writeValueAsBytes(new Inventory(revision, SESSION, registered,
                 Map.of("main.tex", main), true, List.of(), claims));
-        String manifest = write(root, "lean/lake-manifest.json", "{\"packages\":[]}".getBytes(UTF_8));
+        String manifest = write(root, "lean/lake-manifest.json", "{\"version\":\"1.2.0\",\"packages\":[]}".getBytes(UTF_8));
         String declaration = "theorem Result.self (n : Nat) : n = n := by ";
         String challenge = write(root, "lean/Challenge.lean", (declaration + "sorry").getBytes(UTF_8));
         String solution = write(root, "lean/Solution.lean", (declaration + "rfl").getBytes(UTF_8));

@@ -34,7 +34,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             """;
     private static final Set<String> CONFIG_KEYS = Set.of("challenge_module", "solution_module",
             "theorem_names", "definition_names", "permitted_axioms");
-    private static final Set<String> MANIFEST_KEYS = Set.of("version", "packages", "packagesDir", "name",
+    private static final Set<String> MANIFEST_KEYS = Set.of("version", "schemaVersion", "packages", "packagesDir", "name",
             "lakeDir", "fixedToolchain");
     private static final Pattern TARGET = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9']*(?:\\.[a-zA-Z_][a-zA-Z_0-9']*)*");
     private static final Pattern COMMAND = Pattern.compile(
@@ -66,11 +66,12 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             claims.put(claim.id(), claim);
             statements.put(claim.target(), claim.statementSha256());
         }
+        var deps = JSON.readTree(manifest);
+        require(ProofInputs.compatibleManifest(deps), ProofInputs.VERSION_HINT + "。");
         files.checkInputs(Tool.COMPARATOR, inputs, claims);
         var cfg = JSON.readTree(config);
         require(CONFIG_KEYS.containsAll(cfg.properties().stream().map(Map.Entry::getKey).toList())
                 && cfg.path("definition_names").isEmpty(), "比较配置仅允许定理目标、模块和公理清单，不能覆盖工具命令。");
-        var deps = JSON.readTree(manifest);
         require(deps.path("packages").isEmpty()
                 && MANIFEST_KEYS.containsAll(deps.properties().stream().map(Map.Entry::getKey).toList())
                 && deps.path("packagesDir").asText(".lake/packages").equals(".lake/packages")

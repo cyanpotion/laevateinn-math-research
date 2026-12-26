@@ -46,7 +46,7 @@ class FormalizationTest {
                 Map.of("main.tex", manuscript, "appendix.tex", appendix), true, List.of(),
                 List.of(new Claim("A", "Result.a", statementA, true),
                         new Claim("B", "Result.b", statementB, true))));
-        String manifest = write("lean/lake-manifest.json", "{\"packages\":[]}");
+        String manifest = write("lean/lake-manifest.json", "{\"version\":\"1.2.0\",\"packages\":[]}");
         String challenge = write("lean/Challenge.lean", "theorem Result.a : True := by sorry\n"
                 + "theorem Result.b : True := by sorry\n");
         String solution = write("lean/Solution.lean", "-- a comment mentioning sorry\n"
@@ -233,10 +233,10 @@ class FormalizationTest {
         write("lean/lean-toolchain", "4.9.0\n");
         assertTrue(verifyArtifacts().both().isEmpty());
         write("lean/lean-toolchain", LOCK + "\n");
-        write("lean/lake-manifest.json", "{\"packages\":[{}]}");
+        write("lean/lake-manifest.json", "{\"version\":\"1.2.0\",\"packages\":[{}]}");
         assertTrue(verifyArtifacts().both().isEmpty());
         assertTrue(verifyArtifacts().gaps().stream().anyMatch(s -> s.contains("manifest")));
-        write("lean/lake-manifest.json", "{\"packages\":[]}");
+        write("lean/lake-manifest.json", "{\"version\":\"1.2.0\",\"packages\":[]}");
         String config = write("lean/comparator.json", """
                 {"challenge_module":"Challenge","solution_module":"Solution","theorem_names":["Result.a","Result.b"],
                  "permitted_axioms":["sorryAx"]}
@@ -378,15 +378,44 @@ class FormalizationTest {
 
     @Test void rehashingAMalformedManifestDoesNotMakeDependenciesKnown() throws IOException {
         for (String packages : List.of("[null]", "[{}]", "[{\"name\":\"P\"},{\"name\":\"P\"}]")) {
-            String hash = write("lean/lake-manifest.json", "{\"packages\":" + packages + "}");
+            String hash = write("lean/lake-manifest.json", "{\"version\":\"1.2.0\",\"packages\":" + packages + "}");
             ((ObjectNode) lean.get("inputs")).put("manifestSha256", hash);
             ((ObjectNode) comparator.get("inputs")).put("manifestSha256", hash);
             assertFalse(verifyArtifacts().passed(), packages);
         }
     }
 
+    @Test void anUnversionedOrIncompatibleLakeFileCannotBeRecertifiedByUpdatingBothHashes() throws IOException {
+        for (String fields : List.of("{}", "{\"version\":null}", "{\"version\":true}", "{\"version\":4}",
+                "{\"schemaVersion\":-5}", "{\"version\":5.5}", "{\"version\":\"5\"}",
+                "{\"version\":\"0.4.99\"}", "{\"version\":\"1.2\"}", "{\"version\":\"1.2.3-\"}",
+                "{\"version\":\"1.2.3 extra\"}", "{\"version\":\"2.0.0\"}", "{\"version\":\"v4.36.0\"}",
+                "{\"version\":\"invalid\",\"schemaVersion\":6}")) {
+            var result = withManifest(fields);
+            assertTrue(result.inventoryVerified());
+            assertTrue(result.lean().isEmpty() && result.comparator().isEmpty(), fields);
+            assertFalse(result.passed());
+            assertTrue(result.report().contains("格式版本"));
+            assertEquals(1, result.receipts().size());
+        }
+        for (String fields : List.of("{\"version\":5}", "{\"schemaVersion\":6}", "{\"version\":\"0.5.0\"}",
+                "{\"version\":\"0.10.2\"}", "{\"version\":\"1.3.0\"}", "{\"version\":\"1.2.0-preview\"}")) {
+            var result = withManifest(fields);
+            assertTrue(result.passed(), result::report);
+        }
+    }
+
+    private Result withManifest(String fields) throws IOException {
+        var manifest = (ObjectNode) JSON.readTree(fields);
+        manifest.putArray("packages");
+        String hash = write("lean/lake-manifest.json", manifest.toString());
+        ((ObjectNode) lean.get("inputs")).put("manifestSha256", hash);
+        ((ObjectNode) comparator.get("inputs")).put("manifestSha256", hash);
+        return verifyArtifacts();
+    }
+
     @Test void branchRequestNeedsAResolvedLakeGitRevisionForBothReceipts() throws IOException {
-        var manifest = JSON.createObjectNode();
+        var manifest = JSON.createObjectNode().put("version", "1.2.0");
         var pkg = manifest.putArray("packages").addObject().put("name", "Synthetic").put("type", "git")
                 .put("inputRev", "main");
         for (String rev : List.of("", "main", "fc34a1", "a".repeat(40), "b".repeat(64))) {

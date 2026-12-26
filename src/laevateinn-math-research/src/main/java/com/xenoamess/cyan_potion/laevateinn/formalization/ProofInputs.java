@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
@@ -28,6 +29,9 @@ import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.*
 /** Reads only the frozen paper inputs. No scripts, imports or commands in these files are evaluated. */
 final class ProofInputs {
     private static final Pattern MODULE = Pattern.compile("[\\p{L}_][\\p{L}\\p{N}_']*(\\.[\\p{L}_][\\p{L}\\p{N}_']*)*");
+    static final String VERSION_HINT = "lake-manifest.json 缺少有效格式版本，请核对本篇 Lake 清单的 version 或旧版 schemaVersion";
+    private static final Pattern MANIFEST_VERSION =
+            Pattern.compile("([0-9]++)\\.([0-9]++)\\.[0-9]++(?:-[^\\s\\p{C}\\p{Z}]++)?");
     private final Path root;
     private final Map<String, String> digests = new HashMap<>();
     private final Map<String, JsonNode> documents = new HashMap<>();
@@ -136,8 +140,26 @@ final class ProofInputs {
         return checkInputs(run.tool(), run.inputs(), claims);
     }
 
+    // Lake/Load/Manifest.lean, Manifest.getVersion. Integers denote 0.<n>.0.
+    // The string form uses StdVer, ignoring the optional suffix for schema compatibility.
+    static boolean compatibleManifest(JsonNode manifest) {
+        if (manifest == null || !manifest.isObject()) return false;
+        JsonNode value = manifest.has("version") ? manifest.get("version") : manifest.path("schemaVersion");
+        if (value.isIntegralNumber()) return value.bigIntegerValue().compareTo(BigInteger.valueOf(5)) >= 0;
+        if (!value.isTextual()) return false;
+        var version = MANIFEST_VERSION.matcher(value.textValue());
+        if (!version.matches()) return false;
+        // Only major 1 and versions >= 0.5.0 of major 0. Avoid parsing arbitrary-size decimal strings.
+        String major = version.group(1).replaceFirst("^0++", "");
+        if (!major.isEmpty()) return major.equals("1");
+        String minor = version.group(2).replaceFirst("^0++", "");
+        return minor.length() > 1 || minor.length() == 1 && minor.charAt(0) >= '5';
+    }
+
     Set<String> checkInputs(Tool tool, Inputs inputs, Map<String, Claim> claims) throws IOException {
-        var packages = json("lean/lake-manifest.json", inputs.manifestSha256()).path("packages");
+        var manifest = json("lean/lake-manifest.json", inputs.manifestSha256());
+        require(compatibleManifest(manifest), VERSION_HINT);
+        var packages = manifest.path("packages");
         require(packages.isArray(), "缺少 Lake 依赖列表");
         var names = new HashSet<String>();
         for (var dependency : packages) {
