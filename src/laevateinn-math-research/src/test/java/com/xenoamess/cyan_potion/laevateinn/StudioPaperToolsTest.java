@@ -1,0 +1,82 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Version;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.awt.Rectangle;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioPaperToolsTest {
+    @TempDir Path home;
+
+    @Test void noManuscriptExposesOnlyCollectionAndDiscovery() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            var expected = Set.of("check_library", "tools_scan");
+            assertEquals(expected, paint(canvas, s));
+            s.paper = new Paper("a", "New manuscript", home, List.of());
+            s.kind = Notebook.Kind.NOTES;
+            s.run = ResearchRun.start("a", 1);
+            assertEquals(expected, paint(canvas, s));
+            s.edition = 1;
+            assertEquals(expected, paint(canvas, s));
+        }
+    }
+
+    @Test void onlyEditableCurrentDraftExposesSourceChecks() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            var first = new Version(1, home.resolve("v1.tex"), Optional.empty());
+            var second = new Version(2, home.resolve("v2.tex"), Optional.of(home.resolve("v2.pdf")));
+            s.paper = new Paper("a", "P".repeat(250), home, List.of(first, second));
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 2;
+            var readOnly = Set.of("check_library", "tools_scan", "export_zip");
+            assertEquals(readOnly, paint(canvas, s));
+            s.run = ResearchRun.start("a", 1);
+            assertEquals(Set.of("preflight", "citations", "check_library", "tools_scan", "export_zip"),
+                    paint(canvas, s));
+            s.edition = 1;
+            assertEquals(readOnly, paint(canvas, s));
+            s.edition = 2;
+            for (var kind : List.of(Notebook.Kind.IMPORTED, Notebook.Kind.COMPLETED)) {
+                s.kind = kind;
+                assertEquals(readOnly, paint(canvas, s));
+            }
+        }
+    }
+
+    private static Set<String> paint(StudioCanvas canvas, ResearchSession s) {
+        canvas.controls.clear();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            StudioPaperTools.paint(canvas, s);
+        } finally {
+            canvas.g.dispose();
+        }
+        var controls = new HashSet<String>();
+        var areas = new ArrayList<Rectangle>();
+        for (var button : canvas.controls) {
+            assertTrue(controls.add(button.id()));
+            assertEquals(Set.of("tools_scan", "export_zip").contains(button.id()), button.nativeOnly());
+            var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
+            assertTrue(new Rectangle(58, 115, 807, 598).contains(rect));
+            assertTrue(areas.stream().noneMatch(rect::intersects));
+            areas.add(rect);
+            assertEquals(button.id(), canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
+        }
+        return controls;
+    }
+}

@@ -30,9 +30,12 @@ final class StudioDesk {
             case COMPLETED -> "已上架论文";
         };
         String edition = !latest ? "旧版只读" : editable ? "本机草稿" : "只读";
-        c.text(category + "   /   " + edition, 764, 153, 18, GOLD);
+        c.text(category, 764, 139, 17, GOLD);
+        c.text(edition, 764, 163, 16, MUTED);
+        c.button("paper_tools", "工具", 908, 121, 98, 45, false, false);
+        if (s.edition > 1) c.button("diff", "对比前版", 1205, 213, 153, 42, false, false);
         c.button("folder", "打开目录", 1220, 121, 138, 45, false, true);
-        c.lines(s.paper.title(), 762, 204, 596, 29, 2, INK);
+        c.lines(s.paper.title(), 762, 199, 596, 28, s.edition > 1 ? 1 : 2, INK);
         c.g.setColor(RULE);
         c.g.drawLine(764, 266, 1358, 266);
 
@@ -72,9 +75,10 @@ final class StudioDesk {
         }
         if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
             c.button("discuss", "请博士提建议", 1140, 578, 218, 52, false, true);
+            c.button("codex", "Codex 讨论", 1179, 643, 179, 45, false, true);
         }
         c.text("草稿在本机生成纯文本预览，未编译 TeX。", 764, 672, 17, MUTED);
-        c.text("博士的建议是只读提案。确认发送后才会联网，回复不会自动改稿。", 764, 703, 17, MUTED);
+        c.text("Codex 只读讨论可插话，不检索、不改稿。", 764, 703, 17, MUTED);
     }
 
     private static void readingPane(StudioCanvas c, ResearchSession s, boolean editable) {

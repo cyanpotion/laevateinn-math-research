@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.base.GamePerformanceProbe;
 import com.xenoamess.cyan_potion.base.GameWindow;
 import com.xenoamess.cyan_potion.base.game_window_components.controllable_game_window_components.AbstractControllableGameWindowComponent;
 import com.xenoamess.cyan_potion.base.io.input.keyboard.KeyboardEvent;
+import com.xenoamess.cyan_potion.base.io.input.mouse.MouseScrollEvent;
 import com.xenoamess.cyan_potion.base.render.Texture;
 import com.xenoamess.cyan_potion.base.visual.Picture;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
@@ -18,6 +19,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import org.lwjgl.BufferUtils;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.lwjgl.glfw.GLFW.*;
+import static org.lwjgl.opengl.GL11.*;
 
 /** Renders the research room inside the engine and dispatches local input on the game thread. */
 public final class ResearchScene extends AbstractControllableGameWindowComponent {
@@ -58,6 +60,11 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                     .put("x", (int) event.getMousePosX()).put("y", (int) event.getMousePosY()));
             return null;
         });
+        registerOnMouseButtonLeftUpCallback(event -> {
+            int x = (int) event.getMousePosX(), y = (int) event.getMousePosY();
+            inputs.add(() -> session.nativeRelease(x, y));
+            return null;
+        });
         registerOnMouseButtonRightDownCallback(event -> {
             key("ESCAPE");
             return null;
@@ -67,6 +74,11 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                 String name = shortcut(event.getKey(), event.getMods());
                 if (name != null) key(name);
             }
+            return null;
+        });
+        registerProcessor(MouseScrollEvent.class, event -> {
+            String name = wheelKey(event.getYoffset());
+            if (name != null) key(name);
             return null;
         });
         session.nativeEditor(editor);
@@ -82,6 +94,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         if (chord == GLFW_MOD_ALT && key >= GLFW_KEY_1 && key <= GLFW_KEY_4) return "ALT+" + (key - GLFW_KEY_0);
         if (chord == GLFW_MOD_CONTROL && key == GLFW_KEY_V) return "CTRL+V";
         if (chord != 0) return null;
+        if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F4) return "ALT+" + (key - GLFW_KEY_F1 + 1);
         return switch (key) {
             case GLFW_KEY_TAB -> "TAB";
             case GLFW_KEY_ESCAPE -> "ESCAPE";
@@ -95,13 +108,28 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         };
     }
 
+    static String wheelKey(double verticalOffset) {
+        if (!Double.isFinite(verticalOffset) || verticalOffset == 0) return null;
+        return verticalOffset > 0 ? "UP" : "DOWN";
+    }
+
     private void key(String name) {
         input("ui_key", JSON.createObjectNode().put("key", name));
     }
 
+    static boolean acceptsInput(boolean editing, boolean drawable, long displayed, long current) {
+        return !editing && drawable && displayed != Long.MIN_VALUE && displayed == current;
+    }
+
+    private boolean acceptsInput() {
+        return acceptsInput(editor.editing(), getGameWindow().isFramebufferDrawable(), uploadedRevision, session.revision());
+    }
+
     private void input(String command, ObjectNode args) {
+        // A dialog may close or an earlier action may change screens before the queue drains.
+        if (!acceptsInput()) return;
         inputs.add(() -> {
-            if (editor.editing()) return;
+            if (!acceptsInput()) return;
             var result = session.input(command, args);
             if (bridge != null) bridge.record(command, args, result);
             GamePerformanceProbe.mark(GamePerformanceProbe.Milestone.FIRST_INPUT);
@@ -127,8 +155,9 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         if (!editor.editing()) tray.update();
         if (window.isFramebufferDrawable()) {
             if (!editor.editing()) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());
-        } else if (bridge != null) {
-            bridge.drain();
+        } else {
+            uploadedRevision = Long.MIN_VALUE;
+            if (bridge != null) bridge.drain();
         }
         session.tick();
         return true;
@@ -152,7 +181,13 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             }
             started = GamePerformanceProbe.beginWork();
             try {
-                if (!allocated) texture.bake(WIDTH, HEIGHT, null);
+                if (!allocated) {
+                    texture.bake(WIDTH, HEIGHT, null);
+                    // Smooth the document and small Chinese text when the desktop scales the logical canvas.
+                    texture.bind(0);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                }
                 texture.updateArgbPixels(pixels);
             } finally {
                 GamePerformanceProbe.endWork(GamePerformanceProbe.Work.TEXTURE_UPLOAD, started);

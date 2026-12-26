@@ -11,7 +11,9 @@
 | 插话与恢复 | 自建消息队列和恢复协议 | 自行维护改动后的存档兼容 | `turn/steer` 送达指令，`turn/interrupt` 中断，`thread/resume` 续作 |
 | 持续维护 | 定制灵活，工作量大 | 维护游戏、Rust 分支和沙箱 | 固定验收版本，升级后跑协议回归 |
 
-这是工程评估，尚无并发性能实测。三条路线都要自己验证论文。若[上游接口](https://github.com/openai/codex)无法满足必要能力，再评估是否维护小补丁。
+本机并发验证覆盖进程握手和调度器，尚未测量真实订阅吞吐量。三条路线都要自己验证论文。若[上游接口](https://github.com/openai/codex)无法满足必要能力，再评估是否维护小补丁。
+
+[桌面安装和插话](desktop.md) · [Windows 工具隔离验收](codex-isolation.md)
 
 ## 怎样支持实际研究
 
@@ -29,5 +31,7 @@
 - 从上述官方发行页下载 `codex-package-x86_64-pc-windows-msvc.tar.gz`，核对压缩包与解包后 `bin/codex.exe` 的 SHA-256，均与发行记录一致。主程序摘要为 `1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2`。验证使用隔离副本，未替换系统安装。
 - Java 适配器用独立的 `CODEX_HOME`、空工作目录和占位令牌完成 `initialize`、`initialized` 和 `config/read`。回读确认只读沙箱，禁用 Shell、网络搜索和外部工具接入，工具环境不继承令牌。未登录真实账号，未发送推理请求。
 - 用该版本的 `app-server generate-json-schema` 生成完整协议和 v2 两份快照，核对线程、轮次、流式事件和审批的字段。[原生验收测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerProbeTest.java)校验两份快照的摘要。运行本模块测试时加 `-Dlaevateinn.codex.executable=<已校验的原生程序绝对路径>` 即可复验。默认测试只使用模拟消息，覆盖版本拒绝、插话、中断、恢复、拒绝审批和未完成回复处理。升级前先审核协议差异，再更新版本常量与测试快照。
+
+同一台 Windows 机器上的 8 个独立 App Server 完成并发握手和配置回读，进程采样峰值 8，结束后没有残留子进程。另用 60 篇合成论文验证调度器，设置并发上限为 8 和 60 时分别观测到 8 和 60 个模拟请求同时执行。两项测试均未消耗推理额度。
 
 开放 Shell 前用隔离样稿和测试账号验证完整推理、审批拒绝后无写入、断线恢复、令牌更新、日志及子进程无测试凭据、不同论文相互不可见。测试并行写同名文件时取消甲篇不影响乙篇，重启后不重复执行。权限不满足时明确阻塞，不能静默改用其他路径。

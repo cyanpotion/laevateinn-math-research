@@ -1,0 +1,129 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+
+/** Native account picker. Control suffixes are absolute zero-based indices in the displayed snapshot. */
+final class StudioAccounts {
+    static final int PAGE_SIZE = 4;
+    private static final int LEFT = 78, RIGHT = 844, TOP = 218, STEP = 97, HEIGHT = 89;
+    private static final Color INK = new Color(0x143E37), GOLD = new Color(0x97601E),
+            MUTED = new Color(0x51645B), RULE = new Color(0xCFB985), ALERT = new Color(0x963F2A);
+    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+            .withZone(ZoneId.systemDefault());
+
+    private StudioAccounts() { }
+
+    static int pageCount(int count) {
+        return count == 0 ? 1 : 1 + (count - 1) / PAGE_SIZE;
+    }
+
+    /**
+     * On native press of account_drag_i retain that profile's UUID. On release, use the original
+     * page and count for this hit test and move the UUID to the returned position only if the order is unchanged.
+     * A release off a visible row cancels the drag. Up/down also work across page boundaries.
+     */
+    static int dropIndex(int x, int y, int count, int page) {
+        if (x < LEFT || x >= RIGHT || y < TOP || y >= TOP + PAGE_SIZE * STEP || (y - TOP) % STEP >= HEIGHT) {
+            return -1;
+        }
+        int index = Math.clamp(page, 0, pageCount(count) - 1) * PAGE_SIZE + (y - TOP) / STEP;
+        return index < count ? index : -1;
+    }
+
+    static void paint(StudioCanvas c, List<Profile> accounts, int page) {
+        int count = accounts.size();
+        int pages = pageCount(count);
+        page = Math.clamp(page, 0, pages - 1);
+        c.title("ChatGPT 账号", 79, 159, 34, INK);
+        c.button("account_usage", "管理用量", 572, 123, 128, 44, false, true);
+        c.button("account_add", "添加账号", 713, 123, 131, 44, true, true);
+        c.text("排序只影响新任务的预选。切换账号不会转移已绑定的论文。", 81, 195, 17, MUTED);
+        c.g.setColor(RULE);
+        c.g.drawLine(LEFT, 207, RIGHT, 207);
+        c.g.drawLine(LEFT, 612, RIGHT, 612);
+        if (count == 0) {
+            invitation(c);
+        }
+        int start = page * PAGE_SIZE;
+        for (int row = 0; row < PAGE_SIZE && start + row < count; row++) {
+            entry(c, accounts.get(start + row), start + row, TOP + row * STEP, count);
+        }
+
+        c.text("获准的请求会使用 ChatGPT 方案或额度。", 81, 648, 17, INK);
+        c.text("达到上限时暂停原账号，请核对用量后恢复。", 81, 679, 16, MUTED);
+        if (pages > 1) {
+            if (page > 0) c.button("account_previous", "上一页", 547, 638, 92, 40, false, true);
+            c.text((page + 1) + " / " + pages, pages > 9 ? 654 : 670, 664, pages > 99 ? 15 : 17, INK);
+            if (page + 1 < pages) c.button("account_next", "下一页", 752, 638, 92, 40, false, true);
+        }
+    }
+
+    private static void entry(StudioCanvas c, Profile profile, int index, int y, int count) {
+        Graphics2D g = c.g;
+        boolean active = profile.selected();
+        boolean signedIn = profile.identity().isPresent();
+        boolean plan = profile.identity().map(Account::planEnabled).orElse(false);
+        boolean limited = profile.usageLimited();
+        g.setColor(active ? new Color(0xE2EBD9) : new Color(0xFFF9E9));
+        g.fillRoundRect(LEFT, y, RIGHT - LEFT, HEIGHT, 13, 13);
+        g.setColor(active ? INK : RULE);
+        g.drawRoundRect(LEFT, y, RIGHT - LEFT, HEIGHT, 13, 13);
+        if (count > 1 && !(index == count - 1 && index % PAGE_SIZE == 0)) {
+            c.area("account_drag_" + index, LEFT + 2, y + 4, 60, HEIGHT - 8, true);
+            for (int dx : new int[]{90, 96}) {
+                for (int dy : new int[]{36, 43, 50}) g.fillOval(dx, y + dy, 4, 4);
+            }
+        }
+        c.title(Integer.toString(index + 1), 109, y + 52, index < 99 ? 21 : 15, GOLD);
+        String alias = profile.alias();
+        if (alias.contains("@") || alias.contains("＠")) alias = "账号 " + (index + 1);
+        c.lines(alias, 147, y + 27, active ? 154 : 221, 20, 1, INK);
+        if (active) c.text("已选中", 319, y + 26, 15, INK);
+        String state = !signedIn ? "未登录" : plan ? "方案已授权" : "已登录 · 未授权方案";
+        if (limited) state += " · 用量已达上限";
+        else if (plan) state += "  ·  剩余比例未知";
+        c.text(state, 147, y + 52, 15, limited ? ALERT : INK);
+        String last = profile.lastVerifiedAt().map(t -> "上次验证  " + STAMP.format(t)).orElse("尚未验证");
+        c.text(last, 147, y + 75, 14, MUTED);
+
+        int top = y + 26;
+        if (!signedIn) {
+            c.button("account_login_" + index, "Continue with ChatGPT", 389, top, 202, 36, false, true);
+        } else {
+            if (!plan) {
+                c.button("account_login_" + index, "授权方案", 389, top, 122, 36, true, true);
+            } else if (!active) {
+                c.button("account_select_" + index, "选用账号", 389, top, 122, 36, true, true);
+            } else if (limited) {
+                c.button("account_resume_" + index, "核对后恢复", 389, top, 122, 36, true, true);
+            }
+            c.button("account_logout_" + index, "退出", 519, top, 72, 36, false, true);
+        }
+        c.button("account_rename_" + index, "改名", 599, top, 72, 36, false, true);
+        if (index > 0) c.button("account_up_" + index, "上移", 688, top, 70, 36, false, true);
+        if (index + 1 < count) c.button("account_down_" + index, "下移", 766, top, 70, 36, false, true);
+    }
+
+    private static void invitation(StudioCanvas c) {
+        Graphics2D g = c.g;
+        g.setColor(new Color(0xE4CF9F));
+        g.fillRoundRect(128, 328, 160, 141, 16, 16);
+        g.setColor(INK);
+        g.fillRoundRect(123, 322, 160, 141, 16, 16);
+        g.setColor(new Color(0xF5D799));
+        g.drawRoundRect(131, 330, 144, 125, 10, 10);
+        g.fillOval(185, 351, 36, 36);
+        g.fillArc(165, 395, 76, 62, 0, 180);
+        c.title("先给账号取个别名", 332, 334, 29, INK);
+        c.lines("点「添加账号」，用别名区分个人和实验室工作区。再通过系统浏览器登录并选择要使用的账号。",
+                333, 385, 466, 19, 3, MUTED);
+        c.text("暂时跳过，也可以在本机阅读和整理论文。", 333, 492, 17, GOLD);
+    }
+}

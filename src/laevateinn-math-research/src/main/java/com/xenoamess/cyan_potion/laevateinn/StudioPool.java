@@ -22,7 +22,10 @@ final class StudioPool {
     static void paint(StudioCanvas c, ResearchSession s) {
         c.title("思维池", 87, 170, 36, INK);
         c.text(s.trash ? "垃圾桶" : "选题簿", 213, 167, 18, GOLD);
-        if (!s.trash) c.button("add", "手录琉璃卡", 548, 136, 152, 44, true, true);
+        if (!s.trash) {
+            c.button("weights", "领域配比", 393, 136, 144, 44, false, true);
+            c.button("add", "手录琉璃卡", 548, 136, 152, 44, true, true);
+        }
         c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 711, 136, 124, 44, false, false);
 
         Graphics2D g = c.g;
@@ -46,7 +49,7 @@ final class StudioPool {
         g.setColor(new Color(0xCFBC94));
         g.drawLine(88, 621, 834, 621);
         if (s.cards.isEmpty()) {
-            plate(c, "", "");
+            plate(c, null, 448);
             c.title(s.trash ? "垃圾桶是空的" : "从一个问题开始", 346, 376, 30, INK);
             c.lines(s.trash ? "移入垃圾桶的卡片会留在这里，随时可以放回去。"
                             : "点「手录琉璃卡」，第一行写题名，换行写下你想研究的问题。手录时不需要登录。",
@@ -61,20 +64,13 @@ final class StudioPool {
 
         Card card = s.cards.get(s.selected);
         boolean frozen = card.grade().equals("冻结");
-        String material = switch (card.badge()) {
-            case "X" -> "琉璃";
-            case "A" -> "黄金";
-            case "B" -> "白银";
-            case "C" -> "青铜";
-            case "D" -> "黑铁";
-            default -> "冻结";
-        };
-        plate(c, card.badge(), material);
+        plate(c, card, 448);
         String state = card.started() ? "已开题" : frozen ? "冻结" : card.grade().equals("待评")
                 ? "待评" : "评级 " + card.grade();
         String origin = card.manual() ? "手录" : "选题审核";
         c.lines(origin + "   ·   " + state + (card.field().isBlank() ? "" : "   ·   " + card.field()),
-                321, 317, 504, 17, 1, GOLD);
+                321, 317, 338, 17, 1, GOLD);
+        c.button("card_detail", "查看完整题目", 681, 289, 154, 39, false, false);
         c.lines(card.title(), 320, 357, 507, 25, 2, INK);
         c.text("问题", 321, 433, 18, GOLD);
         c.lines(card.question(), 386, 433, 442, 19, 3, INK);
@@ -98,7 +94,17 @@ final class StudioPool {
     }
 
     /** A foil-stamped card with a geometric rosette. Empty views only show the reverse. */
-    private static void plate(StudioCanvas c, String badge, String material) {
+    static void plate(StudioCanvas c, Card card, int centerY) {
+        String badge = card == null ? "" : card.badge();
+        String material = switch (badge) {
+            case "X" -> "琉璃";
+            case "A" -> "黄金";
+            case "B" -> "白银";
+            case "C" -> "青铜";
+            case "D" -> "黑铁";
+            case "" -> "";
+            default -> "冻结";
+        };
         Color metal = switch (badge) {
             case "A" -> new Color(0xBD8228);
             case "B" -> new Color(0x748797);
@@ -109,7 +115,7 @@ final class StudioPool {
         };
         Graphics2D g = (Graphics2D) c.g.create();
         try {
-            g.translate(193, 448);
+            g.translate(193, centerY);
             for (int i = 2; i >= 0; i--) {
                 g.rotate(Math.toRadians(-3 * i));
                 g.setColor(new Color(0x221D190B, true));
@@ -151,6 +157,6 @@ final class StudioPool {
         } finally {
             g.dispose();
         }
-        if (!material.isEmpty()) c.title(material, 173, 565, 20, FOIL);
+        if (!material.isEmpty()) c.title(material, 173, centerY + 117, 20, FOIL);
     }
 }

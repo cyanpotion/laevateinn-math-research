@@ -3,7 +3,9 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
@@ -30,7 +32,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, LIBRARY, DESK, SETTINGS, REPLY, READER }
+    enum Screen { ROOM, POOL, LIBRARY, DESK, SETTINGS, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, REPORT }
     private final boolean nativeMode;
     private final StudioCanvas canvas = new StudioCanvas();
     private final Path home, profile;
@@ -40,7 +42,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private long revision, rendered = -1;
     private Thread worker;
     private final ConcurrentLinkedQueue<Runnable> updates = new ConcurrentLinkedQueue<>();
-    private int task;
+    private volatile int task;
+    private volatile ResearchAgent running;
+    private boolean canSteer, steering;
+    final CodexRuntime codex;
+    final StudioAccountActions accounts = new StudioAccountActions();
+    final StudioPrologue prologue = new StudioPrologue();
+    StudioReveal reveal;
+    StudioDiff diff;
+    int detailPage, reportPage;
+    String report = "";
+    final StudioCareer career;
+    private final StudioConsent consent;
+    private final com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger ledger;
+    boolean canSteer() { return canSteer && !steering; }
     private int greeting;
     private Screen returnTo = Screen.ROOM;
 
@@ -70,11 +85,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         this.home = home.toAbsolutePath().normalize();
         this.profile = Files.createDirectories(profile).toAbsolutePath().normalize();
         this.nativeMode = nativeMode;
+        codex = new CodexRuntime(this.home);
+        career = new StudioCareer(this.profile);
+        consent = new StudioConsent(this.profile);
+        ledger = new com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger(this.profile);
         lean = LeanToolchains.choose(setting("lean", "stable"));
         collection = Path.of(setting("collection", this.home.resolve("researches").toString()));
         notebook = new Notebook(this.home, this.profile, collection);
         refresh();
-        advisor = new Advisor(this.home, this.profile);
+        advisor = Advisor.withAccounts(this.home, this.profile);
     }
 
     private String setting(String key, String fallback) throws IOException {
@@ -123,8 +142,17 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (next == Screen.DESK && paper == null) next = Screen.LIBRARY;
         if (next == Screen.POOL || next == Screen.LIBRARY) refresh();
         if (next == Screen.REPLY && screen != next) returnTo = screen;
+        accounts.cancelDrag();
         screen = next;
         message = switch (screen) {
+            case PAPER_TOOLS, REPORT -> "本地检查只提示能发现的问题。还要复核数学内容。";
+            case CAREER -> "这里的每一枚纪念章都有对应的研究记录。";
+            case CARD -> "把已有结果和你打算证明的内容分开看。";
+            case DIFF -> "这里对照两版归档稿源。";
+            case MORE, GUIDE -> "研究室的工具都在这里。";
+            case ACCOUNTS -> "优先级可拖拽调整。切换账号前先核对正在进行的工作。";
+            case RESOURCES -> "这里显示的是本机实际读数。";
+            case PROLOGUE -> "";
             case ROOM -> "我们慢慢来。好问题值得在黑板上多留一会儿。";
             case POOL -> trash ? "丢弃的题目仍可放回思维池。" : "自己写的题目会收进琉璃卡。开题前，先读一读问题。";
             case LIBRARY -> "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
@@ -139,6 +167,17 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public void tick() {
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
+        if (reveal != null) {
+            if (!reveal.active(System.nanoTime())) reveal = null;
+            revision++;
+        }
+        ResearchAgent agent = running;
+        boolean active = agent != null && agent.running();
+        if (active != canSteer) {
+            canSteer = active;
+            if (active) progress = "正在使用 ChatGPT 方案 · Codex 只读讨论中";
+            revision++;
+        }
     }
 
     /** Current visual revision, used to avoid redundant GPU uploads. */
@@ -159,6 +198,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String id = canvas.hit(x, y);
         if (!id.equals(hovered)) {
             hovered = id;
+            revision++;
+        }
+    }
+
+    /** End a native drag without exposing account actions to automation. */
+    public void nativeRelease(int x, int y) {
+        if (screen != Screen.ACCOUNTS) return;
+        try {
+            accounts.release(this, x, y);
+        } catch (IOException | RuntimeException failed) {
+            message = "账号顺序未能更新。";
+        } finally {
+            accounts.cancelDrag();
             revision++;
         }
     }
@@ -238,6 +290,29 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (reveal != null && (key.equals("ESCAPE") || key.equals("SPACE"))) {
+            reveal = null;
+            return;
+        }
+        if (key.equals("ESCAPE")) {
+            String close = switch (screen) {
+                case PROLOGUE -> "prologue_skip";
+                case CARD -> "card_close";
+                case DIFF -> "diff_close";
+                case REPORT -> "report_close";
+                case PAPER_TOOLS -> "desk";
+                case GUIDE -> "more";
+                default -> "";
+            };
+            if (!close.isEmpty() && canvas.find(close) != null) {
+                press(close, local);
+                return;
+            }
+        }
+        if (screen == Screen.PROLOGUE && (key.equals("ENTER") || key.equals("SPACE"))) {
+            if (canvas.find("prologue_next") != null) press("prologue_next", local);
+            return;
+        }
         String id = switch (key) {
             case "ALT+1" -> "room";
             case "ALT+2" -> "pool";
@@ -253,6 +328,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "TAB" -> screen == Screen.POOL ? "trash_view" : "pool";
             default -> "";
         };
+        if (id.equals("previous") || id.equals("next")) {
+            String dir = id.equals("next") ? "next" : "prev";
+            id = switch (screen) {
+                case DIFF -> "diff_" + dir;
+                case CARD -> "card_" + dir;
+                case REPORT -> "report_" + dir;
+                default -> id;
+            };
+        }
         if (canvas.find(id) != null) press(id, local);
     }
 
@@ -260,7 +344,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
         if (control.nativeOnly()) {
-            if ((id.equals("chat") || id.equals("discuss") || id.startsWith("draw_")) && !advisor.planEnabled()) {
+            if ((id.equals("chat") || id.equals("discuss") || id.equals("codex") || id.startsWith("draw_")) && !advisor.planEnabled()) {
                 navigate(Screen.SETTINGS);
                 message = "请先登录并授权 ChatGPT 方案。本地手录、编辑和阅读随时可用。";
                 return;
@@ -269,6 +353,32 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         switch (id) {
+            case "more" -> navigate(Screen.MORE);
+            case "guide" -> navigate(Screen.GUIDE);
+            case "resources", "resource_refresh" -> navigate(Screen.RESOURCES);
+            case "accounts" -> navigate(Screen.ACCOUNTS);
+            case "prologue" -> { prologue.restart(); navigate(Screen.PROLOGUE); }
+            case "prologue_next" -> prologue.next();
+            case "prologue_explain" -> prologue.explain();
+            case "prologue_pool" -> { trash = false; navigate(Screen.POOL); }
+            case "prologue_skip" -> navigate(Screen.ROOM);
+            case "career", "career_refresh" -> { career.refresh(notebook); navigate(Screen.CAREER); }
+            case "reveal_skip" -> reveal = null;
+            case "card_detail" -> { detailPage = 0; navigate(Screen.CARD); }
+            case "card_close" -> navigate(Screen.POOL);
+            case "card_next", "diff_next" -> detailPage++;
+            case "card_prev", "diff_prev" -> detailPage--;
+            case "diff" -> {
+                var store = notebook.store();
+                diff = new StudioDiff(store.readVersion(paper.id(), edition - 1), store.readVersion(paper.id(), edition));
+                detailPage = 0;
+                navigate(Screen.DIFF);
+            }
+            case "diff_close" -> { diff = null; navigate(Screen.DESK); }
+            case "paper_tools", "report_close" -> navigate(Screen.PAPER_TOOLS);
+            case "report_next" -> reportPage++;
+            case "report_prev" -> reportPage--;
+            case "preflight", "citations", "check_library" -> inspect(id);
             case "room" -> navigate(Screen.ROOM);
             case "pool", "notebook" -> navigate(Screen.POOL);
             case "library", "books" -> navigate(Screen.LIBRARY);
@@ -314,10 +424,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "older", "newer" -> open(paper, edition + (id.equals("older") ? -1 : 1), 0);
             case "pause", "resume" -> checkpoint(id.equals("pause") ? run.pause() : run.resume());
-            case "cancel" -> {
-                worker.interrupt();
-                progress = "正在取消…";
-            }
             case "model", "effort" -> selectModel(id.equals("model"));
             default -> {
                 if (!id.startsWith("book_")) throw new IllegalArgumentException();
@@ -366,9 +472,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = "已选择 " + next.slug() + " · " + effort + "，以实际请求结果为准。";
     }
 
-    @FunctionalInterface private interface Edit { void accept(String value) throws IOException; }
+    @FunctionalInterface interface Edit { void accept(String value) throws IOException; }
 
-    private void edit(String title, String initial, Edit edit) {
+    void edit(String title, String initial, Edit edit) {
         var origin = screen;
         var book = paper;
         editor.request(title, initial, value -> {
@@ -383,7 +489,29 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void external(String id) throws IOException {
+        if (id.startsWith("account_")) {
+            accounts.press(this, id);
+            return;
+        }
         switch (id) {
+            case "cancel" -> {
+                ResearchAgent agent = running;
+                if (agent == null) worker.interrupt();
+                else Thread.startVirtualThread(() -> {
+                    try { agent.cancel(); }
+                    catch (IOException error) { agent.close(); }
+                });
+                progress = "正在取消…";
+            }
+            case "export_zip" -> StudioExport.request(this);
+            case "tools_scan" -> inspect(id);
+            case "weights" -> {
+                var preferences = new com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences(profile);
+                edit("选题领域配比  ·  清空表示不限制", preferences.template(), value -> {
+                    preferences.save(value);
+                    message = "已保存，下一批选题会使用新的配比。";
+                });
+            }
             case "add" -> edit("手录选题  ·  首行题名，换行写下研究问题", "", value -> {
                 String[] parts = value.strip().split("\\R", 2);
                 add(parts[0], parts.length > 1 ? parts[1] : parts[0]);
@@ -411,6 +539,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     collection.toString(), value -> {
                         Path path = Path.of(value.strip());
                         if (!path.isAbsolute() || !Files.isDirectory(path)) throw new IllegalArgumentException();
+                        com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths.checkCollection(home, profile, path);
                         var replacement = new Notebook(home, profile, path);
                         replacement.store().list();
                         store("collection", path.toString());
@@ -464,12 +593,35 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 return () -> message = "已取得 " + size + " 项模型信息。";
             });
             case "chat" -> edit("使用 ChatGPT 方案  ·  确认后仅发送本条消息，无历史和论文", "",
-                    value -> ask(false, value));
-            case "discuss" -> {
+                    value -> ask(false, value, false));
+            case "verify_codex" -> {
+                if (!codex.installed()) {
+                    message = "尚未安装。请在游戏目录运行 python tools/install_codex.py。";
+                    return;
+                }
+                async("正在核对 Codex 文件与只读配置", () -> {
+                    CodexAppServer.probe(codex.verified(), profile.resolve("probes").resolve(UUID.randomUUID().toString()));
+                    return () -> message = "Codex " + CodexAppServer.REQUIRED_VERSION + " 已就绪。仅验证本机握手，未请求模型。";
+                });
+            }
+            case "steer" -> {
+                ResearchAgent agent = running;
+                edit("发送给当前 Codex 研究会话  ·  使用 ChatGPT 方案", "",
+                        value -> steer(agent, value));
+            }
+            case "codex", "discuss" -> {
+                boolean embedded = id.equals("codex");
+                if (embedded && !codex.installed()) {
+                    navigate(Screen.SETTINGS);
+                    message = "请先运行 python tools/install_codex.py，再点「检查 Codex」。";
+                    return;
+                }
+                if (embedded && unresolved()) return;
                 String draft = notebook.draft(paper.id()).map(d -> d.title() + "\n" + d.body()).orElse("");
                 String notes = String.join("\n", run.instructions().stream().map(ResearchRun.Instruction::text).toList());
-                edit("发送框内内容和本步公共规范至 ChatGPT  ·  开题会联网检索，确认前可删改",
-                        paper.title() + "\n" + question + "\n" + notes + "\n" + draft, value -> ask(true, value));
+                consent.request(this, paper.id(), embedded ? "Codex 只读讨论  ·  发送框内内容和公共规范至 ChatGPT，保留本机会话，不检索"
+                                : "发送框内内容和本步公共规范至 ChatGPT  ·  开题会联网检索，确认前可删改",
+                        paper.title() + "\n" + question + "\n" + notes + "\n" + draft, value -> ask(true, value, embedded));
             }
             default -> {
                 if (!id.startsWith("draw_")) throw new IllegalArgumentException();
@@ -480,36 +632,89 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
+    private boolean unresolved() throws IOException {
+        UUID owner = advisor.selectedAccount().orElseThrow();
+        String paperId = paper.id();
+        var previous = ledger.pending(owner, paperId);
+        if (previous.isEmpty()) return false;
+        edit("上轮可能已送达  ·  核对后填写「已核对」解除阻塞，本次不会重发",
+                "请求编号 " + previous.get() + "\n请核对本地 discussions 下的记录。", value -> {
+                    if (value.strip().equals("已核对") && advisor.selectedAccount().filter(owner::equals).isPresent()) {
+                        ledger.resolve(owner, paperId, previous.get());
+                        message = "已解除阻塞。如需新讨论，请再次检查并确认发送范围。";
+                    } else message = "已保留待核对状态，没有重新发送。";
+                });
+        return true;
+    }
+
+    private void inspect(String id) throws IOException {
+        var selectedBook = paper;
+        var shelfStore = notebook.store();
+        var shelfRoot = collection;
+        int version = edition;
+        async("正在检查本机资料…", () -> {
+            String result = switch (id) {
+                case "preflight" -> StudioChecks.preflight(shelfStore.readVersion(selectedBook.id(), version));
+                case "citations" -> StudioChecks.citations(shelfStore.readVersion(selectedBook.id(), version));
+                case "check_library" -> StudioChecks.library(shelfRoot);
+                case "tools_scan" -> StudioChecks.tools(shelfRoot);
+                default -> throw new IllegalArgumentException();
+            };
+            return () -> {
+                if (paper != selectedBook || edition != version || screen != Screen.PAPER_TOOLS) {
+                    message = "已离开本版工具页，未在其他稿件上显示报告。";
+                    return;
+                }
+                report = result;
+                reportPage = 0;
+                screen = Screen.REPORT;
+                message = "检查报告仅供本机参考，未运行稿件或上传。";
+            };
+        });
+    }
+
     private void confirmDraw(int n, String focus) throws IOException {
         var titles = notebook.store().list().stream().map(Paper::title).toList();
         var pool = notebook.topics();
-        String request = pool.request(n, focus, titles);
-        edit("将发送以下全部历史（含垃圾桶）、题名及公共规范至 ChatGPT 并检索  ·  不同意请取消", request,
+        UUID owner = advisor.selectedAccount().orElseThrow();
+        var weights = new com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences(profile).weights();
+        String request = pool.request(n, focus, titles, weights);
+        consent.request(this, "topics", "将发送以下全部历史（含垃圾桶）、题名及公共规范至 ChatGPT 并检索  ·  不同意请取消", request,
                 approved -> {
                     if (!request.equals(approved)) throw new IllegalArgumentException();
                     async("正在检索前作并审核候选题", () -> {
-                        String result = advisor.draw(request, delta -> { });
-                        var batch = pool.accept(n, focus, titles, result);
-                        return () -> {
-                            selected = 0;
-                            trash = false;
-                            try {
-                                refresh();
-                                message = "收录 " + batch.cards().size() + " 张，缺额 " + batch.deficit() + " 张。";
-                            } catch (IOException e) {
-                                message = "审核已保存，请重新打开思维池。";
-                            }
-                        };
+                        String result = advisor.draw(owner, request, delta -> { });
+                        var batch = pool.accept(n, focus, titles, weights, result);
+                        return () -> showBatch(batch);
                     });
                 });
     }
 
-    private void ask(boolean paperTask, String content) throws IOException {
+    void showBatch(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
+        // A search can finish while the player is reading a different card or the trash.
+        if (screen == Screen.POOL && !trash) {
+            try {
+                refresh();
+            } catch (IOException e) {
+                message = "审核已保存，请重新打开思维池。";
+                return;
+            }
+            if (!batch.cards().isEmpty()) {
+                selected = 0;
+                reveal = new StudioReveal(batch, System.nanoTime());
+            }
+        }
+        message = "收录 " + batch.cards().size() + " 张，缺额 " + batch.deficit() + " 张。";
+    }
+
+    private void ask(boolean paperTask, String content, boolean embedded) throws IOException {
         int step = paperTask ? run.step() : -1;
         reply = "";
         replyPage = 0;
         navigate(Screen.REPLY);
-        async("正在使用 ChatGPT 方案", () -> {
+        UUID owner = advisor.selectedAccount().orElseThrow();
+        String paperId = paperTask ? paper.id() : "";
+        async(embedded ? "正在启动只读 Codex 讨论…" : "正在使用 ChatGPT 方案", () -> {
             int token = task;
             Consumer<String> delta = text -> updates.add(() -> {
                 if (task == token && worker != null) {
@@ -517,7 +722,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     revision++;
                 }
             });
-            String result = paperTask ? advisor.research(step, content, delta) : advisor.chat(content, delta);
+            String result;
+            if (embedded) {
+                Path root = profile.resolve("discussions").resolve(paperId);
+                Path executable = codex.verified();
+                UUID request = ledger.begin(owner, paperId);
+                try (var agent = advisor.codex(owner, executable, root, request)) {
+                    running = agent;
+                    result = agent.run(step, content, java.time.Duration.ofMinutes(30), delta);
+                    ledger.resolve(owner, paperId, request);
+                } finally {
+                    running = null;
+                }
+            } else result = paperTask ? advisor.research(owner, step, content, delta) : advisor.chat(owner, content, delta);
             return () -> {
                 reply = result;
                 message = "本轮回复已收齐，尚未验证。请在下一次对话前保存所需内容。";
@@ -525,11 +742,39 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         });
     }
 
-    @FunctionalInterface private interface Job { Runnable execute() throws IOException, InterruptedException; }
+    private void steer(ResearchAgent agent, String text) {
+        if (agent == null || agent != running || !agent.running() || text.isBlank() || steering) {
+            message = "当前讨论已结束或无法插话。";
+            return;
+        }
+        int ticket = task;
+        steering = true;
+        progress = "正在发送补充说明…";
+        Thread.startVirtualThread(() -> {
+            boolean sent;
+            try {
+                agent.steer(text);
+                sent = true;
+            } catch (IOException | RuntimeException failed) {
+                sent = false;
+            }
+            boolean accepted = sent;
+            updates.add(() -> {
+                if (task != ticket || worker == null) return;
+                steering = false;
+                progress = accepted ? "已送达本轮讨论，等待回复。" : "插话未确认，未重新发送。";
+                revision++;
+            });
+        });
+    }
 
-    private void async(String status, Job job) {
+    @FunctionalInterface interface Job { Runnable execute() throws IOException, InterruptedException; }
+
+    void async(String status, Job job) {
         if (worker != null) throw new IllegalStateException();
+        revision++;
         int ticket = ++task;
+        steering = false;
         progress = status;
         worker = Thread.ofVirtual().start(() -> {
             Runnable result;
@@ -538,6 +783,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 result = () -> message = "请求已中止。";
+            } catch (Advisor.Notice safe) {
+                result = () -> message = safe.getMessage();
             } catch (IOException | RuntimeException error) {
                 result = () -> message = "未取得完整结果，请核对授权、模型、规范和网络。已显示的片段仅供参考。";
             }
@@ -547,6 +794,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 worker = null;
                 progress = "";
                 done.run();
+                if (screen == Screen.REPLY && reply.isEmpty()) reply = message;
                 revision++;
             });
         });
