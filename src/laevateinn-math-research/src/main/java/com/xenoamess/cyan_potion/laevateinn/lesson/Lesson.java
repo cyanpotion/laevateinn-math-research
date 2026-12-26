@@ -32,7 +32,7 @@ public record Lesson(String judgment, String discovery, String evidence, String 
         nextCheck = checked(nextCheck);
     }
 
-    private static String checked(String value) {
+    static String checked(String value) {
         String normalized = value == null || value.length() > 2048 ? "" : Normalizer.normalize(value, Normalizer.Form.NFKC);
         if (normalized.isBlank() || UNSAFE.matcher(normalized).find()) {
             throw new IllegalArgumentException("请逐项填写已去标识的单行经验，证据仅用章节或记录编号");

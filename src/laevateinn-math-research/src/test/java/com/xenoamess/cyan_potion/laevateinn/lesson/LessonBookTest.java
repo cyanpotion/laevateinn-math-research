@@ -55,6 +55,33 @@ final class LessonBookTest {
         assertTrue(Files.readString(library().resolve("paper_checklist.md")).contains(FIRST.nextCheck()));
     }
 
+    @Test void windowsMarkdownRestoresKeepTheirEncodingAndStillDetectChangedLessons() throws Exception {
+        var papers = paper("one");
+        var request = dispatch(papers, "one");
+        new LessonBook(home).save(papers, request, FIRST);
+        var article = library().resolve("one.md");
+        var checklist = library().resolve("paper_checklist.md");
+        for (Path path : List.of(article, checklist, library().resolve("README.md"))) {
+            Files.writeString(path, "\uFEFF" + Files.readString(path).replace("\n", "\r\n"));
+        }
+        var restored = new LessonBook(home);
+        var before = Files.readString(article);
+        assertEquals(List.of(FIRST), restored.select(List.of("one")));
+        restored.save(papers, request, FIRST);
+        assertEquals(before, Files.readString(article));
+        restored.save(papers, retry(request), SECOND);
+        assertEquals(List.of(FIRST, SECOND), restored.inspect(papers, "one", 1).lessons());
+        for (Path path : List.of(article, checklist)) {
+            var text = Files.readString(path);
+            assertTrue(text.startsWith("\uFEFF# "));
+            assertFalse(text.replace("\r\n", "").contains("\n"));
+        }
+        var changed = Files.readString(article).replace(FIRST.evidence(), "另一条证据");
+        Files.writeString(article, changed);
+        assertThrows(IOException.class, () -> restored.save(papers, request, FIRST));
+        assertEquals(changed, Files.readString(article));
+    }
+
     @Test void retriesMergeWithoutDuplicatingEntriesAndRecoverMissingChecklist() throws Exception {
         var papers = paper("one");
         var request = dispatch(papers, "one");
@@ -110,6 +137,53 @@ final class LessonBookTest {
         assertEquals(3, book.save(papers, dispatch(papers, "one"), FIRST).size());
         assertEquals(1, book.inspect(papers, "one", 1).lessons().size());
         assertEquals(List.of(FIRST), book.select(List.of("one")));
+    }
+
+    @Test void manualRetryRepairsAnInterruptedIndexWithoutRewritingTheArchivedLesson() throws Exception {
+        var papers = paper("one");
+        var book = new LessonBook(home);
+        String version = LessonBook.archivedRevision(papers, "one", 1);
+        Files.createDirectories(library());
+        Path index = library().resolve("README.md");
+        // The current file is readable, but appending a link exceeds the writer's safety limit.
+        Files.writeString(index, "x".repeat(8 * 1024 * 1024));
+        assertThrows(IOException.class, () -> book.saveManual(papers, "one", 1, version, FIRST));
+        Path article = library().resolve("one.md");
+        String saved = Files.readString(article);
+        assertEquals(List.of(FIRST), book.inspect(papers, "one", 1).lessons());
+        assertFalse(book.inspect(papers, "one", 1).indexed());
+        assertThrows(IOException.class, () -> book.select(List.of("one")));
+
+        String existing = "- [other](other.md)";
+        Files.writeString(index, existing);
+        Files.writeString(papers.open("one").directory().resolve("manuscript/main.tex"), "unsaved edits");
+        var restarted = new LessonBook(home);
+        assertThrows(IOException.class, () -> restarted.saveManual(papers, "one", 1, "stale", FIRST));
+        assertEquals(existing, Files.readString(index));
+        restarted.saveManual(papers, "one", 1, version, FIRST);
+        restarted.saveManual(papers, "one", 1, version, FIRST);
+        assertEquals(saved, Files.readString(article));
+        assertEquals(List.of(existing, "- [one](one.md)"), Files.readAllLines(index));
+        assertTrue(restarted.inspect(papers, "one", 1).checklistReady());
+        assertEquals(List.of(FIRST), restarted.select(List.of("one")));
+    }
+
+    @Test void anExistingIndexDoesNotAuthorizeRecreatingLostHistoryFromOneManualEntry() throws Exception {
+        var papers = paper("one");
+        var book = new LessonBook(home);
+        String version = LessonBook.archivedRevision(papers, "one", 1);
+        book.saveManual(papers, "one", 1, version, FIRST);
+        book.saveManual(papers, "one", 1, version, SECOND);
+        Path article = library().resolve("one.md");
+        Path index = library().resolve("README.md");
+        Path checklist = library().resolve("paper_checklist.md");
+        String links = Files.readString(index);
+        String checks = Files.readString(checklist);
+        Files.delete(article);
+        assertThrows(IOException.class, () -> book.saveManual(papers, "one", 1, version, SECOND));
+        assertFalse(Files.exists(article));
+        assertEquals(links, Files.readString(index));
+        assertEquals(checks, Files.readString(checklist));
     }
 
     @Test void staleMismatchedAndNonStepSevenRequestsCannotWrite() throws Exception {

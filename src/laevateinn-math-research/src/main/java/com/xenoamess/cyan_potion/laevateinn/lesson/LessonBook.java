@@ -120,9 +120,13 @@ public final class LessonBook {
             String previous = read(article);
             String previousIndex = read(index);
             String previousList = read(checklist);
+            // The article is committed first. A surviving link with no article means prior
+            // history was lost, not that the current form is enough to rebuild it.
+            require(!previous.isEmpty() || previousIndex.lines().noneMatch(link(id)::equals),
+                    "本篇已有索引但经验文件缺失或为空，请先核对备份");
             var entries = parse(id, previous);
             merge(entries, version, request, lesson);
-            String updated = render(id, entries);
+            String updated = render(id, entries, previous);
             String links = append(previousIndex, "# 研究经验索引", link(id));
             String checks = previousList;
             for (Entry entry : entries) {
@@ -199,7 +203,8 @@ public final class LessonBook {
     private static String append(String current, String header, String line) {
         if (current.lines().anyMatch(line::equals)) return current;
         if (current.isEmpty()) current = header + "\n\n";
-        return current + (current.endsWith("\n") ? "" : "\n") + line + "\n";
+        String newline = current.contains("\r\n") ? "\r\n" : "\n";
+        return current + (current.endsWith("\n") ? "" : newline) + line + newline;
     }
 
     private record Entry(String revision, List<String> requests, Lesson lesson) {
@@ -232,10 +237,15 @@ public final class LessonBook {
         }
     }
 
-    private static String render(String id, List<Entry> entries) {
-        var out = new StringBuilder(HEADER);
+    private static String render(String id, List<Entry> entries, String previous) {
+        // Restored Markdown may have a UTF-8 BOM or Windows line endings. Reproduce that
+        // exact file format while keeping each entry's canonical body and marker unchanged.
+        var out = new StringBuilder();
+        if (previous.startsWith("\uFEFF")) out.append('\uFEFF');
+        out.append(HEADER);
         for (Entry entry : entries) out.append('\n').append(entry.block(id));
-        return out.toString();
+        String text = out.toString();
+        return previous.contains("\r\n") ? text.replace("\n", "\r\n") : text;
     }
 
     private static List<Entry> parse(String id, String content) throws IOException {
@@ -256,7 +266,7 @@ public final class LessonBook {
                 throw new IOException(error);
             }
         }
-        require(content.equals(render(id, entries)), error);
+        require(content.equals(render(id, entries, content)), error);
         return entries;
     }
 
@@ -298,7 +308,7 @@ public final class LessonBook {
         }
     }
 
-    private static String digest(String value) {
+    static String digest(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8)));
         } catch (NoSuchAlgorithmException impossible) {
