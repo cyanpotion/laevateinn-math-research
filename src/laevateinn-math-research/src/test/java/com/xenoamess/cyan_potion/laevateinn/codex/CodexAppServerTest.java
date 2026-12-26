@@ -41,6 +41,21 @@ class CodexAppServerTest {
     }
 
     @Test
+    void rejectsMissingNonzeroOrCoercedRetryLimits() throws IOException {
+        var provider = JSON.createObjectNode().put("request_max_retries", 0).put("stream_max_retries", 0);
+        CodexProcess.verifyRetryPolicy(provider);
+        for (String field : List.of("request_max_retries", "stream_max_retries")) {
+            var invalid = provider.deepCopy();
+            invalid.remove(field);
+            assertThrows(IOException.class, () -> CodexProcess.verifyRetryPolicy(invalid));
+            invalid.put(field, 1);
+            assertThrows(IOException.class, () -> CodexProcess.verifyRetryPolicy(invalid));
+            invalid.put(field, "0");
+            assertThrows(IOException.class, () -> CodexProcess.verifyRetryPolicy(invalid));
+        }
+    }
+
+    @Test
     void launchesWithDedicatedDirectoriesAndNoShellSecrets(@TempDir Path root) throws IOException {
         Path exe = Files.createFile(root.resolve("codex.exe"));
         assertTrue(exe.toFile().setExecutable(true));
@@ -54,6 +69,9 @@ class CodexAppServerTest {
         assertFalse(builder.command().toString().contains("sample-token"));
         assertTrue(builder.command().containsAll(List.of("stdio://", "shell_environment_policy.inherit='none'",
                 "features.shell_tool=false", "features.code_mode=false", "sandbox_mode='read-only'")));
+        String provider = "model_providers." + CodexProcess.PROVIDER + ".";
+        assertTrue(builder.command().containsAll(List.of(provider + "request_max_retries=0",
+                provider + "stream_max_retries=0")));
         var env = builder.environment();
         assertFalse(env.containsKey("PATH"));
         assertFalse(env.containsKey("OPENAI_API_KEY"));

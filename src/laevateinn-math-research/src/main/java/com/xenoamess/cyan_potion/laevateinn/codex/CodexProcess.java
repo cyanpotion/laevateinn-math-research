@@ -54,6 +54,7 @@ final class CodexProcess {
                 provider + "name='ChatGPT plan'", provider + "base_url='" + API + "'",
                 provider + "env_key='ACCESS_TOKEN'", provider + "wire_api='responses'",
                 provider + "requires_openai_auth=false", provider + "supports_websockets=false",
+                provider + "request_max_retries=0", provider + "stream_max_retries=0",
                 "cli_auth_credentials_store='ephemeral'", "mcp_oauth_credentials_store='file'",
                 "shell_environment_policy.inherit='none'", "shell_environment_policy.exclude=['*']",
                 "sandbox_mode='read-only'", "approval_policy='never'", "web_search='disabled'",
@@ -129,6 +130,7 @@ final class CodexProcess {
     /** Check the effective configuration before permitting a thread, including after a CLI upgrade. */
     static void verify(JsonNode config) throws IOException {
         JsonNode provider = config.path("model_providers").path(PROVIDER);
+        verifyRetryPolicy(provider);
         JsonNode shell = config.path("shell_environment_policy");
         if (!PROVIDER.equals(config.path("model_provider").textValue())
                 || !API.equals(provider.path("base_url").textValue())
@@ -146,6 +148,16 @@ final class CodexProcess {
                 || !config.path("hooks").isEmpty() || !config.path("notify").isEmpty()
                 || DISABLED.stream().anyMatch(key -> !isFalse(config.path("features").path(key)))) {
             throw new IOException("Codex did not confirm the required isolated configuration");
+        }
+    }
+
+    /** A dropped request or stream must return control to the game for an explicit decision. */
+    static void verifyRetryPolicy(JsonNode provider) throws IOException {
+        for (String field : List.of("request_max_retries", "stream_max_retries")) {
+            JsonNode limit = provider.path(field);
+            if (!limit.isIntegralNumber() || limit.bigIntegerValue().signum() != 0) {
+                throw new IOException("Codex did not confirm zero retries for " + field);
+            }
         }
     }
 
