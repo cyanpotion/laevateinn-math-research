@@ -4,6 +4,16 @@
 
 **当前保持 Shell 关闭。** 2026 年 12 月 27 日在 Windows x64、系统构建 22631 上，用[官方 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)、独立空目录和占位令牌复核。配置回读为 `read-only`、`never`、`windows=null`，另发 `windowsSandbox/readiness` 得到 `notConfigured`。该结果只描述此次隔离实例。未安装或调整系统沙箱，未登录、推理或执行工具命令。
 
+## 桌面端实际检查的内容
+
+「研究设置 → 检查 Codex」只探测游戏内的独立安装。按[安装说明](desktop.md)将原版程序放在游戏模块目录中。Windows x64 路径为 `runtime/codex/0.180.0/bin/codex.exe`，Linux x64 路径为 `runtime/codex/0.180.0/bin/codex`。Linux 未实机验收。
+
+1. [桌面启动器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntime.java)检查文件的真实路径和[对应平台的 SHA-256](../src/main/resources/codex-0.180.0.properties)。找不到或不匹配时停止，不从系统 PATH 寻找替代品。该检查覆盖主程序文件，不能证明系统沙箱生效。
+2. [进程适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)先移除 `ACCESS_TOKEN`，运行 `--version`，要求返回 `codex-cli 0.180.0`。随后以占位令牌启动标准输入输出模式的 App Server。[握手](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)核对应用名、版本、独立主目录及 `config/read` 返回的配置。
+3. 探测状态写在玩家档案的 `probes/<随机编号>`。真实讨论使用 `discussions/<论文编号>/<注册编号>/<请求编号>`，每次各自使用 `codex-home`、`profile`、`work` 和 `tmp`。讨论目录可能保留敏感对话，不应随报告分享。
+
+「检查 Codex」不会发送 `windowsSandbox/readiness`。上面的 `notConfigured` 来自单独诊断。探测成功只表示本地握手和配置符合只读讨论要求，未测试登录、额度、模型可用性或操作系统隔离，也不会启用 Shell。
+
 ## 原版能限制什么
 
 - [该版本的沙箱策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1332)中，`read-only` 默认禁网且不给写权限，仍允许读取系统权限可见的文件。空工作目录无法限定可读范围。[审批策略](https://learn.chatgpt.com/docs/agent-approvals-security)中的 `never` 关闭审批提问，沙箱允许的命令仍可运行。当前适配器另行禁用 Shell、统一执行、代码工具、插件、MCP 和网络搜索。
@@ -16,14 +26,18 @@
 2. **不受信任的工具。** Windows [默认继承父进程环境](https://learn.microsoft.com/en-us/windows/win32/procthread/environment-variables)。当前回读确认 `shell_environment_policy.inherit=none`、`exclude=["*"]`、无 `set`。这些设置只约束应用该策略的启动路径。开放工具前须用独立低权限身份或独立虚拟机运行工具，显式构造无秘密的环境与可继承句柄清单，隔离游戏及 App Server 的[进程访问权限](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights)、凭据存储、控制管道和转储。无法验证时保持关闭。
 3. **论文与产物。** 只开放本次脱敏输入、只读工具链和独立输出目录，排除其他论文、原仓库、用户目录及 `CODEX_HOME`。检查链接及目录联接的最终目标，工具及后代进程禁止联网。由游戏限时、回收整棵进程树并核对原稿版本和输出差异，再决定是否合入。
 
-## 三项无账号复验
+## 无账号复验
 
 按[执行方案](agent-runtime.md)准备已核验的原生程序。临时目录、JVM 临时路径和独立测试状态均放在 F 盘。
 
 | 用例 | 操作 | 通过条件 |
 | --- | --- | --- |
+| 桌面入口 | 设置 `-Dlaevateinn.codex.game=<游戏模块绝对路径>`，运行 [CodexRuntimeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntimeTest.java) | 无窗口模拟本机点击检查，未登录且 `shellEnabled=false`。另测拒绝被替换的主程序和自动化请求 |
 | 版本与配置 | 给 JUnit 设置 `-Dlaevateinn.codex.executable=<原生程序绝对路径>`，运行 [CodexAppServerProbeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerProbeTest.java) | 版本、握手、独立主目录、只读配置、禁用工具及两份协议摘要均匹配，[请求和流重试次数](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/model-provider-info/src/lib.rs#L522-L533)均回读为整数 0 |
+| 并行握手 | 同时设置上述 `laevateinn.codex.executable` 和 `-Dlaevateinn.codex.parallel=true`，运行 [CodexParallelProbeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexParallelProbeTest.java) | 8 次探测调用同时在途，各自目录独立，采样确认至少两个原生 Codex 进程重叠，结束后未见被采样的进程存活。采样包含短暂的版本检查进程，不能据此推算模型并发量 |
 | Windows 就绪检查 | 在同配置的独立离线 stdio 会话完成握手和配置回读后，发送一行 `{"id":3,"method":"windowsSandbox/readiness","params":null}` | 仅记录状态。`notConfigured`、`updateRequired`、无响应均阻止启用，不发 `setupStart`。即使 `ready` 也继续核验实现和实际隔离 |
-| 拒绝请求与环境检查 | 运行 [CodexAppServerTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerTest.java)，检查模拟审批、弱化沙箱及进程构造测试 | 命令和文件均拒绝，权限为空，弱化沙箱时关闭会话，诊断进程和命令行均无令牌 |
+| 拒绝请求与环境检查 | 运行 [CodexAppServerTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerTest.java)，检查模拟审批、弱化沙箱及进程构造测试 | 命令和文件均拒绝，权限为空，弱化沙箱时关闭会话，版本检查进程环境与启动命令行均无令牌 |
+
+上述可选测试缺少对应系统属性时会跳过。直接传入 `laevateinn.codex.executable` 的测试绕过桌面文件摘要校验，应当先按发行记录核对该程序。
 
 **仍待验证。** 以上测试覆盖协议、配置与模拟拒绝。尚未在真实工具进程及其后代中验证凭据不可见、越界读写和网络被阻断、拒绝后无副作用、取消后无残留进程。开放前须在专用隔离环境中用合成样稿和无价值标记逐项验证，另行验收真实订阅推理和断线行为。

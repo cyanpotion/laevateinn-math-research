@@ -24,10 +24,24 @@
 
 ## 复用与检查
 
-使用 Python 3.11 或更新版本，仅依赖标准库。从本目录运行 `python -B -m unittest discover -s analysis` 可用合成数据检查选题和审稿计算。
+使用 Python 3.11 或更新版本，仅依赖标准库。从本目录运行 `python -B -m unittest discover -s analysis` 可用合成数据检查选题和审稿计算。Windows 上若中文输出解码失败，请先在当前 PowerShell 窗口设置 `$env:PYTHONUTF8='1'`，再运行 `py -3.13 -I -X utf8 -B -m unittest discover -s analysis`，让测试和子进程都使用 UTF-8。
 
 1. 用 `python -B analysis/review_topics.py --init <批次目录>` 在包外建立空表。填入候选、原分、证据、取舍和复评条件。
 2. 用 `python -B analysis/review_topics.py <批次目录>` 生成中文报告。用 `python -B analysis/review_topics.py --check <批次目录>` 比对登记表、审核表和报告。
 3. 审核工具仅保留 [render_review_zh.py](analysis/render_review_zh.py) 中的配置读取与计算函数。调用 `research_indices(policy, foundation, verified_contribution)` 获得综合分，缺依据返回空值。公共版本没有读取个人历史的命令行入口。
 
 维护时按文件审阅通用规范、空白模板和工具的变化。不得整体同步私人目录、真实批次、署名、默认声明、密钥或个人路径。此包自身不连接模型，不运行后台任务，不对外提交。
+
+## 上游更新如何生效
+
+游戏在抽题、请求研究建议或开始 Codex 讨论前，按步骤重新读取已安装的公共包。相关文档、模板或兼容量表保存后，下次读取即生效，无需提交或重新打包。读取时若文件仍在变化，游戏会暂停该次加载。可在「研究记录 → 本步规范」查看本轮依赖和版本摘要。只改上游目录不会更新公共包。
+
+以下命令仅供维护者在游戏模块目录手动执行。单独分发本包时不附带同步工具。先将 PowerShell 变量 `$source` 设为独立的上游检出目录，再运行只读检查。
+
+```powershell
+py -3.13 -I -B tools/sync_public_rules.py --source $source
+```
+
+检查器只比较脚本中 `FILES` 明列的 16 个相对路径，包括 `analysis` 下的两份计算工具、论文检查表和 `docs/research` 下的 13 份资料。它不会执行上游代码，双方的 `rules.json` 也不能扩大读取范围。上游指令、记忆、身份资料、论文及历史索引均不参与比较。返回码 0 表示无新差异，1 表示有差异待审阅，2 表示检查失败。
+
+文档、模板及代码差异须逐份审阅、去标识并手动合入。仅当两份 v2 量表校验通过且只有既有权重数值变化时，报告才提供 `--apply-weights` 参数。核对数值后，在原命令末尾追加报告给出的参数和摘要，只更新公共量表。若文件又有变化，请重新检查。更新后重跑只读检查和本包测试。记录已审阅差异的 `--snapshot` 与 `--baseline` 用法见游戏模块的 `tools/README.md`。
