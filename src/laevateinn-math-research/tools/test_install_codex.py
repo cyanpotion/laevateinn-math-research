@@ -1,8 +1,10 @@
 """Offline installer tests using tiny, synthetic packages and isolated game roots."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import hashlib
 from io import BytesIO
+import multiprocessing
 import os
 from pathlib import Path
 import tarfile
@@ -14,6 +16,20 @@ import install_codex as installer
 
 
 BINARY = b"synthetic Codex bytes"
+
+
+def staged_install(root, package, archive, ready, release):
+    """A separate installer, deliberately paused before publication."""
+    extract = installer.extract
+
+    def hold(*args):
+        extract(*args)
+        ready.set()
+        if not release.wait(20):
+            raise TimeoutError("test installer was not released")
+
+    with patch.object(installer, "extract", side_effect=hold):
+        installer.install(root, package, archive)
 
 
 class InstallCodexTest(unittest.TestCase):
@@ -71,6 +87,94 @@ class InstallCodexTest(unittest.TestCase):
         for url in ("http://github.com/archive", "https://example.org/archive"):
             with self.assertRaises(ValueError):
                 installer.ReleaseRedirect().redirect_request(None, None, 302, "", {}, url)
+
+    def test_second_process_cannot_download_clean_or_publish_over_first(self):
+        spec = self.package()
+        ctx = multiprocessing.get_context("spawn")
+        ready, release = ctx.Event(), ctx.Event()
+        first = ctx.Process(target=staged_install, args=(self.root, spec, self.archive, ready, release))
+        first.start()
+        try:
+            self.assertTrue(ready.wait(15), "first installer failed to stage")
+            self.assertFalse(self.destination.exists())
+            def contend():
+                with self.assertRaisesRegex(ValueError, "in progress"):
+                    installer.install(self.root, spec, self.archive)
+
+            with patch.object(installer, "fetch", side_effect=AssertionError("duplicate download")):
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    contenders = [pool.submit(contend) for _ in range(8)]
+                    for future in contenders:
+                        future.result(timeout=10)
+            self.assertFalse(self.destination.exists())
+        finally:
+            release.set()
+            first.join(15)
+            if first.is_alive():
+                first.terminate()
+                first.join(5)
+        self.assertEqual(first.exitcode, 0)
+        self.assertEqual(list(self.parent.iterdir()), [self.destination])
+        self.assertEqual((self.destination / spec.executable).read_bytes(), BINARY)
+
+    def test_killed_installer_releases_lock_without_adopting_its_scratch(self):
+        spec = self.package()
+        ctx = multiprocessing.get_context("spawn")
+        ready, release = ctx.Event(), ctx.Event()
+        first = ctx.Process(target=staged_install, args=(self.root, spec, self.archive, ready, release))
+        first.start()
+        try:
+            self.assertTrue(ready.wait(15))
+        finally:
+            if first.is_alive():
+                first.terminate()
+            first.join(10)
+        self.assertFalse(first.is_alive())
+        self.assertFalse(self.destination.exists())
+        # An abrupt process death can leave a private staging folder. A later installer
+        # must neither publish its contents nor remove an unrelated process's files.
+        scratch, = self.parent.glob(".install-*")
+        abandoned = scratch / "package" / spec.executable
+        abandoned.write_bytes(b"abandoned")
+        binary = installer.install(self.root, spec, self.archive)
+        self.assertEqual(binary.read_bytes(), BINARY)
+        self.assertEqual(abandoned.read_bytes(), b"abandoned")
+
+    def test_interrupted_extraction_leaves_no_target_and_allows_retry(self):
+        spec = self.package()
+
+        def interrupt(archive, stage, package):
+            (stage / "bin").mkdir()
+            (stage / package.executable).write_bytes(b"incomplete")
+            raise KeyboardInterrupt()
+
+        with patch.object(installer, "extract", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                installer.install(self.root, spec, self.archive)
+        self.assertEqual(list(self.parent.iterdir()), [])
+        binary = installer.install(self.root, spec, self.archive)
+        self.assertEqual(binary.read_bytes(), BINARY)
+
+    def test_late_empty_destination_is_never_replaced(self):
+        spec = self.package()
+        real_publish = installer.publish
+
+        def race(stage, destination):
+            destination.mkdir()
+            real_publish(stage, destination)
+
+        with patch.object(installer, "publish", side_effect=race):
+            with self.assertRaises((ValueError, OSError)):
+                installer.install(self.root, spec, self.archive)
+        self.assertEqual(list(self.parent.iterdir()), [self.destination])
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_mismatched_version_is_rejected_before_staging(self):
+        spec = replace(self.package(), version="0.180.0-rc.1")
+        with patch.object(installer, "fetch", side_effect=AssertionError("wrong release")):
+            with self.assertRaisesRegex(ValueError, "version"):
+                installer.install(self.root, spec, self.archive)
+        self.assertFalse(self.destination.exists())
 
     def test_wrong_size_archive_or_binary_digest_leaves_no_package(self):
         spec = self.package()

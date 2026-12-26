@@ -1,6 +1,7 @@
 """Install the pinned Codex release for this game only. Never launches Codex."""
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 from http.client import HTTPException
@@ -30,6 +31,7 @@ class Package:
     archive_sha256: str
     executable: str
     executable_sha256: str
+    version: str = VERSION
 
 
 # Archive digests from https://github.com/openai/codex/releases/expanded_assets/rust-v0.180.0
@@ -131,7 +133,53 @@ def extract(archive, stage, package):
         raise ValueError("Codex executable lacks execute permission.")
 
 
+@contextmanager
+def installation_lock(parent):
+    """Exclude other installers before downloading. The OS releases ownership on exit."""
+    if os.name == "nt":
+        # Open only a brand-new file, never a link or another installer's lock.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_TEMPORARY
+        try:
+            fd = os.open(parent / ".install.lock", flags, 0o600)
+        except FileExistsError as error:
+            raise ValueError("A Codex installation is in progress.") from error
+    else:
+        # The parent directory is stable across publication and needs no lock-file cleanup.
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.name != "nt":
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError("A Codex installation is in progress.") from error
+        yield
+    finally:
+        os.close(fd)
+
+
+def publish(stage, destination):
+    """An atomic move that cannot replace even an empty destination created mid-install."""
+    if os.name == "nt":
+        stage.rename(destination)  # Windows rejects existing destinations.
+        return
+    # Linux rename() can silently replace empty directories. Require RENAME_NOREPLACE
+    # even when another program does not cooperate with the install lock.
+    import ctypes
+    rename = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if rename is None:
+        raise OSError("This system lacks atomic no-replace publication.")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, no_replace = -100, 1
+    if rename(at_fdcwd, os.fsencode(stage), at_fdcwd, os.fsencode(destination), no_replace) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), destination)
+
+
 def install(root, package, archive=None):
+    if package.version != VERSION:
+        raise ValueError(f"Expected Codex version {VERSION}.")
     parent = checked_path(root)
     if parent == parent.parent:
         raise ValueError("Use a game directory, not a filesystem root.")
@@ -140,20 +188,19 @@ def install(root, package, archive=None):
         parent.mkdir(mode=0o700, exist_ok=True)
         checked_path(parent)
     destination = parent / VERSION
-    if os.path.lexists(destination):
-        raise ValueError(f"Codex {VERSION} destination already exists. No files replaced.")
-    # Stage on the destination volume. Do not use the system temp directory or update global tools.
-    with tempfile.TemporaryDirectory(prefix=".install-", dir=parent) as directory:
-        scratch = checked_path(Path(directory))
-        compressed = scratch / "package.tar.gz"
-        stage = scratch / "package"
-        stage.mkdir(mode=0o700)
-        fetch(package, archive, compressed)
-        extract(compressed, stage, package)
-        checked_path(parent)
+    with installation_lock(parent):
         if os.path.lexists(destination):
-            raise ValueError("Destination appeared during installation. No files replaced.")
-        stage.rename(destination)
+            raise ValueError(f"Codex {VERSION} destination already exists. No files replaced.")
+        # Keep all unverified data in a unique staging directory on the destination volume.
+        with tempfile.TemporaryDirectory(prefix=".install-", dir=parent) as directory:
+            scratch = checked_path(Path(directory))
+            compressed = scratch / "package.tar.gz"
+            stage = scratch / "package"
+            stage.mkdir(mode=0o700)
+            fetch(package, archive, compressed)
+            extract(compressed, stage, package)
+            checked_path(parent)
+            publish(stage, destination)
     return destination / package.executable
 
 
