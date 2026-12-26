@@ -56,6 +56,25 @@ final class IdentityForm {
         return values;
     }
 
+    // Only the private editor pre-fills an old card. Explicitly re-entered new values take precedence.
+    static void clearInherited(Map<String, String> source, Map<String, String> edited) {
+        // The editor also serves as "save as". A different byline on a new alias must
+        // not claim the original person's ORCID, mailbox or other prefilled details.
+        if (!source.get("别名").equals(edited.get("别名"))
+                && !source.get("英文署名").equals(edited.get("英文署名"))) {
+            edited.replaceAll((field, value) -> value.equals(source.get(field)) ? "" : value);
+            return;
+        }
+        boolean clearedName = !source.get("英文署名").isEmpty() && edited.get("英文署名").isEmpty();
+        boolean moved = !source.get("机构").isEmpty() && !source.get("机构").equals(edited.get("机构"));
+        if (!clearedName && !moved) return;
+        for (var field : FIELDS) {
+            boolean clear = clearedName ? !List.of("别名", "昵称", "博士专用称呼", "英文称呼").contains(field)
+                    : List.of("院系", "实验室", "职务", "机构地址").contains(field);
+            if (clear && source.get(field).equals(edited.get(field))) edited.put(field, "");
+        }
+    }
+
     private static void checkMailbox(String mail) throws IOException {
         if (mail.length() > 254 || !MAILBOX.matcher(mail).matches()
                 || mail.startsWith(".") || mail.contains(".@") || mail.contains("..")) {

@@ -31,6 +31,10 @@ public final class IdentityBook {
                     .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail))
             .build();
     private static final String REVISION = "# 请保留卡片版本 ";
+    private static final String CREATE = "新建空卡=";
+    private static final String DELETE = "确认删除=";
+    private static final String NEXT = "删除后切换=";
+    private static final String EDITOR_HINT = "# 更换或清空机构会移除未改动的旧院系、实验室、职务及机构地址。";
     private static final Snapshot ANONYMOUS = new Snapshot(List.of(), Map.of());
     private final PrivateFile file;
 
@@ -62,7 +66,14 @@ public final class IdentityBook {
 
     private static String editable(Map<String, String> card) {
         String form = IdentityForm.template(card);
-        return form + revision(form) + "\n";
+        String management = card.isEmpty() ? "" :
+                "# 若要从空白开始，清空表单，只填「新建空卡=新别名」，确认后重新打开。\n"
+                + "# 删除本卡仅保留末尾版本行，在它上面依次写两行「确认删除=当前别名」和「删除后切换=其他别名」。\n"
+                + "# 最后一张卡的第二行填「删除后切换=」。已导出、已署名的文件和已冻结的旧版署名仍会保留。\n";
+        return management + EDITOR_HINT + "\n"
+                + "# 清空本卡英文署名会移除未改动的作者与联系资料。昵称和已冻结的署名不变。\n"
+                + "# 同时更换别名和英文署名时按另一位作者另存，只保留改过的字段。\n"
+                + form + revision(form) + "\n";
     }
 
     private static String revision(String form) {
@@ -74,30 +85,75 @@ public final class IdentityBook {
         return List.copyOf(decode(file.read()).cards.keySet());
     }
 
-    /** Save the current card or a new alias. A single 切换=alias line selects an existing card. */
+    /** Save an edited form or perform one explicit card operation described in the private editor. */
     public void save(String form) throws IOException {
         String input = form.strip();
+        if (input.lines().allMatch(row -> row.isBlank() || row.stripLeading().startsWith("#"))) {
+            throw new IOException("请填写表单，或取消编辑以保留原卡");
+        }
+        if (input.startsWith(DELETE)) {
+            remove(input.lines().toList());
+            return;
+        }
+        boolean create = input.startsWith(CREATE);
+        if (create) {
+            String name = input.substring(CREATE.length()).strip();
+            if (name.isEmpty() || input.lines().count() != 1) throw new IOException("请单独填写新卡别名");
+            input = "别名=" + name;
+        }
         boolean select = input.startsWith("切换=");
         var values = select ? Map.<String, String>of() : IdentityForm.card(input);
         String alias = select ? input.substring("切换=".length()).strip() : values.get("别名");
+        var stamps = input.lines().map(String::strip).filter(row -> row.startsWith(REVISION)).toList();
+        // Handwritten field lists are still accepted. A truncated prefilled sheet must not
+        // bypass the revision check and silently recreate a card deleted in another window.
+        if (stamps.isEmpty() && input.lines().anyMatch(row -> row.strip().equals(EDITOR_HINT))) {
+            throw new IOException("身份卡缺少版本行，请重新打开后核对");
+        }
         file.update(bytes -> {
             var book = decode(bytes);
             if (select) {
                 if (!book.cards.containsKey(alias)) throw new IOException("找不到要切换的身份卡");
             } else {
                 var previous = book.cards.get(alias);
-                if (previous != null && !previous.equals(values)) {
-                    if (!alias.equals(book.current)) throw new IOException("别名已使用，请先切换到这张卡再编辑");
-                    // A concurrently added, different alias must still be saved.
-                    String expected = revision(IdentityForm.template(previous));
-                    if (input.lines().map(String::strip).filter(row -> row.startsWith(REVISION))
-                            .anyMatch(row -> !row.equals(expected))) {
+                if (create && previous != null) throw new IOException("该别名已使用，请为新卡选择其他别名");
+                if (previous != null && !previous.equals(values) && !alias.equals(book.current)) {
+                    throw new IOException("别名已使用，请先切换到这张卡再编辑");
+                }
+                // Validate the source of prefilled fields even when the player saves under a new alias.
+                if (!stamps.isEmpty()) {
+                    var source = previous != null ? previous : book.cards.getOrDefault(book.current, Map.of());
+                    String stamp = stamps.getFirst();
+                    boolean newBlank = previous == null && stamp.equals(revision(IdentityForm.template(Map.of())));
+                    if (stamps.size() != 1 || !newBlank && !stamp.equals(revision(IdentityForm.template(source)))) {
                         throw new IOException("这张身份卡已变更，请重新打开后核对");
                     }
+                    if (!newBlank) IdentityForm.clearInherited(source, values);
                 }
                 book.cards.put(alias, values);
             }
             return JSON.writeValueAsBytes(new Book(alias, book.cards, book.bindings));
+        });
+    }
+
+    private void remove(List<String> rows) throws IOException {
+        if (rows.size() != 3 || !rows.get(1).startsWith(NEXT)) {
+            throw new IOException("请填两行删除确认，并保留版本行");
+        }
+        String alias = rows.getFirst().substring(DELETE.length()).strip();
+        String next = rows.get(1).substring(NEXT.length()).strip();
+        file.update(bytes -> {
+            var book = decode(bytes);
+            var card = book.cards.get(alias);
+            if (card == null || !alias.equals(book.current)
+                    || !rows.getLast().equals(revision(IdentityForm.template(card)))) {
+                throw new IOException("请重新打开当前卡片并核对版本");
+            }
+            if (book.cards.size() == 1 ? !next.isEmpty() : alias.equals(next) || !book.cards.containsKey(next)) {
+                throw new IOException("请选择其余卡片之一，删除最后一张时留空");
+            }
+            book.cards.remove(alias);
+            return JSON.writeValueAsBytes(new Book(next, book.cards, book.bindings));
         });
     }
 

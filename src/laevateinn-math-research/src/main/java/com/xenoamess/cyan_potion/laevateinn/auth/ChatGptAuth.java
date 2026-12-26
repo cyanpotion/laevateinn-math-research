@@ -22,6 +22,30 @@ public final class ChatGptAuth {
     /** Verified identity for display and the independently granted permission to use the plan. */
     public record Account(String label, boolean planEnabled) {}
 
+    /** A locally generated recovery hint. Never pass provider text, paths or URLs here. */
+    public static sealed class LoginFailure extends IOException permits OpenAiOidc.InvalidGrant {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+
+        LoginFailure(String message) {
+            super(message);
+        }
+
+        static LoginFailure authorization(String code) {
+            return new LoginFailure(switch (code) {
+                case "access_denied" -> "已取消 ChatGPT 授权。需要时可重新登录。";
+                case "subscription_sharing_user_not_eligible" ->
+                        "当前账号未满足方案用量资格。请核对 ChatGPT 账号和工作区权限。";
+                case "invalid_scope", "chatpass_v2_scope_not_authorized" ->
+                        "本次请求的授权范围未获准。请在账号管理中核对方案权限。";
+                case "invalid_client", "unauthorized_client" -> "请检查 ChatGPT 客户端的注册配置。";
+                case "server_error", "temporarily_unavailable", "subscription_sharing_user_unavailable" ->
+                        "ChatGPT 授权服务暂时不可用，请稍后重试。";
+                default -> "未能完成 ChatGPT 授权，请重新登录。";
+            });
+        }
+    }
+
     private record Registration(String host, String client, String subjectHash) {}
 
     private record Session(Account account, String client, String access, String refresh, Instant expiry) {
@@ -37,6 +61,7 @@ public final class ChatGptAuth {
     private final OpenAiOidc oidc;
     private volatile Session session;
     private Thread pending;
+    private LoopbackLogin pendingFlow;
 
     /** Use a private local state directory outside the research library. No I/O until login. */
     public ChatGptAuth(Path stateDirectory) {
@@ -56,10 +81,13 @@ public final class ChatGptAuth {
 
     /** Start a fresh browser flow. Interrupt the caller to cancel a pending login. */
     public Account login() throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        LoopbackLogin flow;
         synchronized (this) {
             if (pending != null) {
                 throw new IOException("正在等待 ChatGPT 登录。");
             }
+            pendingFlow = flow = new LoopbackLogin();
             pending = Thread.currentThread();
         }
         try {
@@ -67,30 +95,33 @@ public final class ChatGptAuth {
             String client = saved.client();
             boolean consent = account().map(a -> !a.planEnabled()).orElse(false);
             for (int attempt = 0; ; attempt++) {
-                var flow = new LoopbackLogin();
                 var grant = flow.authorize(browser, saved.host(), client, consent);
+                flow.checkActive();
                 client = grant.get("client_id");
                 JsonNode tokens;
                 try {
                     tokens = oidc.token(grant);
                 } catch (OpenAiOidc.InvalidGrant e) {
                     if (attempt == 0) {
+                        synchronized (this) {
+                            flow.checkActive();
+                            pendingFlow = flow = new LoopbackLogin();
+                        }
                         continue; // Fresh PKCE and code, preserving the issued client.
                     }
                     throw e;
                 }
+                flow.checkActive();
                 var identity = oidc.verify(required(tokens, "id_token"), client, flow.nonce);
                 String hash = LoopbackLogin.digest(saved.host() + ":" + identity.subject());
                 if (saved.client() != null && !hash.equals(saved.subjectHash())) {
-                    throw new IOException("ChatGPT 账号与原注册不一致。");
+                    throw new LoginFailure("登录账号与原注册不一致。请在浏览器中选择原账号，或在账号管理中添加新账号。");
                 }
                 String email = identity.email();
                 String label = email == null || email.isBlank() ? "ChatGPT " + hash.substring(0, 8) : email;
                 var next = readSession(tokens, label, client, null);
                 synchronized (this) {
-                    if (pending != Thread.currentThread() || Thread.currentThread().isInterrupted()) {
-                        throw new InterruptedException();
-                    }
+                    flow.checkActive();
                     if (saved.client() == null) {
                         save(new Registration(saved.host(), client, hash));
                     }
@@ -102,6 +133,7 @@ public final class ChatGptAuth {
             synchronized (this) {
                 if (pending == Thread.currentThread()) {
                     pending = null;
+                    pendingFlow = null;
                 }
             }
         }
@@ -129,7 +161,7 @@ public final class ChatGptAuth {
                 throw e;
             }
             if (!session.account().planEnabled()) {
-                throw new IOException("ChatGPT 方案权限已停用。");
+                throw new LoginFailure("已登录，但方案权限已停用。请在账号管理中点击「授权方案」。");
             }
         }
         return session.access();
@@ -138,12 +170,17 @@ public final class ChatGptAuth {
     /** Cancels pending login and clears local tokens. False means remote revocation is unconfirmed. */
     public synchronized boolean logout() {
         if (pending != null) {
+            pendingFlow.cancel();
             pending.interrupt();
         }
         Session previous = session;
         session = null;
-        if (previous == null || previous.refresh() == null) {
+        if (previous == null) {
             return true;
+        }
+        if (previous.refresh() == null) {
+            // The revocation request requires a refresh token. Local sign-out alone cannot confirm it.
+            return false;
         }
         try {
             return oidc.revoke(previous.client(), previous.refresh());

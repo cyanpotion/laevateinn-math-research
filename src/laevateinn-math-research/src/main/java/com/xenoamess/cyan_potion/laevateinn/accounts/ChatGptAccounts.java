@@ -59,6 +59,8 @@ public final class ChatGptAccounts {
 
     private static final class Slot {
         final Session session;
+        // A previous verification time, or even a restored session, cannot activate this registration.
+        boolean verified;
         boolean signingIn;
         boolean signingOut;
         boolean loginCancelled;
@@ -70,8 +72,12 @@ public final class ChatGptAccounts {
             this.limited = limited;
         }
 
+        Optional<Account> identity() {
+            return !verified || signingIn || signingOut ? Optional.empty() : session.account();
+        }
+
         boolean authorized() {
-            return !signingIn && !signingOut && session.account().map(Account::planEnabled).orElse(false);
+            return identity().map(Account::planEnabled).orElse(false);
         }
     }
 
@@ -116,8 +122,7 @@ public final class ChatGptAccounts {
             Slot slot = slots.get(entry.id());
             Optional<Instant> verified = entry.verifiedAt() == 0
                     ? Optional.empty() : Optional.of(Instant.ofEpochMilli(entry.verifiedAt()));
-            Optional<Account> identity = slot.signingIn || slot.signingOut ? Optional.empty() : slot.session.account();
-            return new Profile(entry.id(), entry.alias(), identity, verified,
+            return new Profile(entry.id(), entry.alias(), slot.identity(), verified,
                     entry.id().equals(selected), slot.limited);
         }).toList();
     }
@@ -141,6 +146,7 @@ public final class ChatGptAccounts {
                 throw new IOException("此账号正在登录或退出。");
             }
             store.check(id);
+            clearExpiredSelection(id, slot);
             slot.signingIn = true;
             slot.loginCancelled = false;
             slot.revision++;
@@ -149,10 +155,14 @@ public final class ChatGptAccounts {
             Account account = slot.session.login();
             try {
                 synchronized (this) {
-                    if (slot.loginCancelled) {
+                    // The provider may have installed a new session just as the desktop cancelled.
+                    // A previous login cannot authorize that session before this check and the local write.
+                    slot.verified = false;
+                    if (slot.loginCancelled || Thread.currentThread().isInterrupted()) {
                         throw new InterruptedException();
                     }
                     store.verified(id);
+                    slot.verified = true;
                 }
                 return account;
             } catch (IOException | InterruptedException e) {
@@ -162,7 +172,16 @@ public final class ChatGptAccounts {
         } finally {
             synchronized (this) {
                 slot.signingIn = false;
+                clearExpiredSelection(id, slot);
             }
+        }
+    }
+
+    // A failed refresh may have revoked the grant. Re-login then needs a fresh explicit selection.
+    private void clearExpiredSelection(UUID id, Slot slot) {
+        if (!slot.signingIn && !slot.signingOut && id.equals(selected) && !slot.authorized()) {
+            selected = null;
+            slot.revision++;
         }
     }
 
@@ -182,18 +201,39 @@ public final class ChatGptAccounts {
         Slot slot;
         long revision;
         synchronized (this) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             slot = slot(taskOwner);
+            clearExpiredSelection(taskOwner, slot);
             if (!taskOwner.equals(selected) || !slot.authorized() || slot.limited) {
                 throw new IOException("请确认任务绑定的账号已选中、已授权且未暂停。");
             }
+            checkUsageStop(taskOwner, slot);
             revision = slot.revision;
         }
-        String token = slot.session.accessToken();
+        String token;
+        try {
+            token = slot.session.accessToken();
+        } finally {
+            synchronized (this) {
+                if (slot.revision == revision) clearExpiredSelection(taskOwner, slot);
+            }
+        }
         synchronized (this) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (slot.revision != revision || !taskOwner.equals(selected) || !slot.authorized() || slot.limited) {
                 throw new IOException("账号状态已变更，请重新确认任务。");
             }
+            checkUsageStop(taskOwner, slot);
             return token;
+        }
+    }
+
+    // Another window may receive a usage stop while this one is refreshing its token.
+    private void checkUsageStop(UUID owner, Slot slot) throws IOException {
+        if (store.pausedOnDisk(owner)) {
+            slot.limited = true;
+            slot.revision++;
+            throw new IOException("已达用量上限，已暂停此账号。请在「管理用量」核对后恢复。");
         }
     }
 
@@ -230,6 +270,7 @@ public final class ChatGptAccounts {
                 throw new IllegalStateException("此账号正在退出。");
             }
             slot.signingOut = true;
+            slot.verified = false;
             slot.loginCancelled = true;
             slot.revision++;
             if (id.equals(selected)) {

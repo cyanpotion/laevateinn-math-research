@@ -56,6 +56,7 @@ class ChatGptAuthTest {
     private volatile String scope = "openid resource.invoke chatgpt.tokens.use.direct";
     private volatile int revokeStatus = 200;
     private volatile int lifetime = 3600;
+    private volatile boolean issueRefreshToken = true;
     private volatile int tokenStatus = 200;
     private volatile Map<String, ?> tokenFailure;
     private String callback = "code=abc%2B123&client_id=" + CLIENT;
@@ -130,8 +131,10 @@ class ChatGptAuthTest {
             String jwt = JWT.create().withKeyId("fixture").withSubject(subject).withAudience(CLIENT)
                     .withIssuer(OpenAiOidc.ISSUER).withIssuedAt(Instant.now()).withExpiresAt(Instant.now().plusSeconds(60))
                     .withClaim("nonce", params.get("nonce")).withClaim("email", "a@example.test").sign(signer);
-            reply(e, 200, Map.of("token_type", "Bearer", "id_token", jwt, "expires_in", lifetime,
-                    "access_token", "first-access", "refresh_token", "first-refresh", "scope", scope));
+            var tokens = new HashMap<String, Object>(Map.of("token_type", "Bearer", "id_token", jwt,
+                    "expires_in", lifetime, "access_token", "first-access", "scope", scope));
+            if (issueRefreshToken) tokens.put("refresh_token", "first-refresh");
+            reply(e, 200, tokens);
         }
     }
 
@@ -175,7 +178,10 @@ class ChatGptAuthTest {
             assertNotEquals(first.get(field), params.get(field));
         }
         subject = "someone-else";
-        assertThrows(IOException.class, auth::login);
+        var mismatch = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertTrue(mismatch.getMessage().contains("原账号"));
+        assertFalse(mismatch.getMessage().contains(subject));
+        assertEquals(saved, Files.readString(directory.resolve("chatgpt-registration.json")));
         assertTrue(auth.account().isPresent());
         callback = "code=abc&client_id=another_client";
         assertThrows(IOException.class, auth::login);
@@ -194,6 +200,73 @@ class ChatGptAuthTest {
         scope = "openid resource.invoke chatgpt.tokens.use.direct";
         assertTrue(auth.login().planEnabled());
         assertEquals("consent", params.get("prompt"));
+    }
+
+    @Test
+    void actionableLoginFailuresDependOnlyOnErrorCodesAndNeverRestartTheBrowser() throws Exception {
+        callback = "error=subscription_sharing_user_not_eligible&error_description=private-contact";
+        var restriction = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertTrue(restriction.getMessage().contains("资格"));
+        assertFalse(restriction.getMessage().contains("private"));
+        assertTrue(grants.isEmpty());
+        callback = "code=fresh&client_id=" + CLIENT;
+        tokenStatus = 403;
+        tokenFailure = Map.of("error", Map.of("code", "subscription_sharing_user_not_eligible",
+                "message", "private-receipt"));
+        var failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertEquals(restriction.getMessage(), failure.getMessage());
+        assertNull(failure.getCause());
+        assertEquals(1, grants.size());
+        tokenStatus = 400;
+        tokenFailure = Map.of("error", "invalid_scope", "detail", "subscription_sharing_user_not_eligible");
+        failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertTrue(failure.getMessage().contains("授权范围"));
+        assertFalse(failure.getMessage().contains("资格"));
+        assertEquals(2, grants.size());
+        tokenStatus = 503;
+        tokenFailure = Map.of("error", "invalid_grant", "detail", "private-note");
+        failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertTrue(failure.getMessage().contains("稍后"));
+        assertFalse(failure.getMessage().contains("private"));
+        assertEquals(3, grants.size());
+        assertTrue(auth.account().isEmpty());
+        tokenFailure = null;
+        assertTrue(auth.login().planEnabled());
+    }
+
+    @Test
+    void withdrawnPlanScopePromptsConsentInsteadOfReusingTheCachedAccessToken() throws Exception {
+        lifetime = 10;
+        auth.login();
+        tokenStatus = 200;
+        tokenFailure = Map.of("token_type", "Bearer", "expires_in", 3600,
+                "scope", "openid profile", "access_token", "identity-only", "refresh_token", "rotated");
+        var failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::accessToken);
+        assertTrue(failure.getMessage().contains("授权方案"));
+        assertFalse(failure.getMessage().contains("identity-only"));
+        assertFalse(auth.account().orElseThrow().planEnabled());
+        assertThrows(IOException.class, auth::accessToken);
+        assertEquals(2, grants.size());
+        tokenFailure = null;
+        lifetime = 3600;
+        assertTrue(auth.login().planEnabled());
+        assertEquals("consent", params.get("prompt"));
+        assertEquals(CLIENT, params.get("client_id"));
+    }
+
+    @Test
+    void accessOnlyLogoutClearsLocalSessionWithoutClaimingRemoteRevocation() throws Exception {
+        issueRefreshToken = false;
+        lifetime = 30;
+        assertTrue(auth.login().planEnabled());
+        assertEquals("first-access", auth.accessToken());
+        assertEquals(1, grants.size());
+
+        assertFalse(auth.logout());
+        assertNull(revoked);
+        assertTrue(auth.account().isEmpty());
+        assertThrows(IOException.class, auth::accessToken);
+        assertEquals(1, grants.size());
     }
 
     @Test
@@ -296,6 +369,97 @@ class ChatGptAuthTest {
         }
         assertTrue(waiting.account().isEmpty());
         assertTrue(grants.isEmpty());
+    }
+
+    @Test
+    void abortedBrowserCannotRestoreLoginEvenWhenItClearsTheInterrupt() throws Exception {
+        var received = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var cancelled = new ChatGptAuth(directory, uri -> {
+            browse(uri);
+            received.countDown();
+            // Native browser launchers can consume interrupts before returning control to Java.
+            while (release.getCount() != 0) {
+                try {
+                    release.await();
+                } catch (InterruptedException ignored) {
+                    // Simulate the native call waiting on its own completion event.
+                }
+            }
+        }, base);
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var login = threads.submit(cancelled::login);
+            try {
+                assertTrue(received.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(cancelled.logout());
+                assertListenerClosed();
+            } finally {
+                release.countDown();
+            }
+            assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, login::get).getCause());
+        }
+        assertTrue(cancelled.account().isEmpty());
+        assertTrue(grants.isEmpty());
+        assertTrue(auth.login().planEnabled());
+    }
+
+    private void assertListenerClosed() throws IOException {
+        var redirect = URI.create(params.get("redirect_uri"));
+        try (var socket = new java.net.Socket()) {
+            assertThrows(IOException.class, () -> socket.connect(new InetSocketAddress("127.0.0.1", redirect.getPort()), 1000));
+        }
+    }
+
+    @Test
+    void busyLoopbackPortReturnsAnActionableHintWithoutChangingOtherLogins() throws Exception {
+        var occupied = LoopbackLogin.listen(0);
+        occupied.start();
+        try {
+            var failure = assertThrows(ChatGptAuth.LoginFailure.class, () -> LoopbackLogin.listen(occupied.getAddress().getPort()));
+            assertTrue(failure.getMessage().contains("重试"));
+            assertNull(failure.getCause());
+            assertTrue(auth.login().planEnabled());
+            assertNotEquals(occupied.getAddress().getPort(), URI.create(params.get("redirect_uri")).getPort());
+        } finally {
+            occupied.stop(0);
+        }
+    }
+
+    @Test
+    void browserAndProviderErrorsAreRedactedAndLeaveTheNextLoginAvailable() throws Exception {
+        var attempts = new java.util.concurrent.atomic.AtomicInteger();
+        var recovering = new ChatGptAuth(directory, uri -> {
+            if (attempts.getAndIncrement() == 0) {
+                params = parse(uri.getRawQuery());
+                throw new IOException("private-local-launch-details " + uri);
+            }
+            browse(uri);
+        }, base);
+        for (String result : List.of("", "error=access_denied", "error=private-provider-details", "code=unregistered")) {
+            callback = result;
+            var failure = assertThrows(ChatGptAuth.LoginFailure.class, recovering::login);
+            assertFalse(failure.getMessage().contains("private"));
+            assertFalse(failure.getMessage().contains(params.get("state")));
+            assertNull(failure.getCause());
+            assertListenerClosed();
+            assertTrue(recovering.account().isEmpty());
+            assertTrue(grants.isEmpty());
+        }
+        callback = "code=new&client_id=" + CLIENT;
+        assertTrue(recovering.login().planEnabled());
+    }
+
+    @Test
+    void alreadyCancelledLoginDoesNotOpenABrowserOrPersistRegistration() throws Exception {
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var login = threads.submit(() -> {
+                Thread.currentThread().interrupt();
+                return auth.login();
+            });
+            assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, login::get).getCause());
+        }
+        assertNull(params);
+        assertFalse(Files.exists(directory.resolve("chatgpt-registration.json")));
     }
 
     @Test

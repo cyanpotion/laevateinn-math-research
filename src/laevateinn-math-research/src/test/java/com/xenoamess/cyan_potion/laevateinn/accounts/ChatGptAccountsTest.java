@@ -43,6 +43,9 @@ class ChatGptAccountsTest {
         private Account current;
         private boolean enabled = true;
         private boolean confirmed = true;
+        private boolean expired;
+        private boolean cancelOnLoginReturn;
+        private boolean cancelOnTokenReturn;
         private int revocations;
         private CountDownLatch loggingIn;
         private CountDownLatch refreshing;
@@ -67,18 +70,26 @@ class ChatGptAccountsTest {
                 record.put("subjectHash", "same-subject");
                 JSON.writeValue(file.toFile(), record);
             }
-            return current = new Account("same@example.test", enabled);
+            current = new Account("same@example.test", enabled);
+            // The UI can interrupt after the provider's last cancellation check.
+            if (cancelOnLoginReturn) Thread.currentThread().interrupt();
+            return current;
         }
 
         public Optional<Account> account() {
             return Optional.ofNullable(current);
         }
 
-        public String accessToken() throws InterruptedException {
+        public String accessToken() throws InterruptedException, IOException {
+            if (expired) {
+                current = null;
+                throw new IOException("expired");
+            }
             if (refreshing != null) {
                 refreshing.countDown();
                 proceed.await();
             }
+            if (cancelOnTokenReturn) Thread.currentThread().interrupt();
             return token;
         }
 
@@ -197,6 +208,31 @@ class ChatGptAccountsTest {
     }
 
     @Test
+    void anotherWindowCanPauseARegistrationDuringTokenRefresh() throws Exception {
+        var running = open();
+        UUID id = running.add("A");
+        running.login(id);
+        running.select(id);
+        var session = sessions.get(id);
+        var other = SyntheticAccounts.open(directory);
+        session.refreshing = new CountDownLatch(1);
+        session.proceed = new CountDownLatch(1);
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var token = threads.submit(() -> running.accessToken(id));
+            try {
+                session.refreshing.await();
+                other.markUsageLimited(id);
+            } finally {
+                session.proceed.countDown();
+            }
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, token::get).getCause());
+        }
+        assertTrue(running.profiles().getFirst().usageLimited());
+        running.resumeAfterUsageCheck(id);
+        assertEquals(session.token, running.accessToken(id));
+    }
+
+    @Test
     void lateUsageStopsDoNotCancelLoginButLogoutDoes() throws Exception {
         var accounts = open();
         UUID id = accounts.add("A");
@@ -230,6 +266,114 @@ class ChatGptAccountsTest {
             assertTrue(accounts.profiles().getFirst().identity().isEmpty());
             assertThrows(IOException.class, () -> accounts.accessToken(id));
         }
+    }
+
+    @Test
+    void interruptedLoginCannotPublishALateSessionOrRecordVerification() throws Exception {
+        var accounts = open();
+        UUID active = accounts.add("A");
+        UUID pending = accounts.add("B");
+        accounts.login(active);
+        accounts.select(active);
+        var fake = sessions.get(pending);
+        fake.cancelOnLoginReturn = true;
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var result = workers.submit(() -> accounts.login(pending));
+            assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, result::get).getCause());
+        }
+        assertEquals(1, fake.revocations);
+        assertTrue(fake.account().isEmpty());
+        assertTrue(accounts.profiles().getLast().identity().isEmpty());
+        assertTrue(accounts.profiles().getLast().lastVerifiedAt().isEmpty());
+        assertThrows(IllegalStateException.class, () -> accounts.select(pending));
+        assertEquals(sessions.get(active).token, accounts.accessToken(active));
+        var restarted = open();
+        assertTrue(restarted.profiles().getLast().lastVerifiedAt().isEmpty());
+        assertTrue(restarted.login(pending).planEnabled());
+    }
+
+    @Test
+    void interruptedTokenRequestDoesNotHandOffAuthorizationOrSignOutThePlayer() throws Exception {
+        var accounts = open();
+        UUID id = accounts.add("A");
+        accounts.login(id);
+        accounts.select(id);
+        var fake = sessions.get(id);
+        fake.cancelOnTokenReturn = true;
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var result = workers.submit(() -> accounts.accessToken(id));
+            assertInstanceOf(InterruptedException.class, assertThrows(ExecutionException.class, result::get).getCause());
+        }
+        fake.cancelOnTokenReturn = false;
+        assertEquals(fake.token, accounts.accessToken(id));
+        assertEquals(0, fake.revocations);
+    }
+
+    @Test
+    void expirationAndRevocationCannotAuthorizeAnotherRegistrationOrRestoreASelection() throws Exception {
+        var accounts = open();
+        UUID personal = accounts.add("personal");
+        UUID lab = accounts.add("lab");
+        accounts.login(personal);
+        accounts.login(lab);
+        accounts.select(personal);
+        var first = sessions.get(personal);
+        first.expired = true;
+        assertThrows(IOException.class, () -> accounts.accessToken(personal));
+        assertTrue(accounts.profiles().stream().noneMatch(ChatGptAccounts.Profile::selected));
+        assertThrows(IOException.class, () -> accounts.accessToken(lab));
+        first.expired = false;
+        accounts.login(personal);
+        assertThrows(IOException.class, () -> accounts.accessToken(personal));
+        accounts.select(personal);
+        first.enabled = false;
+        assertFalse(accounts.login(personal).planEnabled());
+        assertTrue(accounts.profiles().stream().noneMatch(ChatGptAccounts.Profile::selected));
+        assertTrue(accounts.logout(personal));
+        // Even a session factory that retained the other account cannot skip this process's login.
+        var restarted = new ChatGptAccounts(directory,
+                path -> sessions.get(UUID.fromString(path.getFileName().toString())));
+        assertTrue(restarted.preferredForNewTask().isEmpty());
+        assertThrows(IllegalStateException.class, () -> restarted.select(lab));
+        restarted.login(lab);
+        assertThrows(IOException.class, () -> restarted.accessToken(lab));
+        restarted.select(lab);
+        assertEquals(sessions.get(lab).token, restarted.accessToken(lab));
+    }
+
+    @Test
+    void sameClientWithReplacedSubjectAfterRestartCannotBorrowTheAlias() throws Exception {
+        var accounts = open();
+        UUID first = accounts.add("personal");
+        UUID second = accounts.add("lab");
+        accounts.login(first);
+        accounts.login(second);
+        accounts.logout(first);
+        var personal = sessions.get(first);
+        JSON.writeValue(personal.file.toFile(), personal.binding().put("subjectHash", "other-person"));
+        var restarted = open();
+        assertThrows(IOException.class, () -> restarted.login(first));
+        assertThrows(IllegalStateException.class, () -> restarted.select(first));
+        assertTrue(restarted.login(second).planEnabled());
+        restarted.select(second);
+        assertEquals(sessions.get(second).token, restarted.accessToken(second));
+    }
+
+    @Test
+    void aRosterFromAnEarlierVersionAcquiresItsBindingAfterSignIn() throws Exception {
+        var accounts = open();
+        UUID id = accounts.add("personal");
+        accounts.login(id);
+        var path = directory.resolve("accounts/roster.json").toFile();
+        var roster = JSON.readTree(path);
+        ((ObjectNode) roster.path("entries").get(0)).remove("subjectHash");
+        JSON.writeValue(path, roster);
+        var restarted = open();
+        assertTrue(restarted.preferredForNewTask().isEmpty());
+        assertTrue(restarted.login(id).planEnabled());
+        var first = sessions.get(id);
+        JSON.writeValue(first.file.toFile(), first.binding().put("subjectHash", "changed"));
+        assertThrows(IOException.class, () -> open().login(id));
     }
 
     @Test

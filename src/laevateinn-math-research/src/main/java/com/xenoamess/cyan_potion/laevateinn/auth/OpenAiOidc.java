@@ -36,7 +36,7 @@ final class OpenAiOidc {
         this.server = server;
     }
 
-    static final class InvalidGrant extends IOException {
+    static final class InvalidGrant extends ChatGptAuth.LoginFailure {
         @java.io.Serial
         private static final long serialVersionUID = 1L;
 
@@ -58,6 +58,12 @@ final class OpenAiOidc {
 
     private JsonNode json(String path, Map<String, String> form) throws IOException, InterruptedException {
         var response = request(path, form);
+        if (response.statusCode() >= 500) {
+            throw ChatGptAuth.LoginFailure.authorization("temporarily_unavailable");
+        }
+        if (response.statusCode() == 429) {
+            throw new ChatGptAuth.LoginFailure("ChatGPT 授权请求过于频繁，请稍后重试。");
+        }
         JsonNode body;
         try {
             body = JSON.readTree(response.body());
@@ -69,13 +75,11 @@ final class OpenAiOidc {
             // OAuth may use a string error or a structured code. Never infer revocation from message text.
             JsonNode error = body.path("error");
             String code = error.path("code").asText(body.path("code").asText(error.asText("")));
-            if ("invalid_client".equals(code)) {
-                throw new IOException("请检查 ChatGPT 客户端的注册配置。");
-            }
             boolean refresh = "refresh_token".equals(form.get("grant_type"));
             if (refresh ? TERMINAL_REFRESH_ERRORS.contains(code) : "invalid_grant".equals(code)) {
                 throw new InvalidGrant();
             }
+            throw ChatGptAuth.LoginFailure.authorization(code);
         }
         if (response.statusCode() != 200 || !body.isObject()) {
             throw new IOException("ChatGPT 登录服务返回 HTTP " + response.statusCode());

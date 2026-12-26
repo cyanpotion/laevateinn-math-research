@@ -1,52 +1,75 @@
 package com.xenoamess.cyan_potion.laevateinn.accounts;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Only the roster and ChatGptAuth registration metadata belong on disk. */
 final class AccountStore {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String FILE = "chatgpt-registration.json";
+    private static final String DIRECTORY = "accounts";
+    private static final String INDEX = "roster.json";
+    private static final int MAX_ROSTER = 16 * 1024 * 1024;
 
     // Mirrors ChatGptAuth's on-disk registration. All workspaces on this host use the same host ID.
     private record Binding(String host, String client, String subjectHash) {}
     private record Roster(String host, List<Entry> entries) {}
-    record Entry(UUID id, String alias, String client, long verifiedAt, boolean limited) {}
+    // Rosters created before this field existed acquire the registration's hash on the next login.
+    record Entry(UUID id, String alias, String client, String subjectHash, long verifiedAt, boolean limited) {
+        Entry withLimit(boolean value) {
+            return new Entry(id, alias, client, subjectHash, verifiedAt, value);
+        }
+    }
 
-    private final Path root;
-    private final Path index;
+    private final Path profile;
     private final String host;
-    private List<Entry> entries = List.of();
+    private List<Entry> entries;
 
     AccountStore(Path directory) throws IOException {
-        root = directory.toAbsolutePath().resolve("accounts");
-        index = root.resolve("roster.json");
-        if (Files.notExists(index)) {
-            Path original = directory.resolve(FILE);
-            Binding first = Files.notExists(original)
-                    ? new Binding("urn:uuid:" + UUID.randomUUID(), null, null) : readBinding(original);
-            host = first.host();
-            Files.createDirectories(root);
-            if (first.client() != null) {
-                add("已有 ChatGPT 账号", first);
-            } else {
-                save(List.of());
-            }
-            return;
+        profile = directory.toAbsolutePath().normalize();
+        var stored = read();
+        if (stored.isEmpty()) {
+            ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
+                if (current.isPresent()) return current.get();
+                Path original = profile.resolve(FILE);
+                Binding first = Files.notExists(original)
+                        ? new Binding("urn:uuid:" + UUID.randomUUID(), null, null) : readBinding(original);
+                List<Entry> initial = List.of();
+                if (first.client() != null) {
+                    var id = UUID.randomUUID();
+                    register(id, first);
+                    initial = List.of(new Entry(id, "已有 ChatGPT 账号", first.client(), first.subjectHash(), 0, false));
+                }
+                return JSON.writeValueAsBytes(new Roster(first.host(), initial));
+            });
+            stored = read();
         }
-        Roster roster = JSON.readValue(index.toFile(), Roster.class);
+        Roster roster = decode(stored);
+        host = roster.host();
+        entries = List.copyOf(roster.entries());
+    }
+
+    private Optional<byte[]> read() throws IOException {
+        return ProfileFiles.read(profile, DIRECTORY, INDEX, MAX_ROSTER);
+    }
+
+    private static Roster decode(Optional<byte[]> stored) throws IOException {
+        Roster roster = JSON.readValue(stored.orElseThrow(AccountStore::changed), Roster.class);
         if (roster == null || roster.entries() == null || roster.host() == null || !roster.host().startsWith("urn:uuid:")) {
             throw new IOException("ChatGPT 账号列表损坏。");
         }
-        host = roster.host();
         var ids = new HashSet<UUID>();
         var clients = new HashSet<String>();
         for (Entry entry : roster.entries()) {
@@ -55,7 +78,7 @@ final class AccountStore {
                 throw new IOException("ChatGPT 账号列表包含无效或重复的注册。");
             }
         }
-        entries = List.copyOf(roster.entries());
+        return roster;
     }
 
     List<Entry> entries() {
@@ -63,7 +86,7 @@ final class AccountStore {
     }
 
     Path directory(UUID id) {
-        return root.resolve(id.toString());
+        return profile.resolve(DIRECTORY).resolve(id.toString());
     }
 
     Entry entry(UUID id) {
@@ -72,22 +95,26 @@ final class AccountStore {
     }
 
     UUID add(String alias) throws IOException {
-        return add(alias, new Binding(host, null, null));
-    }
-
-    private UUID add(String alias, Binding binding) throws IOException {
-        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), binding.client(), 0, false);
-        Path directory = Files.createDirectory(directory(entry.id()));
-        JSON.writeValue(directory.resolve(FILE).toFile(), binding);
+        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false);
         var updated = new ArrayList<>(entries);
         updated.add(entry);
-        save(updated);
+        ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
+            requireCurrent(current);
+            register(entry.id(), new Binding(host, null, null));
+            return JSON.writeValueAsBytes(new Roster(host, updated));
+        });
+        entries = List.copyOf(updated);
         return entry.id();
+    }
+
+    private void register(UUID id, Binding binding) throws IOException {
+        Path directory = Files.createDirectory(directory(id));
+        Files.write(directory.resolve(FILE), JSON.writeValueAsBytes(binding), StandardOpenOption.CREATE_NEW);
     }
 
     void rename(UUID id, String alias) throws IOException {
         Entry e = entry(id);
-        replace(new Entry(id, checkedAlias(alias, id), e.client(), e.verifiedAt(), e.limited()));
+        replace(new Entry(id, checkedAlias(alias, id), e.client(), e.subjectHash(), e.verifiedAt(), e.limited()));
     }
 
     private String checkedAlias(String value, UUID except) {
@@ -110,33 +137,68 @@ final class AccountStore {
     void verified(UUID id) throws IOException {
         Entry e = entry(id);
         Binding binding = binding(e);
-        if (binding.client() == null || entries.stream()
-                .anyMatch(row -> !row.id().equals(id) && binding.client().equals(row.client()))) {
+        if (binding.client() == null) {
             throw new IOException("请使用独立的 ChatGPT 注册。");
         }
-        replace(new Entry(id, e.alias(), binding.client(), System.currentTimeMillis(), e.limited()));
+        replace(new Entry(id, e.alias(), binding.client(), binding.subjectHash(), System.currentTimeMillis(), e.limited()));
     }
 
     void limit(UUID id, boolean value) throws IOException {
         Entry e = entry(id);
-        replace(new Entry(id, e.alias(), e.client(), e.verifiedAt(), value));
+        if (!value) {
+            replace(e.withLimit(false));
+            return;
+        }
+        // A late usage stop must survive another window's edits, without reverting those edits.
+        ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
+            Roster roster = decode(current);
+            Entry owner = matching(roster, e);
+            var updated = new ArrayList<>(roster.entries());
+            updated.set(updated.indexOf(owner), owner.withLimit(true));
+            return JSON.writeValueAsBytes(new Roster(host, updated));
+        });
+        observeStop(e);
+    }
+
+    boolean pausedOnDisk(UUID id) throws IOException {
+        Entry e = entry(id);
+        if (!matching(decode(read()), e).limited()) return false;
+        observeStop(e);
+        return true;
+    }
+
+    private void observeStop(Entry entry) {
+        var updated = new ArrayList<>(entries);
+        updated.set(entries.indexOf(entry), entry.withLimit(true));
+        entries = List.copyOf(updated);
+    }
+
+    private Entry matching(Roster roster, Entry expected) throws IOException {
+        if (!host.equals(roster.host())) throw changed();
+        return roster.entries().stream().filter(e -> e.id().equals(expected.id())
+                && Objects.equals(e.client(), expected.client()) && Objects.equals(e.subjectHash(), expected.subjectHash()))
+                .findFirst().orElseThrow(AccountStore::changed);
     }
 
     // Defer each binding check to login so a damaged registration cannot block other accounts.
     void check(UUID id) throws IOException {
+        requireCurrent(read());
         binding(entry(id));
     }
 
     private Binding binding(Entry entry) throws IOException {
         Binding binding = readBinding(directory(entry.id()).resolve(FILE));
-        if (!host.equals(binding.host()) || (entry.client() != null && !entry.client().equals(binding.client()))) {
+        if (!host.equals(binding.host()) || (entry.client() != null && !entry.client().equals(binding.client()))
+                || (entry.subjectHash() != null && !entry.subjectHash().equals(binding.subjectHash()))
+                || (binding.client() != null && entries.stream().anyMatch(row ->
+                    !row.id().equals(entry.id()) && binding.client().equals(row.client())))) {
             throw new IOException("ChatGPT 本机注册不匹配，请检查账号目录。");
         }
         return binding;
     }
 
     private static Binding readBinding(Path path) throws IOException {
-        Binding b = JSON.readValue(path.toFile(), Binding.class);
+        Binding b = JSON.readValue(RecoveryFiles.read(path, 1024 * 1024), Binding.class);
         if (b == null || b.host() == null || !b.host().startsWith("urn:uuid:")
                 || (b.client() == null) != (b.subjectHash() == null)
                 || (b.client() != null && (b.client().isBlank() || "dynamic_agent_client".equals(b.client())
@@ -153,13 +215,18 @@ final class AccountStore {
     }
 
     private void save(List<Entry> updated) throws IOException {
-        Path temp = Files.createTempFile(root, "roster-", ".tmp");
-        try {
-            JSON.writeValue(temp.toFile(), new Roster(host, updated));
-            Files.move(temp, index, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            entries = List.copyOf(updated);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
+            requireCurrent(current);
+            return JSON.writeValueAsBytes(new Roster(host, updated));
+        });
+        entries = List.copyOf(updated);
+    }
+
+    private void requireCurrent(Optional<byte[]> current) throws IOException {
+        if (!new Roster(host, entries).equals(decode(current))) throw changed();
+    }
+
+    private static IOException changed() {
+        return new IOException("ChatGPT 账号档案已在其他窗口变更，请重新打开研究室核对。");
     }
 }

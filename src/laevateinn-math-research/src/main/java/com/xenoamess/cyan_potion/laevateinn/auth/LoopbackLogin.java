@@ -1,10 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.auth;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.LoginFailure;
 import com.sun.net.httpserver.HttpServer;
 
 import java.awt.Desktop;
 import java.io.IOException;
+import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
@@ -15,6 +17,7 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -67,13 +70,48 @@ final class LoopbackLogin {
     final String nonce = random();
     private final CompletableFuture<Map<String, String>> callback = new CompletableFuture<>();
 
+    private volatile boolean cancelled;
+    private HttpServer listener;
+
+    void checkActive() throws InterruptedException {
+        if (cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedException();
+    }
+
+    void cancel() {
+        cancelled = true;
+        callback.cancel(false);
+        stop();
+    }
+
+    private synchronized void stop() {
+        if (listener != null) {
+            listener.stop(0);
+            listener = null;
+        }
+    }
+
+    static HttpServer listen(int port) throws LoginFailure {
+        try {
+            return HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+        } catch (BindException busy) {
+            throw new LoginFailure("本机登录回调端口不可用。请结束其他登录操作后重试。");
+        } catch (IOException | SecurityException failure) {
+            throw new LoginFailure("无法启动本机登录回调。请检查本机网络权限后重试。");
+        }
+    }
+
+    private synchronized String start() throws IOException, InterruptedException {
+        checkActive();
+        listener = listen(0);
+        listener.createContext(PATH, this::receive);
+        listener.start();
+        return "http://127.0.0.1:" + listener.getAddress().getPort() + PATH;
+    }
+
     Map<String, String> authorize(Browser browser, String host, String client, boolean consent)
             throws IOException, InterruptedException {
-        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        String redirect = "http://127.0.0.1:" + server.getAddress().getPort() + PATH;
         try {
-            server.createContext(PATH, this::receive);
-            server.start();
+            String redirect = start();
             var params = new HashMap<String, String>();
             params.put("client_id", client == null ? DYNAMIC : client);
             if (client == null) {
@@ -90,24 +128,32 @@ final class LoopbackLogin {
             params.put("nonce", nonce);
             params.put("code_challenge_method", "S256");
             params.put("code_challenge", digest(verifier));
-            browser.open(URI.create(OpenAiOidc.ISSUER + "/api/accounts/authorize?" + encode(params)));
+            checkActive();
+            try {
+                browser.open(URI.create(OpenAiOidc.ISSUER + "/api/accounts/authorize?" + encode(params)));
+            } catch (IOException | UnsupportedOperationException | SecurityException e) {
+                checkActive();
+                throw new LoginFailure("无法打开系统浏览器。请检查默认浏览器设置后重试。");
+            }
+            checkActive();
             Map<String, String> result = callback.get(10, TimeUnit.MINUTES);
             if (result.containsKey("error")) {
-                throw new IOException("access_denied".equals(result.get("error"))
-                        ? "已取消 ChatGPT 授权。" : "未能完成 ChatGPT 授权。");
+                throw LoginFailure.authorization(result.get("error"));
             }
             String issued = result.getOrDefault("client_id", client);
             String code = result.getOrDefault("code", "");
             if (issued == null || issued.isBlank() || DYNAMIC.equals(issued) || code.isBlank()
                     || (client != null && !client.equals(issued))) {
-                throw new IOException("ChatGPT 返回的注册信息不匹配。");
+                throw new LoginFailure("ChatGPT 返回的注册信息不匹配，请核对所选账号后重新登录。");
             }
             return Map.of("grant_type", "authorization_code", "code", code, "client_id", issued,
                     "code_verifier", verifier, "redirect_uri", redirect, "resource", OpenAiOidc.RESOURCE);
+        } catch (CancellationException cancelledLogin) {
+            throw new InterruptedException();
         } catch (TimeoutException | ExecutionException e) {
-            throw new IOException("ChatGPT 登录未完成，请重试。");
+            throw new LoginFailure("ChatGPT 登录未完成，请返回游戏重新登录。");
         } finally {
-            server.stop(0);
+            stop();
         }
     }
 
