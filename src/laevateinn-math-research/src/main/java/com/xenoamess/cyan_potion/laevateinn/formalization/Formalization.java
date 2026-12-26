@@ -1,0 +1,276 @@
+package com.xenoamess.cyan_potion.laevateinn.formalization;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
+
+/**
+ * Step 4 acceptance for an isolated, frozen paper. The trusted local verifier owns the inventory
+ * and replay bytes, separate from both model replies and the model-writable paper. The records below
+ * describe its normalized JSON, not the output of an arbitrary command or a remote service.
+ */
+public final class Formalization {
+    static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
+                    DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
+                    DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
+                    DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .build();
+    static final Set<String> AXIOMS = Set.of("propext", "Classical.choice", "Quot.sound");
+
+    private Formalization() {
+    }
+
+    /** Independently enumerated manuscript conclusion and its exact normalized Lean statement. */
+    public record Claim(String id, String target, String statementSha256, boolean exact) {}
+
+    /**
+     * The independent review covers all text, appendices, supplements and unnumbered results.
+     * Manuscript keys are relative to manuscript/, including main.tex.
+     */
+    public record Inventory(String revision, String session, String claimsSha256,
+                            Map<String, String> manuscriptSha256, boolean complete,
+                            List<String> unresolved, List<Claim> claims) {}
+
+    /** Only the two local checks exist. */
+    public enum Tool { LEAN, COMPARATOR }
+
+    /** Exact files and measured Lean toolchain of this invocation. configSha256 is empty for Lean. */
+    public record Inputs(String toolchain, String manifestSha256,
+                         String challengeModule, String challengeSha256,
+                         String solutionModule, String solutionSha256, String configSha256) {}
+
+    /** Per-declaration kernel result, with transitive Solution dependencies and axioms. */
+    public record Target(String id, String target, String statementSha256, boolean accepted,
+                         boolean replayedFromSource, boolean statementMatches, boolean dependenciesAudited,
+                         boolean hasPlaceholders, List<String> missingDefinitions, List<String> axioms) {}
+
+    /**
+     * Actual process observation from the local verifier, keeping host and execution platform separate.
+     * Record the tool's own argv, without launcher wrappers. For Lean, toolVersion is its exact tag.
+     */
+    public record Run(Tool tool, Inputs inputs, String toolVersion, String lakeVersion, String host,
+                      String platform, boolean local, boolean isolated, boolean cleanBuild,
+                      List<String> command, String output, int exitCode, boolean timedOut, List<Target> targets) {}
+
+    /** Runs are bound to the exact independent inventory bytes. Multiple distinct shards are allowed. */
+    public record Replay(String revision, String session, String inventorySha256, List<Run> runs) {}
+
+    /** Known IDs and valid results for this revision. An unknown denominator never earns a full receipt. */
+    public record Result(boolean inventoryVerified, Set<String> known, Set<String> lean, Set<String> comparator,
+                         Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts) {
+        public Result {
+            known = Set.copyOf(known);
+            lean = Set.copyOf(lean);
+            comparator = Set.copyOf(comparator);
+            both = Set.copyOf(both);
+            gaps = List.copyOf(gaps);
+            receipts = List.copyOf(receipts);
+        }
+
+        /** All known IDs must have both valid checks, with no inventory or run discrepancies. */
+        public boolean passed() {
+            return inventoryVerified && !known.isEmpty() && known.equals(both) && gaps.isEmpty();
+        }
+
+        /** Local coverage only. */
+        public String summary() {
+            String total = inventoryVerified ? Integer.toString(known.size()) : "?";
+            return (inventoryVerified ? "全部 " + total + " 项" : "全文清单未核定，已知 " + known.size() + " 项")
+                    + "，Lean " + lean.size() + "/" + total + "，本机 Comparator " + comparator.size() + "/" + total
+                    + "，两项同时通过 " + both.size() + "/" + total
+                    + (gaps.isEmpty() ? "" : "，待核事项 " + gaps.size() + " 项") + "，官方核验未执行";
+        }
+    }
+
+    /**
+     * Read-only. Supply null for missing trusted evidence. The caller must independently identify
+     * the frozen revision and verifier session and retain both artifacts by SHA-256 for audit.
+     */
+    public static Result verify(Path paperRoot, String revision, String verifierSession,
+                                byte[] trustedInventory, byte[] trustedReplay) {
+        var claims = new LinkedHashMap<String, Claim>();
+        var gaps = new LinkedHashSet<String>();
+        var receipts = new ArrayList<StepReport.Receipt>();
+        var lean = new Column();
+        var comparator = new Column();
+        var files = new ProofInputs(paperRoot);
+        try {
+            require(paperRoot != null && revision != null && !revision.isBlank()
+                    && verifierSession != null && !verifierSession.isBlank(), "缺少冻结版本或独立核验会话");
+            var inventory = read(trustedInventory, Inventory.class, "全文独立清点");
+            require(revision.equals(inventory.revision) && verifierSession.equals(inventory.session),
+                    "清单版本或核验会话不符");
+            var names = new HashSet<String>();
+            for (Claim claim : inventory.claims) {
+                require(claim != null && !claim.id.isBlank() && !claim.target.isBlank()
+                        && claims.putIfAbsent(claim.id, claim) == null && names.add(claim.target),
+                        "清单编号或声明目标缺失、重复");
+                if (!claim.exact || !claim.statementSha256.matches("[0-9a-f]{64}")) {
+                    gaps.add(claim.id + " · 假设、量词、边界或声明版本未核定");
+                }
+            }
+            require(!claims.isEmpty(), "全文清单为空");
+            files.checkInventory(inventory, claims);
+            if (!inventory.complete || !inventory.unresolved.isEmpty()) {
+                gaps.add("正文、附录和补编尚未全部清点");
+                for (String issue : inventory.unresolved) {
+                    if (issue != null && !issue.isBlank()) {
+                        gaps.add("清单待核 · " + issue);
+                    }
+                }
+            }
+            if (gaps.isEmpty()) {
+                receipts.add(receipt(StepReport.Check.INVENTORY, revision, verifierSession, trustedInventory));
+            }
+            var replay = read(trustedReplay, Replay.class, "本机重放");
+            require(revision.equals(replay.revision) && verifierSession.equals(replay.session)
+                    && sha256(trustedInventory).equals(replay.inventorySha256), "重放版本、核验会话或清单摘要不符");
+            String lock = LeanToolchains.readLock(paperRoot).orElseThrow(() -> new IOException("缺少本篇 Lean 版本锁"));
+            for (Run run : replay.runs) {
+                require(run != null, "缺少本机运行记录");
+                var column = run.tool == Tool.LEAN ? lean : comparator;
+                try {
+                    checkRun(run, lock);
+                    Set<String> allowed = files.checkInputs(run, names);
+                    for (Target target : run.targets) {
+                        column.add(run, target, claims, allowed, gaps);
+                    }
+                } catch (IOException e) {
+                    gaps.add(run.tool + " · " + e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            gaps.add(e.getMessage());
+        }
+        boolean verified = !receipts.isEmpty();
+        var both = new LinkedHashSet<String>();
+        for (String id : claims.keySet()) {
+            if (!lean.valid.containsKey(id)) {
+                gaps.add(id + " · 缺少有效 Lean 源码重放");
+            }
+            if (!comparator.valid.containsKey(id)) {
+                gaps.add(id + " · 缺少有效本机 Comparator 比较");
+            }
+            if (lean.valid.containsKey(id) && comparator.valid.containsKey(id)) {
+                if (lean.valid.get(id).equals(comparator.valid.get(id))) {
+                    both.add(id);
+                } else {
+                    gaps.add(id + " · 两项检查的声明、证明或依赖版本不一致");
+                }
+            }
+        }
+        if (verified && gaps.isEmpty() && both.equals(claims.keySet())) {
+            receipts.add(receipt(StepReport.Check.LOCAL_PROOFS, revision, verifierSession, trustedReplay));
+        }
+        return new Result(verified, claims.keySet(), lean.valid.keySet(), comparator.valid.keySet(),
+                both, List.copyOf(gaps), receipts);
+    }
+
+    private static StepReport.Receipt receipt(StepReport.Check check, String revision, String session, byte[] bytes) {
+        return new StepReport.Receipt(check, revision, session, "sha256:" + sha256(bytes));
+    }
+
+    private static <T> T read(byte[] bytes, Class<T> type, String name) throws IOException {
+        require(bytes != null && bytes.length != 0, "缺少" + name + "回执");
+        try {
+            T record = JSON.readValue(bytes, type);
+            require(record != null, "空回执");
+            return record;
+        } catch (IOException invalid) {
+            throw new IOException(name + "回执格式不符", invalid);
+        }
+    }
+
+    static void require(boolean condition, String message) throws IOException {
+        if (!condition) {
+            throw new IOException(message);
+        }
+    }
+
+    private static void checkRun(Run run, String lock) throws IOException {
+        require(lock.equals(run.inputs.toolchain), "实际 Lean 与本篇锁定版本不符");
+        if (run.tool == Tool.LEAN) {
+            try {
+                var actual = LeanToolchains.resolve(LeanToolchains.choose(run.toolVersion), LeanToolchains.offline());
+                require(actual.filter(lock::equals).isPresent(), "Lean 实测版本与锁不符");
+            } catch (IllegalArgumentException e) {
+                throw new IOException("无法确认 Lean 实测版本", e);
+            }
+        }
+        require(run.local && run.isolated && !run.host.isBlank() && !run.platform.isBlank(),
+                "缺少本机隔离运行记录");
+        require(run.tool != Tool.COMPARATOR || "Linux".equals(run.platform), "本机 Linux 比较环境未核实");
+        require(!run.toolVersion.isBlank() && !run.lakeVersion.isBlank() && !run.command.isEmpty()
+                && run.command.stream().allMatch(s -> s != null && !s.isBlank() && !s.contains("--inadvisably-no-sandbox"))
+                && !run.output.isBlank(), "缺少命令、版本或输出，或关闭了隔离");
+        String path = run.command.getFirst().replace('\\', '/');
+        String executable = path.substring(path.lastIndexOf('/') + 1).replaceFirst("(?i)\\.exe$", "");
+        String subcommand = run.command.stream().skip(1).filter(s -> !s.startsWith("-") && !s.startsWith("+"))
+                .findFirst().orElse("");
+        boolean matches = switch (run.tool) {
+            case LEAN -> executable.equals("lean") || executable.equals("lake")
+                    && (subcommand.equals("check") || subcommand.equals("env") && run.command.contains("lean"));
+            case COMPARATOR -> executable.equals("comparator")
+                    || executable.equals("lake") && subcommand.equals("comparator");
+        };
+        require(matches && !run.command.contains("--help") && !run.command.contains("--version"),
+                "命令与检查类型不符");
+        require(run.cleanBuild && !run.timedOut && run.exitCode == 0 && !run.targets.isEmpty(),
+                "未完成干净构建、运行失败、超时或缺少逐项结果");
+    }
+
+    private record Version(String challenge, String statement, String solution, String proof,
+                           String manifest, String lakeVersion) {}
+
+    private static final class Column {
+        private final Set<String> seen = new HashSet<>();
+        private final Map<String, Version> valid = new LinkedHashMap<>();
+
+        void add(Run run, Target result, Map<String, Claim> claims, Set<String> allowed, Set<String> gaps)
+                throws IOException {
+            require(result != null, "目标回执为空");
+            String id = result.id;
+            String prefix = id + " · " + run.tool + " · ";
+            Claim claim = claims.get(id);
+            if (!seen.add(id)) {
+                valid.remove(id);
+                gaps.add(prefix + "目标回执重复");
+            } else if (claim == null || !claim.target.equals(result.target)) {
+                gaps.add(prefix + "未知结论或目标映射不符");
+            } else if (!claim.exact || !claim.statementSha256.matches("[0-9a-f]{64}")
+                    || !claim.statementSha256.equals(result.statementSha256)
+                    || !result.statementMatches) {
+                gaps.add(prefix + "声明不一致或命题被弱化");
+            } else if (!result.accepted || !result.replayedFromSource || !result.dependenciesAudited) {
+                gaps.add(prefix + "未通过源码重放、内核或依赖审计");
+            } else if (result.hasPlaceholders || !result.missingDefinitions.isEmpty()
+                    || !result.axioms.stream().allMatch(a -> a != null && allowed.contains(a))) {
+                gaps.add(prefix + "证明依赖占位、缺失定义或未许可公理");
+            } else {
+                valid.put(id, new Version(run.inputs.challengeModule, run.inputs.challengeSha256,
+                        run.inputs.solutionModule, run.inputs.solutionSha256,
+                        run.inputs.manifestSha256, run.lakeVersion));
+            }
+        }
+    }
+}
