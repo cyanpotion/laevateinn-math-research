@@ -121,6 +121,7 @@ final class ProofInputs {
         Path lock = root.toAbsolutePath().normalize().resolve("lean/lean-toolchain");
         try {
             var before = RecoveryFiles.fileKey(lock);
+            checkSpelling(lock, "lean/lean-toolchain");
             var pin = LeanToolchains.readLock(root);
             require(before.equals(RecoveryFiles.fileKey(lock)), "版本锁已替换");
             return pin.orElseThrow(() -> new IOException("版本锁已移除"));
@@ -189,7 +190,7 @@ final class ProofInputs {
     }
 
     private static String module(String name) throws IOException {
-        require(MODULE.matcher(name).matches(), "无效的 Lean 模块名");
+        require(name.length() <= 256 && MODULE.matcher(name).matches(), "无效的 Lean 模块名");
         return "lean/" + name.replace('.', '/') + ".lean";
     }
 
@@ -233,11 +234,18 @@ final class ProofInputs {
             }
             // Content hashes alone cannot establish that a frozen input is private to this paper.
             byte[] bytes = RecoveryFiles.read(path, 16 * 1024 * 1024);
+            checkSpelling(path, relative);
             require(bytes.length > 0, "空文件");
             return bytes;
         } catch (IOException | IllegalArgumentException e) {
-            throw new IOException("请检查本篇输入文件 " + relative + "，确认文件可读、未变更且没有链接", e);
+            throw new IOException("请检查本篇输入文件 " + relative + "，确认路径大小写一致、文件可读、未变更且没有链接", e);
         }
+    }
+
+    // Windows Path.equals ignores case, but the isolated Linux replay uses exact module names.
+    private void checkSpelling(Path path, String relative) throws IOException {
+        String actual = root.toRealPath().relativize(path.toRealPath()).toString().replace('\\', '/');
+        require(actual.equals(relative), "文件路径与回执不符");
     }
 
     static String sha256(byte[] bytes) {

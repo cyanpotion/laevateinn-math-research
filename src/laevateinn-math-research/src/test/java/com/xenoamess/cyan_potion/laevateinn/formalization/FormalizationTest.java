@@ -323,6 +323,40 @@ class FormalizationTest {
         assertTrue(verifyArtifacts().passed());
     }
 
+    @Test void caseOnlyRenamesInvalidateOldInputsOnWindowsAndLinux() throws IOException {
+        for (String name : List.of("research/claims.json", "lean/lean-toolchain", "lean/lake-manifest.json",
+                "lean/Challenge.lean", "lean/Solution.lean", "lean/comparator.json")) {
+            Path original = root.resolve(name);
+            Path renamed = original.resolveSibling(original.getFileName().toString().toUpperCase(java.util.Locale.ROOT));
+            byte[] content = Files.readAllBytes(original);
+            Files.delete(original);
+            Files.write(renamed, content);
+            var result = verifyArtifacts();
+            assertFalse(result.passed(), name);
+            assertEquals(name.startsWith("lean/"), result.inventoryVerified(), name);
+            assertTrue(result.both().isEmpty(), name);
+            Files.delete(renamed);
+            Files.write(original, content);
+        }
+        assertTrue(verifyArtifacts().passed());
+    }
+
+    @Test void renameWithUnchangedContentRequiresANewLeanInvocation() throws IOException {
+        String source = Files.readString(root.resolve("lean/Solution.lean"));
+        write("lean/Proof/New.lean", source);
+        ((ObjectNode) lean.get("inputs")).put("solutionModule", "Proof.New");
+        ((ObjectNode) comparator.get("inputs")).put("solutionModule", "Proof.New");
+        String config = Files.readString(root.resolve("lean/comparator.json")).replace("Solution", "Proof.New");
+        ((ObjectNode) comparator.get("inputs")).put("configSha256", write("lean/comparator.json", config));
+        assertTrue(verifyArtifacts().lean().isEmpty());
+        lean.putArray("command").add("lake").add("env").add("lean").add("Old/New.lean");
+        assertTrue(verifyArtifacts().lean().isEmpty());
+        lean.putArray("command").add("lean").add("Proof/New.LEAN");
+        assertTrue(verifyArtifacts().lean().isEmpty());
+        lean.putArray("command").add("lake").add("env").add("lean").add(".\\Proof\\New.lean");
+        assertTrue(verifyArtifacts().passed());
+    }
+
     @Test void mixedCaseSupplementCannotBeOmittedOnWindows() throws IOException {
         var digest = write("manuscript/supplement/extra.TeX", "Extended proof.");
         assertFalse(verifyArtifacts().inventoryVerified());
@@ -444,6 +478,7 @@ class FormalizationTest {
 
     @Test
     void separateReplayedProofVersionsCannotBeCombined() throws IOException {
+        lean.putArray("command").add("lean").add("Alternative.lean");
         String alternative = write("lean/Alternative.lean", "Different proof version");
         ((ObjectNode) lean.get("inputs")).put("solutionModule", "Alternative").put("solutionSha256", alternative);
         var result = verifyArtifacts();

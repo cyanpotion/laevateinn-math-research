@@ -27,7 +27,9 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
  */
 public final class ResearchTools {
     private static final boolean WINDOWS = File.separatorChar == '\\';
-    private static final Pattern PYTHON_VERSION = Pattern.compile("python(3\\.\\d+(?:\\.\\d+)?)(?:\\.exe)?");
+    private static final Pattern PYTHON_VERSION = Pattern.compile("python(3\\.\\d+(?:\\.\\d+)?)(?:\\.exe)?",
+            WINDOWS ? Pattern.CASE_INSENSITIVE : 0);
+    private static final Pattern LINE_BREAK = Pattern.compile("\\R");
     private static final Pattern TEX_YEAR = Pattern.compile("(?i)/texlive/(20\\d\\d)/");
 
     private ResearchTools() {}
@@ -199,6 +201,7 @@ public final class ResearchTools {
     // Windows PATH entries may quote a whole directory. Never split on spaces,
     // interpret arguments, or resolve empty or relative entries against the working directory.
     static Path searchDirectory(String value) {
+        if (value == null || LINE_BREAK.matcher(value).find()) return null;
         if (WINDOWS) {
             value = value.strip();
             if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
@@ -222,7 +225,7 @@ public final class ResearchTools {
 
     private static boolean local(Path path) {
         return path != null && path.isAbsolute() && path.getParent() != null && path.normalize().equals(path)
-                && !path.toString().startsWith("\\\\");
+                && !path.toString().startsWith("\\\\") && !LINE_BREAK.matcher(path.toString()).find();
     }
 
     record Search(List<Path> systemRoots, List<Path> bins, List<Path> excluded, Path managedBin) {
@@ -267,26 +270,34 @@ public final class ResearchTools {
             var inventory = Arrays.stream(Tool.values()).map(tool -> {
                 checkCancellation();
                 var found = new LinkedHashMap<Path, Candidate>();
-                add(found, tool, chosen.get(tool), Origin.PLAYER, "");
-                Path pinned = paper.get(tool);
-                if (local(pinned) && (system(pinned) || local(managedBin) && pinned.startsWith(managedBin))) {
-                    add(found, tool, pinned, Origin.PAPER, "");
-                }
-                for (String name : tool.names) {
-                    if (local(managedBin)) {
-                        add(found, tool, managedBin.resolve(name), Origin.MANAGED, "");
-                    }
-                    if (tool == Tool.LEAN || tool == Tool.LAKE || tool == Tool.LEAN_EXPORT) {
-                        for (var selection : elan) {
+                // Keep the exact Elan tag when the same file also comes from a higher-priority setting.
+                var installations = new LinkedHashMap<Path, LeanToolchains.Selection>();
+                if (tool == Tool.LEAN || tool == Tool.LAKE || tool == Tool.LEAN_EXPORT) {
+                    for (var selection : elan) {
+                        for (String name : tool.names) {
                             Path exe = Path.of(selection.localRoot()).resolve("bin").resolve(name);
-                            add(found, tool, exe, exe.equals(pinned) ? Origin.PAPER : Origin.ELAN, selection.version());
+                            installations.putIfAbsent(exe, selection);
                         }
                     }
                 }
+                Path selected = chosen.get(tool);
+                add(found, tool, selected, Origin.PLAYER, installations.get(selected));
+                Path pinned = paper.get(tool);
+                if (local(pinned) && (system(pinned) || local(managedBin) && pinned.startsWith(managedBin))) {
+                    add(found, tool, pinned, Origin.PAPER, installations.get(pinned));
+                }
+                for (String name : tool.names) {
+                    if (local(managedBin)) {
+                        Path exe = managedBin.resolve(name);
+                        add(found, tool, exe, Origin.MANAGED, installations.get(exe));
+                    }
+                }
+                installations.forEach((exe, selection) ->
+                        add(found, tool, exe, exe.equals(pinned) ? Origin.PAPER : Origin.ELAN, selection));
                 for (Path bin : bins) {
                     if (system(bin)) {
                         for (String name : tool.names) {
-                            add(found, tool, bin.resolve(name), Origin.SYSTEM, "");
+                            add(found, tool, bin.resolve(name), Origin.SYSTEM, null);
                         }
                     }
                 }
@@ -326,7 +337,8 @@ public final class ResearchTools {
             return true;
         }
 
-        private void add(Map<Path, Candidate> found, Tool tool, Path file, Origin origin, String elanVersion) {
+        private void add(Map<Path, Candidate> found, Tool tool, Path file, Origin origin,
+                         LeanToolchains.Selection elan) {
             checkCancellation();
             if (!local(file) || found.containsKey(file) || !tool.accepts(file) || !safe(file)) {
                 return;
@@ -352,19 +364,24 @@ public final class ResearchTools {
                     }
                 }
                 BinaryInfo.inspect(real, WINDOWS).ifPresent(version -> found.put(file,
-                        candidate(tool, file, real, origin, version, elanVersion)));
+                        candidate(tool, file, real, origin, version, elan)));
             } catch (IOException ignored) {
                 // A missing or inaccessible candidate does not block any unrelated research tool.
             }
         }
     }
 
-    private static Candidate candidate(Tool tool, Path file, Path real, Origin origin, String version, String elan) {
+    private static Candidate candidate(Tool tool, Path file, Path real, Origin origin, String version,
+                                       LeanToolchains.Selection elan) {
+        // A numeric Windows file version cannot express RC numbers or a nightly date.
+        if (elan != null && elan.prerelease()) {
+            return new Candidate(file, origin, elan.version(), "所属 Lean 工具链（预发布）");
+        }
         if (!version.isEmpty()) {
             return new Candidate(file, origin, version, "文件版本");
         }
-        if (!elan.isEmpty()) {
-            return new Candidate(file, origin, elan, "所属 Lean 工具链");
+        if (elan != null) {
+            return new Candidate(file, origin, elan.version(), "所属 Lean 工具链");
         }
         var python = PYTHON_VERSION.matcher(real.getFileName().toString());
         if (tool == Tool.PYTHON && python.matches()) {

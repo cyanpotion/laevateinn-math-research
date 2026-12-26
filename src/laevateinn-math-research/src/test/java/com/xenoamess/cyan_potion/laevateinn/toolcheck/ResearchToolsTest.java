@@ -83,6 +83,53 @@ class ResearchToolsTest {
     }
 
     @Test
+    void passivePeVersionsRespectPrereleaseFlagsAndResourceBoundaries() throws IOException {
+        Path file = root.resolve("probe.exe");
+        var image = ByteBuffer.wrap(syntheticPe(true)).order(LITTLE_ENDIAN);
+        image.putInt(552 + 24, 0x3f).putInt(552 + 28, 2);
+        assertEquals("2.12.40.1（预发布）", BinaryInfo.inspect(Files.write(file, image.array()), true).orElseThrow());
+        image.putInt(552 + 24, 0);
+        assertEquals("2.12.40.1", BinaryInfo.inspect(Files.write(file, image.array()), true).orElseThrow());
+        image.putShort(512, (short) 60);
+        assertEquals("", BinaryInfo.inspect(Files.write(file, image.array()), true).orElseThrow());
+        image.putShort(512, (short) 92).put(128 + 24 + 224 + 5, (byte) 'X');
+        assertEquals("", BinaryInfo.inspect(Files.write(file, image.array()), true).orElseThrow());
+    }
+
+    @Test
+    void choosingTheSameElanImageRetainsThePrereleaseWarningForLeanAndLake() throws IOException {
+        Path toolchain = root.resolve("system/Tool Chain");
+        Path bin = toolchain.resolve("bin");
+        Path lean = write(bin, "lean", WINDOWS ? syntheticPe(true) : syntheticElf());
+        Path lake = write(bin, "lake", WINDOWS ? syntheticPe(true) : syntheticElf());
+        for (String version : List.of("v4.20.1-rc2", "nightly-2026-01-31")) {
+            var inventory = search(bin).collect(Map.of(Tool.LEAN, lean), Map.of(Tool.LAKE, lake),
+                    List.of(LeanToolchains.local(version, toolchain)));
+            for (Tool tool : List.of(Tool.LEAN, Tool.LAKE)) {
+                Finding finding = find(inventory, tool);
+                assertEquals(1, finding.candidates().size());
+                Candidate item = finding.candidates().getFirst();
+                assertEquals(tool == Tool.LEAN ? Origin.PLAYER : Origin.PAPER, item.origin());
+                assertEquals(version, item.version());
+                assertTrue(item.versionSource().contains("预发布"));
+                assertTrue(finding.description().contains("未验证"));
+                assertFalse(finding.description().contains("通过"));
+            }
+        }
+    }
+
+    @Test
+    void malformedPathLinesCannotBecomeInventoryRowsAndWindowsNameCaseKeepsTheHint() throws IOException {
+        Path bin = root.resolve("system/Python 工具");
+        for (String invalid : List.of(bin + "\r\n", bin + "\u2028next", "\n\"" + bin + "\"")) {
+            assertNull(searchDirectory(invalid));
+        }
+        Path python = binary(bin, WINDOWS ? "PyThOn3.13" : "python3.13");
+        var tools = search().collect(Map.of(Tool.PYTHON, python), Map.of(), List.of());
+        assertEquals("3.13", find(tools, Tool.PYTHON).candidates().getFirst().version());
+    }
+
+    @Test
     void recordsEachOriginOnceInPreferenceOrder() throws IOException {
         Path system = root.resolve("system/bin");
         Path git = binary(system, "git");

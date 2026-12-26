@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.lean;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -30,6 +31,34 @@ class LeanEnvironmentTest {
         write("compiler/lean-toolchain", "v4.9.0");
         assertThrows(IOException.class, this::inventory);
         assertEquals(Optional.of("leanprover/lean4:v4.10.0"), LeanToolchains.readLock(root));
+    }
+
+    @Test void elanDirectoryCaseCannotHideAnExplicitPrerelease() throws IOException {
+        for (String tag : List.of("v4.10.0-rc1", "nightly-2030-02-03")) {
+            var installation = Files.createDirectories(root.resolve("LEANPROVER--LEAN4---" + tag));
+            var selected = LeanToolchains.local("4.10.0", installation);
+            assertThrows(IOException.class, () -> LeanEnvironment.inspect(root, selected));
+            var explicit = LeanEnvironment.inspect(root, LeanToolchains.local(tag, installation));
+            explicit.checkCompilerVersions(tag, "leanprover/lean4:" + tag);
+            assertThrows(IOException.class, () -> explicit.checkCompilerVersions(tag, "4.10.0"));
+        }
+    }
+
+    @Test void leftoverStablePinCannotConfirmMissingOrAmbiguousMathlib() throws IOException {
+        write("lean/.lake/packages/mathlib/lean-toolchain", "4.10.0");
+        assertTrue(inventory().mathlibToolchain().isEmpty());
+        for (String packages : List.of("[]", "[{\"name\":\"Other\"}]",
+                "[{\"name\":\"mathlib\",\"type\":\"unknown\",\"dir\":\"vendor/mathlib\"}]")) {
+            write("lean/lake-manifest.json", "{\"packages\":" + packages + "}");
+            assertTrue(inventory().mathlibToolchain().isEmpty(), packages);
+        }
+        write("lean/lake-manifest.json", """
+                {"packages":[{"name":"mathlib","type":"path","dir":"vendor/mathlib"}]}
+                """);
+        write("lean/vendor/mathlib/lean-toolchain", "4.10.0-rc1");
+        var changed = inventory();
+        assertTrue(changed.dependencyConflict());
+        assertThrows(IOException.class, () -> changed.checkCompilerVersions("4.10.0", "4.10.0"));
     }
 
     @Test void separatelyReportedCompilerTagsMustBothBeExactAndMatch() throws IOException {

@@ -47,7 +47,7 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
                 : Optional.of(Path.of(choice.localRoot()));
         if (root.isPresent()) checkInstallation(root.get(), version);
         Path project = paperRoot.toAbsolutePath().normalize().resolve("lean");
-        var dependencies = dependencies(project);
+        var dependencies = dependencies(project, version);
         return new LeanEnvironment(version, root.flatMap(r -> binary(r, "lean")),
                 root.flatMap(r -> binary(r, "lake")), root.flatMap(r -> binary(r, "leanexport")),
                 dependencies.manifest(), dependencies.mathlib(), sandbox(System.getProperty("os.name"), System.getenv("PATH"),
@@ -59,7 +59,10 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
         if (Files.notExists(root, NOFOLLOW_LINKS)) return;
         String name = root.getFileName() == null ? "" : root.getFileName().toString();
         String prefix = "leanprover--lean4---";
-        if (name.startsWith(prefix)) requireVersion("Elan 安装目录", name.substring(prefix.length()), version);
+        // A different casing of the same Windows directory must not hide an RC or nightly.
+        if (name.regionMatches(true, 0, prefix, 0, prefix.length())) {
+            requireVersion("Elan 安装目录", name.substring(prefix.length()), version);
+        }
         if (root.getParent() != null) {
             var declared = LeanToolchains.readPin(root);
             if (declared.isPresent()) requireVersion("本机工具链", declared.get(), version);
@@ -88,10 +91,11 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
 
     private record Dependencies(boolean manifest, Optional<String> mathlib) { }
 
-    private static Dependencies dependencies(Path project) {
+    private static Dependencies dependencies(Path project, String requested) {
         Path manifest = project.resolve("lake-manifest.json");
         if (Files.notExists(manifest, NOFOLLOW_LINKS)) {
-            return new Dependencies(false, mathlibPin(project, ".lake/packages/mathlib"));
+            return new Dependencies(false, mathlibPin(project, ".lake/packages/mathlib")
+                    .filter(pin -> !pin.equals(requested)));
         }
         try {
             var tree = JSON.readTree(RecoveryFiles.read(manifest, MANIFEST_LIMIT));
@@ -106,9 +110,16 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
                 if (!"mathlib".equals(entry.path("name").textValue())) continue;
                 if (found) return new Dependencies(false, Optional.empty());
                 found = true;
-                if ("path".equals(entry.path("type").textValue())) location = entry.path("dir").textValue();
+                switch (entry.path("type").asText()) {
+                    case "path" -> location = entry.path("dir").textValue();
+                    case "git" -> { }
+                    default -> { return new Dependencies(false, Optional.empty()); }
+                }
             }
-            return new Dependencies(packages.isArray(), mathlibPin(project, location));
+            // An undeclared checkout can warn about a mismatch, but cannot confirm the active pin.
+            var pin = mathlibPin(project, location);
+            if (!found || !packages.isArray()) pin = pin.filter(tag -> !tag.equals(requested));
+            return new Dependencies(packages.isArray(), pin);
         } catch (IOException ignored) {
             return new Dependencies(false, Optional.empty());
         }

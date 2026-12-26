@@ -15,6 +15,7 @@ import static java.nio.file.StandardOpenOption.READ;
 /** Bounded reads of native file headers. No loading of executable code or dynamic libraries. */
 final class BinaryInfo {
     private static final byte[] VERSION_KEY = "VS_VERSION_INFO\0".getBytes(UTF_16LE);
+    private static final int VS_FF_PRERELEASE = 0x0000_0002;
 
     private BinaryInfo() {}
 
@@ -37,7 +38,7 @@ final class BinaryInfo {
             var table = read(channel, offset + 24 + Short.toUnsignedInt(pe.getShort(20)), 40 * sections);
             for (int i = 0; i < table.limit(); i += 40) {
                 // .rsrc section. Only look for a version resource in the first MiB.
-                if (table.getInt(i) == 0x7273722e && table.get(i + 4) == 'c') {
+                if (table.getLong(i) == 0x0000_0063_7273_722eL) {
                     long size = Integer.toUnsignedLong(table.getInt(i + 16));
                     long start = Integer.toUnsignedLong(table.getInt(i + 20));
                     return Optional.of(fileVersion(read(channel, start, (int) Math.min(size, 1 << 20))));
@@ -62,12 +63,18 @@ final class BinaryInfo {
     // VS_VERSIONINFO has a six-byte header, UTF-16 key, padding, then VS_FIXEDFILEINFO.
     private static String fileVersion(ByteBuffer resources) {
         for (int pos = 40; pos + 52 <= resources.limit(); pos += 4) {
-            if (resources.getInt(pos) == 0xfeef04bd && resources.getShort(pos - 38) == 52
+            if (resources.getInt(pos) != 0xfeef04bd) continue;
+            int start = pos - 40;
+            int length = Short.toUnsignedInt(resources.getShort(start));
+            if (length >= 92 && start + length <= resources.limit()
+                    && resources.getShort(start + 2) == 52 && resources.getShort(start + 4) == 0
                     && Arrays.equals(resources.array(), pos - 34, pos - 2, VERSION_KEY, 0, VERSION_KEY.length)) {
                 int ms = resources.getInt(pos + 8);
                 int ls = resources.getInt(pos + 12);
                 if (ms != 0 || ls != 0) {
-                    return (ms >>> 16) + "." + (ms & 0xffff) + "." + (ls >>> 16) + "." + (ls & 0xffff);
+                    int flags = resources.getInt(pos + 24) & resources.getInt(pos + 28);
+                    String suffix = (flags & VS_FF_PRERELEASE) == 0 ? "" : "（预发布）";
+                    return (ms >>> 16) + "." + (ms & 0xffff) + "." + (ls >>> 16) + "." + (ls & 0xffff) + suffix;
                 }
             }
         }

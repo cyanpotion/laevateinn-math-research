@@ -262,6 +262,18 @@ public final class Formalization {
         };
         require(matches && !run.command.contains("--help") && !run.command.contains("--version"),
                 "命令与检查类型不符");
+        if (run.tool == Tool.LEAN && (executable.equals("lean") || envLean)) {
+            String expected = run.inputs.solutionModule.replace('.', '/') + ".lean";
+            int firstArgument = envLean ? index + 2 : 1;
+            for (String argument : run.command.subList(firstArgument, run.command.size())) {
+                if (argument.startsWith("-") || !argument.regionMatches(true, argument.length() - 5, ".lean", 0, 5)) continue;
+                String file = argument.replace('\\', '/');
+                file = file.replaceFirst("^(?:\\./)++", "");
+                boolean absolute = file.startsWith("/") || file.matches("^[a-zA-Z]:/.*");
+                require(file.equals(expected) || file.equals("lean/" + expected)
+                        || absolute && file.endsWith("/" + expected), "Lean 命令指定的源码与 Solution 模块不符");
+            }
+        }
         require(!run.timedOut, "运行超时，请排查资源限制");
         require(run.exitCode == 0, "运行失败，请核对本机日志中的退出码 " + run.exitCode);
         require(run.cleanBuild, "缺少干净构建记录，请从冻结源码重新构建");
