@@ -5,18 +5,30 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.text.Normalizer;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -32,6 +44,9 @@ public final class Notebook {
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
             .build();
     private static final String STATE = "research/workflow/state.json";
+    private static final ConcurrentHashMap<Path, Object> OPENINGS = new ConcurrentHashMap<>();
+    private static final Pattern TOPIC_SEPARATORS = Pattern.compile("[\\s\\p{Z}\\p{P}]+");
+    private final Path collection;
     private final PaperStore store;
     private final TopicPool topics;
 
@@ -39,10 +54,21 @@ public final class Notebook {
     public enum Kind { NOTES, IMPORTED, COMPLETED }
 
     /** Original plain text of one manual edition, separate from the topic's display title. */
-    public record Draft(String title, String body) {}
+    public record Draft(String title, String body) {
+        /** Local comparison excerpt only. Never substitute the manuscript's opening prose for an abstract. */
+        public String abstractText() { return DraftSource.abstractText(body); }
+    }
 
     /** Local overlap-search fields only. Absent values are empty, unreadable material is flagged. */
-    public record LocalTopic(String id, String title, String question, String manuscriptTitle, boolean incomplete) {}
+    public record LocalTopic(String id, String title, String question, String manuscriptTitle, boolean incomplete,
+                             String abstractText) {
+        /** Callers without an archived abstract still contribute their existing comparison fields. */
+        public LocalTopic(String id, String title, String question, String manuscriptTitle, boolean incomplete) {
+            this(id, title, question, manuscriptTitle, incomplete, "");
+        }
+
+        @Override public String toString() { return "LocalTopic[incomplete=" + incomplete + "]"; }
+    }
 
     private record State(String id, boolean imported, Card origin, ResearchRun run) {
         private State {
@@ -62,16 +88,20 @@ public final class Notebook {
             if (last.action() == ResearchRun.Action.SKIP) return run.used() == run.limit();
             // A successful reply can arrive during a pause and take effect only after resume.
             if (last.action() != ResearchRun.Action.PASS && last.action() != ResearchRun.Action.RESUME) return false;
+            return finalReport(run) != null;
+        }
+
+        static StepReport finalReport(ResearchRun run) {
             for (var event : run.history().reversed()) {
-                if (event.step() != 7 || event.group() != run.group()) return false;
+                if (event.step() != 7 || event.group() != run.group()) return null;
                 switch (event.action()) {
                     case PAUSE, STOP, RESUME -> { }
                     default -> {
-                        return event.action() == ResearchRun.Action.PASS && event.report() != null;
+                        return event.action() == ResearchRun.Action.PASS ? event.report() : null;
                     }
                 }
             }
-            return false;
+            return null;
         }
 
         Kind kind() {
@@ -89,7 +119,8 @@ public final class Notebook {
 
     /** Use a chosen collection while keeping cards in the player's profile. */
     public Notebook(Path gameHome, Path profile, Path collection) throws IOException {
-        store = new PaperStore(collection);
+        this.collection = collection.toAbsolutePath().normalize();
+        store = new PaperStore(this.collection);
         topics = new TopicPool(profile, gameHome.resolve("math_research_public"));
     }
 
@@ -120,22 +151,47 @@ public final class Notebook {
         } catch (IOException invalidWorkflow) {
             incomplete = true;
         }
-        String manuscript = item.source().flatMap(DraftSource::read).map(Draft::title).orElse("");
-        return new LocalTopic(item.id(), item.title(), question, manuscript, incomplete);
+        var draft = item.source().flatMap(DraftSource::read);
+        return new LocalTopic(item.id(), item.title(), question, draft.map(Draft::title).orElse(""),
+                incomplete, draft.map(Draft::abstractText).orElse(""));
     }
 
     /** Open step one, or resume the linked paper. A floating Lean choice stays unresolved offline. */
     public synchronized Paper start(String cardId, String leanVersion) throws IOException {
+        Card card = openingCard(cardId);
+        if (card.started()) return openCard(card, leanVersion);
+        // Serialize the final duplicate check through the first committed workflow, across profiles
+        // and processes. Reopening an already linked paper needs no writable collection lock.
+        Files.createDirectories(collection);
+        Path shelf = collection.toRealPath();
+        synchronized (OPENINGS.computeIfAbsent(shelf, _ -> new Object())) {
+            try (var channel = FileChannel.open(shelf.resolve(".opening.lock"), StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); var lock = channel.lock()) {
+                if (!lock.isValid() || !shelf.equals(collection.toRealPath())) {
+                    throw new IOException("论文集合已变化，请重新打开后再试");
+                }
+                return openCard(openingCard(cardId), leanVersion);
+            }
+        }
+    }
+
+    private Card openingCard(String cardId) throws IOException {
         Card card = topics.cards().stream().filter(c -> c.id().equals(cardId)).findFirst()
                 .orElseThrow(() -> new IOException("找不到题卡"));
         if (card.trashed() || "冻结".equals(card.grade())) {
             throw new IOException("已丢弃或冻结的题卡不能开题");
         }
+        return card;
+    }
+
+    private Paper openCard(Card card, String leanVersion) throws IOException {
+        String cardId = card.id();
         // A retry between creating the repository and linking the profile must find the same paper.
         String id = card.started() ? card.paperId()
                 : UUID.nameUUIDFromBytes(("paper:" + cardId).getBytes(UTF_8)).toString();
         var choice = card.started() || leanVersion == null || leanVersion.isBlank()
                 ? LeanToolchains.latest() : LeanToolchains.choose(leanVersion);
+        if (!card.started()) checkDuplicate(id, card);
         Paper paper = card.started() ? store.open(id) : store.create(id, card.title());
         var prior = state(id);
         if (prior.isPresent()) {
@@ -158,6 +214,37 @@ public final class Notebook {
             topics.markStarted(cardId, id);
         }
         return paper;
+    }
+
+    private void checkDuplicate(String id, Card card) throws IOException {
+        var papers = store.list();
+        // The original profile link may have failed after the workspace was initialized.
+        if (papers.stream().anyMatch(paper -> paper.id().equals(id))) return;
+        var keys = List.of(topicKey(card.title()), topicKey(card.question()));
+        for (Paper paper : papers) {
+            // Read only the opening record from this one scan. Never load another player's draft or PDF.
+            State existing;
+            try {
+                byte[] bytes = RecoveryFiles.read(paper.directory().resolve(STATE), 4 * 1024 * 1024);
+                existing = decode(paper.id(), Optional.of(bytes)).orElseThrow();
+            } catch (IOException unreadable) {
+                // A missing or damaged workflow does not establish a matching research question.
+                continue;
+            }
+            if (existing.imported()) continue;
+            Card origin = existing.origin();
+            if (keys.contains(topicKey(paper.title())) || keys.contains(topicKey(origin.title()))
+                    || keys.contains(topicKey(origin.question()))) {
+                throw new IOException("当前论文集合中已有重复题名或问题，请先在书架核对原稿。");
+            }
+        }
+    }
+
+    // Same NFKC, case, punctuation and spacing rules as the thought pool's exact match.
+    private static String topicKey(String text) {
+        if (text == null) return "";
+        return TOPIC_SEPARATORS.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)
+                .toLowerCase(Locale.ROOT)).replaceAll("");
     }
 
     /** Frozen card as it appeared before the profile link was added. */
@@ -184,7 +271,39 @@ public final class Notebook {
                 || next.history().size() <= size || !next.history().subList(0, size).equals(previous.history())) {
             throw new IOException("研究任务不符或记录已更新，请重新读取");
         }
-        write(new State(paperId, false, state.origin(), next), expected);
+        var updated = new State(paperId, false, state.origin(), next);
+        if (next.phase() == ResearchRun.Status.SHELVED || next.step() == 7
+                && next.history().getLast().action() == ResearchRun.Action.PASS) {
+            withEditionLock(paperId, () -> {
+                if (next.history().getLast().action() != ResearchRun.Action.SKIP) {
+                    var report = State.finalReport(next);
+                    if (report == null || !report.gaps(7).isEmpty()
+                            || !report.revision().equals(LessonBook.revision(store, paperId))) {
+                        throw new IOException("第 7 步经验回执与当前稿件不符，请重新核对最新版。");
+                    }
+                }
+                write(updated, expected);
+                return null;
+            });
+        } else write(updated, expected);
+    }
+
+    @FunctionalInterface
+    private interface EditionWrite<T> { T apply() throws IOException; }
+
+    // A second notebook must not append between the final revision check and publication, or
+    // continue an already authorized edit after the first notebook has closed the paper.
+    private <T> T withEditionLock(String paperId, EditionWrite<T> change) throws IOException {
+        Path local = store.open(paperId).directory().resolve(".local");
+        Files.createDirectories(local); // Git-only restores do not include the ignored lock directory.
+        if (!RecoveryFiles.attributes(local).isDirectory()) throw new IOException("本篇本地工作目录不可用");
+        try (var channel = FileChannel.open(local.resolve("edition.lock"), StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); var lock = channel.tryLock()) {
+            if (lock == null) throw new IOException("另一窗口正在保存或上架本篇，请稍后再试。");
+            return change.apply();
+        } catch (OverlappingFileLockException busy) {
+            throw new IOException("另一窗口正在保存或上架本篇，请稍后再试。", busy);
+        }
     }
 
     /** Missing workflow data never implies completion. */
@@ -202,12 +321,16 @@ public final class Notebook {
      * Zero means no manuscript existed. A stale editor must reload and reconcile its changes.
      */
     public synchronized Paper saveDraft(String paperId, int expectedEdition, String title, String body) throws IOException {
+        return withEditionLock(paperId, () -> appendDraft(paperId, expectedEdition, title, body));
+    }
+
+    private Paper appendDraft(String paperId, int expectedEdition, String title, String body) throws IOException {
         // Avoid rendering a stale preview. PaperStore repeats this check under the paper's writer lock.
         if (expectedEdition < 0 || store.open(paperId).versions().size() != expectedEdition) {
             throw new IOException("稿件版本已变化，请重新打开最新稿核对后再保存");
         }
         editable(state(paperId));
-        String current = store.readDraft(paperId);
+        String current = currentSource(paperId, expectedEdition);
         if (!current.isEmpty() && DraftSource.read(current).isEmpty()) {
             throw new IOException("现有稿件不是笔记格式，请保留原稿并另存");
         }
@@ -221,9 +344,20 @@ public final class Notebook {
         return store.saveDraft(paperId, expectedEdition, DraftSource.write(new Draft(title, body)), pdf);
     }
 
-    /** Recover editable text only for recognized desk drafts. Other sources remain available via the store. */
+    /** Only verified current notes may prefill a discussion or editor. External edits remain available via the store. */
     public Optional<Draft> draft(String paperId) throws IOException {
-        return DraftSource.read(store.readDraft(paperId));
+        int edition = store.open(paperId).versions().size();
+        return DraftSource.read(currentSource(paperId, edition));
+    }
+
+    private String currentSource(String paperId, int edition) throws IOException {
+        // A swapped working copy can be a perfectly valid note from an earlier edition or another paper.
+        // Compare before parsing so even line ending or envelope edits cannot silently change the selection.
+        String archived = edition == 0 ? "" : store.readVersion(paperId, edition);
+        if (!archived.equals(store.readDraft(paperId)) || store.open(paperId).versions().size() != edition) {
+            throw new IOException("工作稿与本篇最新存档不符，请先核对本机文件并重新打开稿件。");
+        }
+        return archived;
     }
 
     /**

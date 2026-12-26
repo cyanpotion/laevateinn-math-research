@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -16,15 +17,33 @@ class LocalTopicsTest {
     @TempDir Path home;
 
     @Test
+    void extractsOnlyExplicitAbstractsAndNeverSplitsNonBmpMathSymbols() {
+        String abstractText = "We count trees.";
+        for (String body : List.of("Abstract: We count trees.\n\nOther prose.",
+                "## Abstract\r\n\r\nWe count\r\ntrees.\r\n# Background\nPrivate notes.",
+                "**Abstract:** We count trees.\nKeywords: graphs", "ABSTRACT. We count trees.\n1. Introduction",
+                "\\begin{abstract}We count\ntrees.\\end{abstract}\nOther text.")) {
+            assertEquals(abstractText, new Notebook.Draft("Trees", body).abstractText(), body);
+        }
+        for (String body : List.of("", "Abstract algebra in a finite ring.", "We count trees.",
+                "Abstract\nIntroduction\nNot an abstract.", "Abstract\nAbstract\nNot unique.",
+                "~~~\nAbstract: A quoted example.\n~~~", "\\begin{abstract}Unclosed.")) {
+            assertEquals("", new Notebook.Draft("Trees", body).abstractText(), body);
+        }
+        String prefix = "𝑥".repeat(1024);
+        assertEquals(prefix, new Notebook.Draft("Math", "Abstract: " + prefix + "PRIVATE").abstractText());
+    }
+
+    @Test
     void boundedResultsUseLatestArchiveAndSkipPdfTextAndUnwrittenFields() throws IOException {
         var book = new Notebook(home, home.resolve("profile"));
         var card = book.topics().add("Research title", "How many?");
         var paper = book.start(card.id(), "");
         String id = paper.id();
-        book.saveDraft(id, 0, "Early", "First");
-        book.saveDraft(id, 1, "Latest & final", "Next");
+        book.saveDraft(id, 0, "Early", "Abstract: Earlier topic.");
+        book.saveDraft(id, 1, "Latest & final", "Abstract: Latest topic.\nIntroduction\nOther text.");
         Files.writeString(paper.directory().resolve("manuscript/main.tex"),
-                DraftSource.write(new Notebook.Draft("Unsaved", "Working copy")));
+                DraftSource.write(new Notebook.Draft("Unsaved", "Abstract: Working copy.")));
         var imported = book.importPdf(Files.write(home.resolve("Other.pdf"), PaperPdf.draft("Test", "PDF only")));
         book.store().create("bare", "Unwritten");
 
@@ -35,7 +54,9 @@ class LocalTopicsTest {
         var topics = book.localTopics(1000).stream()
                 .collect(Collectors.toMap(Notebook.LocalTopic::id, Function.identity()));
         assertEquals(3, topics.size());
-        assertEquals(new Notebook.LocalTopic(id, card.title(), card.question(), "Latest & final", false), topics.get(id));
+        assertEquals(new Notebook.LocalTopic(id, card.title(), card.question(), "Latest & final", false, "Latest topic."),
+                topics.get(id));
+        assertFalse(topics.get(id).toString().contains("Latest topic."));
         assertEquals(new Notebook.LocalTopic("bare", "Unwritten", "", "", false), topics.get("bare"));
         assertEquals(new Notebook.LocalTopic(imported.id(), "Other", "", "", false), topics.get(imported.id()));
     }

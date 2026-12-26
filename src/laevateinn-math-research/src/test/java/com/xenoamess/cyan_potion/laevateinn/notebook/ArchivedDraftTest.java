@@ -14,6 +14,35 @@ class ArchivedDraftTest {
     @TempDir Path home;
 
     @Test
+    void discussionCannotPrefillAnEarlierEditionOrAnotherPapersWorkingNotes() throws IOException {
+        var book = new Notebook(home, home.resolve("profile"));
+        String id = book.start(book.topics().add("Paths", "How long?").id(), "").id();
+        var first = book.saveDraft(id, 0, "A path", "A path has n vertices.\r\nThe edges form a chain.");
+        String older = book.store().readVersion(id, 1);
+        String body = "A path has n vertices.\r\n\r\nThus it has n − 1 edges.\nCheck n = 1.";
+        book.saveDraft(id, 1, "A path", body);
+        String latest = book.store().readVersion(id, 2);
+        var working = first.directory().resolve("manuscript/main.tex");
+        var foreign = DraftSource.write(new Notebook.Draft("Other paper", "PRIVATE unrelated notes."));
+        for (String swapped : java.util.List.of(older, foreign, latest.replace("\r\n", "\n"))) {
+            Files.writeString(working, swapped);
+            var error = assertThrows(IOException.class, () -> book.draft(id));
+            assertFalse(error.getMessage().contains("PRIVATE"));
+            assertEquals(body, book.draft(id, 2).orElseThrow().body());
+            assertThrows(IOException.class, () -> book.saveDraft(id, 2, "A path", "Proposed revision."));
+            assertEquals(swapped, Files.readString(working));
+            assertEquals(2, book.store().open(id).versions().size());
+        }
+        Files.writeString(working, latest);
+        assertEquals(body, book.draft(id).orElseThrow().body());
+        Files.writeString(book.store().open(id).versions().getLast().source(), older);
+        assertThrows(IOException.class, () -> book.draft(id));
+        assertThrows(IOException.class, () -> book.saveDraft(id, 2, "A path", "Proposed revision."));
+        assertEquals(latest, Files.readString(working));
+        assertEquals(2, book.store().open(id).versions().size());
+    }
+
+    @Test
     void readsExactlyOneVerifiedEditionWithoutConsultingTheWorkingCopy() throws IOException {
         var book = new Notebook(home, home.resolve("profile"));
         String id = book.start(book.topics().add("Topic", "Question?").id(), "").id();

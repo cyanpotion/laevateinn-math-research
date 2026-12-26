@@ -2,6 +2,9 @@ package com.xenoamess.cyan_potion.laevateinn.notebook;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.career.Career;
+import com.xenoamess.cyan_potion.laevateinn.lesson.Lesson;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -53,14 +56,55 @@ class CheckpointIntegrityTest {
         var book = new Notebook(home, home);
         var card = book.topics().add("Leaves", "Is the tree finite?");
         String id = book.start(card.id(), "stable").id();
-        var pending = ResearchRun.start(id, 7).dispatch("v1", "rules").pause();
-        var receipts = StepReport.required(7).stream().map(check ->
-                new StepReport.Receipt(check, "v1", "synthetic", check.name())).toList();
-        var report = new StepReport("v1", "整理完成", StepReport.Meaning.COMPLETE, "整理完成", List.of(), receipts);
-        var paused = pending.finish(pending.pending().id(), report);
+        book.saveDraft(id, 0, "Trees", "A finite tree.");
+        var pending = ResearchRun.start(id, 7).dispatch(LessonBook.revision(book.store(), id), "rules");
+        var paused = pending.pause().finish(pending.pending().id(), complete(book, pending));
         book.saveRun(id, paused);
         assertEquals(Notebook.Kind.NOTES, book.kind(id));
-        book.saveRun(id, paused.resume());
+        Files.move(book.store().open(id).directory().resolve(".local"), home.resolve("old-local"));
+        var reopened = new Notebook(home, home);
+        reopened.saveRun(id, reopened.run(id).orElseThrow().resume());
         assertEquals(Notebook.Kind.COMPLETED, new Notebook(home, home).kind(id));
+    }
+
+    private StepReport complete(Notebook book, ResearchRun pending) throws IOException {
+        var checks = new LessonBook(home).save(book.store(), pending,
+                new Lesson("假设", "发现", "定理一", "有限树", "核对条件"));
+        return new StepReport(pending.pending().revision(), "整理完成", StepReport.Meaning.COMPLETE,
+                "整理完成", List.of(), checks);
+    }
+
+    @Test void staleLessonsCannotShelveAnotherWindowsRevisionOrGrantAffection() throws IOException {
+        var book = new Notebook(home, home);
+        var writer = new Notebook(home, home);
+        String id = book.start(book.topics().add("Trees", "How many leaves?").id(), "").id();
+        book.saveDraft(id, 0, "Trees", "Theorem A.");
+        var pending = ResearchRun.start(id, 7).dispatch(LessonBook.revision(book.store(), id), "rules");
+        book.saveRun(id, pending);
+        var report = complete(book, pending);
+        var finalRun = pending.finish(pending.pending().id(), report);
+        assertEquals(ResearchRun.Status.SHELVED, finalRun.status());
+        writer.saveDraft(id, 1, "Trees", "Theorem B.");
+        assertThrows(IOException.class, () -> book.saveRun(id, finalRun));
+        var late = pending.pause().finish(pending.pending().id(), report);
+        assertThrows(IOException.class, () -> book.saveRun(id, late));
+        assertEquals(pending, writer.run(id).orElseThrow());
+        assertEquals(Notebook.Kind.NOTES, writer.kind(id));
+        assertEquals(0, new Career(home).refresh(writer).completed());
+    }
+
+    @Test void stalePauseCannotResumeOntoAnIdenticalButNewEdition() throws IOException {
+        var book = new Notebook(home, home);
+        String id = book.start(book.topics().add("Leaves", "How many?").id(), "").id();
+        book.saveDraft(id, "Trees", "A star.");
+        var pending = ResearchRun.start(id, 7).dispatch(LessonBook.revision(book.store(), id), "rules");
+        var paused = pending.pause().finish(pending.pending().id(), complete(book, pending));
+        book.saveRun(id, paused);
+        var other = new Notebook(home, home);
+        other.saveDraft(id, 1, "Trees", "A star.");
+        assertEquals(other.store().readVersion(id, 1), other.store().readVersion(id, 2));
+        assertThrows(IOException.class, () -> other.saveRun(id, other.run(id).orElseThrow().resume()));
+        assertEquals(paused, book.run(id).orElseThrow());
+        assertEquals(0, new Career(home).refresh(other).completed());
     }
 }

@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -42,6 +43,17 @@ public final class RevisionDesk {
             定位=
             """;
     private static final String LETTER = "Response-to-Reviewers.txt";
+    // Only author-authored fields are checked. A reviewer's question is not an author statement.
+    private static final Pattern ATTACHMENT = Pattern.compile(
+            "(?i)\\b(?:attachments?|(?:attach(?:ed|ing)?|enclos(?:e|ed|ing)|upload(?:ed|ing)?)\\s+"
+                    + "(?!(?:to|at|on)\\b)[^.!?\\n]{0,60}\\b(?:data(?:sets?)?|files?|materials?|supplements?|"
+                    + "code|proofs?|manuscripts?|tables?|figures?|appendi(?:x|ces))"
+                    + "|(?:is|are|been|find)\\s+(?:attached(?!\\s+(?:to|at|on)\\b)|enclosed|uploaded))\\b");
+    private static final Pattern AUTHOR_APPROVAL = Pattern.compile(
+            "(?i)\\b(?:(?:co[- ]?)?authors?\\b[^.!?\\n]{0,80}\\b(?:approv(?:ed?|al)|consent(?:ed)?|agreed?)"
+                    + "|(?:approved|agreed)\\s+by\\s+(?:all |both |the )?(?:co[- ]?)?authors?)\\b");
+    private static final Pattern AI_DISCLOSURE = Pattern.compile(
+            "(?i)\\b(?:AI|A\\.I|LLMs?|ChatGPT|Codex|artificial intelligence|large language models?)\\b");
 
     private RevisionDesk() { }
 
@@ -50,16 +62,23 @@ public final class RevisionDesk {
             throws IOException {
         Snapshot state = load(notebook, paperId, edition, profile);
         if (state == null) return MISSING;
-        Result result = state.generation > 0 ? state.saved : analyze(notebook, paperId, edition, state,
-                suggestedBase(profile, paperId, edition), false);
-        return localSummary(notebook, paperId, edition, profile, result);
+        boolean latest = edition == notebook.store().open(paperId).versions().size();
+        if (!latest && state.saved != null) return state.saved.summary;
+        Round round = currentRound(profile, paperId);
+        boolean stale = state.saved != null && !round.key.equals(state.round);
+        Result result = state.saved != null && !stale ? state.saved
+                : analyze(notebook, paperId, edition, state, round.suggestedBase(edition), false);
+        return latest ? localSummary(round, result, stale) : result.summary;
     }
 
     /** Local preview for optional discussion. Excludes all free text, reviewer labels and submission records. */
     public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         Snapshot state = load(notebook, paperId, edition, profile, true);
-        return state == null || state.saved == null ? "" : state.saved.excerpt;
+        if (state == null || state.saved == null) return "";
+        var round = currentRound(profile, paperId);
+        if (!round.key.equals(state.round) || round.base != 0 && round.base != state.saved.base) return "";
+        return state.saved.excerpt;
     }
 
     /** Return the private native-editor form, suggesting a recorded delivery when available. */
@@ -67,20 +86,47 @@ public final class RevisionDesk {
             throws IOException {
         Snapshot state = load(notebook, paperId, edition, profile);
         if (state == null) return MISSING;
-        String body = state.generation == 0 ? suggestedBase(profile, paperId, edition) + "\n" + EMPTY : state.form;
-        return GUIDE + "# 所选修订稿为第 " + edition + " 版\n绑定=" + state.token() + "\n" + body;
+        var round = currentRound(profile, paperId);
+        boolean reset = state.saved != null && !round.key.equals(state.round);
+        String body = state.saved == null || reset ? round.suggestedBase(edition) + "\n" + EMPTY : state.form;
+        return GUIDE + (reset ? "# 本轮请重新填写意见。旧答复仍在原保存目录，编号可在本轮重新使用。\n" : "")
+                + "# 所选修订稿为第 " + edition + " 版\n绑定=" + state.token(round.key) + "\n" + body;
     }
 
-    private static String suggestedBase(Path profile, String paperId, int edition) throws IOException {
-        int base = Math.max(1, edition - 1);
-        for (var t : new SubmissionLedger(profile).timelines()) {
-            if (!paperId.equals(t.registration().paperId())) continue;
-            for (var e : t.events()) {
-                if ((e.type() == SubmissionLedger.Type.SUBMITTED || e.type() == SubmissionLedger.Type.RESUBMITTED)
-                        && e.delivery().edition() <= edition) base = e.delivery().edition();
+    // Read one effective timeline for both the proposed comparison and the editor binding.
+    private record Round(String key, int base, SubmissionLedger.Timeline timeline) {
+        String suggestedBase(int edition) {
+            if (timeline != null) {
+                for (var e : timeline.events().reversed()) {
+                    if ((e.type() == SubmissionLedger.Type.SUBMITTED || e.type() == SubmissionLedger.Type.RESUBMITTED)
+                            && e.delivery().edition() <= edition) return "对照版=" + e.delivery().edition();
+                }
             }
+            return "对照版=" + Math.max(1, edition - 1);
         }
-        return "对照版=" + base;
+    }
+
+    private static Round currentRound(Path profile, String paperId) throws IOException {
+        for (var t : new SubmissionLedger(profile).timelines().reversed()) {
+            if (!paperId.equals(t.registration().paperId())) continue;
+            // Keep the existing key for a revision decision. Awaiting a decision and closed submissions
+            // also need distinct keys: only a paper with no registration may use the offline binding.
+            for (var event : t.events().reversed()) {
+                switch (event.type()) {
+                    case PLANNED, SUBMITTED, RESUBMITTED, MAJOR_REVISION, MINOR_REVISION,
+                         CANCELLED, REJECTED, WITHDRAWN, ACCEPTED, PUBLISHED -> {
+                        boolean revision = event.type() == SubmissionLedger.Type.MAJOR_REVISION
+                                || event.type() == SubmissionLedger.Type.MINOR_REVISION;
+                        String key = t.registration().id() + "/" + t.resubmissions() + "/" + t.delivery().edition()
+                                + "/" + event.id();
+                        return new Round(UUID.nameUUIDFromBytes(key.getBytes(UTF_8)).toString(),
+                                revision ? t.delivery().edition() : 0, t);
+                    }
+                }
+            }
+            throw new IOException("请核对本轮返修登记。");
+        }
+        return new Round("", 0, null);
     }
 
     /** Save a new local English draft and the corresponding editable notes. No submission action. */
@@ -96,8 +142,9 @@ public final class RevisionDesk {
                 || input.stream().skip(2).anyMatch(s -> s.startsWith("对照版="))) {
             return "未保存。请勿混用不同版本的回复。只保留本表的绑定和对照版，追加意见时只复制八行。";
         }
-        if (input.size() < 3 || !input.getFirst().equals("绑定=" + state.token())) {
-            return "未保存。稿件、版本或已有答复发生变化，请重新打开本版表单。";
+        var round = currentRound(profile, paperId);
+        if (input.size() < 3 || !input.getFirst().equals("绑定=" + state.token(round.key))) {
+            return "未保存。稿件、版本、返修轮次或已有答复发生变化，请重新打开本版表单。";
         }
         String body = String.join("\n", input.subList(1, input.size())) + "\n";
         Result result;
@@ -108,47 +155,48 @@ public final class RevisionDesk {
         } catch (IllegalArgumentException invalid) {
             return "未保存。请核对版号、意见编号、字段和英文内容。请勿填写凭据、邮箱或本机路径。";
         }
-        if (!body.equals(state.form)) write(state, body, result);
-        return "英文草稿已存入玩家档案的 revisiondesk，未发送。\n" + localSummary(notebook, paperId, edition, profile, result);
+        if (!body.equals(state.form) || !round.key.equals(state.round)) write(state, body, result, round.key);
+        return "英文草稿已存入玩家档案的 revisiondesk，未发送。\n"
+                + localSummary(round, result, false);
     }
 
     // Deadlines are local and mutable. Never bake them into the reply, saved answers or discussion excerpt.
-    private static String localSummary(Notebook notebook, String id, int edition, Path profile, Result result) {
-        try {
-            if (edition != notebook.store().open(id).versions().size()) return result.summary;
-            for (var t : new SubmissionLedger(profile).timelines().reversed()) {
-                if (!t.registration().paperId().equals(id)) continue;
-                String kind = switch (t.status()) {
-                    case MAJOR_REVISION -> "大修";
-                    case MINOR_REVISION -> "小修";
-                    default -> "";
-                };
-                if (kind.isEmpty()) break;
-                var text = new StringBuilder("本机登记  ·  第 ").append(t.resubmissions() + 1)
-                        .append(" 轮").append(kind).append("  ·  投出第 ").append(t.delivery().edition()).append(" 版");
-                if (t.delivery().edition() != result.base)
-                    text.append("\n对照版与本轮投出版不同，请先核对行号和回复。");
-                if (t.withdrawalRequested()) text.append("\n已申请撤回，等待期刊确认。");
-                var due = t.deadline();
-                if (due == null) text.append("\n尚未登记返修截止时间，请核对决定信。");
-                else text.append("\n登记截止  ").append(due)
-                        .append("\n本地截止  ").append(due.withZoneSameInstant(ZoneId.systemDefault()));
-                return text.append("\n\n").append(result.summary).toString();
+    private static String localSummary(Round round, Result result, boolean stale) {
+        String notice = stale ? "旧答复未绑定本轮，已保留在原保存目录。本轮尚未录入意见，请重新填写。" : "";
+        if (round.base == 0) return stale ? notice + "\n" + result.summary : result.summary;
+        var t = round.timeline;
+        String kind = t.status() == SubmissionLedger.Type.MAJOR_REVISION ? "大修" : "小修";
+        var text = new StringBuilder("本机登记  ·  第 ").append(t.resubmissions() + 1)
+                .append(" 轮").append(kind).append("  ·  投出第 ").append(round.base).append(" 版");
+        if (round.base != result.base)
+            text.append("\n对照版与本轮投出版不同，请先核对行号和回复。");
+        if (t.withdrawalRequested()) text.append("\n已申请撤回，等待期刊确认。");
+        var due = t.deadline();
+        if (due == null) text.append("\n尚未登记返修截止时间，请核对决定信。");
+        else {
+            text.append("\n登记截止  ").append(due);
+            try {
+                text.append("\n本地截止  ").append(due.withZoneSameInstant(ZoneId.systemDefault()));
+            } catch (java.time.DateTimeException unavailable) {
+                text.append("无法换算，请查看投稿记录。");
             }
-        } catch (IOException | java.time.DateTimeException unavailable) {
-            return "未能核对本轮投出版与截止时间，请查看投稿记录。\n" + result.summary;
         }
-        return result.summary;
+        if (stale) return text.append('\n').append(notice).toString();
+        if (round.base != result.base)
+            return text.append("\n请在编写说明中核对对照版后再统计本轮答复。").toString();
+        return text.append("\n\n").append(result.summary).toString();
     }
 
-    private record Snapshot(Draft draft, Path directory, int generation, String form, Result saved) {
-        String token() {
-            return UUID.nameUUIDFromBytes((directory + "\0" + stamp()).getBytes(UTF_8)).toString();
+    private record Snapshot(Draft draft, Path directory, int generation, String form, Result saved, String round) {
+        String token(String currentRound) {
+            return UUID.nameUUIDFromBytes((directory + "\0" + stamp() + "\0" + currentRound).getBytes(UTF_8)).toString();
         }
 
         String stamp() {
+            // Unbound and pre-upgrade drafts retain the original one-field checksum.
+            String suffix = round.isEmpty() ? "" : ":" + round;
             return UUID.nameUUIDFromBytes((directory.getFileName() + "\0" + generation + "\0" + draft.title() + "\0"
-                    + draft.body() + "\0" + form).getBytes(UTF_8)).toString();
+                    + draft.body() + "\0" + form + suffix).getBytes(UTF_8)) + suffix;
         }
     }
 
@@ -177,6 +225,15 @@ public final class RevisionDesk {
         // Keep the stored English letter byte-identical when re-evaluating an older draft.
         private static boolean missing(String value) {
             return value.isBlank() || value.equalsIgnoreCase("[Pending]");
+        }
+
+        String declarations() {
+            String statements = reply + "\n" + reason;
+            var checks = new ArrayList<String>();
+            if (ATTACHMENT.matcher(statements).find()) checks.add("附件");
+            if (AUTHOR_APPROVAL.matcher(statements).find()) checks.add("作者批准");
+            if (AI_DISCLOSURE.matcher(statements).find()) checks.add("AI 使用声明");
+            return checks.isEmpty() ? "" : "需作者确认" + String.join("、", checks);
         }
 
         String gap(List<String> oldText, List<String> newText, boolean changed) {
@@ -239,9 +296,12 @@ public final class RevisionDesk {
             if (!item.before.isEmpty() && !item.before.equals("-") && !item.action.equals("待定"))
                 byLine.computeIfAbsent(item.before, unused -> new ArrayList<>()).add(item);
             hasMaterial |= !Item.missing(item.comment) || !Item.missing(item.reply) || !Item.missing(item.reason);
-            if (!gap.isEmpty()) {
-                pending.add(item.id + "  " + gap);
-                gaps.merge(gap, 1, Integer::sum);
+            String declarations = item.declarations();
+            if (!gap.isEmpty() || !declarations.isEmpty()) {
+                // Count each reviewer item once. The discussion excerpt omits declaration categories.
+                String joiner = gap.isEmpty() || declarations.isEmpty() ? "" : "，";
+                pending.add(item.id + "  " + gap + joiner + declarations);
+                gaps.merge(gap.isEmpty() ? "声明需作者确认" : gap, 1, Integer::sum);
             } else if (item.action.equals("修改")) revised++;
             else retained++;
         }
@@ -338,17 +398,20 @@ public final class RevisionDesk {
             if (savedOnly && generation == 0) return null;
             Draft draft = notebook.draft(id, edition).orElse(null);
             if (draft == null) return null;
-            if (generation == 0) return new Snapshot(draft, dir, 0, "", null);
+            if (generation == 0) return new Snapshot(draft, dir, 0, "", null, "");
             Path folder = dir.resolve(Integer.toString(generation));
             check(folder);
             String archive = read(folder.resolve("form.txt"));
             int split = archive.indexOf('\n');
             String text = archive.substring(split + 1);
-            Snapshot state = new Snapshot(draft, dir, generation, text, null);
-            if (!archive.substring(0, split).equals(state.stamp())) throw new IOException();
+            String header = archive.substring(0, split);
+            int separator = header.indexOf(':');
+            String round = separator < 0 ? "" : UUID.fromString(header.substring(separator + 1)).toString();
+            Snapshot state = new Snapshot(draft, dir, generation, text, null, round);
+            if (!header.equals(state.stamp())) throw new IOException();
             Result saved = analyze(notebook, id, edition, state, text, false);
             if (!read(folder.resolve(LETTER)).equals(saved.letter)) throw new IOException();
-            return new Snapshot(draft, dir, generation, text, saved);
+            return new Snapshot(draft, dir, generation, text, saved, round);
         } catch (IOException | RuntimeException invalid) {
             throw new IOException("无法核对返修记录或版本，请检查本机档案。原文件已保留。");
         }
@@ -369,8 +432,8 @@ public final class RevisionDesk {
             throw new IOException("请核对本机目录");
     }
 
-    private static void write(Snapshot state, String form, Result result) throws IOException {
-        Snapshot next = new Snapshot(state.draft, state.directory, state.generation + 1, form, result);
+    private static void write(Snapshot state, String form, Result result, String round) throws IOException {
+        Snapshot next = new Snapshot(state.draft, state.directory, state.generation + 1, form, result, round);
         try {
             check(state.directory);
             Files.createDirectories(state.directory);

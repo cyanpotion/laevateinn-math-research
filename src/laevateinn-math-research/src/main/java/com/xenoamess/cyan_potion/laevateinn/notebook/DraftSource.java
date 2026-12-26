@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Draft;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 import static java.util.Map.entry;
@@ -25,6 +26,13 @@ final class DraftSource {
             """;
     private static final String END = "\n\\end{document}\n";
     private static final String SPECIAL = "#$%&_{}";
+    private static final Pattern ABSTRACT = Pattern.compile(
+            "(?i)^(?:#{1,6}\\h++)?(?:\\*\\*)?abstract(?:\\*\\*)?(?:\\h*+[:.：—–](?:\\*\\*)?\\h*+|$)");
+    private static final Pattern END_ABSTRACT = Pattern.compile(
+            "(?i)^(?:#{1,6}\\h|\\\\(?:section|subsection|begin)\\b|\\d+\\.?\\h+[A-Z]"
+                    + "|(?:\\*\\*)?(?:introduction|key\\h*words|MSC|mathematics subject classification|references"
+                    + "|preliminaries|main results|proof|theorem|lemma|acknowledg(?:e)?ments)\\b)");
+    private static final int ABSTRACT_LIMIT = 1024;
 
     // A closed list of standard LaTeX math symbols. No user text becomes a command.
     private static final Map<Character, String> MATH = Map.ofEntries(
@@ -46,6 +54,43 @@ final class DraftSource {
             entry('⇒', "Rightarrow"), entry('⇔', "Leftrightarrow"));
 
     private DraftSource() {}
+
+    /** Only the explicitly headed opening paragraph of a note is eligible for local overlap search. */
+    static String abstractText(String body) {
+        var lines = body.stripLeading().lines().iterator();
+        if (!lines.hasNext()) return "";
+        String line = lines.next().strip();
+        String begin = "\\begin{abstract}";
+        boolean tex = line.startsWith(begin);
+        if (tex) line = line.substring(begin.length()).strip();
+        else {
+            var heading = ABSTRACT.matcher(line);
+            if (!heading.find()) return "";
+            line = line.substring(heading.end()).strip();
+        }
+        var excerpt = new StringBuilder();
+        int remaining = ABSTRACT_LIMIT;
+        while (true) {
+            int end = tex ? line.indexOf("\\end{abstract}") : -1;
+            if (end >= 0) line = line.substring(0, end).strip();
+            if (line.startsWith("~~~") || line.startsWith("```") || ABSTRACT.matcher(line).find()) return "";
+            if (END_ABSTRACT.matcher(line).find()) break;
+            if (line.isEmpty() && !tex && !excerpt.isEmpty()) break;
+            if (!line.isEmpty() && remaining > 0) {
+                if (!excerpt.isEmpty()) {
+                    excerpt.append(' ');
+                    remaining--;
+                }
+                int count = Math.min(remaining, line.codePointCount(0, line.length()));
+                excerpt.append(line, 0, line.offsetByCodePoints(0, count));
+                remaining -= count;
+            }
+            if (end >= 0) return excerpt.toString().stripTrailing();
+            if (!lines.hasNext() || remaining == 0 && !tex) break;
+            line = lines.next().strip();
+        }
+        return tex ? "" : excerpt.toString().stripTrailing();
+    }
 
     static boolean plainText(String text) {
         return text.codePoints().noneMatch(c -> Character.getType(c) == Character.SURROGATE

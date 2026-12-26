@@ -264,6 +264,7 @@ class RevisionDeskTest {
         String reply = save(changed().replace("对照版=1", "对照版=2"));
         assertTrue(reply.contains("第 1 轮大修"));
         assertTrue(reply.contains("对照版与本轮投出版不同"));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 2, home, profile));
         assertTrue(reply.contains("尚未登记返修截止时间"));
         byte[] saved = Files.readAllBytes(letter(1));
         var deadline = ZonedDateTime.parse("2030-06-25T07:00+09:00[Asia/Tokyo]");
@@ -285,6 +286,125 @@ class RevisionDeskTest {
         assertTrue(report().contains("第 2 轮小修"));
         assertFalse(report().contains("对照版与本轮投出版不同"));
         assertArrayEquals(saved, Files.readAllBytes(letter(1)));
+    }
+
+    @Test void sameEditionAndReviewerNumberDoNotCarryRepliesIntoAnotherRevisionRound() throws IOException {
+        var ledger = new SubmissionLedger(profile);
+        var ticket = new Registration(UUID.randomUUID(), id, "Private venue", "Article");
+        var delivery = new Delivery(1, "", "");
+        ledger.open(ticket, new Event(UUID.randomUUID(), Type.SUBMITTED, null, delivery, null, null, null));
+        ledger.record(ticket.id(), Event.decision(UUID.randomUUID(), Type.MAJOR_REVISION, null, null));
+        assertTrue(save(changed()).contains("待处理 0 条"));
+        byte[] first = Files.readAllBytes(letter(1));
+        String prior = form();
+        // A deadline extension is not a new set of reviewer comments.
+        ledger.record(ticket.id(), new Event(UUID.randomUUID(), Type.EXTENSION, null, null,
+                ZonedDateTime.parse("2030-06-25T07:00Z"), null, null));
+        assertEquals(prior, form());
+        assertTrue(RevisionDesk.excerpt(notebook, id, 2, home, profile).contains("拟修改 1 条"));
+
+        ledger.record(ticket.id(), new Event(UUID.randomUUID(), Type.RESUBMITTED, null, delivery, null, null, null));
+        ledger.record(ticket.id(), Event.decision(UUID.randomUUID(), Type.MINOR_REVISION, null, null));
+        notebook = new Notebook(home, profile);
+        assertTrue(report().contains("第 2 轮小修"));
+        assertFalse(report().contains("待处理 0 条"));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 2, home, profile));
+        assertTrue(save(prior).contains("未保存"));
+        assertFalse(form().contains("Please clarify the claim."));
+        assertTrue(form().contains("[R1.1]"));
+        assertTrue(save(form().replace("意见=\n", "意见=New question.\n")).contains("[R1.1]  待裁定"));
+        assertArrayEquals(first, Files.readAllBytes(letter(1)));
+        assertTrue(Files.readString(letter(2)).contains("New question."));
+        assertFalse(Files.readString(letter(2)).contains("Please clarify the claim."));
+        assertTrue(RevisionDesk.excerpt(notebook, id, 2, home, profile).contains("待处理 1 条"));
+    }
+
+    @Test void awaitingAnotherJournalDoesNotRebindARejectedJournalsReview() throws IOException {
+        var ledger = new SubmissionLedger(profile);
+        var first = new Registration(UUID.randomUUID(), id, "First journal", "Article");
+        ledger.open(first, new Event(UUID.randomUUID(), Type.SUBMITTED, null,
+                new Delivery(2, "", ""), null, null, null));
+        ledger.record(first.id(), Event.decision(UUID.randomUUID(), Type.MINOR_REVISION, null, null));
+        notebook.saveDraft(id, "New heading", "Introduction.\nRevised claim.\nFinal lemma.");
+        String initial = RevisionDesk.template(notebook, id, 3, home, profile)
+                .replace("意见=\n", "意见=First confidential question.\n");
+        assertTrue(RevisionDesk.save(notebook, id, 3, home, profile, initial).contains("待处理 1 条"));
+        Path directory = profile.resolve("revisiondesk/paper-" + id + "-v3");
+        Path archive = directory.resolve("1/form.txt");
+        byte[] original = Files.readAllBytes(archive);
+        String previous = RevisionDesk.template(notebook, id, 3, home, profile);
+
+        ledger.record(first.id(), Event.decision(UUID.randomUUID(), Type.REJECTED, null, null));
+        String closed = RevisionDesk.template(notebook, id, 3, home, profile);
+        var next = new Registration(UUID.randomUUID(), id, "Second journal", "Article");
+        ledger.open(next, new Event(UUID.randomUUID(), Type.SUBMITTED, null,
+                new Delivery(3, "", ""), null, null, null));
+        notebook = new Notebook(home, profile);
+        assertFalse(RevisionDesk.report(notebook, id, 3, home, profile).contains("待处理 1 条"));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 3, home, profile));
+        assertTrue(RevisionDesk.save(notebook, id, 3, home, profile, previous).startsWith("未保存"));
+        assertTrue(RevisionDesk.save(notebook, id, 3, home, profile, closed).startsWith("未保存"));
+        String fresh = RevisionDesk.template(notebook, id, 3, home, profile);
+        assertTrue(fresh.contains("对照版=3"));
+        assertFalse(fresh.contains("First confidential question."));
+        assertTrue(RevisionDesk.save(notebook, id, 3, home, profile, fresh).contains("已存入"));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 3, home, profile));
+        assertFalse(Files.readString(directory.resolve("2/Response-to-Reviewers.txt")).contains("First confidential"));
+        assertArrayEquals(original, Files.readAllBytes(archive));
+    }
+
+    @Test void awaitingReviewAndOfflineEditsAreBoundToSeparateSubmissions() throws IOException {
+        assertTrue(save(changed()).contains("拟修改 1 条"));
+        String offline = form();
+        var ledger = new SubmissionLedger(profile);
+        var delivery = new Delivery(1, "", "");
+        var first = new Registration(UUID.randomUUID(), id, "Same journal", "Article");
+        ledger.open(first, new Event(UUID.randomUUID(), Type.SUBMITTED, null, delivery, null, null, null));
+        assertTrue(save(offline).startsWith("未保存"));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 2, home, profile));
+        assertTrue(save(form().replace("意见=\n", "意见=First submission.\n")).contains("待处理 1 条"));
+        String pending = form();
+        ledger.record(first.id(), Event.decision(UUID.randomUUID(), Type.PEER_REVIEW, null, null));
+        assertEquals(pending, form());
+        ledger.record(first.id(), Event.decision(UUID.randomUUID(), Type.REJECTED, null, null));
+        var second = new Registration(UUID.randomUUID(), id, "Same journal", "Article");
+        ledger.open(second, new Event(UUID.randomUUID(), Type.SUBMITTED, null, delivery, null, null, null));
+        assertTrue(save(pending).startsWith("未保存"));
+        assertFalse(form().contains("First submission."));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 2, home, profile));
+        assertFalse(Files.exists(letter(3)));
+    }
+
+    @Test void lineDiffDoesNotConfirmAttachmentsApprovalsOrAiDeclarations() throws IOException {
+        String reply = "We have attached supporting data. All authors approved. No AI was used.";
+        String note = changed().replace("Thank you for raising this point.", reply);
+        String result = save(note);
+        assertTrue(result.contains("拟修改 0 条，拟保留 0 条，待处理 1 条"), result);
+        assertTrue(result.contains("[R1.1]  需作者确认附件、作者批准、AI 使用声明"));
+        assertFalse(result.contains(reply));
+        byte[] original = Files.readAllBytes(letter(1));
+        assertTrue(Files.readString(letter(1)).contains(reply));
+        notebook = new Notebook(home, profile);
+        assertTrue(result.endsWith(report()));
+        String excerpt = RevisionDesk.excerpt(notebook, id, 2, home, profile);
+        assertTrue(excerpt.contains("声明需作者确认  ·  1 条"));
+        assertFalse(excerpt.contains("[R1.1]"));
+        assertFalse(excerpt.contains("supporting data"));
+        assertFalse(excerpt.contains("AI"));
+        assertArrayEquals(original, Files.readAllBytes(letter(1)));
+        assertFalse(Files.exists(letter(2)));
+    }
+
+    @Test void flagsAuthorStatementsWithoutTreatingTheReviewersQuestionOrGraphEdgesAsDeclarations()
+            throws IOException {
+        String clean = changed().replace("Please clarify the claim.", "Have all authors approved the AI disclosure?")
+                .replace("Thank you for raising this point.", "A leaf is attached to each vertex.");
+        assertTrue(save(clean).contains("待处理 0 条"));
+        String updated = form().replace("We clarified the hypothesis.",
+                "The files are enclosed. The revision was approved by all co-authors. We used ChatGPT.");
+        assertTrue(save(updated).contains("需作者确认附件、作者批准、AI 使用声明"));
+        assertTrue(save(form().replace("定位=Lemma 2.", "定位=")).contains("缺终稿定位，需作者确认"));
+        assertTrue(report().contains("待处理 1 条"));
     }
 
     @Test void acceptsOnlyPlausibleNewOrDeletedLines() throws Exception {
