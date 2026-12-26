@@ -112,6 +112,7 @@ final class DraftSource {
     }
 
     static Optional<Draft> read(String source) {
+        if (source.startsWith("% Mathematical Days article ")) return ArticleSource.read(source);
         // An editor may have saved the envelope with a BOM and Windows line endings.
         // Preserve every newline in the manuscript itself, including mixed line endings.
         if (source.startsWith("\uFEFF")) source = source.substring(1);
@@ -135,7 +136,12 @@ final class DraftSource {
                 ? Optional.of(draft) : Optional.empty();
     }
 
-    private static String escape(String text) {
+    static String mathSymbol(char c) {
+        String command = MATH.get(c);
+        return command == null ? null : "\\" + command;
+    }
+
+    static String escape(String text) {
         var output = new StringBuilder(text.length());
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);

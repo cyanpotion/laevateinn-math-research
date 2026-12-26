@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -328,16 +329,22 @@ public final class Notebook {
         return withEditionLock(paperId, () -> appendDraft(paperId, expectedEdition, title, body));
     }
 
-    private Paper appendDraft(String paperId, int expectedEdition, String title, String body) throws IOException {
-        // Avoid rendering a stale preview. PaperStore repeats this check under the paper's writer lock.
+    private record Base(State state, String source) { }
+
+    private Base base(String paperId, int expectedEdition) throws IOException {
         if (expectedEdition < 0 || store.open(paperId).versions().size() != expectedEdition) {
             throw new IOException("稿件版本已变化，请重新打开最新稿核对后再保存");
         }
-        editable(state(paperId));
+        State state = editable(state(paperId));
         String current = currentSource(paperId, expectedEdition);
         if (!current.isEmpty() && DraftSource.read(current).isEmpty()) {
             throw new IOException("现有稿件不是笔记格式，请保留原稿并另存");
         }
+        return new Base(state, current);
+    }
+
+    private Paper appendDraft(String paperId, int expectedEdition, String title, String body) throws IOException {
+        base(paperId, expectedEdition);
         if (title == null || title.isBlank() || body == null || body.isBlank()) {
             throw new IOException("请填写英文标题和正文");
         }
@@ -346,6 +353,63 @@ public final class Notebook {
         }
         byte[] pdf = PaperPdf.draft(title, "Plain-text preview. LaTeX has not been compiled.\n\n" + body);
         return store.saveDraft(paperId, expectedEdition, DraftSource.write(new Draft(title, body)), pdf);
+    }
+
+    /**
+     * Typeset an anonymous article locally and archive its source, PDF and build record together.
+     * No workflow change or plain-text fallback occurs if compilation fails.
+     * @param id paper to update
+     * @param expectedEdition edition used for the proposal, zero before the first draft
+     * @param title single-line English title
+     * @param body manuscript paragraphs and supported mathematical notation
+     * @return the paper containing the new verified edition
+     * @throws IOException if the input, build, archive or read-back check fails
+     * @throws InterruptedException if the caller cancels compilation
+     */
+    public Paper saveArticle(String id, int expectedEdition, String title, String body)
+            throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        var before = base(id, expectedEdition);
+        String source = ArticleSource.write(title, body);
+        // Keep the desk responsive while TeX runs. A new instruction or edition invalidates the result.
+        var result = TexCompiler.compile(title, body, source);
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        byte[] pdf = result.pdf();
+        PaperPdf.validate(pdf);
+        int number = expectedEdition + 1;
+        var build = ArticleBuild.checked(id, number, source, pdf, result.log());
+        byte[] record = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(build);
+        synchronized (this) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            return withEditionLock(id, () -> {
+                if (!before.equals(base(id, expectedEdition)) || Thread.currentThread().isInterrupted()) {
+                    throw new IOException("排版期间稿件或研究任务已变化，请重新核对。");
+                }
+                Paper saved = store.saveDraft(id, expectedEdition, source, pdf, record);
+                if (!articleBuildVerified(id, number)) throw new IOException("构建已写入，但回读核对未通过。");
+                return saved;
+            });
+        }
+    }
+
+    /**
+     * Check one archived build against its article and PDF. A manual preview has no such record.
+     * @param id selected paper
+     * @param edition one-based archive number
+     * @return whether the recorded compiler output matches the selected edition
+     * @throws IOException if the archive is damaged or unreadable
+     */
+    public boolean articleBuildVerified(String id, int edition) throws IOException {
+        if (edition < 1 || edition > store.open(id).versions().size()) return false;
+        var record = store.readBuildRecord(id, edition, 64 * 1024);
+        if (record.isEmpty()) return false;
+        ArticleBuild stored = JSON.readValue(record.get(), ArticleBuild.class);
+        if (stored == null || !id.equals(stored.paperId()) || edition != stored.edition()) return false;
+        String source = store.readVersion(id, edition, 4 * 1024 * 1024);
+        if (ArticleSource.read(source).isEmpty()) return false;
+        byte[] pdf = store.readPdf(id, edition, 32 * 1024 * 1024);
+        PaperPdf.validate(pdf);
+        return stored.equals(ArticleBuild.checked(id, edition, source, pdf, stored.log()));
     }
 
     /** Only verified current notes may prefill a discussion or editor. External edits remain available via the store. */
