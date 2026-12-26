@@ -1,0 +1,169 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+
+import java.io.IOException;
+import java.text.Normalizer;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.regex.Pattern;
+
+/** The revised article stays in the edition archive. Only the verified comparison enters the report. */
+record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
+    record Estimate(int low, int high, String basis, String uncertainty) {}
+    record Closure(String correctness, String originality, String reproducibility, String fit,
+                   String reason, String risks, boolean targetUnmet, boolean noActionableChange) {}
+    record Comparison(String question, String claim, String support, String deferred, String weakness,
+                      String before, String after, String impact, String assessment, Estimate estimate,
+                      String stop, Closure closure) {}
+
+    private static final Pattern INSUFFICIENT = Pattern.compile(
+            "无法估计|无法判断|未查明|无可靠依据|没有依据|缺乏依据|依据不足|未知|不详|(?:评分|分数)(?:直接)?(?:折算|换算|转换)");
+    private static final Pattern ACTIONABLE = Pattern.compile(
+            "(?:仍|尚|还)(?:然)?(?:需|待)(?:要)?(?:修|改|重写|补|证明|核实|澄清|解决)|"
+                    + "(?:仍|还|尚)有(?:可执行的|实质性?)?(?:改进空间|改进建议|证明缺口)");
+    private static final Pattern PLACEHOLDER = Pattern.compile(
+            "(?i)\\b(?:TODO|TBD|FIXME)\\b|待填|待补|^\\s*(?:无|略|同上|不详|未知|不适用)[。！]?\\s*$");
+    private static final Pattern CHINESE = Pattern.compile("\\p{IsHan}");
+    private static final Pattern ENGLISH = Pattern.compile("[A-Za-z]{2,}");
+
+    static OptimizeStageProposal read(JsonNode data, String binding, JournalStage.FirstChoice choice, int target)
+            throws IOException {
+        require(data != null && data.isObject() && binding.equals(data.path("binding").textValue())
+                && (choice == null ? data.path("journal").isNull() && data.path("route").isNull()
+                        : choice.journal().equals(data.path("journal").textValue())
+                                && choice.route().equals(data.path("route").textValue()))
+                && percent(data, "targetPercent") == target, "首投、稿件或目标有变，请按当前资料重新评估。");
+        String title = text(data, "title", 1024);
+        String body = text(data, "body", 1_000_000);
+        String content = mainText(body);
+        require(english(title) && english(content) && !body.contains("```") && !body.contains("~~~"), "请提交完整的英文标题与正文。");
+        String claim = anchor(data, "claim", content);
+        String support = anchor(data, "support", content);
+        require(!normalized(claim).equals(normalized(support)), "请分别提供正文中的核心结论和支撑证据。");
+        String after = anchor(data, "after", content);
+        String before = text(data, "before", 4096);
+        String stop = text(data, "stop", 32);
+        require(List.of("continue", "target", "exhausted").contains(stop), "请说明继续改稿、同刊达标或主线收束。");
+        var estimate = estimate(data.path("estimate"));
+        require(estimate == null || choice != null && choice.low() >= 0, "首投资料缺少本稿估计依据，请保留未知或补充首投核查。");
+        var conclusion = data.path("closure");
+        Closure closure = null;
+        if ("exhausted".equals(stop)) {
+            require(conclusion.isObject() && yes(conclusion, "targetUnmet") && yes(conclusion, "noActionableChange"),
+                    "收束须明确未达目标且没有可执行的实质改进。");
+            closure = new Closure(note(conclusion, "correctness"), note(conclusion, "originality"),
+                    note(conclusion, "reproducibility"), note(conclusion, "fit"), note(conclusion, "reason"),
+                    note(conclusion, "risks"), true, true);
+            var points = new HashSet<String>();
+            for (var point : List.of(closure.correctness(), closure.originality(), closure.reproducibility(),
+                    closure.fit(), closure.reason(), closure.risks())) {
+                require(!ACTIONABLE.matcher(point).find(), "排查中仍有可执行的改进，不能按主线收束。");
+                require(points.add(normalized(point)), "请分别说明各项排查结果、停止依据和剩余风险。");
+            }
+            require(estimate == null || estimate.low() < target, "估计已达标，不能同时声称主线收束且未达目标。");
+        } else {
+            require(conclusion.isNull() || conclusion.isMissingNode(), "未按主线收束时请勿填写收束结论。");
+        }
+        var comparison = new Comparison(note(data, "question"), claim, support, note(data, "deferred"),
+                note(data, "weakness"), before, after, note(data, "impact"), note(data, "assessment"),
+                estimate, stop, closure);
+        return new OptimizeStageProposal(new Notebook.Draft(title, body), comparison);
+    }
+
+    // Retrying the evaluation of a real, already archived change is allowed. Such a retry cannot
+    // increase the estimated odds without a new manuscript or erase a known source of uncertainty.
+    void verifyChange(Notebook.Draft original, Comparison replay) {
+        String before = comparison.before();
+        String after = comparison.after();
+        for (String part : List.of("# Abstract", "# Introduction", "Proof", "# References")) {
+            require(!original.body().contains(part) || draft.body().contains(part), "请保留论文的摘要、引言、证明和书目。");
+        }
+        require(mainText(original.body()).contains(before) && english(before) && normalized(before).length() >= 8,
+                "修订前的证据须取自原稿正文中的连续原文。");
+        require(!normalized(original.body()).contains(normalized(after)), "请实际改进正文并标出本次新增或改写的论证。");
+        if (replay != null) {
+            require(replay.before().equals(before) && replay.after().equals(after)
+                    && Objects.equals(replay.estimate(), comparison.estimate())
+                    && !"continue".equals(comparison.stop()), "复核已有修订时必须沿用原证据和原估计，不得只抬高数字。");
+        }
+    }
+
+    Check ending(int target) {
+        if (comparison.closure() != null) return Check.EXHAUSTED;
+        Estimate estimate = comparison.estimate();
+        return "target".equals(comparison.stop()) && estimate != null && estimate.low() >= target
+                ? Check.TARGET : null;
+    }
+
+    private static Estimate estimate(JsonNode value) throws IOException {
+        if (value.isNull()) return null;
+        require(value.isObject(), "请明确填写本稿估计，依据不足时填写 null。");
+        int low = percent(value, "low");
+        int high = percent(value, "high");
+        String basis = note(value, "basis");
+        String uncertainty = note(value, "uncertainty");
+        require(low <= high && !INSUFFICIENT.matcher(basis).find()
+                        && !normalized(basis).equals(normalized(uncertainty)),
+                "请核对估计区间及本稿依据，缺少依据时不得填写概率。");
+        return new Estimate(low, high, basis, uncertainty);
+    }
+
+    private static int percent(JsonNode data, String key) {
+        var value = data.path(key);
+        require(value.isIntegralNumber() && value.canConvertToInt() && value.intValue() >= 0 && value.intValue() <= 100,
+                "录用估计和目标须为 0 至 100 的整数百分比。");
+        return value.intValue();
+    }
+
+    private static boolean yes(JsonNode data, String key) {
+        return data.path(key).isBoolean() && data.path(key).booleanValue();
+    }
+
+    private static String anchor(JsonNode data, String key, String body) throws IOException {
+        String quote = text(data, key, 4096);
+        require(english(quote) && normalized(quote).length() >= 8 && body.contains(quote),
+                "结论、支撑证据和改后论证须逐字引用新稿中的连续原文。");
+        return quote;
+    }
+
+    private static String note(JsonNode data, String key) throws IOException {
+        String value = text(data, key, 4096);
+        require(CHINESE.matcher(value).find() && normalized(value).length() >= 4,
+                "请用中文具体说明本轮的分析依据。");
+        return value;
+    }
+
+    private static String text(JsonNode data, String key, int limit) throws IOException {
+        String value = data.path(key).textValue();
+        require(value != null && !value.isBlank() && value.length() <= limit && !PLACEHOLDER.matcher(value).find(),
+                "请按本轮格式补齐有效材料，不能留下占位文字。");
+        OutboundMaterial.check(value, true);
+        return value;
+    }
+
+    private static String mainText(String body) {
+        int end = body.indexOf("\n# References");
+        return end < 0 ? body : body.substring(0, end);
+    }
+
+    private static boolean english(String value) {
+        return ENGLISH.matcher(value).find() && !CHINESE.matcher(value).find();
+    }
+
+    private static String normalized(String value) {
+        return Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
+                .replaceAll("[\\p{Z}\\p{C}\\s.,!?:;#*]", "");
+    }
+
+    private static void require(boolean valid, String reason) {
+        if (!valid) throw new IllegalArgumentException(reason);
+    }
+
+    @Override public String toString() { return "OptimizeStageProposal[article]"; }
+}

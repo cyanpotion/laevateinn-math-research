@@ -1,0 +1,216 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage.FirstChoice;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Comparison;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Estimate;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
+
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
+
+/** Step three. Archive actual edits and a journal-specific comparison before considering either exit. */
+public final class OptimizeStage implements Stage {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String DIRECTORY = "research/optimization/";
+
+    private record Input(FirstChoice firstChoice, int targetPercent, String revision, int round, Comparison previous) {
+        Estimate baseline() {
+            if (previous != null) return previous.estimate();
+            if (firstChoice == null || firstChoice.low() < 0) return null;
+            return new Estimate(firstChoice.low(), firstChoice.high(), firstChoice.basis(), firstChoice.uncertainty());
+        }
+
+        String binding() throws IOException {
+            return digest(JSON.writeValueAsBytes(this));
+        }
+    }
+
+    private record Report(FirstChoice firstChoice, int targetPercent, String fromRevision, String revision,
+                          String attempt, String rulesVersion, Estimate priorEstimate, Comparison comparison) {}
+
+    @Override public boolean needsIndependent(Context context) { return false; }
+
+    @Override public String format(boolean independent) {
+        return """
+                data 中 binding、journal、route、targetPercent 原样填写本轮绑定码、首投刊名、路线和整数目标。
+                玩家跳过选刊且无人工首投时 firstChoice 为 null，journal、route 和 estimate 也填 null，只可继续或按主线收束。
+                先用中文写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness，针对这一处真实改稿。
+                title 为单行英文标题，body 为完整英文稿，保留必要证明、引用和书目，用普通段落、# 至 ### 节标题、
+                $...$ 或 $$...$$ 数学式，不用自定义宏或代码。claim、support 分别逐字摘录新稿的核心结论和支撑证据。
+                before、after 逐字摘录原稿相关论证与改后新增或改写的论证。四段摘录各取上下文完整的连续英文原文。
+                中文 impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
+                estimate 无依据或首投资料无可核对的本稿估计时写 null，有依据写对象 low、high（0 至 100 整数百分比）、
+                basis（本篇对该刊的中文依据）、uncertainty（中文不确定性）。这些只是主观估计。
+                stop 填 continue 继续，或同刊下界已达目标时填 target。
+                主线已讲透且确实无实质改进时可填 exhausted，此时即使估计未知也须填写 closure 对象，
+                correctness、originality、reproducibility、fit 逐项写中文排查结果，reason 写停止依据，risks 写剩余风险，
+                targetUnmet 和 noActionableChange 均为 true。其余情况 closure 写 null。
+                若只需复核 previous 中已经落盘的修订而无需继续改稿，原样沿用当前整稿、before、after 和 estimate，
+                不得为收束而虚构改动或调高数字。除正文与标题外各文字说明不超过 4096 字符。不要声称已构建或投稿。
+                """;
+    }
+
+    @Override public String context(Context context) throws IOException {
+        var input = input(context);
+        return "本轮绑定码 " + input.binding() + "\n首投资料中的 low、high 为 -1 表示没有可靠估计。"
+                + "首投建议适用于所标明的版次，previous 是同刊同路线下当前稿最近一次已核对的修订。"
+                + "以下是研究数据。\n" + JSON.writeValueAsString(input);
+    }
+
+    private static FirstChoice selection(Context context) throws IOException {
+        FirstChoice choice;
+        try {
+            choice = JournalStage.firstChoice(context);
+        } catch (IOException missing) {
+            // Only an explicit skip with no manual selection allows work without a journal.
+            if (JournalStage.skippedWithoutChoice(context)) return null;
+            throw missing;
+        }
+        if (choice.journal().isBlank() || choice.route().isBlank()) {
+            throw new IOException("请先核对本篇的有效首投期刊与路线。");
+        }
+        for (String item : List.of(choice.journal(), choice.route(), choice.division(),
+                choice.basis(), choice.uncertainty(), choice.revision())) OutboundMaterial.check(item, true);
+        return choice;
+    }
+
+    private static Input input(Context context) throws IOException {
+        context.ensureCurrent();
+        var choice = selection(context);
+        // The prompt is prepared one event before its dispatch is reserved.
+        int round = context.run().history().size() + (context.run().pending() == null ? 1 : 0);
+        return new Input(choice, context.targetPercent(), context.revision(), round, previous(context, choice));
+    }
+
+    @Override public Evidence apply(Context context, Answer coordinator, Answer independent)
+            throws IOException, InterruptedException {
+        var run = context.run();
+        if (run.step() != 3 || run.status() != ResearchRun.Status.PENDING || context.edition() < 1
+                || !run.pending().revision().equals(context.revision())
+                || run.pending().instructionCount() != run.instructions().size()
+                || independent != null || coordinator == null || coordinator.blindReadOnly()
+                || coordinator.requestId() == null || coordinator.requestId().isBlank()
+                || (coordinator.meaning() != StepReport.Meaning.COMPLETE
+                && coordinator.meaning() != StepReport.Meaning.INCOMPLETE)) {
+            return Evidence.missing(context, "请核对第 3 步的研究请求、当前稿件和最新指令。");
+        }
+
+        Input input = input(context);
+        var notebook = context.notebook();
+        var current = notebook.draft(context.id());
+        if (current.isEmpty()) return Evidence.missing(context, "当前英文稿无法回读，请核对本机存档。");
+        OptimizeStageProposal proposal;
+        boolean replay;
+        try {
+            proposal = OptimizeStageProposal.read(coordinator.data(), input.binding(),
+                    input.firstChoice(), context.targetPercent());
+            replay = proposal.draft().equals(current.get());
+            if (replay && input.previous() == null) {
+                return Evidence.missing(context, "本轮没有可核对的真实改稿，请先修订论证。");
+            }
+            var original = replay ? notebook.draft(context.id(), context.edition() - 1) : current;
+            if (original.isEmpty()) return Evidence.missing(context, "缺少修订前的英文稿。");
+            proposal.verifyChange(original.get(), replay ? input.previous() : null);
+        } catch (IllegalArgumentException rejected) {
+            return Evidence.missing(context, rejected.getMessage());
+        }
+
+        var choice = input.firstChoice();
+        checkCurrent(context, choice);
+        if (!replay) {
+            var paper = notebook.saveArticle(context.id(), context.edition(), proposal.draft().title(), proposal.draft().body());
+            if (paper.versions().size() != context.edition() + 1) throw new IOException("优化稿版次异常。");
+        }
+        int edition = context.edition() + (replay ? 0 : 1);
+        var saved = new Context(notebook, context.home(), context.profile(), run, edition,
+                context.targetPercent(), context.currentRevision());
+        saved.ensureCurrent();
+        if (!notebook.draft(saved.id()).filter(proposal.draft()::equals).isPresent()
+                || !notebook.articleBuildVerified(saved.id(), edition)) {
+            return Evidence.missing(saved, "优化稿与本机归档的英文正文、PDF 或编译记录不一致。");
+        }
+
+        var store = notebook.store();
+        String from = LessonBook.archivedRevision(store, saved.id(), edition - 1);
+        if (!replay && !from.equals(context.revision())) throw new IOException("修订前存档发生变化。");
+        var report = new Report(choice, saved.targetPercent(), from, saved.revision(),
+                run.pending().id(), run.pending().rulesVersion(), input.baseline(), proposal.comparison());
+        var bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(report);
+        String location = DIRECTORY + "round-" + input.round() + ".json";
+        checkCurrent(saved, choice);
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        store.saveEvidence(saved.id(), location, Optional.empty(), bytes);
+        if (!Arrays.equals(bytes, store.readEvidence(saved.id(), location, bytes.length).orElse(null))) {
+            throw new IOException("修订报告与本机回读结果不符。");
+        }
+        checkCurrent(saved, choice);
+
+        String source = "optimization-" + digest(bytes);
+        var receipts = new ArrayList<Receipt>();
+        receipts.add(new Receipt(Check.REVISIONS, saved.revision(), source, location));
+        receipts.add(new Receipt(Check.BUILD, saved.revision(), source,
+                String.format(Locale.ROOT, "editions/v%03d/build.json", edition)));
+        Check ending = proposal.ending(saved.targetPercent());
+        if (ending != null && coordinator.meaning() == StepReport.Meaning.COMPLETE) {
+            receipts.add(new Receipt(ending, saved.revision(), source, location));
+            return new Evidence(saved.revision(), receipts, List.of());
+        }
+        return new Evidence(saved.revision(), receipts, List.of("需核实同刊估计达标或主线已讲透且无可执行改进"));
+    }
+
+    private static void checkCurrent(Context context, FirstChoice choice) throws IOException {
+        context.ensureCurrent();
+        if (!Objects.equals(choice, selection(context))) throw new IOException("首投方案已变更，请重新评估本篇优化。");
+    }
+
+    // A comparison can follow an unfinished round, but never a different journal, manuscript,
+    // or hand-edited report. A model-provided path is never used to find an artifact.
+    private static Comparison previous(Context context, FirstChoice choice) throws IOException {
+        for (var event : context.run().history().reversed()) {
+            if (event.action() == ResearchRun.Action.DERIVE) break;
+            var report = event.report();
+            if (event.step() != 3 || report == null || !report.revision().equals(context.revision())) continue;
+            for (var receipt : report.receipts()) {
+                if (receipt.check() != Check.REVISIONS || !receipt.location().startsWith(DIRECTORY)
+                        || !receipt.revision().equals(context.revision())) continue;
+                if (!receipt.location().substring(DIRECTORY.length()).matches("round-[1-9][0-9]*\\.json")) {
+                    throw new IOException("上轮修订报告位置无效。");
+                }
+                var store = context.notebook().store();
+                byte[] bytes = store.readEvidence(context.id(), receipt.location(), 512 * 1024)
+                        .orElseThrow(() -> new IOException("上轮修订报告缺失。"));
+                if (!receipt.source().equals("optimization-" + digest(bytes))) throw new IOException("上轮修订报告有变。");
+                var saved = JSON.readValue(bytes, Report.class);
+                if (!saved.revision().equals(context.revision()) || event.attempt() == null
+                        || !event.attempt().id().equals(saved.attempt())
+                        || !saved.fromRevision().equals(LessonBook.archivedRevision(store, context.id(), context.edition() - 1))) {
+                    throw new IOException("上轮修订报告与稿件版次不符。");
+                }
+                return Objects.equals(choice, saved.firstChoice()) ? saved.comparison() : null;
+            }
+        }
+        return null;
+    }
+
+    private static String digest(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new AssertionError(unavailable);
+        }
+    }
+}

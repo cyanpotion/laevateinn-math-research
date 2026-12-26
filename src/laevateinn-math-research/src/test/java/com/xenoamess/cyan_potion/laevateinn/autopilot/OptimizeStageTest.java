@@ -1,0 +1,242 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueDesk;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+class OptimizeStageTest {
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final Path HOME = Path.of(".");
+    private static final String TITLE = "Paths in finite trees";
+    private static final String CLAIM = "Each pair of vertices is joined by a unique simple path.";
+    private static final String BEFORE = "Two distinct paths would form a cycle.";
+    private static final String AFTER = "Follow the paths from their first divergence to the next shared vertex."
+            + " These internally disjoint segments form a cycle, contradicting acyclicity.";
+    private static final String BODY = "# Abstract\n" + CLAIM + "\n\n# Introduction\n"
+            + "We study finite trees as in [1].\n\nTheorem. " + CLAIM + "\n\n# Proof\n"
+            + "Connectivity gives existence. " + BEFORE + "\n\n# References\n[1] Synthetic example, Trees (2020).";
+    private static final JournalStage.FirstChoice CHOICE = new JournalStage.FirstChoice(
+            "Example 1", "regular", "三区", 21, 39, "合成依据", "样本稀少", "synthetic");
+    private final OptimizeStage stage = new OptimizeStage();
+    @TempDir Path profile;
+
+    private static ObjectNode sample(String binding) {
+        var node = JSON.createObjectNode().put("binding", binding)
+                .put("journal", CHOICE.journal()).put("route", CHOICE.route()).put("targetPercent", 35)
+                .put("title", TITLE).put("body", BODY.replace(BEFORE, AFTER))
+                .put("question", "树的两点间简单路径是否唯一").put("claim", CLAIM)
+                .put("support", "These internally disjoint segments form a cycle, contradicting acyclicity.")
+                .put("deferred", "暂缓无限图上的路径问题").put("weakness", "两条路径可能有共有部分")
+                .put("before", BEFORE).put("after", AFTER).put("impact", "截取首段分歧后的无交路径以保证成环")
+                .put("assessment", "补足两条路径重合时的缺口后，正确性风险有所降低")
+                .put("stop", "target").putNull("closure");
+        node.putObject("estimate").put("low", 35).put("high", 44)
+                .put("basis", "同刊有限树短证明也要求对路径重叠情形作出解释").put("uncertainty", "样本较少且新意仍受编辑判断影响");
+        return node;
+    }
+
+    private static ObjectNode exhausted(ObjectNode node) {
+        node.put("stop", "exhausted");
+        node.putObject("closure").put("correctness", "首次分歧涵盖共享路径情形")
+                .put("originality", "与既有结论的条件已逐一比较")
+                .put("reproducibility", "截取的两段路径可逐点核验").put("fit", "该刊短文篇幅已核对")
+                .put("reason", "继续扩展只会引入无限图的另一问题").put("risks", "编辑可能认为贡献过窄")
+                .put("targetUnmet", true).put("noActionableChange", true);
+        return node;
+    }
+
+    private static OptimizeStageProposal read(ObjectNode node) throws IOException {
+        var parsed = OptimizeStageProposal.read(node, "bound", CHOICE, 35);
+        parsed.verifyChange(new Notebook.Draft(TITLE, BODY), null);
+        return parsed;
+    }
+
+    @Test void verifiesAnActualEditAndTheWholeIntervalAgainstThePlayersGoal() throws IOException {
+        var data = sample("bound");
+        assertEquals(Check.TARGET, read(data).ending(35));
+        ((ObjectNode) data.get("estimate")).put("low", 34);
+        assertNull(read(data).ending(35));
+        assertNull(read(data.putNull("estimate")).ending(35));
+        for (var invalid : List.of(sample("stale"), sample("bound").put("targetPercent", 70),
+                sample("bound").put("journal", "Other"), sample("bound").put("route", "paid"),
+                sample("bound").put("before", "A made-up quote."), sample("bound").put("support", "Another false quote."),
+                sample("bound").put("after", CLAIM), sample("bound").put("body", CLAIM + "\n" + AFTER),
+                sample("bound").put("body", BODY.replace(BEFORE, AFTER).replace("# Proof", "TODO")))) {
+            assertThrows(IllegalArgumentException.class, () -> read(invalid));
+        }
+        var malformed = sample("bound");
+        var estimate = (ObjectNode) malformed.get("estimate");
+        estimate.put("high", 33);
+        assertThrows(IllegalArgumentException.class, () -> read(malformed));
+        estimate.put("high", "40");
+        assertThrows(IllegalArgumentException.class, () -> read(malformed));
+        estimate.put("high", 40).put("basis", "依据不足，按评分换算");
+        assertThrows(IllegalArgumentException.class, () -> read(malformed));
+        assertThrows(IOException.class, () -> read(sample("bound").put("impact", "私人记录 /home/player/draft")));
+    }
+
+    @Test void unknownCanCloseOnlyWithSubstantiatedMainlineReviewAndExplicitUnmetTarget() throws IOException {
+        var data = exhausted(sample("bound"));
+        assertThrows(IllegalArgumentException.class, () -> read(data));
+        assertEquals(Check.EXHAUSTED, read(data.putNull("estimate")).ending(35));
+        var closure = (ObjectNode) data.get("closure");
+        closure.put("targetUnmet", false);
+        assertThrows(IllegalArgumentException.class, () -> read(data));
+        closure.put("targetUnmet", true).put("noActionableChange", "true");
+        assertThrows(IllegalArgumentException.class, () -> read(data));
+        closure.put("noActionableChange", true).put("reason", "仍需补充边界情形的证明");
+        assertThrows(IllegalArgumentException.class, () -> read(data));
+        closure.put("reason", "扩展会偏离原有目标").remove("risks");
+        assertThrows(IllegalArgumentException.class, () -> read(data));
+        var unknown = new JournalStage.FirstChoice("Example 1", "regular", "三区", -1, -1,
+                "查无可比资料", "无法估计", "synthetic");
+        assertThrows(IllegalArgumentException.class, () -> OptimizeStageProposal.read(sample("bound"), "bound", unknown, 35));
+    }
+
+    private Stage.Context start() throws IOException {
+        var book = new Notebook(HOME, profile, profile.resolve("collection"));
+        var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable").id();
+        book.saveDraft(id, TITLE, BODY);
+        String revision = Stage.revisionOf(book, id);
+        var run = book.run(id).orElseThrow().dispatch(revision, "opening");
+        var opening = StepReport.required(1).stream().map(c -> new StepReport.Receipt(c, revision, "fixture", "opening")).toList();
+        var rules = new RuleLoader(HOME.resolve("math_research_public"));
+        run = run.finish(run.pending().id(), new StepReport(revision, "初稿完成", StepReport.Meaning.COMPLETE,
+                        "初稿完成", List.of(), opening))
+                .dispatch(revision, rules.snapshot(2, RuleLoader.Role.COORDINATOR).digest());
+        book.saveRun(id, run);
+        var survey = new Stage.Context(book, HOME, profile, run, 1, 35, revision);
+        var evidence = new JournalStage().apply(survey, new Stage.Answer(JournalStageTest.sample(), "survey", true), null);
+        var ready = finish(survey, evidence);
+        assertEquals(3, ready.step());
+        book.saveRun(id, ready);
+        var prompt = stage.context(new Stage.Context(book, HOME, profile, ready, 1, 35, revision));
+        assertTrue(prompt.contains("Example 1"));
+        assertFalse(prompt.contains(profile.toString()));
+        var pending = ready.dispatch(revision, rules.snapshot(3, RuleLoader.Role.COORDINATOR).digest());
+        book.saveRun(id, pending);
+        var context = new Stage.Context(book, HOME, profile, pending, 1, 35, revision);
+        assertEquals(prompt, stage.context(context));
+        return context;
+    }
+
+    private static ResearchRun finish(Stage.Context context, Stage.Evidence evidence) {
+        return context.run().finish(context.run().pending().id(), evidence.revision(),
+                new StepReport(evidence.revision(), "本轮完成", StepReport.Meaning.COMPLETE,
+                        "本轮完成", evidence.gaps(), evidence.receipts()));
+    }
+
+    private ObjectNode bound(Stage.Context context) throws IOException {
+        var match = Pattern.compile("本轮绑定码 ([0-9a-f]{64})").matcher(stage.context(context));
+        assertTrue(match.find());
+        return sample(match.group(1));
+    }
+
+    private Stage.Evidence apply(Stage.Context context, ObjectNode data) throws Exception {
+        return stage.apply(context, new Stage.Answer(data, "coordinator", false), null);
+    }
+
+    @Test void explicitSkipAllowsOnlyMainlineClosureWithoutAnotherVerifiedSelection() throws Exception {
+        var book = new Notebook(HOME, profile, profile.resolve("collection"));
+        var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable").id();
+        book.saveDraft(id, TITLE, BODY);
+        var revision = Stage.revisionOf(book, id);
+        var run = ResearchRun.start(id, 2);
+        for (int i = 0; i < run.limit(); i++) {
+            run = run.dispatch(revision, "journal");
+            run = run.finish(run.pending().id(), StepReport.unverified(revision, "未确认"));
+        }
+        run = run.skip().dispatch(revision, "optimize");
+        book.saveRun(id, run);
+        var context = new Stage.Context(book, HOME, profile, run, 1, 35, revision);
+        assertTrue(stage.context(context).contains("\"firstChoice\":null"));
+        var data = bound(context);
+        assertFalse(apply(context, data).gaps().isEmpty());
+        data.putNull("journal").putNull("route");
+        assertFalse(apply(context, data).gaps().isEmpty());
+        assertEquals(1, book.store().open(id).versions().size());
+        var proposal = OptimizeStageProposal.read(exhausted(data.putNull("estimate")),
+                data.path("binding").asText(), null, 35);
+        assertEquals(Check.EXHAUSTED, proposal.ending(35));
+    }
+
+    @Test void changedPlanOrInstructionNeverOverwritesTheArticle() throws Exception {
+        var context = start();
+        var data = bound(context);
+        var book = context.notebook();
+        String id = context.id();
+        assertFalse(stage.needsIndependent(context));
+        assertFalse(apply(context, data.deepCopy().put("before", "Not from this paper.")).gaps().isEmpty());
+        var template = VenueDesk.template(book, id, 1, HOME, profile);
+        VenueDesk.save(book, id, 1, HOME, profile, template.replace("首投=自动", "首投=Example 2 | regular"));
+        assertEquals("Example 2", JournalStage.firstChoice(context).journal());
+        assertFalse(apply(context, data).gaps().isEmpty());
+        book.saveRun(id, context.run().instruct("late", "更正主定理"));
+        assertThrows(IOException.class, () -> apply(context, data));
+        assertEquals(1, book.store().open(id).versions().size());
+        assertEquals(BODY, book.draft(id).orElseThrow().body());
+    }
+
+    @Test void realSelectionBuildAndArchiveAreRequiredBeforeConcluding() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var context = start();
+        var evidence = apply(context, bound(context));
+        var book = context.notebook();
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals(Set.of(Check.BUILD, Check.REVISIONS, Check.TARGET),
+                evidence.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
+        assertEquals(context.currentRevision(), evidence.revision());
+        assertEquals(4, finish(context, evidence).step());
+        assertEquals(context.run(), book.run(context.id()).orElseThrow());
+        assertTrue(book.articleBuildVerified(context.id(), 2));
+        assertEquals(BODY.replace(BEFORE, AFTER), book.draft(context.id()).orElseThrow().body());
+        var report = JSON.readTree(book.store().readEvidence(context.id(), evidence.receipts().getFirst().location()).orElseThrow());
+        assertEquals(context.revision(), report.get("fromRevision").asText());
+        assertEquals(BEFORE, report.at("/comparison/before").asText());
+        assertEquals(AFTER, report.at("/comparison/after").asText());
+        assertEquals(21, report.at("/priorEstimate/low").asInt());
+        assertEquals(35, report.at("/comparison/estimate/low").asInt());
+    }
+
+    @Test void retryCanReviewAnActualRevisionWithoutInflatingTheEstimateOrCreatingAnEmptyEdit() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var context = start();
+        var evidence = apply(context, bound(context).putNull("estimate"));
+        assertFalse(evidence.gaps().isEmpty());
+        assertEquals(2, evidence.receipts().size());
+        var run = finish(context, evidence).dispatch(evidence.revision(), "rules");
+        assertEquals(3, run.step());
+        var book = context.notebook();
+        book.saveRun(context.id(), run);
+        var retry = new Stage.Context(book, HOME, profile, run, 2, 35, evidence.revision());
+        var data = bound(retry);
+        assertTrue(stage.context(retry).contains(BEFORE));
+        assertTrue(apply(retry, data).receipts().isEmpty());
+        var done = apply(retry, exhausted(data.putNull("estimate")));
+        assertEquals(4, finish(retry, done).step());
+        assertEquals(Check.EXHAUSTED, done.receipts().getLast().check());
+        assertEquals(2, book.store().open(context.id()).versions().size());
+        var file = book.store().open(context.id()).directory().resolve(evidence.receipts().getFirst().location());
+        Files.writeString(file, "{}");
+        assertThrows(IOException.class, () -> stage.context(retry));
+    }
+}
