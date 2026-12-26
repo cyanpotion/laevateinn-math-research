@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.submission;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -32,6 +33,7 @@ final class SubmissionFile {
     private static final JsonMapper JSON = JsonMapper.builder()
             .addModule(new JavaTimeModule())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
             .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS,
                     DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
@@ -77,6 +79,8 @@ final class SubmissionFile {
                         return SubmissionLedger.replay(opening, old.changes());
                     }
                     if (old.changes().contains(change)) return SubmissionLedger.replay(old.registration(), old.changes());
+                    var article = change.event().article();
+                    require(article == null || !article.conflictingReference());
                     var changes = new ArrayList<>(old.changes());
                     changes.add(change);
                     log = new Log(old.registration(), changes);

@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -81,16 +82,34 @@ public record Evidence(List<FailureReview> reviews, Map<String, Replay> rechecks
     }
 
     static boolean hasLocalProofs(ResearchRun run) {
+        return provedRevision(run).isPresent();
+    }
+
+    static Optional<String> provedRevision(ResearchRun run) {
+        String current = null;
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
-            if (event.step() != 4) continue;
-            if (event.action() == ResearchRun.Action.SKIP) break;
-            if (event.action() == ResearchRun.Action.PASS) {
-                var report = event.report();
-                return report != null && report.gaps(4).isEmpty() && paired(report.revision(), report.receipts());
+            if (event.step() != 4) {
+                // A later review or citation repair can change the manuscript after step four.
+                // The settled report identifies the output revision, the reservation only its input.
+                if (current == null) {
+                    if (event.action() == ResearchRun.Action.QUARANTINE) return Optional.empty();
+                    if (event.report() != null) current = event.report().revision();
+                    else if (event.attempt() != null) current = event.attempt().revision();
+                }
+                continue;
             }
+            // Only a hold can legitimately stand between the final pass and advancement.
+            // A new instruction invalidates a late pass while the player is paused.
+            if (event.action() == ResearchRun.Action.RESUME || event.action() == ResearchRun.Action.STOP
+                    || event.action() == ResearchRun.Action.PAUSE) continue;
+            var report = event.report();
+            return event.action() == ResearchRun.Action.PASS && report != null
+                    && (current == null || current.equals(report.revision()))
+                    && report.gaps(4).isEmpty() && paired(report.revision(), report.receipts())
+                    ? Optional.of(report.revision()) : Optional.empty();
         }
-        return false;
+        return Optional.empty();
     }
 
     // Formalization.verify issues the second digest only for a nonempty, complete local intersection.

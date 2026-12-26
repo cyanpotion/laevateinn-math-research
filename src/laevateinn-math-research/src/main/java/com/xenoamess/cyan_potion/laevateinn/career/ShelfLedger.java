@@ -2,7 +2,11 @@ package com.xenoamess.cyan_potion.laevateinn.career;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.type.LogicalType;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -22,6 +26,13 @@ final class ShelfLedger {
     private static final Object WRITER = new Object();
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            // A partial restore must not reinterpret a newer schema, edition, skip or identifier.
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .withCoercionConfig(LogicalType.Textual, config -> config
+                    .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail)
+                    .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                    .setCoercion(CoercionInputShape.Float, CoercionAction.Fail))
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
@@ -68,7 +79,8 @@ final class ShelfLedger {
                 throw new IOException("请使用本地生涯档案目录");
             }
             try (var channel = FileChannel.open(directory.resolve("shelf.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
-                 var ignored = channel.lock()) {
+                 var lock = channel.lock()) {
+                if (!lock.isValid()) throw new IOException("未能锁定首次上架档案");
                 var all = new LinkedHashMap<String, Career.Completion>();
                 var existing = read();
                 existing.forEach(entry -> all.put(entry.paperId(), entry));

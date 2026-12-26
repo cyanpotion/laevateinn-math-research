@@ -74,6 +74,24 @@ public final class SubmissionLedger {
             require(journalDoi.isEmpty() || journalDoi.matches("10\\.[0-9]{4,9}/\\S+")
                     && !journalDoi.startsWith("10.5281/zenodo."));
         }
+
+        // Keep older records containing resolver links readable so players can correct them.
+        boolean conflictingReference() {
+            if (preprintDoi(journalDoi)) return true;
+            if (articlePage.isEmpty()) return false;
+            URI url = URI.create(articlePage.strip());
+            String host = url.getHost().toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
+            if (host.equals("zenodo.org") || host.endsWith(".zenodo.org")
+                    || host.equals("arxiv.org") || host.endsWith(".arxiv.org")) return true;
+            if (!host.equals("doi.org") && !host.equals("dx.doi.org")) return false;
+            // Compare only explicit resolver URLs. A publisher's own path need not contain a DOI.
+            String resolved = url.normalize().getPath().replaceFirst("^/+", "").toLowerCase(Locale.ROOT);
+            return preprintDoi(resolved) || !journalDoi.isEmpty() && !journalDoi.equals(resolved);
+        }
+
+        private static boolean preprintDoi(String doi) {
+            return doi.startsWith("10.5281/zenodo.") || doi.startsWith("10.48550/arxiv.");
+        }
     }
 
     /** Requests to withdraw retain their place until the journal confirms withdrawal. */
@@ -105,8 +123,10 @@ public final class SubmissionLedger {
             return new Event(id, type, at, null, null, evidence, null);
         }
 
-        /** Whether the player has checked the source for this particular event. */
-        public boolean confirmed() { return evidence != null && evidence.confirmedByPlayer(); }
+        /** Known preprints and conflicting article identifiers still need correction. */
+        public boolean confirmed() {
+            return evidence != null && evidence.confirmedByPlayer() && (article == null || !article.conflictingReference());
+        }
     }
 
     /** Corrections have their own event ID, cite the previous one and preserve the original evidence. */
@@ -229,6 +249,8 @@ public final class SubmissionLedger {
                 require(latest == null || !e.at().isBefore(latest));
                 latest = e.at();
             }
+            // An undated decision still follows the last dated event on this submission.
+            require(e.deadline() == null || latest == null || !e.deadline().isBefore(latest));
             Type type = e.type();
             boolean review = status != null && status.inReview();
             boolean revision = status != null && status.revision();

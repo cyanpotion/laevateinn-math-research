@@ -153,6 +153,138 @@ class SubmissionLedgerTest {
         assertThrows(IllegalArgumentException.class, () -> ledger.record(a.id(), response(ACCEPTED, 2)));
     }
 
+    @Test void preprintAliasesCannotBecomeVerifiedPublicationsEvenInAnOldLedger() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var registration = attempt("paper", "Journal A");
+        var id = registration.id();
+        ledger.open(registration, delivery(SUBMITTED, 1, 0));
+        ledger.record(id, response(ACCEPTED, 1));
+        String page = "https://journal.example/article";
+        var published = new Event(UUID.randomUUID(), PUBLISHED, DATE.plusDays(2), null, null, LETTER,
+                new Article(page, "", new Ranking("Test", "Math", 2025, 1, LETTER)));
+        Path archive = profile.resolve("submissions/ledger.json");
+        String before = Files.readString(archive);
+        for (String preprint : new String[]{"https://doi.org/10.5281/zenodo.123",
+                "https://DX.DOI.ORG./10.5281%2FZenodo.123", "https://zenodo.org./records/123",
+                "https://arxiv.org/abs/2301.12345", "https://doi.org/10.48550/arXiv.2301.12345"}) {
+            assertThrows(IllegalArgumentException.class, () -> ledger.record(id, new Event(
+                    UUID.randomUUID(), PUBLISHED, DATE.plusDays(2), null, null, LETTER,
+                    new Article(preprint, "", null))));
+        }
+        assertThrows(IllegalArgumentException.class, () -> ledger.record(id, new Event(
+                UUID.randomUUID(), PUBLISHED, DATE.plusDays(2), null, null, LETTER,
+                new Article("", "10.48550/arXiv.2301.12345", null))));
+        assertEquals(before, Files.readString(archive));
+        ledger.record(id, published);
+        String old = Files.readString(archive).replace(page, "https://doi.org/10.5281/zenodo.123");
+        Files.writeString(archive, old);
+        var restored = new SubmissionLedger(profile);
+        var timeline = restored.timelines().getFirst();
+        assertTrue(timeline.confirmed(ACCEPTED));
+        assertFalse(timeline.confirmed(PUBLISHED));
+        assertEquals(0, restored.statistics().publishedPapers());
+        assertEquals(old, Files.readString(archive));
+        var corrected = new Event(UUID.randomUUID(), PUBLISHED, published.at(), null, null, LETTER, published.article());
+        var fixed = restored.correct(id, published.id(), corrected, "Actual journal page");
+        assertEquals(4, fixed.history().size());
+        assertEquals(1, new SubmissionLedger(profile).statistics().publishedPapers());
+    }
+
+    @Test void mismatchedDoiAndResolverNeedCorrectionBeforeCountingThePublication() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var attempt = attempt("paper", "Journal A");
+        ledger.open(attempt, delivery(SUBMITTED, 1, 0));
+        ledger.record(attempt.id(), response(ACCEPTED, 1));
+        var ranking = new Ranking("Test", "Math", 2025, 1, LETTER);
+        String page = "https://DX.DOI.ORG./10.1234%2FPairs?ref=journal";
+        var match = new Article(page, "10.1234/pairs", ranking);
+        var mismatch = new Article(page, "10.1234/graphs", ranking);
+        var published = new Event(UUID.randomUUID(), PUBLISHED, DATE.plusDays(2), null, null, LETTER, match);
+        var other = new Event(UUID.randomUUID(), PUBLISHED, published.at(), null, null, LETTER, mismatch);
+        assertThrows(IllegalArgumentException.class, () -> ledger.record(attempt.id(), other));
+        ledger.record(attempt.id(), published);
+        assertEquals(1, ledger.statistics().publishedPapers());
+
+        Path archive = profile.resolve("submissions/ledger.json");
+        String legacy = Files.readString(archive).replace(match.journalDoi(), mismatch.journalDoi());
+        Files.writeString(archive, legacy);
+        var restored = new SubmissionLedger(profile);
+        var timeline = restored.timelines().getFirst();
+        assertTrue(timeline.confirmed(ACCEPTED));
+        assertFalse(timeline.confirmed(PUBLISHED));
+        assertEquals(0, restored.statistics().publishedPapers());
+        assertEquals(legacy, Files.readString(archive));
+
+        var correction = new Event(UUID.randomUUID(), PUBLISHED, published.at(), null, null, LETTER, match);
+        var fixed = restored.correct(attempt.id(), published.id(), correction, "Checked journal DOI");
+        assertEquals(mismatch, fixed.history().get(2).event().article());
+        assertEquals(1, new SubmissionLedger(profile).statistics().publishedPapers());
+    }
+
+    @Test void correctedExtensionAndResubmissionDoNotOverwriteALaterRoundOrConfirmItsDecision() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var a = attempt("p", "A");
+        ledger.open(a, delivery(SUBMITTED, 1, 0));
+        ledger.record(a.id(), withDeadline(MAJOR_REVISION, 1, 10));
+        var extension = withDeadline(EXTENSION, 2, 12);
+        ledger.record(a.id(), extension);
+        var corrected = withDeadline(EXTENSION, 2, 14);
+        assertEquals(corrected.deadline(), ledger.correct(a.id(), extension.id(), corrected, "letter").deadline());
+        var timezone = java.time.ZoneId.of("America/New_York");
+        var sameInstant = new Event(UUID.randomUUID(), EXTENSION, DATE.plusDays(3), null,
+                corrected.deadline().withZoneSameInstant(timezone), LETTER, null);
+        assertThrows(IllegalArgumentException.class, () -> ledger.record(a.id(), sameInstant));
+        var returned = delivery(RESUBMITTED, 2, 13);
+        assertNull(ledger.record(a.id(), returned).deadline());
+        var next = withDeadline(MINOR_REVISION, 15, 30);
+        ledger.record(a.id(), next);
+        var extended = withDeadline(EXTENSION, 16, 33);
+        var current = ledger.record(a.id(), extended);
+        assertThrows(IllegalArgumentException.class,
+                () -> ledger.correct(a.id(), returned.id(), delivery(RESUBMITTED, 3, 17), "out of order"));
+        assertEquals(current, ledger.timelines().getFirst());
+        var repaired = ledger.correct(a.id(), returned.id(), delivery(RESUBMITTED, 3, 13), "correct edition");
+        assertEquals(extended.deadline(), repaired.deadline());
+        assertEquals(1, repaired.resubmissions());
+        assertEquals(3, repaired.delivery().edition());
+        assertTrue(repaired.history().stream().anyMatch(change -> returned.equals(change.event())));
+        var finalReturn = ledger.record(a.id(), delivery(RESUBMITTED, 4, 32));
+        assertNull(finalReturn.deadline());
+        assertEquals(2, finalReturn.resubmissions());
+        var acceptance = response(ACCEPTED, 33);
+        ledger.record(a.id(), acceptance);
+        var unverified = new Evidence("unread", false);
+        ledger.correct(a.id(), acceptance.id(), Event.decision(UUID.randomUUID(), ACCEPTED,
+                DATE.plusDays(33), unverified), "incorrect letter");
+        ledger.record(a.id(), Event.decision(UUID.randomUUID(), PUBLISHED, DATE.plusDays(34), unverified));
+        var stats = new SubmissionLedger(profile).statistics();
+        assertEquals(0, stats.acceptedPapers());
+        assertEquals(0, stats.publishedPapers());
+        assertTrue(stats.acceptanceRate().isEmpty());
+    }
+
+    @Test void unknownDecisionDateCannotPrecedeTheLastKnownEventThroughItsDeadline() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var a = attempt("p", "A");
+        var initial = ledger.open(a, delivery(SUBMITTED, 1, 10));
+        assertThrows(IllegalArgumentException.class, () -> ledger.record(a.id(),
+                new Event(UUID.randomUUID(), MAJOR_REVISION, null, null, DATE.plusDays(9), LETTER, null)));
+        assertEquals(initial, ledger.timelines().getFirst());
+    }
+
+    @Test void evidenceConfirmationMustBeAnActualBoolean() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var a = attempt("p", "A");
+        ledger.open(a, delivery(SUBMITTED, 1, 0));
+        ledger.record(a.id(), Event.decision(UUID.randomUUID(), ACCEPTED, null, new Evidence("unread", false)));
+        Path archive = profile.resolve("submissions/ledger.json");
+        String original = Files.readString(archive);
+        for (String invalid : new String[]{"1", "\"true\""}) {
+            Files.writeString(archive, original.replace("\"confirmedByPlayer\":false", "\"confirmedByPlayer\":" + invalid));
+            assertThrows(IOException.class, ledger::statistics);
+        }
+    }
+
     @Test void twoControllersCannotLoseAManualUpdate() throws Exception {
         var a = attempt("paper", "A");
         var ledger = new SubmissionLedger(profile);

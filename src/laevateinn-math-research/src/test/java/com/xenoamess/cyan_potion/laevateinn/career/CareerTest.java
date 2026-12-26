@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.career;
 
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
@@ -65,7 +66,45 @@ class CareerTest {
         assertEquals(summary, new Career(profile).refresh(notebook, reviews));
         var switched = new Notebook(root, profile, root.resolve("other shelf"));
         assertEquals(1.0, new Career(profile).refresh(switched).affection());
-        assertTrue(new Career(root.resolve("other player")).completions().isEmpty());
+        var other = root.resolve("other player");
+        var sharedShelf = new Notebook(root, other);
+        assertTrue(Career.finished(sharedShelf.run(id).orElseThrow()));
+        var newPlayer = new Career(other).refresh(sharedShelf);
+        assertEquals(0.0, newPlayer.affection());
+        assertTrue(newPlayer.completions().isEmpty());
+        assertTrue(new Career(other).completions().isEmpty());
+    }
+
+    @Test
+    void aManualRevisionAfterReplayRequiresNewProofsEvenWithoutAnotherDispatch() throws Exception {
+        var profile = root.resolve("profile");
+        var notebook = new Notebook(root, profile);
+        String id = notebook.start(notebook.topics().add("Identity", "What is a + 0?").id(), "stable").id();
+        notebook.saveDraft(id, 0, "Identity", "For every natural a, a + 0 = a.");
+        String revision = LessonBook.revision(notebook.store(), id);
+        var run = notebook.run(id).orElseThrow();
+        for (int step = 1; step <= 4; step++) {
+            run = run.dispatch(revision, "rules");
+            var checks = new ArrayList<>(StepReport.required(step));
+            if (step == 3) checks.add(StepReport.Check.TARGET);
+            var receipts = checks.stream().map(check -> new StepReport.Receipt(check, revision, "session",
+                    "sha256:" + "%064x".formatted(check.ordinal()))).toList();
+            run = run.finish(run.pending().id(), new StepReport(revision, "Done", StepReport.Meaning.COMPLETE,
+                    "Done", List.of(), receipts));
+        }
+        notebook.saveRun(id, run);
+        var career = new Career(profile);
+        assertEquals(Set.of(id), career.refresh(notebook).localProofs());
+        var other = root.resolve("other player");
+        assertTrue(new Career(other).refresh(new Notebook(root, other)).localProofs().isEmpty());
+
+        notebook.saveDraft(id, 1, "Identity", "For every integer a, a + 0 = a.");
+        var revised = new Notebook(root, profile);
+        assertTrue(Evidence.hasLocalProofs(revised.run(id).orElseThrow()));
+        var summary = career.refresh(revised);
+        assertTrue(summary.localProofs().isEmpty());
+        assertFalse(summary.achievements().contains(LOCAL_PROOFS));
+        assertTrue(summary.unreadable().isEmpty());
     }
 
     @Test
@@ -79,6 +118,20 @@ class CareerTest {
         assertFalse(Career.finished(ResearchRun.start("p", 1).stop()));
         assertFalse(Career.finished(new ResearchRun("p", 10, 7, 1, 0, ResearchRun.Status.SHELVED,
                 ResearchRun.Hold.NONE, null, List.of(), List.of())));
+    }
+
+    @Test
+    void aSkipNeedsTheSettledFinalAttemptFromItsOwnGrant() {
+        var run = ResearchRun.start("p", 7, 1).dispatch("v", "rules");
+        var first = run.finish(run.pending().id(), StepReport.unverified("v", "Still open"));
+        var retry = first.extend().dispatch("v", "rules");
+        var skipped = retry.interrupted(retry.pending().id(), "Connection lost").recover().skip();
+        assertTrue(Career.finished(skipped));
+        assertEquals(Set.of(7), skipped.skipped());
+        var history = new ArrayList<>(first.history());
+        history.add(skipped.history().getLast());
+        assertFalse(Career.finished(new ResearchRun("p", 1, 7, 2, 1, ResearchRun.Status.SHELVED,
+                ResearchRun.Hold.NONE, null, skipped.gaps(), history)));
     }
 
     @Test
@@ -123,14 +176,21 @@ class CareerTest {
         assertEquals(draw.cards().getFirst().id(), summary.goldCardId());
         assertEquals(Set.of(GOLD_CARD), summary.achievements());
         assertEquals(0, summary.affection());
-        Files.writeString(Path.of(draw.report()), "| T1 | Another title | 100 | A |");
+        var report = Path.of(draw.report());
+        String checked = Files.readString(report);
+        Files.writeString(report, checked.replace("Section 1", "Unrelated source"));
+        assertTrue(career.refresh(notebook).goldCardId().isEmpty());
+        Files.writeString(report, checked.replace("| T1 | 5 |", "| T2 | 5 |"));
+        assertTrue(career.refresh(notebook).goldCardId().isEmpty());
+        Files.writeString(report, checked + checked);
+        assertTrue(career.refresh(notebook).goldCardId().isEmpty());
+        Files.writeString(report, "| T1 | Test &#124; fixture | 100 | A |");
         assertTrue(career.refresh(notebook).achievements().isEmpty());
     }
 
     @Test
     void localProofsRequireSameRevisionNonemptyIntersectionAndTrustedPair() {
-        var paired = List.of(new StepReport.Receipt(StepReport.Check.INVENTORY, "v", "session", "sha256:" + "1".repeat(64)),
-                new StepReport.Receipt(StepReport.Check.LOCAL_PROOFS, "v", "session", "sha256:" + "2".repeat(64)));
+        var paired = proofReceipts();
         var run = ResearchRun.start("p", 4).dispatch("v", "rules");
         assertTrue(Evidence.hasLocalProofs(run.finish(run.pending().id(), passed(paired))));
         var known = Set.of("a", "b");
@@ -144,6 +204,30 @@ class CareerTest {
         assertEquals(Set.of("pass"), stats.localProofs());
         assertEquals(Set.of(LOCAL_PROOFS), stats.achievements());
         assertEquals(0, stats.affection());
+    }
+
+    @Test
+    void aLaterRevisionOrSupersededPassCannotKeepTheLocalProofBadge() {
+        var pending = ResearchRun.start("p", 4, 1).dispatch("v", "rules").pause();
+        var late = pending.finish(pending.pending().id(), passed(proofReceipts()));
+        var revisedInstructions = late.instruct("new", "Check the changed statement");
+        assertFalse(Evidence.hasLocalProofs(revisedInstructions));
+        assertFalse(Evidence.hasLocalProofs(revisedInstructions.resume().skip()));
+
+        var review = late.resume().dispatch("v", "rules");
+        assertTrue(Evidence.hasLocalProofs(review));
+        var same = review.finish(review.pending().id(), StepReport.unverified("v", "Review"));
+        assertTrue(Evidence.hasLocalProofs(same.skip()));
+        var changed = review.finish(review.pending().id(), "v2", StepReport.unverified("v2", "Revision"));
+        assertFalse(Evidence.hasLocalProofs(changed.skip()));
+        assertFalse(Evidence.hasLocalProofs(late.resume().dispatch("v2", "rules")));
+        var stale = review.finish(review.pending().id(), "v2", StepReport.unverified("v", "Old review"));
+        assertFalse(Evidence.hasLocalProofs(stale));
+    }
+
+    private static List<StepReport.Receipt> proofReceipts() {
+        return List.of(new StepReport.Receipt(StepReport.Check.INVENTORY, "v", "session", "sha256:" + "1".repeat(64)),
+                new StepReport.Receipt(StepReport.Check.LOCAL_PROOFS, "v", "session", "sha256:" + "2".repeat(64)));
     }
 
     private static StepReport passed(List<StepReport.Receipt> receipts) {

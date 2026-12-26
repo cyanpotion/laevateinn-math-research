@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.career;
 
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -132,6 +134,11 @@ public final class Career {
         var proofs = new HashSet<String>();
         var completed = new HashSet<String>();
         ledger.read().forEach(entry -> completed.add(entry.paperId()));
+        // A collection can be shared. Only a paper linked to this player's original card earns credit.
+        var links = new HashMap<String, String>();
+        for (var card : notebook.topics().cards()) {
+            if (card.started()) links.put(card.id(), card.paperId());
+        }
         var seen = new HashSet<String>();
         for (Paper paper : notebook.store().list()) {
             String id = paper.id();
@@ -139,11 +146,19 @@ public final class Career {
             try {
                 var run = notebook.run(id).orElse(null);
                 if (run == null) continue;
-                if (Evidence.hasLocalProofs(run)) proofs.add(id);
-                if (!completed.contains(id) && finished(run)) {
-                    var origin = notebook.origin(id).orElseThrow(IOException::new);
+                var proof = Evidence.provedRevision(run);
+                boolean firstFinish = !completed.contains(id) && finished(run);
+                if (!firstFinish && proof.isEmpty()) continue;
+                var origin = notebook.origin(id).orElseThrow(IOException::new);
+                if (!id.equals(links.get(origin.id()))) continue;
+                if (firstFinish) {
                     observed.add(new Completion(id, targetId(origin.id(), run), paper.versions().size(),
                             LocalDate.now().toString(), run.skipped()));
+                }
+                // Editing a manuscript need not dispatch a new round. Verify the source on disk as well.
+                if (proof.isPresent() && !paper.versions().isEmpty()
+                        && proof.get().equals(LessonBook.revision(notebook.store(), id))) {
+                    proofs.add(id);
                 }
             } catch (IOException unreadablePaper) {
                 unreadable.add(id);
@@ -163,7 +178,18 @@ public final class Career {
         if (run.status() != ResearchRun.Status.SHELVED || run.step() != 7 || run.history().isEmpty()) return false;
         var last = run.history().getLast();
         if (last.step() != 7) return false;
-        if (last.action() == Action.SKIP) return run.used() == run.limit();
+        if (last.action() == Action.SKIP) {
+            if (run.used() != run.limit() || last.group() != run.group()) return false;
+            // A saved counter alone is insufficient. The last slot in this grant must have settled.
+            for (var event : run.history().reversed()) {
+                if (event.step() != 7 || event.group() != run.group()) return false;
+                if (event.report() == null && event.action() != Action.INTERRUPT) continue;
+                var attempt = event.attempt();
+                return attempt != null && attempt.step() == 7 && attempt.group() == run.group()
+                        && attempt.number() == run.limit();
+            }
+            return false;
+        }
         // A late pass may have waited for the player's explicit resume before shelving.
         for (var event : run.history().reversed()) {
             if (event.step() != 7) return false;
@@ -184,22 +210,39 @@ public final class Career {
             // Use the profile location, never a path supplied by a saved batch.
             Path report = topics.resolve(batch.id()).resolve("topic-review.md");
             if (!Files.isRegularFile(report, NOFOLLOW_LINKS) || !report.toRealPath().equals(report)) continue;
-            var titles = new HashSet<String>();
+            // review_topics.py emits a decision and a scored source row for each candidate.
+            // A title can recur in the batch. Join the two by candidate number before matching a card.
+            var decisions = new HashMap<String, String[]>();
+            var sources = new HashMap<String, String[]>();
+            var ambiguous = new HashSet<String>();
             try (var reader = Files.newBufferedReader(report)) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    if (!line.startsWith("| T")) continue;
-                    String[] columns = line.split(" \\| ", 5);
-                    if (columns.length == 5 && "A".equals(columns[3])) titles.add(columns[1]);
+                    if (!line.startsWith("| T") || !line.endsWith(" |")) continue;
+                    String[] cells = line.substring(2, line.length() - 2).split(" \\| ", -1);
+                    if (!cells[0].matches("T[1-9][0-9]*")) continue;
+                    if (cells.length != 7 && cells.length != 14) continue;
+                    var rows = cells.length == 7 ? decisions : sources;
+                    if (rows.putIfAbsent(cells[0], cells) != null) ambiguous.add(cells[0]);
                 }
             } catch (IOException damagedReport) {
                 continue;
             }
             for (var card : cards) {
-                String title = card.title().replace("|", "&#124;").replace("\r", "").replace("\n", "<br>");
-                if (titles.contains(title)) return card.id();
+                for (var decision : decisions.values()) {
+                    if (!"A".equals(decision[3]) || ambiguous.contains(decision[0])) continue;
+                    var source = sources.get(decision[0]);
+                    if (source != null && decision[1].equals(cell(card.title()))
+                            && decision[6].equals(cell(card.condition()))
+                            && source[12].equals(cell(card.source()))
+                            && source[13].equals(cell(card.evidence()))) return card.id();
+                }
             }
         }
         return "";
+    }
+
+    private static String cell(String field) {
+        return field.replace("|", "&#124;").replace("\r", "").replace("\n", "<br>");
     }
 }
