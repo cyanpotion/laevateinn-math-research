@@ -12,7 +12,7 @@
 | 博士的造型和表情 | [第二版标准角色图](docs/art/laevateinn-v02.png) |
 | 视觉小说、专业研究工作台、桌面悬浮窗与昼夜变化 | [游戏设计与交互](docs/design.md) |
 | 博士为何不肯扔掉初稿，她和导师还有哪道题没做完（含剧透） | [《两份证明》与《第七只信封》](docs/story.md) |
-| 设置权限、导入已有论文、直接改 LaTeX、查看失败档案 | [研究桌上的共同写作](docs/research-desk.md) |
+| 设置权限、导入已有论文、直接改 LaTeX、参加多智能体圆桌、查看失败档案 | [研究桌上的共同写作](docs/research-desk.md) |
 | 看书、取文件、搬家、恢复旧稿，以及每篇论文独立的本地 Git | [书架与本地论文库](docs/library.md) |
 | 为目标期刊生成投稿包、登记在投进展、自动返修与统计录用情况 | [投稿与返修](docs/submission.md) |
 | 预先填写自己的 Zenodo API Key，选好论文版本后一键公开预印本 | [Zenodo 发布](docs/zenodo.md) |
