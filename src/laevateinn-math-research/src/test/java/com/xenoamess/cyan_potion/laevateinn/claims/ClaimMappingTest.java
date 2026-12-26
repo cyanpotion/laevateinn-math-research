@@ -1,0 +1,72 @@
+package com.xenoamess.cyan_potion.laevateinn.claims;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ClaimMappingTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Path GAME = Path.of(".");
+    @TempDir Path directory;
+    private Notebook notebook;
+    private Path registered;
+
+    @BeforeEach void prepare() throws Exception {
+        notebook = new Notebook(directory, directory.resolve("profile"));
+        Path book = directory.resolve("researches/book");
+        var archive = Files.createDirectories(book.resolve("editions/v001")).resolve("main.tex");
+        Files.writeString(archive, "Private draft");
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(archive)));
+        Files.write(book.resolve("paper.json"), JSON.writeValueAsBytes(Map.of("schema", 1, "title", "Private",
+                "paper_id", "A", "versions", List.of(Map.of("number", 1, "sourceSha256", digest)))));
+        registered = Files.createDirectories(book.resolve("research")).resolve("claims.json");
+        Files.write(registered, JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript("A", 1, digest,
+                List.of(claim("C1", "Private.A"), claim("C2", "Private.B")))));
+    }
+
+    private static KnowledgeIndex.Claim claim(String id, String name) {
+        return new KnowledgeIndex.Claim(id, name, "graph", "Private claim", List.of(),
+                KnowledgeIndex.Status.UNCHECKED, "", List.of(), List.of("private p.1"),
+                new KnowledgeIndex.Evidence("private path", "author", "a".repeat(64)), List.of());
+    }
+
+    private static ClaimForm.Entry entry(String id, String name) {
+        return new ClaimForm.Entry(id, 1, "Private text", "", List.of(), "", name);
+    }
+
+    @Test void exactNamesDoNotCertifyProofOrRevealMaterial() throws Exception {
+        byte[] before = Files.readAllBytes(registered);
+        var report = ClaimMapping.report(notebook, "A", 1, GAME,
+                List.of(entry("C2", "Private.B"), entry("C1", "Private.A")));
+        assertTrue(report.contains("2 项编号"), report);
+        assertTrue(report.contains("仍需核对"));
+        assertFalse(report.contains("Private"));
+        assertArrayEquals(before, Files.readAllBytes(registered));
+    }
+
+    @Test void distinguishesMissingAndDifferentMappingsWithoutRevealingNames() {
+        String report = ClaimMapping.report(notebook, "A", 1, GAME,
+                List.of(entry("C2", "Private.A"), entry("C3", "")));
+        assertTrue(report.contains("声明名缺失或不同 1 项，仅本页有 1 项，仅登记表有 1 项"), report);
+        assertFalse(report.contains("Private"));
+    }
+
+    @Test void avoidsStaleEditionsAndHandlesMissingRulesOrStaleIndex() throws Exception {
+        assertTrue(ClaimMapping.report(notebook, "A", 2, GAME, List.of()).contains("仅登记最新版"));
+        assertTrue(ClaimMapping.report(notebook, "A", 1, directory, List.of()).contains("公共研究规范"));
+        Files.writeString(registered, Files.readString(registered).replace("\"edition\":1", "\"edition\":2"));
+        assertTrue(ClaimMapping.report(notebook, "A", 1, GAME, List.of()).contains("尚无可用的同版登记"));
+    }
+}
