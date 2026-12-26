@@ -1,0 +1,181 @@
+"""All mutable inputs live in synthetic, independent temporary checkouts."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import sync_public_rules as sync
+
+
+PRIVATE = "SYNTHETIC-PRIVATE-RESEARCH"
+GUIDE = "docs/research/TOPIC_REVIEW.md"
+
+
+class SyncRulesTest(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root / PRIVATE
+        self.public = self.root / "public"
+        self.baseline = self.root / "reviewed.json"
+        self.policy = json.loads((sync.PUBLIC / sync.POLICY).read_text(encoding="utf-8"))
+        for tree in (self.source, self.public):
+            for name in sync.FILES:
+                path = tree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"synthetic rule")
+            (tree / sync.POLICY).write_text(json.dumps(self.policy), encoding="utf-8")
+
+    def invoke(self, *options, expected=0):
+        args = ["--source", str(self.source), "--public", str(self.public), *map(str, options)]
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            result = sync.main(args)
+        self.assertNotIn(PRIVATE, out.getvalue())
+        self.assertNotIn(str(self.root), out.getvalue())
+        self.assertEqual(expected, result, out.getvalue())
+        return out.getvalue()
+
+    def change_weights(self):
+        weights = self.policy["composite"][2]["weights"]
+        weights.update(novelty=50.1, depth=49.9)
+        (self.source / sync.POLICY).write_text(json.dumps(self.policy), encoding="utf-8")
+
+    def preview(self):
+        self.change_weights()
+        report = self.invoke(expected=1)
+        self.assertIn("contribution.novelty  55 -> 50.1", report)
+        return report.split("--apply-weights ")[1].strip()
+
+    def test_paths_are_fixed_even_with_upstream_instructions_and_new_projects(self):
+        for name in ("rules.json", "AGENTS.md", "MEMORY.md", "papers/INDEX.md",
+                     "docs/research/Research_Scouting_Index.md", "docs/research/AUTHOR_PROFILE.md",
+                     "docs/research/acknowledgments.tex", "templates/author-card.example.json",
+                     "papers/private/manuscript.tex", "docs/research/scouting/secret/candidates.tsv"):
+            path = self.source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"common": ["../" + PRIVATE]}), encoding="utf-8")
+        with patch.object(sync, "read_file", wraps=sync.read_file) as reads:
+            self.invoke()
+            paths = {args[0].relative_to(self.source).as_posix() for (args, _) in reads.call_args_list
+                     if args[0].is_relative_to(self.source)}
+        self.assertEqual(paths, set(sync.FILES))
+        self.assertFalse(any("papers/" in name or "AUTHOR" in name or "Index" in name for name in paths))
+        self.assertFalse((self.public / "papers").exists())
+
+    def test_baseline_distinguishes_both_directions_and_existing_adaptations(self):
+        (self.source / GUIDE).write_text(PRIVATE, encoding="utf-8")
+        self.invoke(expected=1)
+        snapshot = self.invoke("--snapshot")
+        self.baseline.write_text(snapshot, encoding="utf-8")
+        self.invoke("--baseline", self.baseline)
+        (self.source / GUIDE).write_text(PRIVATE + " revised", encoding="utf-8")
+        (self.public / "analysis/review_topics.py").write_bytes(b"adapted")
+        report = self.invoke("--baseline", self.baseline, expected=1)
+        self.assertEqual(snapshot, self.baseline.read_text(encoding="utf-8"))
+        self.assertRegex(report, r"source\s+docs/research/TOPIC_REVIEW.md")
+        self.assertRegex(report, r"public\s+analysis/review_topics.py")
+        (self.public / GUIDE).write_bytes(b"another adaptation")
+        self.assertIn("source+public", self.invoke("--baseline", self.baseline, expected=1))
+
+    def test_explicit_apply_changes_only_public_weights(self):
+        (self.source / GUIDE).write_text(PRIVATE, encoding="utf-8")
+        script = "analysis/review_topics.py"
+        (self.source / script).write_text(f"raise RuntimeError('{PRIVATE}')", encoding="utf-8")
+        original = (self.public / sync.POLICY).read_bytes()
+        token = self.preview()
+        self.assertEqual(original, (self.public / sync.POLICY).read_bytes())
+        source_files = {name: (self.source / name).read_bytes() for name in sync.FILES}
+        self.invoke("--apply-weights", token)
+        self.assertEqual(json.loads((self.public / sync.POLICY).read_bytes()), self.policy)
+        self.assertEqual(source_files, {name: (self.source / name).read_bytes() for name in sync.FILES})
+        self.assertEqual((self.public / GUIDE).read_bytes(), b"synthetic rule")
+        self.assertEqual((self.public / script).read_bytes(), b"synthetic rule")
+        self.invoke("--apply-weights", token, expected=2)
+
+    def test_never_transfer_extra_private_fields_or_text_inside_the_policy(self):
+        original = (self.public / sync.POLICY).read_bytes()
+        for field in ("description_zh", "author", "paper_titles"):
+            with self.subTest(field=field):
+                self.policy = json.loads(original)
+                self.policy["foundation"][0][field] = PRIVATE
+                self.change_weights()
+                self.assertNotIn("--apply-weights", self.invoke(expected=1))
+                self.invoke("--apply-weights", "no", expected=2)
+                self.assertEqual(original, (self.public / sync.POLICY).read_bytes())
+
+    def test_reject_stale_or_forged_approval(self):
+        original = (self.public / sync.POLICY).read_bytes()
+        token = self.preview()
+        self.invoke("--apply-weights", "wrong", expected=2)
+        (self.source / GUIDE).write_text(PRIVATE, encoding="utf-8")
+        self.invoke("--apply-weights", token, expected=2)
+        token = self.preview()
+        (self.public / GUIDE).write_bytes(b"new public revision")
+        self.invoke("--apply-weights", token, expected=2)
+        self.assertEqual(original, (self.public / sync.POLICY).read_bytes())
+
+    def test_no_staged_file_or_target_change_after_replace_failure(self):
+        token = self.preview()
+        path = self.public / sync.POLICY
+        before = path.read_bytes()
+        names = set(path.parent.iterdir())
+        with patch.object(sync.os, "replace", side_effect=OSError(PRIVATE)):
+            self.invoke("--apply-weights", token, expected=2)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(set(path.parent.iterdir()), names)
+
+    def test_reject_invalid_policy_and_baseline_without_echoing_parser_errors(self):
+        snapshot = json.loads(self.invoke("--snapshot"))
+        snapshot[PRIVATE] = ["invalid"]
+        self.baseline.write_text(json.dumps(snapshot), encoding="utf-8")
+        self.invoke("--baseline", self.baseline, expected=2)
+        self.invoke("--baseline", self.source / GUIDE, expected=2)
+        for bad in (PRIVATE, '{"key":1,"key":2}', json.dumps(self.policy).replace('"novelty": 55', '"novelty": 0'),
+                    json.dumps(self.policy).replace("verified_contribution", PRIVATE)):
+            (self.source / sync.POLICY).write_text(bad, encoding="utf-8")
+            self.assertIn(sync.POLICY, self.invoke("--snapshot", expected=2))
+
+    def test_reject_overlapping_roots_traversal_missing_and_oversize_files(self):
+        self.invoke("--public", self.source, expected=2)
+        self.invoke("--public", self.source / "analysis", expected=2)
+        self.invoke("--source", self.source / "analysis" / "..", expected=2)
+        path = self.source / GUIDE
+        path.unlink()
+        self.assertIn(GUIDE, self.invoke(expected=2))
+        path.write_bytes(b"x" * (sync.MAX_BYTES + 1))
+        self.assertIn(GUIDE, self.invoke(expected=2))
+
+    def test_reject_hard_links_in_either_tree(self):
+        secret = self.root / "private.txt"
+        secret.write_bytes(PRIVATE.encode())
+        for tree in (self.public, self.source):
+            path = tree / GUIDE
+            path.unlink()
+            os.link(secret, path)
+            self.assertIn(GUIDE, self.invoke(expected=2))
+            path.unlink()
+            path.write_bytes(b"safe")
+
+    def test_reject_directory_links(self):
+        path = self.source / "analysis"
+        real = self.root / "private"
+        path.rename(real)
+        try:
+            path.symlink_to(real, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            import _winapi
+            _winapi.CreateJunction(str(real), str(path))
+        self.invoke(expected=2)
+
+
+if __name__ == "__main__":
+    unittest.main()
