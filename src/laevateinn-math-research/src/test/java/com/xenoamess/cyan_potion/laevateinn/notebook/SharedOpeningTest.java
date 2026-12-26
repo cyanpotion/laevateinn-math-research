@@ -46,8 +46,9 @@ class SharedOpeningTest {
         var card = book.topics().add("Leaf counts", "How many leaves does a star have?");
         Path pool = profile.resolve("topics/pool.json");
         byte[] beforeLink = Files.readAllBytes(pool);
-        var opened = book.start(card.id(), "");
+        var opened = book.start(card.id(), "", 17);
         var run = book.run(opened.id()).orElseThrow().instruct("keep", "Use finite stars.");
+        assertEquals(17, run.limit());
         book.saveRun(opened.id(), run);
         Files.write(pool, beforeLink);
         var resumed = new Notebook(root, profile);

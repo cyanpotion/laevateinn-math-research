@@ -159,8 +159,14 @@ public final class Notebook {
 
     /** Open step one, or resume the linked paper. A floating Lean choice stays unresolved offline. */
     public synchronized Paper start(String cardId, String leanVersion) throws IOException {
+        return start(cardId, leanVersion, 10);
+    }
+
+    /** The group limit belongs to the first saved run, even if linking the card was interrupted. */
+    public synchronized Paper start(String cardId, String leanVersion, int limit) throws IOException {
+        if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
         Card card = openingCard(cardId);
-        if (card.started()) return openCard(card, leanVersion);
+        if (card.started()) return openCard(card, leanVersion, limit);
         // Serialize the final duplicate check through the first committed workflow, across profiles
         // and processes. Reopening an already linked paper needs no writable collection lock.
         Files.createDirectories(collection);
@@ -171,7 +177,7 @@ public final class Notebook {
                 if (!lock.isValid() || !shelf.equals(collection.toRealPath())) {
                     throw new IOException("论文集合已变化，请重新打开后再试");
                 }
-                return openCard(openingCard(cardId), leanVersion);
+                return openCard(openingCard(cardId), leanVersion, limit);
             }
         }
     }
@@ -185,7 +191,7 @@ public final class Notebook {
         return card;
     }
 
-    private Paper openCard(Card card, String leanVersion) throws IOException {
+    private Paper openCard(Card card, String leanVersion, int limit) throws IOException {
         String cardId = card.id();
         // A retry between creating the repository and linking the profile must find the same paper.
         String id = card.started() ? card.paperId()
@@ -209,7 +215,7 @@ public final class Notebook {
                 // A second window can pin this same card before the workflow is linked.
                 LeanToolchains.pinPending(store, id, choice, offline);
             }
-            write(new State(id, false, card, ResearchRun.start(id, 1)), Optional.empty());
+            write(new State(id, false, card, ResearchRun.start(id, 1, limit)), Optional.empty());
         }
         if (!card.started()) {
             topics.markStarted(cardId, id);

@@ -26,6 +26,32 @@ class NotebookTest {
     }
 
     @Test
+    void firstOpeningSetsTheLimitForThisPaperOnly() throws Exception {
+        var desk = open();
+        var card = desk.topics().add("Stars", "How many edges does a star have?");
+        for (int invalid : new int[]{0, -1}) {
+            assertThrows(IllegalArgumentException.class, () -> desk.start(card.id(), null, invalid));
+        }
+        assertFalse(desk.topics().cards().getFirst().started());
+        assertTrue(desk.store().list().isEmpty());
+
+        String id = desk.start(card.id(), null, 1).id();
+        var run = ResearchRun.start(id, 1, 1);
+        assertEquals(run, desk.run(id).orElseThrow());
+        var draft = desk.saveDraft(id, "Star graphs", "Count edges at the central vertex.");
+        var pending = run.dispatch("rev1", "rules1");
+        desk.saveRun(id, pending);
+
+        var restored = open();
+        assertEquals(draft, restored.start(card.id(), "", 25));
+        assertEquals(draft, restored.start(card.id(), ""));
+        assertEquals(pending, restored.run(id).orElseThrow());
+        var second = restored.topics().add("Cycles", "When is a cycle bipartite?");
+        String other = restored.start(second.id(), "").id();
+        assertEquals(10, restored.run(other).orElseThrow().limit());
+    }
+
+    @Test
     void reopeningKeepsOriginalQuestionPinAndPendingRun() throws Exception {
         var desk = open();
         var card = desk.topics().add("树", "How many leaves?", "Notebook #1");
