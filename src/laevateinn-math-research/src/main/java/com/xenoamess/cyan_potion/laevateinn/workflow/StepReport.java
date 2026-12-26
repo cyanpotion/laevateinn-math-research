@@ -182,6 +182,11 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
                 && directSpeech.contains(support);
     }
 
+    /** An independent review can veto completion even though it cannot issue local receipts. */
+    public boolean positiveConclusion(int step) {
+        return meaning == Meaning.COMPLETE && unresolved.isEmpty() && hasQuote() && completionConflict(step) == null;
+    }
+
     /** Return actionable gaps for the next dispatch. Empty only when both gates pass. */
     public List<String> gaps(int step) {
         var gaps = new ArrayList<>(unresolved);

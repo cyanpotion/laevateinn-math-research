@@ -1,0 +1,378 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Offline scheduling and persistence. Stages 1-6 isolate the verifier contracts with synthetic checks. */
+@Timeout(180)
+final class ResearchPilotFlowTest {
+    private static final String TITLE = "Trees";
+    private static final String BODY = "A singleton tree has no edges.";
+    private static final String QUESTION = "How many edges does a finite tree have?";
+    private static final String STEER = "请先核对退化情形。";
+    private static final Path PUBLIC = Path.of("math_research_public");
+    private static final Set<String> FILES = new HashSet<>();
+    private static final String BLOCKED = """
+            {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
+            """;
+    @TempDir Path home;
+    private Path profile;
+    private Notebook notebook;
+    private String id;
+    private String revision;
+    private final List<Meaning> applied = new ArrayList<>();
+
+    @BeforeAll static void dependencies() throws IOException {
+        var loader = new RuleLoader(PUBLIC);
+        for (int step = 1; step <= 7; step++) {
+            FILES.addAll(loader.snapshot(step, RuleLoader.Role.COORDINATOR).paths());
+        }
+    }
+
+    @BeforeEach void prepare() throws IOException {
+        Path rules = home.resolve("math_research_public");
+        for (var name : FILES) {
+            Files.createDirectories(rules.resolve(name).getParent());
+            Files.copy(PUBLIC.resolve(name), rules.resolve(name));
+        }
+        profile = home.resolve("profile");
+        notebook = new Notebook(home, profile);
+        var paper = notebook.start(notebook.topics().add("Tree boundaries", QUESTION).id(), "");
+        assertTrue(Files.isDirectory(paper.directory().resolve(".git")));
+        id = paper.id();
+        notebook.saveDraft(id, 0, TITLE, BODY);
+        revision = Stage.revisionOf(notebook, id);
+    }
+
+    private ResearchPilot pilot(Consumer<ResearchPilot.Progress> progress) {
+        var stages = new HashMap<Integer, Stage>();
+        for (int step = 1; step <= 6; step++) stages.put(step, new SyntheticStage());
+        stages.put(7, new LessonsStage());
+        return new ResearchPilot(notebook, home, profile, 1, stages, progress);
+    }
+
+    private final class SyntheticStage implements Stage {
+        @Override public String format(boolean independent) {
+            return independent ? "data 中提供独立意见。" : "data 中提供本轮材料。";
+        }
+
+        @Override public String context(Context context) { return "主任务专用资料"; }
+
+        @Override public Evidence apply(Context context, Answer main, Answer blind) throws IOException {
+            context.ensureCurrent();
+            applied.add(main.meaning());
+            if (main.meaning() != Meaning.COMPLETE) return Evidence.missing(context, "待核对");
+            int step = context.run().step();
+            if (step == 5 || step == 6) {
+                assertNotNull(blind);
+                assertTrue(blind.blindReadOnly());
+                assertNotEquals(main.requestId(), blind.requestId());
+                assertEquals(blind.requestId(), blind.data().path("study").textValue());
+            } else assertNull(blind);
+            var checks = new HashSet<>(StepReport.required(step));
+            if (step == 3) checks.add(Check.TARGET);
+            var receipts = checks.stream().map(check -> {
+                String source = check == Check.REVIEW || check == Check.BLIND ? blind.requestId() : main.requestId();
+                return new Receipt(check, context.revision(), source, "fixture/" + source + "/" + check);
+            }).toList();
+            return new Evidence(context.revision(), receipts, List.of());
+        }
+    }
+
+    private class LocalChannel implements ResearchPilot.Channel {
+        final Set<UUID> requests = new HashSet<>();
+        final List<Integer> main = new ArrayList<>(), blind = new ArrayList<>();
+        final List<String> steering = new ArrayList<>();
+        volatile boolean valid = true;
+        boolean closed;
+        private UUID lastReviewer;
+
+        @Override public boolean valid() { return valid && !closed; }
+        @Override public void close() { closed = true; }
+        @Override public void steer(String text) { steering.add(text); }
+
+        @Override public String send(UUID request, Message message, boolean search, boolean independent)
+                throws IOException {
+            assertTrue(requests.add(request));
+            var persisted = notebook.run(id).orElseThrow();
+            assertEquals(Status.PENDING, persisted.status());
+            int step = persisted.step();
+            if (independent) {
+                blind.add(step);
+                assertEquals(step == 6, search);
+                assertEquals(TITLE + "\n" + BODY, message.input());
+                for (String hidden : List.of(QUESTION, STEER, "主任务专用资料", id)) {
+                    assertFalse(message.instructions().contains(hidden));
+                }
+                lastReviewer = request;
+                return review(step, request);
+            }
+            main.add(step);
+            assertEquals(step <= 3 || step == 6, search);
+            if (step == 5 || step == 6) {
+                assertNotNull(lastReviewer);
+                assertTrue(message.input().contains(lastReviewer.toString()));
+                lastReviewer = null;
+            }
+            return answer(step, message);
+        }
+
+        String review(int step, UUID request) {
+            return completed("{\"study\":\"" + request + "\"}");
+        }
+
+        String answer(int step, Message message) throws IOException {
+            if (step != 7) return completed("{}");
+            var binding = Pattern.compile("经验绑定码 ([0-9a-f-]{36})").matcher(message.input());
+            assertTrue(binding.find());
+            return completed("""
+                    {"binding":"%s","anchor":"%s","judgment":"起初认为所有树都有边。",
+                     "discovery":"单顶点树没有边，原说法缺少条件。","scope":"允许只有一个顶点的有限树。",
+                     "nextCheck":"先检查只有一个顶点的边界情形。"}
+                    """.formatted(binding.group(1), BODY));
+        }
+    }
+
+    private static String completed(String data) {
+        return """
+                {"status":"COMPLETE","summary":"本轮核对完成。","quote":"核对完成。","gaps":[],"data":%s}
+                """.formatted(data);
+    }
+
+    private ResearchRun run(ResearchPilot pilot, LocalChannel channel) throws Exception {
+        var result = pilot.start(notebook.run(id).orElseThrow(), 70, revision, channel)
+                .toCompletableFuture().get(150, TimeUnit.SECONDS);
+        assertFalse(pilot.active(id));
+        assertTrue(channel.closed);
+        assertEquals(result, new Notebook(home, profile).run(id).orElseThrow());
+        return result;
+    }
+
+    @Test void sevenStepsUseTwoDistinctReviewRoundsAndBlindInputsThenWriteTheActualLesson() throws Exception {
+        try (var pilot = pilot(ignored -> { })) {
+            pilot.instruct(id, STEER);
+            var channel = new LocalChannel();
+            var result = run(pilot, channel);
+            assertEquals(Status.SHELVED, result.status(), result.gaps()::toString);
+            assertEquals(List.of(1, 2, 3, 4, 5, 5, 6, 7), channel.main);
+            assertEquals(List.of(5, 5, 6), channel.blind);
+            assertEquals(8, result.total());
+            assertEquals(11, channel.requests.size());
+            assertEquals(7, result.history().stream().filter(e -> e.action() == Action.PASS).count());
+            var lesson = new LessonBook(home).inspect(notebook.store(), id, 1);
+            assertEquals(1, lesson.lessons().size());
+            assertTrue(lesson.indexed() && lesson.checklistReady());
+        }
+    }
+
+    @Test void neitherRoleCanOverruleAnUnfinishedConclusionEvenWithAllLocalChecks() throws Exception {
+        var channel = new LocalChannel() {
+            @Override String review(int step, UUID request) {
+                String result = super.review(step, request);
+                if (step != 5) return result;
+                return switch (blind.size()) {
+                    // A clean first opinion establishes the prior review, so subsequent vetoes
+                    // cannot be attributed to the two-round minimum.
+                    case 2 -> result.replace("本轮核对完成。", "本轮核对完成。仍有一条建设性意见。");
+                    case 3 -> result.replace("\"gaps\":[]", "\"gaps\":[\"补充单顶点反例\"]");
+                    case 4 -> result.replace("\"COMPLETE\"", "\"INCOMPLETE\"");
+                    default -> result;
+                };
+            }
+
+            @Override String answer(int step, Message message) throws IOException {
+                if (step == 5 && blind.size() == 5) {
+                    return completed("{}").replace("本轮核对完成。", "本轮核对完成。修订稿尚未完成。");
+                }
+                if (step == 6) return BLOCKED;
+                return super.answer(step, message);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var result = run(pilot, channel);
+            var reviews = result.history().stream().filter(e -> e.step() == 5 && e.report() != null).toList();
+            assertEquals(List.of(Action.RETRY, Action.RETRY, Action.RETRY, Action.RETRY, Action.RETRY, Action.PASS),
+                    reviews.stream().map(ResearchRun.Event::action).toList());
+            for (var review : reviews) {
+                assertEquals(Meaning.COMPLETE, review.report().meaning());
+                assertEquals(StepReport.required(5).size(), review.report().receipts().size());
+            }
+            assertTrue(reviews.getFirst().report().positiveConclusion(5));
+            for (var rejected : reviews.subList(1, 4)) {
+                assertFalse(rejected.report().positiveConclusion(5));
+                assertTrue(rejected.report().unresolved().stream().anyMatch(gap -> gap.contains("独立复核")));
+            }
+            var unfinished = reviews.get(4).report();
+            assertTrue(unfinished.unresolved().isEmpty());
+            assertFalse(unfinished.positiveConclusion(5));
+            assertTrue(reviews.getLast().report().positiveConclusion(5));
+            assertEquals(6, result.step());
+            assertEquals(Status.BLOCKED, result.status());
+        }
+    }
+
+    @Test void acceptedBlindReviewConsumesTheLastSlotOnceIfTheCoordinatorIsRejected() throws Exception {
+        // Start with nine recorded unsuccessful audits. Exercise the final pair through the real scheduler.
+        String rules = new RuleLoader(home.resolve("math_research_public"))
+                .snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+        var audit = ResearchRun.start(id, 6);
+        for (int i = 1; i < audit.limit(); i++) {
+            audit = audit.dispatch(revision, rules);
+            audit = audit.finish(audit.pending().id(), StepReport.unverified(revision, "缺独立复核。"));
+        }
+        notebook.saveRun(id, audit);
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) throws IOException {
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var stopped = run(pilot, channel);
+            assertEquals(List.of(6), channel.blind);
+            assertEquals(List.of(6), channel.main);
+            assertEquals(Action.INTERRUPT, stopped.history().getLast().action());
+            assertEquals(Status.BLOCKED, stopped.status());
+            assertEquals(10, stopped.total());
+            assertTrue(applied.isEmpty());
+        }
+        notebook = new Notebook(home, profile);
+        try (var pilot = pilot(ignored -> { })) {
+            var limit = pilot.change(id, ResearchRun::recover);
+            assertEquals(Status.LIMIT, limit.status());
+            assertEquals(10, limit.used());
+            var next = new LocalChannel() {
+                @Override String answer(int step, Message message) { return BLOCKED; }
+            };
+            assertThrows(IOException.class, () -> pilot.start(limit, 70, revision, next));
+            assertTrue(next.requests.isEmpty());
+            pilot.change(id, ResearchRun::extend);
+            var resumed = run(pilot, next);
+            assertEquals(List.of(6), next.blind);
+            assertEquals(List.of(6), next.main);
+            assertTrue(next.requests.stream().noneMatch(channel.requests::contains));
+            assertEquals(2, resumed.group());
+            assertEquals(1, resumed.used());
+            assertEquals(11, resumed.total());
+        }
+    }
+
+    @Test void earlyStopsConsumeExactlyOneGroupAndOnlyAnExplicitExtensionAllowsAnotherRequest() throws Exception {
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) {
+                if (main.size() > 1) assertTrue(message.input().contains("验收未通过"));
+                return """
+                        {"status":"INCOMPLETE","summary":"仅有提纲。","quote":"仅有提纲。","gaps":["未写正文"],"data":{}}
+                        """;
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var limit = run(pilot, channel);
+            assertEquals(Status.LIMIT, limit.status());
+            assertEquals(10, channel.requests.size());
+            assertEquals(10, limit.used());
+            assertEquals(1, limit.step());
+        }
+        try (var reopened = pilot(ignored -> { })) {
+            var next = new LocalChannel() {
+                @Override String answer(int step, Message message) { return BLOCKED; }
+            };
+            assertThrows(IOException.class, () -> reopened.start(notebook.run(id).orElseThrow(), 70, revision, next));
+            assertTrue(next.requests.isEmpty());
+            reopened.change(id, ResearchRun::extend);
+            var result = run(reopened, next);
+            assertEquals(Status.BLOCKED, result.status());
+            assertEquals(2, result.group());
+            assertEquals(1, result.used());
+            assertEquals(11, result.total());
+        }
+    }
+
+    @Test void aSameRevisionInstructionQuarantinesTheInFlightAnswerBeforeAnyStageEdit() throws Exception {
+        try (var pilot = pilot(ignored -> { })) {
+            var channel = new LocalChannel() {
+                @Override String answer(int step, Message message) throws IOException {
+                    if (main.size() == 1) {
+                        pilot.instruct(id, STEER);
+                        return completed("{}");
+                    }
+                    assertTrue(message.input().contains(STEER));
+                    assertTrue(message.input().contains("旧提案已隔离"));
+                    return BLOCKED;
+                }
+            };
+            var result = run(pilot, channel);
+            assertEquals(List.of(STEER), channel.steering);
+            assertEquals(List.of(Meaning.BLOCKED), applied);
+            assertEquals(1, result.history().stream().filter(e -> e.action() == Action.QUARANTINE).count());
+            assertEquals(List.of(1, 1), channel.main);
+            assertEquals(revision, Stage.revisionOf(notebook, id));
+        }
+    }
+
+    @Test void changedAccountAtSendBoundaryNeverReceivesThePaper() throws Exception {
+        var channel = new LocalChannel();
+        try (var pilot = pilot(progress -> {
+            if (progress.activity().equals("研究与公开检索")) channel.valid = false;
+        })) {
+            var result = run(pilot, channel);
+            assertFalse(channel.valid);
+            assertTrue(channel.requests.isEmpty());
+            assertEquals(Status.BLOCKED, result.status());
+            assertEquals(0, result.total());
+            assertTrue(applied.isEmpty());
+        }
+    }
+
+    @Test void unknownDeliveryIsNotReplayedAfterRestartOrChargedAsACompletedReply() throws Exception {
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) throws IOException {
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.UNKNOWN);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var result = run(pilot, channel);
+            assertEquals(Status.UNKNOWN, result.status());
+            assertNotNull(result.pending());
+            assertEquals(0, result.total());
+            assertEquals(1, channel.requests.size());
+            assertTrue(applied.isEmpty());
+        }
+        notebook = new Notebook(home, profile);
+        try (var reopened = pilot(ignored -> { })) {
+            var checkpoint = notebook.run(id).orElseThrow();
+            var retry = new LocalChannel();
+            assertThrows(IOException.class, () -> reopened.start(checkpoint, 70, revision, retry));
+            assertTrue(retry.requests.isEmpty());
+            assertEquals(checkpoint, notebook.run(id).orElseThrow());
+        }
+    }
+}
