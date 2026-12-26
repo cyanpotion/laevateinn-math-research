@@ -95,6 +95,10 @@ class CareerTest {
         notebook.saveRun(id, run);
         var career = new Career(profile);
         assertEquals(Set.of(id), career.refresh(notebook).localProofs());
+        var stale = new Evidence(List.of(), Map.of(id, new Evidence.Replay("other edition", null)));
+        assertEquals(Set.of(id), career.refresh(notebook, stale).localProofs());
+        var failed = new Evidence(List.of(), Map.of(id, new Evidence.Replay(revision, null)));
+        assertTrue(career.refresh(notebook, failed).localProofs().isEmpty());
         var other = root.resolve("other player");
         assertTrue(new Career(other).refresh(new Notebook(root, other)).localProofs().isEmpty());
 
@@ -105,6 +109,39 @@ class CareerTest {
         assertTrue(summary.localProofs().isEmpty());
         assertFalse(summary.achievements().contains(LOCAL_PROOFS));
         assertTrue(summary.unreadable().isEmpty());
+    }
+
+    @Test
+    void suppliedReplayMustBelongToThisProfileAndTheCurrentSavedRevision() throws Exception {
+        var profile = root.resolve("profile");
+        var notebook = new Notebook(root, profile);
+        var career = new Career(profile);
+        String id = notebook.start(notebook.topics().add("Identity", "Question?").id(), "stable").id();
+        notebook.saveDraft(id, 0, "Identity", "For every natural a, a + 0 = a.");
+        String revision = LessonBook.revision(notebook.store(), id);
+        var replay = proofReplay(revision);
+        var supplied = new Evidence(List.of(), Map.of(id, replay, "absent", replay));
+        assertEquals(Set.of(id), career.refresh(notebook, supplied).localProofs());
+        var other = root.resolve("other player");
+        assertTrue(new Career(other).refresh(new Notebook(root, other), supplied).localProofs().isEmpty());
+
+        notebook.saveDraft(id, 1, "Identity", "For every integer a, a + 0 = a.");
+        var edited = career.refresh(notebook, supplied);
+        assertTrue(edited.localProofs().isEmpty());
+        assertFalse(edited.achievements().contains(LOCAL_PROOFS));
+        assertTrue(edited.unreadable().isEmpty());
+        var current = proofReplay(LessonBook.revision(notebook.store(), id));
+        var refreshed = career.refresh(notebook, new Evidence(List.of(), Map.of(id, current)));
+        assertEquals(Set.of(id), refreshed.localProofs());
+        assertEquals(0, refreshed.affection());
+    }
+
+    private static Evidence.Replay proofReplay(String revision) {
+        var receipts = proofReceipts().stream().map(r ->
+                new StepReport.Receipt(r.check(), revision, r.source(), r.location())).toList();
+        var known = Set.of("identity");
+        return new Evidence.Replay(revision,
+                new Formalization.Result(true, known, known, known, known, List.of(), receipts));
     }
 
     @Test
@@ -232,6 +269,73 @@ class CareerTest {
 
     private static StepReport passed(List<StepReport.Receipt> receipts) {
         return new StepReport("v", "Done", StepReport.Meaning.COMPLETE, "Done", List.of(), receipts);
+    }
+
+    @Test
+    void anUndatedDecisionCannotPrecedeAFutureSubmissionAndCorrectionsRecountDistinctPapers() throws Exception {
+        var notebook = new Notebook(root, root);
+        var career = new Career(root);
+        var ledger = new SubmissionLedger(root);
+        var receipt = new SubmissionLedger.Evidence("verified", true);
+        var past = ZonedDateTime.parse("2025-03-01T11:00:00Z");
+        var future = ZonedDateTime.now().plusYears(1);
+        var delivery = new SubmissionLedger.Delivery(1, "", "");
+        var attempts = new ArrayList<UUID>();
+        var decisions = new ArrayList<UUID>();
+        for (String paper : List.of("p", "q", "future")) {
+            var id = UUID.randomUUID();
+            attempts.add(id);
+            var accepted = SubmissionLedger.Event.decision(UUID.randomUUID(), Type.ACCEPTED, null, receipt);
+            decisions.add(accepted.id());
+            ledger.open(new SubmissionLedger.Registration(id, paper, "J" + attempts.size(), "Article"),
+                    new SubmissionLedger.Event(UUID.randomUUID(), Type.SUBMITTED,
+                            paper.equals("future") ? future : past, delivery, null, receipt, null));
+            ledger.record(id, accepted);
+            ledger.record(id, accepted);
+        }
+        assertEquals(Set.of("p", "q"), career.refresh(notebook).accepted());
+        for (int i = 0; i < 2; i++) {
+            ledger.correct(attempts.get(i), decisions.get(i), SubmissionLedger.Event.decision(
+                    UUID.randomUUID(), Type.WITHDRAWN, past, receipt), "Correct decision");
+            var summary = career.refresh(notebook);
+            assertEquals(i == 0 ? Set.of("q") : Set.of(), summary.accepted());
+            assertEquals(i == 0, summary.achievements().contains(ACCEPTED));
+            assertEquals(0, summary.affection());
+        }
+    }
+
+    @Test
+    void transferKeepsThePreviousJournalDateUntilItsEffectiveDecisionIsCorrected() throws Exception {
+        var notebook = new Notebook(root, root);
+        var career = new Career(root);
+        var ledger = new SubmissionLedger(root);
+        var receipt = new SubmissionLedger.Evidence("verified", true);
+        var sent = ZonedDateTime.parse("2025-01-01T09:00:00Z");
+        var future = ZonedDateTime.now().plusYears(1);
+        var delivery = new SubmissionLedger.Delivery(1, "", "");
+        UUID first = UUID.randomUUID(), next = UUID.randomUUID();
+        ledger.open(new SubmissionLedger.Registration(first, "p", "First", "Article"),
+                new SubmissionLedger.Event(UUID.randomUUID(), Type.SUBMITTED, sent, delivery, null, receipt, null));
+        var rejected = SubmissionLedger.Event.decision(UUID.randomUUID(), Type.REJECTED, future, receipt);
+        ledger.record(first, rejected);
+        ledger.open(new SubmissionLedger.Registration(next, "p", "Next", "Article"),
+                new SubmissionLedger.Event(UUID.randomUUID(), Type.SUBMITTED, null, delivery, null, receipt, null));
+        ledger.record(next, SubmissionLedger.Event.decision(UUID.randomUUID(), Type.ACCEPTED, null, receipt));
+        ledger.record(next, SubmissionLedger.Event.decision(UUID.randomUUID(), Type.PUBLISHED, null, receipt));
+
+        var premature = career.refresh(notebook);
+        assertTrue(premature.accepted().isEmpty());
+        assertTrue(premature.published().isEmpty());
+        var corrected = SubmissionLedger.Event.decision(UUID.randomUUID(), Type.REJECTED, sent.plusDays(1), receipt);
+        ledger.correct(first, rejected.id(), corrected, "Correct year");
+        var visible = career.refresh(notebook);
+        assertEquals(Set.of("p"), visible.accepted());
+        assertEquals(Set.of("p"), visible.published());
+        assertEquals(Set.of(ACCEPTED), visible.achievements());
+
+        ledger.correct(first, corrected.id(), SubmissionLedger.Event.decision(
+                UUID.randomUUID(), Type.REJECTED, future, receipt), "Recheck date");
+        assertEquals(premature, career.refresh(notebook));
     }
 
     @Test

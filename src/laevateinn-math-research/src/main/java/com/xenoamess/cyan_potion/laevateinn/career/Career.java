@@ -132,6 +132,7 @@ public final class Career {
         var observed = new ArrayList<Completion>();
         var unreadable = new HashSet<String>();
         var proofs = new HashSet<String>();
+        var currentRechecks = new HashMap<String, Evidence.Replay>();
         var completed = new HashSet<String>();
         ledger.read().forEach(entry -> completed.add(entry.paperId()));
         // A collection can be shared. Only a paper linked to this player's original card earns credit.
@@ -147,24 +148,27 @@ public final class Career {
                 var run = notebook.run(id).orElse(null);
                 if (run == null) continue;
                 var proof = Evidence.provedRevision(run);
+                var recheck = evidence.rechecks().get(id);
                 boolean firstFinish = !completed.contains(id) && finished(run);
-                if (!firstFinish && proof.isEmpty()) continue;
+                if (!firstFinish && proof.isEmpty() && recheck == null) continue;
                 var origin = notebook.origin(id).orElseThrow(IOException::new);
                 if (!id.equals(links.get(origin.id()))) continue;
                 if (firstFinish) {
                     observed.add(new Completion(id, targetId(origin.id(), run), paper.versions().size(),
                             LocalDate.now().toString(), run.skipped()));
                 }
-                // Editing a manuscript need not dispatch a new round. Verify the source on disk as well.
-                if (proof.isPresent() && !paper.versions().isEmpty()
-                        && proof.get().equals(LessonBook.revision(notebook.store(), id))) {
-                    proofs.add(id);
+                // Both types of receipt must belong to this profile and the exact source still on disk.
+                if ((proof.isPresent() || recheck != null) && !paper.versions().isEmpty()) {
+                    String revision = LessonBook.revision(notebook.store(), id);
+                    if (proof.filter(revision::equals).isPresent()) proofs.add(id);
+                    if (recheck != null && revision.equals(recheck.revision())) currentRechecks.put(id, recheck);
                 }
             } catch (IOException unreadablePaper) {
                 unreadable.add(id);
             }
         }
-        return evidence.summary(ledger.merge(observed), firstGold(notebook.topics().batches()), proofs, unreadable,
+        var current = new Evidence(evidence.reviews(), currentRechecks);
+        return current.summary(ledger.merge(observed), firstGold(notebook.topics().batches()), proofs, unreadable,
                 submissions.timelines());
     }
 

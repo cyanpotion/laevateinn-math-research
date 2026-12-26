@@ -87,6 +87,51 @@ class JournalPlannerTest {
         assertEquals(B, other.recommendation().orElseThrow().candidate().target());
     }
 
+    @Test void laterRejectionAndUndatedTransferCannotReleaseTheOnlySlotEarly() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var first = new Registration(UUID.randomUUID(), "one", A.journal().name(), "regular");
+        var now = TODAY.atStartOfDay(ZoneOffset.UTC);
+        var checked = new Evidence("local", true);
+        ledger.open(first, new Event(UUID.randomUUID(), Type.SUBMITTED, now.minusDays(3),
+                new Delivery(1, "", ""), null, checked, null));
+        ledger.record(first.id(), Event.decision(UUID.randomUUID(), Type.REJECTED, now.plusDays(1), checked));
+        var second = new Registration(UUID.randomUUID(), "one", B.journal().name(), "regular");
+        ledger.open(second, new Event(UUID.randomUUID(), Type.SUBMITTED, null,
+                new Delivery(2, "", ""), null, checked, null));
+        var one = new Limits(1, SOURCE, 1, "投稿日", Applicability.APPLIES, TODAY.minusDays(3), SOURCE);
+        var request = request("two", route(A, one, FREE, null));
+        var blocked = planner().select(request);
+        assertTrue(blocked.registered().isEmpty());
+        assertTrue(blocked.recommendation().isEmpty());
+        assertEquals(List.of("期刊等待名额已满"), blocked.comparison().getFirst().conflicts());
+        assertEquals("one", blocked.comparison().getFirst().occupied().getFirst().paperId());
+        var tomorrow = new JournalPlanner(profile, new RuleLoader(PUBLIC),
+                Clock.fixed(now.plusDays(1).toInstant(), ZoneOffset.UTC));
+        assertTrue(tomorrow.compare(request).recommendation().isPresent());
+        assertEquals("2", tomorrow.compare(request("two", normal(B))).comparison().getFirst()
+                .occupied().getFirst().revision());
+    }
+
+    @Test void aFutureCancellationStillReservesThePlanButAnAcceptedPaperNeedsNoPublicationWait() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var now = TODAY.atStartOfDay(ZoneOffset.UTC);
+        var checked = new Evidence("local", true);
+        var plan = new Registration(UUID.randomUUID(), "one", A.journal().name(), "regular");
+        ledger.open(plan, new Event(UUID.randomUUID(), Type.PLANNED, now.plusDays(1),
+                new Delivery(2, "", ""), null, checked, null));
+        ledger.record(plan.id(), Event.decision(UUID.randomUUID(), Type.CANCELLED, now.plusDays(3), checked));
+        var accepted = new Registration(UUID.randomUUID(), "another", A.journal().name(), "regular");
+        ledger.open(accepted, new Event(UUID.randomUUID(), Type.SUBMITTED, now.minusDays(4),
+                new Delivery(1, "", ""), null, checked, null));
+        ledger.record(accepted.id(), Event.decision(UUID.randomUUID(), Type.ACCEPTED, now, checked));
+        ledger.record(accepted.id(), Event.decision(UUID.randomUUID(), Type.PUBLISHED, now.plusDays(5), checked));
+        var busy = planner().compare(request("two", normal(A))).comparison().getFirst().occupied();
+        assertEquals(1, busy.size());
+        assertFalse(busy.getFirst().submitted());
+        assertEquals("one", busy.getFirst().paperId());
+        assertTrue(planner().compare(request("another", normal(B))).recommendation().isEmpty());
+    }
+
     @Test void manualConflictPreservesPriorPlanAndNeverFallsBackSilently() throws Exception {
         var planner = planner();
         var old = planner.select(request("first", normal(B))).registered().orElseThrow();

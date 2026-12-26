@@ -269,8 +269,8 @@ public final class JournalPlanner {
     /** Cancel a local plan only. The submission ledger owns all manual events and closures. */
     public void release(Slot expected) throws IOException {
         ledger.update(true, state -> {
-            Map<String, Timeline> history = new HashMap<>();
-            var live = occupied(state, history, submissions.timelines());
+            Map<String, ManualSlot> history = new HashMap<>();
+            var live = occupied(state, history, submissions.timelines(), ZonedDateTime.now(clock));
             var manual = history.get(expected.paperId());
             if (manual != null && manual.occupiesSlot()) throw new IllegalStateException("请在投稿档案中处理这次计划或投稿");
             if (!expected.equals(live.get(expected.paperId())) || !state.slots().remove(expected.paperId(), expected)) {
@@ -281,11 +281,38 @@ public final class JournalPlanner {
         });
     }
 
+    // Only changes to the reservation matter here. A future delivery is a reservation,
+    // not a submission, and a future decision cannot close a still-active attempt.
+    private record ManualSlot(SubmissionLedger.Registration registration, int edition, Type status) {
+        boolean occupiesSlot() {
+            return status == Type.PLANNED || status == Type.SUBMITTED;
+        }
+    }
+
     // Plans become obsolete when a newer manual attempt supersedes them, including a submission
     // opened and closed between two planner calls. Unconfirmed withdrawals still occupy a slot.
-    private static Map<String, Slot> occupied(JournalLedger.State state, Map<String, Timeline> history,
-                                               List<Timeline> timelines) {
-        for (Timeline t : timelines) history.put(t.registration().paperId(), t);
+    private static Map<String, Slot> occupied(JournalLedger.State state, Map<String, ManualSlot> history,
+                                               List<Timeline> timelines, ZonedDateTime now) {
+        var future = new HashSet<String>();
+        for (Timeline timeline : timelines) {
+            String id = timeline.registration().paperId();
+            if (future.contains(id)) continue;
+            int edition = timeline.events().getFirst().delivery().edition();
+            Type status = Type.PLANNED;
+            for (var event : timeline.events()) {
+                if (event.at() != null && event.at().isAfter(now)) {
+                    // An undated transfer cannot precede the previous journal's decision.
+                    future.add(id);
+                    break;
+                }
+                if (event.delivery() != null) edition = event.delivery().edition();
+                switch (event.type()) {
+                    case SUBMITTED, CANCELLED, WITHDRAWN, REJECTED, ACCEPTED, PUBLISHED -> status = event.type();
+                    default -> { }
+                }
+            }
+            history.put(id, new ManualSlot(timeline.registration(), edition, status));
+        }
         var live = new HashMap<>(state.slots());
         history.forEach((id, t) -> {
             var entry = t.registration();
@@ -299,7 +326,7 @@ public final class JournalPlanner {
                 var source = new Journal(entry.journal(), Set.of(), Set.of());
                 Target target = old != null && old.target().journal().matches(source)
                         ? old.target() : new Target(source, entry.articleType());
-                live.put(id, new Slot(id, Integer.toString(t.delivery().edition()), target,
+                live.put(id, new Slot(id, Integer.toString(t.edition()), target,
                         t.status() != Type.PLANNED, entry.id().toString()));
             }
         });
@@ -313,9 +340,9 @@ public final class JournalPlanner {
             var historical = historicalIssns(snapshot.text());
             ZonedDateTime now = ZonedDateTime.now(clock);
             String id = req.paperId();
-            Map<String, Timeline> history = new HashMap<>();
+            Map<String, ManualSlot> history = new HashMap<>();
             var timelines = submissions.timelines();
-            var live = occupied(state, history, timelines);
+            var live = occupied(state, history, timelines, now);
             if (automatic) state.choices().remove(id);
             if (choice != null) state.choices().put(id, choice);
             Target desired = state.choices().get(id);
@@ -349,7 +376,7 @@ public final class JournalPlanner {
     }
 
     private static Assessment assess(Request request, Candidate candidate, ZonedDateTime now, int limit,
-                                     Map<String, Slot> slots, Timeline timeline, List<Timeline> timelines,
+                                     Map<String, Slot> slots, ManualSlot timeline, List<Timeline> timelines,
                                      Map<String, Set<String>> historical) {
         LocalDate today = now.toLocalDate();
         var gaps = new ArrayList<String>();

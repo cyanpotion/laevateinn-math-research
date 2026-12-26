@@ -34,7 +34,8 @@ public record Evidence(List<FailureReview> reviews, Map<String, Replay> rechecks
     /** A fresh check of the selected revision supersedes the earlier workflow receipt, even on failure. */
     public record Replay(String revision, Formalization.Result result) {
         private boolean passes() {
-            return result.passed() && result.known().equals(result.lean()) && result.known().equals(result.comparator())
+            return result != null && result.passed() && result.known().equals(result.lean())
+                    && result.known().equals(result.comparator())
                     && paired(revision, result.receipts());
         }
     }
@@ -57,10 +58,17 @@ public record Evidence(List<FailureReview> reviews, Map<String, Replay> rechecks
         var published = new HashSet<String>();
         var first = new HashSet<String>();
         Instant now = Instant.now();
+        var futurePapers = new HashSet<String>();
         for (Timeline timeline : journals) {
             String id = timeline.registration().paperId();
+            if (futurePapers.contains(id)) continue;
             for (var event : timeline.events()) {
-                if (!event.confirmed() || event.at() != null && event.at().toInstant().isAfter(now)) continue;
+                // The ledger orders effective events across transfers, even when later dates are unknown.
+                if (event.at() != null && event.at().toInstant().isAfter(now)) {
+                    futurePapers.add(id);
+                    break;
+                }
+                if (!event.confirmed()) continue;
                 if (event.type() == Type.ACCEPTED) accepted.add(id);
                 if (event.type() != Type.PUBLISHED) continue;
                 published.add(id);

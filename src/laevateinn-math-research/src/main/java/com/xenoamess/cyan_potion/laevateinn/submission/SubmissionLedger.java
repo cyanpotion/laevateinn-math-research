@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.submission;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -200,22 +201,40 @@ public final class SubmissionLedger {
                 .filter(t -> t.registration().journal().equalsIgnoreCase(key)).count();
     }
 
-    /** Unconfirmed decisions remain outside both numerator and denominator. */
+    /** Current outcomes only. Unconfirmed decisions remain outside both numerator and denominator. */
     public Statistics statistics() throws IOException {
+        Instant now = Instant.now();
         int count = 0, accepted = 0, rejected = 0, withdrawn = 0, pending = 0, unconfirmed = 0;
         Set<String> successes = new HashSet<>(), publications = new HashSet<>();
+        var futurePapers = new HashSet<String>();
         for (Timeline t : timelines()) {
-            if (t.status() == Type.PLANNED || t.status() == Type.CANCELLED) continue;
-            count++;
             String paper = t.registration().paperId();
-            if (t.confirmed(Type.PUBLISHED)) publications.add(paper);
-            if (t.confirmed(Type.ACCEPTED)) {
+            if (futurePapers.contains(paper)) continue;
+            boolean submitted = false;
+            Event decision = null;
+            for (Event event : t.events()) {
+                // The corrected history is ordered across journals. An undated transfer
+                // following a future event cannot have happened yet either.
+                if (event.at() != null && event.at().toInstant().isAfter(now)) {
+                    futurePapers.add(paper);
+                    break;
+                }
+                switch (event.type()) {
+                    case SUBMITTED -> submitted = true;
+                    case ACCEPTED, REJECTED, WITHDRAWN -> decision = event;
+                    case PUBLISHED -> { if (event.confirmed()) publications.add(paper); }
+                    default -> { }
+                }
+            }
+            if (!submitted) continue;
+            count++;
+            if (decision == null) pending++;
+            else if (!decision.confirmed()) unconfirmed++;
+            else if (decision.type() == Type.ACCEPTED) {
                 accepted++;
                 successes.add(paper);
-            } else if (t.confirmed(Type.REJECTED)) rejected++;
-            else if (t.status() == Type.WITHDRAWN) withdrawn++;
-            else if (t.occupiesSlot()) pending++;
-            else unconfirmed++;
+            } else if (decision.type() == Type.REJECTED) rejected++;
+            else withdrawn++;
         }
         return new Statistics(count, accepted, rejected, withdrawn, pending, unconfirmed,
                 successes.size(), publications.size());

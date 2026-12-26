@@ -42,6 +42,43 @@ class SubmissionLedgerTest {
         return new Event(UUID.randomUUID(), type, DATE.plusDays(day), null, DATE.plusDays(due), LETTER, null);
     }
 
+    @Test void aFutureDecisionCannotGiveCreditToAnUndatedTransferUntilCorrected() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var first = attempt("transferred", "Journal A");
+        var second = attempt("transferred", "Journal B");
+        ledger.open(first, delivery(SUBMITTED, 1, 0));
+        var late = Event.decision(UUID.randomUUID(), REJECTED, ZonedDateTime.now().plusYears(1), LETTER);
+        ledger.record(first.id(), late);
+        ledger.open(second, new Event(UUID.randomUUID(), SUBMITTED, null, new Delivery(2, "", ""), null, LETTER, null));
+        ledger.record(second.id(), Event.decision(UUID.randomUUID(), ACCEPTED, null, LETTER));
+        ledger.record(second.id(), Event.decision(UUID.randomUUID(), PUBLISHED, null, LETTER));
+        var other = attempt("independent", "Journal C");
+        ledger.open(other, new Event(UUID.randomUUID(), SUBMITTED, null, new Delivery(1, "", ""), null, LETTER, null));
+        ledger.record(other.id(), Event.decision(UUID.randomUUID(), ACCEPTED, null, LETTER));
+        assertEquals(new SubmissionLedger.Statistics(2, 1, 0, 0, 1, 0, 1, 0), ledger.statistics());
+        ledger.correct(first.id(), late.id(), response(REJECTED, 3), "更正拒稿年份");
+        var restored = new SubmissionLedger(profile);
+        assertEquals(new SubmissionLedger.Statistics(3, 2, 1, 0, 0, 0, 2, 1), restored.statistics());
+        assertEquals(late, restored.timelines().getFirst().history().get(1).event());
+    }
+
+    @Test void submissionAcceptanceAndPublicationDatesEachGateTheirOwnStatistics() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var future = ZonedDateTime.now().plusYears(1);
+        var planned = attempt("upcoming", "Journal A");
+        ledger.open(planned, new Event(UUID.randomUUID(), SUBMITTED, future, new Delivery(1, "", ""), null, LETTER, null));
+        var awaiting = attempt("awaiting", "Journal B");
+        ledger.open(awaiting, delivery(SUBMITTED, 1, 1));
+        ledger.record(awaiting.id(), Event.decision(UUID.randomUUID(), ACCEPTED, future, LETTER));
+        var accepted = attempt("accepted", "Journal C");
+        ledger.open(accepted, delivery(SUBMITTED, 1, 2));
+        ledger.record(accepted.id(), response(ACCEPTED, 4));
+        ledger.record(accepted.id(), Event.decision(UUID.randomUUID(), PUBLISHED, future, LETTER));
+        var original = ledger.timelines();
+        assertEquals(new SubmissionLedger.Statistics(2, 1, 0, 0, 1, 0, 1, 0), ledger.statistics());
+        assertEquals(original, ledger.timelines());
+    }
+
     @Test void rejectionThenTransferTwoRevisionsAndPublicationCountsOnce() throws Exception {
         var ledger = new SubmissionLedger(profile);
         var a = attempt("paper", "Journal A");
