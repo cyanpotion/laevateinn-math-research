@@ -1,0 +1,108 @@
+package com.xenoamess.cyan_potion.laevateinn.auditdesk;
+
+import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ScoreFormTest {
+    private static final Path PUBLIC = Path.of("math_research_public");
+
+    private static ReviewScorer.Input parse(String form) throws IOException {
+        return ScoreForm.parse(PUBLIC, "paper", "version", "round", form);
+    }
+
+    private static Path copyPolicy(Path root) throws IOException {
+        var snapshot = new RuleLoader(PUBLIC).snapshot(5, RuleLoader.Role.INDEPENDENT);
+        for (String path : snapshot.paths()) {
+            Files.createDirectories(root.resolve(path).getParent());
+            Files.copy(PUBLIC.resolve(path), root.resolve(path));
+        }
+        return root.resolve("docs/research/RESEARCH_REVIEW_V2.json");
+    }
+
+    @Test
+    void recordsSourcesSeparatelyWithoutInferringExistenceOrQualityOfEvidence() throws IOException {
+        String form = ScoreForm.template(PUBLIC)
+                .replace("证据基准=", "证据基准=  refs-1 ")
+                .replace("\n基础·成果深度=", "\n基础·成果深度=4.5")
+                .replace("\n依据·基础·成果深度=", "\n依据·基础·成果深度=定理 1，n=3 的边界证明待核")
+                .replace("\n已验证贡献·成果深度=", "\n已验证贡献·成果深度=0")
+                .replace("\n基础·数学正确性=", "\n基础·数学正确性=5")
+                .replace("\n基础·研究效率=", "\n基础·研究效率=不适用")
+                .replace("\n基础·研究新颖性=", "\n基础·研究新颖性=未评分")
+                .replace("\n", "\r\n");
+        var scores = parse(form);
+        assertEquals("refs-1", scores.evidenceBasis());
+        assertEquals(new BigDecimal("4.5"), scores.foundation().get("depth"));
+        assertEquals(BigDecimal.ZERO, scores.verifiedContribution().get("depth"));
+        assertEquals(9, scores.applicable().size());
+        assertFalse(scores.applicable().contains("efficiency"));
+        assertTrue(scores.applicable().contains("novelty"));
+        assertFalse(scores.foundation().containsKey("novelty"));
+        assertEquals(2, ScoreForm.missingReasons(form));
+        assertEquals(1, ScoreForm.missingReasons(form.replace("依据·基础·数学正确性=", "依据·基础·数学正确性=附录一")));
+    }
+
+    @Test
+    void blankScoresStayApplicableAndAreNeverZeroes() throws IOException {
+        var form = ScoreForm.template(PUBLIC);
+        var input = parse(form);
+        assertEquals(10, input.applicable().size());
+        assertTrue(input.foundation().isEmpty());
+        assertTrue(input.verifiedContribution().isEmpty());
+        assertEquals("", input.evidenceBasis());
+        assertEquals(0, ScoreForm.missingReasons(form));
+        var complete = parse(form.replaceAll("(?m)^((?:基础|已验证贡献)·[^=\\n]+)=$", "$1=4"));
+        assertEquals(10, complete.foundation().size());
+        assertEquals(2, complete.verifiedContribution().size());
+    }
+
+    @Test
+    void rejectsOutOfRangeNonHalfPointAndAmbiguousEntries() throws IOException {
+        String form = ScoreForm.template(PUBLIC);
+        for (String bad : new String[]{"5.5", "-1", "3.01", "1e0", "NaN", "不适用"}) {
+            assertThrows(IllegalArgumentException.class, () -> parse(form.replace("\n基础·成果深度=", "\n基础·成果深度=" + bad)));
+        }
+        assertThrows(IllegalArgumentException.class, () -> parse(form + "\n基础·研究效率=4"));
+        assertThrows(IllegalArgumentException.class, () -> parse(form + "\n综合分=90"));
+        assertThrows(IllegalArgumentException.class, () -> parse(form.replace("\n已验证贡献·成果深度=", "")));
+        assertThrows(IllegalArgumentException.class,
+                () -> parse(form.replace("\n已验证贡献·研究新颖性=", "\n已验证贡献·研究新颖性=不适用")));
+    }
+
+    @Test
+    void staleSheetFailsAfterPolicyUpdateAndNewSheetUsesCurrentLabels(@TempDir Path root) throws IOException {
+        Path file = copyPolicy(root);
+        String prior = ScoreForm.template(root);
+        Files.writeString(file, Files.readString(file).replace("成果深度", "理论深度"));
+        assertThrows(IllegalArgumentException.class, () -> ScoreForm.parse(root, "p", "v", "r", prior));
+        String changed = ScoreForm.template(root);
+        assertTrue(changed.contains("\n基础·理论深度="));
+        assertTrue(changed.contains("\n已验证贡献·理论深度="));
+        var input = ScoreForm.parse(root, "p", "v", "r", changed.replace("\n基础·理论深度=", "\n基础·理论深度=3"));
+        assertEquals(new BigDecimal("3"), input.foundation().get("depth"));
+    }
+
+    @Test
+    void rejectsAmbiguousLabelsAndInvalidRubric(@TempDir Path root) throws IOException {
+        Path file = copyPolicy(root);
+        String json = Files.readString(file);
+        Files.writeString(file, json.replace("成果深度", "研究效率"));
+        assertThrows(IOException.class, () -> ScoreForm.template(root));
+        Files.writeString(file, json.replace("成果深度", "成果\\n深度"));
+        assertThrows(IOException.class, () -> ScoreForm.template(root));
+        Files.writeString(file, json.replace("\"depth\": 45", "\"depth\": 15"));
+        assertThrows(IOException.class, () -> ScoreForm.template(root));
+    }
+}
