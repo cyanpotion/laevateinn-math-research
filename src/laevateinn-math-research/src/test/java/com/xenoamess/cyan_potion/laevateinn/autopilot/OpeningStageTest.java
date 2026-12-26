@@ -1,0 +1,207 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+final class OpeningStageTest {
+    private static final String QUESTION = "How many edges does a path have?";
+    private static final String BODY = """
+            # Abstract
+            We count the total degrees of a path in two ways.
+
+            # Introduction
+            A finite path is a sequence of distinct vertices joined consecutively.
+            The edge count in [1] motivates a related incidence count.
+
+            # Counting incidences
+            Theorem 1. The sum of degrees on a path with $n$ vertices is $2(n-1)$.
+
+            Proof. Each of the $n-1$ consecutive pairs contributes one incidence at each endpoint.
+            Every incidence arises from one such pair. Adding these contributions gives $2(n-1)$.
+            """.strip();
+    private final OpeningStage stage = new OpeningStage();
+    @TempDir Path home;
+
+    private Stage.Context pending(boolean manuscript) throws IOException {
+        var book = new Notebook(home, home.resolve("profile"));
+        String id = book.start(book.topics().add("Paths", QUESTION).id(), "stable").id();
+        if (manuscript) book.saveDraft(id, 0, "Paths", "Earlier discussion.");
+        return reserve(book, book.run(id).orElseThrow());
+    }
+
+    private Stage.Context reserve(Notebook book, ResearchRun run) throws IOException {
+        String revision = Stage.revisionOf(book, run.id());
+        var request = run.dispatch(revision, "synthetic-rules");
+        book.saveRun(run.id(), request);
+        return new Stage.Context(book, home, home.resolve("profile"), request,
+                book.store().open(run.id()).versions().size(), 70, revision);
+    }
+
+    private static ObjectNode proposal() {
+        var data = new ObjectMapper().createObjectNode()
+                .put("channels", "合成资料目录").put("terms", "paths, incidence count")
+                .put("limits", "仅为本机合成检索样例").put("title", "Incidences on Paths").put("body", BODY);
+        data.putArray("prior").addObject().put("reference", "A. Example, Counting edges on paths (2024).")
+                .put("url", "https://example.org/paths").put("locator", "p. 2, Theorem 1")
+                .put("assumptions", "有限无向路径").put("result", "边数等于顶点数减一")
+                .put("comparison", "本稿进一步计算度数之和").put("relation", "partial");
+        return data;
+    }
+
+    private static Stage.Answer answer(ObjectNode data, Meaning meaning) {
+        var now = Instant.now();
+        return new Stage.Answer(data, "request", true, now, now, false, meaning);
+    }
+
+    private static ResearchRun settled(Stage.Context context, Stage.Evidence result, Meaning meaning) throws IOException {
+        String quote = meaning == Meaning.COLLISION ? "前作定理一覆盖原问题。" : "初稿已写完。";
+        var report = new StepReport(result.revision(), quote, meaning, quote, result.gaps(), result.receipts());
+        return context.run().finish(context.run().pending().id(), context.currentRevision(), report);
+    }
+
+    private ResearchRun collide(Stage.Context context) throws Exception {
+        var data = proposal();
+        ((ObjectNode) data.at("/prior/0")).put("relation", "covered").put("comparison", "与原目标完全相同");
+        var result = stage.apply(context, answer(data, Meaning.COLLISION), null);
+        assertEquals(context.revision(), result.revision());
+        assertEquals(1, result.receipts().size(), result.gaps().toString());
+        var receipt = result.receipts().getFirst();
+        assertEquals(Check.OVERLAP, receipt.check());
+        var store = context.notebook().store();
+        String record = new String(store.readEvidence(context.id(), receipt.location()).orElseThrow(), UTF_8);
+        assertTrue(record.contains("p. 2, Theorem 1") && record.contains("完全相同"));
+        assertEquals(context.edition(), store.open(context.id()).versions().size());
+        var waiting = settled(context, result, Meaning.COLLISION);
+        assertEquals(ResearchRun.Status.COLLISION, waiting.status());
+        context.notebook().saveRun(context.id(), waiting);
+        return waiting;
+    }
+
+    @Test void onlyConfirmedOverlapCanStopForAOrCAndNoManuscriptIsWritten() throws Exception {
+        var context = pending(false);
+        var absent = stage.apply(context, answer(proposal(), Meaning.COLLISION), null);
+        assertTrue(absent.receipts().isEmpty());
+        var unlocated = proposal();
+        ((ObjectNode) unlocated.at("/prior/0")).put("locator", "?").put("relation", "covered");
+        assertTrue(stage.apply(context, answer(unlocated, Meaning.COLLISION), null).receipts().isEmpty());
+        var waiting = collide(context);
+        var reopened = new Notebook(home, home.resolve("profile"));
+        assertEquals(waiting, reopened.run(context.id()).orElseThrow());
+        assertEquals(ResearchRun.Status.FAILED, waiting.abandon().status());
+        var derivative = reserve(reopened, waiting.derive());
+        assertTrue(stage.context(derivative).contains("derivative"));
+        for (var data : List.of(proposal(), proposal().put("derivative", QUESTION))) {
+            var rejected = stage.apply(derivative, answer(data, Meaning.COMPLETE), null);
+            assertTrue(rejected.receipts().isEmpty());
+        }
+        var blocked = stage.apply(derivative, answer(proposal(), Meaning.BLOCKED), null);
+        assertEquals(Check.PRIOR_WORK, blocked.receipts().getFirst().check());
+        assertEquals(ResearchRun.Status.COLLISION, settled(derivative, blocked, Meaning.BLOCKED).status());
+        assertTrue(reopened.store().open(context.id()).versions().isEmpty());
+    }
+
+    @Test void noSearchStaleApprovalAndIncompleteArticlesCannotProduceReceipts() throws Exception {
+        var context = pending(false);
+        var absent = stage.apply(context, new Stage.Answer(proposal(), "request", false), null);
+        assertTrue(absent.receipts().isEmpty());
+        assertFalse(stage.needsIndependent(context));
+        assertTrue(stage.apply(context, answer(proposal(), Meaning.INCOMPLETE), null).receipts().isEmpty());
+        var incomplete = proposal();
+        ((ObjectNode) incomplete.at("/prior/0")).remove("locator");
+        var covered = proposal();
+        ((ObjectNode) covered.at("/prior/0")).put("relation", "covered");
+        var credential = proposal();
+        ((ObjectNode) credential.at("/prior/0")).put("url", "https://example.org/a?token=private");
+        for (var data : List.of(incomplete, covered, credential, proposal().put("derivative", "Other question"),
+                proposal().put("body", BODY.replace("[1]", "[2]")), proposal().put("body", BODY.replace("[1]", "")),
+                proposal().put("title", "只有中文"), proposal().put("body", BODY.replace("Proof.", "Proof omitted.")),
+                proposal().put("body", BODY + "\n\\input{not-allowed}"), proposal().put("body", "# Abstract\nTBD"))) {
+            var result = stage.apply(context, answer(data, Meaning.COMPLETE), null);
+            assertTrue(result.receipts().isEmpty());
+            assertFalse(result.gaps().isEmpty());
+            assertFalse(result.gaps().toString().contains("private"));
+        }
+        assertTrue(context.notebook().store().open(context.id()).versions().isEmpty());
+        var changed = context.run().instruct("late", "请先调整目标。");
+        context.notebook().saveRun(context.id(), changed);
+        assertThrows(IOException.class, () -> stage.apply(context, answer(proposal(), Meaning.COMPLETE), null));
+        assertEquals(changed, context.notebook().run(context.id()).orElseThrow());
+    }
+
+    @Test void aDerivedTargetRequiresFreshSearchAndAnActualBuildBeforeTheJournalStep() throws Exception {
+        assumeTrue(TexCompiler.available(), "A supported local TeX installation is required.");
+        var before = pending(true);
+        var waiting = collide(before);
+        var book = before.notebook();
+        var context = reserve(book, waiting.derive());
+        String target = "Calculate the degree sum instead of the edge count.";
+        var candidate = proposal().put("derivative", target);
+        var evidence = stage.apply(context, answer(candidate, Meaning.COMPLETE), null);
+        assertEquals(List.of(), evidence.gaps());
+        assertNotEquals(before.revision(), evidence.revision());
+        var ready = settled(context, evidence, Meaning.COMPLETE);
+        assertEquals(2, ready.step());
+        var goal = evidence.receipts().stream().filter(receipt -> receipt.check() == Check.DERIVATIVE)
+                .findFirst().orElseThrow();
+        assertTrue(new String(book.store().readEvidence(context.id(), goal.location()).orElseThrow(), UTF_8)
+                .contains(target));
+        assertEquals("Earlier discussion.", book.draft(context.id(), 1).orElseThrow().body());
+        String text = book.draft(context.id(), 2).orElseThrow().body();
+        assertTrue(text.startsWith(BODY + "\n\n# References\n[1] A. Example"));
+        assertTrue(text.endsWith("https://example.org/paths"));
+        assertTrue(book.articleBuildVerified(context.id(), 2));
+        assertEquals(context.run(), book.run(context.id()).orElseThrow());
+        assertThrows(IOException.class, () -> stage.apply(context, answer(candidate, Meaning.COMPLETE), null));
+        assertEquals(2, book.store().open(context.id()).versions().size());
+        book.saveRun(context.id(), ready);
+        var reopened = new Notebook(home, home.resolve("profile"));
+        var later = new Stage.Context(reopened, home, context.profile(), reopened.run(context.id()).orElseThrow(),
+                2, 70, evidence.revision());
+        assertEquals(target, stage.question(later, QUESTION));
+        reopened.store().saveEvidence(later.id(), goal.location(), "Edited target".getBytes(UTF_8));
+        assertThrows(IOException.class, () -> stage.question(later, QUESTION));
+    }
+
+    @Test void firstEditionBuildsFromAParsedAnswerAndKeepsAllNumberedReferences() throws Exception {
+        assumeTrue(TexCompiler.available(), "A supported local TeX installation is required.");
+        var context = pending(false);
+        assertEquals(QUESTION, stage.question(context, QUESTION));
+        var data = proposal().put("body", BODY.replace("[1]", "[1][2]"));
+        data.withArray("prior").addObject().put("reference", "B. Example, Vertex degrees (2025).")
+                .put("url", "https://example.org/degrees").put("locator", "p. 8, Definition 4")
+                .put("assumptions", "简单图").put("result", "定义顶点的度数")
+                .put("comparison", "提供定义，未处理路径的度数之和").put("relation", "different");
+        var envelope = new ObjectMapper().createObjectNode()
+                .put("status", "COMPLETE").put("summary", "英文初稿已写好。").put("quote", "初稿已写好");
+        envelope.putArray("gaps");
+        envelope.set("data", data);
+        var reply = StageReply.parse(envelope.toString());
+        var evidence = stage.apply(context, new Stage.Answer(reply.data(), "first", true), null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals(StepReport.required(1), evidence.receipts().stream()
+                .map(StepReport.Receipt::check).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(2, settled(context, evidence, reply.meaning()).step());
+        var book = new Notebook(home, home.resolve("profile"));
+        assertEquals("Incidences on Paths", book.draft(context.id(), 1).orElseThrow().title());
+        assertTrue(book.draft(context.id(), 1).orElseThrow().body().contains("\n[2] B. Example"));
+        assertTrue(book.articleBuildVerified(context.id(), 1));
+        assertEquals(evidence.revision(), Stage.revisionOf(book, context.id()));
+    }
+}
