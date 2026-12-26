@@ -94,7 +94,8 @@ public final class CollectionRecovery {
     }
 
     private record Manifest(int schema, @JsonProperty("paper_id") String id, String title, List<Edition> versions) {}
-    private record Edition(int number, String created, String sourceSha256, String pdfSha256) {}
+    private record Edition(int number, String created, String sourceSha256,
+                           @JsonProperty(required = true) String pdfSha256, String buildSha256) {}
     private record Checkpoint(String id, boolean imported, Card origin, ResearchRun run) {}
     private record PriorEvidence(String relative, String sha256) {}
 
@@ -309,13 +310,18 @@ public final class CollectionRecovery {
         }
         byte[] contents = read(path, 8 * 1024 * 1024);
         try {
-            var m = JSON.readValue(contents, Manifest.class);
+            // Only buildSha256 is optional. Older manifests explicitly store null for a source-only
+            // PDF, so continue requiring that key as well as the fields validated below.
+            Manifest m = JSON.readerFor(Manifest.class)
+                    .without(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES).readValue(contents);
             if (m == null || m.schema != 1 || m.id == null || !m.id.matches("[A-Za-z0-9_-]{1,96}")
                     || m.title == null || m.title.isBlank() || m.versions == null) throw new IOException();
             int next = 1;
             for (Edition e : m.versions) {
                 if (e == null || e.number != next++ || e.sourceSha256 == null || !e.sourceSha256.matches("[0-9a-f]{64}")
-                        || e.pdfSha256 != null && !e.pdfSha256.matches("[0-9a-f]{64}")) throw new IOException();
+                        || e.pdfSha256 != null && !e.pdfSha256.matches("[0-9a-f]{64}")
+                        || e.buildSha256 != null && (e.pdfSha256 == null
+                        || !e.buildSha256.matches("[0-9a-f]{64}"))) throw new IOException();
                 java.time.Instant.parse(e.created);
             }
             return m;
@@ -442,6 +448,8 @@ public final class CollectionRecovery {
             boolean sourceIntact = compare(saved.resolve("main.tex"), e.sourceSha256, false);
             boolean pdfIntact = e.pdfSha256 != null && compare(saved.resolve("main.pdf"), e.pdfSha256, false);
             if (e.pdfSha256 == null) unexpected(saved.resolve("main.pdf"));
+            if (e.buildSha256 == null) unexpected(saved.resolve("build.json"));
+            else compare(saved.resolve("build.json"), e.buildSha256, false);
             if (before == findings.size()) intact++;
             if (e.number == versions.size()) {
                 checkPair(saved, current, "main.tex", e.sourceSha256, sourceIntact);

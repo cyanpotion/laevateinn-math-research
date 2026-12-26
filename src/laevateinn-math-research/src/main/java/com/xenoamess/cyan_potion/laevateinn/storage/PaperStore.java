@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.storage;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -38,6 +39,8 @@ public final class PaperStore {
     private static final String PRIOR_EVIDENCE = ".local/evidence-prior";
     private record PriorEvidence(String relative, String sha256) { }
     private static final int MAX_METADATA_SIZE = 8 * 1024 * 1024;
+    private static final int MAX_BUILD_BYTES = 64 * 1024;
+    private static final String BUILD = "build.json";
     private static final int MAX_TOPIC_INPUT = 4 * 1024 * 1024;
     private static final int MAX_TOPIC_TOTAL = 32 * 1024 * 1024;
     private static final String TEX = "manuscript/main.tex";
@@ -64,7 +67,8 @@ public final class PaperStore {
                             boolean incomplete) {}
 
     private record Manifest(int schema, @JsonProperty("paper_id") String id, String title, List<Edition> versions) {}
-    private record Edition(int number, String created, String sourceSha256, String pdfSha256) {
+    private record Edition(int number, String created, String sourceSha256, String pdfSha256,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) String buildSha256) {
         String folder() {
             return String.format(Locale.ROOT, "editions/v%03d", number);
         }
@@ -169,6 +173,21 @@ public final class PaperStore {
      * A null PDF marks a source-only edition. A stale save fails without altering files or Git history.
      */
     public Paper saveDraft(String id, int expectedVersions, String latex, byte[] pdf) throws IOException {
+        return saveDraft(id, expectedVersions, latex, pdf, null);
+    }
+
+    /**
+     * Archive a local build record together with the exact source and PDF in one Git commit.
+     * A null record keeps the original layout for notes, PDF imports and source-only drafts.
+     * The caller supplies the build-specific fields. The store checks the JSON container and byte limits.
+     */
+    public Paper saveDraft(String id, int expectedVersions, String latex, byte[] pdf, byte[] buildRecord)
+            throws IOException {
+        if (buildRecord != null && (pdf == null || pdf.length == 0 || buildRecord.length > MAX_BUILD_BYTES)) {
+            throw new IOException("构建记录需要同版 PDF，且记录应在 64 KiB 以内");
+        }
+        byte[] build = buildRecord == null ? null : checkedBuild(buildRecord.clone());
+        byte[] previewBytes = build == null ? pdf : pdf.clone();
         byte[] source = latex.getBytes(StandardCharsets.UTF_8);
         return write(id, (root, git, manifest) -> {
             // Compare the freshly loaded manifest while holding the cross-process paper lock.
@@ -176,16 +195,17 @@ public final class PaperStore {
                 throw new IOException("稿件版本已变化，请重新载入并核对修改");
             }
             var edition = new Edition(manifest.versions.size() + 1, Instant.now().toString(),
-                    digest(source), pdf == null ? null : digest(pdf));
+                    digest(source), previewBytes == null ? null : digest(previewBytes), build == null ? null : digest(build));
             Path destination = inside(root, edition.folder());
             if (Files.exists(destination)) {
                 throw new IOException("稿件目录已存在，请先核对未登记的文件 " + destination);
             }
             var paths = new ArrayList<>(List.of(METADATA, TEX, edition.folder() + "/main.tex"));
-            if (pdf != null) {
+            if (previewBytes != null) {
                 paths.add(PDF);
                 paths.add(edition.folder() + "/main.pdf");
             }
+            if (build != null) paths.add(edition.folder() + "/" + BUILD);
             Path main = inside(root, TEX);
             Path preview = inside(root, PDF);
             var versions = new ArrayList<>(manifest.versions);
@@ -196,9 +216,10 @@ public final class PaperStore {
 
             Path snapshot = Files.createTempDirectory(root.resolve(".local"), "edition-");
             Files.write(snapshot.resolve("main.tex"), source, StandardOpenOption.CREATE_NEW);
-            if (pdf != null) {
-                Files.write(snapshot.resolve("main.pdf"), pdf, StandardOpenOption.CREATE_NEW);
+            if (previewBytes != null) {
+                Files.write(snapshot.resolve("main.pdf"), previewBytes, StandardOpenOption.CREATE_NEW);
             }
+            if (build != null) Files.write(snapshot.resolve(BUILD), build, StandardOpenOption.CREATE_NEW);
             // A Git assume-unchanged flag can conceal a modified working copy from status.
             if (!manifest.versions.isEmpty()) {
                 verifyFile(main, manifest.versions.getLast().sourceSha256);
@@ -210,8 +231,8 @@ public final class PaperStore {
             replace(root, pending, encode(manifest));
             Files.move(snapshot, destination);
             replace(root, main, source);
-            if (pdf != null) {
-                replace(root, preview, pdf);
+            if (previewBytes != null) {
+                replace(root, preview, previewBytes);
             }
             replace(root, root.resolve(METADATA), encoded);
             git.commit("Archive draft " + edition.number, paths);
@@ -276,6 +297,33 @@ public final class PaperStore {
         }
         Path file = inside(root, edition.folder() + "/main.pdf");
         return verified(readBounded(file, maxBytes), edition.pdfSha256);
+    }
+
+    /**
+     * Read an archived build record only while its source, PDF and record still match their registered bytes.
+     * An unregistered record is absent, including for editions written before build records were supported.
+     */
+    public Optional<byte[]> readBuildRecord(String id, int version, int maxBytes) throws IOException {
+        if (maxBytes < 0) throw new IOException("构建记录读取上限不能为负数");
+        Path root = open(id).directory;
+        Edition edition = registered(metadata(root, id), version);
+        if (edition.buildSha256 == null) return Optional.empty();
+        Path path = inside(root, edition.folder() + "/" + BUILD);
+        byte[] bytes = RecoveryFiles.read(path, Math.min(maxBytes, MAX_BUILD_BYTES));
+        checkedBuild(verified(bytes, edition.buildSha256));
+        verifyFile(edition.source(root), edition.sourceSha256);
+        verifyFile(inside(root, edition.folder() + "/main.pdf"), edition.pdfSha256);
+        return Optional.of(bytes);
+    }
+
+    private static byte[] checkedBuild(byte[] bytes) throws IOException {
+        try {
+            var record = JSON.readTree(decode(bytes));
+            if (record != null && record.isObject() && !record.isEmpty()) return bytes;
+        } catch (IOException malformed) {
+            // Build logs can contain private details. Keep parser excerpts out of the error shown in the desk.
+        }
+        throw new IOException("构建记录应为非空 UTF-8 JSON 对象");
     }
 
     /** Verify the numbered edition's PDF on disk when one was registered. Source-only editions need no PDF. */
@@ -537,6 +585,9 @@ public final class PaperStore {
                     verifyFile(preview, latest.pdfSha256);
                     verifyFile(inside(root, latest.folder() + "/main.pdf"), latest.pdfSha256);
                 }
+                if (latest.buildSha256 != null) {
+                    verifyFile(inside(root, latest.folder() + "/" + BUILD), latest.buildSha256);
+                }
             }
             Files.delete(draft);
         } else if (!Files.notExists(evidenceMarker, LinkOption.NOFOLLOW_LINKS)) {
@@ -608,7 +659,9 @@ public final class PaperStore {
         validateId(manifest.id);
         int next = 1;
         for (Edition edition : manifest.versions) {
-            if (edition == null || edition.number != next++ || edition.sourceSha256 == null) {
+            if (edition == null || edition.number != next++ || edition.sourceSha256 == null
+                    || edition.buildSha256 != null && (edition.pdfSha256 == null
+                    || !edition.buildSha256.matches("[0-9a-f]{64}"))) {
                 throw new IOException("稿件清单缺损");
             }
         }

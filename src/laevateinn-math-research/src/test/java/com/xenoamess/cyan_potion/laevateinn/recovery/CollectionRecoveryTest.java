@@ -111,6 +111,34 @@ class CollectionRecoveryTest {
         assertEquals(before, contents(root));
     }
 
+    @Test void checksOptionalBuildRecordsAlongsideLegacySourceOnlyEditions() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Paths", "Count edges.").id(), "");
+        Path root = paper.directory();
+        notebook.store().saveDraft(paper.id(), "Legacy", null);
+        byte[] build = "{\"edition\":2}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        notebook.store().saveDraft(paper.id(), 1, "Current", PaperPdf.draft("Paths", "Example"), build);
+        Path record = root.resolve("editions/v002/build.json");
+        var intact = CollectionRecovery.inspectPassive(shelf());
+        assertEquals(2, intact.intactEditions(), intact::chinese);
+        assertTrue(intact.findings().isEmpty(), intact::chinese);
+        Files.writeString(record, "{\"edition\":3}");
+        var damaged = CollectionRecovery.inspectPassive(shelf());
+        assertEquals(1, damaged.intactEditions());
+        contains(damaged, Issue.ALTERED_EDITION);
+        Files.delete(record);
+        contains(CollectionRecovery.inspectPassive(shelf()), Issue.MISSING_EDITION);
+        Files.write(record, build);
+        Files.write(root.resolve("editions/v001/build.json"), build);
+        contains(CollectionRecovery.inspectPassive(shelf()), Issue.ORPHAN);
+        Path metadata = root.resolve("paper.json");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var manifest = mapper.readTree(Files.readAllBytes(metadata));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) manifest.path("versions").get(0)).remove("pdfSha256");
+        Files.write(metadata, mapper.writeValueAsBytes(manifest));
+        contains(CollectionRecovery.inspectPassive(shelf()), Issue.BAD_METADATA);
+    }
+
     @Test void interruptedDraftAndBranchLockLeaveOnlyThePublishedEditionReadable() throws Exception {
         var notebook = notes();
         var paper = notebook.start(notebook.topics().add("Paths", "Count edges.").id(), "");

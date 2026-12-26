@@ -70,6 +70,59 @@ class PaperStoreTest {
     }
 
     @Test
+    void buildRecordSharesTheEditionCommitAndRequiresAllThreeArchivedFiles() throws Exception {
+        var store = new PaperStore(temp);
+        Path root = store.create("p", TITLE).directory();
+        store.saveDraft("p", "older source", null);
+        assertFalse(Files.readString(root.resolve("paper.json")).contains("buildSha256"));
+        byte[] build = "{\"edition\":2,\"log\":\"合成测试\"}\n".getBytes(StandardCharsets.UTF_8);
+        store.saveDraft("p", 1, "new source", PDF, build);
+        Path archived = root.resolve("editions/v002");
+        assertEquals("3", git(root, "rev-list", "--count", "HEAD"));
+        assertEquals(List.of("editions/v002/build.json", "editions/v002/main.pdf", "editions/v002/main.tex",
+                        "manuscript/main.pdf", "manuscript/main.tex", "paper.json"),
+                git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").lines().toList());
+        assertEquals(new String(build, StandardCharsets.UTF_8).strip(), git(root, "show", "HEAD:editions/v002/build.json"));
+        assertFalse(Files.exists(root.resolve("manuscript/build.json")));
+        assertTrue(store.readBuildRecord("p", 1, 0).isEmpty());
+        assertThrows(IOException.class, () -> store.readBuildRecord("p", 2, build.length - 1));
+        assertThrows(IOException.class, () -> store.readBuildRecord("p", 3, build.length));
+        assertThrows(IOException.class, () -> store.saveDraft("p", 1, "stale", PDF, build));
+        assertFalse(Files.exists(root.resolve("editions/v003")));
+        store.saveDraft("p", 2, "later notes", PDF);
+        var reopened = new PaperStore(temp);
+        assertTrue(reopened.readBuildRecord("p", 3, build.length).isEmpty());
+        assertArrayEquals(build, reopened.readBuildRecord("p", 2, build.length).orElseThrow());
+        for (String name : List.of("main.tex", "main.pdf", "build.json")) {
+            Path path = archived.resolve(name);
+            byte[] good = Files.readAllBytes(path);
+            Files.writeString(path, "{\"other\":true}");
+            assertThrows(IOException.class, () -> reopened.readBuildRecord("p", 2, 65536));
+            Files.delete(path);
+            assertThrows(IOException.class, () -> reopened.readBuildRecord("p", 2, 65536));
+            Files.write(path, good);
+        }
+        assertArrayEquals(build, reopened.readBuildRecord("p", 2, build.length).orElseThrow());
+    }
+
+    @Test
+    void malformedOrUnpairedBuildsCannotReserveAnEdition() throws Exception {
+        var store = new PaperStore(temp);
+        Path root = store.create("p", TITLE).directory();
+        byte[] valid = "{\"edition\":1}".getBytes(StandardCharsets.UTF_8);
+        assertThrows(IOException.class, () -> store.saveDraft("p", 0, "text", null, valid));
+        for (String bad : List.of("", "{}", "[]", "null", "{\"key\":1,\"key\":2}", "{\"key\":1} []",
+                "{\"key\":\"" + "x".repeat(65536) + "\"}")) {
+            assertThrows(IOException.class,
+                    () -> store.saveDraft("p", 0, "text", PDF, bad.getBytes(StandardCharsets.UTF_8)));
+        }
+        assertThrows(IOException.class, () -> store.saveDraft("p", 0, "text", PDF, new byte[]{(byte) 0xff}));
+        assertFalse(Files.exists(root.resolve(".local/save-pending.json")));
+        assertFalse(Files.exists(root.resolve("editions")));
+        assertEquals("1", git(root, "rev-list", "--count", "HEAD"));
+    }
+
+    @Test
     void verifiedReadsAreBoundedAndReturnTheBytesThatWereChecked() throws IOException {
         var store = new PaperStore(temp);
         store.create("p", TITLE);

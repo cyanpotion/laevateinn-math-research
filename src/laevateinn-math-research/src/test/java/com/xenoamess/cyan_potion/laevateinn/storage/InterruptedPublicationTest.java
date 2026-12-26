@@ -114,6 +114,23 @@ final class InterruptedPublicationTest {
         assertArrayEquals(known, Files.readAllBytes(outside));
     }
 
+    @Test void interruptedBuildLeavesOnlyThePreviousBuildReadable() throws IOException {
+        var store = new PaperStore(shelf);
+        Path root = store.create("p", "Test").directory();
+        byte[] pdf = "preview".getBytes(UTF_8);
+        byte[] before = "{\"edition\":1}".getBytes(UTF_8);
+        byte[] candidate = "{\"edition\":2}".getBytes(UTF_8);
+        store.saveDraft("p", 0, "first", pdf, before);
+        Path lock = Files.createFile(root.resolve(".git/refs/heads/master.lock"));
+        assertThrows(IOException.class, () -> store.saveDraft("p", 1, "next", pdf, candidate));
+        Files.delete(lock);
+        var reopened = new PaperStore(shelf);
+        assertArrayEquals(before, reopened.readBuildRecord("p", 1, 65536).orElseThrow());
+        assertThrows(IOException.class, () -> reopened.readBuildRecord("p", 2, 65536));
+        assertArrayEquals(candidate, Files.readAllBytes(root.resolve("editions/v002/build.json")));
+        assertThrows(IOException.class, () -> reopened.saveDraft("p", 1, "other", pdf, before));
+    }
+
     @Test void failedGitCommitKeepsThePriorEditionVisibleAcrossReopens() throws IOException {
         var store = new PaperStore(shelf);
         Path root = store.create("paper", "A path").directory();
