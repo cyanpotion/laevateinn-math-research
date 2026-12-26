@@ -1,0 +1,330 @@
+package com.xenoamess.cyan_potion.laevateinn.zenodo;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Author;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Metadata;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Plan;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Receipt;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Review;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Stage;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.Flow;
+import java.util.function.Consumer;
+
+import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.JSON;
+import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Confirmation.PUBLIC_RELEASE;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ZenodoClientTest {
+    private static final String TOKEN = "mock-only-credential";
+    private static final Metadata METADATA = new Metadata("Test preprint", "Consider a < b & c.",
+            "Editing only.", List.of(new Author("Example, Alice", "Test Institute",
+            "https://orcid.org/0000-0002-1694-233X")), List.of("trees"), LocalDate.of(2026, 1, 1), "cc-by-4.0");
+
+    @TempDir
+    Path folder;
+    private Path file;
+    private final MockApi remote = new MockApi();
+    private final List<Receipt> log = new ArrayList<>();
+
+    @BeforeEach
+    void makePdf() throws IOException {
+        file = Files.write(folder.resolve("private-name.pdf"), PaperPdf.draft("Test preprint", "Example text."));
+    }
+
+    private Plan preview(ZenodoClient client) throws IOException {
+        return client.prepare("private-id", "v1", file, METADATA);
+    }
+
+    private Review review(Plan plan) {
+        return new Review(plan.sha256(), "private-evidence", "private-audit", true);
+    }
+
+    @Test
+    void localPreviewThenOnePostPerActionAndAnonymousVerification() throws IOException {
+        try (var client = remote.connect()) {
+            Plan plan = preview(client);
+            assertTrue(remote.requests.isEmpty());
+            assertEquals(Files.size(file), plan.size());
+            client.testConnection();
+            assertEquals(List.of("GET /api/deposit/depositions"), remote.requests);
+            Receipt result = client.publish(plan, review(plan), PUBLIC_RELEASE, log::add);
+            assertEquals(Stage.VERIFIED, result.stage());
+            assertEquals(Site.SANDBOX, result.site());
+            assertEquals("10.5072/zenodo.123", result.doi());
+            assertEquals("10.5072/zenodo.122", result.conceptDoi());
+            assertEquals("https://sandbox.zenodo.org/records/123", result.publicUrl().toString());
+            assertEquals(List.of(Stage.CREATING, Stage.DRAFT, Stage.UPLOADED, Stage.PUBLISHING,
+                    Stage.PENDING, Stage.VERIFIED), log.stream().map(Receipt::stage).toList());
+            assertFalse(log.toString().contains(TOKEN));
+            assertArrayEquals(Files.readAllBytes(file), remote.pdf);
+            assertEquals(1, remote.publications);
+            assertEquals(2, remote.anonymousReads);
+            assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+        }
+    }
+
+    @Test
+    void blocksMissingConfirmationEvidenceChangedFileAndWrongSessionBeforeCreating() throws IOException {
+        try (var client = remote.connect(); var other = remote.connect()) {
+            Plan plan = preview(client);
+            assertThrows(IOException.class, () -> client.publish(plan, review(plan), null, log::add));
+            assertThrows(IOException.class, () -> other.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+            for (Review invalid : List.of(new Review("stale", "human", "pass", true),
+                    new Review(plan.sha256(), "", "pass", true), new Review(plan.sha256(), "human", "", true),
+                    new Review(plan.sha256(), "human", "pass", false))) {
+                assertThrows(IOException.class, () -> client.publish(plan, invalid, PUBLIC_RELEASE, log::add));
+            }
+            Files.write(file, PaperPdf.draft("Modified", "Another version."));
+            assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+            assertTrue(remote.requests.isEmpty());
+            assertTrue(log.isEmpty());
+        }
+        assertThrows(IllegalArgumentException.class, () -> new Author("Example, Alice", "", "0000-0002-1694-2330"));
+        assertThrows(IllegalArgumentException.class, () -> new ZenodoClient(Site.PRODUCTION, new char[0], remote));
+    }
+
+    @Test
+    void cannotForwardCredentialsToRedirectsOrDifferentBuckets() throws IOException {
+        for (String bucket : List.of("https://zenodo.org/api/files/abc",
+                "https://sandbox.zenodo.org.evil.invalid/api/files/abc",
+                "https://sandbox.zenodo.org/api/files/abc?access_token=foo",
+                "https://sandbox.zenodo.org/api/files/../admin")) {
+            remote.bucket = bucket;
+            try (var client = remote.connect()) {
+                Plan plan = preview(client);
+                assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+            }
+        }
+        assertNull(remote.pdf);
+        assertEquals(4, remote.requests.size());
+        for (int status : List.of(302, 401, 403, 429)) {
+            try (var client = new ZenodoClient(Site.PRODUCTION, TOKEN.toCharArray(), (request, limit) -> {
+                assertEquals("zenodo.org", request.uri().getHost());
+                assertEquals("GET", request.method());
+                return new ZenodoApi.Reply(status, TOKEN.getBytes(StandardCharsets.UTF_8));
+            })) {
+                IOException failure = assertThrows(IOException.class, client::testConnection);
+                assertFalse(failure.getMessage().contains(TOKEN));
+                assertNull(failure.getCause());
+            }
+        }
+    }
+
+    @Test
+    void remoteChangesAlwaysStopAtDraft() throws IOException {
+        List<Consumer<ObjectNode>> mutations = List.of(
+                draft -> draft.withArray("files").addObject().put("filename", "extra.pdf"),
+                draft -> ((ObjectNode) draft.at("/files/0")).put("checksum", "wrong"),
+                draft -> ((ObjectNode) draft.at("/metadata/creators/0")).put("name", "Other, Alice"),
+                draft -> ((ObjectNode) draft.path("metadata")).put("access_right", "closed"),
+                draft -> ((ObjectNode) draft.path("metadata")).put("notes", "Unexpected addition"),
+                draft -> draft.put("owner", 8));
+        for (Consumer<ObjectNode> mutation : mutations) {
+            remote.onRead = mutation;
+            try (var client = remote.connect()) {
+                Plan plan = preview(client);
+                assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+                assertEquals(Stage.UPLOADED, log.getLast().stage());
+                assertEquals(0, remote.publications);
+            }
+        }
+    }
+
+    @Test
+    void byteMismatchOnEitherSideStopsPublicationEvenWithExpectedChecksum() throws IOException {
+        remote.changedDownload = true;
+        try (var client = remote.connect()) {
+            Plan plan = preview(client);
+            assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+            assertEquals(Stage.UPLOADED, log.getLast().stage());
+            assertEquals(0, remote.publications);
+        }
+        remote.changedDownload = false;
+        byte[] replacement = PaperPdf.draft("Edited", "An altered draft.");
+        try (var client = remote.connect()) {
+            Plan plan = preview(client);
+            assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, receipt -> {
+                if (receipt.stage() == Stage.UPLOADED) {
+                    assertDoesNotThrow(() -> Files.write(file, replacement));
+                }
+            }));
+            assertEquals(0, remote.publications);
+        }
+    }
+
+    @Test
+    void lostPublishResponseCanOnlyBeFollowedByReadOnlyReconciliation() throws IOException {
+        remote.losePublishReply = true;
+        remote.notIndexed = true;
+        try (var client = remote.connect()) {
+            Plan plan = preview(client);
+            IOException failure = assertThrows(IOException.class,
+                    () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+            assertFalse(failure.toString().contains(TOKEN));
+            assertNull(failure.getCause());
+            assertEquals(Stage.PUBLISHING, log.getLast().stage());
+            long id = log.getLast().depositId();
+            assertThrows(IOException.class, () -> client.publish(preview(client), review(plan), PUBLIC_RELEASE, log::add));
+            assertEquals(Stage.PENDING, client.verifyPublic(plan, id).stage());
+            remote.notIndexed = false;
+            assertEquals(Stage.VERIFIED, client.verifyPublic(plan, id).stage());
+            assertEquals(1, remote.publications);
+        }
+    }
+
+    @Test
+    void lostCreationResponseAndClosingCredentialsStopWrites() throws IOException {
+        remote.loseCreateReply = true;
+        try (var client = remote.connect()) {
+            Plan plan = preview(client);
+            assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+            assertEquals(Stage.CREATING, log.getLast().stage());
+            assertEquals(0, log.getLast().depositId());
+            assertThrows(IOException.class, () -> client.publish(preview(client), review(plan), PUBLIC_RELEASE, log::add));
+            assertEquals(1, remote.requests.size());
+        }
+        remote.loseCreateReply = false;
+        ZenodoClient client = remote.connect();
+        Plan plan = preview(client);
+        assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, receipt -> {
+            if (receipt.stage() == Stage.UPLOADED) {
+                client.close();
+            }
+        }));
+        assertThrows(IOException.class, client::testConnection);
+        assertEquals(0, remote.publications);
+    }
+
+    /** In-memory HTTP boundary. This test never instantiates a network client. */
+    private static final class MockApi implements ZenodoApi.Transport {
+        private final List<String> requests = new ArrayList<>();
+        private String bucket = "https://sandbox.zenodo.org/api/files/abc";
+        private ObjectNode draft;
+        private byte[] pdf;
+        private int publications;
+        private int anonymousReads;
+        private boolean losePublishReply;
+        private boolean loseCreateReply;
+        private boolean notIndexed;
+        private boolean changedDownload;
+        private Consumer<ObjectNode> onRead = draft -> { };
+
+        ZenodoClient connect() {
+            return new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), this);
+        }
+
+        @Override
+        public ZenodoApi.Reply send(HttpRequest request, int limit) throws IOException {
+            assertEquals("https", request.uri().getScheme());
+            assertEquals("sandbox.zenodo.org", request.uri().getHost());
+            assertFalse(request.uri().toString().contains(TOKEN));
+            assertTrue(limit > 0);
+            String path = request.uri().getPath();
+            if (path.startsWith("/api/records/")) {
+                assertTrue(request.headers().firstValue("Authorization").isEmpty());
+                anonymousReads++;
+            } else {
+                assertEquals("Bearer " + TOKEN, request.headers().firstValue("Authorization").orElseThrow());
+            }
+            String action = request.method() + " " + path;
+            requests.add(action);
+            return switch (action) {
+                case "GET /api/deposit/depositions" -> new ZenodoApi.Reply(200, new byte[]{'[', ']'});
+                case "POST /api/deposit/depositions" -> {
+                    if (loseCreateReply) {
+                        throw new IOException(TOKEN);
+                    }
+                    draft = (ObjectNode) JSON.readTree(body(request));
+                    assertFalse(draft.toString().contains("private-"));
+                    assertFalse(draft.toString().contains(TOKEN));
+                    assertEquals("preprint", draft.at("/metadata/publication_type").asText());
+                    assertEquals("0000-0002-1694-233X", draft.at("/metadata/creators/0/orcid").asText());
+                    assertEquals("<p>Consider a &lt; b &amp; c.</p><p>AI disclosure — Editing only.</p>",
+                            draft.at("/metadata/description").asText());
+                    draft.put("id", 123).put("owner", 7).put("submitted", false);
+                    draft.putObject("links").put("bucket", bucket);
+                    draft.putArray("files");
+                    yield new ZenodoApi.Reply(201, JSON.writeValueAsBytes(draft));
+                }
+                case "PUT /api/files/abc/main.pdf" -> {
+                    assertEquals("application/pdf", request.headers().firstValue("Content-Type").orElseThrow());
+                    pdf = body(request);
+                    draft.withArray("files").addObject().put("filename", "main.pdf")
+                            .put("filesize", pdf.length).put("checksum", md5());
+                    yield new ZenodoApi.Reply(201, new byte[0]);
+                }
+                case "GET /api/files/abc/main.pdf", "GET /api/records/123/files/main.pdf/content" -> {
+                    byte[] download = pdf.clone();
+                    if (changedDownload) {
+                        download[10] ^= 1;
+                    }
+                    yield new ZenodoApi.Reply(200, download);
+                }
+                case "GET /api/deposit/depositions/123" -> {
+                    onRead.accept(draft);
+                    yield new ZenodoApi.Reply(200, JSON.writeValueAsBytes(draft));
+                }
+                case "POST /api/deposit/depositions/123/actions/publish" -> {
+                    publications++;
+                    if (losePublishReply) {
+                        throw new IOException(TOKEN);
+                    }
+                    yield new ZenodoApi.Reply(202, new byte[0]);
+                }
+                case "GET /api/records/123" -> {
+                    if (notIndexed) {
+                        yield new ZenodoApi.Reply(404, new byte[0]);
+                    }
+                    var record = draft.deepCopy().put("doi", "10.5072/zenodo.123")
+                            .put("conceptdoi", "10.5072/zenodo.122");
+                    var metadata = (ObjectNode) record.path("metadata");
+                    metadata.remove(List.of("upload_type", "publication_type"));
+                    metadata.putObject("resource_type").put("type", "publication").put("subtype", "preprint");
+                    metadata.putObject("license").put("id", "cc-by-4.0");
+                    record.putArray("files").addObject().put("key", "main.pdf").put("size", pdf.length)
+                            .put("checksum", "md5:" + md5());
+                    yield new ZenodoApi.Reply(200, JSON.writeValueAsBytes(record));
+                }
+                default -> throw new AssertionError(action);
+            };
+        }
+
+        private String md5() {
+            try {
+                return HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(pdf));
+            } catch (NoSuchAlgorithmException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        private static byte[] body(HttpRequest request) {
+            var sink = HttpResponse.BodySubscribers.ofByteArray();
+            request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<>() {
+                public void onSubscribe(Flow.Subscription subscription) { sink.onSubscribe(subscription); }
+                public void onNext(ByteBuffer bytes) { sink.onNext(List.of(bytes)); }
+                public void onError(Throwable error) { sink.onError(error); }
+                public void onComplete() { sink.onComplete(); }
+            });
+            return sink.getBody().toCompletableFuture().join();
+        }
+    }
+}
