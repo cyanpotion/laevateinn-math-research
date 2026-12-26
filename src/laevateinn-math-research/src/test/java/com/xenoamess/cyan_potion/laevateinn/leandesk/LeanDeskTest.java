@@ -1,0 +1,166 @@
+package com.xenoamess.cyan_potion.laevateinn.leandesk;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class LeanDeskTest {
+    @TempDir Path home;
+    private Path profile;
+    private Notebook notebook;
+
+    @BeforeEach void localShelf() throws IOException {
+        profile = home.resolve("PRIVATE-profile");
+        notebook = new Notebook(home, profile);
+    }
+
+    private Path paper(String id) throws IOException {
+        notebook.store().create(id, "PRIVATE TITLE");
+        return notebook.store().saveDraft(id, "Synthetic manuscript", null).directory();
+    }
+
+    private String save(String id, int version, String source) throws IOException {
+        return LeanDesk.save(notebook, id, version, home, profile, source);
+    }
+
+    private String report(String id, int version) throws IOException {
+        return LeanDesk.report(notebook, id, version, home, profile);
+    }
+
+    private String template(String id, int version) throws IOException {
+        return LeanDesk.template(notebook, id, version, home, profile);
+    }
+
+    private String head(Path paper) throws IOException {
+        return Files.readString(paper.resolve(".git/refs/heads/master"));
+    }
+
+    @Test void saveCommitsOneIndependentFileAndReopensExactSourceWithoutExecutingIt() throws IOException {
+        var card = notebook.topics().add("PRIVATE topic", "Which bounds can be improved?");
+        var started = notebook.start(card.id(), "4.20.1-rc1");
+        String id = started.id();
+        Path path = notebook.saveDraft(id, "A synthetic draft", "A test.").directory();
+        var run = notebook.run(id);
+        notebook.store().saveEvidence(id, "lean/Solution.lean", "existing".getBytes(UTF_8));
+        String oldHead = head(path);
+        assertTrue(report(id, 1).contains("尚无 Lean 草稿"));
+        assertFalse(Files.exists(path.resolve("lean/DraftV001.lean")));
+        assertEquals(oldHead, head(path));
+        String source = "theorem PRIVATE (n : Nat) : n = n := by\r\n  sorry\r\n"
+                + "-- α β\n#eval IO.println \"PRIVATE\"\n";
+        String result = save(id, 1, source);
+        assertTrue(result.contains("第 2 行 sorry"), result);
+        assertTrue(result.contains("v4.20.1-rc1（预发布版）"));
+        assertFalse(result.contains("PRIVATE"));
+        assertFalse(result.contains(home.toString()));
+        assertFalse(result.contains("通过"));
+        assertTrue(result.contains("未重放 Lean"));
+        assertTrue(Files.readString(path.resolve("lean/DraftV001.lean")).endsWith(source));
+        assertEquals("existing", Files.readString(path.resolve("lean/Solution.lean")));
+        String committed = head(path);
+        assertNotEquals(oldHead, committed);
+        notebook = new Notebook(home, profile);
+        assertEquals(source, template(id, 1));
+        assertTrue(save(id, 1, source).contains("源码相同"));
+        assertEquals(committed, head(path));
+        assertEquals(run, notebook.run(id));
+        assertEquals(1, notebook.store().open(id).versions().size());
+    }
+
+    @Test void earlierEditionIsReadOnlyAndSeparatePapersDoNotShareDrafts() throws IOException {
+        Path root = paper("one");
+        paper("two");
+        String before = "theorem a : True := by\n  admit\n";
+        String after = "theorem a : True := by\n  trivial\n";
+        save("one", 1, before);
+        assertTrue(report("two", 1).contains("尚无 Lean 草稿"));
+        notebook.store().saveDraft("one", "Updated manuscript", null);
+        assertThrows(IOException.class, () -> save("one", 1, after));
+        assertFalse(template("one", 2).contains("admit"));
+        String result = save("one", 2, after);
+        assertTrue(result.contains("首处差异在第 2 行"));
+        assertEquals(before, template("one", 1));
+        assertEquals(after, template("one", 2));
+        assertTrue(report("one", 1).contains("只读"));
+        assertTrue(Files.isRegularFile(root.resolve("lean/DraftV002.lean")));
+        assertThrows(IOException.class, () -> report("one", 3));
+    }
+
+    @Test void lockDriftCannotBeClearedByAnIdenticalSave() throws IOException {
+        paper("a");
+        String source = "example : True := by trivial";
+        assertTrue(save("a", 1, source).contains("未锁定"));
+        notebook.store().saveEvidence("a", "lean/lean-toolchain", "4.10.0".getBytes(UTF_8));
+        assertTrue(save("a", 1, source).contains("版本锁有变化"));
+        String update = save("a", 1, source + "\n-- reviewed");
+        assertTrue(update.contains("保存时版本锁  ·  v4.10.0"));
+        assertFalse(update.contains("版本锁有变化"));
+        notebook.store().saveEvidence("a", "lean/lean-toolchain", "PRIVATE/path".getBytes(UTF_8));
+        String report = report("a", 1);
+        assertTrue(report.contains("无法核实"));
+        assertFalse(report.contains("PRIVATE"));
+    }
+
+    @Test void invalidInputUnreadableArchiveAndExternalEditsCannotBeOverwritten() throws IOException {
+        Path root = paper("a");
+        for (String bad : new String[]{"", "\r\n\t ", template("a", 1), "abc\0", "\uD800", "界".repeat(350_000)}) {
+            assertThrows(IOException.class, () -> save("a", 1, bad));
+        }
+        assertFalse(Files.exists(root.resolve("lean/DraftV001.lean")));
+        save("a", 1, "example : True := by trivial");
+        Path draft = root.resolve("lean/DraftV001.lean");
+        String external = Files.readString(draft) + "\n-- external PRIVATE change";
+        Files.writeString(draft, external);
+        var error = assertThrows(IOException.class, () -> save("a", 1, "other"));
+        assertFalse(error.getMessage().contains("PRIVATE"));
+        assertEquals(external, Files.readString(draft));
+        Files.writeString(root.resolve("editions/v001/main.tex"), "external");
+        assertThrows(IOException.class, () -> template("a", 1));
+        assertThrows(IOException.class, () -> report("a", 1));
+    }
+
+    @Test void importedReadingCopiesRemainReadOnly() throws IOException {
+        Path pdf = Files.write(home.resolve("read-only.pdf"), PaperPdf.draft("Test", "Reading copy"));
+        String id = notebook.importPdf(pdf).id();
+        assertTrue(report(id, 1).contains("只读"));
+        assertThrows(IOException.class, () -> save(id, 1, "example : True := by trivial"));
+    }
+
+    @Test void lexicalHintsSkipNestedCommentsStringsAndLongerNames() {
+        String result = LeanScan.describe("""
+                -- sorry
+                /- admit /- sorry -/
+                  axiom -/
+                def sorryLater := "admit \\" sorry \\""
+                def «sorry» := r#"axiom "sorry" admit"#
+                def sorry' := 3
+                theorem t : True := by
+                  sorry
+                lemma u : True := by admit
+                axiom extra : True
+                example : True := by native_decide
+                example : True := sorryAx _ true
+                example : True := ?_
+                """);
+        assertTrue(result.contains("定理与引理关键词 2 处"), result);
+        assertTrue(result.contains("待补标记 4 处"), result);
+        assertTrue(result.contains("计算依赖提示 2 处"), result);
+        assertTrue(result.contains("第 8 行 sorry"));
+        assertTrue(result.contains("第 9 行 admit"));
+        assertTrue(result.contains("第 13 行 ?_"));
+        assertTrue(LeanScan.describe("/- unclosed\nsorry").contains("未闭合"));
+        String many = LeanScan.describe("sorry\n".repeat(100));
+        assertTrue(many.contains("待补标记 100 处"));
+        assertTrue(many.contains("仅列前 8 处"));
+        assertFalse(many.contains("第 9 行"));
+    }
+}
