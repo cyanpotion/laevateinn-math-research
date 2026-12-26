@@ -163,6 +163,9 @@ final class LeanDeskTest {
         assertTrue(result.contains("版本锁有变化"));
         assertEquals(original, head(root));
         assertArrayEquals(previous, Files.readAllBytes(root.resolve("lean/DraftV001.lean")));
+        String normalized = save("a", 1, source.replace("\r\n", "\n"));
+        assertTrue(normalized.contains("保存时版本锁  ·  v4.20.1"), normalized);
+        assertTrue(normalized.contains("版本锁有变化"));
         assertTrue(save("a", 1, source + "-- revised\r\n").contains("保存时版本锁  ·  v4.21.0"));
     }
 

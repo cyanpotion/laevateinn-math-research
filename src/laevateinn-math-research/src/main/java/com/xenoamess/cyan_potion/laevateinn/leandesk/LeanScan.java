@@ -2,7 +2,9 @@ package com.xenoamess.cyan_potion.laevateinn.leandesk;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Lexical hints only. Neither comments nor string contents are proof obligations. */
 final class LeanScan {
@@ -10,6 +12,13 @@ final class LeanScan {
     private int holes;
     private int audit;
     private int declarations;
+    private enum Next { NONE, NAMESPACE, DECLARATION }
+    private Next next = Next.NONE;
+    private boolean expectsTerm;
+    private final Set<String> names = new HashSet<>();
+    private final ArrayDeque<String> scopes = new ArrayDeque<>();
+    private String namespace = "";
+    private boolean nameLimit;
     private int line = 1;
     private int commentDepth;
     private String closing;
@@ -41,6 +50,15 @@ final class LeanScan {
             if (scan.declarations < old.declarations) {
                 text.append("\n定理与引理关键词从 ").append(old.declarations).append(" 处减少到 ")
                         .append(scan.declarations).append(" 处。请在「数学结论」核对合并、移除或漏写的目标。");
+            }
+            if (old.nameLimit || scan.nameLimit) {
+                text.append("\n声明名比对超出文本扫描范围，请手动核对结论映射。");
+            } else {
+                old.names.removeAll(scan.names);
+                if (!old.names.isEmpty()) {
+                    text.append("\n有 ").append(old.names.size()).append(" 项声明名或命名空间在本版未找到。")
+                            .append("请核对改名、移除及 Comparator 目标映射。");
+                }
             }
             if (scan.holes > old.holes || scan.audit > old.audit) {
                 text.append("\n与上一版草稿相比，待补标记 ").append(old.holes).append(" → ").append(scan.holes)
@@ -91,7 +109,12 @@ final class LeanScan {
                     interpolated = escapedString = true;
                 }
                 i++;
-            } else if (text.charAt(i) == '"' || text.charAt(i) == '«') {
+            } else if (text.startsWith(":=", i)) {
+                expectsTerm = true;
+                i += 2;
+            } else if (text.charAt(i) == '"' || text.charAt(i) == '«'
+                    && (next == Next.NONE || text.indexOf('»', i) < 0)) {
+                expectsTerm = false;
                 escapedString = text.charAt(i) == '"';
                 interpolated = escapedString && i > 0 && text.charAt(i - 1) == '!';
                 closing = escapedString ? "\"" : "»";
@@ -112,6 +135,17 @@ final class LeanScan {
                 int start = i;
                 while (i < text.length()) {
                     int c = text.codePointAt(i);
+                    if (next != Next.NONE && c == '«' && (i == start || text.charAt(i - 1) == '.')) {
+                        int end = text.indexOf('»', i);
+                        if (end < 0) break;
+                        i = end + 1;
+                        continue;
+                    }
+                    if (c == '.' && i > start && next != Next.NONE && i + 1 < text.length()
+                            && (text.charAt(i + 1) == '«' || Character.isUnicodeIdentifierPart(text.codePointAt(i + 1)))) {
+                        i++;
+                        continue;
+                    }
                     if (!Character.isUnicodeIdentifierPart(c) && c != '\'' && c != '?' && c != '!') break;
                     i += Character.charCount(c);
                 }
@@ -122,15 +156,54 @@ final class LeanScan {
         line++;
     }
 
+    // Names stay local. Only counts are returned, even when a declaration spans several lines.
+    private void recordName(String token) {
+        if (nameLimit) return;
+        if (scopes.size() >= 256 || names.size() >= 5000 || namespace.length() + token.length() > 512) {
+            nameLimit = true;
+            return;
+        }
+        String qualified = token.startsWith("_root_.") ? token.substring(7) : namespace + token;
+        if (next == Next.NAMESPACE) {
+            scopes.push(namespace);
+            namespace = qualified + ".";
+        } else {
+            names.add(qualified);
+        }
+    }
+
     private void token(String token) {
+        if (next != Next.NONE) {
+            recordName(token);
+            next = Next.NONE;
+        }
+        boolean placeholder = expectsTerm && token.equals("_");
+        expectsTerm = token.equals("exact") || token.equals("refine");
         switch (token) {
+            case "namespace" -> { next = Next.NAMESPACE; return; }
+            case "section" -> {
+                if (scopes.size() < 256) scopes.push(namespace);
+                else nameLimit = true;
+                return;
+            }
+            case "end" -> {
+                if (!scopes.isEmpty()) namespace = scopes.pop();
+                return;
+            }
             case "theorem", "lemma" -> {
                 declarations++;
+                next = Next.DECLARATION;
                 return;
             }
             case "sorry", "admit", "sorryAx", "?_" -> holes++;
             case "axiom", "axioms", "native_decide", "ofReduceBool" -> audit++;
-            default -> { return; }
+            default -> {
+                if (token.startsWith("?") && token.length() > 1 &&
+                        (Character.isUnicodeIdentifierStart(token.codePointAt(1)) || token.charAt(1) == '_')) {
+                    token = "命名占位";
+                } else if (!placeholder) return;
+                holes++;
+            }
         }
         if (locations.size() < 8) locations.add("第 " + line + " 行 " + token);
     }

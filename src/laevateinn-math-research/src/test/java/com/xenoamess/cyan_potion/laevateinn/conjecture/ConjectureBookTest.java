@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.conjecture;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.ideas.IdeaDesk;
+import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
@@ -13,6 +15,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.laevateinn.conjecture.ConjectureBook.*;
@@ -73,6 +77,60 @@ class ConjectureBookTest {
         assertEquals(Status.UNEXPLORED, book().inspect(next).status());
         assertEquals(Status.REFUTED, book().inspect(id).status());
         assertEquals(id, book().inspect(next).page().parent());
+    }
+
+    private static KnowledgeIndex.Claim result(String id, KnowledgeIndex.Use... uses) {
+        return new KnowledgeIndex.Claim(id, "Tree." + id, "Trees", "Claim " + id, List.of(),
+                KnowledgeIndex.Status.PROVED, "counting", List.of(), List.of("Theorem " + id),
+                new KnowledgeIndex.Evidence("Appendix", "review", "a".repeat(64)), List.of(uses));
+    }
+
+    private static KnowledgeIndex.Use use(String paper, int edition, String claim, KnowledgeIndex.Purpose purpose) {
+        var pin = new KnowledgeIndex.Pin(new KnowledgeIndex.Key(paper, claim), edition, "b".repeat(64));
+        return new KnowledgeIndex.Use(pin, purpose, "Proof", Map.of(), "review");
+    }
+
+    private Source registerManifest(String paper, KnowledgeIndex.Claim... claims) throws Exception {
+        var store = new PaperStore(root.resolve("papers"));
+        store.create(paper, "Local tree " + paper);
+        store.saveDraft(paper, "Tree example for " + paper, null);
+        var source = book().source(paper, 1, "Theorem T1", "");
+        var manifest = new KnowledgeIndex.Manuscript(paper, 1, source.manuscriptDigest(), List.of(claims));
+        store.saveEvidence(paper, "research/claims.json", new ObjectMapper().writeValueAsBytes(manifest));
+        var linked = book().source(paper, 1, source.locator(), "T1");
+        book().append(id, new Link(linked));
+        return linked;
+    }
+
+    @Test void aRefutationFlagsOnlyDependentResultsInLinkedEditionsUntilReviewIsWithdrawn() throws Exception {
+        var book = book();
+        book.register(id, TREE);
+        var a = registerManifest("A", result("T1"));
+        var b = registerManifest("B", result("T1"),
+                result("L", use("A", 1, "T1", KnowledgeIndex.Purpose.RESULT)),
+                result("T2", use("B", 1, "L", KnowledgeIndex.Purpose.RESULT)),
+                result("T3", use("A", 1, "T1", KnowledgeIndex.Purpose.CITATION)),
+                result("T4", use("A", 2, "T1", KnowledgeIndex.Purpose.RESULT)));
+        var other = book.source("B", 1, "Theorem L", "L");
+        var downstream = book.source("B", 1, "Theorem T2", "T2");
+        Path linked = root.resolve("papers/paper-B/research/claims.json");
+        byte[] before = Files.readAllBytes(linked);
+        var example = book.append(id, star(a));
+        assertTrue(book.inspect(id).needsReview().isEmpty());
+        book.append(id, accept(example));
+        var impact = book().inspect(id);
+        assertEquals(Status.REFUTED, impact.status());
+        assertEquals(Set.of(a, b, other, downstream), impact.needsReview());
+        assertArrayEquals(before, Files.readAllBytes(linked));
+
+        book.append(id, new Review(example.id(), Decision.REJECT, "乙", "重新检查假设"));
+        assertTrue(book.inspect(id).needsReview().isEmpty());
+        book.append(id, accept(example));
+        Files.writeString(linked, Files.readString(linked).replace("Claim T1", "Different claim"));
+        var changed = book().inspect(id);
+        assertEquals(Set.of(b), changed.unavailable());
+        assertEquals(Set.of(a, b), changed.needsReview());
+        assertEquals(Status.REFUTED, changed.status());
     }
 
     @Test void finiteSearchAndActiveWorkAreIndependentOfGeneralProof() throws Exception {
@@ -267,6 +325,35 @@ class ConjectureBookTest {
         }
         Files.writeString(manifest, correct);
         assertEquals(Status.REFUTED, book.inspect(id).status());
+    }
+
+    @Test void restoredReviewCannotUseAnEarlierEditionsEvidenceIdInTheDiscussionExcerpt() throws Exception {
+        Path player = root.resolve("player");
+        var notebook = new Notebook(root, player);
+        String paper = notebook.start(notebook.topics().add("Paths", "Is the center unique?").id(), "stable").id();
+        var book = new ConjectureBook(player, notebook.store());
+        notebook.saveDraft(paper, "Tree", "Original statement");
+        var first = book.source(paper, 1, "猜想簿手录", "");
+        book.register(id, TREE);
+        book.append(id, new Link(first));
+        var old = book.append(id, star(first));
+        book.append(id, accept(old));
+
+        notebook.saveDraft(paper, "Tree", "Changed statement");
+        var second = book.source(paper, 2, "猜想簿手录", "");
+        var next = UUID.randomUUID();
+        book.register(next, TREE, id, "重新陈述");
+        book.append(next, new Link(second));
+        var current = book.append(next, star(second));
+        book.append(next, accept(current));
+        assertTrue(IdeaDesk.excerpt(notebook, paper, 2, root, player).contains("人工采纳 1 项"));
+
+        Path archive = player.resolve("conjectures/book.json");
+        String crossed = Files.readString(archive).replace(current.id().toString(), old.id().toString());
+        Files.writeString(archive, crossed);
+        assertEquals("", IdeaDesk.excerpt(notebook, paper, 2, root, player));
+        assertThrows(IOException.class, () -> book.append(next, accept(old)));
+        assertEquals(crossed, Files.readString(archive));
     }
 
     @Test void restoredBooksCannotSilentlyReuseAnotherPlayersHardLinkedEntries() throws Exception {

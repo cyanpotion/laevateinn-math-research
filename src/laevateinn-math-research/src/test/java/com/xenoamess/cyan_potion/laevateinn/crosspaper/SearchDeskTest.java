@@ -126,6 +126,52 @@ class SearchDeskTest {
         assertTrue(run("词句=path\n类型=标题").contains("命中 0 处"));
     }
 
+    @Test void excludingCurrentPaperSkipsEverySelfEditionBeforeSpendingSearchBudget() throws Exception {
+        paper("A", "Trees", java.util.Collections.nCopies(61, "path").toArray(String[]::new));
+        String form = SearchDesk.template(notebook, "A", 61, GAME, root);
+        assertTrue(form.contains("其他论文"));
+        String others = SearchDesk.save(notebook, "A", 61, GAME, root, form.replace("范围=本篇", "范围=其他论文")
+                .replace("版本=所选", "版本=全部").replace("词句=", "词句=path"));
+        assertTrue(others.contains("已查 2 版，命中 1 处") && others.contains("Graphs"), others);
+        assertFalse(others.contains("Trees") || others.contains("部分范围"), others);
+        assertTrue(run("词句=path\n范围=书架").contains("Trees"));
+    }
+
+    @Test void unicodeBudgetsCountCodePointsForHeadingsAndRows() throws Exception {
+        String operator = "𝑥";
+        String heading = operator.repeat(128);
+        paper("D", "Terms", "\\section{" + heading + "}\n" + operator.repeat(8191) + "β");
+        String query = "词句=𝑥β\n范围=D\n章节=" + heading;
+        String result = run(query);
+        assertTrue(result.contains("源码第 2 行") && !result.contains("部分范围"), result);
+        assertTrue(run(query + operator).contains("未开始检索"));
+        paper("D", "Terms", "\\section{" + heading + "}\n" + operator.repeat(8192) + "β");
+        String over = run(query);
+        assertTrue(over.contains("命中 0 处") && over.contains("部分范围"), over);
+    }
+
+    @Test void handlesAlignmentBeforeUnicodeRelationsAndKeepsLiteralOperatorDistinct() throws Exception {
+        paper("D", "Relations", """
+                𝑥
+                &≠ 𝑦 \\\\
+                &∈ S
+                """);
+        String result = run("词句=𝑥≠𝑦∈S\n范围=D");
+        assertTrue(result.contains("源码第 1–3 行"), result);
+        assertTrue(run("词句=𝑥=𝑦∈S\n范围=D").contains("命中 0 处"));
+        assertTrue(run("词句=&≠ 𝑦\n范围=D").contains("源码第 2 行"));
+    }
+
+    @Test void exactHitBudgetIsCompleteUntilAnotherMatchIsSkipped() throws Exception {
+        paper("D", "Terms", "path\n".repeat(32) + "unrelated");
+        String result = run("词句=path\n范围=D");
+        assertTrue(result.contains("命中 32 处") && !result.contains("部分范围"), result);
+        paper("D", "Terms", "path\n".repeat(33));
+        String over = run("词句=path\n范围=D");
+        assertTrue(over.contains("命中 32 处") && over.contains("部分范围"), over);
+        assertFalse(over.contains("源码第 33 行"), over);
+    }
+
     @Test void limitsArchivedVersionRangesAndNeverReadsLiveDrafts() throws Exception {
         var file = Files.createDirectories(root.resolve("papers/A/manuscript")).resolve("main.tex");
         Files.writeString(file, "Not archived");
@@ -249,6 +295,58 @@ class SearchDeskTest {
         Files.write(file, JSON.writeValueAsBytes(bound));
     }
 
+    @Test void displayLabelsCannotMergeDifferentClaimKeysOrTheirProofLinks() throws Exception {
+        String prefix = "a".repeat(26);
+        var evidence = new KnowledgeIndex.Evidence("private", "reader", "a".repeat(64));
+        var lemmas = List.of(prefix + "x", prefix + "y").stream().map(id ->
+                new KnowledgeIndex.Claim(id, "", "graph", "Finite paths", List.of(), KnowledgeIndex.Status.PROVED,
+                        "", List.of(), List.of("p.4"), evidence, List.of())).toList();
+        register("A", SECOND, lemmas);
+        String form = "类型=结论卡\n状态=已证";
+        String local = run(form);
+        assertTrue(local.contains("命中 2 处"), local);
+        assertEquals(2, local.lines().filter(line -> line.contains("结论 " + prefix + "…")).distinct().count());
+
+        var rules = new com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader(GAME.resolve("math_research_public"));
+        var index = KnowledgeIndex.rebuild(notebook.store(), rules, java.util.Set.of("A"));
+        var uses = new ArrayList<KnowledgeIndex.Use>();
+        for (var lemma : lemmas) {
+            var pin = index.find(new KnowledgeIndex.Key("A", lemma.id())).orElseThrow().pin();
+            uses.add(new KnowledgeIndex.Use(pin, KnowledgeIndex.Purpose.RESULT, "p.5", Map.of(), "private"));
+            uses.add(new KnowledgeIndex.Use(pin, KnowledgeIndex.Purpose.RESULT, "p.6", Map.of(), "private"));
+        }
+        var theorems = List.of("secret1", "secret2").stream().map(id ->
+                new KnowledgeIndex.Claim(id, "", "graph", "Another result", List.of(), KnowledgeIndex.Status.PROVED,
+                        "", List.of(), List.of("p.7"), evidence, uses)).toList();
+        register("B", "Lemma 3. Path segments.", theorems);
+        String result = run(form + "\n范围=书架");
+        assertTrue(result.contains("命中 4 处"), result);
+        assertFalse(result.contains("secret") || result.contains("private") || result.contains(prefix + "x")
+                || result.contains(prefix + "y"), result);
+        var rows = result.lines().filter(line -> line.startsWith("书架 ")).toList();
+        assertEquals(4, rows.stream().distinct().count(), result);
+        for (String row : rows) {
+            String[] fields = row.split(" · ");
+            String claimLabel = fields[3].substring("结论 ".length());
+            // Two sites of the same proof count as one edge. Both directions reuse the displayed label.
+            String ref = fields[0] + " 的 " + claimLabel;
+            assertEquals(2, result.split(java.util.regex.Pattern.quote(ref), -1).length - 1, result);
+        }
+    }
+
+    @Test void hiddenClaimNamesStillConsumeTheHitBudget() throws Exception {
+        var evidence = new KnowledgeIndex.Evidence("private", "reader", "a".repeat(64));
+        var claims = new ArrayList<KnowledgeIndex.Claim>();
+        for (int i = 0; i < 33; i++) {
+            claims.add(new KnowledgeIndex.Claim("secret" + i, "", "graph", "One result", List.of(),
+                    KnowledgeIndex.Status.PROVED, "", List.of(), List.of("p.4"), evidence, List.of()));
+        }
+        register("A", SECOND, claims);
+        String result = run("类型=结论卡\n状态=已证");
+        assertTrue(result.contains("命中 32 处") && result.contains("部分范围"), result);
+        assertFalse(result.contains("secret"), result);
+    }
+
     @Test void displaysOnlyExactDirectProofLinksWithinTheSelectedScope() throws Exception {
         var evidence = new KnowledgeIndex.Evidence("private source", "reader", "a".repeat(64));
         var lemma = new KnowledgeIndex.Claim("L3", "Tree.l3", "graph", "Finite paths", List.of("finite"),
@@ -269,6 +367,9 @@ class SearchDeskTest {
         assertFalse(together.contains("private"));
         assertFalse(run(form + "A").contains("T4"));
         String restricted = run(form + "B");
+        String others = run(form + "其他论文");
+        assertTrue(others.contains("结论 T4") && others.contains("依赖待复核"), others);
+        assertFalse(others.contains("L3") || others.contains("Trees"));
         assertTrue(restricted.contains("依赖待复核"), restricted);
         assertFalse(restricted.contains("L3") || restricted.contains("Trees"));
         register("A", SECOND, List.of(new KnowledgeIndex.Claim("L3", "Tree.l3", "graph", "Changed",

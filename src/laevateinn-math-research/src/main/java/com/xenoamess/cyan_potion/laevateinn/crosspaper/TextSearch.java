@@ -29,7 +29,7 @@ final class TextSearch {
     private static final Pattern PLAIN = Pattern.compile(
             "(?i)^(?:(?:theorem|lemma|proposition|corollary)\\b|定理|引理|命题|推论)");
     private static final Pattern LAYOUT = Pattern.compile(
-            "(?<!\\\\)&(?=\\s*[=+\\-<>≤≥≈])|\\\\\\\\(?:\\[[^\\]]{0,24}])?$");
+            "(?<!\\\\)&(?=\\s*[=+*/\\-<>≤≥≠≈±×÷∈∩∪])|\\\\\\\\(?:\\[[^\\]]{0,24}])?$");
     private final String phrase, type, section;
     private final Predicate<String> onHit;
     boolean partial;
@@ -111,7 +111,7 @@ final class TextSearch {
             SearchDesk.checkCancelled();
             number++;
             String raw = rows.next();
-            if (raw.length() > 8192) {
+            if (raw.length() > 8192 && raw.codePointCount(0, raw.length()) > 8192) {
                 partial = true;
                 heading = window.tail = "";
                 inside = section.isEmpty();

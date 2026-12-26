@@ -4,8 +4,10 @@ import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 
@@ -18,6 +20,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -203,7 +206,15 @@ public final class ConjectureBook {
 
     /** Capture the verified archived source and optionally the current matching claims.json row. */
     public Source source(String paperId, int edition, String locator, String claimId) throws IOException {
+        return capture(paperId, edition, locator, claimId).source;
+    }
+
+    // A review must use the same manifest bytes that confirmed the link, even during an edit.
+    private record Capture(Source source, JsonNode registered) {}
+
+    private Capture capture(String paperId, int edition, String locator, String claimId) throws IOException {
         String text = papers.readVersion(paperId, edition, MAX_BYTES);
+        JsonNode registered = null;
         String sourceHash = digest(text.getBytes(UTF_8));
         // Every imported PDF has the same TeX stub. A restored shelf can reuse both ID and edition.
         String manuscriptHash = text.startsWith("% Read-only PDF import.")
@@ -221,6 +232,7 @@ public final class ConjectureBook {
                         || !sourceHash.equals(record.path("sourceSha256").textValue())) {
                     throw new IOException("结论清单与所选稿件版本不一致");
                 }
+                registered = record.path("claims");
             }
             var rows = record.path("claims");
             if (!rows.isArray()) throw new IOException("结论清单格式错误");
@@ -231,7 +243,7 @@ public final class ConjectureBook {
             }
             if (claim.isEmpty()) throw new IOException("未登记该结论");
         }
-        return new Source(paperId, edition, locator, manuscriptHash, claimId, claim);
+        return new Capture(new Source(paperId, edition, locator, manuscriptHash, claimId, claim), registered);
     }
 
     private boolean current(Source anchor) {
@@ -301,7 +313,20 @@ public final class ConjectureBook {
         var page = requirePage(read(), id);
         var index = new Index(page);
         var unavailable = new LinkedHashSet<Source>();
-        for (var source : index.links) if (!current(source)) unavailable.add(source);
+        boolean checkUsers = index.findings.entrySet().stream().anyMatch(entry -> {
+            var review = index.reviews.get(entry.getKey());
+            return review != null && review.decision == Decision.ACCEPT && refutes(entry.getValue());
+        });
+        var impacts = new Impacts();
+        for (var source : index.links) {
+            try {
+                var found = capture(source.paperId, source.edition, source.locator, source.claimId);
+                if (!source.equals(found.source)) unavailable.add(source);
+                else if (checkUsers && found.registered != null) impacts.include(source, found.registered);
+            } catch (IOException changed) {
+                unavailable.add(source);
+            }
+        }
         var accepted = new ArrayList<Item>();
         var affected = new LinkedHashSet<Source>();
         var outcomes = new LinkedHashSet<Outcome>();
@@ -330,7 +355,7 @@ public final class ConjectureBook {
                     outcomes.add(work.outcome);
                 }
             }
-            if (evidence instanceof Counterexample || evidence instanceof PriorArt work && work.outcome == Outcome.REFUTED) {
+            if (refutes(evidence)) {
                 for (var peer : index.links) if (!peer.equals(evidence.source())) affected.add(peer);
             }
         }
@@ -344,7 +369,71 @@ public final class ConjectureBook {
         else if (experiment) status = Status.FINITE_TESTED;
         else if (index.attempt != null) status = Status.INVESTIGATING;
         else status = Status.UNEXPLORED;
+        if (outcomes.contains(Outcome.REFUTED)) impacts.mark(affected);
         return new View(page, status, index.attempt, List.copyOf(accepted), Set.copyOf(unavailable), Set.copyOf(affected));
+    }
+
+    private static boolean refutes(Evidence evidence) {
+        return evidence instanceof Counterexample || evidence instanceof PriorArt work && work.outcome == Outcome.REFUTED;
+    }
+
+    // Only follow RESULT edges between explicitly linked, edition-bound manifests. The links
+    // describe the same conjecture. No dependency can authorize opening a different paper.
+    private static final class Impacts {
+        private record ClaimAt(String paper, int edition, String id) {
+            ClaimAt(Source source) { this(source.paperId, source.edition, source.claimId); }
+        }
+
+        private final Map<ClaimAt, Source> linked = new HashMap<>();
+        private final Set<ClaimAt> proved = new LinkedHashSet<>();
+        private final Map<ClaimAt, List<Source>> users = new HashMap<>();
+        private final Set<String> loaded = new LinkedHashSet<>();
+
+        void include(Source source, JsonNode rows) throws IOException {
+            var key = new ClaimAt(source);
+            if (!loaded.contains(source.paperId)) {
+                var edges = new HashMap<ClaimAt, List<Source>>();
+                var ids = new LinkedHashSet<String>();
+                for (var row : rows) {
+                    String id = row.path("id").textValue();
+                    if (id == null || id.isBlank()) continue;
+                    if (!ids.add(id)) throw new IOException("结论编号重复");
+                    if ("PROVED".equals(row.path("status").textValue())) {
+                        proved.add(new ClaimAt(source.paperId, source.edition, id));
+                    }
+                    if (!row.path("uses").isArray()) continue;
+                    String location = row.path("locations").path(0).textValue();
+                    if (location == null || location.isBlank()) continue;
+                    Source user = new Source(source.paperId, source.edition, location, source.manuscriptDigest, id,
+                            digest(JSON.writeValueAsBytes(row)));
+                    for (var edge : row.path("uses")) {
+                        if (!"RESULT".equals(edge.path("purpose").textValue())) continue;
+                        var pin = JSON.treeToValue(edge.path("source"), KnowledgeIndex.Pin.class);
+                        if (pin == null || pin.key() == null) throw new IOException("缺少结论依赖的版本");
+                        // A changed fingerprint also requires review. Never transfer a warning to a different edition.
+                        var origin = new ClaimAt(pin.key().paperId(), pin.edition(), pin.key().claimId());
+                        edges.computeIfAbsent(origin, ignored -> new ArrayList<>()).add(user);
+                    }
+                }
+                edges.forEach((origin, targets) ->
+                        users.computeIfAbsent(origin, ignored -> new ArrayList<>()).addAll(targets));
+                loaded.add(source.paperId);
+            }
+            linked.put(key, source);
+        }
+
+        void mark(Set<Source> affected) {
+            var pending = new ArrayDeque<>(linked.keySet());
+            var visited = new LinkedHashSet<>(linked.keySet());
+            for (var key : linked.keySet()) if (proved.contains(key)) affected.add(linked.get(key));
+            while (!pending.isEmpty()) {
+                for (var user : users.getOrDefault(pending.remove(), List.of())) {
+                    var key = new ClaimAt(user);
+                    affected.add(linked.getOrDefault(key, user));
+                    if (visited.add(key)) pending.add(key);
+                }
+            }
+        }
     }
 
     /** Replay on load, so reviews cannot reference omitted evidence or another conjecture's IDs. */
@@ -352,10 +441,15 @@ public final class ConjectureBook {
         private final Set<Source> links = new LinkedHashSet<>();
         private final Map<UUID, Evidence> findings = new HashMap<>();
         private final Map<UUID, Review> reviews = new HashMap<>();
-        private final Set<UUID> ids = new LinkedHashSet<>();
+        private final Set<UUID> ids;
         private Attempt attempt;
 
         Index(Page page) throws IOException {
+            this(page, new LinkedHashSet<>());
+        }
+
+        Index(Page page, Set<UUID> ids) throws IOException {
+            this.ids = ids;
             for (Item item : page.history) apply(item);
         }
 
@@ -407,10 +501,12 @@ public final class ConjectureBook {
         }
         var archive = JSON.readValue(bytes, Archive.class);
         if (archive == null || archive.schema != 1 || archive.pages == null) throw new IOException("无效的猜想簿");
+        // Restored pages must not reuse a previous edition's evidence identity or its reviews.
+        var itemIds = new LinkedHashSet<UUID>();
         for (var page : archive.pages) {
             if (page == null || page.parent != null && !shelf.containsKey(page.parent)
                     || shelf.putIfAbsent(page.id, page) != null) throw new IOException("猜想版本关系损坏");
-            new Index(page);
+            new Index(page, itemIds);
         }
         return shelf;
     }

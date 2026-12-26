@@ -246,6 +246,37 @@ class TexDeskTest {
     }
 
     @Test
+    void unsavedMainFileChangesStaySeparateFromTheEditionAndDiscussionPreview() throws Exception {
+        start();
+        String saved = TEX.replace("The secret", "\\cite{PrivateA}\\label{fig:Private}\\ref{fig:Private} The");
+        notebook.store().saveDraft(id, saved, null);
+        String file = receipt(save(1, form(1, TEX)));
+        String preview = TexDesk.excerpt(notebook, id, 1, home, profile);
+        assertTrue(show(1).contains("工作稿与第 1 版归档源码一致"));
+        String before = head();
+        String edited = TEX.replace("The secret", """
+                \\cite{PrivateB,PrivateB}\\nocite{PrivateC} % \\cite{PrivateD}
+                \\ref{fig:Private}\\eqref{eq:Private}\\ref{tab:Private}
+                \\label{eq:Private}\\label{eq:Private}
+                """);
+        Path current = paper.resolve("manuscript/main.tex");
+        Files.writeString(current, edited);
+        String report = show(1);
+        assertTrue(report.contains("工作稿与第 1 版归档源码不同"), report);
+        assertTrue(report.contains("仅工作稿有 1 个，仅归档有 1 个"), report);
+        assertTrue(report.contains("引用未定义标签 0 → 2"), report);
+        assertTrue(report.contains("重复标签 0 → 1"), report);
+        assertFalse(report.contains("Private"));
+        assertEquals(preview, TexDesk.excerpt(notebook, id, 1, home, profile));
+        assertEquals(TEX, Files.readString(paper.resolve(file)));
+        assertEquals(saved, notebook.store().readVersion(id, 1));
+        assertEquals(edited, Files.readString(current));
+        Files.write(current, new byte[]{(byte) 0xff});
+        assertTrue(show(1).contains("无法核对工作稿"));
+        assertEquals(before, head());
+    }
+
+    @Test
     void handwrittenBibliographyIsCheckedIndependentlyOfTheNoteAndNeverQuoted() throws Exception {
         draft();
         String manuscript = """

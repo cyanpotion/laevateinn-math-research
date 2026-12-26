@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -56,7 +57,7 @@ public final class SearchDesk {
             return scope + "\n无法核对这一版的稿源，请检查存档。";
         }
         return scope
-                + "\n在表单填写词句。默认仅查本篇所选版本，改成「书架」才查整个本机论文集合。"
+                + "\n默认仅查本篇所选版本。查重时用「其他论文」排除本篇所有版本，「书架」则包含本篇。"
                 + "\n可限定旧版、章节或定理。结果标出源码行号，导入的 PDF 标出页码。"
                 + "\n检索不会联网或保存查询，命中位置需要对照原稿核实。";
     }
@@ -99,7 +100,7 @@ public final class SearchDesk {
                 领域=
                 状态=
                 前提=
-                # 范围可改为书架，或用英文逗号分隔论文编号
+                # 范围填「其他论文」排除本篇所有版本，填「书架」包含本篇，也可用逗号分隔论文编号
                 # 版本可改为最新、旧版、全部、2 或 1-3
                 # 类型可改为定理、标题或结论卡。结论卡仅查最新稿
                 # 结论卡可按领域全名、状态或前提词句筛选。有筛选时词句可留空
@@ -150,8 +151,9 @@ public final class SearchDesk {
         }
     }
 
-    private record Query(String phrase, Set<String> ids, String version, int first, int last, String type,
-                         String section, String field, Set<KnowledgeIndex.Status> statuses, String premise) {
+    private record Query(String phrase, Set<String> ids, boolean otherPapers, String version, int first, int last,
+                         String type, String section, String field, Set<KnowledgeIndex.Status> statuses,
+                         String premise) {
         static Query parse(String form, String paperId) {
             if (form == null || form.length() > 2048 || paperId == null) throw new IllegalArgumentException();
             var fields = new HashMap<String, String>();
@@ -180,14 +182,15 @@ public final class SearchDesk {
             boolean filtered = !statuses.isEmpty() || !field.isEmpty() || !premise.isEmpty();
             if (!Set.of("词句", "范围", "版本", "类型", "章节", "领域", "状态", "前提").containsAll(fields.keySet())
                     || phrase.isBlank() && !filtered || filtered && !type.equals("结论卡")
-                    || field.length() > 128 || premise.length() > 128
-                    || phrase.codePointCount(0, phrase.length()) > 128 || section.length() > 128
+                    || List.of(phrase, section, field, premise).stream()
+                            .anyMatch(s -> s.codePointCount(0, s.length()) > 128)
                     || !Set.of("全文", "定理", "标题", "结论卡").contains(type)
                     || type.equals("结论卡") && (!section.isEmpty() || !Set.of("所选", "最新").contains(version)))
                 throw new IllegalArgumentException();
             var ids = new HashSet<String>();
+            boolean otherPapers = scope.equals("其他论文");
             if (scope.equals("本篇")) ids.add(paperId);
-            else if (!scope.equals("书架")) {
+            else if (!scope.equals("书架") && !otherPapers) {
                 for (String id : scope.split("[,，]", -1)) {
                     if (!id.strip().matches("[A-Za-z0-9_-]{1,96}")) throw new IllegalArgumentException();
                     ids.add(id.strip());
@@ -201,7 +204,8 @@ public final class SearchDesk {
                 last = Integer.parseInt(values[values.length - 1]);
                 if (first > last) throw new IllegalArgumentException();
             }
-            return new Query(phrase, ids, version, first, last, type, section, field, Set.copyOf(statuses), premise);
+            return new Query(phrase, ids, otherPapers, version, first, last, type, section, field,
+                    Set.copyOf(statuses), premise);
         }
 
         boolean accepts(int number, int current, int latest) {
@@ -219,11 +223,14 @@ public final class SearchDesk {
         private final PaperStore store;
         private final Query query;
         private final Path gameHome;
-        private final Set<String> hits = new LinkedHashSet<>();
+        // Text positions are unique per edition; the index emits one hit per claim key.
+        // Unrelated keys can have identical display text after masking or truncation.
+        private final List<String> hits = new ArrayList<>();
+        private final Map<KnowledgeIndex.Key, Integer> maskedLabels = new HashMap<>();
         private record Scope(int slot, int edition, String prefix) {}
         private final Map<String, Scope> claims = new LinkedHashMap<>();
         private int attempted, skipped, completed, bytes;
-        private boolean partial;
+        private boolean partial, hitLimitExceeded;
 
         Search(PaperStore store, Query query, Path gameHome) {
             this.store = store;
@@ -237,6 +244,7 @@ public final class SearchDesk {
             editions: for (int i = 0; i < papers.size(); i++) {
                 checkCancelled();
                 Paper paper = papers.get(i);
+                if (query.otherPapers && paper.id().equals(paperId)) continue;
                 if (!query.ids.isEmpty() && !query.ids.contains(paper.id())) continue;
                 if (!seen.add(paper.id())) continue;
                 int latest = paper.versions().size();
@@ -244,7 +252,7 @@ public final class SearchDesk {
                 for (var version : paper.versions().reversed()) {
                     if (!query.accepts(version.number(), current, latest)) continue;
                     checkCancelled();
-                    if (hits.size() >= MAX_HITS || attempted >= MAX_EDITIONS) {
+                    if (hitLimitExceeded || attempted >= MAX_EDITIONS) {
                         partial = true;
                         break editions;
                     }
@@ -308,34 +316,42 @@ public final class SearchDesk {
                 var claim = hit.entry().claim();
                 // A match may include the full premise or alias. Display only its category.
                 String reason = hit.match().split(" · ", 2)[0];
-                add(scope.prefix + " · 结论 " + label(claim.id()) + " · " + label(claim.locations().getFirst())
+                add(scope.prefix + " · 结论 " + claimLabel(pin.key()) + " · " + label(claim.locations().getFirst())
                         + " · " + reason + " · 登记为" + STATUSES.get(claim.status())
                         + (hit.needsReview() ? " · 依赖待复核" : "") + links(index, pin));
-                if (hits.size() >= MAX_HITS) break;
+                if (hitLimitExceeded) break;
             }
         }
 
         private String links(KnowledgeIndex index, KnowledgeIndex.Pin pin) {
-            var sources = new LinkedHashSet<String>();
+            var sources = new LinkedHashSet<KnowledgeIndex.Key>();
             for (var link : index.uses(pin.key())) {
                 var source = link.use().source();
                 if (link.use().purpose() == KnowledgeIndex.Purpose.RESULT && index.find(source.key())
-                        .filter(entry -> entry.pin().equals(source)).isPresent()) sources.add(position(source.key()));
+                        .filter(entry -> entry.pin().equals(source)).isPresent()) sources.add(source.key());
             }
-            var consumers = new LinkedHashSet<String>();
+            var consumers = new LinkedHashSet<KnowledgeIndex.Key>();
             for (var link : index.usersAt(pin)) {
-                if (link.use().purpose() == KnowledgeIndex.Purpose.RESULT) consumers.add(position(link.consumer()));
+                if (link.use().purpose() == KnowledgeIndex.Purpose.RESULT) consumers.add(link.consumer());
             }
             return positions("依赖", sources) + positions("用于", consumers);
         }
 
-        private String position(KnowledgeIndex.Key key) {
-            return "书架 " + claims.get(key.paperId()).slot + " 的 " + label(key.claimId());
+        private String claimLabel(KnowledgeIndex.Key key) {
+            String display = label(key.claimId());
+            if (display.equals(key.claimId())) return display;
+            // Use query-local numbers so the same masked claim can be followed in either direction.
+            int number = maskedLabels.computeIfAbsent(key, ignored -> maskedLabels.size() + 1);
+            return display + "〔本次 " + number + "〕";
         }
 
-        private static String positions(String relation, Set<String> items) {
+        private String position(KnowledgeIndex.Key key) {
+            return "书架 " + claims.get(key.paperId()).slot + " 的 " + claimLabel(key);
+        }
+
+        private String positions(String relation, Set<KnowledgeIndex.Key> items) {
             if (items.isEmpty()) return "";
-            return " · " + relation + " " + String.join("、", items.stream().limit(3).toList())
+            return " · " + relation + " " + String.join("、", items.stream().limit(3).map(this::position).toList())
                     + (items.size() > 3 ? " 等 " + items.size() + " 项" : "");
         }
 
@@ -345,7 +361,8 @@ public final class SearchDesk {
             var pending = new LinkedHashSet<String>();
             var scan = new TextSearch(query.phrase, query.type, query.section, where -> {
                 pending.add(prefix + " · " + where);
-                return hits.size() + pending.size() < MAX_HITS;
+                // Observe one extra position before declaring an exactly full result incomplete.
+                return hits.size() + pending.size() <= MAX_HITS;
             });
             if (source.startsWith("% Read-only PDF import.")) {
                 byte[] pdf = store.readPdf(paper.id(), version.number(), Math.min(8 * MB, 24 * MB - bytes));
@@ -359,12 +376,13 @@ public final class SearchDesk {
         }
 
         private void add(String result) {
-            hits.add(result);
-            if (hits.size() >= MAX_HITS) partial = true;
+            if (hits.size() < MAX_HITS) hits.add(result);
+            else hitLimitExceeded = true;
         }
 
         private String results() {
             String message = "跨文检索 · 本机只读\n已查 " + completed + " 版，命中 " + hits.size() + " 处。";
+            if (query.otherPapers) message += " 已排除本篇所有版本。";
             if (!hits.isEmpty()) message += "\n" + String.join("\n", hits);
             else if (attempted == 0) message += " 所选范围没有可读版本，请核对论文编号和版本。";
             else message += " 可尝试缩短词句或改查全文。";
@@ -372,7 +390,7 @@ public final class SearchDesk {
                 message += "\n只列检索范围内相同版本与证据的直接证明依赖。登记状态和文字匹配不能替代证明核验。";
             }
             if (skipped > 0) message += "\n跳过 " + skipped + " 版。请检查存档、结论清单、文本层或文件大小。";
-            if (partial) message += "\n仅显示部分范围。请缩小检索范围或检查论文编号、长行与结果上限。";
+            if (partial || hitLimitExceeded) message += "\n仅显示部分范围。请缩小检索范围或检查论文编号、长行与结果上限。";
             return message;
         }
     }

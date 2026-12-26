@@ -47,6 +47,56 @@ class LeanScanTest {
         assertEquals(LeanScan.describe(previous), LeanScan.describe(previous, previous));
     }
 
+    @Test void namespaceChangesCannotHideBehindTheSameNumberOfDeclarations() {
+        String old = """
+                namespace PrivateSpace
+                section
+                lemma
+                  /- why -/
+                  privateName : True := by trivial
+                end
+                theorem inner.value : True := by trivial
+                end PrivateSpace
+                """;
+        String next = old.replace("namespace PrivateSpace", "namespace\n  RenamedSpace")
+                .replace("end PrivateSpace", "end RenamedSpace");
+        String changed = LeanScan.describe(next, old);
+        assertTrue(changed.contains("2 项声明名或命名空间"), changed);
+        assertFalse(changed.contains("Private"));
+        assertFalse(changed.contains("Renamed"));
+        assertFalse(changed.contains("privateName"));
+        assertFalse(LeanScan.describe("""
+                theorem PrivateSpace.inner.value : True := by trivial
+                lemma PrivateSpace.privateName : True := by trivial
+                """, old).contains("声明名或命名空间"));
+        assertTrue(LeanScan.describe(old.replace("inner.value", "inner.replacement"), old)
+                .contains("1 项声明名或命名空间"));
+        String quoted = old.replace("inner.value", "inner.«a sorry declaration»");
+        String quotedChange = LeanScan.describe(quoted.replace("sorry", "revised"), quoted);
+        assertTrue(quotedChange.contains("1 项声明名或命名空间"), quotedChange);
+        assertFalse(quotedChange.contains("revised"));
+        assertFalse(quotedChange.contains("sorry"));
+    }
+
+    @Test void explicitPlaceholdersAndNamedHolesAreCountedWithoutExposingNames() {
+        String report = LeanScan.describe("""
+                example : True := /- skipped -/
+                  _
+                example : True := by exact _
+                example : True := ?privateHole
+                example : True := by refine ?_
+                def f (_ : Nat) := 1
+                def g := fun _ => "ignored ?privateHole"
+                example : True := by exact?
+                def «admit» := "sorry"
+                """);
+        assertTrue(report.contains("待补标记 4 处"), report);
+        assertTrue(report.contains("第 2 行 _"));
+        assertTrue(report.contains("第 3 行 _"));
+        assertTrue(report.contains("第 4 行 命名占位"));
+        assertFalse(report.contains("privateHole"));
+    }
+
     @Test void mixedLineEndingsPreserveLocationsAcrossNestedCommentsAndRawStringDelimiters() {
         String result = LeanScan.describe("-- /- sorry \r\n/-! axiom /- \n \"sorry\" -/\r"
                 + "admit -/ example : True := by sorry -- /-\n"

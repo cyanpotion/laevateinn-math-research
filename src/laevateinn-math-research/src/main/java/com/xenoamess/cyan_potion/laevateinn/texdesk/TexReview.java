@@ -1,10 +1,14 @@
 package com.xenoamess.cyan_potion.laevateinn.texdesk;
 
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Kind;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /** Diagnostics for a handwritten attachment, separate from the shelf's generated main.tex. */
 final class TexReview {
@@ -36,6 +40,44 @@ final class TexReview {
 
     private static String range(int first, int end) {
         return "第 " + (first + 1) + (first + 1 == end ? "" : " 至 " + end) + " 行";
+    }
+
+    // Never include unsaved keys, labels, issue messages or source text in a report.
+    static String compare(String saved, String working) {
+        var previous = TexPreflight.inspect(saved);
+        var current = TexPreflight.inspect(working);
+        String labels = "图表、公式等交叉引用预检（归档 → 工作稿）\n引用未定义标签 "
+                + count(previous, Kind.UNKNOWN_LABEL) + " → " + count(current, Kind.UNKNOWN_LABEL)
+                + "  ·  重复标签 " + count(previous, Kind.DUPLICATE_LABEL) + " → " + count(current, Kind.DUPLICATE_LABEL)
+                + "。数量相同也要核对标签及其指向。";
+        try {
+            var oldIndex = BibliographyIndex.scanText(saved);
+            var newIndex = BibliographyIndex.scanText(working);
+            var oldKeys = bodyKeys(oldIndex);
+            var newKeys = bodyKeys(newIndex);
+            long shared = oldKeys.stream().filter(newKeys::contains).count();
+            boolean incomplete = oldIndex.incomplete() || newIndex.incomplete()
+                    || previous.issues().stream().anyMatch(i -> partial(i.kind()))
+                    || current.issues().stream().anyMatch(i -> partial(i.kind()));
+            return "正文引文键去重后，仅工作稿有 " + (newKeys.size() - shared) + " 个，仅归档有 "
+                    + (oldKeys.size() - shared) + " 个。\n" + labels
+                    + (incomplete ? "\n部分语法或依赖未核对，统计可能不完整。" : "");
+        } catch (IOException unavailable) {
+            return "正文引文键未能对比，请手工核对。\n" + labels;
+        }
+    }
+
+    private static Set<String> bodyKeys(BibliographyIndex.Report report) {
+        return report.citations().stream().filter(c -> !c.bibliographyOnly())
+                .map(BibliographyIndex.Citation::key).collect(Collectors.toSet());
+    }
+
+    private static long count(TexPreflight.Report report, Kind kind) {
+        return report.issues().stream().filter(issue -> issue.kind() == kind).count();
+    }
+
+    private static boolean partial(Kind kind) {
+        return kind != Kind.DUPLICATE_LABEL && kind != Kind.UNKNOWN_LABEL;
     }
 
     // Only counts and physical positions are eligible for the optional discussion preview.

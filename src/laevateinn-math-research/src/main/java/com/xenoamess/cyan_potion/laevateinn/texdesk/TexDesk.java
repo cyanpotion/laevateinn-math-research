@@ -48,7 +48,7 @@ public final class TexDesk {
     private TexDesk() { }
 
     private record Snapshot(String base, Path directory, String folder, int count, String previous, String latest,
-                            String text) {
+                            String text, String archived) {
         String marker() {
             // A copy moved to a different collection keeps the same paper id and source digest.
             return "% 保留首行，在下方粘贴匿名英文 TeX。首行不写入文件。  " + folder + "  "
@@ -85,7 +85,8 @@ public final class TexDesk {
         if (snapshot.count == 0) {
             return "英文原稿  ·  第 " + edition + " 版\n本版尚无手写 TeX。编辑时请保留首行，在下方替换整份源码。"
                     + "\n首次编辑从本版笔记源码开始。保存位置在「打开目录」下的 " + snapshot.folder
-                    + "\n只保存匿名英文稿。确认前请自行删除个人资料、路径和凭据。\n" + BOUNDARY;
+                    + "\n只保存匿名英文稿。确认前请自行删除个人资料、路径和凭据。\n" + BOUNDARY
+                    + workingCopy(notebook, paperId, edition, snapshot);
         }
         String history = "";
         if (!snapshot.previous.isEmpty()) {
@@ -97,7 +98,7 @@ public final class TexDesk {
             }
         }
         return describe(edition, snapshot.count, snapshot.folder + snapshot.latest, history, snapshot.text,
-                TexPreflight.inspect(snapshot.text));
+                TexPreflight.inspect(snapshot.text)) + workingCopy(notebook, paperId, edition, snapshot);
     }
 
     /**
@@ -194,7 +195,7 @@ public final class TexDesk {
                     String relative = s.folder + s.name(s.count + 1, source);
                     notebook.store().saveEvidence(paperId, relative, Optional.empty(), source.getBytes(UTF_8));
                     return "已记入本篇本地 Git。\n" + describe(edition, s.count + 1, relative,
-                            history(s.latest, s.text, source), source, check);
+                            history(s.latest, s.text, source), source, check) + workingCopy(notebook, paperId, edition, s);
                 }
             }
         } catch (OverlappingFileLockException busy) {
@@ -221,7 +222,7 @@ public final class TexDesk {
             String base = digest(id + "\n" + edition + "\n" + original);
             String folder = String.format(Locale.ROOT, "research/texdesk/v%03d/", edition);
             Path dir = paper.directory();
-            var initial = new Snapshot(base, dir, folder, 0, "", "", original);
+            var initial = new Snapshot(base, dir, folder, 0, "", "", original, original);
             for (Path part : Path.of(folder)) {
                 dir = dir.resolve(part);
                 if (Files.notExists(dir, NOFOLLOW_LINKS)) return initial;
@@ -241,10 +242,36 @@ public final class TexDesk {
                 String latest = copies.getLast().getFileName().toString();
                 String text = readCopy(notebook, id, initial, latest, count);
                 String previous = count > 1 ? copies.get(count - 2).getFileName().toString() : "";
-                return new Snapshot(base, paper.directory(), folder, count, previous, latest, text);
+                return new Snapshot(base, paper.directory(), folder, count, previous, latest, text, original);
             }
         } catch (IOException | java.io.UncheckedIOException | SecurityException failure) {
             throw new IOException(UNAVAILABLE);
+        }
+    }
+
+    // The editable main.tex may have changed outside the game. Only compare locally with its own archive.
+    private static String workingCopy(Notebook notebook, String id, int edition, Snapshot snapshot) {
+        try {
+            var paper = notebook.store().open(id);
+            if (paper.versions().size() != edition) return "\n历史版未与当前工作稿对比。";
+            Path folder = snapshot.directory.resolve("manuscript");
+            Path file = folder.resolve("main.tex");
+            if (!paper.directory().equals(snapshot.directory) || !regular(folder, true) || !regular(file, false)) {
+                throw new IOException();
+            }
+            String working;
+            try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
+                byte[] bytes = input.readNBytes(MAX_BYTES + 1);
+                if (bytes.length > MAX_BYTES) throw new IOException();
+                working = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+            }
+            if (!notebook.store().open(id).equals(paper)) throw new IOException();
+            String heading = "\n主稿对照 · 工作稿与第 " + edition + " 版归档源码";
+            return heading + (snapshot.archived.equals(working) ? "一致。"
+                    : "不同。工作稿改动尚未收入本版，请先备份再核对。\n"
+                    + TexReview.compare(snapshot.archived, working));
+        } catch (IOException | SecurityException unavailable) {
+            return "\n无法核对工作稿。请检查主稿文件、编码、大小和当前版号。";
         }
     }
 

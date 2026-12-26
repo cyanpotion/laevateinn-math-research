@@ -71,16 +71,18 @@ public final class LeanDesk {
             var view = open(notebook, paperId, edition);
             if (!view.editable) throw new IOException("仅能保存最新可编辑稿的 Lean 草稿。请重新选择稿件。");
             String rules = rules(gameHome);
-            // Keep the original toolchain and rule set for an unchanged proof.
-            var draft = view.draft.filter(previous -> previous.source.equals(form))
+            // An editor may normalize CRLF on open. Formatting line endings is not a new review.
+            Difference change = view.draft.map(previous -> difference(previous.source, form))
+                    .orElse(new Difference("首次保存", false));
+            var draft = view.draft.filter(previous -> change.sameLines)
+                    .map(previous -> new Draft(previous.lock, previous.rules, previous.separator, form))
                     .orElseGet(() -> new Draft(view.lock, rules, "\n", form));
             try {
                 notebook.store().saveEvidence(paperId, path(edition), view.draft.map(Draft::bytes), draft.bytes());
             } catch (IOException failure) {
                 throw new IOException("未能确认草稿已记入本地 Git。请先检查本篇文件和未提交的修改。");
             }
-            String change = view.draft.map(previous -> difference(previous.source, form)).orElse("首次保存");
-            return "Lean 草稿已保存  ·  " + change + "\n"
+            return "Lean 草稿已保存  ·  " + change.message + "\n"
                     + new View(edition, true, view.lock, Optional.of(draft), view.comparison).summary(rules);
         }
     }
@@ -212,7 +214,7 @@ public final class LeanDesk {
                 text.append('\n').append(LeanScan.describe(saved.source, comparison.map(Draft::source).orElse(null)));
                 if (edition > 1) {
                     text.append("\n与上一版草稿比较  ·  ")
-                            .append(comparison.map(old -> difference(old.source, saved.source))
+                            .append(comparison.map(old -> difference(old.source, saved.source).message)
                                     .orElse("无可读的上一版草稿"));
                 }
             }
@@ -224,15 +226,18 @@ public final class LeanDesk {
         }
     }
 
-    private static String difference(String previous, String current) {
-        if (previous.equals(current)) return "源码相同";
+    private record Difference(String message, boolean sameLines) {}
+
+    private static Difference difference(String previous, String current) {
+        if (previous.equals(current)) return new Difference("源码相同", true);
         var before = previous.lines().iterator();
         var after = current.lines().iterator();
         int line = 1;
         while (before.hasNext() && after.hasNext()) {
-            if (!before.next().equals(after.next())) return "首处差异在第 " + line + " 行";
+            if (!before.next().equals(after.next())) return new Difference("首处差异在第 " + line + " 行", false);
             line++;
         }
-        return before.hasNext() || after.hasNext() ? "首处差异在第 " + line + " 行" : "仅行尾换行有变化";
+        return before.hasNext() || after.hasNext() ? new Difference("首处差异在第 " + line + " 行", false)
+                : new Difference("仅行尾换行有变化", true);
     }
 }
