@@ -104,12 +104,12 @@ public final class VenueDesk {
         });
     }
 
-    private static JournalPlanner planner(Path gameHome, Path profile) throws IOException {
+    static JournalPlanner planner(Path gameHome, Path profile) throws IOException {
         return new JournalPlanner(profile, new RuleLoader(gameHome.resolve("math_research_public")),
                 Clock.systemDefaultZone());
     }
 
-    private static String revision(Notebook notebook, String id, int edition) throws IOException {
+    static String revision(Notebook notebook, String id, int edition) throws IOException {
         String source = notebook.store().readVersion(id, edition);
         try {
             var hash = MessageDigest.getInstance("SHA-256").digest(source.getBytes(UTF_8));

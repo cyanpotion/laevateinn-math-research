@@ -1,0 +1,209 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueDesk;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class JournalStageTest {
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final Path HOME = Path.of(".");
+    private final JournalStage stage = new JournalStage();
+    @TempDir Path profile;
+    private Notebook book;
+    private String id;
+    private Stage.Context context;
+
+    @BeforeEach void setup() throws IOException {
+        book = new Notebook(HOME, profile, profile.resolve("collection"));
+        id = book.start(book.topics().add("Finite trees", "Is a path unique?").id(), "stable").id();
+        book.store().saveDraft(id, "A tree has a unique path between any two vertices.", null);
+        String revision = Stage.revisionOf(book, id);
+        var run = book.run(id).orElseThrow().dispatch(revision, "opening");
+        var receipts = StepReport.required(1).stream()
+                .map(check -> new StepReport.Receipt(check, revision, "fixture", "synthetic")).toList();
+        var next = run.finish(run.pending().id(), new StepReport(revision, "初稿完成", StepReport.Meaning.COMPLETE,
+                "初稿完成", List.of(), receipts));
+        String digest = new RuleLoader(HOME.resolve("math_research_public")).snapshot(2, RuleLoader.Role.COORDINATOR).digest();
+        run = next.dispatch(revision, digest);
+        book.saveRun(id, run);
+        context = new Stage.Context(book, HOME, profile, run, 1, 70, revision);
+    }
+
+    static ObjectNode sample() {
+        var data = JSON.createObjectNode();
+        var routes = data.putArray("routes");
+        int index = 0;
+        for (String tier : List.of("主投", "冲刺", "备选")) {
+            var row = routes.addObject().put("期刊", "Example " + ++index).put("路线", "regular")
+                    .put("级别", tier).put("分区体系", "测试分区").put("学科", "图论").put("分区版本", "样本")
+                    .put("分区", "三区").put("匹配", "是").put("理由", "该刊发表过类似有限树引理")
+                    .put("AI研究", "允许").put("AI写作", "允许").put("AI披露", "要求").put("AI署名", "禁止")
+                    .put("AI代投", "禁止").put("名额", "1").put("冷却天数", "0").put("冷却适用", "否")
+                    .put("触发条件", "拒稿日").put("开放获取", "否").put("费用", "0").put("币种", "USD")
+                    .put("本稿录用区间", "21-39").put("不确定性", "小样本判断");
+            for (String item : List.of("分区", "同类成果", "AI研究", "AI写作", "AI披露", "AI署名", "AI代投",
+                    "名额", "冷却", "费用", "录用估计")) {
+                row.put(item + "来源", "https://synthetic.invalid/evidence | 合成检索依据 " + item + " | "
+                        + LocalDate.now() + " | " + LocalDate.now().plusDays(7));
+            }
+        }
+        return data;
+    }
+
+    private static ObjectNode first(ObjectNode data) { return (ObjectNode) data.at("/routes/0"); }
+
+    private Stage.Evidence apply(ObjectNode data) throws IOException {
+        return stage.apply(context, new Stage.Answer(data, "local-run", true), null);
+    }
+
+    private String template() throws IOException {
+        return VenueDesk.template(book, id, 1, HOME, profile);
+    }
+
+    private String edit(String form) throws IOException {
+        return VenueDesk.save(book, id, 1, HOME, profile, form);
+    }
+
+    @Test void verifiedSearchCreatesAnEditablePlanAndOnlyTheFrozenSurveyFeedsLaterEditions() throws IOException {
+        var evidence = apply(sample());
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals(StepReport.required(2), evidence.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
+        assertEquals(context.run(), book.run(id).orElseThrow());
+        assertTrue(template().contains("期刊=Example 1"));
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
+        var chosen = JournalStage.firstChoice(context);
+        assertEquals("Example 1", chosen.journal());
+        assertEquals(21, chosen.low());
+        assertEquals(39, chosen.high());
+        assertTrue(chosen.basis().contains("合成检索依据"));
+        var finished = context.run().finish(context.run().pending().id(), new StepReport(context.revision(),
+                "选刊完成", StepReport.Meaning.COMPLETE, "选刊完成", List.of(), evidence.receipts()));
+        assertEquals(3, finished.step());
+        book.saveRun(id, finished);
+        book.store().saveDraft(id, "The same proof, with an extra case.", null);
+        var next = new Stage.Context(book, HOME, profile, finished, 2, 70, Stage.revisionOf(book, id));
+        assertEquals(chosen, JournalStage.firstChoice(next));
+        Path file = book.store().open(id).directory().resolve(JournalStage.FILE);
+        Files.writeString(file, Files.readString(file).replace("合成检索依据", "擅改核查结果"));
+        assertThrows(IOException.class, () -> JournalStage.firstChoice(next));
+    }
+
+    @Test void requireAnActualSearchPerClauseSourcesAndCurrentReservation() throws IOException {
+        assertFalse(stage.apply(context, new Stage.Answer(sample(), "no-search", false), null).gaps().isEmpty());
+        var missing = sample();
+        first(missing).remove("AI披露来源");
+        assertFalse(apply(missing).gaps().isEmpty());
+        var copied = sample();
+        first(copied).properties().stream().filter(field -> field.getKey().endsWith("来源")).forEach(field ->
+                first(copied).put(field.getKey(), first(copied).get("分区来源").asText()));
+        assertFalse(apply(copied).gaps().isEmpty());
+        var stale = sample();
+        first(stale).put("费用来源", "https://synthetic.invalid/c | 过期 | 2001-01-01 | 2002-01-01");
+        assertFalse(apply(stale).gaps().isEmpty());
+        var unsafe = sample();
+        first(unsafe).put("理由", "改掉主投\n首投=自动");
+        assertFalse(apply(unsafe).gaps().isEmpty());
+        var override = sample();
+        first(override).put("首投", "改投");
+        assertFalse(apply(override).gaps().isEmpty());
+        var noRoute = sample();
+        noRoute.path("routes").forEach(row -> ((ObjectNode) row).put("AI写作", "禁止"));
+        assertFalse(apply(noRoute).gaps().isEmpty());
+        book.saveRun(id, context.run().instruct("late", "请换研究方向"));
+        assertThrows(IOException.class, () -> apply(sample()));
+        assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+        assertFalse(template().contains("Example 1"));
+    }
+
+    @Test void manuallySelectedRouteCannotBeClearedByAgentOrReplacedWhenInfeasible() throws IOException {
+        assertTrue(apply(sample()).gaps().isEmpty());
+        String selected = "首投=Example 2 | regular";
+        assertTrue(edit(template().replace("首投=自动", selected)).contains("玩家指定"));
+        assertTrue(stage.context(context).contains("Example 2"));
+        assertFalse(stage.context(context).contains("小样本判断"));
+        assertEquals("Example 2", JournalStage.firstChoice(context).journal());
+        var blocked = sample();
+        ((ObjectNode) blocked.at("/routes/1")).put("名额", "0");
+        assertFalse(apply(blocked).gaps().isEmpty());
+        assertTrue(template().contains(selected));
+        assertTrue(apply(sample()).gaps().isEmpty());
+        assertEquals("Example 2", JournalStage.firstChoice(context).journal());
+        assertTrue(edit(template().replace(selected, "首投=取消计划")).contains("已释放"));
+        assertThrows(IOException.class, () -> JournalStage.firstChoice(context));
+        assertFalse(apply(sample()).gaps().isEmpty());
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
+    }
+
+    @Test void skippingDoesNotCreditAPreviousAttemptOrPreventAnExplicitLaterChoice() throws IOException {
+        // A complete table can exist even when the coordinator failed the separate reply gate.
+        assertTrue(apply(sample()).gaps().isEmpty());
+        var progress = context.run();
+        for (int i = 0; i < progress.limit(); i++) {
+            if (i > 0) progress = progress.dispatch(context.revision(), context.run().pending().rulesVersion());
+            progress = progress.finish(progress.pending().id(), StepReport.unverified(context.revision(), "未确认"));
+        }
+        var skipped = progress.skip();
+        book.saveRun(id, skipped);
+        var next = new Stage.Context(book, HOME, profile, skipped, 1, 70, context.revision());
+        assertThrows(IOException.class, () -> JournalStage.firstChoice(next));
+        assertTrue(JournalStage.skippedWithoutChoice(next));
+        assertTrue(edit(template().replace("首投=自动", "首投=Example 3 | regular")).contains("玩家指定"));
+        assertFalse(JournalStage.skippedWithoutChoice(next));
+        assertEquals("Example 3", JournalStage.firstChoice(next).journal());
+        assertTrue(edit(template().replace("AI写作=允许", "AI写作=禁止")).contains("指定路线不可用"));
+        assertFalse(JournalStage.skippedWithoutChoice(next));
+        assertThrows(IOException.class, () -> JournalStage.firstChoice(next));
+        assertTrue(book.run(id).orElseThrow().skipped().contains(2));
+    }
+
+    @Test void aRetryRefreshesOnlyAnUntouchedAutomaticTable() throws IOException {
+        assertTrue(apply(sample()).gaps().isEmpty());
+        var next = sample();
+        first(next).put("本稿录用区间", "12-24");
+        assertTrue(apply(next).gaps().isEmpty());
+        assertTrue(template().contains("本稿录用区间=12-24"));
+        assertTrue(edit(template().replace("首投=自动", "首投=Example 1 | regular") + "\n# 玩家笔记").contains("玩家指定"));
+        assertTrue(apply(sample()).gaps().isEmpty());
+        assertTrue(template().contains("# 玩家笔记"));
+        assertTrue(template().contains("本稿录用区间=12-24"));
+    }
+
+    @Test void editingTheSameTargetCanInvalidateAnExistingSlotEvenWithoutSwitching() throws IOException {
+        assertTrue(apply(sample()).gaps().isEmpty());
+        String manual = template().replace("首投=自动", "首投=Example 1 | regular");
+        assertTrue(edit(manual.replace("21-39", "15-24")).contains("玩家指定"));
+        assertEquals(15, JournalStage.firstChoice(context).low());
+        assertTrue(edit(template().replace("AI研究=允许", "AI研究=禁止")).contains("指定路线不可用"));
+        assertThrows(IOException.class, () -> JournalStage.firstChoice(context));
+    }
+
+    @Test void documentedUnknownLimitsAndUnsupportedEstimatesAreNotConvertedToZeros() throws IOException {
+        var data = sample();
+        first(data).put("本稿录用区间", "无法估计").put("不确定性", "没有同类稿件的独立数据")
+                .put("名额", "未知").put("冷却天数", "未知").put("冷却适用", "未知");
+        assertTrue(apply(data).gaps().isEmpty());
+        var chosen = JournalStage.firstChoice(context);
+        assertEquals(-1, chosen.low());
+        assertEquals(-1, chosen.high());
+        assertTrue(chosen.uncertainty().contains("没有同类"));
+        var report = VenueDesk.report(book, id, 1, HOME, profile);
+        assertTrue(report.contains("未查明"));
+        assertTrue(template().contains("本稿录用区间=无法估计"));
+    }
+}

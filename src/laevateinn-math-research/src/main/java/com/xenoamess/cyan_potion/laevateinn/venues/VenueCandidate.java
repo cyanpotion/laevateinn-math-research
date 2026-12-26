@@ -54,7 +54,7 @@ final class VenueCandidate {
                 开放获取=
                 费用=
                 币种=
-                # 仅有本稿专门依据时填整数百分比范围，如 20-30，并填不确定性和录用估计来源
+                # 仅有本稿专门依据时填整数百分比范围，如 20-30。也可填无法估计，附不确定性和检索来源
                 本稿录用区间=
                 不确定性=
                 """ + VenueSources.template();
@@ -167,6 +167,7 @@ final class VenueCandidate {
         String uncertainty = fields.getOrDefault("不确定性", "");
         boolean hasBasis = !fields.getOrDefault("录用估计来源", "").isBlank();
         if (range.isBlank() && uncertainty.isBlank() && !hasBasis) return null;
+        if (range.equals("无法估计") && !uncertainty.isBlank() && hasBasis) return null;
         if (!range.matches("[0-9]{1,3}-[0-9]{1,3}") || uncertainty.isBlank() || !hasBasis)
             throw new IllegalArgumentException("请同时填本稿录用区间、不确定性及本稿专用的录用估计来源");
         String[] bounds = range.split("-");

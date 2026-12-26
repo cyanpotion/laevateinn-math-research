@@ -60,6 +60,14 @@ public interface Stage {
     /** A JSON schema description of the data object, with no manuscript or private context. */
     String format(boolean independent);
 
+    /** Some revisions require a different procedure before the current stage can continue. */
+    default String format(Context context, boolean independent) throws IOException {
+        return format(independent);
+    }
+
+    /** Resolve the locally approved problem after a switch to a derivative research question. */
+    default String question(Context context, String original) throws IOException { return original; }
+
     /** Additional authorized context for the main agent only, re-read before each request. */
     default String context(Context context) throws IOException { return ""; }
 

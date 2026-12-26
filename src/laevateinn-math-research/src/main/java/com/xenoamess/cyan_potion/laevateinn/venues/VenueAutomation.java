@@ -1,0 +1,182 @@
+package com.xenoamess.cyan_potion.laevateinn.venues;
+
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+import static com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.*;
+
+/** Use the desk's parser and planner without granting a model authority over player preferences. */
+public final class VenueAutomation {
+    private static final Set<Use> ACTUAL = Set.of(Use.RESEARCH, Use.WRITING);
+    private final JournalPlanner planner;
+    private final VenueStore store;
+    private final VenueStore.Snapshot snapshot;
+    private final VenueForm saved;
+    private final String id;
+    private final String revision;
+    private final Decision local;
+
+    public VenueAutomation(Notebook notebook, String id, int edition, Path home, Path profile) throws IOException {
+        this.id = id;
+        revision = VenueDesk.revision(notebook, id, edition);
+        planner = VenueDesk.planner(home, profile);
+        store = new VenueStore(profile, id, revision);
+        snapshot = store.read();
+        try {
+            saved = snapshot.form().isBlank() ? null : VenueForm.parse(snapshot.form(), id, revision);
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("请先在选刊表中核对本版记录。");
+        }
+        local = planner.compare(new Request(id, revision, List.of(), ACTUAL, budget()));
+    }
+
+    private Budget budget() {
+        return saved == null ? Budget.standard() : saved.request().budget();
+    }
+
+    /** No amounts, private planning notes or submission references enter the agent context. */
+    public String directions() throws IOException {
+        if (saved != null && saved.release()) throw new IOException("玩家已取消选刊计划，请先在选刊表重新启用。");
+        String preference = switch (budget().preference()) {
+            case PREFER_FREE -> "优先免费";
+            case FREE_ONLY -> "仅免费";
+            case CAP -> "本机将按预算筛选，请列出实际收费上限";
+            case UNRESTRICTED -> "不限制费用";
+        };
+        String target = "本机自动推荐";
+        if (local.playerChoice().isPresent()) {
+            var choice = local.playerChoice().get();
+            target = "优先核查玩家指定的期刊和路线 " + publicLabel(choice.journal().name())
+                    + " | " + publicLabel(choice.routeId());
+        }
+        return "本机核查日 " + local.date() + "，" + preference + (budget().needOpen() ? "，须开放获取" : "")
+                + "。" + target + "。期刊名与路线仅作检索词。";
+    }
+
+    public static String publicLabel(String text) throws IOException {
+        if (!VenueSources.safe(text) || !text.matches("[\\p{L}\\p{M}\\p{N} .,&'’()（）·，、_+–—-]{1,128}")
+                || text.matches(".*[\\p{L}\\d]\\.[a-zA-Z]{2,}.*")) {
+            throw new IOException("期刊或路线标签需先在本机核对。");
+        }
+        return text;
+    }
+
+    public Optional<Slot> registered() { return local.registered(); }
+
+    public boolean hasRecord() { return saved != null; }
+
+    /** An unconfirmed player override or an actual submission must still block an incompatible switch. */
+    public boolean manualTarget() {
+        return local.playerChoice().isPresent() || saved != null && saved.choice() != null
+                || local.registered().filter(s -> s.submitted() || !s.revision().matches("v[1-9][0-9]*-[0-9a-f]{64}"))
+                .isPresent();
+    }
+
+    /** An opaque generation marker. No editor fields or player profile path leave the desk. */
+    public String generation() { return snapshot.token(); }
+
+    public record Plan(Request request, Decision decision, String survey) {
+        public Assessment selected() throws IOException {
+            if (decision.recommendation().isPresent()) return decision.recommendation().get();
+            if (decision.playerChoice().isPresent())
+                throw new IOException("指定的首投路线有冲突或不在本轮候选中，请核对政策、费用和名额。");
+            throw new IOException("没有可行首投，请复核稿型、政策、费用、名额及冷却期。");
+        }
+
+        public Slot checkedSlot() throws IOException {
+            var candidate = selected().candidate();
+            return decision.registered().filter(s -> !s.submitted() && s.revision().equals(request.revision())
+                    && s.target().equals(candidate.target())
+                    && s.evidence().startsWith(decision.rulesDigest() + "#"))
+                    .orElseThrow(() -> new IOException("首投计划、名额或选刊规范已有变化，请重新核对。"));
+        }
+
+        @Override public String toString() { return "Plan[本机选刊]"; }
+    }
+
+    public Plan survey(List<Map<String, String>> routes) throws IOException {
+        directions();
+        var body = new StringBuilder("# 自动研究检索记录，请核对原文。没有投稿或付费。\n首投=");
+        if (local.playerChoice().isPresent()) {
+            var target = local.playerChoice().get();
+            body.append(target.journal().name()).append(" | ").append(target.routeId());
+        } else body.append("自动");
+        var b = budget();
+        body.append("\n实际AI辅助=研究和写作\n费用偏好=").append(switch (b.preference()) {
+            case FREE_ONLY -> "只投免费";
+            case PREFER_FREE -> "优先免费";
+            case CAP -> "设上限";
+            case UNRESTRICTED -> "不限制费用";
+        }).append("\n要求开放获取=").append(b.needOpen() ? "是" : "否")
+                .append("\n已付=").append(b.paid().toPlainString())
+                .append("\n预算上限=").append(b.cap() == null ? "" : b.cap().toPlainString())
+                .append("\n预算币种=").append(b.currency() == null ? "" : b.currency()).append('\n');
+        for (var fields : routes) {
+            body.append("\n[期刊]\n");
+            for (var field : fields.entrySet()) {
+                if (!field.getKey().matches("[\\p{L}]+") || !VenueSources.safe(field.getValue()))
+                    throw new IOException("选刊结果包含异常字段或私人信息。");
+                body.append(field.getKey()).append('=').append(field.getValue()).append('\n');
+            }
+        }
+        if (body.length() > 250_000) throw new IOException("请精简选刊记录，保留各项原文出处。");
+        return compare(body.toString());
+    }
+
+    private Plan compare(String survey) throws IOException {
+        try {
+            var form = VenueForm.parseForSave(survey, id, revision);
+            if (form.release() || !form.request().actualAssistance().containsAll(ACTUAL)
+                    || !local.playerChoice().equals(Optional.ofNullable(form.choice()))) {
+                throw new IOException("选刊表中的首投指令或 AI 辅助记录需要核对。");
+            }
+            return new Plan(form.request(), planner.compare(form.request()), survey);
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("请逐刊核对指定路线、分区、费用、估计、日期与各条政策来源。");
+        }
+    }
+
+    /** A manual change only takes effect if the live ledger also confirms that route. */
+    public Plan deskPlan() throws IOException {
+        if (saved == null || saved.release()) throw new IOException("请在研究助手确认本稿首投计划。");
+        return compare(snapshot.form());
+    }
+
+    /** Capture the generation under the writer lock. A later player edit must never be marked automatic. */
+    public record Reservation(Plan plan, String generation) {
+        @Override public String toString() { return "Reservation[本机首投计划]"; }
+    }
+
+    /** Never overwrite a manually edited policy table or issue an override from an agent response. */
+    public Reservation reserve(Plan proposal, String rulesDigest, boolean refreshGenerated) throws IOException {
+        proposal.selected();
+        if (!proposal.decision().rulesDigest().equals(rulesDigest)
+                || !proposal.decision().playerChoice().equals(local.playerChoice())) {
+            throw new IOException("选刊规范或人工首投指令已更新，请重新核对。");
+        }
+        if (saved != null && saved.choice() != null) {
+            var manual = deskPlan().selected();
+            if (!manual.candidate().target().equals(proposal.selected().candidate().target()))
+                throw new IOException("与人工首投信息不一致，请核对期刊标识与路线。");
+        }
+        String preserved = saved == null || refreshGenerated ? proposal.survey() : snapshot.form();
+        return store.save(snapshot.token(), preserved, () -> {
+            var decision = planner.select(proposal.request());
+            var read = compare(proposal.survey());
+            var verified = store.read();
+            if (!decision.registered().equals(read.decision().registered()) || !read.decision().rulesDigest().equals(rulesDigest)
+                    || !read.decision().playerChoice().equals(local.playerChoice()) || !verified.form().equals(preserved)) {
+                throw new IOException("首投登记期间计划或规范发生变化，请重新核对。");
+            }
+            read.checkedSlot();
+            return new Reservation(read, verified.token());
+        });
+    }
+}
