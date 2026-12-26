@@ -24,8 +24,19 @@ while (( $# )); do
 done
 
 cd -- "$root"
-if [[ -x "$root/.jdk/temurin-25/bin/javac" ]]; then export JAVA_HOME="$root/.jdk/temurin-25"; fi
-if [[ -n ${JAVA_HOME:-} ]]; then export PATH="$JAVA_HOME/bin:$PATH"; fi
+if [[ -x "$root/.jdk/temurin-25/bin/java" && ( $build == false || -x "$root/.jdk/temurin-25/bin/javac" ) ]]; then
+    export JAVA_HOME="$root/.jdk/temurin-25"
+fi
+if [[ -n ${JAVA_HOME:-} ]]; then
+    if [[ ! -x "$JAVA_HOME/bin/java" || ( $build == true && ! -x "$JAVA_HOME/bin/javac" ) ]]; then
+        echo 'JAVA_HOME 下找不到所需的 Java 工具。请将其指向 Temurin 25 的 JDK 目录。' >&2
+        exit 1
+    fi
+    export PATH="$JAVA_HOME/bin:$PATH"
+elif ! command -v java >/dev/null || { "$build" && ! command -v javac >/dev/null; }; then
+    echo '找不到 Java。请安装 Temurin 25 并设置 JAVA_HOME。' >&2
+    exit 1
+fi
 export TMPDIR="${TMPDIR:-$module/target/tmp}"
 mkdir -p -- "$TMPDIR"
 if "$build"; then
@@ -35,8 +46,9 @@ if "$build"; then
 fi
 
 manifest="$module/target/runtime-classpath.txt"
-if [[ ! -s $manifest || ! -d "$module/target/classes" ]]; then
-    echo 'Missing runtime files. Run again without --skip-build.' >&2
+main_class="$module/target/classes/com/xenoamess/cyan_potion/laevateinn/window/MathematicalDays.class"
+if [[ ! -s $manifest || ! -f $main_class ]]; then
+    echo '启动文件不完整。请去掉 --skip-build 重新运行。' >&2
     exit 1
 fi
 exec java "-Djava.io.tmpdir=$TMPDIR" -cp "$module/target/classes:$(<"$manifest")" \

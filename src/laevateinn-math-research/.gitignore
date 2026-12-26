@@ -1,4 +1,7 @@
 /researches/
 /paper_lessons_learned/
+# Player data when user.home or --profile points inside this checkout.
+.laevateinn/
+/profile/
 /logs/
 /runtime/

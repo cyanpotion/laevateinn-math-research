@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$SkipBuild,
     [switch]$Headless,
     [string]$HomeDir,
@@ -15,13 +15,38 @@ function ConvertTo-LaevateinnPathArgument([string]$Path) {
     return [Convert]::ToBase64String([Text.UTF8Encoding]::new($false, $true).GetBytes($Path))
 }
 
+function Get-LaevateinnLauncherEncoding {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return [Text.Encoding]::Default }
+    return [Text.CodePagesEncodingProvider]::Instance.GetEncoding(0)
+}
+
+function ConvertTo-LaevateinnClassPath([string]$ClassPath, [string]$Root) {
+    # Java can resolve relative entries from the Unicode working directory without
+    # passing the repository name through its narrow Windows command line.
+    $ansi = Get-LaevateinnLauncherEncoding
+    if ($ClassPath.Equals($ansi.GetString($ansi.GetBytes($ClassPath)))) { return $ClassPath }
+    $entries = foreach ($entry in $ClassPath.Split([IO.Path]::PathSeparator)) {
+        $path = if ($entry.StartsWith("$Root\", [StringComparison]::OrdinalIgnoreCase)) {
+            $entry.Substring($Root.Length + 1)
+        } else { $entry }
+        if (-not $path.Equals($ansi.GetString($ansi.GetBytes($path)))) {
+            try {
+                $fs = New-Object -ComObject Scripting.FileSystemObject
+                $path = if ([IO.Directory]::Exists($entry)) { $fs.GetFolder($entry).ShortPath }
+                        else { $fs.GetFile($entry).ShortPath }
+            } catch { $path = $null }
+            if (-not $path -or -not $path.Equals($ansi.GetString($ansi.GetBytes($path)))) {
+                throw "Java 启动器无法读取依赖路径。请将该依赖移到系统代码页能表示的目录并重新构建。$entry"
+            }
+        }
+        $path
+    }
+    return $entries -join [IO.Path]::PathSeparator
+}
+
 function Get-LaevateinnJvmDirectory([string]$Directory) {
     # JVM properties take effect before main can decode the game paths.
-    $ansi = if ($PSVersionTable.PSEdition -eq 'Desktop') {
-        [Text.Encoding]::Default
-    } else {
-        [Text.CodePagesEncodingProvider]::Instance.GetEncoding(0)
-    }
+    $ansi = Get-LaevateinnLauncherEncoding
     if ($Directory.Equals($ansi.GetString($ansi.GetBytes($Directory)))) { return $Directory }
     try {
         $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($Directory).ShortPath
@@ -30,13 +55,18 @@ function Get-LaevateinnJvmDirectory([string]$Directory) {
         # A volume may lack 8.3 names, or scripting support may be unavailable.
     }
     $fallback = Join-Path 'F:\cp-audit-tmp' ('laevateinn-jvm-' + [Guid]::NewGuid().ToString('N'))
-    Write-Warning "Using isolated JVM caches at $fallback because the launcher cannot encode the run directory."
+    Write-Warning "系统代码页无法表示启动目录，Java 缓存改用独立目录 $fallback"
     return $fallback
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $moduleRoot = Join-Path $repoRoot 'src/laevateinn-math-research'
 $javaTmp = Join-Path $moduleRoot 'target/tmp'
+. (Join-Path $PSScriptRoot 'runtime-classpath.ps1')
+$java = Get-RuntimeJavaCommand
+if (-not (Get-Command -Name $java -CommandType Application -ErrorAction SilentlyContinue)) {
+    throw '找不到 Java。请把 Temurin 25 安装到仓库的 .jdk/temurin-25，或将 JAVA_HOME 指向有效的 JDK 目录。'
+}
 $javaArgs = @()
 $paths = $ExecutionContext.SessionState.Path
 if ($HomeDir) { $HomeDir = $paths.GetUnresolvedProviderPathFromPSPath($HomeDir) }
@@ -74,13 +104,27 @@ if (-not $HomeDir) { $HomeDir = $moduleRoot }
 $previousTemp, $previousTmp, $previousTmpDir = $env:TEMP, $env:TMP, $env:TMPDIR
 Push-Location -LiteralPath $repoRoot
 try {
+    if (-not $Session) {
+        [void][IO.Directory]::CreateDirectory($javaTmp)
+        $javaTmp = Get-LaevateinnJvmDirectory $javaTmp
+    }
     $env:TEMP = $env:TMP = $env:TMPDIR = [IO.Directory]::CreateDirectory($javaTmp).FullName
     if (-not $SkipBuild) {
         & (Join-Path $PSScriptRoot 'build-laevateinn.ps1') -SkipTests
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    . (Join-Path $PSScriptRoot 'runtime-classpath.ps1')
-    $classPath = Get-RuntimeClassPath -Module 'laevateinn-math-research' -LocalModules @('engine-mcp', 'base')
+    $mainClass = Join-Path $moduleRoot 'target/classes/com/xenoamess/cyan_potion/laevateinn/window/MathematicalDays.class'
+    $manifest = Join-Path $moduleRoot 'target/runtime-classpath.txt'
+    if (-not [IO.File]::Exists($mainClass) -or -not [IO.File]::Exists($manifest) -or
+        [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($manifest))) {
+        throw '启动文件不完整。请去掉 -SkipBuild 重新运行，或先执行 .\scripts\build-laevateinn.ps1。'
+    }
+    try {
+        $classPath = Get-RuntimeClassPath -Module 'laevateinn-math-research' -LocalModules @('engine-mcp', 'base')
+    } catch {
+        throw "加载运行依赖失败，请去掉 -SkipBuild 重新构建。$($_.Exception.Message)"
+    }
+    $classPath = ConvertTo-LaevateinnClassPath $classPath $repoRoot
     $javaArgs += @("-Djava.io.tmpdir=$javaTmp", '-cp', $classPath,
         'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays', '--home-base64', (ConvertTo-LaevateinnPathArgument $HomeDir))
     if ($ProfileDir) { $javaArgs += @('--profile-base64', (ConvertTo-LaevateinnPathArgument $ProfileDir)) }
