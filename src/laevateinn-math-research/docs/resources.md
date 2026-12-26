@@ -55,7 +55,11 @@
 
 Windows 客户端拟按微软的 [PowerSetRequest 文档](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powersetrequest)仅请求 `PowerRequestSystemRequired`，不请求 `PowerRequestDisplayRequired`。按[释放接口](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-powerclearrequest)成对处理。电池供电下的现代待机、强制电源策略或请求失败都可能限制唤醒效果。面板显示“已申请”“受系统限制”或“未保持”，并给出检查入口。
 
+Linux 首版拟经 [XDG Desktop Portal 的 Inhibit 接口](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Inhibit.html)申请抑制挂起（`Suspend`），不申请抑制空闲（`Idle`）。工作结束关闭请求句柄。桌面会话不支持、拒绝或提前撤销时明确显示未保持唤醒，保留恢复点。两平台都不借模拟输入强行点亮屏幕。
+
 ## 验收安排
+
+遵循[首版范围](release-scope.md)，以下无窗口与真实窗口测试均仅在 Windows 执行。Linux 支持方案单独标明未验收。
 
 - 无窗口测试用模拟时钟覆盖并发区间合并、重复回执、上限变化、指标不可见、多个任务交替结束与最后一次释放。
 - 真实窗口在 Windows 上用合成论文跑一次本机编译与长实验。检查托盘状态、显示器自然熄屏、仍然增长的有效进度、主动睡眠后的恢复与任务完成后的正常睡眠策略。分别记录接电和电池供电的结果。
