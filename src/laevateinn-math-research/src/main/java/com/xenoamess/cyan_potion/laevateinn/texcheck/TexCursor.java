@@ -28,6 +28,8 @@ final class TexCursor {
 
     void comment() {
         while (more() && next() != '\n') { }
+        // TeX drops the end of a commented line and the indentation on the next one.
+        while (more() && (peek() == ' ' || peek() == '\t')) next();
     }
 
     void whitespace() {
@@ -69,9 +71,26 @@ final class TexCursor {
     String input() {
         whitespace();
         if (!more() || peek() == '{') return literal();
+        var path = new StringBuilder();
+        while (more() && !Character.isWhitespace(peek()) && peek() != '{' && peek() != '}') {
+            if (peek() == '\\') return null; // A filename prefix alone does not establish the target.
+            if (take('%')) comment();
+            else path.append(next());
+        }
+        return path.toString();
+    }
+
+    /** Recognize an explicit pipe even if the rest of its argument is computed. */
+    boolean pipe() {
+        whitespace();
         int start = offset;
-        while (more() && !Character.isWhitespace(peek()) && "\\%{}".indexOf(peek()) < 0) next();
-        return offset == start ? null : source.substring(start, offset);
+        int startLine = line;
+        if (take('{')) whitespace();
+        if (take('"')) whitespace();
+        boolean pipe = take('|');
+        offset = start;
+        line = startLine;
+        return pipe;
     }
 
     /** Handle simple optional arguments, including graphics widths expressed in text units. */
@@ -81,9 +100,14 @@ final class TexCursor {
         int start = offset;
         int startLine = line;
         next();
+        int braces = 0;
         while (more() && offset - start <= 1024) {
-            if (take(']')) return true;
-            if (take('%')) comment();
+            if (braces == 0 && take(']')) return true;
+            if (peek() == '#' || source.startsWith("^^", offset)) break;
+            if (take('{')) braces++;
+            else if (take('}')) {
+                if (--braces < 0) break;
+            } else if (take('%')) comment();
             else if (take('\\')) {
                 switch (command()) {
                     case "textwidth", "linewidth", "columnwidth", "textheight" -> { }
@@ -98,6 +122,20 @@ final class TexCursor {
         offset = start;
         line = startLine;
         return false;
+    }
+
+    /** Listing options may switch individual spans back to TeX. */
+    boolean passiveListing() {
+        int start = offset;
+        while (more() && (peek() == ' ' || peek() == '\t')) next();
+        if (!more() || peek() != '[') return true;
+        if (!options()) return false;
+        return passiveCodeKeys(source.substring(start, offset));
+    }
+
+    static boolean passiveCodeKeys(String keys) {
+        return !keys.contains("%") && !keys.contains("escape") && !keys.contains("texcl")
+                && !keys.contains("commandchars") && !keys.contains("codes") && !keys.contains("style");
     }
 
     boolean skipVerb() {

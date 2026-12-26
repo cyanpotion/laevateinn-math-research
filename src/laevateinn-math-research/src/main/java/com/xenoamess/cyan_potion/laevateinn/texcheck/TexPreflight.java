@@ -18,7 +18,8 @@ public final class TexPreflight {
     private static final int MAX_ISSUES = 200;
     private static final int MAX_NESTING = 512;
     private static final List<String> GRAPHICS = List.of(".pdf", ".png", ".jpg", ".jpeg", ".eps");
-    private static final Set<String> VERBATIM = Set.of("verbatim", "verbatim*", "Verbatim", "lstlisting", "comment");
+    private static final Set<String> LISTINGS = Set.of("Verbatim", "Verbatim*", "lstlisting");
+    private static final Set<String> EXTERNAL_BLOCKS = Set.of("minted", "luacode", "luacode*", "filecontents", "filecontents*");
     private static final String NOTICE = "仅检查已提供的源码与附件清单。未展开宏、运行 TeX 或核验书目，不能证明编译成功或执行安全。";
 
     /** Stable editor categories, including limits that left some source unchecked. */
@@ -208,7 +209,14 @@ public final class TexPreflight {
                     issue(at, Kind.EXTERNAL_ACTION, "发现可能访问文件、调用外部程序或嵌入脚本的命令，需人工核对。");
             case "catcode", "csname", "scantokens", "includeonly", "graphicspath", "import", "subimport" ->
                     issue(at, Kind.UNSUPPORTED, "该命令可能改变解析规则或文件范围，预检无法确定其效果。");
+            case "lstset", "fvset" -> {
+                String settings = literal(cursor, at);
+                if (settings != null && !TexCursor.passiveCodeKeys(settings)) {
+                    issue(at, Kind.UNSUPPORTED, "全局代码环境设置可能启用 TeX 指令，请另行核对。");
+                }
+            }
             case "verb" -> {
+                checkLiteralContext(at);
                 if (!cursor.skipVerb()) issue(at, Kind.STRUCTURE, "行内原文缺少结束符。");
             }
             case "(", "[" -> {
@@ -219,8 +227,9 @@ public final class TexPreflight {
             case "]" -> closeMath(at, "[");
             case "documentclass" -> {
                 if (hasClass || hasDocument) issue(at, Kind.STRUCTURE, "文档类应仅在正文前声明一次。");
+                hasClass = true;
                 if (!cursor.options()) issue(at, Kind.UNSUPPORTED, "无法静态读取文档类选项。");
-                else if (literal(cursor, at) != null) hasClass = true;
+                else literal(cursor, at);
             }
             case "begin", "end" -> environment(cursor, at, name.equals("begin"));
             case "input", "include", "includegraphics" -> include(cursor, at, name);
@@ -248,9 +257,17 @@ public final class TexPreflight {
 
     private String literal(TexCursor cursor, At at) {
         String value = cursor.literal();
-        if (value != null && !value.isBlank()) return value;
+        if (value != null && !value.isBlank() && !computed(value)) return value;
         issue(at, Kind.UNSUPPORTED, "缺少明确的参数，或参数依赖宏展开。");
         return null;
+    }
+
+    private static boolean computed(String value) {
+        return value.indexOf('#') >= 0 || value.contains("^^");
+    }
+
+    private void checkLiteralContext(At at) {
+        if (!groups.isEmpty()) issue(at, Kind.UNSUPPORTED, "原文内容位于花括号组内，需确认是否作为宏参数读取。");
     }
 
     private void closeMath(At at, String opening) {
@@ -269,13 +286,16 @@ public final class TexPreflight {
                 if (hasDocument || !environments.isEmpty()) issue(at, Kind.STRUCTURE, "正文起点重复或位于其他环境内。");
                 hasDocument = true;
             }
-            if (VERBATIM.contains(value)) {
+            boolean external = EXTERNAL_BLOCKS.contains(value);
+            boolean listing = LISTINGS.contains(value);
+            if (external || listing || value.equals("verbatim") || value.equals("verbatim*") || value.equals("comment")) {
+                if (external) issue(at, Kind.EXTERNAL_ACTION, "此环境可能写文件或运行外部代码。");
+                checkLiteralContext(at);
+                if (listing && !cursor.passiveListing()) {
+                    issue(at, Kind.UNSUPPORTED, "代码环境的选项可能启用 TeX 指令，请另行核对。");
+                }
                 if (!cursor.skipBlock(value)) issue(at, Kind.STRUCTURE, "原文环境没有结束。");
                 return;
-            }
-            if (value.equals("filecontents") || value.equals("filecontents*") || value.equals("minted")
-                    || value.equals("luacode") || value.equals("luacode*")) {
-                issue(at, Kind.EXTERNAL_ACTION, "此环境可能写文件或运行外部代码。");
             }
             environments.push(new Open(value, at));
         } else {
@@ -296,13 +316,13 @@ public final class TexPreflight {
                 return;
             }
         }
+        if (cursor.pipe()) {
+            issue(at, Kind.EXTERNAL_ACTION, "发现外部命令管道。");
+            return;
+        }
         String path = command.equals("input") ? cursor.input() : cursor.literal();
         if (path == null || path.isBlank()) {
             issue(at, Kind.UNSUPPORTED, "无法确定文件名，未读取其他文件。");
-            return;
-        }
-        if (path.startsWith("|") || path.startsWith("\"|")) {
-            issue(at, Kind.EXTERNAL_ACTION, "发现外部命令管道。");
             return;
         }
         if (path.length() > 512) {
@@ -312,8 +332,13 @@ public final class TexPreflight {
         int start = 0;
         while (path.startsWith("./", start)) start += 2;
         path = path.substring(start);
-        if (!validPath(path)) {
+        // Keep literal traversal diagnostics even if part of the name is a macro parameter.
+        if (!validPath(path.replace('#', '_'))) {
             issue(at, Kind.INVALID_PATH, "请使用主稿目录内的相对路径，不能包含上级目录或特殊路径。");
+            return;
+        }
+        if (computed(path)) {
+            issue(at, Kind.UNSUPPORTED, "文件名含宏参数或字符重编码，未读取其他文件。");
             return;
         }
         String target = folder + path;

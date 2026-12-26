@@ -133,6 +133,110 @@ class TexPreflightTest {
     }
 
     @Test
+    void removesIndentationAfterCommentsButRetainsOriginalPositions() {
+        var source = article("""
+                \\input% main
+                  {sect% continuation
+                    ions}
+                \\ref{thm:% same identifier
+                     one}
+                \\ref{missing}
+                """);
+        Report report = TexPreflight.inspect("main.tex", Map.of("main.tex", source,
+                "sections.tex", "\\label{thm:one}"), Set.of());
+        assertEquals(List.of("main.tex", "sections.tex"), report.inspected());
+        assertEquals(List.of(UNKNOWN_LABEL), report.issues().stream().map(Issue::kind).toList());
+        assertEquals(8, report.issues().getFirst().line());
+    }
+
+    @Test
+    void computedNamesAreNotTreatedAsLiteralKeysOrApprovedFiles() {
+        for (String body : List.of(
+                "\\newcommand{\\link}[1]{\\label{#1}\\ref{#1}}",
+                "\\newcommand{\\fig}[1]{\\includegraphics{fig/#1}}",
+                "\\input part\\suffix",
+                "\\input{part^^61}",
+                "\\documentclass[foo=^^61]{article}",
+                "\\input part% unknown suffix\n  \\suffix")) {
+            String source = body.startsWith("\\documentclass") ? body + "\\begin{document}\\end{document}" : article(body);
+            var report = TexPreflight.inspect("main.tex", Map.of("main.tex", source,
+                    "part.tex", "", "part^^61.tex", ""), Set.of());
+            assertEquals(List.of("main.tex"), report.inspected(), body);
+            assertFalse(report.issues().isEmpty(), body);
+            assertTrue(report.issues().stream().allMatch(i -> i.kind() == UNSUPPORTED), report::summary);
+        }
+    }
+
+    @Test
+    void balancesBracesInsideOptionsAndRescansUnresolvedTokens() {
+        var balanced = article("\\includegraphics[alt={interval [0,1]},width=\\linewidth]{plot}");
+        var report = TexPreflight.inspect("main.tex", Map.of("main.tex", balanced), Set.of("plot.png"));
+        assertTrue(report.issues().isEmpty(), report::summary);
+        var wrong = article("\\includegraphics[alt={text]{plot}");
+        report = TexPreflight.inspect("main.tex", Map.of("main.tex", wrong), Set.of("plot.png"));
+        assertTrue(report.issues().stream().anyMatch(i -> i.kind() == UNSUPPORTED));
+        assertTrue(report.issues().stream().anyMatch(i -> i.kind() == STRUCTURE));
+    }
+
+    @Test
+    void literalExamplesInsideProofsAreOpaqueAndFollowingChecksResume() {
+        var report = TexPreflight.inspect(article("""
+                \\begin{proof}
+                \\begin{Verbatim*}
+                \\begin{code}\\input{example}
+                \\end{Verbatim*}
+                \\begin{minted}{tex}
+                \\label{example}\\begin{unfinished}
+                \\end{minted}
+                \\end{proof}
+                \\ref{example}
+                """));
+        assertEquals(List.of(EXTERNAL_ACTION, UNKNOWN_LABEL), report.issues().stream().map(Issue::kind).toList());
+        assertEquals(List.of(7, 11), report.issues().stream().map(Issue::line).toList());
+    }
+
+    @Test
+    void codeEscapesAndLiteralBlocksInMacroArgumentsNeedManualReview() {
+        for (String body : List.of(
+                "\\begin{lstlisting}[escapechar=!]\n!\\label{a}!\n\\end{lstlisting}",
+                "\\lstset{escapechar=!}\\begin{lstlisting}\n!\\label{a}!\n\\end{lstlisting}",
+                "\\newcommand{\\sample}{\\verb|text|}",
+                "\\newcommand{\\sample}{\\begin{verbatim}\ntext\n\\end{verbatim}}")) {
+            assertTrue(TexPreflight.inspect(article(body)).issues().stream()
+                    .anyMatch(i -> i.kind() == UNSUPPORTED), body);
+        }
+    }
+
+    @Test
+    void macroPlaceholdersDoNotEraseStaticPathProblemsOrPipeWarnings() {
+        var report = TexPreflight.inspect(article("""
+                \\includegraphics{../#1}
+                \\input{#1}
+                \\input{% continued
+                  |#1}
+                \\input "|\\name"
+                """));
+        assertEquals(List.of(INVALID_PATH, UNSUPPORTED, EXTERNAL_ACTION, EXTERNAL_ACTION),
+                report.issues().stream().map(Issue::kind).toList());
+        assertEquals(List.of(3, 4, 5, 7), report.issues().stream().map(Issue::line).toList());
+    }
+
+    @Test
+    void normalCommentsAndSimpleListingsDoNotCreateAlerts() {
+        var report = TexPreflight.inspect(article("""
+                \\newcommand{\\pair}[1]{(#1,#1)}
+                \\lstset{numbers=left}
+                \\begin{lstlisting}[language=TeX]
+                \\input{unused}
+                \\end{lstlisting}
+                \\label{x% ^^ not active
+                  y}
+                \\ref{xy}
+                """));
+        assertTrue(report.issues().isEmpty(), report::summary);
+    }
+
+    @Test
     void detectsUnbalancedStructureWithSourcePositions() {
         for (String bad : List.of("\\begin{proof}", "\\end{figure}", "\\section{Open", "}", "$open",
                 "\\[x\\)", "\\verb!broken", "\\begin{verbatim}", "\\documentclass{book}")) {
