@@ -6,11 +6,12 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
 
-/** Compares local annotation names with the current paper's registered names only. */
+/** Literal comparison within one edition. Textual agreement cannot establish mathematical equivalence. */
 final class ClaimMapping {
     private ClaimMapping() {}
 
@@ -25,27 +26,44 @@ final class ClaimMapping {
             if (index.unavailable().containsKey(paperId)) {
                 return "尚无可用的同版登记，请核对本篇 research/claims.json 与稿件版本。";
             }
-            var targets = new HashMap<String, String>();
+            var targets = new HashMap<String, KnowledgeIndex.Claim>();
             for (var hit : index.search(new KnowledgeIndex.Query("", paperId, "", Set.of(), ""))) {
                 if (hit.entry().pin().edition() != edition) return "稿件已换版，请重新打开后比对。";
                 var claim = hit.entry().claim();
-                targets.put(claim.id(), claim.target());
+                targets.put(claim.id(), claim);
             }
             if (targets.isEmpty()) return "本版登记清单为空，暂无可比对的 Lean 声明。";
             int matched = 0, missing = 0, mismatch = 0;
+            var statements = new ArrayList<String>();
+            var premises = new ArrayList<String>();
             for (var entry : entries) {
-                String name = targets.remove(entry.id());
-                if (name == null) missing++;
-                else if (name.isBlank() || !name.equals(entry.lean())) mismatch++;
+                var claim = targets.remove(entry.id());
+                if (claim == null) {
+                    missing++;
+                    continue;
+                }
+                if (claim.target().isBlank() || !claim.target().equals(entry.lean())) mismatch++;
                 else matched++;
+                if (!claim.statement().equals(entry.statement())) statements.add(entry.displayLines());
+                String expected = claim.premises().isEmpty() ? "无" : String.join("；", claim.premises());
+                if (!expected.equals(entry.premises())) premises.add(entry.displayLines());
             }
-            if (missing == 0 && mismatch == 0 && targets.isEmpty()) {
-                return "同版登记的 " + matched + " 项编号和 Lean 声明名均与本页一致，仍需核对命题并重放证明。";
-            }
-            return "同版编号及 Lean 声明名一致 " + matched + " 项，声明名缺失或不同 " + mismatch
+            String names = missing == 0 && mismatch == 0 && targets.isEmpty()
+                    ? "同版登记的 " + matched + " 项编号和 Lean 声明名均与本页一致，仍需核对命题并重放证明。"
+                    : "同版编号及 Lean 声明名一致 " + matched + " 项，声明名缺失或不同 " + mismatch
                     + " 项，仅本页有 " + missing + " 项，仅登记表有 " + targets.size() + " 项。";
+            if (matched + mismatch == 0) return names;
+            return names + differences("结论", statements) + differences("前提", premises)
+                    + "\n只按登记原文逐字对照，仍须核对定义、量词和边界。";
         } catch (IOException | IllegalArgumentException unavailable) {
             return "无法比对登记表，请检查稿件及本机公共研究规范。";
         }
+    }
+
+    private static String differences(String field, List<String> rows) {
+        if (rows.isEmpty()) return "\n同编号的" + field + "文字相同。";
+        return "\n同编号的" + field + "文字不同或待补 " + rows.size() + " 项 · 正文第 "
+                + String.join("、", rows.subList(0, Math.min(rows.size(), 8)))
+                + (rows.size() > 8 ? "…" : "") + " 行。";
     }
 }

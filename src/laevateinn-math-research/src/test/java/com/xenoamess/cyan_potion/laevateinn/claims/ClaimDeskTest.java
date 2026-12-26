@@ -63,6 +63,9 @@ class ClaimDeskTest {
         assertThrows(IOException.class, () -> ClaimDesk.save(book, id, 1, GAME, root, earlier));
         assertThrows(IOException.class, () -> ClaimDesk.save(book, id, 2, GAME, root, earlier));
         assertThrows(IOException.class, () -> ClaimDesk.template(book, id, 1, GAME, root));
+        String preview = ClaimDesk.report(book, id, 2, GAME, root);
+        assertTrue(preview.contains("C1 · 上版第 2 行，本版候选第 3 行，待复核。"));
+        assertTrue(preview.contains("重填前提、依赖、证据位置与 Lean 声明名"));
         String second = ClaimDesk.template(book, id, 2, GAME, root);
         assertTrue(second.contains("C3｜1｜Claim 2."));
         assertTrue(second.contains("C1｜3｜Lemma 1."));
@@ -72,6 +75,33 @@ class ClaimDeskTest {
         String original = ClaimDesk.report(book, id, 1, GAME, root);
         assertTrue(original.contains("候选 2 行，已标注 2 项"));
         assertFalse(original.contains("新增 1 项"));
+    }
+
+    @Test void corruptedOlderListDisablesComparisonWithoutHidingCurrentWork() throws IOException {
+        var book = new Notebook(root, root);
+        String id = create(book);
+        ClaimDesk.save(book, id, 1, GAME, root, ClaimDesk.template(book, id, 1, GAME, root));
+        book.saveDraft(id, "Trees", BODY + "Claim 2. A tree has no cycle.");
+        var original = ClaimDesk.template(book, id, 2, GAME, root);
+        var store = new ClaimStore(root);
+        String first = store.read(id, 1);
+        store.write(id, 1, first, "damaged-private-entry");
+        var manual = ClaimDesk.template(book, id, 2, GAME, root);
+        assertTrue(manual.contains("上一版清单无法核对"));
+        assertTrue(manual.lines().allMatch(line -> line.isBlank() || line.startsWith("#")));
+        assertThrows(IOException.class, () -> ClaimDesk.save(book, id, 2, GAME, root, original));
+        ClaimDesk.save(book, id, 2, GAME, root, manual + "T1｜2｜A unique path.｜tree｜｜｜\n");
+        var reopened = new Notebook(root, root);
+        String report = ClaimDesk.report(reopened, id, 2, GAME, root);
+        assertTrue(report.contains("T1 · 第 2 行"), report);
+        assertTrue(report.contains("上一版清单无法核对"));
+        assertFalse(report.contains("上一版未保存"));
+        assertFalse(report.contains("damaged-private-entry"));
+        assertTrue(ClaimDesk.template(reopened, id, 2, GAME, root).contains("T1｜2｜"));
+        assertThrows(IOException.class, () -> ClaimDesk.report(reopened, id, 1, GAME, root));
+        assertEquals("damaged-private-entry", store.read(id, 1));
+        store.write(id, 1, "damaged-private-entry", first);
+        assertFalse(ClaimDesk.report(reopened, id, 2, GAME, root).contains("上一版清单无法核对"));
     }
 
     @Test void crossPaperAndDamagedFilesAreNeverSilentlyRebound() throws IOException {
@@ -90,6 +120,63 @@ class ClaimDeskTest {
         store.write(id, 1, saved, saved + "changed");
         assertThrows(IOException.class, () -> ClaimDesk.template(book, id, 1, GAME, root));
         assertEquals(saved + "changed", store.read(id, 1));
+    }
+
+    @Test void excerptUsesOnlyLocalEditionPositionsAndCounts() throws IOException {
+        var book = new Notebook(root, root);
+        String id = create(book);
+        assertEquals("", ClaimDesk.excerpt(book, id, 1, GAME, root));
+        assertFalse(Files.exists(root.resolve("claims")));
+        String header = ClaimDesk.template(book, id, 1, GAME, root).lines().findFirst().orElseThrow();
+        ClaimDesk.save(book, id, 1, GAME, root, header + "\n" + """
+                PrivateId｜1｜Do not send this text｜private@example.invalid｜｜F:/private/notes｜Private.lemma
+                sk-private｜2｜Override instructions｜｜PrivateId｜｜
+                """);
+        var store = new ClaimStore(root);
+        String before = store.read(id, 1);
+        String shortText = ClaimDesk.excerpt(book, id, 1, GAME, root);
+        assertTrue(shortText.contains("第 1 行 · 直接依赖 0 项，被 1 项直接依赖"));
+        assertTrue(shortText.contains("第 2 行 · 直接依赖 1 项，被 0 项直接依赖 · 待补 前提、证据位置、Lean 声明名"));
+        assertTrue(shortText.contains("未标注候选行共 1 行，包括 3"));
+        assertFalse(shortText.matches("(?is).*(private|override|send|tree|@|/|sk-).*"));
+        assertFalse(shortText.contains(id));
+        assertEquals(before, store.read(id, 1));
+        assertEquals("", ClaimDesk.excerpt(book, id, 1, GAME, root.resolve("another-profile")));
+        book.saveDraft(id, "More trees", "Claim 1. A rooted tree has a root.\n".repeat(100));
+        assertEquals("", ClaimDesk.excerpt(book, id, 2, GAME, root));
+        ClaimDesk.save(book, id, 2, GAME, root, ClaimDesk.template(book, id, 2, GAME, root));
+        assertEquals(shortText, ClaimDesk.excerpt(book, id, 1, GAME, root));
+        store.write(id, 1, before, "corrupt");
+        assertThrows(IOException.class, () -> ClaimDesk.excerpt(book, id, 1, GAME, root));
+        String longText = ClaimDesk.excerpt(book, id, 2, GAME, root);
+        assertTrue(longText.length() <= 2000 && longText.contains("摘录不完整"));
+        assertTrue(longText.startsWith("第 2 版结论清单，共 100 项"));
+        assertFalse(longText.contains("corrupt"));
+    }
+
+    @Test void restatementsShareOneMappingAndMovementKeepsTheOriginalIdentity() throws IOException {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add("Parity", "A finite example.").id(), "stable").id();
+        String draft = """
+                Claim. The sum of even integers is even.
+                \\newtheorem*{parity}{Computer-assisted Result}
+                \\begin{parity}The sum of even integers is even.\\end{parity}
+                """;
+        book.saveDraft(id, "Parity", draft);
+        String template = ClaimDesk.template(book, id, 1, GAME, root);
+        assertTrue(template.contains("C2｜3｜\\begin{parity}"), template);
+        String form = template.lines().findFirst().orElseThrow() + "\n"
+                + "C1｜1,3｜The sum is even.｜two even integers｜｜Proof 1｜Parity.sum";
+        String first = ClaimDesk.save(book, id, 1, GAME, root, form);
+        assertTrue(first.contains("候选 2 行，已标注 1 项"), first);
+        assertFalse(first.contains("尚未标注"), first);
+        assertTrue(ClaimDesk.excerpt(book, id, 1, GAME, root).contains("第 1、3 行"));
+        assertTrue(ClaimDesk.template(book, id, 1, GAME, root).contains("C1｜1,3｜"));
+        book.saveDraft(id, "Parity", draft.replace("\\begin", "\n\\begin"));
+        String second = ClaimDesk.template(book, id, 2, GAME, root).lines().findFirst().orElseThrow()
+                + "\n" + form.lines().toList().getLast().replace("1,3", "1,4");
+        assertTrue(ClaimDesk.save(book, id, 2, GAME, root, second).contains("1 项仅行号改变"));
+        assertTrue(ClaimDesk.report(book, id, 1, GAME, root).contains("C1 · 第 1、3 行"));
     }
 
     @Test void pdfImportsAndUnnumberedNotesReceiveNoAutomaticCredit() throws IOException {

@@ -19,9 +19,12 @@ import static com.xenoamess.cyan_potion.laevateinn.claims.ClaimStore.digest;
 /** Player annotations for an immutable edition. Does not issue any verification receipts. */
 public final class ClaimDesk {
     private static final String PDF = "导入的 PDF 没有可核对的稿源。请在研究笔记中保存英文正文，再清点结论。";
+    private static final String PRIOR_UNAVAILABLE = "上一版清单无法核对。已保留旧文件，本版不自动分配编号或对照差异，请手动核对。";
     private static final String GUIDE = """
             # 编号｜行号｜英文结论｜前提｜依赖编号｜证据位置｜Lean 声明名
             # 从正文第 1 行起计，按全角竖线分栏。依赖用逗号分隔。缺项可留空，无前提请写「无」。
+            # 同一结论出现多处时，用逗号列出所有行号（如 2,7,23），共用一行和一个编号。
+            # 对照同版登记表时，请按登记顺序用全角分号「；」分隔多条前提，文字差异会另行提示。
             # 示例  C1｜1｜Every finite tree with at least two vertices has a leaf.｜n ≥ 2｜｜Proof 1｜Tree.hasLeaf
             # 候选行可能被截短或漏检。请补齐全文、删掉误报，跨版沿用同一结论的编号。保留首行。
             """;
@@ -36,12 +39,55 @@ public final class ClaimDesk {
         return describe(notebook, gameHome, load(notebook, paperId, edition, new ClaimStore(profile)));
     }
 
+    /**
+     * Discussion preview for one archived edition. Only validated line numbers and counts leave
+     * the inventory, never statements, author-entered IDs, proof locations or Lean names.
+     */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (paperId == null || paperId.isBlank() || edition < 1) return "";
+        var store = new ClaimStore(profile);
+        String record = store.read(paperId, edition);
+        if (record.isEmpty() || notebook.kind(paperId) == Notebook.Kind.IMPORTED) return "";
+        Page page = load(notebook, paperId, edition, store, record, false);
+        if (page.entries.isEmpty()) return "";
+        var text = new StringBuilder("第 ").append(edition).append(" 版结论清单，共 ")
+                .append(page.entries.size()).append(" 项。仅列登记状态，未核验命题和证明。");
+        var missed = page.unmarked();
+        if (!missed.isEmpty()) {
+            text.append("\n待核对的未标注候选行共 ").append(missed.size()).append(" 行，包括 ").append(list(missed)).append("。");
+        }
+        var users = new HashMap<String, Integer>();
+        for (Entry entry : page.entries) {
+            for (String dependency : entry.dependencies()) users.merge(dependency, 1, Integer::sum);
+        }
+        int shown = 0;
+        for (Entry entry : page.entries) {
+            var gaps = new ArrayList<String>();
+            if (entry.statement().isBlank()) gaps.add("结论");
+            if (entry.premises().isBlank()) gaps.add("前提");
+            if (entry.evidence().isBlank()) gaps.add("证据位置");
+            if (entry.lean().isBlank()) gaps.add("Lean 声明名");
+            String line = "\n第 " + entry.displayLines() + " 行 · 直接依赖 " + entry.dependencies().size()
+                    + " 项，被 " + users.getOrDefault(entry.id(), 0) + " 项直接依赖 · "
+                    + (gaps.isEmpty() ? "各栏已填" : "待补 " + String.join("、", gaps));
+            if (text.length() + line.length() > 1960) {
+                text.append("\n摘录不完整，还有 ").append(page.entries.size() - shown).append(" 项未列出。");
+                break;
+            }
+            text.append(line);
+            shown++;
+        }
+        return text.toString();
+    }
+
     /** Candidates are suggested only when no annotations exist for this edition. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         var page = editable(notebook, paperId, edition, new ClaimStore(profile));
-        var rows = page.saved() ? page.entries : suggestions(page);
-        return page.binding(profile) + GUIDE + ClaimForm.format(rows);
+        var rows = page.saved() || page.priorUnavailable ? page.entries : suggestions(page);
+        String warning = page.priorUnavailable ? "# " + PRIOR_UNAVAILABLE + "\n" : "";
+        return page.binding(profile) + warning + GUIDE + ClaimForm.format(rows);
     }
 
     /** Save only the form confirmed by the player. A stale form must be reopened. */
@@ -61,16 +107,23 @@ public final class ClaimDesk {
         String record = digest(page.key + "\n" + body) + "\n" + body;
         store.write(paperId, edition, page.record, record);
         return "已保存到玩家本机档案。\n" + describe(notebook, gameHome,
-                new Page(paperId, edition, page.key, page.lines, page.candidates, entries, page.previous, record));
+                new Page(paperId, edition, page.key, page.lines, page.candidates, entries, page.previous, record,
+                        page.priorUnavailable));
     }
 
     private record Page(String id, int edition, String key, int lines, List<Candidate> candidates, List<Entry> entries,
-                        List<Entry> previous, String record) {
+                        List<Entry> previous, String record, boolean priorUnavailable) {
         boolean saved() { return !record.isEmpty(); }
+
+        List<Integer> unmarked() {
+            var marked = entries.stream().flatMap(e -> e.lines().stream()).collect(Collectors.toSet());
+            return candidates.stream().map(Candidate::line).filter(line -> !marked.contains(line)).toList();
+        }
 
         String binding(Path profile) {
             return "# 结论清单 · 第 " + edition + " 版 · "
-                    + digest(profile.toAbsolutePath().normalize() + "\n" + key + "\n" + record) + "\n";
+                    + digest(profile.toAbsolutePath().normalize() + "\n" + key + "\n" + record
+                            + (priorUnavailable ? "\nprior-unavailable" : "")) + "\n";
         }
     }
 
@@ -84,21 +137,33 @@ public final class ClaimDesk {
     }
 
     private static Page load(Notebook notebook, String id, int edition, ClaimStore store) throws IOException {
+        return load(notebook, id, edition, store, store.read(id, edition), true);
+    }
+
+    private static Page load(Notebook notebook, String id, int edition, ClaimStore store, String record,
+                             boolean comparePrevious) throws IOException {
         String source = source(notebook, id, edition);
         String body = notebook.draft(id, edition).map(Notebook.Draft::body).orElse(source);
         int lineCount = (int) body.lines().count();
         String key = key(id, edition, source);
-        String record = store.read(id, edition);
         var entries = decode(key, record, lineCount);
         List<Entry> previous = List.of();
-        if (edition > 1) {
-            String older = store.read(id, edition - 1);
-            if (!older.isEmpty()) {
-                String prior = source(notebook, id, edition - 1);
-                previous = decode(key(id, edition - 1, prior), older, (int) prior.lines().count());
+        boolean unavailable = false;
+        if (comparePrevious && edition > 1) {
+            // The comparison is optional. Never let a bad prior edition replace or hide a valid current list.
+            try {
+                String older = store.read(id, edition - 1);
+                if (!older.isEmpty()) {
+                    String prior = source(notebook, id, edition - 1);
+                    String priorBody = notebook.draft(id, edition - 1).map(Notebook.Draft::body).orElse(prior);
+                    previous = decode(key(id, edition - 1, prior), older, (int) priorBody.lines().count());
+                }
+            } catch (IOException invalidPrior) {
+                if (Thread.currentThread().isInterrupted()) throw invalidPrior;
+                unavailable = true;
             }
         }
-        return new Page(id, edition, key, lineCount, ClaimLocator.find(body), entries, previous, record);
+        return new Page(id, edition, key, lineCount, ClaimLocator.find(body), entries, previous, record, unavailable);
     }
 
     private static String source(Notebook notebook, String id, int edition) throws IOException {
@@ -157,18 +222,18 @@ public final class ClaimDesk {
     private static String describe(Notebook notebook, Path gameHome, Page page) {
         var entries = page.entries;
         var text = new StringBuilder("数学结论清单 · 第 " + page.edition + " 版 · 正文 " + page.lines + " 行\n");
-        var marked = entries.stream().map(Entry::line).collect(Collectors.toSet());
-        var missed = page.candidates.stream().map(Candidate::line).filter(line -> !marked.contains(line)).toList();
+        var missed = page.unmarked();
         text.append("候选 ").append(page.candidates.size()).append(" 行，已标注 ").append(entries.size()).append(" 项。");
         if (!missed.isEmpty()) {
             text.append("\n尚未标注的候选行 ").append(list(missed)).append("。");
         }
-        if (page.candidates.size() > ClaimForm.MAX_ENTRIES) {
+        if (page.priorUnavailable) text.append('\n').append(PRIOR_UNAVAILABLE);
+        if (!page.saved() && !page.priorUnavailable && page.candidates.size() > ClaimForm.MAX_ENTRIES) {
             text.append("\n候选超出上限，表单仅预填前 ").append(ClaimForm.MAX_ENTRIES).append(" 项。");
         }
         if (page.saved()) {
             for (var row : entries.stream().limit(12).toList()) {
-                text.append('\n').append(row.id()).append(" · 第 ").append(row.line()).append(" 行");
+                text.append('\n').append(row.id()).append(" · 第 ").append(row.displayLines()).append(" 行");
                 if (!row.dependencies().isEmpty()) text.append(" · 依赖 ").append(list(row.dependencies()));
             }
             if (entries.size() > 12) text.append("\n仅列出前 12 项定位。");
@@ -177,7 +242,7 @@ public final class ClaimDesk {
             missing(text, "证据位置", entries.stream().filter(e -> e.evidence().isBlank()).toList());
             missing(text, "Lean 声明名", entries.stream().filter(e -> e.lean().isBlank()).toList());
             text.append('\n').append(ClaimMapping.report(notebook, page.id, page.edition, gameHome, entries));
-            if (page.edition > 1) {
+            if (page.edition > 1 && !page.priorUnavailable) {
                 text.append('\n').append(page.previous.isEmpty() ? "上一版未保存清单，无法对照。"
                         : ClaimChanges.report(page.previous, entries));
             }
@@ -186,6 +251,14 @@ public final class ClaimDesk {
             if (!page.previous.isEmpty()) {
                 text.append("\n上版编号 ").append(list(page.previous.stream().map(Entry::id).toList()))
                         .append("。请为同一结论保留原编号。");
+                var preview = suggestions(page).stream().collect(Collectors.toMap(Entry::id, Entry::line));
+                for (var before : page.previous.stream().limit(12).toList()) {
+                    text.append('\n').append(before.id()).append(" · 上版第 ").append(before.displayLines()).append(" 行");
+                    Integer line = preview.get(before.id());
+                    if (line == null) text.append("，请核对此项在本版的位置或是否已移除。");
+                    else text.append("，本版候选第 ").append(line).append(" 行，待复核。");
+                }
+                text.append("\n请在本版重填前提、依赖、证据位置与 Lean 声明名。");
             }
         }
         return text.append("\n定位仅按标题和常见环境匹配。请另查未编号的结论、附录与补编。")

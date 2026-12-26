@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.claims;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -8,9 +9,13 @@ import java.util.regex.Pattern;
 final class ClaimLocator {
     record Candidate(int line, String heading) {}
 
-    private static final String KIND = "(?i:theorem|lemma|proposition|corollary|claim|fact|counterexample|construction|result)";
-    private static final Pattern ENVIRONMENT = Pattern.compile(
-            "\\\\begin\\h*\\{(?:" + KIND + "|thm|lem|prop|cor|mainthm)\\*?}");
+    private static final String KIND = "(?i:theorem|lemma|proposition|corollary|claim|fact|counterexample|"
+            + "construction|observation|identity|(?:(?:computer[- ]assisted|computational)\\h+)?result)";
+    private static final Pattern DECLARE = Pattern.compile(
+            "\\\\newtheorem\\*?\\h*\\{([a-zA-Z][a-zA-Z0-9_-]{0,63})}\\h*(?:\\[[^]]{1,64}]\\h*)?"
+            + "\\{\\h*(?i:main\\h+)?" + KIND + "\\h*}");
+    private static final Pattern ENVIRONMENT = Pattern.compile("\\\\begin\\h*\\{([a-zA-Z][a-zA-Z0-9_-]{0,63}\\*?)}");
+    private static final Pattern BUILT_IN = Pattern.compile("(?:" + KIND + "|thm|lem|prop|cor|mainthm)\\*?");
     private static final String LABEL = "[*_]{0,3}(?i:main\\h++)?" + KIND;
     private static final Pattern MARKUP = Pattern.compile(
             "(?:#{1,6}\\h++(?:\\d++(?:\\.\\d++)*+\\.?\\h++)?|\\\\(?:textbf|paragraph|(?:sub){0,2}section)\\*?\\{\\h*)"
@@ -28,6 +33,7 @@ final class ClaimLocator {
     static List<Candidate> find(String body) {
         var results = new ArrayList<Candidate>();
         var lines = body.lines().iterator();
+        var declared = new HashSet<String>();
         String fence = null;
         String end = null;
         for (int number = 1; lines.hasNext(); number++) {
@@ -55,7 +61,16 @@ final class ClaimLocator {
                 if (!line.contains("-->")) end = "-->";
                 continue;
             }
-            if (ENVIRONMENT.matcher(line).lookingAt() || MARKUP.matcher(line).lookingAt() || HEADING.matcher(line).lookingAt()) {
+            // Use explicit theorem captions in document order only, never arbitrary environment names.
+            var declaration = DECLARE.matcher(line);
+            if (declaration.lookingAt()) {
+                declared.add(declaration.group(1));
+                continue;
+            }
+            var opening = ENVIRONMENT.matcher(line);
+            boolean result = opening.lookingAt() && (declared.contains(opening.group(1))
+                    || BUILT_IN.matcher(opening.group(1)).matches());
+            if (result || MARKUP.matcher(line).lookingAt() || HEADING.matcher(line).lookingAt()) {
                 if (line.codePointCount(0, line.length()) > 180) {
                     line = line.substring(0, line.offsetByCodePoints(0, 179)) + "…";
                 }

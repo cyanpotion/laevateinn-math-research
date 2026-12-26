@@ -56,6 +56,19 @@ class ClaimMappingTest {
         assertArrayEquals(before, Files.readAllBytes(registered));
     }
 
+    @Test void catchesChangedClaimsAndPremisesEvenWhenLeanNamesStillMatch() {
+        var rows = List.of(
+                new ClaimForm.Entry("C1", List.of(2, 7), "Different statement", "无", List.of(), "", "Private.A"),
+                new ClaimForm.Entry("C2", 3, "Private claim", "Unknown constraint", List.of(), "", "Private.B"));
+        String result = ClaimMapping.report(notebook, "A", 1, GAME, rows);
+        assertTrue(result.contains("2 项编号和 Lean 声明名均与本页一致"), result);
+        assertTrue(result.contains("结论文字不同或待补 1 项 · 正文第 2、7 行"), result);
+        assertTrue(result.contains("前提文字不同或待补 1 项 · 正文第 3 行"), result);
+        assertFalse(result.contains("Private"));
+        assertFalse(result.contains("Different"));
+        assertFalse(result.contains("Unknown"));
+    }
+
     @Test void distinguishesMissingAndDifferentMappingsWithoutRevealingNames() {
         String report = ClaimMapping.report(notebook, "A", 1, GAME,
                 List.of(entry("C2", "Private.A"), entry("C3", "")));

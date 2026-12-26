@@ -5,30 +5,51 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /** A player's local inventory. The full-width separator leaves mathematical ASCII bars intact. */
 final class ClaimForm {
     static final int MAX_ENTRIES = 4096;
     static final int MAX_LINE = 8192;
     static final Pattern ID = Pattern.compile("[A-Za-z][A-Za-z0-9._-]{0,63}");
+    private static final Pattern POSITION = Pattern.compile("[0-9]{1,10}");
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
 
     private ClaimForm() {}
 
-    record Entry(String id, int line, String statement, String premises, List<String> dependencies,
+    record Entry(String id, List<Integer> lines, String statement, String premises, List<String> dependencies,
                  String evidence, String lean) {
         Entry {
+            lines = List.copyOf(lines);
+            if (lines.isEmpty()) throw new IllegalArgumentException("请填写正文行号。");
             dependencies = List.copyOf(dependencies);
+        }
+
+        Entry(String id, int line, String statement, String premises, List<String> dependencies,
+              String evidence, String lean) {
+            this(id, List.of(line), statement, premises, dependencies, evidence, lean);
+        }
+
+        public int line() { return lines.getFirst(); }
+
+        String positions() {
+            return lines.stream().map(Object::toString).collect(Collectors.joining(","));
+        }
+
+        String displayLines() {
+            return lines.stream().limit(12).map(Object::toString).collect(Collectors.joining("、"))
+                    + (lines.size() > 12 ? "…" : "");
         }
     }
 
     static String format(List<Entry> entries) {
         var out = new StringBuilder();
         for (Entry e : entries) {
-            String row = String.join("｜", e.id(), Integer.toString(e.line()), e.statement(), e.premises(),
+            String row = String.join("｜", e.id(), e.positions(), e.statement(), e.premises(),
                     String.join(",", e.dependencies()), e.evidence(), e.lean());
             // Imported suggestions must not be able to introduce extra fields, rows or dependencies.
             if (!ID.matcher(e.id()).matches() || e.dependencies().stream().anyMatch(d -> !ID.matcher(d).matches())
@@ -61,14 +82,19 @@ final class ClaimForm {
             if (!ID.matcher(id).matches()) throw error(number, "编号格式无效。");
             if (rows.containsKey(id)) throw error(number, "结论编号重复。");
             if (!fields[6].isEmpty() && !targets.add(fields[6])) throw error(number, "Lean 声明名重复。");
-            if (!fields[1].matches("[0-9]{1,10}")) throw error(number, "请填写正文行号。");
-            long line = Long.parseLong(fields[1]);
-            if (line < 1 || line > lineCount) throw error(number, "行号超出本版正文范围。");
+            var positions = new LinkedHashSet<Integer>();
+            for (String raw : fields[1].split("[,，]", -1)) {
+                String value = raw.strip();
+                if (!POSITION.matcher(value).matches()) throw error(number, "请填写正文行号，多处用逗号分隔。");
+                long line = Long.parseLong(value);
+                if (line < 1 || line > lineCount) throw error(number, "行号超出本版正文范围。");
+                if (!positions.add((int) line)) throw error(number, "同一项中行号重复。");
+            }
             List<String> deps = fields[4].isEmpty() ? List.of()
                     : Arrays.stream(fields[4].split("[,，]", -1)).map(String::strip).toList();
             if (deps.stream().anyMatch(d -> !ID.matcher(d).matches())) throw error(number, "依赖编号格式无效。");
             if (new HashSet<>(deps).size() != deps.size()) throw error(number, "同一项中依赖编号重复。");
-            rows.put(id, new Entry(id, (int) line, fields[2], fields[3], deps, fields[5], fields[6]));
+            rows.put(id, new Entry(id, List.copyOf(positions), fields[2], fields[3], deps, fields[5], fields[6]));
         }
         checkDependencies(rows);
         return List.copyOf(rows.values());

@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.knowledge;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.crosspaper.SearchDesk;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import org.junit.jupiter.api.Test;
@@ -139,6 +141,82 @@ class KnowledgeIndexTest {
         assertEquals(2, loop.users(C2).size());
     }
 
+    @Test void deskFindsWrappedClaimsAndDomainLabelsWithoutWeakeningProofConditions() throws Exception {
+        String premise = "k\t≥\u00a02";
+        paper("A", 1, claim(L3, "A longest\r\n  path in Ｔ has  n² ≥ k vertices.",
+                List.of(premise), Status.PROVED, "a", 5));
+        Path game = Path.of(".");
+        var notebook = new Notebook(game, root.resolve("profile"), root);
+        String form = SearchDesk.template(notebook, "A", 1, game, root).replace("类型=全文", "类型=结论卡");
+        for (String query : List.of("longest path in T", "n²≥k", "k ≥ 2", "Graph   Theory")) {
+            String report = SearchDesk.save(notebook, "A", 1, game, root, form.replace("词句=", "词句=" + query));
+            assertTrue(report.contains("结论 L3 · p.5"), report);
+        }
+        var index = index("A");
+        for (String query : List.of("n2≥k", "n²>k", "n²≤k", "longestpath", "\u00a0")) {
+            assertTrue(index.search(new Query(query, "A", "", Set.of(), "")).isEmpty(), query);
+        }
+        var hit = index.search(new Query("graph theory", "A", "Graph  Theory", Set.of(), "k≥2")).getFirst();
+        assertEquals("学科领域", hit.match());
+        assertEquals(Map.of(premise, MISSING), hit.entry().claim().compare(Map.of("k≥2", SATISFIED)));
+    }
+
+    @Test void sameNameAcrossPapersAndEditionsKeepsEachPinnedUseDistinct() throws Exception {
+        var other = new Key("D", "L3");
+        paper("A", 1, proved(L3));
+        var first = pin(index("A"), L3);
+        paper("A", 2, proved(L3));
+        paper("D", 1, proved(other));
+        var sources = index("A", "D");
+        var second = pin(sources, L3);
+        var namesake = pin(sources, other);
+        assertEquals(first.fingerprint(), namesake.fingerprint());
+        assertEquals(first.fingerprint(), second.fingerprint());
+        Use old = use(first, "p.1"), current = use(second, "p.2"), independent = use(namesake, "p.3");
+        paper("B", 1, proved(C2, old, current, independent));
+        var all = index("D", "B", "A");
+        assertEquals(2, all.search(new Query("Tree.L3", "", "", Set.of(), "")).size());
+        assertEquals(List.of(new Link(C2, old)), all.usersAt(first));
+        assertEquals(List.of(new Link(C2, current)), all.usersAt(second));
+        assertEquals(List.of(new Link(C2, independent)), all.usersAt(namesake));
+        assertTrue(all.review().isEmpty());
+        var revoked = index("D", "B");
+        assertEquals(List.of(new Link(C2, old)), revoked.usersAt(first));
+        assertEquals(Map.of(new Link(C2, old), Reason.UNAVAILABLE, new Link(C2, current), Reason.UNAVAILABLE),
+                revoked.review());
+    }
+
+    @Test void isolatesRealCyclesFromDownstreamUsesAndIndependentCitations() throws Exception {
+        paper("A", 1, proved(L3), proved(L4));
+        paper("B", 1, proved(C2));
+        var before = index("A", "B");
+        Use self = use(pin(before, L3), "p.1");
+        Use downstream = use(pin(before, L3), "p.2");
+        Use downstreamAgain = use(pin(before, C2), "p.3");
+        Use incidental = new Use(pin(before, C2), Purpose.CITATION, "p.4", Map.of(), "");
+        paper("A", 2, proved(L3, self, incidental), proved(L4, incidental));
+        paper("B", 2, proved(C2, downstream));
+        paper("C", 1, proved(C3, downstreamAgain));
+        var loop = index("A", "B", "C");
+        assertEquals(Map.of(new Link(L3, self), Reason.CIRCULAR_CHAIN, new Link(C2, downstream), Reason.UPSTREAM,
+                new Link(C3, downstreamAgain), Reason.UPSTREAM), loop.review());
+        assertFalse(loop.search(new Query("L4", "A", "", Set.of(), "")).getFirst().needsReview());
+    }
+
+    @Test void refusesOversizedInputsWithoutSuppressingOtherApprovedPapers() throws Exception {
+        paper("A", 1, proved(L3));
+        Files.writeString(root.resolve("A/research/claims.json"), " ".repeat(2 * 1024 * 1024),
+                java.nio.file.StandardOpenOption.APPEND);
+        paper("B", 1, proved(C2));
+        var index = index("A", "B");
+        assertTrue(index.unavailable().containsKey("A"));
+        assertTrue(index.find(L3).isEmpty());
+        assertTrue(index.find(C2).isPresent());
+        var tooMany = new java.util.HashSet<String>();
+        for (int i = 0; i <= 1_000; i++) tooMany.add("paper" + i);
+        assertThrows(IOException.class, () -> KnowledgeIndex.rebuild(new PaperStore(root), RULES, tooMany));
+    }
+
     @Test void lostAccessOrInvalidSourcesRetainOnlyConsumerReference() throws Exception {
         paper("A", 1, proved(L3));
         var use = use(pin(index("A"), L3), "p.6");
@@ -165,6 +243,24 @@ class KnowledgeIndexTest {
             assertEquals(status == Status.PROVED ? Reason.UNREVIEWED : Reason.NOT_PROVED,
                     index("A", "B").review().get(new Link(C2, use)));
         }
+    }
+
+    @Test void externalHardLinkedManifestCannotExposeWithdrawnNotesOrSupplyAProof() throws Exception {
+        paper("A", 1, proved(L3));
+        var dependency = use(pin(index("A"), L3), "p.6");
+        paper("B", 1, proved(C2, dependency));
+        Path manifest = root.resolve("A/research/claims.json");
+        Path privateCopy = Files.createDirectories(root.resolve("private")).resolve("notes.json");
+        Files.move(manifest, privateCopy);
+        Files.createLink(manifest, privateCopy);
+
+        var after = index("A", "B");
+        assertTrue(after.unavailable().containsKey("A"));
+        assertTrue(after.find(L3).isEmpty());
+        assertTrue(after.search(new Query("Tree.L3", "", "", Set.of(), "")).isEmpty());
+        assertEquals(Reason.UNAVAILABLE, after.review().get(new Link(C2, dependency)));
+        assertTrue(after.search(new Query("C2", "", "", Set.of(), "")).getFirst().needsReview());
+        assertTrue(Files.isSameFile(privateCopy, manifest));
     }
 
     @Test void rejectsUnboundManuscriptsAndNeverReadsFollowingEditionsAsThePinnedOne() throws Exception {

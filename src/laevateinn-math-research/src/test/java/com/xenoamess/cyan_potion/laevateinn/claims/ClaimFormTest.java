@@ -28,6 +28,19 @@ class ClaimFormTest {
         assertThrows(UnsupportedOperationException.class, () -> actual.getFirst().dependencies().clear());
     }
 
+    @Test void indexesRestatementsWithoutDuplicatingClaimsOrLeanNames() {
+        var rows = ClaimForm.parse("C1｜7， 2,10｜One claim.｜无｜｜Proof 1｜Tree.first", 10);
+        assertEquals(1, rows.size());
+        assertEquals(List.of(7, 2, 10), rows.getFirst().lines());
+        assertEquals(7, rows.getFirst().line());
+        assertEquals(rows, ClaimForm.parse(ClaimForm.format(rows), 10));
+        assertThrows(UnsupportedOperationException.class, () -> rows.getFirst().lines().clear());
+        for (String invalid : List.of("1,01", "1,", ",1", "1, 0", "1,11", "1..2", "2,3,2")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> ClaimForm.parse("C1｜" + invalid + "｜One claim.｜无｜｜｜", 10));
+        }
+    }
+
     @Test void rejectsInvalidShapeIdentityAndLocation() {
         for (String id : List.of("", "10", "-x", "C/2", "a b", "c".repeat(65))) {
             reject(id + "｜1｜Claim.｜ ｜ ｜ ｜");

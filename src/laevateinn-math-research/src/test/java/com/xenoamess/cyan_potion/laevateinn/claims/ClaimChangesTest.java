@@ -42,6 +42,19 @@ class ClaimChangesTest {
         }
     }
 
+    @Test void locatesChangesAndGivesSpecificNextActionsForEachRow() {
+        var old = List.of(row("A"), row("B", "A"), row("R"));
+        var edit = new Entry("A", 8, "Changed claim", "", List.of(), "", "");
+        var dependent = new Entry("B", 9, "A path exists", "finite tree", List.of("A"), "appendix", "Tree.B");
+        var added = new Entry("C", 12, "", "无", List.of(), "", "");
+        String report = ClaimChanges.report(old, List.of(edit, dependent, added));
+        assertTrue(report.contains("上版第 1 行，本版第 8 行。请补充前提、证据位置、Lean 声明名。"));
+        assertTrue(report.contains("B · 依赖 A，待复核，上版第 1 行，本版第 9 行"));
+        assertTrue(report.contains("R · 已移除，上版第 1 行。请核对是否漏标或改号。"));
+        assertTrue(report.contains("C · 新增，待核对，本版第 12 行。请补充结论、证据位置、Lean 声明名。"));
+        assertFalse(report.contains("Changed claim"));
+    }
+
     @Test void movingLinesAndReorderingDoNotTriggerReview() {
         var earlier = List.of(row("A"), row("B"), row("C", "A", "B"), row("D", "C"));
         var moved = new Entry("C", 15, "A path exists", "finite tree", List.of("B", "A"), "appendix", "Tree.C");

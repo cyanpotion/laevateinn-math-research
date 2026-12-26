@@ -70,6 +70,27 @@ class ClaimLocatorTest {
                 new Candidate(7, "Claim: a|b 𝑘 c")), ClaimLocator.find(body));
     }
 
+    @Test void tracksCustomTheoremCaptionsOnlyAfterTheirActualDeclarations() {
+        String body = """
+                \\begin{estimate}
+                % \\newtheorem{note}{Claim}
+                \\newtheorem{estimate}[thm]{Lemma}
+                \\newtheorem*{check}{Computer-assisted Result}
+                \\newtheorem{note}{Remark}
+                \\begin{estimate}[Small case]
+                \\begin{check}
+                \\begin{note}
+                \\begin{verbatim}
+                \\newtheorem{demo}{Theorem}
+                \\end{verbatim}
+                \\begin{demo}
+                Computer-assisted result. The finite cases agree.
+                ## Computational result
+                """;
+        assertEquals(List.of(6, 7, 13, 14), ClaimLocator.find(body).stream().map(Candidate::line).toList());
+        assertTrue(ClaimLocator.find("\\begin{estimate}").isEmpty());
+    }
+
     @Test void capsLongLinesWithoutSplittingSupplementaryCharacters() {
         String text = "Fact: " + "𝑘".repeat(4096);
         var heading = ClaimLocator.find(text).getFirst().heading();

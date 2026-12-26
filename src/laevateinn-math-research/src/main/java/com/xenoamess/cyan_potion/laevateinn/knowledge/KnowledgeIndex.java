@@ -4,13 +4,16 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.NoSuchFileException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,6 +34,10 @@ import java.util.TreeSet;
  */
 public final class KnowledgeIndex {
     private static final String PATH = "research/claims.json";
+    private static final int MAX_PAPERS = 1_000;
+    private static final int MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_TOTAL_MANIFEST_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_SOURCE_BYTES = 4 * 1024 * 1024;
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
@@ -152,23 +159,34 @@ public final class KnowledgeIndex {
      * edition is indexed. No previous cache, profile, blind-review data or network is consulted.
      */
     public static KnowledgeIndex rebuild(PaperStore store, RuleLoader rules, Set<String> permitted) throws IOException {
+        if (permitted.size() > MAX_PAPERS) throw new IOException("每次最多检索 " + MAX_PAPERS + " 篇获准论文");
         var snapshot = rules.snapshot(1, RuleLoader.Role.COORDINATOR);
         if (!snapshot.paths().containsAll(List.of("docs/research/ITERATION_PROTOCOL.md",
                 "docs/research/Research_Storage.md"))) {
             throw new IOException("缺少跨论文复用规范");
         }
         var index = new KnowledgeIndex(snapshot.digest());
+        int remaining = MAX_TOTAL_MANIFEST_BYTES;
         for (String paper : new TreeSet<>(permitted)) {
             try {
-                var data = store.readEvidence(paper, PATH);
-                if (data.isEmpty()) {
+                if (remaining == 0) {
+                    index.unavailable.put(paper, "本次检索的结论清单已达读取上限");
+                    continue;
+                }
+                var directory = store.open(paper).directory();
+                byte[] data;
+                try {
+                    // A hard link to private notes is still a regular file under NOFOLLOW_LINKS.
+                    data = RecoveryFiles.read(directory.resolve(PATH), Math.min(MAX_MANIFEST_BYTES, remaining));
+                } catch (NoSuchFileException absent) {
                     index.unavailable.put(paper, "未登记结论清单");
                     continue;
                 }
-                Manuscript manifest = JSON.readValue(data.get(), Manuscript.class);
+                remaining -= data.length;
+                Manuscript manifest = JSON.readValue(data, Manuscript.class);
                 if (manifest == null || !paper.equals(manifest.paperId)
                         || manifest.edition != store.open(paper).versions().size()
-                        || !manifest.sourceSha256.equals(digest(store.readVersion(paper, manifest.edition)
+                        || !manifest.sourceSha256.equals(digest(store.readVersion(paper, manifest.edition, MAX_SOURCE_BYTES)
                         .getBytes(StandardCharsets.UTF_8)))) {
                     index.unavailable.put(paper, "稿件与清单版本不一致");
                     continue;
@@ -208,7 +226,6 @@ public final class KnowledgeIndex {
     }
 
     private void trace() {
-        Map<Key, Integer> remaining = new HashMap<>();
         for (var item : entries.entrySet()) {
             Key consumer = item.getKey();
             for (Use use : item.getValue().claim.uses) {
@@ -222,15 +239,14 @@ public final class KnowledgeIndex {
                     alert(link, Reason.UNAVAILABLE);
                     continue;
                 }
-                remaining.merge(consumer, 1, Integer::sum);
                 if (use.source.edition > current.pin.edition
                         || !use.source.fingerprint.equals(current.pin.fingerprint)) {
                     alert(link, Reason.CHANGED);
                 } else if (current.claim.status != Status.PROVED) {
                     alert(link, Reason.NOT_PROVED);
                 } else if (use.conditions.size() != current.claim.premises.size()
-                        || current.claim.compare(use.conditions).values().stream()
-                        .anyMatch(value -> value != Alignment.SATISFIED)) {
+                        || current.claim.premises.stream()
+                        .anyMatch(premise -> use.conditions.get(premise) != Alignment.SATISFIED)) {
                     alert(link, Reason.PREMISES);
                 } else if (use.review.isBlank()) {
                     alert(link, Reason.UNREVIEWED);
@@ -238,26 +254,58 @@ public final class KnowledgeIndex {
             }
         }
 
-        // Release direct prerequisites before their consumers. Each use carries the affected
-        // paragraph, so a diamond preserves both paths without enumerating all possible walks.
-        var ready = new ArrayDeque<Key>();
-        for (Key key : entries.keySet()) if (!remaining.containsKey(key)) ready.add(key);
+        markCycles();
+        // Visit affected claims once but keep every downstream use site, including diamonds.
+        var ready = new ArrayDeque<>(affected);
         while (!ready.isEmpty()) {
             Key source = ready.removeFirst();
             for (var link : incoming.getOrDefault(source, List.of())) {
                 if (link.use.purpose != Purpose.RESULT) continue;
-                if (affected.contains(source)) alert(link, Reason.UPSTREAM);
-                if (remaining.merge(link.consumer, -1, Integer::sum) == 0) ready.add(link.consumer);
+                if (!affected.contains(link.consumer)) ready.add(link.consumer);
+                alert(link, Reason.UPSTREAM);
             }
         }
-        // The residual graph contains each circular argument and all results resting on it.
-        remaining.forEach((source, count) -> {
-            if (count > 0) {
-                for (var link : incoming.getOrDefault(source, List.of())) {
-                    if (link.use.purpose == Purpose.RESULT) alert(link, Reason.CIRCULAR_CHAIN);
+    }
+
+    // Iterative Kosaraju traversal. Only an edge inside a strongly connected component
+    // closes a proof cycle. A result that merely invokes that component is downstream.
+    private void markCycles() {
+        record Visit(Key key, boolean exiting) {}
+        var seen = new HashSet<Key>();
+        var order = new ArrayDeque<Key>();
+        var stack = new ArrayDeque<Visit>();
+        for (Key start : entries.keySet()) {
+            if (seen.contains(start)) continue;
+            stack.push(new Visit(start, false));
+            while (!stack.isEmpty()) {
+                Visit visit = stack.pop();
+                if (visit.exiting) {
+                    order.push(visit.key);
+                } else if (seen.add(visit.key)) {
+                    stack.push(new Visit(visit.key, true));
+                    for (Link link : outgoing.getOrDefault(visit.key, List.of())) {
+                        Key next = link.use.source.key;
+                        if (link.use.purpose == Purpose.RESULT && entries.containsKey(next) && !seen.contains(next)) {
+                            stack.push(new Visit(next, false));
+                        }
+                    }
                 }
             }
-        });
+        }
+        var component = new HashMap<Key, Key>();
+        var todo = new ArrayDeque<Key>();
+        for (Key start : order) {
+            if (component.putIfAbsent(start, start) != null) continue;
+            todo.push(start);
+            while (!todo.isEmpty()) {
+                for (Link link : incoming.getOrDefault(todo.pop(), List.of())) {
+                    if (link.use.purpose != Purpose.RESULT) continue;
+                    Key previous = component.putIfAbsent(link.consumer, start);
+                    if (previous == null) todo.push(link.consumer);
+                    if (previous == null || previous.equals(start)) alert(link, Reason.CIRCULAR_CHAIN);
+                }
+            }
+        }
     }
 
     private void alert(Link link, Reason reason) {
@@ -280,21 +328,31 @@ public final class KnowledgeIndex {
     /** References to this conclusion, including non-proof uses. */
     public List<Link> users(Key key) { return List.copyOf(incoming.getOrDefault(key, List.of())); }
 
+    /** References pinned to this exact source edition, including older and unavailable sources. */
+    public List<Link> usersAt(Pin pin) {
+        return incoming.getOrDefault(pin.key, List.of()).stream().filter(link -> link.use.source.equals(pin)).toList();
+    }
+
     /** Structural review prompts. An empty result is not a verification receipt. */
     public Map<Link, Reason> review() { return Map.copyOf(alerts); }
 
     /** Local substring lookup. A match never asserts equivalence of statements. */
     public List<Hit> search(Query query) {
+        String text = searchText(query.text);
+        String field = searchText(query.field);
+        String premise = searchText(query.premise);
+        // An invisible, non-empty phrase pasted into the desk must not become a request for every claim.
+        if (text.isEmpty() && !query.text.isBlank()) return List.of();
         var hits = new ArrayList<Hit>();
         for (var row : entries.entrySet()) {
             var key = row.getKey();
             Claim claim = row.getValue().claim;
             if (!query.paperId.isEmpty() && !query.paperId.equals(key.paperId)
-                    || !query.field.isEmpty() && !query.field.equalsIgnoreCase(claim.field)
+                    || !query.field.isEmpty() && (field.isEmpty() || !field.equals(searchText(claim.field)))
                     || !query.statuses.isEmpty() && !query.statuses.contains(claim.status)
                     || !query.premise.isBlank() && claim.premises.stream()
-                    .noneMatch(p -> matches(p, query.premise))) continue;
-            var reason = matchedField(claim, query.text);
+                    .noneMatch(p -> matches(p, premise))) continue;
+            var reason = matchedField(claim, text);
             if (reason != null) hits.add(new Hit(row.getValue(), reason, affected.contains(key)));
         }
         return List.copyOf(hits);
@@ -307,10 +365,38 @@ public final class KnowledgeIndex {
         if (matches(claim.method, text)) return "证明方法";
         for (String premise : claim.premises) if (matches(premise, text)) return "前提 · " + premise;
         for (String alias : claim.aliases) if (matches(alias, text)) return "别名 · " + alias;
+        if (matches(claim.field, text)) return "学科领域";
         return null;
     }
 
     private static boolean matches(String value, String text) {
-        return value.toLowerCase(Locale.ROOT).contains(text.strip().toLowerCase(Locale.ROOT));
+        return !text.isEmpty() && searchText(value).contains(text);
+    }
+
+    // Match the desk's line wrapping and full-width keyboard input only at lookup time.
+    // Keep superscripts distinct and never use this representation in proof pins or premise checks.
+    private static String searchText(String raw) {
+        String value = Normalizer.normalize(raw, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+        var result = new StringBuilder(value.length());
+        boolean space = false;
+        for (int i = 0; i < value.length();) {
+            int cp = value.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                space = true;
+                continue;
+            }
+            if (cp >= 0xff01 && cp <= 0xff5e) cp -= 0xfee0;
+            if (space && !result.isEmpty() && !tight(cp) && !tight(result.codePointBefore(result.length()))) {
+                result.append(' ');
+            }
+            result.appendCodePoint(cp);
+            space = false;
+        }
+        return result.toString();
+    }
+
+    private static boolean tight(int cp) {
+        return Character.isIdeographic(cp) || "+-*/=<>≤≥≠≈±×÷∈∩∪_^()[]{}$".indexOf(cp) >= 0;
     }
 }
