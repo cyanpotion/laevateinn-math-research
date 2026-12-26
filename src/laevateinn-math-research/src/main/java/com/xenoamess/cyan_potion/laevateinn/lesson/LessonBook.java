@@ -61,6 +61,19 @@ public final class LessonBook {
         require(edition > 0, "请先保存可核对的稿件版本");
         String archived = papers.readVersion(paperId, edition);
         require(!archived.isBlank() && archived.equals(papers.readDraft(paperId)), "当前稿件与存档不一致");
+        return version(paperId, edition, archived);
+    }
+
+    /** Pin a desk annotation to a registered edition without consulting the editable manuscript. */
+    public static String archivedRevision(PaperStore papers, String paperId, int edition) throws IOException {
+        validateId(paperId);
+        require(edition > 0, "请先选择稿件存档");
+        String archived = papers.readVersion(paperId, edition);
+        require(!archived.isBlank(), "存档源码为空");
+        return version(paperId, edition, archived);
+    }
+
+    private static String version(String paperId, int edition, String archived) {
         return "v" + edition + "-" + digest(paperId + "\n" + archived);
     }
 
@@ -75,8 +88,27 @@ public final class LessonBook {
                 && run.pending().instructionCount() == run.instructions().size(), "需要当前第 7 步的有效请求");
         String id = run.id();
         String version = run.pending().revision();
-        require(version.equals(revision(papers, id)), "论文版本已变化，请重新整理");
-        String request = digest(run.pending().id());
+        write(id, version, digest(run.pending().id()), lesson, () -> revision(papers, id));
+        return List.of(receipt(Check.LESSON, version, id + ".md"), receipt(Check.INDEX, version, INDEX),
+                receipt(Check.CHECKLIST, version, CHECKLIST));
+    }
+
+    /** Annotate the latest saved edition without dispatching work or issuing workflow receipts. */
+    public void saveManual(PaperStore papers, String id, int edition, String expected, Lesson lesson) throws IOException {
+        String key = digest("manual\n" + expected + "\n" + String.join("\n", lesson.lines()));
+        write(id, expected, key, lesson, () -> {
+            require(edition == papers.open(id).versions().size(), "已有新版稿件，请重新核对");
+            return archivedRevision(papers, id, edition);
+        });
+    }
+
+    @FunctionalInterface
+    private interface Revision {
+        String read() throws IOException;
+    }
+
+    private void write(String id, String version, String request, Lesson lesson, Revision current) throws IOException {
+        require(current.read().equals(version), "论文版本已变化，请重新整理");
         Files.createDirectories(gameHome);
         Path root = directory(true);
         try (var channel = FileChannel.open(root.resolve(".writer.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
@@ -96,14 +128,12 @@ public final class LessonBook {
             for (Entry entry : entries) {
                 checks = append(checks, "# 下一篇论文检查表", check(entry.lesson()));
             }
-            require(version.equals(revision(papers, id)), "论文版本已变化，请重新整理");
+            require(version.equals(current.read()), "论文版本已变化，请重新整理");
             replace(article, previous, updated);
             replace(index, previousIndex, links);
             replace(checklist, previousList, checks);
             require(updated.equals(read(article)) && links.equals(read(index)) && checks.equals(read(checklist))
-                    && version.equals(revision(papers, id)), "经验或稿件已变更，请重新核对");
-            return List.of(receipt(Check.LESSON, version, article), receipt(Check.INDEX, version, index),
-                    receipt(Check.CHECKLIST, version, checklist));
+                    && version.equals(current.read()), "经验或稿件已变更，请重新核对");
         } catch (OverlappingFileLockException busy) {
             throw new IOException("经验库正在更新，请稍后重试");
         }
@@ -131,8 +161,31 @@ public final class LessonBook {
         return List.copyOf(selected);
     }
 
-    private static Receipt receipt(Check check, String version, Path file) {
-        return new Receipt(check, version, "lesson-book", DIRECTORY + "/" + file.getFileName());
+    /** Selected edition's annotations and the state of this paper's two shared links. */
+    public record Inspection(List<Lesson> lessons, int otherEntries, boolean indexed, boolean checklistReady) {
+        /** Freeze the selected annotations. */
+        public Inspection {
+            lessons = List.copyOf(lessons);
+        }
+    }
+
+    /** Read-only inspection also reports partially saved entries so the player can repair them. */
+    public Inspection inspect(PaperStore papers, String id, int edition) throws IOException {
+        String selected = archivedRevision(papers, id, edition);
+        if (Files.notExists(gameHome.resolve(DIRECTORY), NOFOLLOW_LINKS)) {
+            return new Inspection(List.of(), 0, false, false);
+        }
+        Path root = directory(false);
+        var entries = parse(id, read(root.resolve(id + ".md")));
+        var lessons = entries.stream().filter(e -> selected.equals(e.revision())).map(Entry::lesson).toList();
+        boolean indexed = read(root.resolve(INDEX)).lines().anyMatch(link(id)::equals);
+        var checks = new HashSet<>(read(root.resolve(CHECKLIST)).lines().toList());
+        boolean complete = !entries.isEmpty() && entries.stream().allMatch(e -> checks.contains(check(e.lesson())));
+        return new Inspection(lessons, entries.size() - lessons.size(), indexed, complete);
+    }
+
+    private static Receipt receipt(Check check, String version, String file) {
+        return new Receipt(check, version, "lesson-book", DIRECTORY + "/" + file);
     }
 
     private static String link(String id) {

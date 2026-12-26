@@ -96,6 +96,22 @@ final class LessonBookTest {
         }
     }
 
+    @Test void manualAnnotationsShareEvidenceWithoutRequiringAModelAttempt() throws Exception {
+        var papers = paper("one");
+        var book = new LessonBook(home);
+        String version = LessonBook.archivedRevision(papers, "one", 1);
+        assertEquals(LessonBook.revision(papers, "one"), version);
+        assertFalse(book.inspect(papers, "one", 1).indexed());
+        assertThrows(IOException.class, () -> book.saveManual(papers, "one", 1, "stale", FIRST));
+        assertFalse(Files.exists(library()));
+        book.saveManual(papers, "one", 1, version, FIRST);
+        assertEquals(List.of(FIRST), book.inspect(papers, "one", 1).lessons());
+        assertTrue(book.inspect(papers, "one", 1).checklistReady());
+        assertEquals(3, book.save(papers, dispatch(papers, "one"), FIRST).size());
+        assertEquals(1, book.inspect(papers, "one", 1).lessons().size());
+        assertEquals(List.of(FIRST), book.select(List.of("one")));
+    }
+
     @Test void staleMismatchedAndNonStepSevenRequestsCannotWrite() throws Exception {
         var papers = paper("one");
         var book = new LessonBook(home);
