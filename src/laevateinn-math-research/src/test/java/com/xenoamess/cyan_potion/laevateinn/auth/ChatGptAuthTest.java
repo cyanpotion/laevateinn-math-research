@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
@@ -33,6 +34,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -378,19 +381,12 @@ class ChatGptAuthTest {
         var cancelled = new ChatGptAuth(directory, uri -> {
             browse(uri);
             received.countDown();
-            // Native browser launchers can consume interrupts before returning control to Java.
-            while (release.getCount() != 0) {
-                try {
-                    release.await();
-                } catch (InterruptedException ignored) {
-                    // Simulate the native call waiting on its own completion event.
-                }
-            }
+            awaitNativeLauncher(release);
         }, base);
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             var login = threads.submit(cancelled::login);
             try {
-                assertTrue(received.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(received.await(5, TimeUnit.SECONDS));
                 assertTrue(cancelled.logout());
                 assertListenerClosed();
             } finally {
@@ -400,6 +396,87 @@ class ChatGptAuthTest {
         }
         assertTrue(cancelled.account().isEmpty());
         assertTrue(grants.isEmpty());
+        assertTrue(auth.login().planEnabled());
+    }
+
+    private static void awaitNativeLauncher(CountDownLatch release) {
+        while (release.getCount() != 0) {
+            try {
+                release.await();
+            } catch (InterruptedException ignored) {
+                // Native launchers can consume interrupts while waiting on their own completion event.
+            }
+        }
+    }
+
+    @Test
+    void interruptAloneClosesListenerAndLetsRetryRejectTheEarlierState() throws Exception {
+        var launched = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var caller = new AtomicReference<Thread>();
+        var recovering = new ChatGptAuth(directory, uri -> {
+            if (launched.getCount() != 0) {
+                params = parse(uri.getRawQuery());
+                launched.countDown();
+                awaitNativeLauncher(release);
+                return;
+            }
+            var redirect = parse(uri.getRawQuery()).get("redirect_uri");
+            assertEquals(400, get(redirect + "?state=" + params.get("state") + "&error=access_denied"));
+            browse(uri);
+        }, base);
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var login = threads.submit(() -> {
+                caller.set(Thread.currentThread());
+                return recovering.login();
+            });
+            try {
+                assertTrue(launched.await(5, TimeUnit.SECONDS));
+                caller.get().interrupt();
+                var error = assertThrows(ExecutionException.class, () -> login.get(3, TimeUnit.SECONDS));
+                assertInstanceOf(InterruptedException.class, error.getCause());
+                assertListenerClosed();
+                assertTrue(grants.isEmpty());
+                assertTrue(recovering.login().planEnabled());
+                assertEquals(1, grants.size());
+            } finally {
+                release.countDown();
+                if (!login.isDone()) recovering.logout();
+            }
+        }
+    }
+
+    @Test
+    void timeoutIncludesStalledBrowserAndReleasesTheListenerBeforeTheBrowserReturns() throws Exception {
+        var release = new CountDownLatch(1);
+        try {
+            var flow = new LoopbackLogin(Duration.ofSeconds(1));
+            var error = assertThrows(ChatGptAuth.LoginFailure.class, () -> flow.authorize(uri -> {
+                params = parse(uri.getRawQuery());
+                awaitNativeLauncher(release);
+            }, "local-fixture", null, false));
+            assertTrue(error.getMessage().contains("超时"));
+            assertFalse(error.getMessage().contains(params.get("state")));
+            assertNull(error.getCause());
+            assertListenerClosed();
+            assertTrue(auth.login().planEnabled());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void brokenLocalRegistrationDoesNotEchoPathsOrFieldsAndCanBeRepaired() throws Exception {
+        var file = directory.resolve("chatgpt-registration.json");
+        String broken = "{\"private-field\":\"private-test-value\"}";
+        Files.writeString(file, broken);
+        var failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertFalse(failure.getMessage().contains("private"));
+        assertFalse(failure.getMessage().contains(directory.toString()));
+        assertNull(failure.getCause());
+        assertEquals(broken, Files.readString(file));
+        assertNull(params);
+        Files.delete(file);
         assertTrue(auth.login().planEnabled());
     }
 

@@ -218,23 +218,32 @@ public final class ChatGptAuth {
             save(fresh);
             return fresh;
         }
-        Registration saved = JSON.readValue(registration.toFile(), Registration.class);
+        Registration saved;
+        try {
+            saved = JSON.readValue(registration.toFile(), Registration.class);
+        } catch (IOException | SecurityException e) {
+            throw new LoginFailure("无法读取 ChatGPT 本机注册记录。请检查记录和目录权限后重新登录。");
+        }
         if (saved == null || saved.host() == null || !saved.host().startsWith("urn:uuid:")
                 || (saved.client() == null) != (saved.subjectHash() == null)
                 || "dynamic_agent_client".equals(saved.client())) {
-            throw new IOException("ChatGPT 本机注册记录损坏。");
+            throw new LoginFailure("ChatGPT 本机注册记录损坏。请检查本机记录后重新登录。");
         }
         return saved;
     }
 
     private void save(Registration value) throws IOException {
-        Files.createDirectories(registration.getParent());
-        Path staged = Files.createTempFile(registration.getParent(), ".registration-", ".tmp");
         try {
-            JSON.writeValue(staged.toFile(), value);
-            Files.move(staged, registration, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(staged);
+            Files.createDirectories(registration.getParent());
+            Path staged = Files.createTempFile(registration.getParent(), ".registration-", ".tmp");
+            try {
+                JSON.writeValue(staged.toFile(), value);
+                Files.move(staged, registration, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(staged);
+            }
+        } catch (IOException | SecurityException e) {
+            throw new LoginFailure("无法保存 ChatGPT 本机注册记录。请检查目录权限和磁盘空间后重新登录。");
         }
     }
 }

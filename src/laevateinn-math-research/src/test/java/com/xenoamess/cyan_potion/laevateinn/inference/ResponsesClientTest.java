@@ -131,6 +131,30 @@ class ResponsesClientTest {
     }
 
     @Test
+    void anInvalidNewerEntryCannotSilentlySelectAnOlderAstra() {
+        String visible = """
+                {"slug":"gpt-7-astra","display_name":"Astra","visibility":"list"}""";
+        for (String entry : List.of(visible.replace("\"gpt-7-astra\"", "42"),
+                visible.replace("\"Astra\"", "false"), visible.replace("\"Astra\"", "\"\""))) {
+            replies.add(new Reply(200, "{\"models\":[" + visible + "," + entry + "]}"));
+            assertEquals(Kind.MODEL, assertThrows(Failure.class, () -> client.models(TOKEN)).kind());
+        }
+        replies.add(new Reply(200, "{\"models\":[" + visible + "],\"error\":{\"code\":\"model_not_found\"}}"));
+        assertEquals(Kind.MODEL, assertThrows(Failure.class, () -> client.models(TOKEN)).kind());
+    }
+
+    @Test
+    void malformedAdvertisedEffortsCannotBecomeAnUnrestrictedAstra() {
+        for (String levels : List.of("\"high\"", "{\"effort\":\"high\"}", "[{}]", "[false]",
+                "[{\"effort\":5}]", "[\"high\", \" \"]")) {
+            replies.add(new Reply(200, """
+                    {"models":[{"slug":"gpt-7-astra","display_name":"Astra","visibility":"list",
+                     "supported_reasoning_levels":%s}]}""".formatted(levels)));
+            assertEquals(Kind.MODEL, assertThrows(Failure.class, () -> client.models(TOKEN)).kind());
+        }
+    }
+
+    @Test
     void latestCannotSilentlyFallBackToAnAliasOrWeakerModel() {
         var older = new Model("gpt-6.3-astra", "Astra", List.of("xhigh"));
         var latest = new Model("gpt-7-astra", "New", List.of("high"));
@@ -259,7 +283,9 @@ class ResponsesClientTest {
         String damagedCall = CALL.replace("\"call_id\"", unfinished + "\"call_id\"");
         String damagedItem = "data: {\"type\":\"response.output_item.done\",\"item\":"
                 + damagedCall.replace("\n", "") + "}\n\n";
-        for (String stream : List.of(completed(damagedCall),
+        String damagedComment = message("commentary", "处理中")
+                .replace("\"text\"", unfinished + "\"text\"");
+        for (String stream : List.of(completed(damagedCall), completed(damagedComment + "," + CALL),
                 completed(CALL.replace("\"call_id\"", "\"error\":{\"message\":\"private detail\"},\"call_id\"")),
                 damagedItem + completed(CALL),
                 completed(CALL + "," + SEARCH.replace("\"action\"", unfinished + "\"action\"")),
@@ -273,6 +299,54 @@ class ResponsesClientTest {
             assertFalse(requests.remove().body().toString().contains("approved text"));
             replies.clear();
         }
+    }
+
+    @Test
+    void aRefusalCannotBeOverwrittenByAnAnswerOrAnApprovedRead() {
+        String refusal = "{\"type\":\"refusal\",\"refusal\":\"private detail\"}";
+        for (String event : List.of(
+                "{\"type\":\"response.refusal.delta\",\"delta\":\"private detail\"}",
+                "{\"type\":\"response.refusal.done\",\"refusal\":\"private detail\"}",
+                "{\"type\":\"response.content_part.added\",\"part\":" + refusal + "}",
+                "{\"type\":\"response.content_part.done\",\"part\":" + refusal + "}",
+                "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"content\":["
+                        + refusal + "]}}")) {
+            for (String item : List.of(MESSAGE, CALL)) {
+                replies.add(new Reply(200, "data: " + event + "\n\n" + completed(item)));
+                Failure failure = assertThrows(Failure.class, () -> ask(2));
+                assertEquals(Kind.RESTRICTED, failure.kind());
+                assertFalse(failure.toString().contains("private detail"));
+                assertTrue(reads.isEmpty());
+            }
+        }
+        assertEquals(10, requests.size());
+    }
+
+    @Test
+    void aStreamedFunctionCallMustMatchTheFinalOutputBeforeReading() throws Exception {
+        String call = CALL.replace("\n", "").replace("\"call_id\"", "\"id\":\"f1\",\"call_id\"");
+        String proposed = "data: {\"type\":\"response.output_item.done\",\"item\":" + call + "}\n\n";
+        String added = proposed.replace(".done", ".added").replace("completed", "in_progress");
+        String fragment = "data: {\"type\":\"response.function_call_arguments.delta\","
+                + "\"item_id\":\"f1\",\"delta\":\"{\"}\n\n";
+        String tail = fragment.replace("\"{\"", "\"\\\"id\\\":\\\"lemma\\\"}\"");
+        String arguments = "data: {\"type\":\"response.function_call_arguments.done\","
+                + "\"item_id\":\"f1\",\"arguments\":\"{\\\"id\\\":\\\"lemma\\\"}\"}\n\n";
+        for (String stream : List.of(proposed + completed(MESSAGE), fragment + completed(MESSAGE),
+                fragment + completed(call), fragment + arguments + completed(call),
+                added + proposed.replace("f1", "f2") + completed(call),
+                arguments.replace("lemma", "other") + completed(call),
+                proposed.replace("lemma", "other") + completed(call),
+                proposed + completed(call.replace("call_1", "call_2")))) {
+            replies.add(new Reply(200, stream));
+            assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, () -> ask(2)).kind());
+            assertTrue(reads.isEmpty());
+        }
+        replies.add(new Reply(200, added + fragment + tail + arguments + proposed + completed(call)));
+        replies.add(new Reply(200, completed(MESSAGE)));
+        assertEquals("已完成", ask(2).text());
+        assertEquals(List.of("lemma"), reads);
+        assertEquals(10, requests.size());
     }
 
     @Test

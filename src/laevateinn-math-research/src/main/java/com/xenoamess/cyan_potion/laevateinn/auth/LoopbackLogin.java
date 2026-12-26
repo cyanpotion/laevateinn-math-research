@@ -14,12 +14,14 @@ import java.net.URLEncoder;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
@@ -70,8 +72,18 @@ final class LoopbackLogin {
     final String nonce = random();
     private final CompletableFuture<Map<String, String>> callback = new CompletableFuture<>();
 
+    private final Duration timeout;
     private volatile boolean cancelled;
+    private volatile FutureTask<Map<String, String>> pending;
     private HttpServer listener;
+
+    LoopbackLogin() {
+        this(Duration.ofMinutes(10));
+    }
+
+    LoopbackLogin(Duration timeout) {
+        this.timeout = timeout;
+    }
 
     void checkActive() throws InterruptedException {
         if (cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -79,6 +91,12 @@ final class LoopbackLogin {
 
     void cancel() {
         cancelled = true;
+        finish();
+    }
+
+    private void finish() {
+        var task = pending;
+        if (task != null) task.cancel(true);
         callback.cancel(false);
         stop();
     }
@@ -128,15 +146,18 @@ final class LoopbackLogin {
             params.put("nonce", nonce);
             params.put("code_challenge_method", "S256");
             params.put("code_challenge", digest(verifier));
-            checkActive();
-            try {
-                browser.open(URI.create(OpenAiOidc.ISSUER + "/api/accounts/authorize?" + encode(params)));
-            } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            URI url = URI.create(OpenAiOidc.ISSUER + "/api/accounts/authorize?" + encode(params));
+            // Native launchers can block and consume interrupts. Keep the deadline and cancellation
+            // on the caller so even a stuck launch cannot hold the listener or prevent a retry.
+            pending = new FutureTask<>(() -> {
                 checkActive();
-                throw new LoginFailure("无法打开系统浏览器。请检查默认浏览器设置后重试。");
-            }
+                browser.open(url);
+                return callback.get();
+            });
             checkActive();
-            Map<String, String> result = callback.get(10, TimeUnit.MINUTES);
+            Thread.startVirtualThread(pending);
+            Map<String, String> result = pending.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            checkActive();
             if (result.containsKey("error")) {
                 throw LoginFailure.authorization(result.get("error"));
             }
@@ -150,10 +171,16 @@ final class LoopbackLogin {
                     "code_verifier", verifier, "redirect_uri", redirect, "resource", OpenAiOidc.RESOURCE);
         } catch (CancellationException cancelledLogin) {
             throw new InterruptedException();
-        } catch (TimeoutException | ExecutionException e) {
-            throw new LoginFailure("ChatGPT 登录未完成，请返回游戏重新登录。");
+        } catch (TimeoutException e) {
+            checkActive();
+            throw new LoginFailure("ChatGPT 登录已超时，请返回游戏重新登录。");
+        } catch (ExecutionException e) {
+            checkActive();
+            if (e.getCause() instanceof InterruptedException) throw new InterruptedException();
+            if (e.getCause() instanceof Error error) throw error;
+            throw new LoginFailure("无法打开系统浏览器。请检查默认浏览器设置后重试。");
         } finally {
-            stop();
+            finish();
         }
     }
 

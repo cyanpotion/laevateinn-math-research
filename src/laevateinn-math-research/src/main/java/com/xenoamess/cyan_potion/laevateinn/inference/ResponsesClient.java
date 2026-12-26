@@ -114,17 +114,24 @@ public final class ResponsesClient implements AutoCloseable {
         // The desktop cycles by slug and effort. Repeated options would trap that cursor.
         var visible = new LinkedHashMap<String, Model>();
         for (JsonNode entry : catalog) {
-            String slug = entry.path("slug").asText("");
-            String displayName = entry.path("display_name").asText("");
-            if (!"list".equals(entry.path("visibility").asText()) || slug.isBlank() || displayName.isBlank()) {
-                continue;
+            if (!"list".equals(entry.path("visibility").textValue())) continue;
+            String slug = entry.path("slug").textValue();
+            String displayName = entry.path("display_name").textValue();
+            if (slug == null || slug.isBlank() || displayName == null || displayName.isBlank()) {
+                throw new Failure(Kind.MODEL, "invalid_visible_model");
+            }
+            // A missing list permits explicit selection. Malformed advertised limits do not.
+            JsonNode levels = entry.path("supported_reasoning_levels");
+            if (!levels.isMissingNode() && !levels.isNull() && !levels.isArray()) {
+                throw new Failure(Kind.MODEL, "invalid_model_efforts");
             }
             var efforts = new LinkedHashSet<String>();
-            for (JsonNode option : entry.path("supported_reasoning_levels")) {
-                String effort = option.isTextual() ? option.textValue() : option.path("effort").asText("");
-                if (!effort.isBlank()) {
-                    efforts.add(effort);
+            for (JsonNode option : levels) {
+                String effort = option.isTextual() ? option.textValue() : option.path("effort").textValue();
+                if (effort == null || effort.isBlank()) {
+                    throw new Failure(Kind.MODEL, "invalid_model_efforts");
                 }
+                efforts.add(effort);
             }
             var model = new Model(slug, displayName, List.copyOf(efforts));
             Model prior = visible.putIfAbsent(slug, model);
@@ -268,11 +275,12 @@ public final class ResponsesClient implements AutoCloseable {
                             if ("refusal".equals(part.path("type").asText())) {
                                 throw new Failure(Kind.RESTRICTED, "refusal");
                             }
-                            if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
                             if (!"output_text".equals(part.path("type").asText()) || !part.path("text").isTextual()
                                     || ResponseTransport.invalidItem(part)) {
                                 throw new Failure(Kind.INCOMPLETE, "invalid_text_part");
                             }
+                            // Non-final phases can be replayed during a read, so validate those too.
+                            if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
                             String value = part.path("text").textValue();
                             if (value.length() > ResponseBounds.TEXT_CHARS - text.length()) {
                                 throw new Failure(Kind.INCOMPLETE, "output_too_long");

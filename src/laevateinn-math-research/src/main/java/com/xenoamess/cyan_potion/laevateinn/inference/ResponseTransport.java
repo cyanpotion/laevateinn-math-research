@@ -15,6 +15,10 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
 final class ResponseTransport implements AutoCloseable {
@@ -32,7 +36,11 @@ final class ResponseTransport implements AutoCloseable {
 
     JsonNode models(String token) throws IOException, InterruptedException {
         HttpRequest request = request(token, "models").header("Accept", "application/json").GET().build();
-        return exchange(request, (body, receipt) -> JSON.readTree(body));
+        return exchange(request, (body, receipt) -> {
+            JsonNode catalog = JSON.readTree(body);
+            if (catalog.hasNonNull("error")) throw receipt.serviceFailure(catalog, "error");
+            return catalog;
+        });
     }
 
     JsonNode respond(String token, JsonNode body, ResponseBounds delta) throws IOException, InterruptedException {
@@ -109,6 +117,7 @@ final class ResponseTransport implements AutoCloseable {
         String eventType = "";
         // Deltas are previews. Hold the candidate answer and tool calls until a clean EOF.
         JsonNode completed = null;
+        var calls = new StreamCalls();
         boolean done = false;
         long sequence = -1;
         String responseId = null;
@@ -172,11 +181,22 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.web_search_call.failed", "response.web_search_call.incomplete",
                             "response.web_search_call.cancelled", "response.web_search_call.canceled" ->
                             throw receipt.failure(Kind.INCOMPLETE, "web_search_unverified");
-                    case "response.output_item.done" -> {
+                    case "response.refusal.delta", "response.refusal.done" ->
+                            throw receipt.failure(Kind.RESTRICTED, "refusal");
+                    case "response.content_part.added", "response.content_part.done" ->
+                            receipt.checkPart(event.path("part"), type.endsWith(".done"));
+                    case "response.function_call_arguments.delta", "response.function_call_arguments.done" ->
+                            calls.arguments(event, type.endsWith(".done"), receipt);
+                    case "response.output_item.added", "response.output_item.done" -> {
                         JsonNode item = event.path("item");
-                        if (invalidItem(item)) {
+                        boolean finished = type.endsWith(".done");
+                        if (finished && invalidItem(item)) {
                             throw receipt.failure(Kind.INCOMPLETE, item.path("incomplete_details")
                                     .path("reason").asText("incomplete_output_item"));
+                        }
+                        for (JsonNode part : item.path("content")) receipt.checkPart(part, finished);
+                        if ("function_call".equals(item.path("type").textValue())) {
+                            calls.announce(item, finished, receipt);
                         }
                     }
                     case "response.completed" -> {
@@ -185,6 +205,7 @@ final class ResponseTransport implements AutoCloseable {
                             throw receipt.failure(Kind.INCOMPLETE, response.path("incomplete_details")
                                     .path("reason").asText("invalid_completion"));
                         }
+                        calls.verify(response.path("output"), receipt);
                         completed = response;
                     }
                     default -> { /* Intermediate items, including tool proposals, have no side effects. */ }
@@ -197,7 +218,75 @@ final class ResponseTransport implements AutoCloseable {
         return completed;
     }
 
+    // A service may send only the terminal output. If it also streamed a local tool call,
+    // the same call and its finished arguments must survive into that output.
+    private static final class StreamCalls {
+        private record Call(String itemId, String namespace, String name, String arguments) {
+            Call(JsonNode item, boolean finished) {
+                this(item.path("id").textValue(), item.path("namespace").textValue(),
+                        item.path("name").textValue(), finished ? item.path("arguments").textValue() : null);
+            }
+        }
+
+        private final Map<String, Call> calls = new HashMap<>();
+        private final Map<String, StringBuilder> arguments = new HashMap<>();
+        private final Set<String> finishedArguments = new HashSet<>();
+        private int remaining = ResponseBounds.EVENT_CHARS;
+
+        void arguments(JsonNode event, boolean finished, Receipt receipt) throws Failure {
+            String id = event.path("item_id").textValue();
+            String value = event.path(finished ? "arguments" : "delta").textValue();
+            if (id == null || id.isBlank() || value == null || finishedArguments.contains(id)) {
+                throw receipt.failure(Kind.INCOMPLETE, "invalid_streamed_arguments");
+            }
+            if (finished) {
+                finishedArguments.add(id);
+                StringBuilder fragments = arguments.get(id);
+                if (fragments != null) {
+                    if (!value.contentEquals(fragments)) throw receipt.failure(Kind.INCOMPLETE, "truncated_arguments");
+                    return;
+                }
+            }
+            // All arguments must fit together inside one final response.completed frame.
+            if (value.length() > remaining) throw receipt.failure(Kind.INCOMPLETE, "output_too_long");
+            remaining -= value.length();
+            arguments.computeIfAbsent(id, ignored -> new StringBuilder()).append(value);
+        }
+
+        void announce(JsonNode item, boolean finished, Receipt receipt) throws Failure {
+            String id = item.path("call_id").textValue();
+            Call call = new Call(item, finished);
+            Call previous = calls.put(id, call);
+            if (id == null || id.isBlank() || finished && call.arguments() == null
+                    || previous != null && (!finished || !previous.equals(new Call(item, false)))) {
+                throw receipt.failure(Kind.INCOMPLETE, "invalid_streamed_call");
+            }
+        }
+
+        void verify(JsonNode output, Receipt receipt) throws Failure {
+            if (calls.isEmpty() && arguments.isEmpty()) return;
+            for (JsonNode item : output) {
+                if (!"function_call".equals(item.path("type").textValue())) continue;
+                Call announced = calls.remove(item.path("call_id").textValue());
+                StringBuilder expected = arguments.remove(item.path("id").textValue());
+                String actual = item.path("arguments").textValue();
+                if (announced != null && !announced.equals(new Call(item, announced.arguments() != null))
+                        || expected != null && (actual == null || !actual.contentEquals(expected))) {
+                    throw receipt.failure(Kind.INCOMPLETE, "conflicting_streamed_call");
+                }
+            }
+            if (!calls.isEmpty() || !arguments.isEmpty()) {
+                throw receipt.failure(Kind.INCOMPLETE, "missing_streamed_call");
+            }
+        }
+    }
+
     private record Receipt(int status, String requestId, String retryAfter) {
+        void checkPart(JsonNode part, boolean finished) throws Failure {
+            if ("refusal".equals(part.path("type").textValue())) throw failure(Kind.RESTRICTED, "refusal");
+            if (finished && invalidItem(part)) throw failure(Kind.INCOMPLETE, "invalid_text_part");
+        }
+
         String bind(String expected, JsonNode id) throws Failure {
             if (id.isMissingNode() || id.isNull()) return expected;
             String actual = id.textValue();
