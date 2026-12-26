@@ -1,0 +1,188 @@
+package com.xenoamess.cyan_potion.laevateinn.window;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.base.GamePerformanceProbe;
+import com.xenoamess.cyan_potion.base.GameWindow;
+import com.xenoamess.cyan_potion.base.game_window_components.controllable_game_window_components.AbstractControllableGameWindowComponent;
+import com.xenoamess.cyan_potion.base.io.input.keyboard.KeyboardEvent;
+import com.xenoamess.cyan_potion.base.render.Texture;
+import com.xenoamess.cyan_potion.base.visual.Picture;
+import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
+import com.xenoamess.cyan_potion.mcp.AutomationBridge;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.IntBuffer;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import org.lwjgl.BufferUtils;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.lwjgl.glfw.GLFW.*;
+
+/** Renders the research room inside the engine and dispatches local input on the game thread. */
+public final class ResearchScene extends AbstractControllableGameWindowComponent {
+    private static final int WIDTH = 1440, HEIGHT = 900;
+    private final ConcurrentLinkedQueue<Runnable> inputs = new ConcurrentLinkedQueue<>();
+    private final TextEditor editor = new TextEditor(inputs::add);
+    private final ResearchSession session;
+    private final AutomationBridge bridge;
+    private final RoomTray tray;
+    private final Texture texture;
+    private final Picture picture = new Picture();
+    private final IntBuffer pixels = BufferUtils.createIntBuffer(WIDTH * HEIGHT);
+    private long uploadedRevision = Long.MIN_VALUE;
+
+    /**
+     * Attaches the shared controller and publishes the optional automation endpoint.
+     *
+     * @param window engine window with its current OpenGL context
+     * @throws IOException if the requested automation endpoint cannot be opened
+     */
+    public ResearchScene(GameWindow window) throws IOException {
+        super(window);
+        init(0, 0, WIDTH, HEIGHT);
+        glfwSetWindowTitle(window.getWindow(), "Mathematical Days with Dr. Lævateinn");
+        glfwSetWindowAspectRatio(window.getWindow(), WIDTH, HEIGHT);
+        var game = (MathematicalDays.Desktop) getGameManager();
+        session = game.session;
+        tray = new RoomTray(window, inputs::add);
+        texture = getResourceManager().fetchResource(Texture.class, Texture.STRING_PURE_COLOR,
+                "laevateinn-room", "1,1,1,1");
+        picture.setBindable(texture);
+        picture.setLeftTopPosX(0);
+        picture.setLeftTopPosY(0);
+        picture.setWidth(WIDTH);
+        picture.setHeight(HEIGHT);
+        registerOnMouseButtonLeftDownCallback(event -> {
+            input("ui_click", JSON.createObjectNode()
+                    .put("x", (int) event.getMousePosX()).put("y", (int) event.getMousePosY()));
+            return null;
+        });
+        registerOnMouseButtonRightDownCallback(event -> {
+            key("ESCAPE");
+            return null;
+        });
+        registerProcessor(KeyboardEvent.class, event -> {
+            if (event.getAction() == GLFW_PRESS) {
+                String name = shortcut(event.getKey(), event.getMods());
+                if (name != null) key(name);
+            }
+            return null;
+        });
+        session.nativeEditor(editor);
+        session.nativeCapture(() -> {
+            if (!window.isFramebufferDrawable()) throw new IllegalStateException("Window framebuffer unavailable");
+            return window.captureBackBuffer(true);
+        });
+        bridge = game.sessionFile == null ? null : new AutomationBridge(session, game.sessionFile, 0);
+    }
+
+    static String shortcut(int key, int mods) {
+        int chord = mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SHIFT | GLFW_MOD_SUPER);
+        if (chord == GLFW_MOD_ALT && key >= GLFW_KEY_1 && key <= GLFW_KEY_4) return "ALT+" + (key - GLFW_KEY_0);
+        if (chord == GLFW_MOD_CONTROL && key == GLFW_KEY_V) return "CTRL+V";
+        if (chord != 0) return null;
+        return switch (key) {
+            case GLFW_KEY_TAB -> "TAB";
+            case GLFW_KEY_ESCAPE -> "ESCAPE";
+            case GLFW_KEY_SPACE -> "SPACE";
+            case GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER -> "ENTER";
+            case GLFW_KEY_UP -> "UP";
+            case GLFW_KEY_DOWN -> "DOWN";
+            case GLFW_KEY_LEFT -> "LEFT";
+            case GLFW_KEY_RIGHT -> "RIGHT";
+            default -> null;
+        };
+    }
+
+    private void key(String name) {
+        input("ui_key", JSON.createObjectNode().put("key", name));
+    }
+
+    private void input(String command, ObjectNode args) {
+        inputs.add(() -> {
+            if (editor.editing()) return;
+            var result = session.input(command, args);
+            if (bridge != null) bridge.record(command, args, result);
+            GamePerformanceProbe.mark(GamePerformanceProbe.Milestone.FIRST_INPUT);
+        });
+    }
+
+    @Override public boolean update() {
+        if (!super.update()) return false;
+        GameWindow window = getGameWindow();
+        Runnable input;
+        while (!session.quitting() && (input = inputs.poll()) != null) {
+            try {
+                input.run();
+            } catch (IllegalArgumentException | IllegalStateException | UncheckedIOException failure) {
+                // The rejected action may contain manuscript text or a local path.
+                System.err.println("研究室未能执行本次操作。");
+            }
+        }
+        if (session.quitting()) {
+            getGameManager().shutdown();
+            return true;
+        }
+        if (!editor.editing()) tray.update();
+        if (window.isFramebufferDrawable()) {
+            if (!editor.editing()) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());
+        } else if (bridge != null) {
+            bridge.drain();
+        }
+        session.tick();
+        return true;
+    }
+
+    @Override public boolean draw() {
+        if (bridge != null && bridge.drainBeforeDraw()) {
+            getGameWindow().afterSceneDraw(frame -> bridge.drainAfterDraw(frame, session.revision()));
+        }
+        boolean allocated = texture.isInMemory() && texture.getWidth() == WIDTH && texture.getHeight() == HEIGHT;
+        if (!allocated || uploadedRevision != session.revision()) {
+            long started = GamePerformanceProbe.beginWork();
+            try {
+                BufferedImage image = session.render();
+                if (image.getWidth() != WIDTH || image.getHeight() != HEIGHT) {
+                    throw new IllegalStateException("Expected a 1440×900 research room frame");
+                }
+                copyArgb(image, pixels);
+            } finally {
+                GamePerformanceProbe.endWork(GamePerformanceProbe.Work.CANVAS_RENDER, started);
+            }
+            started = GamePerformanceProbe.beginWork();
+            try {
+                if (!allocated) texture.bake(WIDTH, HEIGHT, null);
+                texture.updateArgbPixels(pixels);
+            } finally {
+                GamePerformanceProbe.endWork(GamePerformanceProbe.Work.TEXTURE_UPLOAD, started);
+            }
+            uploadedRevision = session.revision();
+        }
+        picture.draw(getGameWindow());
+        return true;
+    }
+
+    static void copyArgb(BufferedImage frame, IntBuffer target) {
+        int w = frame.getWidth(), h = frame.getHeight();
+        target.clear();
+        if (frame.getType() == BufferedImage.TYPE_INT_ARGB
+                && frame.getRaster().getDataBuffer() instanceof DataBufferInt data
+                && data.getOffset() == 0 && data.getData().length == w * h) {
+            target.put(data.getData());
+        } else {
+            target.put(frame.getRGB(0, 0, w, h, null, 0, w));
+        }
+        target.flip();
+    }
+
+    @Override public void close() {
+        try {
+            if (bridge != null) bridge.close();
+        } finally {
+            editor.close();
+            tray.close();
+            super.close();
+        }
+    }
+}

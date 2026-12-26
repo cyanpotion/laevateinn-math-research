@@ -2,7 +2,7 @@
 
 [设计目录](../README.md) · [研究环境](getting-started.md) · [资源面板](resources.md) · [书架与迁移](library.md)
 
-**首版同时支持 Windows 和 Linux，只在 Windows 测试验收。** 两个平台同版提供桌面客户端、研究工具入口与本地资料格式。Linux 列入首发交付，发行说明单列“未在 Linux 测试验收”。当前是设计阶段，尚无可运行客户端。
+**首版同时支持 Windows 和 Linux，只在 Windows 测试验收。** 两个平台同版提供桌面客户端、研究工具入口与本地资料格式。Linux 列入首发交付，发行说明单列“未在 Linux 测试验收”。Windows 可运行[桌面开发版](desktop.md)。下文为首版目标，开发版实装范围见使用说明。
 
 ## 哪些体验在首版
 

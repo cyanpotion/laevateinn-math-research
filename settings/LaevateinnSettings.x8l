@@ -1,0 +1,34 @@
+<settingFile settingFormatVersion=0.3.0>
+    <commonSettings
+        gameName=LaevateinnMathResearch
+        gameVersion=0.1.0
+        titleTextID=0
+        language=english
+        defaultFontResourceURI=["com.xenoamess.cyan_potion.base.visual.Font","ttfFile","engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"]
+        gameWindowClassName=com.xenoamess.cyan_potion.base.GameWindow
+        logoClassName=com.xenoamess.cyan_potion.laevateinn.window.ResearchScene
+        maxFPS=60
+        logicFPS=60
+        pauseWhenHidden=0
+        runWithSteam=0
+    >>
+    <views
+        logicWindowWidth=1440
+        logicWindowHeight=900
+        realWindowWidth=1152
+        realWindowHeight=720
+        fullScreen=0
+        gameWindowResizable=1
+    >>
+    <specialSettings noConsoleThread=1 autoShowGameWindowAfterInit=1>>
+    <codePlugins [>
+        <rightAfterResourceManagerCreate>SimpleFunctionObject:com.xenoamess.cyan_potion.base.render.Texture:PUT_TEXTURE_LOADERS>
+        <rightAfterResourceManagerCreate>SimpleFunctionObject:com.xenoamess.cyan_potion.base.visual.Font:PUT_FONT_LOADER_TTF_FILE>
+    >
+    <debug=0>>
+    <keymap using>
+        <GLFW_MOUSE_BUTTON_LEFT>XENOAMESS_MOUSE_BUTTON_LEFT>
+        <GLFW_MOUSE_BUTTON_RIGHT>XENOAMESS_MOUSE_BUTTON_RIGHT>
+    >
+    <<comment>
+>

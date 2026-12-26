@@ -8,7 +8,13 @@
 
 [设计一致性审查与开工建议](docs/consistency-review.md)　记录了已复现的评分问题，以及开始多篇自动研究前要验证的恢复、订阅和本机形式化流程。
 
-**游戏处于设计阶段。** 已提取可独立使用的[公共研究规范包](math_research_public/README.md)及其评分工具。设计已覆盖第 0 步选题、思维池、第 1 至 7 步写作、人工介入与上架。尚未注册 Maven 模块，尚无可运行的游戏客户端，也没有创建研究数据或接入真实账号。
+**已有可运行的桌面开发版。** 在仓库根目录用 Temurin 25、Git 和 Maven Wrapper 启动。Windows 运行 `.\scripts\run-laevateinn.ps1`，Linux 运行 `bash scripts/run-laevateinn.sh`。仅在 Windows 测试。联网抽题还需要本机 Python 3 和获准的 ChatGPT 方案。
+
+第一次可以离线试用。点「思维池 → 手录琉璃卡」，输入题名和问题，再点「写论文」。在研究桌写英文草稿，确认后去书架翻页、放大、切换版本或打开论文目录。保存笔记不会把它标记成已完成论文。
+
+[开发版使用与测试](docs/desktop.md) · [三种智能体方案评估](docs/agent-runtime.md) · [工具权限验收](docs/codex-isolation.md) · [公共研究规范包](math_research_public/README.md)
+
+下表列出设计范围。全自动论文、真实账号端到端验收、本机证明重放、正式发布和完整演出仍在开发中。
 
 | 想看什么 | 设计稿 |
 | --- | --- |
@@ -36,4 +42,4 @@
 | 逐条记录猜想、有限实验、证明、反例和前作，沿新线索重访旧问题 | [猜想簿](docs/conjectures.md) |
 | 跨论文数学知识库、查找可复用引理、追溯引用和证明 | [研究能力与证据](docs/research.md) |
 
-本目录存游戏设计。未来用户论文默认存放在游戏安装目录的 `researches` 下，位置可改。论文与游戏源码分开管理。游戏经验库固定在游戏安装目录下的 `paper_lessons_learned`。默认读取随游戏分发的 `math_research_public`。可在设置里指定只读私人规范库（本机为 `D:\workspace\math_research`）。两种模式都由玩家自己填写身份卡。
+玩家论文默认存放在游戏安装目录的 `researches` 下，位置可改。论文与游戏源码分开管理。游戏经验库固定在游戏安装目录下的 `paper_lessons_learned`。默认读取随游戏分发的 `math_research_public`。使用[规范同步检查器](tools/README.md)核对外部规则的变化。私人库直连仍属设计项。身份卡由玩家在本机填写。
