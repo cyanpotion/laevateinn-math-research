@@ -6,6 +6,8 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -214,7 +216,8 @@ class ResearchAgentTest {
         try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
             for (var invalid : List.of(new ResearchInstructions.Message("", "input"),
                     new ResearchInstructions.Message("instructions", " "))) {
-                assertThrows(IllegalArgumentException.class, () -> agent.executeRound(invalid, LIMIT, IGNORE));
+                assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class,
+                        () -> agent.executeRound(invalid, LIMIT, IGNORE)).delivery());
             }
             assertFalse(Files.exists(state));
             var preview = new StringBuilder();
@@ -233,7 +236,8 @@ class ResearchAgentTest {
         }
         var next = new Stub();
         try (var duplicate = bind(request, next)) {
-            assertThrows(IOException.class, () -> duplicate.executeRound(message, LIMIT, IGNORE));
+            assertEquals(Delivery.UNKNOWN, assertThrows(RoundFailure.class,
+                    () -> duplicate.executeRound(message, LIMIT, IGNORE)).delivery());
             assertEquals(0, next.opens);
         }
     }
@@ -247,18 +251,82 @@ class ResearchAgentTest {
             assertTrue(session.entered.await(5, TimeUnit.SECONDS));
             agent.cancel();
             var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
-            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals(Delivery.ACCEPTED, assertInstanceOf(RoundFailure.class, failure.getCause()).delivery());
             assertEquals("preview", preview.toString());
             assertEquals(List.of("round:chosen", "turn:xhigh", "await", "interrupt", "closed"), session.events);
         }
         var late = new Stub();
         late.fail = "late";
         try (var agent = bind(UUID.randomUUID(), late)) {
-            assertThrows(IOException.class, () -> agent.executeRound(message, Duration.ofNanos(1), part -> fail()));
+            assertEquals(Delivery.ACCEPTED, assertThrows(RoundFailure.class,
+                    () -> agent.executeRound(message, Duration.ofNanos(1), part -> fail())).delivery());
         }
         var revoked = new Stub();
         try (var agent = bind(UUID.randomUUID(), revoked)) {
-            assertThrows(IOException.class, () -> agent.executeRound(message, LIMIT, part -> revoked.allowed = false));
+            assertEquals(Delivery.ACCEPTED, assertThrows(RoundFailure.class,
+                    () -> agent.executeRound(message, LIMIT, part -> revoked.allowed = false)).delivery());
+        }
+    }
+
+    @Test void automaticDispatchDistinguishesARefusalFromAConnectionLossAndAnAcceptedStream() throws Exception {
+        var constructor = CodexExchangeException.class.getDeclaredConstructor(Stage.class, Reason.class);
+        constructor.setAccessible(true);
+        try (var cancelled = bind(request, session)) {
+            cancelled.cancel();
+            var message = new ResearchInstructions.Message("role", "input");
+            assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class,
+                    () -> cancelled.executeRound(message, LIMIT, IGNORE)).delivery());
+            assertEquals(0, session.opens);
+        }
+        var denied = new Stub();
+        denied.allowed = false;
+        assertEquals(Delivery.REJECTED, automaticFailure(denied).delivery());
+        assertNull(denied.input);
+        for (Reason reason : List.of(Reason.REJECTED, Reason.DEADLINE, Reason.DISCONNECTED, Reason.MALFORMED)) {
+            var stub = new Stub();
+            stub.startError = constructor.newInstance(Stage.REPLY, reason);
+            assertEquals(reason == Reason.REJECTED ? Delivery.REJECTED : Delivery.UNKNOWN,
+                    automaticFailure(stub).delivery());
+            assertEquals(1, stub.opens);
+        }
+        for (boolean preview : List.of(false, true)) {
+            var stub = new Stub();
+            stub.preview = preview;
+            stub.fail = "stream";
+            assertEquals(preview ? Delivery.ACCEPTED : Delivery.UNKNOWN, automaticFailure(stub).delivery());
+        }
+    }
+
+    @Test void onlyStructuredRefusalsBeforeModelOutputCanReleaseAnAutomaticReservation() {
+        for (var kind : FailureKind.values()) {
+            if (kind == FailureKind.NONE) continue;
+            for (boolean preview : List.of(false, true)) {
+                var stub = new Stub();
+                stub.preview = preview;
+                stub.result = new Completion(kind == FailureKind.NO_FINAL_ANSWER ? "completed" : "failed",
+                        "SENSITIVE", kind, 0);
+                var error = automaticFailure(stub);
+                var expected = switch (kind) {
+                    case USAGE_LIMIT, AUTHORIZATION, MODEL, RATE_LIMIT -> Delivery.REJECTED;
+                    case RESTRICTED, NO_FINAL_ANSWER -> Delivery.ACCEPTED;
+                    default -> Delivery.UNKNOWN;
+                };
+                assertEquals(preview ? Delivery.ACCEPTED : expected, error.delivery(), kind.name());
+                assertEquals(kind == FailureKind.USAGE_LIMIT, error.usageLimited());
+                if (kind == FailureKind.AUTHORIZATION) assertTrue(error.getMessage().contains("授权"));
+                if (kind == FailureKind.USAGE_LIMIT) assertTrue(error.getMessage().contains("管理用量"));
+            }
+        }
+    }
+
+    private RoundFailure automaticFailure(Stub stub) {
+        try (var agent = bind(UUID.randomUUID(), stub)) {
+            var message = new ResearchInstructions.Message("SENSITIVE role", "SENSITIVE input");
+            var error = assertThrows(RoundFailure.class, () -> agent.executeRound(message, LIMIT, IGNORE));
+            assertNull(error.getCause());
+            assertFalse(error.getMessage().contains("SENSITIVE"));
+            assertEquals(1, stub.released);
+            return error;
         }
     }
 
@@ -478,6 +546,7 @@ class ResearchAgentTest {
         String input;
         String instructions;
         String fail = "";
+        boolean preview = true;
         boolean waiting;
         volatile boolean allowed = true;
         IOException startError;
@@ -526,7 +595,7 @@ class ResearchAgentTest {
                 long start = System.nanoTime();
                 while (System.nanoTime() - start < timeout.toNanos()) Thread.onSpinWait();
             }
-            delta.accept("preview");
+            if (preview) delta.accept("preview");
             entered.countDown();
             if (fail.equals("stream")) {
                 throw new IOException("SENSITIVE");

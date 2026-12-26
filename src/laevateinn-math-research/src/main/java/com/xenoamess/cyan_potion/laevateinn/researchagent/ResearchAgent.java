@@ -29,6 +29,46 @@ public final class ResearchAgent implements AutoCloseable {
         private Notice(String message) { super(message); }
     }
 
+    /** A local turn ID alone cannot establish that the model service accepted a request. */
+    public enum Delivery { REJECTED, ACCEPTED, UNKNOWN }
+
+    /** Safe to display. Never retain a server payload, player material or a transport exception. */
+    public static final class RoundFailure extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        private final Delivery delivery;
+        private final boolean usageLimited;
+
+        private RoundFailure(Delivery delivery, boolean usageLimited, String message) {
+            super(message);
+            this.delivery = delivery;
+            this.usageLimited = usageLimited;
+        }
+
+        public Delivery delivery() { return delivery; }
+        public boolean usageLimited() { return usageLimited; }
+    }
+
+    // Per invocation, so an attempted second submission cannot overwrite an active turn's evidence.
+    private static final class RoundState {
+        Delivery delivery = Delivery.REJECTED;
+        boolean usageLimited;
+
+        void terminal(CodexAppServer.Completion result) {
+            usageLimited = result.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT;
+            if (delivery == Delivery.ACCEPTED) return;
+            delivery = switch (result.failureKind()) {
+                case NONE, NO_FINAL_ANSWER, RESTRICTED -> Delivery.ACCEPTED;
+                case USAGE_LIMIT, AUTHORIZATION, RATE_LIMIT, MODEL -> Delivery.REJECTED;
+                case INTERRUPTED, TEMPORARY, FAILED -> Delivery.UNKNOWN;
+            };
+        }
+
+        RoundFailure failure(String localMessage) {
+            return new RoundFailure(delivery, usageLimited, delivery == Delivery.UNKNOWN
+                    ? "本轮受理状态不明，请先核对原请求，不能直接重发。" : localMessage);
+        }
+    }
+
     private enum Stage { NEW, STARTING, RUNNING, CANCELLING, FINISHED, CLOSED }
 
     private final RuleLoader rules;
@@ -41,6 +81,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final Object controls = new Object();
     private volatile Stage stage = Stage.NEW;
     private volatile boolean cancelRequested;
+    private boolean invoked;
     // Published with RUNNING. A queued terminal frame may arrive after the local wait expires.
     private long deadline;
     private boolean sendingInstruction;
@@ -93,7 +134,7 @@ public final class ResearchAgent implements AutoCloseable {
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
         if (step < 1 || step > 7) throw new IllegalArgumentException("请选择第 1 至 7 步。");
-        return submit(step, null, questionAndApprovedDraft, timeout, delta);
+        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState());
     }
 
     /**
@@ -103,22 +144,40 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public String executeRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
-        if (message == null || message.instructions() == null || message.instructions().isBlank()) {
-            throw new IllegalArgumentException("请提供已核对的本轮研究指令。");
+        var round = new RoundState();
+        if (message == null || message.instructions() == null || message.instructions().isBlank()
+                || !validInput(message.input(), timeout, delta)) {
+            throw round.failure("请核对本轮研究指令、资料、时限和回复接收器。");
         }
-        return submit(0, message.instructions(), message.input(), timeout, delta);
+        try {
+            return submit(0, message.instructions(), message.input(), timeout, delta, round);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw round.failure("本轮研究已停止。");
+        } catch (IOException failure) {
+            throw round.failure(failure.getMessage());
+        } catch (RuntimeException failure) {
+            throw round.failure("本轮研究未完成，请先核对本机记录。");
+        }
     }
 
-    private String submit(int discussionStep, String instructions, String input, Duration timeout, Consumer<String> delta)
+    private static boolean validInput(String input, Duration timeout, Consumer<String> delta) {
+        return input != null && !input.isBlank() && timeout != null && timeout.isPositive()
+                && timeout.compareTo(Duration.ofNanos(Long.MAX_VALUE)) <= 0 && delta != null;
+    }
+
+    private String submit(int discussionStep, String instructions, String input, Duration timeout,
+                          Consumer<String> delta, RoundState round)
             throws IOException, InterruptedException {
-        if (input == null || input.isBlank() || timeout == null || !timeout.isPositive()
-                || timeout.compareTo(Duration.ofNanos(Long.MAX_VALUE)) > 0 || delta == null) {
+        if (!validInput(input, timeout, delta)) {
             throw new IllegalArgumentException("请提供研究资料、正数时限和回复接收器。");
         }
         synchronized (this) {
             if (stage != Stage.NEW) {
+                if (invoked) round.delivery = Delivery.UNKNOWN;
                 throw new IOException("本次研究请求已经使用或取消，不能重复提交。");
             }
+            invoked = true;
             worker = Thread.currentThread();
             stage = Stage.STARTING;
         }
@@ -131,7 +190,8 @@ public final class ResearchAgent implements AutoCloseable {
             var discussion = instructions == null ? ResearchPrompt.prepareRound(rules, discussionStep, false) : null;
             String text = discussion == null ? input : discussion.prompt().instructions()
                     + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n" + input;
-            var result = execute(claimDirectory(), instructions, text, timeout, delta);
+            var result = execute(claimDirectory(round), instructions, text, timeout, delta, round);
+            round.terminal(result);
             checkOpen();
             if (expired()) throw timeout();
             synchronized (controls) {
@@ -171,7 +231,7 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     // A new private server home also serves as the durable claim, even if turn/start loses its reply.
-    private Path claimDirectory() throws IOException {
+    private Path claimDirectory(RoundState round) throws IOException {
         try {
             // Validate existing ancestors before creating anything below a restored player profile.
             try {
@@ -184,6 +244,7 @@ public final class ResearchAgent implements AutoCloseable {
             if (!RecoveryFiles.attributes(claim).isDirectory()) throw new IOException();
             return claim;
         } catch (FileAlreadyExistsException duplicate) {
+            round.delivery = Delivery.UNKNOWN;
             throw new IOException("此请求编号已有记录，可能已经送达。请核对记录，未重复提交。");
         } catch (IOException | RuntimeException error) {
             throw new IOException("无法建立独立的 Codex 研究目录，请检查本地档案设置。");
@@ -191,7 +252,7 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     private CodexAppServer.Completion execute(Path directory, String instructions, String text, Duration timeout,
-                                              Consumer<String> delta)
+                                              Consumer<String> delta, RoundState round)
             throws IOException, InterruptedException {
         boolean attempted = false;
         try {
@@ -211,6 +272,7 @@ public final class ResearchAgent implements AutoCloseable {
             checkOpen();
             requireGrant(opened);
             attempted = true;
+            round.delivery = Delivery.UNKNOWN;
             opened.startTurn(text, effort);
             synchronized (this) {
                 checkOpen();
@@ -218,6 +280,7 @@ public final class ResearchAgent implements AutoCloseable {
                 stage = Stage.RUNNING;
             }
             return opened.awaitCompletion(timeout, part -> {
+                if (part != null && !part.isEmpty()) round.delivery = Delivery.ACCEPTED;
                 if (running() && !Thread.currentThread().isInterrupted()) {
                     if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
                     delta.accept(part);
@@ -226,13 +289,18 @@ public final class ResearchAgent implements AutoCloseable {
         } catch (InterruptedException stopped) {
             throw new InterruptedException("本轮研究已停止。");
         } catch (IOException | RuntimeException error) {
+            boolean rejected = attempted && stage == Stage.STARTING && error instanceof CodexExchangeException reply
+                    && reply.stage() == CodexExchangeException.Stage.REPLY
+                    && reply.reason() == CodexExchangeException.Reason.REJECTED;
+            if (rejected) round.delivery = Delivery.REJECTED;
             checkOpen();
             if (stage == Stage.RUNNING && (expired() || error instanceof CodexExchangeException failure
                     && failure.reason() == CodexExchangeException.Reason.DEADLINE)) throw timeout();
-            if (attempted && stage == Stage.STARTING && error instanceof CodexExchangeException reply
-                    && reply.stage() == CodexExchangeException.Stage.REPLY
-                    && reply.reason() == CodexExchangeException.Reason.REJECTED) {
+            if (rejected) {
                 throw new Notice("Codex 已明确拒绝启动本轮讨论，未自动重投。请核对模型和请求设置。");
+            }
+            if (instructions != null && round.delivery == Delivery.ACCEPTED) {
+                throw new IOException("本轮已受理，但未取得完整答复，未采用预览文字。");
             }
             throw new IOException(attempted
                     ? "Codex 请求可能已送达，未确认完整结果。请核对记录，未自动重投。"
