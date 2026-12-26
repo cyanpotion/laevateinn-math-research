@@ -26,7 +26,10 @@
 
 ## 当前验证和启用条件
 
-当前只接受 [Codex CLI 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。[CodexAppServer.REQUIRED_VERSION](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 统一指定版本。启动前先在隔离环境中不带令牌运行原生程序的 `--version`，握手时再校验 `initialize` 返回的应用名和版本。任一项不符即停止，预览版也不会放行。按[协议](https://learn.chatgpt.com/docs/app-server)使用本机标准输入输出 JSONL，不开放监听端口。遵守[订阅工具限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
+当前只接受 [Codex CLI 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。[CodexAppServer.REQUIRED_VERSION](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 统一指定版本。按[协议](https://learn.chatgpt.com/docs/app-server)使用本机标准输入输出 JSONL，不开放监听端口。遵守[订阅工具限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
+
+- **发送前**，桌面先检查同一注册账号和论文是否有待核对记录。玩家确认后，[核对游戏内程序路径与 SHA-256](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntime.java)，通过后才加锁、[重查并登记请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/dispatch/DiscussionLedger.java)。锁只保护记录更新。随后不带令牌运行 `--version`，再检查 `initialize` 返回的应用名、版本和 `config/read` 回读的配置。检查失败即停止。登记后未收齐结果的请求可能仍需人工核对。
+- **讨论中**，「插话」仅补充当前轮，送达不保证采纳。取消或断线留下的片段只能预览。只有从最新可编辑笔记发起并收到完整回信，才能点「核对英文草稿」。玩家编辑确认时[复查稿件和研究记录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProposal.java)，通过后另存新版本，阶段不变。桌面暂不支持断线自动续作、自动写稿入库或自动送审。
 
 2026 年 12 月 27 日在 Windows x64 进行无账号验收。
 
@@ -38,4 +41,4 @@
 
 要复验[八路并发握手](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexParallelProbeTest.java)，运行本模块 JUnit 测试时同时传入 `-Dlaevateinn.codex.parallel=true` 和 `-Dlaevateinn.codex.executable=<已校验的原生程序绝对路径>`。缺少任一参数时跳过此项。测试要求八路调用时间重叠，采样到至少两个并发 Codex 进程，并检查独立目录及进程回收。本机记录的进程采样峰值为 8。采样也可能包括短暂运行的 `--version` 进程，不能据此推算并发推理数。
 
-开放 Shell 前用隔离样稿和测试账号验证完整推理、审批拒绝后无写入、断线恢复、令牌更新、日志及子进程无测试凭据、不同论文相互不可见。测试并行写同名文件时取消甲篇不影响乙篇，重启后不重复执行。权限不满足时明确阻塞，不能静默改用其他路径。
+**Shell、MCP、插件和联网检索在 Codex 讨论中保持关闭。** 本次 Windows 隔离实例的沙箱就绪检查返回 `notConfigured`。`read-only` 无法限定可读文件，`never` 仅关闭审批提问。开放工具前须按[隔离验收清单](codex-isolation.md)实测子进程与后代的凭据、文件和网络隔离，确认审批拒绝后无写入、日志无测试凭据、不同论文互不可见。还须用隔离样稿和测试账号验证完整推理、断线恢复和令牌更新。并行写同名文件时取消甲篇应不影响乙篇，重启后不重复执行。权限不满足时阻塞。

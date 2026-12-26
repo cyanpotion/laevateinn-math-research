@@ -12,6 +12,8 @@
 
 第一次可以离线试用。点「思维池 → 手录琉璃卡」，输入题名和问题，再点「写论文」。在研究桌写英文草稿，确认后去书架翻页、放大、切换版本或打开论文目录。保存笔记不会把它标记成已完成论文。
 
+[离线写第一篇](docs/manual/first-paper.md) · [研究助手](docs/manual/research-tools.md) · [备份与恢复](docs/manual/storage-map.md)
+
 [开发版使用与测试](docs/desktop.md) · [三种智能体方案评估](docs/agent-runtime.md) · [工具权限验收](docs/codex-isolation.md) · [公共研究规范包](math_research_public/README.md)
 
 下表列出设计范围。全自动论文、真实账号端到端验收、本机证明重放、正式发布和完整演出仍在开发中。
