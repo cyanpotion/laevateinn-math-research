@@ -9,6 +9,10 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -66,6 +70,170 @@ class PaperStoreTest {
     }
 
     @Test
+    void verifiedReadsAreBoundedAndReturnTheBytesThatWereChecked() throws IOException {
+        var store = new PaperStore(temp);
+        store.create("p", TITLE);
+        String latex = "四叶树";
+        var saved = store.saveDraft("p", latex, PDF).versions().getFirst();
+        store.saveDraft("p", "source only", null);
+
+        int size = latex.getBytes(StandardCharsets.UTF_8).length;
+        assertEquals(latex, store.readVersion("p", 1, size));
+        assertThrows(IOException.class, () -> store.readVersion("p", 1, size - 1));
+        assertThrows(IOException.class, () -> store.readPdf("p", 0, PDF.length));
+        assertThrows(IOException.class, () -> store.readPdf("p", 2, PDF.length));
+        assertThrows(IOException.class, () -> store.readPdf("p", 1, PDF.length - 1));
+        byte[] approved = store.readPdf("p", 1, PDF.length);
+        assertArrayEquals(PDF, approved);
+
+        Path original = saved.pdf().orElseThrow();
+        byte[] replacement = PDF.clone();
+        replacement[7] = '7';
+        Files.write(original, replacement);
+        assertArrayEquals(PDF, approved);
+        assertThrows(IOException.class, () -> store.readPdf("p", 1, PDF.length));
+        Files.delete(original);
+        assertThrows(IOException.class, () -> store.readPdf("p", 1, PDF.length));
+    }
+
+    @Test
+    void invalidUtf8NeverBecomesAnApparentlyVerifiedReplacementCharacter() throws Exception {
+        var store = new PaperStore(temp);
+        Path root = store.create("p", TITLE).directory();
+        Path source = store.saveDraft("p", "ok", null).versions().getFirst().source();
+        var sha = java.security.MessageDigest.getInstance("SHA-256");
+        var hex = java.util.HexFormat.of();
+        String oldDigest = hex.formatHex(sha.digest(Files.readAllBytes(source)));
+        byte[] invalid = {(byte) 0xc3};
+        Files.write(source, invalid);
+        Path manifest = root.resolve("paper.json");
+        Files.writeString(manifest, Files.readString(manifest).replace(oldDigest, hex.formatHex(sha.digest(invalid))));
+        assertThrows(java.nio.charset.CharacterCodingException.class, () -> store.readVersion("p", 1, 1));
+        var item = store.readShelf(1).getFirst();
+        assertTrue(item.incomplete());
+        assertTrue(item.source().isEmpty());
+    }
+
+    @Test
+    void shelfRetainsUsableFieldsAndOnlyExposesTheLatestVerifiedArchive() throws IOException {
+        var store = new PaperStore(temp);
+        assertTrue(store.readShelf(0).isEmpty());
+        assertThrows(IOException.class, () -> store.readShelf(-1));
+        assertThrows(IOException.class, () -> store.readShelf(1001));
+        Path root = store.create("a", TITLE).directory();
+        byte[] state = "{\"step\":2}".getBytes(StandardCharsets.UTF_8);
+        store.saveEvidence("a", WORKFLOW, state);
+        store.saveDraft("a", "old", null);
+        Path archive = store.saveDraft("a", "latest", null).versions().getLast().source();
+        Files.writeString(root.resolve("manuscript/main.tex"), "private unsaved draft");
+
+        var item = store.readShelf(1).getFirst();
+        assertEquals("a", item.id());
+        assertEquals(TITLE, item.title());
+        assertEquals(Optional.of("latest"), item.source());
+        assertArrayEquals(state, item.workflow().orElseThrow());
+        assertFalse(item.incomplete());
+
+        Files.writeString(archive, "edited");
+        var changed = store.readShelf(1).getFirst();
+        assertTrue(changed.incomplete());
+        assertTrue(changed.source().isEmpty());
+        assertArrayEquals(state, changed.workflow().orElseThrow());
+        Files.writeString(archive, "latest");
+        try (var tooLarge = FileChannel.open(root.resolve(WORKFLOW), StandardOpenOption.WRITE)) {
+            tooLarge.write(java.nio.ByteBuffer.wrap(new byte[]{1}), 4 * 1024 * 1024);
+        }
+        var oversized = store.readShelf(1).getFirst();
+        assertTrue(oversized.incomplete());
+        assertTrue(oversized.workflow().isEmpty());
+        assertEquals(Optional.of("latest"), oversized.source());
+        store.create("b", "empty");
+        assertEquals(List.of("a"), store.readShelf(1).stream().map(PaperStore.ShelfItem::id).toList());
+        assertEquals(List.of("a", "b"), store.readShelf(2).stream().map(PaperStore.ShelfItem::id).toList());
+    }
+
+    @Test
+    void evidenceExpectationSeparatesAbsentAndEmptyAndRejectsStaleChanges() throws Exception {
+        var first = new PaperStore(temp);
+        var second = new PaperStore(temp);
+        var root = first.create("p", TITLE).directory();
+        first.saveEvidence("p", WORKFLOW, Optional.empty(), new byte[0]);
+        var initial = second.readEvidence("p", WORKFLOW);
+        assertTrue(initial.isPresent());
+        assertThrows(IOException.class, () -> second.saveEvidence("p", WORKFLOW, Optional.empty(), PDF));
+        first.saveEvidence("p", WORKFLOW, initial, PDF);
+        String head = git(root, "rev-parse", "HEAD");
+        assertThrows(IOException.class, () -> second.saveEvidence("p", WORKFLOW, initial, new byte[]{1}));
+        second.saveEvidence("p", WORKFLOW, Optional.of(PDF.clone()), PDF);
+        assertEquals(head, git(root, "rev-parse", "HEAD"));
+        assertArrayEquals(PDF, first.readEvidence("p", WORKFLOW).orElseThrow());
+    }
+
+    @Test
+    void staleEditorAndRepeatedRequestCannotAppendAfterWriterReleasesLock() throws Exception {
+        var first = new PaperStore(temp);
+        var second = new PaperStore(temp);
+        var root = first.create("p", TITLE).directory();
+        int initial = second.open("p").versions().size();
+        first.saveDraft("p", initial, "first", PDF);
+        byte[] metadata = Files.readAllBytes(root.resolve("paper.json"));
+        String head = git(root, "rev-parse", "HEAD");
+
+        assertThrows(IOException.class, () -> second.saveDraft("p", initial, "stale", null));
+        assertThrows(IOException.class, () -> first.saveDraft("p", initial, "first", PDF));
+        assertThrows(IOException.class, () -> second.saveDraft("p", -1, "invalid", PDF));
+        assertArrayEquals(metadata, Files.readAllBytes(root.resolve("paper.json")));
+        assertEquals(head, git(root, "rev-parse", "HEAD"));
+        assertEquals("first", second.readDraft("p"));
+        assertArrayEquals(PDF, Files.readAllBytes(second.pdf("p", 0).orElseThrow()));
+        assertFalse(Files.exists(root.resolve("editions/v002")));
+
+        second.saveDraft("p", second.open("p").versions().size(), "merged", null);
+        assertEquals("first", first.readVersion("p", 1));
+        assertEquals("merged", first.readVersion("p", 2));
+    }
+
+    @Test
+    void twoStoresAppendingFromOneSnapshotPublishExactlyOneMatchingSourceAndPdf() throws Exception {
+        var store = new PaperStore(temp);
+        var root = store.create("p", TITLE).directory();
+        store.saveDraft("p", 0, "original", PDF);
+        var ready = new CyclicBarrier(2);
+        String winner;
+        try (var writers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var left = writers.submit(() -> appendAfterBothOpen(ready, "left"));
+            var right = writers.submit(() -> appendAfterBothOpen(ready, "right"));
+            boolean leftSaved = left.get(30, TimeUnit.SECONDS);
+            assertNotEquals(leftSaved, right.get(30, TimeUnit.SECONDS));
+            winner = leftSaved ? "left" : "right";
+        }
+        assertEquals(2, store.open("p").versions().size());
+        assertEquals("original", store.readVersion("p", 1));
+        assertEquals(winner, store.readDraft("p"));
+        assertEquals(winner, store.readVersion("p", 2));
+        assertEquals("%PDF-" + winner, Files.readString(store.pdf("p", 0).orElseThrow()));
+        assertEquals("%PDF-" + winner, Files.readString(store.pdf("p", 2).orElseThrow()));
+        assertFalse(Files.exists(root.resolve("editions/v003")));
+        assertEquals("3", git(root, "rev-list", "--count", "HEAD"));
+        assertEquals("", git(root, "status", "--porcelain"));
+    }
+
+    private boolean appendAfterBothOpen(CyclicBarrier ready, String source) throws Exception {
+        var editor = new PaperStore(temp);
+        int baseline = editor.open("p").versions().size();
+        ready.await(10, TimeUnit.SECONDS);
+        try {
+            editor.saveDraft("p", baseline, source, ("%PDF-" + source).getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException conflict) {
+            if (!conflict.getMessage().contains("正在写入") && !conflict.getMessage().contains("版本已变化")) {
+                throw conflict;
+            }
+            return false;
+        }
+    }
+
+    @Test
     void commitsOnlyOwnedEvidenceAndNeverRunsHooksOrForeignConfig() throws Exception {
         var store = new PaperStore(temp);
         var root = store.create("p", TITLE).directory();
@@ -96,7 +264,8 @@ class PaperStoreTest {
         var root = store.create("p", TITLE).directory();
         store.saveDraft("p", "v1", PDF);
         try (var channel = FileChannel.open(root.resolve(".local/writer.lock"), StandardOpenOption.WRITE);
-             var ignored = channel.lock()) {
+             var writer = channel.lock()) {
+            assertTrue(writer.isValid());
             assertThrows(IOException.class, () -> store.saveDraft("p", "v2", null));
         }
 
@@ -156,6 +325,9 @@ class PaperStoreTest {
         try {
             assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, PDF));
             assertThrows(IOException.class, () -> store.readEvidence("p", WORKFLOW));
+            var item = store.readShelf(1).getFirst();
+            assertTrue(item.incomplete());
+            assertTrue(item.workflow().isEmpty());
             assertFalse(Files.exists(external.resolve("workflow")));
         } finally {
             Files.delete(link);

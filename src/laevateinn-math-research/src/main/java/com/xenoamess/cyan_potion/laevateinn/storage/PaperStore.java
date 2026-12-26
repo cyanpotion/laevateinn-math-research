@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
@@ -20,9 +21,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -30,6 +33,8 @@ import java.util.regex.Pattern;
 public final class PaperStore {
     private static final String METADATA = "paper.json";
     private static final int MAX_METADATA_SIZE = 8 * 1024 * 1024;
+    private static final int MAX_TOPIC_INPUT = 4 * 1024 * 1024;
+    private static final int MAX_TOPIC_TOTAL = 32 * 1024 * 1024;
     private static final String TEX = "manuscript/main.tex";
     private static final String PDF = "manuscript/main.pdf";
     private static final ObjectMapper JSON = new ObjectMapper()
@@ -49,10 +54,18 @@ public final class PaperStore {
     /** Archived version, with an empty PDF when none was saved or the file is missing. */
     public record Version(int number, Path source, Optional<Path> pdf) {}
 
+    /** Local comparison inputs. Only the workflow record and the latest archived source are included. */
+    public record ShelfItem(String id, String title, Optional<byte[]> workflow, Optional<String> source,
+                            boolean incomplete) {}
+
     private record Manifest(int schema, @JsonProperty("paper_id") String id, String title, List<Edition> versions) {}
     private record Edition(int number, String created, String sourceSha256, String pdfSha256) {
         String folder() {
             return String.format(Locale.ROOT, "editions/v%03d", number);
+        }
+
+        Path source(Path root) throws IOException {
+            return inside(root, folder() + "/main.tex");
         }
     }
 
@@ -90,15 +103,20 @@ public final class PaperStore {
 
     /** Scan recognized copies in directory order. Unrelated and damaged entries do not hide other books. */
     public List<Paper> list() throws IOException {
-        return scan(null);
+        return scan(null, Integer.MAX_VALUE, PaperStore::describe);
     }
 
-    private List<Paper> scan(String id) throws IOException {
-        if (Files.notExists(collection)) {
+    @FunctionalInterface
+    private interface ShelfReader<T> {
+        T read(Path root, Manifest manifest) throws IOException;
+    }
+
+    private <T> List<T> scan(String id, int limit, ShelfReader<T> reader) throws IOException {
+        if (limit == 0 || Files.notExists(collection)) {
             return List.of();
         }
         Path shelf = collection.toRealPath();
-        var papers = new ArrayList<Paper>();
+        var papers = new ArrayList<T>();
         try (var entries = Files.list(shelf)) {
             for (Path entry : entries.sorted().toList()) {
                 try {
@@ -110,7 +128,8 @@ public final class PaperStore {
                     if (Files.isDirectory(root) && Files.isRegularFile(root.resolve(METADATA), LinkOption.NOFOLLOW_LINKS)) {
                         Manifest manifest = metadata(root);
                         if (id == null || id.equals(manifest.id)) {
-                            papers.add(describe(root, manifest));
+                            papers.add(reader.read(root, manifest));
+                            if (papers.size() == limit) break;
                         }
                     }
                 } catch (IOException damagedEntry) {
@@ -128,17 +147,29 @@ public final class PaperStore {
 
     private Optional<Paper> find(String id) throws IOException {
         validateId(id);
-        var matches = scan(id);
+        var matches = scan(id, 2, PaperStore::describe);
         if (matches.size() > 1) {
             throw new IOException("存在同一论文的多个副本，请先选择唯一的工作副本");
         }
         return matches.stream().findFirst();
     }
 
-    /** Save an explicit edition and update the working copy. A null PDF marks a source-only edition. */
+    /** Append to the edition current at call time. Editors should pass their original version count. */
     public Paper saveDraft(String id, String latex, byte[] pdf) throws IOException {
+        return saveDraft(id, open(id).versions().size(), latex, pdf);
+    }
+
+    /**
+     * Append only if the number of editions still matches the editor's snapshot (zero for a first draft).
+     * A null PDF marks a source-only edition. A stale save fails without altering files or Git history.
+     */
+    public Paper saveDraft(String id, int expectedVersions, String latex, byte[] pdf) throws IOException {
         byte[] source = latex.getBytes(StandardCharsets.UTF_8);
         return write(id, (root, git, manifest) -> {
+            // Compare the freshly loaded manifest while holding the cross-process paper lock.
+            if (expectedVersions != manifest.versions.size()) {
+                throw new IOException("稿件版本已变化，请重新载入并核对修改");
+            }
             var edition = new Edition(manifest.versions.size() + 1, Instant.now().toString(),
                     digest(source), pdf == null ? null : digest(pdf));
             Path destination = inside(root, edition.folder());
@@ -189,7 +220,7 @@ public final class PaperStore {
     /** Resolve an existing PDF. Zero selects the current preview, positive numbers select archived editions. */
     public Optional<Path> pdf(String id, int version) throws IOException {
         Paper paper = open(id);
-        Manifest manifest = metadata(paper.directory);
+        Manifest manifest = metadata(paper.directory, id);
         if (version == 0) {
             if (manifest.versions.isEmpty() || manifest.versions.getLast().pdfSha256 == null) {
                 return Optional.empty();
@@ -208,6 +239,20 @@ public final class PaperStore {
         return Optional.of(path);
     }
 
+    /**
+     * Read one numbered edition within the caller's byte budget. The returned bytes themselves are
+     * verified against paper.json. Missing PDFs, the mutable working copy and changed files fail closed.
+     */
+    public byte[] readPdf(String id, int version, int maxBytes) throws IOException {
+        Path root = open(id).directory;
+        Edition edition = registered(metadata(root, id), version);
+        if (edition.pdfSha256 == null) {
+            throw new IOException("该版本未登记 PDF");
+        }
+        Path file = inside(root, edition.folder() + "/main.pdf");
+        return verified(readBounded(file, maxBytes), edition.pdfSha256);
+    }
+
     private static void verifyFile(Path path, String expected) throws IOException {
         try (var stream = new DigestInputStream(Files.newInputStream(path), sha256())) {
             stream.transferTo(OutputStream.nullOutputStream());
@@ -219,14 +264,45 @@ public final class PaperStore {
 
     /** Read an archived manuscript after checking its recorded content digest. */
     public String readVersion(String id, int version) throws IOException {
+        return readVersion(id, version, Integer.MAX_VALUE - 8);
+    }
+
+    /** Read and strictly decode a verified archived UTF-8 manuscript within the supplied byte budget. */
+    public String readVersion(String id, int version, int maxBytes) throws IOException {
         Path root = open(id).directory;
-        Edition edition = registered(metadata(root), version);
-        Path path = inside(root, edition.folder() + "/main.tex");
-        byte[] bytes = Files.readAllBytes(path);
-        if (!digest(bytes).equals(edition.sourceSha256)) {
-            throw new IOException("存档源码已在外部变更 " + path);
+        Edition edition = registered(metadata(root, id), version);
+        return decode(verified(readBounded(edition.source(root), maxBytes), edition.sourceSha256));
+    }
+
+    private static String decode(byte[] bytes) throws IOException {
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+    }
+
+    private static byte[] verified(byte[] bytes, String expected) throws IOException {
+        if (!digest(bytes).equals(expected)) {
+            throw new IOException("存档内容已在外部变更");
         }
-        return new String(bytes, StandardCharsets.UTF_8);
+        return bytes;
+    }
+
+    private static byte[] readBounded(Path file, int limit) throws IOException {
+        var before = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!before.isRegularFile() || before.size() > limit) {
+            throw new IOException("论文文件类型无效或超过读取上限");
+        }
+        byte[] bytes = new byte[(int) before.size()];
+        try (var stream = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            if (stream.readNBytes(bytes, 0, bytes.length) != bytes.length || stream.read() != -1) {
+                throw new IOException("读取时文件大小发生变化");
+            }
+        }
+        var after = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!after.isRegularFile() || before.size() != after.size()
+                || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                || !Objects.equals(before.fileKey(), after.fileKey())) {
+            throw new IOException("读取时文件发生变化");
+        }
+        return bytes;
     }
 
     private static Edition registered(Manifest manifest, int version) throws IOException {
@@ -236,13 +312,76 @@ public final class PaperStore {
         return manifest.versions.get(version - 1);
     }
 
+    /**
+     * Read up to 1,000 recognized papers in one collection scan, without consulting mutable drafts.
+     * Each workflow or manuscript is capped at 4 MiB and the combined payload at 32 MiB.
+     * Missing optional inputs are empty. Other read failures mark the item incomplete.
+     */
+    public List<ShelfItem> readShelf(int limit) throws IOException {
+        if (limit < 0 || limit > 1000) {
+            throw new IOException("书架读取篇数须在 0 至 1000 之间");
+        }
+        return scan(null, limit, new ShelfBatch()::read);
+    }
+
+    private static final class ShelfBatch {
+        private int remaining = MAX_TOPIC_TOTAL;
+
+        private byte[] load(Path file) throws IOException {
+            byte[] bytes = readBounded(file, Math.min(MAX_TOPIC_INPUT, remaining));
+            remaining -= bytes.length;
+            return bytes;
+        }
+
+        ShelfItem read(Path root, Manifest manifest) {
+            int titleBytes = manifest.title.getBytes(StandardCharsets.UTF_8).length;
+            boolean incomplete = titleBytes > remaining;
+            String title = incomplete ? "" : manifest.title;
+            if (!incomplete) remaining -= titleBytes;
+            byte[] workflow = null;
+            String source = null;
+            try {
+                Path state = evidence(root, "research/workflow/state.json");
+                if (!Files.notExists(state, LinkOption.NOFOLLOW_LINKS)) {
+                    workflow = load(state);
+                }
+            } catch (IOException unavailable) {
+                incomplete = true;
+            }
+            if (!manifest.versions.isEmpty()) {
+                try {
+                    Edition latest = manifest.versions.getLast();
+                    source = decode(verified(load(latest.source(root)), latest.sourceSha256));
+                } catch (IOException unavailable) {
+                    incomplete = true;
+                }
+            }
+            return new ShelfItem(manifest.id, title, Optional.ofNullable(workflow),
+                    Optional.ofNullable(source), incomplete);
+        }
+    }
+
     /** Record one file under research/, lean/, references/ or experiments/. An identical save is a no-op. */
     public void saveEvidence(String id, String relativePath, byte[] data) throws IOException {
+        writeEvidence(id, relativePath, null, data);
+    }
+
+    /** Compare the previous bytes under the paper lock. An empty expectation requires an absent file. */
+    public void saveEvidence(String id, String relativePath, Optional<byte[]> expected, byte[] data) throws IOException {
+        writeEvidence(id, relativePath, expected.map(byte[]::clone), data);
+    }
+
+    private void writeEvidence(String id, String relativePath, Optional<byte[]> expected, byte[] data) throws IOException {
         write(id, (root, git, manifest) -> {
             Path file = evidence(root, relativePath);
             var paths = List.of(relativePath);
             git.checkClean(paths);
-            if (!Files.exists(file) || !java.util.Arrays.equals(Files.readAllBytes(file), data)) {
+            int limit = expected == null ? Integer.MAX_VALUE - 8 : expected.map(bytes -> bytes.length).orElse(0);
+            byte[] current = Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : readBounded(file, limit);
+            if (expected != null && !Arrays.equals(expected.orElse(null), current)) {
+                throw new IOException("研究记录已变化，请重新载入并核对修改");
+            }
+            if (!Arrays.equals(current, data)) {
                 replace(root, file, data);
                 git.commit("Save research evidence", paths);
             }
@@ -253,7 +392,8 @@ public final class PaperStore {
     /** Read a research artifact by its paper-relative path, without starting any external process. */
     public Optional<byte[]> readEvidence(String id, String relativePath) throws IOException {
         Path file = evidence(open(id).directory, relativePath);
-        return Files.notExists(file) ? Optional.empty() : Optional.of(Files.readAllBytes(file));
+        return Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
+                ? Optional.empty() : Optional.of(readBounded(file, Integer.MAX_VALUE - 8));
     }
 
     @FunctionalInterface
@@ -270,22 +410,22 @@ public final class PaperStore {
             if (writer == null) {
                 throw new IOException("此论文正在写入");
             }
-            Manifest manifest = metadata(root);
-            if (!id.equals(manifest.id)) {
-                throw new IOException("论文身份发生变化");
-            }
-            return change.apply(root, new PaperGit(root), manifest);
+            return change.apply(root, new PaperGit(root), metadata(root, id));
         } catch (OverlappingFileLockException busy) {
             throw new IOException("此论文正在写入", busy);
         }
     }
 
-    private static Manifest metadata(Path root) throws IOException {
-        Path path = inside(root, METADATA);
-        if (Files.size(path) > MAX_METADATA_SIZE) {
-            throw new IOException("论文清单过大");
+    private static Manifest metadata(Path root, String id) throws IOException {
+        Manifest manifest = metadata(root);
+        if (!id.equals(manifest.id)) {
+            throw new IOException("论文身份发生变化");
         }
-        Manifest manifest = JSON.readValue(Files.readAllBytes(path), Manifest.class);
+        return manifest;
+    }
+
+    private static Manifest metadata(Path root) throws IOException {
+        Manifest manifest = JSON.readValue(readBounded(inside(root, METADATA), MAX_METADATA_SIZE), Manifest.class);
         if (manifest == null || manifest.schema != 1 || manifest.title == null || manifest.title.isBlank()
                 || manifest.versions == null) {
             throw new IOException("无法识别论文清单");
@@ -303,7 +443,7 @@ public final class PaperStore {
     private static Paper describe(Path root, Manifest manifest) throws IOException {
         var versions = new ArrayList<Version>();
         for (Edition edition : manifest.versions) {
-            Path source = inside(root, edition.folder() + "/main.tex");
+            Path source = edition.source(root);
             Optional<Path> pdf = edition.pdfSha256 == null ? Optional.empty()
                     : regularFile(inside(root, edition.folder() + "/main.pdf"));
             versions.add(new Version(edition.number, source, pdf));

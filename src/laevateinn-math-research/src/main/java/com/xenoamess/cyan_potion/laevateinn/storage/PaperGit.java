@@ -59,13 +59,26 @@ final class PaperGit {
 
     void checkClean(List<String> paths) throws IOException {
         verifyRepository();
-        if (!run(List.of("diff", "--cached", "--name-only", "--")).isEmpty()) {
+        Result staged = run(List.of("diff", "--cached", "--name-only", "--"));
+        if (!staged.output.isEmpty()) {
             throw new IOException("论文有已暂存的改动，请先处理暂存区");
         }
+        staged.requireNoWarnings();
         var status = new ArrayList<>(List.of("status", "--porcelain", "--ignored", "-uall", "--"));
         status.addAll(paths);
-        if (!run(status).isEmpty()) {
+        Result changes = run(status);
+        if (!changes.output.isEmpty()) {
             throw new IOException("目标文件有外部修改，请先核对磁盘上的版本");
+        }
+        // Git may warn on stderr when -uall scans a new nested path. Only tolerate that when
+        // every parent is demonstrably absent. Tracked deletions still appear on stdout above.
+        if (!changes.warnings.isEmpty()) {
+            for (String path : paths) {
+                Path parent = PaperStore.inside(root, path).getParent();
+                if (!Files.notExists(parent, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    changes.requireNoWarnings();
+                }
+            }
         }
     }
 
@@ -83,12 +96,24 @@ final class PaperGit {
         }
     }
 
-    private String run(List<String> args) throws IOException {
+    private record Result(String output, String warnings) {
+        void requireNoWarnings() throws IOException {
+            if (!warnings.isEmpty()) throw new IOException("无法确认论文仓库状态 " + warnings.strip());
+        }
+    }
+
+    private static String readLog(Path file) throws IOException {
+        try (var input = Files.newInputStream(file)) {
+            return new String(input.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
+    private Result run(List<String> args) throws IOException {
         var command = new ArrayList<>(List.of("git", "--literal-pathspecs", "--git-dir=.git", "--work-tree=.",
                 "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0",
                 "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null"));
         command.addAll(args);
-        var builder = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true);
+        var builder = new ProcessBuilder(command).directory(root.toFile());
         Map<String, String> env = builder.environment();
         env.keySet().removeIf(key -> key.toUpperCase(Locale.ROOT).startsWith("GIT_"));
         env.put("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -99,20 +124,20 @@ final class PaperGit {
             env.put("GIT_" + role + "_NAME", "Research Desk");
             env.put("GIT_" + role + "_EMAIL", "desk@example.invalid");
         }
-        Path log = Files.createTempFile("paper-git-", ".log");
+        Path logs = Files.createTempDirectory("paper-git-");
+        Path output = logs.resolve("stdout");
+        Path errors = logs.resolve("stderr");
         try {
-            Process process = builder.redirectOutput(log.toFile()).start();
+            Process process = builder.redirectOutput(output.toFile()).redirectError(errors.toFile()).start();
             try {
                 if (!process.waitFor(30, TimeUnit.SECONDS)) {
                     throw new IOException("论文 Git 操作超时");
                 }
-                try (var input = Files.newInputStream(log)) {
-                    String output = new String(input.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8);
-                    if (process.exitValue() != 0) {
-                        throw new IOException("本地 Git 操作失败 " + output.strip());
-                    }
-                    return output;
+                String diagnostics = readLog(errors);
+                if (process.exitValue() != 0) {
+                    throw new IOException("本地 Git 操作失败 " + (diagnostics.isBlank() ? readLog(output) : diagnostics).strip());
                 }
+                return new Result(readLog(output), diagnostics);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 throw new IOException("本地 Git 操作已中断", interrupted);
@@ -122,7 +147,9 @@ final class PaperGit {
                 }
             }
         } finally {
-            Files.deleteIfExists(log);
+            Files.deleteIfExists(output);
+            Files.deleteIfExists(errors);
+            Files.deleteIfExists(logs);
         }
     }
 }
