@@ -1,0 +1,254 @@
+package com.xenoamess.cyan_potion.laevateinn.budget;
+
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Denied;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Limits;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Owner;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Permit;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Reason;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Request;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Scope;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.IntFunction;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(10)
+class ResearchBudgetTest {
+    private static final Owner A = new Owner(new UUID(0, 1), "lab");
+    private static final Owner B = new Owner(new UUID(0, 2), "lab");
+    private static final Owner C = new Owner(new UUID(0, 3), "personal");
+    private static final Scope PAPER = Scope.paper("paper");
+    private static final Limits ROOM = limits(20, 100, 80);
+    private static final Usage DONE = new Usage(Outcome.COMPLETED, 100, 40);
+    private final TestClock clock = new TestClock();
+    private final ResearchBudget budget = new ResearchBudget(ROOM, List.of(), clock);
+
+    private static class TestClock extends Clock {
+        int minute;
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return Clock.fixed(instant(), zone); }
+        @Override public Instant instant() { return Instant.EPOCH.plus(Duration.ofMinutes(minute)); }
+    }
+
+    private static Limits limits(int parallel, int requests, int minutes) {
+        return new Limits(parallel, requests, Duration.ofMinutes(minutes));
+    }
+
+    private static Request request(Owner owner, String paper, int id) {
+        return new Request(owner, paper, "task", "request-" + id, 4, "reviewer", "chosen");
+    }
+
+    private static void denied(ResearchBudget budget, Request request, Reason reason, Scope scope) {
+        Denied failure = assertThrows(Denied.class, () -> budget.begin(request));
+        assertEquals(reason, failure.reason());
+        assertEquals(scope, failure.scope());
+    }
+
+    @Test
+    void activeTimeUnionsParallelRequestsAndSkipsIdleTime() throws Exception {
+        budget.bind("paper", A);
+        budget.limit(PAPER, limits(3, 10, 14));
+        Permit first = budget.begin(request(A, "paper", 1));
+        clock.minute = 4;
+        Permit second = budget.begin(request(A, "paper", 2));
+        assertEquals(Duration.ofMinutes(10), second.remaining());
+        clock.minute = 10;
+        assertTrue(first.finish(DONE));
+        assertEquals(Duration.ZERO, first.remaining());
+        clock.minute = 14;
+        assertEquals(Duration.ZERO, second.remaining());
+        denied(budget, request(A, "paper", 3), Reason.TIME, PAPER);
+        second.finish(new Usage(Outcome.FAILED, 10, -1));
+        clock.minute = 90;
+        var summary = budget.summary(PAPER);
+        assertEquals(Duration.ofMinutes(14), summary.activeTime());
+        assertEquals(2, summary.requests());
+        assertEquals(1, summary.failed());
+        assertEquals(110, summary.inputTokens());
+        assertEquals(40, summary.outputTokens());
+        assertEquals(0, summary.missingInputs());
+        assertEquals(1, summary.missingOutputs());
+        var restored = new ResearchBudget(ROOM, budget.checkpoint().reversed(), clock);
+        assertEquals(summary, restored.summary(PAPER));
+    }
+
+    @Test
+    void tighterLimitsBlockDispatchButLeaveRunningWorkersIntact() throws Exception {
+        budget.bind("paper", A);
+        budget.bind("another", B);
+        Permit current = budget.begin(request(A, "paper", 1));
+        budget.limit(Scope.ROOM, limits(1, 20, 30));
+        budget.limit(Scope.workspace("lab"), limits(2, 4, 5));
+        budget.limit(Scope.registration(A.registration()), limits(1, 1, 4));
+        clock.minute = 2;
+        assertEquals(Duration.ofMinutes(2), current.remaining());
+        denied(budget, request(B, "another", 2), Reason.CONCURRENCY, Scope.ROOM);
+        budget.limit(Scope.ROOM, ROOM);
+        denied(budget, request(A, "paper", 2), Reason.CONCURRENCY, Scope.registration(A.registration()));
+        assertTrue(current.finish(DONE));
+        denied(budget, request(A, "paper", 2), Reason.REQUESTS, Scope.registration(A.registration()));
+        Permit next = budget.begin(request(B, "another", 2));
+        assertEquals(Duration.ofMinutes(3), next.remaining());
+        clock.minute = 5;
+        next.finish(DONE);
+        denied(budget, request(B, "another", 3), Reason.TIME, Scope.workspace("lab"));
+        assertEquals(2, budget.summary(Scope.ROOM).requests());
+    }
+
+    @Test
+    void overlappingAccountsShareWorkspaceLimitsAcrossRestart() throws Exception {
+        var lab = Scope.workspace("lab");
+        budget.limit(lab, limits(2, 3, 20));
+        budget.bind("paper", A);
+        budget.bind("review", B);
+        var first = budget.begin(request(A, "paper", 1));
+        clock.minute = 2;
+        var nested = budget.begin(request(B, "review", 2));
+        denied(budget, request(B, "review", 3), Reason.CONCURRENCY, lab);
+        clock.minute = 3;
+        nested.finish(DONE);
+        clock.minute = 5;
+        first.finish(DONE);
+        clock.minute = 30;
+        var third = budget.begin(request(B, "review", 3));
+        clock.minute = 32;
+        third.finish(DONE);
+
+        var restored = new ResearchBudget(ROOM, budget.checkpoint(), clock);
+        restored.bind("paper", A);
+        restored.limit(lab, limits(2, 3, 20));
+        assertEquals(Duration.ofMinutes(7), restored.summary(lab).activeTime());
+        assertEquals(budget.summary(lab), restored.summary(lab));
+        denied(restored, request(A, "paper", 4), Reason.REQUESTS, lab);
+    }
+
+    @Test
+    void noAutomaticOwnerChangeAtLimitAndMigrationKeepsPaperUsage() throws Exception {
+        Request original = request(A, "paper", 1);
+        denied(budget, original, Reason.OWNER, PAPER);
+        budget.bind("paper", A);
+        budget.limit(PAPER, limits(3, 1, 10));
+        Permit open = budget.begin(original);
+        assertThrows(IllegalStateException.class, () -> budget.bind("paper", B));
+        open.finish(new Usage(Outcome.REJECTED, -1, -1));
+        denied(budget, request(B, "paper", 2), Reason.OWNER, PAPER);
+        denied(budget, request(A, "paper", 2), Reason.REQUESTS, PAPER);
+        budget.bind("paper", B);
+        denied(budget, request(B, "paper", 2), Reason.REQUESTS, PAPER);
+        budget.limit(PAPER, limits(3, 2, 10));
+        assertTrue(budget.begin(request(B, "paper", 1)).finish(DONE));
+        assertEquals(1, budget.summary(Scope.registration(A.registration())).failed());
+        assertEquals(1, budget.summary(Scope.registration(B.registration())).requests());
+        assertEquals(2, budget.summary(PAPER).requests());
+    }
+
+    @Test
+    void checkpointRetainsUnresolvedIdsButNoSlotOrDowntime() throws Exception {
+        Request first = request(A, "paper", 1);
+        budget.bind("paper", A);
+        var open = budget.begin(first);
+        clock.minute = 4;
+        var checkpoint = budget.checkpoint();
+        assertEquals(1, budget.summary(PAPER).concurrent());
+        open.close();
+        clock.minute = 30;
+        var restored = new ResearchBudget(ROOM, List.of(checkpoint.getFirst(), checkpoint.getFirst()), clock);
+        restored.bind("paper", A);
+        denied(restored, first, Reason.DUPLICATE, Scope.registration(A.registration()));
+        assertEquals(0, restored.summary(PAPER).concurrent());
+        assertEquals(1, restored.summary(PAPER).unresolved());
+        assertEquals(Duration.ofMinutes(4), restored.summary(PAPER).activeTime());
+        assertFalse(restored.settle(request(A, "other", 1), DONE));
+        assertTrue(restored.settle(first, DONE));
+        assertFalse(restored.settle(first, DONE));
+        assertEquals(0, restored.summary(PAPER).unresolved());
+        assertEquals(100, restored.summary(PAPER).inputTokens());
+        assertEquals(1, restored.summary(PAPER).requests());
+    }
+
+    @Test
+    void concurrentPapersShareWorkspaceWithoutChargingOtherRegistrations() throws Exception {
+        budget.limit(Scope.workspace("lab"), limits(3, 10, 5));
+        budget.limit(Scope.registration(A.registration()), limits(1, 10, 5));
+        budget.limit(Scope.registration(B.registration()), limits(2, 10, 5));
+        budget.limit(Scope.registration(C.registration()), limits(2, 10, 5));
+        for (int i = 0; i < 60; i++) {
+            budget.bind("p" + i, List.of(A, B, C).get(i % 3));
+        }
+        List<Permit> permits = concurrently(60, i -> () -> {
+            try {
+                return budget.begin(request(List.of(A, B, C).get(i % 3), "p" + i, i));
+            } catch (Denied full) {
+                assertEquals(Reason.CONCURRENCY, full.reason());
+                return null;
+            }
+        });
+        assertEquals(3, budget.summary(Scope.workspace("lab")).concurrent());
+        assertEquals(2, budget.summary(Scope.workspace("personal")).concurrent());
+        assertEquals(1, budget.summary(Scope.registration(A.registration())).requests());
+        assertEquals(5, budget.summary(Scope.ROOM).requests());
+        permits.forEach(Permit::close);
+        assertEquals(0, budget.summary(Scope.ROOM).concurrent());
+        assertEquals(5, budget.summary(Scope.ROOM).unresolved());
+    }
+
+    @Test
+    void simultaneousDuplicateDispatchAndReceiptsCountOnce() throws Exception {
+        budget.bind("paper", A);
+        Request same = request(A, "paper", 1);
+        List<Permit> permits = concurrently(32, i -> () -> {
+            try {
+                return budget.begin(same);
+            } catch (Denied duplicate) {
+                assertEquals(Reason.DUPLICATE, duplicate.reason());
+                return null;
+            }
+        });
+        assertEquals(1, permits.size());
+        List<Boolean> recorded = concurrently(32, i -> () -> permits.getFirst().finish(DONE));
+        assertEquals(1, recorded.stream().filter(Boolean::booleanValue).count());
+        permits.getFirst().close();
+        assertEquals(1, budget.checkpoint().size());
+        assertEquals(100, budget.summary(Scope.ROOM).inputTokens());
+        assertEquals(0, budget.summary(Scope.ROOM).concurrent());
+    }
+
+    private static <T> List<T> concurrently(int count, IntFunction<Callable<T>> action) throws Exception {
+        var ready = new CountDownLatch(count);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var futures = new ArrayList<Future<T>>();
+            for (int i = 0; i < count; i++) {
+                Callable<T> work = action.apply(i);
+                futures.add(executor.submit(() -> {
+                    ready.countDown();
+                    ready.await();
+                    return work.call();
+                }));
+            }
+            var results = new ArrayList<T>();
+            for (var future : futures) {
+                T value = future.get();
+                if (value != null) {
+                    results.add(value);
+                }
+            }
+            return results;
+        }
+    }
+}
