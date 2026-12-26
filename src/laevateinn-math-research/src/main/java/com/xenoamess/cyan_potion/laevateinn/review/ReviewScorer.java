@@ -1,0 +1,139 @@
+package com.xenoamess.cyan_potion.laevateinn.review;
+
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.StringJoiner;
+
+/** Step 5 score verification only. Never infers independence, evidence quality or workflow completion. */
+public final class ReviewScorer {
+    private final Path root;
+    private final RuleLoader rules;
+
+    /** Use the bundled public package, never a paper directory or a private script path. */
+    public ReviewScorer(Path publicRules) {
+        root = publicRules.toAbsolutePath().normalize();
+        rules = new RuleLoader(root);
+    }
+
+    /**
+     * Raw scores from a separately recorded review. A missing key or null is unscored.
+     * A null applicable set selects all foundation dimensions. The evidence basis identifies
+     * the shared external comparison baseline, independently of the manuscript revision.
+     */
+    public record Input(String paperId, String revision, String reviewId, String evidenceBasis,
+                        Map<String, BigDecimal> foundation, Map<String, BigDecimal> verifiedContribution,
+                        Set<String> applicable) {
+        public Input {
+            paperId = paperId.strip();
+            revision = revision.strip();
+            reviewId = reviewId.strip();
+            if (paperId.isBlank() || revision.isBlank() || reviewId.isBlank()) {
+                throw new IllegalArgumentException("须指定论文、受审版本和审稿记录编号");
+            }
+            foundation = Collections.unmodifiableMap(new LinkedHashMap<>(foundation));
+            verifiedContribution = Collections.unmodifiableMap(new LinkedHashMap<>(verifiedContribution));
+            applicable = applicable == null ? null : Set.copyOf(applicable);
+        }
+    }
+
+    /** One raw or composite score. Both numbers are null when the tool reports a gap. */
+    public record Score(String source, String key, String label, BigDecimal exact, BigDecimal display) {
+        private String value() {
+            if (exact == null) {
+                return "未评分";
+            }
+            return display.toString() + (exact.compareTo(display) == 0
+                    ? "" : "（精确值 " + exact + "）");
+        }
+    }
+
+    /** Frozen output for the current review, including raw sources and the matching rules snapshot. */
+    public record Result(Input input, String rulesDigest, String policyDigest, String toolDigest,
+                         List<Score> scores, List<String> missing, List<String> differences, boolean sameScores) {
+        public Result {
+            scores = List.copyOf(scores);
+            missing = List.copyOf(missing);
+            differences = List.copyOf(differences);
+        }
+
+        /** Human-readable score report. It cannot stand in for a StepReport receipt. */
+        public String summary() {
+            var lines = new StringJoiner("\n");
+            scores.forEach(score -> lines.add(score.label + "  " + score.value()));
+            missing.forEach(item -> lines.add("待补 · " + item));
+            differences.forEach(item -> lines.add("对照 · " + item));
+            lines.add(sameScores ? "两轮原分与精确综合分一致" : "尚未确认两轮同口径评分一致");
+            return lines.add("仍需独立核验审稿记录、改进意见和改动补验。").toString();
+        }
+    }
+
+    /**
+     * Run the audited Python scorer. Supply only the immediately preceding review, or null.
+     * A changed rubric requires an explicit reassessment of the earlier frozen manuscript.
+     */
+    public Result evaluate(Input current, Result previous) throws IOException {
+        var snapshot = rules.snapshot(5, RuleLoader.Role.INDEPENDENT);
+        var differences = new ArrayList<String>();
+        if (previous == null) {
+            differences.add("缺少上一轮审稿");
+        } else if (!previous.input.paperId.equals(current.paperId)) {
+            differences.add("上一轮属于另一篇论文");
+        } else if (previous.input.reviewId.equals(current.reviewId)) {
+            differences.add("重复的审稿记录不能充当两轮");
+        } else if (!snapshot.digest().equals(previous.rulesDigest)) {
+            differences.add("第 5 步规范已变更，须按新口径复评上一冻结稿");
+        }
+        Input prior = differences.isEmpty() ? previous.input : null;
+        var output = ReviewTool.run(root, snapshot, current, prior);
+        var missing = new ArrayList<String>();
+        if (current.evidenceBasis == null || current.evidenceBasis.isBlank()) {
+            missing.add("共同证据基准");
+        }
+        for (var score : output.scores()) {
+            if (score.exact == null) {
+                missing.add(score.label);
+            }
+        }
+        if (prior != null && !output.sameScores()) {
+            if (prior.evidenceBasis == null || prior.evidenceBasis.isBlank()) {
+                differences.add("上轮未提供证据基准");
+            } else if (!prior.evidenceBasis.equals(current.evidenceBasis)) {
+                differences.add("证据基准不同");
+            }
+            compare(previous.scores, output.scores(), differences);
+        }
+        return new Result(current, snapshot.digest(), snapshot.hashes().get(ReviewTool.POLICY),
+                snapshot.hashes().get(ReviewTool.SCRIPT), output.scores(), missing, differences, output.sameScores());
+    }
+
+    /** Verify the caller's current frozen manuscript identity and re-read all step 5 dependencies. */
+    public boolean isCurrent(Result report, String paperId, String revision) throws IOException {
+        return report.input.paperId.equals(paperId) && report.input.revision.equals(revision)
+                && report.rulesDigest.equals(rules.snapshot(5, RuleLoader.Role.INDEPENDENT).digest());
+    }
+
+    private static void compare(List<Score> previous, List<Score> current, List<String> differences) {
+        Map<String, Score> remaining = new LinkedHashMap<>();
+        previous.forEach(s -> remaining.put(s.source + "." + s.key, s));
+        for (var now : current) {
+            var old = remaining.remove(now.source + "." + now.key);
+            if (old == null) {
+                differences.add("本轮新增适用维度 · " + now.label);
+            } else if (old.exact == null && now.exact == null) {
+                differences.add("两轮均未评分 · " + now.label);
+            } else if (old.exact == null || now.exact == null || old.exact.compareTo(now.exact) != 0) {
+                differences.add(now.label + "  " + old.value() + " → " + now.value());
+            }
+        }
+        remaining.values().forEach(s -> differences.add("本轮不再适用 · " + s.label));
+    }
+}
