@@ -1,0 +1,168 @@
+package com.xenoamess.cyan_potion.laevateinn.bibdesk;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
+
+/** Parses literal metadata only. No resolution of files, strings, TeX commands or remote identifiers. */
+final class BibText {
+    private static final Set<String> FIELDS = Set.of("title", "author", "editor", "year", "date", "doi",
+            "journal", "journaltitle", "publisher", "booktitle", "volume", "number", "pages", "edition",
+            "series", "school", "institution", "eprint", "archiveprefix", "isbn", "issn");
+    private static final Pattern UNSAFE = Pattern.compile(
+            "(?i)(?:[a-z]:[/\\\\]|\\\\\\\\|(?:^|\\s)/(?:home|users|mnt|tmp|var|private)/|file:|://"
+                    + "|bearer\\s+|sk-[a-z0-9_-]{12,}|(?:token|password|api[_-]?key)\\s*[:=]"
+                    + "|\\\\(?:input|include|write|read|open|catcode|csname|def|special|usepackage))");
+    private static final Pattern DOI_PREFIX = Pattern.compile("(?i)^(?:https?://(?:dx\\.)?doi\\.org/|doi:\\s*)");
+
+    record Signature(String type, Map<String, String> fields) {}
+
+    record Work(String type, String key, Map<String, String> fields) {
+        Signature identity() {
+            String doi = fields.get("doi");
+            return doi != null ? new Signature("doi", Map.of("doi", doi)) : new Signature(type, fields);
+        }
+
+        String bib() {
+            var text = new StringBuilder("@").append(type).append('{').append(key);
+            fields.forEach((name, value) -> text.append(",\n  ").append(name).append(" = {").append(value).append('}'));
+            return text.append("\n}").toString();
+        }
+    }
+
+    static final class Invalid extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+
+        Invalid(String message) {
+            super(message);
+        }
+    }
+
+    private final String input;
+    private int i;
+
+    BibText(String input) {
+        this.input = input;
+    }
+
+    static boolean validKey(String key) {
+        return key.matches("[A-Za-z0-9][A-Za-z0-9._:+-]{0,95}") && !UNSAFE.matcher(key).find();
+    }
+
+    List<Work> parse() {
+        var works = new ArrayList<Work>();
+        skip();
+        while (i < input.length()) {
+            if (works.size() == 10_000) throw new Invalid("最多可收录 10000 条书目。");
+            require('@');
+            String type = word();
+            if (!type.matches("[a-z][a-z0-9-]{0,39}") || Set.of("preamble", "string", "comment").contains(type)) {
+                throw new Invalid("仅支持独立的 BibTeX 条目，请移除宏及前言。");
+            }
+            char close;
+            if (take('{')) close = '}';
+            else {
+                require('(');
+                close = ')';
+            }
+            skip();
+            int start = i;
+            while (i < input.length() && current() != ',' && !Character.isWhitespace(current())) i++;
+            String key = input.substring(start, i);
+            if (!validKey(key)) throw new Invalid("请使用不超过 96 位的英文数字键，可含点、下划线、冒号及加减号。");
+            require(',');
+            var fields = new TreeMap<String, String>();
+            while (!take(close)) {
+                String field = word();
+                require('=');
+                String value = value(FIELDS.contains(field));
+                if (FIELDS.contains(field) && !value.isEmpty()) {
+                    if (field.equals("doi")) {
+                        value = DOI_PREFIX.matcher(value).replaceFirst("").toLowerCase(Locale.ROOT);
+                        if (!value.matches("10\\.[0-9]{4,9}/[^\\s?#{}]+")) throw new Invalid("请核对 DOI 字段格式。");
+                    }
+                    if (value.length() > 2048 || UNSAFE.matcher(value).find()) {
+                        throw new Invalid("字段过长或疑似含本机路径、凭据、命令。请只保留公开书目信息。");
+                    }
+                    if (fields.put(field, value) != null) throw new Invalid("同一条目含重复字段，请先核对。");
+                }
+                if (!take(',')) {
+                    require(close);
+                    break;
+                }
+            }
+            if (!fields.containsKey("title")) throw new Invalid("每条文献须提供非空 title 字段。");
+            works.add(new Work(type, key, java.util.Collections.unmodifiableMap(fields)));
+            skip();
+        }
+        return works;
+    }
+
+    private String word() {
+        skip();
+        int start = i;
+        while (Character.isLetterOrDigit(current()) || current() == '_' || current() == '-') i++;
+        if (i == start) throw syntax();
+        return input.substring(start, i).toLowerCase(Locale.ROOT);
+    }
+
+    private String value(boolean retained) {
+        skip();
+        char opening = current();
+        if (opening != '{' && opening != '"') {
+            String token = word();
+            if (retained && !token.matches("[0-9]+")) throw new Invalid("请展开字符串宏，使用花括号或双引号包住字段。");
+            return token;
+        }
+        int start = ++i;
+        int depth = 0;
+        while (i < input.length()) {
+            char c = input.charAt(i++);
+            if (c == '\\') {
+                if (i == input.length()) throw syntax();
+                i++;
+            } else if (depth == 0 && c == (opening == '{' ? '}' : '"')) {
+                String value = input.substring(start, i - 1).strip().replaceAll("\\s+", " ");
+                if (retained && value.codePoints().anyMatch(ch -> Character.isISOControl(ch)
+                        || Character.getType(ch) == Character.FORMAT || Character.getType(ch) == Character.SURROGATE)) {
+                    throw syntax();
+                }
+                return value;
+            } else if (c == '{') depth++;
+            else if (c == '}' && --depth < 0) throw syntax();
+        }
+        throw syntax();
+    }
+
+    private char current() {
+        return i == input.length() ? 0 : input.charAt(i);
+    }
+
+    private void skip() {
+        while (i < input.length()) {
+            if (Character.isWhitespace(current())) i++;
+            else if (current() == '%') {
+                while (i < input.length() && current() != '\n' && current() != '\r') i++;
+            } else return;
+        }
+    }
+
+    private boolean take(char c) {
+        skip();
+        if (current() != c) return false;
+        i++;
+        return true;
+    }
+
+    private void require(char c) {
+        if (!take(c)) throw syntax();
+    }
+
+    private Invalid syntax() {
+        return new Invalid("第 " + (i + 1) + " 个字符附近的 BibTeX 格式无法识别。请检查括号、引号及字段分隔符。");
+    }
+}
