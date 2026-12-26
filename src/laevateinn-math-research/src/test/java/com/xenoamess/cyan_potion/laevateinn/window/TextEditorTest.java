@@ -3,8 +3,10 @@ package com.xenoamess.cyan_potion.laevateinn.window;
 import java.awt.EventQueue;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.ActionEvent;
+import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import javax.swing.JButton;
+import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
@@ -69,6 +71,61 @@ final class TextEditorTest {
             assertEquals(JOptionPane.OK_OPTION, prompt.getValue());
             assertEquals("  本次仅发送这一行。  ", text.getText());
         });
+    }
+
+    @Test void longFormStartsAtInstructionsAndReportsActualLineAcrossWrappedRows() throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            String form = "保留首行\n" + "评分依据与复核说明".repeat(60) + "\n" + "意见=\n".repeat(80);
+            var text = new JTextArea(form);
+            text.setCaretPosition(form.length());
+            var prompt = TextEditor.prompt(text);
+            assertEquals(0, text.getCaretPosition());
+            assertTrue(text.getRows() > 12 && text.getRows() < text.getLineCount());
+            Object[] labels = (Object[]) prompt.getMessage();
+            assertTrue(((JLabel) labels[1]).getText().contains("Ctrl+Enter"));
+            var position = (JLabel) labels[2];
+            assertEquals("第 1 行，共 83 行", position.getText());
+            text.setCaretPosition(form.indexOf("意见="));
+            assertEquals("第 3 行，共 83 行", position.getText());
+            text.setCaretPosition(form.length());
+            shortcut(text, 0);
+            assertEquals(form + "\n", text.getText());
+            assertEquals("第 84 行，共 84 行", position.getText());
+            assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+            shortcut(text, InputEvent.CTRL_DOWN_MASK);
+            assertEquals(JOptionPane.OK_OPTION, prompt.getValue());
+            assertEquals(form + "\n", text.getText());
+        });
+    }
+
+    @Test void shortcutHonoursDisabledConfirmationAndSelectsInvalidInputWithoutLosingTheForm() throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            var text = new JTextArea();
+            var prompt = TextEditor.prompt(text);
+            var hint = (JLabel) ((Object[]) prompt.getMessage())[1];
+            shortcut(text, InputEvent.CTRL_DOWN_MASK);
+            assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+            text.setText("  \n\t");
+            shortcut(text, InputEvent.CTRL_DOWN_MASK);
+            assertTrue(hint.getText().contains("空白"));
+            assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+            String first = "定理 𝑥\n" + "定位依据\n".repeat(50);
+            text.setText(first + "复核\u001b结果");
+            shortcut(text, InputEvent.CTRL_DOWN_MASK);
+            assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+            assertTrue(hint.getText().contains("第 52 行"));
+            assertEquals("\u001b", text.getSelectedText());
+            text.replaceSelection("的");
+            assertTrue(hint.getText().contains("Ctrl+Enter"));
+            shortcut(text, InputEvent.CTRL_DOWN_MASK);
+            assertEquals(JOptionPane.OK_OPTION, prompt.getValue());
+            assertEquals(first + "复核的结果", text.getText());
+        });
+    }
+
+    private static void shortcut(JTextArea text, int modifiers) {
+        Object key = text.getInputMap().get(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, modifiers));
+        text.getActionMap().get(key).actionPerformed(new ActionEvent(text, ActionEvent.ACTION_PERFORMED, ""));
     }
 
     @Test void clearingExistingPreferencesRequiresExplicitConfirmation() throws Exception {

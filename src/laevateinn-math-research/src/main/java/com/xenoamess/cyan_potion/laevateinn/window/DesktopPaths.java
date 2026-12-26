@@ -34,8 +34,7 @@ public final class DesktopPaths implements AutoCloseable {
         if (run == null || run.getParent() == null || !below(game, run) || !below(player, run)
                 || game.startsWith(descriptor) || player.startsWith(descriptor)
                 || game.startsWith(player) || player.startsWith(game)
-                || game.startsWith(absolute(DEFAULT_HOME)) || player.startsWith(absolute(DEFAULT_HOME))
-                || game.startsWith(absolute(defaultProfile())) || player.startsWith(absolute(defaultProfile()))) {
+                || usesDesktopDefaults(game) || usesDesktopDefaults(player)) {
             throw new IllegalArgumentException("Use separate game and profile folders inside the session directory");
         }
     }
@@ -102,7 +101,8 @@ public final class DesktopPaths implements AutoCloseable {
         if (!collection.isAbsolute()) throw new IOException("论文目录需要绝对路径。");
         Path shelf = absolute(collection);
         if (run != null) {
-            if (!below(shelf, run) || shelf.startsWith(player) || player.startsWith(shelf)) {
+            if (!below(shelf, run) || shelf.startsWith(player) || player.startsWith(shelf)
+                    || usesDesktopDefaults(shelf)) {
                 throw new IOException("自动化会话只能使用独立测试目录中的论文库。");
             }
             unredirected(shelf);
@@ -120,6 +120,11 @@ public final class DesktopPaths implements AutoCloseable {
     private static boolean reserved(Path base, Path path) {
         return path.startsWith(base.resolve("src")) || path.startsWith(base.resolve("target"))
                 || path.startsWith(base.resolve("math_research_public"));
+    }
+
+    // A descriptor's parent can also contain the normal desktop installation or player profile.
+    private static boolean usesDesktopDefaults(Path path) {
+        return path.startsWith(absolute(DEFAULT_HOME)) || path.startsWith(absolute(defaultProfile()));
     }
 
     private static boolean below(Path path, Path parent) {

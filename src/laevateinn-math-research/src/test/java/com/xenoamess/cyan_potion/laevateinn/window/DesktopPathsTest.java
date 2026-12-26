@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.window;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,6 +47,28 @@ final class DesktopPathsTest {
         }
         DesktopPaths.checkCollection(home, profile, outside);
         assertFalse(Files.exists(run.resolve("papers")));
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void automationCannotReopenTheDefaultPlayersShelfUnderTheSameParent() throws IOException {
+        Path game = root.resolve("demo");
+        Path profile = Files.createDirectory(root.resolve("profile"));
+        Path descriptor = root.resolve("session.json");
+        Path settings = profile.resolve("collection.txt");
+        Path personal = Files.createDirectories(root.resolve(".laevateinn/papers"));
+        String original = System.setProperty("user.home", root.toString());
+        try {
+            Files.writeString(settings, personal.toString());
+            assertThrows(IOException.class, () -> DesktopPaths.open(game, profile, descriptor));
+            Files.writeString(settings, root.resolve("demo-papers").toString());
+            try (var _ = DesktopPaths.open(game, profile, descriptor)) {
+                assertThrows(IOException.class, () -> DesktopPaths.checkCollection(game, profile, personal));
+            }
+            DesktopPaths.checkCollection(game, profile, personal);
+        } finally {
+            System.setProperty("user.home", original);
+        }
     }
 
     @Test void playerDataCannotBecomePackagedResources() throws IOException {

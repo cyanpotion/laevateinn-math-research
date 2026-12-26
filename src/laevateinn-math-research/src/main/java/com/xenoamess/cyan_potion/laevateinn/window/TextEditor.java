@@ -1,13 +1,23 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
 import java.awt.EventQueue;
+import java.awt.FlowLayout;
+import java.awt.GraphicsEnvironment;
+import java.awt.event.ActionEvent;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.util.function.Consumer;
+import javax.swing.AbstractAction;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
+import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
+import javax.swing.JTextField;
+import javax.swing.KeyStroke;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
@@ -56,6 +66,9 @@ public final class TextEditor implements AutoCloseable {
         dialog = pane.createDialog(null, title);
         try {
             dialog.setResizable(true);
+            var bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+            dialog.setSize(Math.min(dialog.getWidth(), bounds.width), Math.min(dialog.getHeight(), bounds.height));
+            dialog.setLocationRelativeTo(null);
             dialog.getRootPane().setDefaultButton(null);
             dialog.setVisible(true);
             return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue()) ? text.getText() : null;
@@ -66,14 +79,26 @@ public final class TextEditor implements AutoCloseable {
     }
 
     static JOptionPane prompt(JTextArea text) {
+        // Start at the binding and instructions even when the initial sheet spans many screens.
+        text.setRows(Math.clamp(text.getLineCount() + 1, 12, 22));
+        text.setCaretPosition(0);
         text.setLineWrap(true);
         text.setWrapStyleWord(true);
         text.setFont(text.getFont().deriveFont(17f));
-        String guidance = "Enter 换行，Esc 取消。请核对完整内容后再确认。";
+        String guidance = "Enter 换行，Ctrl+Enter 确认，Esc 取消。请核对全文。";
         var hint = new JLabel(guidance);
+        var position = new JLabel();
+        var skipHeader = new JCheckBox("行号略过首行");
+        Runnable refreshPosition = () -> updatePosition(text, position, skipHeader.isSelected());
+        refreshPosition.run();
+        text.addCaretListener(event -> refreshPosition.run());
+        skipHeader.addItemListener(event -> refreshPosition.run());
+        var controls = new JPanel(new FlowLayout(FlowLayout.LEADING, 5, 0));
+        new EditorHistory(text, controls);
+        addLineJump(text, controls, skipHeader, hint, guidance);
         var confirm = new JButton("确认");
         var cancel = new JButton("取消");
-        var pane = new JOptionPane(new Object[]{new JScrollPane(text), hint}, JOptionPane.PLAIN_MESSAGE,
+        var pane = new JOptionPane(new Object[]{new JScrollPane(text), hint, position, controls}, JOptionPane.PLAIN_MESSAGE,
                 JOptionPane.OK_CANCEL_OPTION, null, new Object[]{confirm, cancel}, null) {
             @Override public void selectInitialValue() {
                 // JOptionPane otherwise takes focus back for its first button on window activation.
@@ -89,6 +114,7 @@ public final class TextEditor implements AutoCloseable {
                 confirm.setText(empty && canClear ? "确认清空" : "确认");
                 confirm.setEnabled(!empty || canClear);
                 hint.setText(guidance);
+                refreshPosition.run();
             }
 
             @Override public void insertUpdate(DocumentEvent e) { update(); }
@@ -97,21 +123,90 @@ public final class TextEditor implements AutoCloseable {
         });
         confirm.addActionListener(event -> {
             String value = text.getText();
-            if (value.indexOf(0) >= 0 || value.codePoints().anyMatch(cp -> Character.getType(cp) == Character.SURROGATE)) {
-                hint.setText("内容中有无效字符，请检查粘贴的文字。");
-                text.requestFocusInWindow();
-                return;
+            boolean blank = !value.isEmpty();
+            for (int offset = 0; offset < value.length();) {
+                int cp = value.codePointAt(offset);
+                if (Character.getType(cp) == Character.SURROGATE
+                        || Character.isISOControl(cp) && cp != '\t' && cp != '\n' && cp != '\r') {
+                    int line = text.getDocument().getDefaultRootElement().getElementIndex(offset) + 1;
+                    hint.setText("第 " + line + " 行有无效字符。请替换选中的字符，再确认。");
+                    text.requestFocusInWindow();
+                    text.select(offset, offset + 1);
+                    return;
+                }
+                blank &= Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+                        || Character.getType(cp) == Character.FORMAT;
+                offset += Character.charCount(cp);
             }
-            if (!value.isEmpty() && value.codePoints().allMatch(cp -> Character.isWhitespace(cp)
-                    || Character.isSpaceChar(cp) || Character.getType(cp) == Character.FORMAT)) {
+            if (blank) {
                 hint.setText("内容只有空白，请补充文字或取消。");
                 text.requestFocusInWindow();
                 return;
             }
             pane.setValue(JOptionPane.OK_OPTION);
         });
+        bind(text, KeyEvent.VK_ENTER, InputEvent.CTRL_DOWN_MASK, confirm);
         cancel.addActionListener(event -> pane.setValue(JOptionPane.CANCEL_OPTION));
         return pane;
+    }
+
+    static void bind(JTextArea text, int key, int modifiers, JButton button) {
+        var stroke = KeyStroke.getKeyStroke(key, modifiers);
+        text.getInputMap().put(stroke, stroke);
+        text.getActionMap().put(stroke, new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) {
+                if (button.isEnabled()) button.doClick(0);
+            }
+        });
+    }
+
+    private static void addLineJump(JTextArea text, JPanel controls, JCheckBox skipHeader,
+                                    JLabel hint, String guidance) {
+        var number = new JTextField(6);
+        var label = new JLabel("行号 Ctrl+G");
+        label.setLabelFor(number);
+        var go = new JButton("跳转");
+        controls.add(label);
+        controls.add(number);
+        controls.add(go);
+        controls.add(skipHeader);
+        var focus = KeyStroke.getKeyStroke(KeyEvent.VK_G, InputEvent.CTRL_DOWN_MASK);
+        text.getInputMap().put(focus, focus);
+        text.getActionMap().put(focus, new AbstractAction() {
+            @Override public void actionPerformed(ActionEvent event) {
+                number.requestFocusInWindow();
+                number.selectAll();
+            }
+        });
+        number.addActionListener(event -> go.doClick(0));
+        go.addActionListener(event -> {
+            var lines = text.getDocument().getDefaultRootElement();
+            int first = skipHeader.isSelected() ? 1 : 0;
+            int count = lines.getElementCount() - first;
+            int line;
+            try {
+                line = Integer.parseInt(number.getText().strip());
+            } catch (NumberFormatException invalid) {
+                line = 0;
+            }
+            if (line < 1 || line > count) {
+                hint.setText(count == 0 ? "首行下方暂无内容。" : "请输入 1 至 " + count + " 的行号。");
+                number.requestFocusInWindow();
+                number.selectAll();
+                return;
+            }
+            hint.setText(guidance);
+            text.requestFocusInWindow();
+            text.setCaretPosition(lines.getElement(line - 1 + first).getStartOffset());
+        });
+    }
+
+    private static void updatePosition(JTextArea text, JLabel label, boolean skipHeader) {
+        var lines = text.getDocument().getDefaultRootElement();
+        int index = lines.getElementIndex(text.getCaretPosition());
+        String value = "第 " + (index + 1) + " 行，共 " + lines.getElementCount() + " 行";
+        if (skipHeader) value += index == 0 ? "  ·  首行" : "  ·  正文第 " + index + " 行";
+        label.setText(value);
     }
 
     /** Dismisses a pending editor when the engine window closes. */
