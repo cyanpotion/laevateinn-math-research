@@ -246,8 +246,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 var latest = current.review();
                 return prior != null && latest != null && event.attempt != null
                         && event.attempt.rulesVersion.equals(pending.rulesVersion)
-                        && !prior.source().equals(latest.source())
-                        && !prior.location().equals(latest.location());
+                        && prior.independentOf(latest);
             }
         }
         return false;

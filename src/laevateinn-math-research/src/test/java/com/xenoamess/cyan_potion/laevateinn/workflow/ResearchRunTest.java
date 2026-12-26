@@ -74,6 +74,55 @@ class ResearchRunTest {
     }
 
     @Test
+    void equalReviewsCannotOverrideFreshConstructiveFeedback() {
+        var first = send(after(5, 8), assessed("首轮审稿完成", verified(5)));
+        var next = verified(5).stream().map(r -> r.check() == Check.REVIEW
+                ? new Receipt(Check.REVIEW, "v1", "fresh", "record-2") : r).toList();
+        for (String detail : List.of("但还有一条建设性的审稿意见。", "本轮仍有建设性意见。",
+                "但论文仍有提高空间。", "但有两条建设性建议。")) {
+            var response = new StepReport("v1", "复审完成，两轮分数一样，" + detail, Meaning.COMPLETE,
+                    "复审完成", List.of(), next);
+            var result = send(first, response);
+            assertEquals(Status.LIMIT, result.status(), detail);
+            assertTrue(result.gaps().stream().anyMatch(s -> s.contains("建设性")), detail);
+        }
+        assertEquals(6, send(first, assessed("两轮分数一样，不再有建设性的审稿意见，论文不再有提高空间。", next)).step());
+    }
+
+    @Test
+    void skippedReviewDoesNotEndCitationChecksOrAuthorizeAnOlderFinalEdition() throws Exception {
+        var skipped = reload(after(5, 10).skip());
+        var incomplete = new StepReport("v1", "引用已修复。本轮先到这里，独立盲核留到下一轮。",
+                Meaning.COMPLETE, "引用已修复", List.of(), verified(6));
+        var next = send(skipped, incomplete);
+        assertEquals(6, next.step());
+        assertEquals(Status.READY, next.status());
+        assertTrue(next.gaps().stream().anyMatch(s -> s.contains("盲核")));
+        for (int i = 1; i < 10; i++) next = send(next, incomplete);
+        assertEquals(Status.LIMIT, next.status());
+        next = reload(next.extend());
+        assertEquals(2, next.group());
+        assertEquals(0, next.used());
+        for (int i = 0; i < 9; i++) next = send(next, incomplete);
+        var ready = send(next, assessed("本版全量初核和独立盲核已完成。", verified(6)));
+        assertEquals(7, ready.step());
+        assertEquals(30, ready.total());
+        assertEquals(Set.of(5), ready.skipped());
+        var finalAttempt = ready.dispatch("v1", "rules-1");
+        var stale = reload(finalAttempt.finish(finalAttempt.pending().id(), "v2", assessed("已整理", verified(7))));
+        assertEquals(Action.QUARANTINE, stale.history().getLast().action());
+        assertEquals(Status.READY, stale.status());
+        var fresh = stale.dispatch("v2", "rules-1");
+        var evidence = verified(7).stream()
+                .map(r -> new Receipt(r.check(), "v2", r.source(), "v2/" + r.location())).toList();
+        var complete = new StepReport("v2", "已整理新版经验", Meaning.COMPLETE, "已整理新版经验", List.of(), evidence);
+        var done = fresh.finish(fresh.pending().id(), complete);
+        assertEquals(Status.SHELVED, done.status());
+        assertEquals(Set.of(5), done.skipped());
+        assertEquals(32, done.total());
+    }
+
+    @Test
     void optionalOfficialVerificationDoesNotMaskLocalShortfalls() {
         var run = ResearchRun.start("paper", 4, 1);
         String report = "本机两项已完成，尚未进行 Palomar 官方核验。";
@@ -98,7 +147,7 @@ class ResearchRunTest {
     @Test
     void copiedReviewSessionOrChangedRulesCannotCompleteAnAudit() {
         var first = send(ResearchRun.start("p", 5, 2), assessed("已完成", verified(5)));
-        for (String source : List.of("REVIEW", "fresh")) {
+        for (String source : List.of("REVIEW", "ＲＥＶＩＥＷ", "RE\u200bVIEW", "fresh")) {
             var receipts = StepReport.required(5).stream().map(c ->
                     new Receipt(c, "v1", c == Check.REVIEW ? source : c.name(), "second/" + c)).toList();
             var next = assessed("已完成", receipts);
@@ -141,6 +190,22 @@ class ResearchRunTest {
     }
 
     @Test
+    void citationAuditAcceptsExplicitZeroCountsOnlyWithTheOtherEvidencePresent() {
+        var ninth = after(6, 9);
+        String conclusion = "第六步已完成，";
+        for (String cleared : List.of(Check.ZERO_ERRORS.description() + "。", "待核项已全部清零。",
+                "待核项为 0。", "未披露二手转引、虚构文献及错误归属、未解决实质性引用错误三类均为零。")) {
+            assertEquals(7, send(ninth, assessed(conclusion + cleared, verified(6))).step(), cleared);
+        }
+        for (String remaining : List.of("待核项尚未清零。", "仍有待核项。", "待核项为 01。",
+                "待核项清零后即可结束。", "待核项清零，但仍有一条待核项。", "目标是待核项清零。")) {
+            assertEquals(Status.LIMIT, send(ninth, assessed(conclusion + remaining, verified(6))).status(), remaining);
+        }
+        var partial = verified(6).stream().filter(r -> r.check() != Check.ZERO_ERRORS).toList();
+        assertEquals(Status.LIMIT, send(ninth, assessed(conclusion + Check.ZERO_ERRORS.description(), partial)).status());
+    }
+
+    @Test
     void blindReviewRequiresDistinctSessionsAndReports() {
         var tables = new ArrayList<>(verified(6));
         var initial = tables.stream().filter(r -> r.check() == Check.INITIAL).findFirst().orElseThrow();
@@ -153,6 +218,26 @@ class ResearchRunTest {
             assertTrue(returned.gaps().stream().anyMatch(s -> s.contains("独立性")));
             tables.removeLast();
         }
+    }
+
+    @Test
+    void cosmeticChangesCannotTurnOneSessionOrTableIntoAnIndependentBlindReview() {
+        String uuid = "cf36ea92-cc5a-4bb9-9896-207191a57c44";
+        var evidence = new ArrayList<>(verified(6));
+        evidence.removeIf(r -> r.check() == Check.INITIAL || r.check() == Check.BLIND);
+        evidence.add(new Receipt(Check.INITIAL, "v1", uuid, "records/initial"));
+        for (var duplicate : List.of(
+                new Receipt(Check.BLIND, "v1", uuid + "\u00a0", "second"),
+                new Receipt(Check.BLIND, "v1", uuid.toUpperCase(java.util.Locale.ROOT), "second"),
+                new Receipt(Check.BLIND, "v1", "independent", "records/ｉnitial"),
+                new Receipt(Check.BLIND, "v1", "independent", "records/ini\u200btial"),
+                new Receipt(Check.BLIND, "v1", "independent", "\u200b"))) {
+            evidence.add(duplicate);
+            assertTrue(assessed("已完成", evidence).gaps(6).stream().anyMatch(s -> s.contains("独立性")));
+            evidence.removeLast();
+        }
+        evidence.add(new Receipt(Check.BLIND, "v1", "independent", "records/blind"));
+        assertTrue(assessed("已完成", evidence).gaps(6).isEmpty());
     }
 
     @Test

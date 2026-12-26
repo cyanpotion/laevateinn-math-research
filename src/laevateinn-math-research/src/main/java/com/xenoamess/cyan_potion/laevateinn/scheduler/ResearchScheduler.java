@@ -9,8 +9,10 @@ import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -117,6 +119,10 @@ public final class ResearchScheduler implements AutoCloseable {
 
     // Only live jobs are retained. Never hold this mutex across I/O or callbacks.
     private static final Map<Object, Job> CLAIMS = new HashMap<>();
+    // A different window may still have this ID behind another paper in its queue.
+    // Defer matching the actual workspace until the worker resolves its key off the UI thread.
+    private static final Map<String, Set<Job>> WAITING = new HashMap<>();
+    private static long sequence;
     private final Checkpoints checkpoints;
     private final Planner planner;
     private final ThreadPoolExecutor pool;
@@ -134,12 +140,15 @@ public final class ResearchScheduler implements AutoCloseable {
         final CompletableFuture<ResearchRun> completion = new CompletableFuture<>();
         Object key;
         boolean recheck;
-        long requests;
+        long requestedAt = ++sequence;
+        final Set<Object> withdrawnKeys = new HashSet<>();
         volatile boolean withdrawn;
 
-        void requestAgain() {
-            requests++;
+        void requestAgain(long request) {
+            if (request <= requestedAt) return;
+            requestedAt = request;
             recheck = true;
+            withdrawnKeys.clear();
             withdrawn = false;
         }
 
@@ -175,11 +184,12 @@ public final class ResearchScheduler implements AutoCloseable {
             var existing = scheduled.get(paperId);
             if (existing != null) {
                 // A manual decision can race with a turn which has just saved a parked state.
-                existing.requestAgain();
+                existing.requestAgain(++sequence);
                 return existing.completion.minimalCompletionStage();
             }
             var job = new Job();
             scheduled.put(paperId, job);
+            WAITING.computeIfAbsent(paperId, ignored -> new HashSet<>()).add(job);
             pool.execute(new Turn(this, paperId, job));
             return job.completion.minimalCompletionStage();
         }
@@ -189,31 +199,35 @@ public final class ResearchScheduler implements AutoCloseable {
     public ResearchRun change(String paperId, UnaryOperator<ResearchRun> action) throws IOException {
         // A second window may be editing the checkpoint of another scheduler's live job.
         // Resolving a paper's real path can touch disk, so do it outside the queue lock.
-        boolean checkOwner;
+        Object key;
+        boolean resolve;
+        long before;
         synchronized (CLAIMS) {
             if (closed) throw new IllegalStateException("调度器已关闭");
             var local = scheduled.get(paperId);
-            checkOwner = (local == null || local.key == null) && !CLAIMS.isEmpty();
+            key = local == null ? null : local.key;
+            resolve = key == null && (!CLAIMS.isEmpty() || WAITING.containsKey(paperId));
+            before = sequence;
         }
-        Object key = checkOwner ? checkpoints.key(paperId) : null;
-        Job job, owner;
-        long requests, ownerRequests;
-        synchronized (CLAIMS) {
-            if (closed) throw new IllegalStateException("调度器已关闭");
-            job = scheduled.get(paperId);
-            requests = job == null ? 0 : job.requests;
-            owner = key == null ? null : CLAIMS.get(key);
-            ownerRequests = owner == null ? 0 : owner.requests;
-        }
+        if (resolve) key = checkpoints.key(paperId);
+        if (closed) throw new IllegalStateException("调度器已关闭");
         var next = checkpoints.update(paperId, action);
         // A queued stop must not run later just because the player cleared the hold.
         // A fresh schedule during the write is a separate decision. Never detach it.
         if (next.status() == Status.PAUSED || next.status() == Status.STOPPED) {
+            Job job;
             synchronized (CLAIMS) {
                 // Let already sent work settle once. Clearing the hold on disk alone
                 // must not revive this request during preparation or after a reply.
-                if (owner != null && owner.requests == ownerRequests) owner.withdrawn = true;
-                if (job == null || job.requests != requests) return next;
+                if (key != null) {
+                    for (Job waiting : WAITING.getOrDefault(paperId, Set.of())) {
+                        if (waiting.requestedAt <= before) waiting.withdrawnKeys.add(key);
+                    }
+                    Job owner = CLAIMS.get(key);
+                    if (owner != null && owner.requestedAt <= before) owner.withdrawn = true;
+                }
+                job = scheduled.get(paperId);
+                if (job == null || job.requestedAt > before) return next;
                 job.withdrawn = true;
                 if (!detach(paperId, job)) return next;
             }
@@ -259,6 +273,8 @@ public final class ResearchScheduler implements AutoCloseable {
         var key = checkpoints.key(id);
         Job owner;
         synchronized (CLAIMS) {
+            if (job.withdrawnKeys.contains(key)) job.withdrawn = true;
+            leaveWaiting(id, job);
             // A worker may have dequeued its first turn just before shutdown. It may read
             // a snapshot, but must not join or wake a newly opened scheduler's worker.
             if (closed) return true;
@@ -268,7 +284,7 @@ public final class ResearchScheduler implements AutoCloseable {
                 return true;
             }
             // Join without holding a worker or mistaking the live reservation for a crash.
-            if (!job.withdrawn) owner.requestAgain();
+            if (!job.withdrawn) owner.requestAgain(job.requestedAt);
             scheduled.remove(id);
         }
         owner.completion.whenComplete(job::complete);
@@ -300,7 +316,14 @@ public final class ResearchScheduler implements AutoCloseable {
         job.complete(state, null);
     }
 
+    private static void leaveWaiting(String id, Job job) {
+        var waiting = WAITING.get(id);
+        if (waiting != null && waiting.remove(job) && waiting.isEmpty()) WAITING.remove(id);
+        job.withdrawnKeys.clear();
+    }
+
     private void release(String id, Job job) {
+        leaveWaiting(id, job);
         scheduled.remove(id, job);
         CLAIMS.remove(job.key, job);
     }

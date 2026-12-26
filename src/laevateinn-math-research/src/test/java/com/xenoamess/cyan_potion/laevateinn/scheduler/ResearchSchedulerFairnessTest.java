@@ -175,6 +175,86 @@ class ResearchSchedulerFairnessTest {
     }
 
     @Test
+    void anOlderQueuedRequestInAnotherWindowCannotSpendTheNextGroupAfterAStop() throws Exception {
+        var occupied = new CountDownLatch(1);
+        var release = new CompletableFuture<Void>();
+        var calls = new AtomicInteger();
+        var limit = ResearchRun.start("A", 6);
+        for (int n = 0; n < 10; n++) {
+            var sent = limit.dispatch("draft", "rules");
+            limit = sent.finish(sent.pending().id(), StepReport.unverified("draft", "仍有待核条目"));
+        }
+        papers.put("A", limit);
+        try (var runner = new ResearchScheduler(store, 1, ready -> new Prepared("draft", "rules", (run, text) -> {
+            if ("B".equals(run.id())) {
+                occupied.countDown();
+                release.join();
+                return Result.interrupted("受理后中断");
+            }
+            calls.incrementAndGet();
+            return incomplete();
+        })); var control = new ResearchScheduler(store, 1, ready -> {
+            throw new AssertionError("This window only records the player's decisions");
+        })) {
+            var other = runner.schedule("B");
+            assertTrue(occupied.await(5, TimeUnit.SECONDS));
+            var stale = runner.schedule("A");
+            control.change("A", ResearchRun::stop);
+            control.change("A", ResearchRun::resume);
+            var extended = control.change("A", ResearchRun::extend);
+            release.complete(null);
+            assertEquals(1, await(other).used());
+            var parked = await(stale);
+            assertEquals(0, calls.get());
+            assertEquals(extended, parked);
+
+            var result = await(runner.schedule("A"));
+            assertEquals(Status.LIMIT, result.status());
+            assertEquals(2, result.group());
+            assertEquals(10, result.used());
+            assertEquals(20, result.total());
+            assertEquals(10, calls.get());
+        } finally {
+            release.complete(null);
+        }
+    }
+
+    @Test
+    void aQueuedPaperCanBeRescheduledWithoutCancellingItsNamesakeInAnotherCollection() throws Exception {
+        var occupied = new CountDownLatch(2);
+        var release = new CompletableFuture<Void>();
+        var secondCollection = new ConcurrentHashMap<String, ResearchRun>();
+        ResearchScheduler.Checkpoints otherStore = (id, edit) -> secondCollection.compute(id, (key, run) ->
+                edit.apply(run == null ? ResearchRun.start(key, 6, 2) : run));
+        ResearchScheduler.Planner planner = ready -> new Prepared("draft", "rules", (run, text) -> {
+            if (run.id().equals("occupied")) {
+                occupied.countDown();
+                release.join();
+                return Result.unknown();
+            }
+            return incomplete();
+        });
+        try (var first = new ResearchScheduler(store, 1, planner);
+             var second = new ResearchScheduler(otherStore, 1, planner);
+             var control = new ResearchScheduler(store, 1, planner)) {
+            first.schedule("occupied");
+            second.schedule("occupied");
+            assertTrue(occupied.await(5, TimeUnit.SECONDS));
+            var old = first.schedule("A");
+            var independent = second.schedule("A");
+            control.change("A", ResearchRun::pause);
+            control.change("A", ResearchRun::resume);
+            var fresh = first.schedule("A");
+            release.complete(null);
+            assertEquals(2, await(fresh).total());
+            assertEquals(await(fresh), await(old));
+            assertEquals(2, await(independent).total());
+        } finally {
+            release.complete(null);
+        }
+    }
+
+    @Test
     void preparationFailureFreesThePaperAndNeverCreatesAPhantomRequest() throws Exception {
         var preparations = new AtomicInteger();
         try (var queue = new ResearchScheduler(store, 1, ready -> {

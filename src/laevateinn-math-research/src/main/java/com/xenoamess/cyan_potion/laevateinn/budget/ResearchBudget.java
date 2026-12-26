@@ -261,14 +261,17 @@ public final class ResearchBudget {
         }
         Instant now = now();
         List<Scope> scopes = request.scopes();
+        // Completing a worker frees a slot, but never refunds earlier attempts or time.
+        // Check all ceilings before telling the caller to wait for concurrency.
+        Scope occupied = null;
         for (Scope scope : scopes) {
             Limits cap = limits.get(scope);
             if (cap == null) {
                 continue;
             }
             Meter meter = meter(scope);
-            if (meter.active >= cap.concurrent) {
-                throw new Denied(Reason.CONCURRENCY, scope);
+            if (occupied == null && meter.active >= cap.concurrent) {
+                occupied = scope;
             }
             if (meter.requests >= cap.requests) {
                 throw new Denied(Reason.REQUESTS, scope);
@@ -276,6 +279,9 @@ public final class ResearchBudget {
             if (meter.used(now).compareTo(cap.time) >= 0) {
                 throw new Denied(Reason.TIME, scope);
             }
+        }
+        if (occupied != null) {
+            throw new Denied(Reason.CONCURRENCY, occupied);
         }
         for (Scope scope : scopes) {
             Meter meter = meter(scope);

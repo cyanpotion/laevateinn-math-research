@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.workflow;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
@@ -55,6 +56,21 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
                 throw new IllegalArgumentException("核验凭据必须指明版本、来源和位置");
             }
         }
+
+        // Keep the original evidence for replay. Cosmetic differences cannot establish independence.
+        boolean independentOf(Receipt other) {
+            return distinct(source, other.source) && distinct(location, other.location);
+        }
+
+        private static boolean distinct(String first, String second) {
+            String a = identifier(first);
+            String b = identifier(second);
+            return !a.isEmpty() && !b.isEmpty() && !a.equalsIgnoreCase(b);
+        }
+
+        private static String identifier(String value) {
+            return Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("[\\p{Z}\\p{Cf}\\p{Cc}]", "");
+        }
     }
 
     public StepReport {
@@ -106,14 +122,29 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             "“[^”]*”|「[^」]*」|‘[^’]*’|\"[^\"]*\"|《[^》]*》|`[^`]*`|(?m:^\\h*>.*$)");
     private static final Pattern RESOLVED = Pattern.compile(
             "(?:无|没有|不存在|不再有|零)(?:任何)?(?:未解决|未完成|待核|待修)的?(?:事项|项|问题|意见|错误)");
+    // Match an asserted count as a whole clause, not a goal such as “待核项清零后即可结束”.
+    private static final Pattern CITATION_ZERO = Pattern.compile(
+            "(?m)(?:^|(?<=[，,。；;、]))\\h*(?:(?:三类错误[及和与])?待核项|未解决实质性引用错误(?:三类)?)"
+            + "\\h*(?:(?:已|均已|全部|已全部|均)?清零|(?:均为|为|[：:=])\\h*[0零])\\h*(?=$|[。；;，,！!])");
     private static final Pattern OPTIONAL_OFFICIAL = Pattern.compile(
             "(?:官方(?:核验|验证|检查)(?:尚未|未能|未)(?:执行|完成|进行)|"
             + "(?:尚未|未能|未)(?:执行|完成|进行)\\s*(?:Palomar\\s*)?官方(?:核验|验证|检查))");
 
-    private boolean contradictsCompletion(int step) {
+    private static final Pattern OPEN_REVIEW = Pattern.compile(
+            "(?:^|[，。；：]|仍|还|尚|但|却|仍然|本轮|最新审稿)有\\s*(?:[一二两三四五六七八九十几多0-9]+\\s*[条项个])?"
+            + "(?:建设性的?(?:审稿)?(?:意见|建议)|(?:明显|实质|进一步)的?(?:提高|改进|提升)空间|(?:提高|改进|提升)空间)");
+    private static final Pattern STOPPED_AUDIT = Pattern.compile(
+            "先到这里|先停(?:在|下|一下)|(?:核|查|做)到一半|"
+            + "(?:盲核|复核|核验|初核)(?:留到|留待|推迟到|等到|放到|尚未|未做|未开展|未进行)|"
+            + "下一轮再(?:盲核|复核|核验|修复|继续)|(?:只|仅)完成了?初核");
+
+    private String completionConflict(int step) {
         String text = RESOLVED.matcher(reply.replaceAll("[*_~\\p{Cf}]", "")).replaceAll(" ");
         if (step == 4) text = OPTIONAL_OFFICIAL.matcher(text).replaceAll(" ");
-        return CONTRADICTION.matcher(text).find();
+        if (step == 6) text = CITATION_ZERO.matcher(text).replaceAll(" ");
+        if (step == 5 && OPEN_REVIEW.matcher(text).find()) return "审稿仍有建设性意见或提高空间，须处理后复审";
+        if (step == 6 && STOPPED_AUDIT.matcher(text).find()) return "核验中途停下，请继续全量初核、独立盲核和修复复核";
+        return CONTRADICTION.matcher(text).find() ? "回复仍含条件或未完成事项，请核对全文" : null;
     }
 
     // A later decision may reuse a single check from a round that otherwise needed more work.
@@ -149,8 +180,9 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         var gaps = new ArrayList<>(unresolved);
         if (meaning != Meaning.COMPLETE || !hasQuote()) {
             gaps.add("主任务尚无明确完成结论及原句");
-        } else if (contradictsCompletion(step)) {
-            gaps.add("回复仍含条件或未完成事项，请核对全文");
+        } else {
+            String conflict = completionConflict(step);
+            if (conflict != null) gaps.add(conflict);
         }
         var verified = new EnumMap<Check, Receipt>(Check.class);
         for (Receipt receipt : receipts) {
@@ -171,7 +203,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         if (step == 6 && verified.containsKey(Check.INITIAL) && verified.containsKey(Check.BLIND)) {
             Receipt first = verified.get(Check.INITIAL);
             Receipt blind = verified.get(Check.BLIND);
-            if (first.source.equals(blind.source) || first.location.equals(blind.location)) {
+            if (!first.independentOf(blind)) {
                 gaps.add("请核对盲核会话和表格的独立性");
             }
         }

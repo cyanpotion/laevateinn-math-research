@@ -100,7 +100,8 @@ class ResearchBudgetTest {
         assertEquals(Duration.ofMinutes(2), current.remaining());
         denied(budget, request(B, "another", 2), Reason.CONCURRENCY, Scope.ROOM);
         budget.limit(Scope.ROOM, ROOM);
-        denied(budget, request(A, "paper", 2), Reason.CONCURRENCY, Scope.registration(A.registration()));
+        // Settling the outstanding send will not replenish this registration's request budget.
+        denied(budget, request(A, "paper", 2), Reason.REQUESTS, Scope.registration(A.registration()));
         assertTrue(current.finish(DONE));
         denied(budget, request(A, "paper", 2), Reason.REQUESTS, Scope.registration(A.registration()));
         Permit next = budget.begin(request(B, "another", 2));
@@ -407,6 +408,57 @@ class ResearchBudgetTest {
         admitted.forEach(Permit::close);
         assertEquals(5, budget.summary(registration).requests());
         assertEquals(6, budget.summary(Scope.ROOM).requests());
+    }
+
+    @Test
+    void exhaustedRetriesCannotBeMistakenForCapacityWaitAfterAnOvernightPause() throws Exception {
+        budget.bind("paper", A);
+        budget.bind("other", B);
+        budget.limitConcurrency(Scope.ROOM, 1);
+        budget.limit(PAPER, limits(1, 2, 5));
+        clock.minute = 1438;
+        var failed = request(A, "paper", 1);
+        budget.begin(failed).finish(new Usage(Outcome.FAILED, 2, -1));
+        budget.limitConcurrency(PAPER, 0);
+        clock.minute = 1520;
+        var retry = request(A, "paper", 2);
+        denied(budget, retry, Reason.CONCURRENCY, PAPER);
+        budget.limitConcurrency(PAPER, 1);
+        var second = budget.begin(retry);
+        var next = request(A, "paper", 3);
+        denied(budget, next, Reason.REQUESTS, PAPER);
+        second.finish(new Usage(Outcome.REJECTED, -1, -1));
+        assertFalse(budget.settle(failed, DONE));
+        try (var occupied = budget.begin(request(B, "other", 4))) {
+            denied(budget, next, Reason.REQUESTS, PAPER);
+            assertEquals(2, budget.summary(PAPER).requests());
+            assertEquals(2, budget.summary(PAPER).failed());
+            assertEquals(Duration.ZERO, budget.summary(PAPER).activeTime());
+            assertTrue(occupied.finish(DONE));
+        }
+        var resumed = new ResearchBudget(ROOM, budget.checkpoint(), clock);
+        resumed.bind("paper", A);
+        resumed.limit(PAPER, limits(1, 2, 5));
+        denied(resumed, next, Reason.REQUESTS, PAPER);
+        assertEquals(budget.summary(PAPER), resumed.summary(PAPER));
+    }
+
+    @Test
+    void expiredWorkspaceTimeOverridesRoomOccupancyBeforeAndAfterFailure() throws Exception {
+        budget.bind("paper", A);
+        budget.bind("other", B);
+        budget.limitConcurrency(Scope.ROOM, 1);
+        Scope workspace = Scope.workspace("lab");
+        budget.limit(workspace, limits(2, 10, 1));
+        var running = budget.begin(request(A, "paper", 1));
+        Request retry = request(B, "other", 2);
+        denied(budget, retry, Reason.CONCURRENCY, Scope.ROOM);
+        clock.minute = 1;
+        denied(budget, retry, Reason.TIME, workspace);
+        running.finish(new Usage(Outcome.FAILED, -1, 0));
+        denied(budget, retry, Reason.TIME, workspace);
+        assertEquals(1, budget.summary(workspace).requests());
+        assertEquals(0, budget.summary(Scope.paper("other")).requests());
     }
 
     private static <T> List<T> concurrently(int count, IntFunction<Callable<T>> action) throws Exception {
