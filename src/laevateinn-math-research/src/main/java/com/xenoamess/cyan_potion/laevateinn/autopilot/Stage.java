@@ -1,0 +1,71 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+
+/** Local, stage-specific interpretation of an untrusted model proposal. */
+public interface Stage {
+    record Context(Notebook notebook, Path home, Path profile, ResearchRun run, int edition,
+                   int targetPercent, String revision) {
+        public String id() { return run.id(); }
+
+        public String currentRevision() throws IOException {
+            return revisionOf(notebook, id());
+        }
+
+        public void ensureCurrent() throws IOException {
+            if (!notebook.run(id()).filter(run::equals).isPresent()
+                    || !revision.equals(currentRevision()) || notebook.store().open(id()).versions().size() != edition) {
+                throw new IOException("稿件或研究记录已变更，请重新核对。");
+            }
+        }
+
+        @Override public String toString() { return "Stage.Context[step=" + run.step() + "]"; }
+    }
+
+    static String revisionOf(Notebook notebook, String id) throws IOException {
+        return notebook.store().open(id).versions().isEmpty() ? "opening-" + id
+                : LessonBook.revision(notebook.store(), id);
+    }
+
+    /** The transport certifies a completed search and allocates a fresh local request ID. */
+    record Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
+                  boolean blindReadOnly, StepReport.Meaning meaning) {
+        public Answer(JsonNode data, String requestId, boolean searched) {
+            this(data, requestId, searched, Instant.now(), Instant.now(), false, StepReport.Meaning.COMPLETE);
+        }
+        @Override public String toString() { return "Stage.Answer[searched=" + searched + "]"; }
+    }
+
+    /** Only checks actually read back locally are included. Never deserialize this from a model reply. */
+    record Evidence(String revision, List<StepReport.Receipt> receipts, List<String> gaps) {
+        public Evidence {
+            receipts = List.copyOf(receipts);
+            gaps = List.copyOf(gaps);
+        }
+
+        public static Evidence missing(Context context, String reason) {
+            return new Evidence(context.revision(), List.of(), List.of(reason));
+        }
+    }
+
+    /** A JSON schema description of the data object, with no manuscript or private context. */
+    String format(boolean independent);
+
+    /** Additional authorized context for the main agent only, re-read before each request. */
+    default String context(Context context) throws IOException { return ""; }
+
+    /** An initial citation audit may need to be frozen before opening the blind review. */
+    default boolean needsIndependent(Context context) throws IOException { return true; }
+
+    /** Interpret only the material fields. The caller separately checks text, intent and transport. */
+    Evidence apply(Context context, Answer coordinator, Answer independent) throws IOException, InterruptedException;
+}
