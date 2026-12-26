@@ -30,8 +30,18 @@ public final class PaperPdf {
     }
 
     /**
+     * A rendered page and the page count from one parsed PDF snapshot.
+     * @param image requested page
+     * @param pageCount total pages in this snapshot
+     */
+    public record Preview(BufferedImage image, int pageCount) {
+    }
+
+    /**
      * Creates a searchable plain-text draft for English notes, including literal Markdown
-     * and formula source. Missing glyphs use math source or Unicode code points.
+     * and formula source. The embedded fonts cover common math signs. Accented letter
+     * sequences use composed forms where available. Missing or invisible characters
+     * use marked Unicode code points, with a legend on the affected pages.
      *
      * @param title nonblank draft title, up to 1,024 characters
      * @param text nonblank research notes, up to 1,000,000 characters
@@ -64,7 +74,18 @@ public final class PaperPdf {
      * @throws IOException if the file cannot be read or fails validation
      */
     public static byte[] readValidated(Path file) throws IOException {
-        return read(file, (document, bytes) -> bytes);
+        byte[] bytes = load(file);
+        validate(bytes);
+        return bytes;
+    }
+
+    /**
+     * Checks an existing PDF snapshot with the same limits used during local import.
+     * @param bytes PDF contents, kept unchanged during this call
+     * @throws IOException if the document fails validation
+     */
+    public static void validate(byte[] bytes) throws IOException {
+        read(bytes, PDDocument::getNumberOfPages);
     }
 
     /**
@@ -75,7 +96,7 @@ public final class PaperPdf {
      * @throws IOException if the file cannot be read or fails validation
      */
     public static int pageCount(Path file) throws IOException {
-        return read(file, (document, bytes) -> document.getNumberOfPages());
+        return read(load(file), PDDocument::getNumberOfPages);
     }
 
     /**
@@ -89,11 +110,24 @@ public final class PaperPdf {
      * @throws IOException if the PDF is invalid or the requested preview cannot be rendered
      */
     public static BufferedImage render(Path file, int pageIndex, int width) throws IOException {
+        return preview(load(file), pageIndex, width).image();
+    }
+
+    /**
+     * Validates and renders one snapshot with a single parse. No filesystem lookup is needed.
+     * @param bytes PDF contents, kept unchanged during this call
+     * @param pageIndex zero-based page index
+     * @param width preview width in pixels, from 1 to 4096
+     * @return page image and total number of pages in the supplied PDF
+     * @throws IOException if the PDF is invalid or the requested preview cannot be rendered
+     */
+    public static Preview preview(byte[] bytes, int pageIndex, int width) throws IOException {
         if (width < 1 || width > 4096) {
             throw new IOException("PDF preview width must be between 1 and 4096 pixels.");
         }
-        return read(file, (document, bytes) -> {
-            if (pageIndex < 0 || pageIndex >= document.getNumberOfPages()) {
+        return read(bytes, document -> {
+            int count = document.getNumberOfPages();
+            if (pageIndex < 0 || pageIndex >= count) {
                 throw new IOException("Page outside the document.");
             }
             PDPage page = document.getPage(pageIndex);
@@ -109,11 +143,11 @@ public final class PaperPdf {
             }
             PDFRenderer renderer = new PDFRenderer(document);
             renderer.setSubsamplingAllowed(true);
-            return renderer.renderImage(pageIndex, scale);
+            return new Preview(renderer.renderImage(pageIndex, scale), count);
         });
     }
 
-    private static <T> T read(Path file, Reader<T> reader) throws IOException {
+    private static byte[] load(Path file) throws IOException {
         BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!attributes.isRegularFile() || attributes.size() < 8 || attributes.size() > MAX_BYTES) {
             throw new IOException("Choose a local PDF file of at most 32 MiB.");
@@ -123,6 +157,13 @@ public final class PaperPdf {
             if (input.readNBytes(bytes, 0, bytes.length) != bytes.length || input.read() != -1) {
                 throw new IOException("File changed while reading. Please reload.");
             }
+        }
+        return bytes;
+    }
+
+    private static <T> T read(byte[] bytes, Reader<T> reader) throws IOException {
+        if (bytes == null || bytes.length < 8 || bytes.length > MAX_BYTES) {
+            throw new IOException("Expected a PDF of at most 32 MiB.");
         }
         if (!new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
             throw new IOException("Missing PDF header.");
@@ -148,7 +189,7 @@ public final class PaperPdf {
             if (actual != count) {
                 throw new IOException("Inconsistent PDF page count.");
             }
-            return reader.apply(document, bytes);
+            return reader.apply(document);
         } catch (InvalidPasswordException e) {
             throw new IOException("Encrypted PDF files are unsupported.", e);
         } catch (RuntimeException e) {
@@ -158,6 +199,6 @@ public final class PaperPdf {
 
     @FunctionalInterface
     private interface Reader<T> {
-        T apply(PDDocument document, byte[] bytes) throws IOException;
+        T apply(PDDocument document) throws IOException;
     }
 }

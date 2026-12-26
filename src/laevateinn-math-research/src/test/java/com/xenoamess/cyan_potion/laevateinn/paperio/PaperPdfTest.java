@@ -8,6 +8,7 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.pdfbox.text.TextPosition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -18,9 +19,12 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,6 +54,87 @@ class PaperPdfTest {
             assertTrue(text.contains("[U+1F332]"));
             assertTrue(text.contains("Page 1 of 1"));
         }
+    }
+
+    @Test
+    void embedsSearchableSignsAndAccentsWithVisibleInkAtTheirTextPositions() throws IOException {
+        String signs = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦≤≠∑α→";
+        String accents = "Lævateinn’s résumé, naïve façade, Brontë, Łódź";
+        byte[] draft = PaperPdf.draft("∀ and ∃", signs + "\n" + accents + "\ncafe\u0301 Go\u0308del");
+        BufferedImage image = PaperPdf.preview(draft, 0, 1190).image();
+        try (PDDocument document = Loader.loadPDF(draft)) {
+            float scale = image.getWidth() / document.getPage(0).getCropBox().getWidth();
+            Set<String> visible = new HashSet<>();
+            PDFTextStripper reader = new PDFTextStripper() {
+                @Override
+                protected void processTextPosition(TextPosition position) {
+                    String glyph = position.getUnicode();
+                    if (glyph != null && glyph.length() == 1 && glyph.charAt(0) > 127) {
+                        int left = Math.round(position.getXDirAdj() * scale) + 1;
+                        int right = Math.round((position.getXDirAdj() + position.getWidthDirAdj()) * scale) - 1;
+                        int baseline = Math.round(position.getYDirAdj() * scale);
+                        int top = Math.round(baseline - position.getFontSizeInPt() * scale);
+                        int ink = 0;
+                        for (int x = left; x < right; x++) {
+                            for (int y = top; y < baseline; y++) {
+                                if ((image.getRGB(x, y) & 0xff) < 180) {
+                                    ink++;
+                                }
+                            }
+                        }
+                        assertTrue(ink >= 4, "No visible ink for " + glyph);
+                        visible.add(glyph);
+                    }
+                    super.processTextPosition(position);
+                }
+            };
+            String text = reader.getText(document);
+            assertTrue(text.contains("∀ and ∃"));
+            assertTrue(text.contains(signs));
+            assertTrue(text.contains(accents));
+            assertTrue(text.contains("café Gödel"));
+            assertFalse(text.contains("§[U+"));
+            signs.codePoints().forEach(cp -> assertTrue(visible.contains(Character.toString(cp))));
+        }
+    }
+
+    @Test
+    void marksFallbacksWithoutConfusingLiteralTexOrSplittingCodePoints() throws IOException {
+        String text = "∀ \\forall  ∃ \\exists  [U+1F332]  §[U+1F332]  🌲\n"
+                + "x\u200By\u200D\u0007\n" + "X".repeat(56) + "ℝ".repeat(12);
+        try (PDDocument doc = Loader.loadPDF(PaperPdf.draft("Fallbacks", text))) {
+            String extracted = new PDFTextStripper().getText(doc);
+            assertTrue(extracted.contains("∀ \\forall  ∃ \\exists"));
+            assertTrue(extracted.contains("[U+1F332]  §§[U+1F332]  §[U+1F332]"));
+            assertTrue(extracted.contains("x§[U+200B]y§[U+200D]§[U+0007]"));
+            assertEquals(12, extracted.split(java.util.regex.Pattern.quote("§[U+211D \\mathbb{R}]"), -1).length - 1);
+            assertTrue(extracted.contains("marks an unavailable or invisible character"));
+        }
+    }
+
+    @Test
+    void snapshotPreviewUsesTheSameBytesForCountAndImageAfterFileReplacement() throws IOException {
+        byte[] original = PaperPdf.draft("Initial", "Repeated line.\n".repeat(65));
+        Path file = Files.write(folder.resolve("working.pdf"), original);
+        byte[] snapshot = PaperPdf.readValidated(file);
+        int count = PaperPdf.pageCount(file);
+        assertTrue(count > 1);
+        BufferedImage expected = PaperPdf.render(file, count - 1, 320);
+        Files.write(file, PaperPdf.draft("Revised", "One page only."));
+        assertEquals(1, PaperPdf.pageCount(file));
+        PaperPdf.validate(snapshot);
+        PaperPdf.Preview actual = PaperPdf.preview(snapshot, count - 1, 320);
+        assertEquals(count, actual.pageCount());
+        int height = expected.getHeight();
+        assertEquals(320, actual.image().getWidth());
+        assertArrayEquals(expected.getRGB(0, 0, 320, height, null, 0, 320),
+                actual.image().getRGB(0, 0, 320, height, null, 0, 320));
+        assertArrayEquals(original, snapshot);
+        assertThrows(IOException.class, () -> PaperPdf.preview(snapshot, count, 320));
+        assertThrows(IOException.class, () -> PaperPdf.preview(snapshot, 0, 0));
+        assertThrows(IOException.class, () -> PaperPdf.preview(new byte[10], 0, 320));
+        assertThrows(IOException.class, () -> PaperPdf.validate(null));
+        assertThrows(IOException.class, () -> PaperPdf.validate(new byte[0]));
     }
 
     @Test
