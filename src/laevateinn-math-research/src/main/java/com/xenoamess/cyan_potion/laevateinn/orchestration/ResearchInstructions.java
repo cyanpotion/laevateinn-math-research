@@ -92,7 +92,7 @@ public final class ResearchInstructions {
     /** Reload the approved selection for preparation and again after reservation. Must be read-only. */
     @FunctionalInterface
     public interface Selection {
-        Material load(ResearchRun ready) throws IOException, InterruptedException;
+        Material load(ResearchRun checkpoint) throws IOException, InterruptedException;
     }
 
     /** The executor keeps the checkpoint local and sends only the respective role's message to each session. */
@@ -122,7 +122,7 @@ public final class ResearchInstructions {
                 // A player may revoke a selection while the scheduler persists the reservation.
                 // No transport has started yet, so refuse locally without charging this slot.
                 try {
-                    if (!approved.equals(selection.load(ready))
+                    if (!approved.equals(selection.load(reserved))
                             || !round.rules().equals(rules.snapshot(ready.step(), RuleLoader.Role.COORDINATOR))) {
                         return ResearchScheduler.Result.rejected("本轮授权资料或规范已变化，请重新核对");
                     }

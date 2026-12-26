@@ -274,7 +274,8 @@ class ResearchInstructionsTest {
         var selections = new AtomicInteger();
         var sends = new AtomicInteger();
         var planner = new ResearchInstructions(new RuleLoader(root)).planner(ready -> {
-            selections.incrementAndGet();
+            int index = selections.incrementAndGet();
+            assertEquals(index == 3 ? ResearchRun.Status.PENDING : ResearchRun.Status.READY, ready.status());
             return PAPER;
         }, (reserved, round) -> {
             sends.incrementAndGet();
