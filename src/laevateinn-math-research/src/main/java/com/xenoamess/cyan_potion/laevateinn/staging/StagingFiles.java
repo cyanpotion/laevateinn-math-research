@@ -13,8 +13,10 @@ import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
-import java.util.Optional;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -25,10 +27,9 @@ final class StagingFiles {
     private static final int MAX_FILE = 512 * 1024;
     private static final int MAX_TOTAL = 4 * 1024 * 1024;
     private static final int MAX_MANIFEST = 8 * 1024 * 1024;
-    static final String MAIN = "manuscript/main.tex";
     private static final Set<String> DIRECTORIES = Set.of("manuscript", "research", "lean", "experiments");
     private static final Pattern ALLOWED = Pattern.compile(
-            "manuscript/(main|supplement)\\.tex|research/(problem|claims)\\.md|"
+            "manuscript/((main|supplement|chapter[0-9]{1,4})\\.tex|references\\.bib)|research/(problem|claims)\\.md|"
             + "lean/(Main|Proof|Lemma[0-9]{1,4})\\.lean|"
             + "experiments/(main|check|experiment[0-9]{1,4})\\.(py|cpp)");
     // Defense in depth. The caller must review and approve the exact anonymous text before preparation.
@@ -65,15 +66,24 @@ final class StagingFiles {
     // A proof-only attempt must not open an unapproved (possibly signed) draft to compare its text.
     record Draft(Object key, long size, FileTime modified) {}
 
-    static Optional<Draft> draftMetadata(Path paper) throws IOException {
-        Path file = paper.resolve(MAIN);
-        try {
-            var attrs = RecoveryFiles.attributes(file);
-            if (!attrs.isRegularFile()) throw new IOException("请核对论文主稿");
-            return Optional.of(new Draft(RecoveryFiles.fileKey(file), attrs.size(), attrs.lastModifiedTime()));
-        } catch (NoSuchFileException absent) {
-            return Optional.empty();
+    static Map<String, Draft> unselectedManuscripts(Path paper, Set<String> selected) throws IOException {
+        Path folder = paper.resolve("manuscript");
+        if (Files.notExists(folder, NOFOLLOW_LINKS)) return Map.of();
+        checkFolder(folder);
+        var snapshots = new TreeMap<String, Draft>();
+        try (var entries = Files.newDirectoryStream(folder)) {
+            for (Path file : entries) {
+                String name = file.getFileName().toString();
+                if (java.io.File.separatorChar == '\\') name = name.toLowerCase(Locale.ROOT);
+                String relative = "manuscript/" + name;
+                if (!ALLOWED.matcher(relative).matches() || selected.contains(relative)) continue;
+                var attrs = RecoveryFiles.attributes(file);
+                if (!attrs.isRegularFile()) throw new IOException("请核对论文源码文件");
+                var draft = new Draft(RecoveryFiles.fileKey(file), attrs.size(), attrs.lastModifiedTime());
+                if (snapshots.putIfAbsent(relative, draft) != null) throw new IOException("论文源码文件重名");
+            }
         }
+        return Map.copyOf(snapshots);
     }
 
     static void checkFolder(Path folder) throws IOException {
@@ -97,6 +107,14 @@ final class StagingFiles {
 
     // Keep only the local digest. A changed identity, a new edition, or a missing manifest invalidates approval.
     static byte[] manifestDigest(Path paper) throws IOException {
+        // PaperStore may have written new working files before publishing the edition.
+        // Its pending markers also survive a crash when the manifest itself is unchanged.
+        Path local = paper.resolve(".local");
+        if (!Files.notExists(local, NOFOLLOW_LINKS) && (!RecoveryFiles.attributes(local).isDirectory()
+                || !Files.notExists(local.resolve("save-pending.json"), NOFOLLOW_LINKS)
+                || !Files.notExists(local.resolve("evidence-pending.json"), NOFOLLOW_LINKS))) {
+            throw new IOException("本地保存尚未完成，请先核对稿件和证据");
+        }
         Path path = paper.resolve("paper.json");
         try {
             return MessageDigest.getInstance("SHA-256").digest(RecoveryFiles.read(path, MAX_MANIFEST));

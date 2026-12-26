@@ -3,17 +3,22 @@ package com.xenoamess.cyan_potion.laevateinn.rules;
 import java.io.IOException;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.rules.RuleManifest.require;
 
-/** ATX headings and relative inline links in the distributed Markdown dialect. */
+/** ATX headings and relative inline and reference links in the distributed Markdown dialect. */
 final class RuleMarkdown {
     private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})[ \\t]+(.+?)\\s*$");
     private static final Pattern FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$");
     private static final Pattern LINK = Pattern.compile("\\]\\(([^)\\n]+)\\)");
+    private static final Pattern REFERENCE = Pattern.compile("\\[([^\\[\\]]{1,999})]\\[([^\\[\\]]{0,999})]");
+    private static final Pattern DEFINITION = Pattern.compile(
+            "^ {0,3}\\[([^\\[\\]]{1,999})]:[ \\t]*(?:<([^<>]+)>|(\\S++))(?:[ \\t]+(?:\".*\"|'.*'|\\(.*\\)))?[ \\t]*$");
     private static final Pattern FORMAT = Pattern.compile("\\p{Cf}");
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)@|[a-z]:[/\\\\]|\\\\\\\\|/(?:home|users|root|mnt|var|tmp)/|~/|"
@@ -28,6 +33,8 @@ final class RuleMarkdown {
 
     private final List<Heading> headings = new ArrayList<>();
     private final List<String> links = new ArrayList<>();
+    private final List<String> references = new ArrayList<>();
+    private final Map<String, String> definitions = new HashMap<>();
     private final String source;
     private final String file;
 
@@ -54,6 +61,16 @@ final class RuleMarkdown {
             if (heading.matches()) {
                 headings.add(new Heading(heading.group(1).length(), heading.group(2).replaceFirst("\\s+#+$", ""), start));
             }
+            var definition = DEFINITION.matcher(line);
+            if (definition.matches()) {
+                String target = definition.group(2) == null ? definition.group(3) : definition.group(2);
+                definitions.merge(label(definition.group(1)), target, (a, b) -> a.equals(b) ? a : "");
+                continue;
+            }
+            var use = REFERENCE.matcher(line);
+            while (use.find()) {
+                references.add(label(use.group(2).isEmpty() ? use.group(1) : use.group(2)));
+            }
             var link = LINK.matcher(line);
             while (link.find()) {
                 String target = link.group(1).strip();
@@ -65,8 +82,23 @@ final class RuleMarkdown {
         require(fence.isEmpty(), file + " 代码块不完整");
     }
 
-    List<String> links() {
-        return links;
+    private static String label(String value) {
+        return value.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
+
+    List<String> links(String approvedDocument) throws IOException {
+        if (references.isEmpty()) return links;
+        // An active heading can refer to definitions at the end of its document. The caller
+        // has already narrowed this document to the approved excerpts and selected role.
+        var lookup = source.equals(approvedDocument) ? definitions : new RuleMarkdown(file, approvedDocument).definitions;
+        var targets = new ArrayList<>(links);
+        for (String reference : references) {
+            String target = lookup.get(reference);
+            if (target == null || target.matches("(?i)(https?://|mailto:).*")) continue;
+            require(!target.isBlank(), file + " 存在相互冲突的链接定义，请核对引用名称。");
+            targets.add(target);
+        }
+        return targets;
     }
 
     String section(String title, boolean secondLevel) throws IOException {

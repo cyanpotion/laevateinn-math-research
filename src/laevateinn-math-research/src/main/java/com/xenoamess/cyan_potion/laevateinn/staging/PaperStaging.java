@@ -10,8 +10,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
@@ -26,19 +28,19 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 public final class PaperStaging implements AutoCloseable {
     private final StagingFiles.Root paper;
     private final StagingFiles.Root copy;
-    private final Optional<StagingFiles.Draft> unselectedDraft;
+    private final Map<String, StagingFiles.Draft> unselectedManuscripts;
     private final Map<String, String> original;
     private final byte[] manifestDigest;
     private enum State { OPEN, DISCARDING, CLOSED }
     private State state = State.OPEN;
 
     private PaperStaging(StagingFiles.Root paper, StagingFiles.Root copy, Map<String, String> original,
-                         byte[] manifestDigest, Optional<StagingFiles.Draft> unselectedDraft) {
+                         byte[] manifestDigest, Map<String, StagingFiles.Draft> unselectedManuscripts) {
         this.manifestDigest = manifestDigest;
         this.paper = paper;
         this.copy = copy;
         this.original = original;
-        this.unselectedDraft = unselectedDraft;
+        this.unselectedManuscripts = unselectedManuscripts;
     }
 
     /** A proposed addition or edit, without a reference to live file contents. */
@@ -78,7 +80,8 @@ public final class PaperStaging implements AutoCloseable {
      * Copy only the selected, already anonymized text. Map keys are paper-relative paths with forward
      * slashes. Values must match the complete UTF-8 file, including line endings. Maximum 32 files,
      * 512 KiB each and 4 MiB altogether. Both root directories must already exist and be disjoint.
-     * Supported paths are manuscript/{main,supplement}.tex, research/{problem,claims}.md,
+     * Supported paths are manuscript/{main,supplement,chapterN}.tex, manuscript/references.bib,
+     * research/{problem,claims}.md,
      * lean/{Main,Proof,LemmaN}.lean, experiments/{main,check,experimentN}.{py,cpp} with 1–4 digits for N.
      */
     public static PaperStaging prepare(Path paperRoot, Path privateTempRoot, Map<String, String> approvedInputs)
@@ -93,8 +96,7 @@ public final class PaperStaging implements AutoCloseable {
         }
         byte[] digest = StagingFiles.manifestDigest(paper.path());
         var inputs = Map.copyOf(approvedInputs);
-        Optional<StagingFiles.Draft> draft = inputs.containsKey(StagingFiles.MAIN)
-                ? Optional.empty() : StagingFiles.draftMetadata(paper.path());
+        var unselected = StagingFiles.unselectedManuscripts(paper.path(), inputs.keySet());
         var reader = new StagingFiles();
         for (var entry : inputs.entrySet()) {
             if (!reader.matches(StagingFiles.resolve(paper.path(), entry.getKey()), entry.getValue())) {
@@ -104,7 +106,7 @@ public final class PaperStaging implements AutoCloseable {
         paper.verify();
         parent.verify();
         var copy = StagingFiles.directory(Files.createTempDirectory(parent.path(), "review-"));
-        var staging = new PaperStaging(paper, copy, inputs, digest, draft);
+        var staging = new PaperStaging(paper, copy, inputs, digest, unselected);
         try {
             for (var entry : inputs.entrySet()) {
                 copy.verify();
@@ -152,7 +154,7 @@ public final class PaperStaging implements AutoCloseable {
             throw new IOException("提议删除了已授权的输入，保留原稿等待核对");
         }
         var changes = new ArrayList<Change>();
-        var conflicts = new ArrayList<String>();
+        var conflicts = new TreeSet<String>();
         var baseline = new StagingFiles();
         for (var entry : proposed.entrySet()) {
             String relative = entry.getKey();
@@ -172,21 +174,27 @@ public final class PaperStaging implements AutoCloseable {
                 changes.add(new Change(relative, Optional.ofNullable(previous), entry.getValue()));
             }
         }
-        if (!original.containsKey(StagingFiles.MAIN) && !conflicts.contains(StagingFiles.MAIN)
-                && !unselectedDraft.equals(StagingFiles.draftMetadata(paper.path()))) {
-            conflicts.add(StagingFiles.MAIN);
+        // Compare both key sets. A local deletion while the agent writes must not turn
+        // a previously unapproved chapter into an apparently new file.
+        var current = StagingFiles.unselectedManuscripts(paper.path(), original.keySet());
+        for (String path : unselectedManuscripts.keySet()) {
+            if (!Objects.equals(unselectedManuscripts.get(path), current.get(path))) conflicts.add(path);
         }
+        for (String path : current.keySet()) {
+            if (!unselectedManuscripts.containsKey(path)) conflicts.add(path);
+        }
+        var orderedConflicts = new ArrayList<>(conflicts);
         if (!Arrays.equals(manifestDigest, StagingFiles.manifestDigest(paper.path()))) {
-            conflicts.addFirst("paper.json");
+            orderedConflicts.addFirst("paper.json");
         }
         paper.verify();
         copy.verify();
-        return new Review(changes, conflicts);
+        return new Review(changes, orderedConflicts);
     }
 
     /**
      * Revalidate both sides against a previously reviewed proposal. Returns immutable text only.
-     * For an unselected main manuscript only the file identity, size and modification time are checked.
+     * Unselected manuscript files are compared by identity, size and modification time only.
      * A caller saving accepted changes must hold the paper writer lock across revalidation and saving,
      * and independently verify the current manuscript digest under that lock.
      */

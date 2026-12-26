@@ -156,6 +156,69 @@ class PaperStagingTest {
     }
 
     @Test
+    void locallyRemovedSupplementCannotReappearAsAnUncontestedAddition() throws IOException {
+        String supplement = "manuscript/supplement.tex";
+        // Unapproved material may be signed or undecodable. The comparison needs only metadata.
+        Path removed = Files.write(paper.resolve(supplement), new byte[]{(byte) 0xff});
+        try (var stage = prepare()) {
+            assertFalse(Files.exists(stage.directory().resolve(supplement)));
+            Files.delete(removed);
+            Files.writeString(stage.directory().resolve(supplement), "replacement");
+            var review = stage.review();
+            assertEquals(List.of(supplement), review.conflicts());
+            assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+            assertFalse(Files.exists(removed));
+        }
+    }
+
+    @Test
+    void reviewedChaptersAndBibliographiesRemainBoundToTheLivePaper() throws IOException {
+        String chapter = "manuscript/chapter2.tex";
+        String references = "manuscript/references.bib";
+        String bib = "@book{tree, title={Trees}}";
+        Files.writeString(paper.resolve(chapter), "old chapter");
+        Files.writeString(paper.resolve(references), bib);
+        try (var stage = PaperStaging.prepare(paper, copies, Map.of(MAIN, ORIGINAL, chapter, "old chapter",
+                references, bib))) {
+            Files.writeString(stage.directory().resolve(chapter), "revised chapter");
+            Files.writeString(stage.directory().resolve(references), bib.replace("Trees", "Forests"));
+            var review = stage.review();
+            assertEquals(List.of(chapter, references), stage.verifiedChanges(review).stream()
+                    .map(PaperStaging.Change::path).toList());
+            Files.writeString(paper.resolve(chapter), "local draft");
+            Files.writeString(paper.resolve(references), bib.replace("Trees", "Paths"));
+            assertEquals(List.of(chapter, references), stage.review().conflicts());
+            assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+            assertEquals("local draft", Files.readString(paper.resolve(chapter)));
+        }
+        try (var stage = prepare()) {
+            Files.writeString(stage.directory().resolve(MAIN), "affected manuscript");
+            var review = stage.review();
+            assertTrue(review.conflicts().isEmpty());
+            Files.writeString(paper.resolve(references), bib + "\n% corrected");
+            assertEquals(List.of(references), stage.review().conflicts());
+            assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+        }
+    }
+
+    @Test
+    void unfinishedLocalSaveSuspendsPreparationAndExistingApprovals() throws IOException {
+        Path local = Files.createDirectory(paper.resolve(".local"));
+        try (var stage = prepare()) {
+            Files.writeString(stage.directory().resolve(MAIN), "revision");
+            var review = stage.review();
+            for (var marker : List.of("save-pending.json", "evidence-pending.json")) {
+                var file = Files.createFile(local.resolve(marker));
+                assertThrows(IOException.class, this::prepare);
+                assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+                assertTrue(Files.exists(file));
+                Files.delete(file);
+            }
+            assertEquals(ORIGINAL, Files.readString(paper.resolve(MAIN)));
+        }
+    }
+
+    @Test
     void rechecksConflictsWhenTwoCopiesProposeTheSameNewProof() throws IOException {
         var first = prepare();
         var second = prepare();

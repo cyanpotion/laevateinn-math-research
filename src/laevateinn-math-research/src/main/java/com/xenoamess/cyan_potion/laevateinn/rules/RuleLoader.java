@@ -291,7 +291,7 @@ public final class RuleLoader {
             if (!path.endsWith(".md") || path.equals("README.md")) {
                 return;
             }
-            for (String target : new RuleMarkdown(path, body).links()) {
+            for (String target : new RuleMarkdown(path, body).links(sources.get(path))) {
                 String[] parts = target.split("#", 2);
                 require(!parts[0].startsWith("/") && parts[0].matches("[\\p{L}\\p{N}_./ -]*"),
                         path + " 包含无效相对路径");

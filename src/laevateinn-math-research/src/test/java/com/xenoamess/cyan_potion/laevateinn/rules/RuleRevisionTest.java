@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.rules;
 
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader.Snapshot;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -38,6 +40,63 @@ class RuleRevisionTest {
         assertTrue(error.getMessage().contains("guide.md"));
         assertFalse(error.getMessage().contains("First version"));
         assertFalse(error.getMessage().contains(home.toString()));
+    }
+
+    @Test void reservedRoundCannotSendAfterAnIndirectlyReferencedPolicyChangesInPlace() throws Exception {
+        var loader = library();
+        Files.writeString(home.resolve("guide.md"), """
+                ## Basis
+                [本轮量表][Policy  v2]
+                ## Other
+                [not for this step][unused]
+                [policy v2]: docs/research/RESEARCH_REVIEW_V2.json
+                [unused]: missing.md
+                """);
+        Path policy = Files.createDirectories(home.resolve("docs/research")).resolve("RESEARCH_REVIEW_V2.json");
+        String first = """
+                {"schema_version":2,"rubric_version":"v2",
+                 "foundation":[{"key":"a","label_zh":"基础","description_zh":"旧说明"}],
+                 "composite":[{"key":"b","label_zh":"综合","description_zh":"总分","weights":{"a":100}}]}
+                """;
+        Files.writeString(policy, first);
+        var stamp = Files.getLastModifiedTime(policy);
+        var assembly = new ResearchInstructions(loader);
+        var ready = ResearchRun.start("p", 2);
+        var material = new ResearchInstructions.Paper("p", "r", "Trees", "Path length?", "Local notes", "");
+        var plan = assembly.planner(run -> material, (run, round) -> fail("Stale instructions reached sender"))
+                .prepare(ready);
+        var pending = ready.dispatch(plan.revision(), plan.rulesVersion());
+        Files.writeString(policy, first.replace("旧说明", "新说明"));
+        Files.setLastModifiedTime(policy, stamp);
+        plan.worker().send(pending, "");
+
+        var current = assembly.prepare(ready, material);
+        assertNotEquals(plan.rulesVersion(), current.rules().digest());
+        assertTrue(current.coordinator().instructions().contains("新说明"));
+        assertFalse(current.coordinator().instructions().contains("旧说明"));
+        assertFalse(current.rules().paths().contains("missing.md"));
+        Files.delete(policy);
+        assertThrows(IOException.class, () -> assembly.prepare(ready, material));
+    }
+
+    @Test void referencesInFencesAndInactiveDefinitionsNeverExtendTheAllowedScope() throws IOException {
+        var loader = library();
+        Files.writeString(home.resolve("guide.md"), """
+                ## Basis
+                [local][]
+                [local]: definitions.md#basis
+                [unused]: ../outside.md
+                ~~~
+                [sample][unused]
+                ~~~
+                """);
+        Path definitions = home.resolve("definitions.md");
+        Files.writeString(definitions, "## Basis\n[cycle](guide.md#basis)\n## Extra\nExcluded");
+        var initial = loader.snapshot(2, COORDINATOR);
+        assertTrue(initial.paths().contains("definitions.md"));
+        assertFalse(initial.text().contains("Excluded"));
+        Files.writeString(definitions, "## Basis\n[rule][bad]\n[bad]: ../outside.md");
+        assertThrows(IOException.class, () -> loader.snapshot(2, COORDINATOR));
     }
 
     @Test void directoryReplacementWithIdenticalBytesRequiresANewLoad() throws IOException {
