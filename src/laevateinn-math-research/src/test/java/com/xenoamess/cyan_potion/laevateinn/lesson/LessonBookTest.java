@@ -102,6 +102,78 @@ final class LessonBookTest {
         assertEquals(2, Files.readAllLines(checklist).stream().filter(line -> line.startsWith("- [ ]")).count());
     }
 
+    @Test void restoringAnOlderChecklistBlocksReuseUntilEveryDistinctCheckIsRestored() throws Exception {
+        var papers = paper("one");
+        var run = dispatch(papers, "one");
+        var book = new LessonBook(home);
+        book.save(papers, run, FIRST);
+        var checklist = library().resolve("paper_checklist.md");
+        String old = Files.readString(checklist);
+        var next = retry(run);
+        book.save(papers, next, SECOND);
+        var related = new Lesson("分式可消去", "零点需分类", "引理四", SECOND.scope(), SECOND.nextCheck());
+        book.save(papers, retry(next), related);
+        Files.writeString(checklist, old);
+        assertFalse(book.inspect(papers, "one", 1).checklistReady());
+        assertThrows(IOException.class, () -> book.select(List.of("one")));
+        assertEquals(old, Files.readString(checklist));
+        book.save(papers, next, SECOND);
+        assertTrue(book.inspect(papers, "one", 1).checklistReady());
+        assertEquals(List.of(FIRST, SECOND, related), book.select(List.of("one", "one")));
+        assertEquals(2, Files.readAllLines(checklist).stream().filter(line -> line.startsWith("- [ ]")).count());
+    }
+
+    @Test void headerlessBomDoesNotDuplicateChecksOrHideAnOrphanedIndex() throws Exception {
+        var papers = paper("one");
+        var run = dispatch(papers, "one");
+        var book = new LessonBook(home);
+        book.save(papers, run, FIRST);
+        for (String file : List.of("README.md", "paper_checklist.md")) {
+            Path path = library().resolve(file);
+            Files.writeString(path, "\uFEFF" + Files.readAllLines(path).getLast() + "\r\n");
+        }
+        assertTrue(book.inspect(papers, "one", 1).indexed());
+        assertEquals(List.of(FIRST), book.select(List.of("one")));
+        book.save(papers, run, FIRST);
+        assertEquals(1, Files.readAllLines(library().resolve("paper_checklist.md")).size());
+        Files.delete(library().resolve("one.md"));
+        assertThrows(IOException.class, () -> book.save(papers, run, FIRST));
+    }
+
+    @Test void privateAndPlaceholderFieldsNeverSupplyReceiptsOrRepairInputs() throws Exception {
+        var papers = paper("one");
+        var run = dispatch(papers, "one");
+        var book = new LessonBook(home);
+        String version = run.pending().revision();
+        for (String field : List.of("ＱＱ：1234567", "owner (at) example.invalid", "待补。", "ＴＯＤＯ")) {
+            var invalid = new Lesson("判断", "观察", "引理三", "有限集", field);
+            assertThrows(IOException.class, () -> book.saveManual(papers, "one", 1, version, invalid));
+            assertThrows(IOException.class, () -> book.save(papers, run, invalid));
+        }
+        assertFalse(Files.exists(library()));
+
+        // Before sharing checks were unified, a validly formatted entry could contain personal fields.
+        Files.createDirectories(library());
+        var legacy = new Lesson("判断", "观察", "引理三", "有限集", "QQ:1234567");
+        String body = String.join("\n", legacy.lines());
+        String key = LessonBook.digest("legacy");
+        String hash = LessonBook.digest("one\n" + version + "\n" + key + "\n" + body);
+        String text = "# 研究经验\n\n## 第 1 版\n<!-- lesson-v1 " + version + " " + key + " " + hash + " -->\n"
+                + body + "\n";
+        var article = library().resolve("one.md");
+        Files.writeString(article, text);
+        Files.writeString(library().resolve("README.md"), "- [one](one.md)");
+        var checks = library().resolve("paper_checklist.md");
+        Files.writeString(checks, "- [ ] 有限集 · QQ:1234567");
+        assertEquals(List.of(legacy), book.inspect(papers, "one", 1).lessons());
+        var failure = assertThrows(IOException.class, () -> book.select(List.of("one")));
+        assertFalse(failure.getMessage().contains("1234567"));
+        Files.delete(checks);
+        assertThrows(IOException.class, () -> book.save(papers, run, SECOND));
+        assertFalse(Files.exists(checks));
+        assertEquals(text, Files.readString(article));
+    }
+
     @Test void explicitSelectionNeverLoadsOtherPapersOrWritesFiles() throws Exception {
         var book = new LessonBook(home);
         assertEquals(List.of(), book.select(List.of()));

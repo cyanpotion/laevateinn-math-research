@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.lesson;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -11,6 +13,13 @@ import java.util.regex.Pattern;
  */
 public record Lesson(String judgment, String discovery, String evidence, String scope, String nextCheck) {
     private static final List<String> FIELDS = List.of("当时判断", "后来发现", "证据位置", "适用边界", "下次先查什么");
+    private static final Set<String> PLACEHOLDERS = Set.of("待补", "待补充", "待填写", "待定", "未填写", "未知", "未核实",
+            "无", "不详", "暂无", "见上", "同上", "略", "todo", "tbd", "none", "null");
+    private static final Pattern IDENTIFIER = Pattern.compile(
+            "(?i)【(?:稿件版本|当时判断|后来发现|证据位置|适用边界|下次先查什么|确认已)|"
+            + "(?:QQ|微信|wechat|telegram|详细地址|所在学校|工作单位|身份证件|联系方式)\\s*[:=]|"
+            + "(?:openai|zenodo)[ _-]?(?:api[ _-]?)?(?:key|token)\\s*[:=]|"
+            + "(?:\\[at\\]|\\(at\\)|%40)\\s*[a-z0-9.-]+\\.[a-z]{2,}\\b");
     private static final Pattern UNSAFE = Pattern.compile(
             "[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}\\\\@<>`]|\\]\\s*\\(|(?<!\\d)/|/(?!\\d)|"
             + "(?:姓名|署名|致谢|邮箱|手机号|身份证|联系地址|通讯地址|账号|帐号|口令|密码|令牌|凭据|密钥|投稿号|投稿记录|长期授权)|"
@@ -38,6 +47,24 @@ public record Lesson(String judgment, String discovery, String evidence, String 
             throw new IllegalArgumentException("请逐项填写已去标识的单行经验，证据仅用章节或记录编号");
         }
         return value.strip();
+    }
+
+    /** Additional form labels and identifiers found in otherwise readable legacy entries. */
+    public static boolean privateField(String value) {
+        return IDENTIFIER.matcher(Normalizer.normalize(value, Normalizer.Form.NFKC)).find();
+    }
+
+    /** A placeholder cannot serve as evidence or a check for the next paper. */
+    public static boolean missingAnswer(String value) {
+        String simplified = Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}]", "");
+        return simplified.isEmpty() || PLACEHOLDERS.contains(simplified);
+    }
+
+    // Keep old entries readable for local repair, without selecting them or reissuing receipts.
+    boolean reusable() {
+        return List.of(judgment, discovery, evidence, scope, nextCheck).stream()
+                .noneMatch(field -> privateField(field) || missingAnswer(field));
     }
 
     List<String> lines() {

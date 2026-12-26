@@ -1,6 +1,5 @@
 package com.xenoamess.cyan_potion.laevateinn.lessonsdesk;
 
-import com.xenoamess.cyan_potion.laevateinn.lesson.Lesson;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import java.io.IOException;
@@ -204,13 +203,48 @@ final class LessonDeskTest {
         assertEquals("", excerpt(2));
     }
 
+    @Test void reuseRequiresBothSharedLinksForTheSelectedArchivedRevision() throws Exception {
+        String approved = fill(template(1), "逐个代入端点");
+        String available = "本版可供下一篇在本机复用 1 条";
+        String blocked = "本版可供下一篇在本机复用 0 条";
+        String receipt = save(1, approved);
+        assertTrue(receipt.contains("已回读") && receipt.contains(available), receipt);
+        for (String name : List.of("README.md", "paper_checklist.md")) {
+            notebook = new Notebook(game, profile, collection);
+            assertTrue(report(1).contains(available));
+            assertTrue(excerpt(1).contains(available));
+            Path sharedFile = library.resolve(name);
+            Files.delete(sharedFile);
+            assertTrue(report(1).contains(blocked));
+            assertTrue(report(1).contains("复用待核对"));
+            assertTrue(excerpt(1).contains(blocked));
+            assertFalse(Files.exists(sharedFile));
+            assertTrue(save(1, approved).contains(available));
+        }
+        seed("alpha", "private-draft", 2);
+        String latest = report(2);
+        assertTrue(latest.contains("本版没有可复用记录"));
+        assertFalse(latest.contains("检查表已关联"));
+        assertEquals("", excerpt(2));
+        assertTrue(report(1).contains(available));
+    }
+
     @Test void legacyGapsAreCountedWithoutRepeatingOrRepairingTheOldEntries() throws Exception {
-        var legacy = new Lesson("原先判断", "另有发现", "待补", "有限集", "QQ:1234567");
         var revision = LessonBook.archivedRevision(notebook.store(), "alpha", 1);
-        new LessonBook(game).saveManual(notebook.store(), "alpha", 1, revision, legacy);
-        Path article = library.resolve("alpha.md");
+        String key = "1".repeat(64);
+        String body = "- 当时判断　原先判断\n- 后来发现　另有发现\n- 证据位置　待补\n- 适用边界　有限集\n- 下次先查什么　QQ:1234567";
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(
+                ("alpha\n" + revision + "\n" + key + "\n" + body).getBytes(UTF_8)));
+        Path article = Files.createDirectories(library).resolve("alpha.md");
+        Files.writeString(article, "# 研究经验\n\n## 第 1 版\n<!-- lesson-v1 " + revision + " " + key + " "
+                + digest + " -->\n" + body + "\n");
+        Files.writeString(library.resolve("README.md"), "# 研究经验索引\n\n- [alpha](alpha.md)\n");
         Path checks = library.resolve("paper_checklist.md");
+        Files.writeString(checks, "# 下一篇论文检查表\n\n- [ ] 有限集 · QQ:1234567\n");
         byte[] before = Files.readAllBytes(article);
+        assertTrue(report(1).contains("本版可供下一篇在本机复用 0 条"));
+        assertFalse(report(1).contains("1234567"));
+        assertTrue(excerpt(1).contains("本版可供下一篇在本机复用 0 条"));
         Files.delete(checks);
         String summary = excerpt(1);
         assertTrue(summary.contains("证据位置待核对 1 条"));

@@ -3,8 +3,10 @@ package com.xenoamess.cyan_potion.laevateinn.meetings;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.roundtable.Roundtable.Revision;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
@@ -33,6 +35,29 @@ record MeetingFile(Path path, Revision revision, String binding, List<MeetingDes
             .build();
     private record Minutes(Revision revision, List<MeetingDesk.Topic> topics) {}
 
+    // Pausing or restarting leaves the discussion intact. A changed objective or a new
+    // instruction must not make earlier opinions look like replies to the new question.
+    record Context(int step, String digest) {
+        static Context read(Notebook notebook, String paperId) throws IOException {
+            var run = notebook.run(paperId);
+            var digest = sha256();
+            if (run.isPresent()) {
+                for (var event : run.get().history()) {
+                    if (event.action() == ResearchRun.Action.DERIVE || event.instruction() != null) {
+                        digest.update(JSON.writeValueAsBytes(List.of(event.action(), event.step(),
+                                event.instruction() == null ? "" : event.instruction())));
+                    }
+                }
+            }
+            return new Context(run.map(ResearchRun::step).orElse(5), HexFormat.of().formatHex(digest.digest()));
+        }
+
+        String bind(MeetingFile file) {
+            var value = file.binding + "/" + step + "/" + digest;
+            return HexFormat.of().formatHex(sha256().digest(value.getBytes(UTF_8)), 0, 12);
+        }
+    }
+
     static MeetingFile read(Notebook notebook, String paperId, int edition, Path profile) throws IOException {
         try {
             var store = notebook.store();
@@ -52,7 +77,12 @@ record MeetingFile(Path path, Revision revision, String binding, List<MeetingDes
             byte[] data = readBytes(path);
             List<MeetingDesk.Topic> topics = List.of();
             if (data.length != 0) {
-                var minutes = JSON.readValue(data, Minutes.class);
+                var rootNode = JSON.readTree(data);
+                // Older minutes have no instruction stamp. Keep them readable as history.
+                for (var item : rootNode.path("topics")) {
+                    if (item instanceof ObjectNode topic && !topic.has("context")) topic.put("context", "");
+                }
+                var minutes = JSON.treeToValue(rootNode, Minutes.class);
                 if (!revision.equals(minutes.revision())) throw new IOException();
                 topics = List.copyOf(minutes.topics());
                 for (int i = 0; i < topics.size(); i++) {

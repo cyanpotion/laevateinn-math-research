@@ -11,6 +11,40 @@ import java.nio.file.Path;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LetterExcerptTest {
+    @Test void claimsAboutAttachmentsAndAuthorApprovalRemainPendingEvenAfterSaving(@TempDir Path root)
+            throws IOException {
+        var profile = root.resolve("profile");
+        var notebook = new Notebook(root, profile);
+        String id = notebook.start(notebook.topics().add("Topic", "Question").id(), "stable").id();
+        // The selected title must not erase matching words in the rest of the letter.
+        notebook.saveDraft(id, "AI", "An example.");
+        String initial = LetterDesk.template(notebook, id, 1, root, profile);
+        assertFalse(initial.contains("All authors have approved"));
+        assertFalse(initial.contains("No AI was used"));
+        assertFalse(initial.contains("We have attached"));
+        String form = initial.lines().findFirst().orElseThrow() + """
+
+                Dear Editor,
+                Please consider “AI”. We have attached PrivateAppendix.pdf.
+                All authors have approved this submission. No AI tools were used.
+                Sincerely,
+                PrivateAuthor
+                """;
+        String saved = LetterDesk.save(notebook, id, 1, root, profile, form);
+        var reopened = new Notebook(root, profile);
+        for (String result : new String[]{saved, LetterDesk.report(reopened, id, 1, root, profile),
+                LetterDesk.excerpt(reopened, id, 1, root, profile)}) {
+            assertTrue(result.contains("附件与实际文件"), result);
+            assertTrue(result.contains("作者声明与本人确认"), result);
+            assertTrue(result.contains("AI 使用否定表述与实际记录"), result);
+            assertTrue(result.contains("内容未经核实"), result);
+            assertFalse(result.contains("Private"));
+            assertFalse(result.contains("No AI tools"));
+            assertFalse(result.contains("未发现已知占位项"));
+        }
+        assertTrue(LetterDesk.template(reopened, id, 1, root, profile).contains("PrivateAppendix.pdf"));
+    }
+
     @Test void onlySavedEditionChecklistCanBeSelectedForDiscussion(@TempDir Path root) throws IOException {
         Path profile = root.resolve("profile");
         var notebook = new Notebook(root, profile);

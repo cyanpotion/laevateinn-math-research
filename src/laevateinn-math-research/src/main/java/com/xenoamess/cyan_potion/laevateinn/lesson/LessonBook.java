@@ -21,6 +21,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -108,6 +109,7 @@ public final class LessonBook {
     }
 
     private void write(String id, String version, String request, Lesson lesson, Revision current) throws IOException {
+        require(lesson.reusable(), "请先移除身份信息并补齐经验各项");
         require(current.read().equals(version), "论文版本已变化，请重新整理");
         Files.createDirectories(gameHome);
         Path root = directory(true);
@@ -122,16 +124,16 @@ public final class LessonBook {
             String previousList = read(checklist);
             // The article is committed first. A surviving link with no article means prior
             // history was lost, not that the current form is enough to rebuild it.
-            require(!previous.isEmpty() || previousIndex.lines().noneMatch(link(id)::equals),
+            require(!previous.isEmpty() || !rows(previousIndex).contains(link(id)),
                     "本篇已有索引但经验文件缺失或为空，请先核对备份");
             var entries = parse(id, previous);
+            // A repair must never republish a private or placeholder row from an older file.
+            requireReusable(entries);
             merge(entries, version, request, lesson);
             String updated = render(id, entries, previous);
-            String links = append(previousIndex, "# 研究经验索引", link(id));
-            String checks = previousList;
-            for (Entry entry : entries) {
-                checks = append(checks, "# 下一篇论文检查表", check(entry.lesson()));
-            }
+            String links = append(previousIndex, "# 研究经验索引", List.of(link(id)));
+            String checks = append(previousList, "# 下一篇论文检查表",
+                    entries.stream().map(entry -> check(entry.lesson())).toList());
             require(version.equals(current.read()), "论文版本已变化，请重新整理");
             replace(article, previous, updated);
             replace(index, previousIndex, links);
@@ -151,14 +153,15 @@ public final class LessonBook {
         if (paperIds.isEmpty()) return List.of();
         for (String id : paperIds) validateId(id);
         Path root = directory(false);
-        String index = read(root.resolve(INDEX));
-        String checklist = read(root.resolve(CHECKLIST));
+        var index = rows(read(root.resolve(INDEX)));
+        var checklist = rows(read(root.resolve(CHECKLIST)));
         var selected = new LinkedHashSet<Lesson>();
         for (String id : new LinkedHashSet<>(paperIds)) {
             var entries = parse(id, read(root.resolve(id + ".md")));
-            require(!entries.isEmpty() && index.lines().anyMatch(link(id)::equals), "所选经验或索引缺失");
+            require(!entries.isEmpty() && index.contains(link(id)), "所选经验或索引缺失");
+            requireReusable(entries);
             for (Entry entry : entries) {
-                require(checklist.lines().anyMatch(check(entry.lesson())::equals), "经验检查表尚未写入");
+                require(checklist.contains(check(entry.lesson())), "经验检查表尚未写入");
                 selected.add(entry.lesson());
             }
         }
@@ -182,8 +185,8 @@ public final class LessonBook {
         Path root = directory(false);
         var entries = parse(id, read(root.resolve(id + ".md")));
         var lessons = entries.stream().filter(e -> selected.equals(e.revision())).map(Entry::lesson).toList();
-        boolean indexed = read(root.resolve(INDEX)).lines().anyMatch(link(id)::equals);
-        var checks = new HashSet<>(read(root.resolve(CHECKLIST)).lines().toList());
+        boolean indexed = rows(read(root.resolve(INDEX))).contains(link(id));
+        var checks = rows(read(root.resolve(CHECKLIST)));
         boolean complete = !entries.isEmpty() && entries.stream().allMatch(e -> checks.contains(check(e.lesson())));
         return new Inspection(lessons, entries.size() - lessons.size(), indexed, complete);
     }
@@ -200,11 +203,27 @@ public final class LessonBook {
         return "- [ ] " + lesson.scope() + " · " + lesson.nextCheck();
     }
 
-    private static String append(String current, String header, String line) {
-        if (current.lines().anyMatch(line::equals)) return current;
-        if (current.isEmpty()) current = header + "\n\n";
+    private static void requireReusable(List<Entry> entries) throws IOException {
+        require(entries.stream().allMatch(entry -> entry.lesson().reusable()),
+                "本篇历史经验含未填写项或身份信息，请先核对本机记录");
+    }
+
+    private static Set<String> rows(String content) {
+        // A restored file can start directly with a link or check after its byte-order mark.
+        String body = content.startsWith("\uFEFF") ? content.substring(1) : content;
+        return new HashSet<>(body.lines().toList());
+    }
+
+    private static String append(String current, String header, List<String> additions) {
+        var seen = rows(current);
         String newline = current.contains("\r\n") ? "\r\n" : "\n";
-        return current + (current.endsWith("\n") ? "" : newline) + line + newline;
+        var missing = new StringBuilder();
+        for (String line : additions) {
+            if (seen.add(line)) missing.append(line).append(newline);
+        }
+        if (missing.isEmpty()) return current;
+        if (current.isEmpty()) current = header + "\n\n";
+        return current + (current.endsWith("\n") ? "" : newline) + missing;
     }
 
     private record Entry(String revision, List<String> requests, Lesson lesson) {

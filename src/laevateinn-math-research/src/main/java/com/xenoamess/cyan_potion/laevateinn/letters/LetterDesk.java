@@ -19,7 +19,17 @@ public final class LetterDesk {
     private static final int PDF_LIMIT = 32 * 1024 * 1024;
     private static final int LIMIT = 128 * 1024;
     private static final String EDITION = "请先保存并选择一个论文版本，再准备英文投稿附信。";
-    private static final Pattern AI = Pattern.compile("(?i)\\b(AI|artificial intelligence|LLMs?|ChatGPT|Codex)\\b");
+    private static final String TOOL = "\\b(?:AI|artificial\\s+intelligence|LLMs?|large\\s+language\\s+models?|ChatGPT|Codex)\\b";
+    private static final Pattern AI = Pattern.compile("(?i)" + TOOL);
+    // These declarations cannot be established from a cover letter or an archived manuscript alone.
+    private static final Pattern NO_AI = Pattern.compile("(?i)\\b(?:no|without|never|not)\\b[^.!?;]{0,60}" + TOOL
+            + "|" + TOOL + "[^.!?;]{0,60}\\b(?:never|not)\\s+(?:been\\s+)?(?:used|involved|employed)\\b");
+    private static final Pattern ATTACHMENT = Pattern.compile("(?i)\\b(?:attach(?:ed|ing|ments?)?|enclos(?:e|ed|ing|ures?)"
+            + "|supplement(?:al|ary)\\s+(?:materials?|files?|data|appendi(?:x|ces)))\\b");
+    private static final Pattern DECLARATION = Pattern.compile("(?i)\\b(?:all\\s+(?:co-?)?authors?|on\\s+behalf\\s+of"
+            + "|(?:we|I|authors?)\\s+(?:hereby\\s+)?(?:confirm|declare|certify|affirm|agree|consent)"
+            + "|conflicts?\\s+of\\s+interest|competing\\s+interests?|no\\s+(?:external\\s+)?funding"
+            + "|not\\s+under\\s+consideration)\\b");
     private static final String LETTER = """
             Dear Editors of [Target journal],
 
@@ -115,8 +125,12 @@ public final class LetterDesk {
             if (body.contains("[Explain why")) gaps.add("期刊适配理由");
             if (body.contains("[Describe any preprints")) gaps.add("预印本和关联稿");
             if (body.contains("[Author to sign")) gaps.add("作者亲签");
-            boolean disclosure = body.contains("[Check the journal's AI")
-                    || !AI.matcher(title == null ? body : body.replace(title, "")).find();
+            // Exclude the title in the letter, never every occurrence of a short title such as "AI".
+            String prose = title == null ? body : body.replace("“" + title + "”", "").replace("\"" + title + "\"", "");
+            if (ATTACHMENT.matcher(prose).find()) gaps.add("附件与实际文件");
+            if (DECLARATION.matcher(prose).find()) gaps.add("作者声明与本人确认");
+            if (NO_AI.matcher(prose).find()) gaps.add("AI 使用否定表述与实际记录");
+            boolean disclosure = prose.contains("[Check the journal's AI") || !AI.matcher(prose).find();
             return (gaps.isEmpty() ? "未发现已知占位项。删除占位符不会核实内容。" : "待补或待核对　" + String.join("、", gaps))
                     + "\nAI 披露　" + (disclosure ? "未找到明确说明。" : "检测到相关字样，内容未经核实。");
         }
@@ -128,6 +142,7 @@ public final class LetterDesk {
                     + "\n" + (rules.isEmpty() ? "投稿规范不可用，请检查公共规范包。" : "本次读取投稿规范 " + rules.substring(0, 12) + "。")
                     + guidance
                     + (exists ? LetterScope.report(manuscript, body, title) : "")
+                    + "\n附信未核对附件清单或作者同意。请逐件确认文件及版本，由各作者核实声明。"
                     + "\n逐句核对贡献、定理限制和引用。改投时请重新核对稿型、适配理由及声明。"
                     + "\n仅作起草提示，不代表作者作出声明或签字。未联网，未投稿。";
         }

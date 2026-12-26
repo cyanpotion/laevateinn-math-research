@@ -25,12 +25,6 @@ public final class LessonDesk {
     private static final String[] LABELS = {"当时判断", "后来发现", "证据位置", "适用边界", "下次先查什么"};
     private static final String NOTICE = "证据写章节或记录编号。移除姓名、账号、路径和私密原文。末行改为「暂存」仅留本机个人草稿，可留空项。改为「是」共享完整经验，适用边界和下次检查进入共享检查表。共享写入失败时会尝试保留个人草稿。";
     private static final String CONSENT = "【确认已核对适用边界、去标识并同意本机各论文集合共用】";
-    private static final Set<String> MISSING_ANSWERS = Set.of("待补", "待补充", "待填写", "待定", "未填写", "未知", "未核实",
-            "无", "不详", "暂无", "见上", "同上", "略", "todo", "tbd", "none", "null");
-    private static final Pattern IDENTIFIER = Pattern.compile(
-            "(?i)【(?:稿件版本|当时判断|后来发现|证据位置|适用边界|下次先查什么|确认已)|(?:QQ|微信|wechat|telegram|详细地址|所在学校|工作单位|身份证件|联系方式)\\s*[:=]|"
-                    + "(?:openai|zenodo)[ _-]?(?:api[ _-]?)?(?:key|token)\\s*[:=]|"
-                    + "(?:\\[at\\]|\\(at\\)|%40)\\s*[a-z0-9.-]+\\.[a-z]{2,}\\b");
     private static final String VERSION = "【稿件版本】";
     private static final String OLD = "历史版本仅供查阅。请切换到最新版后再填写。";
     private static final String MISSING = "请先在研究桌选择已保存的稿件版本。";
@@ -85,7 +79,7 @@ public final class LessonDesk {
             var items = new StringBuilder();
             int count = 0;
             for (String line : source.lines().toList()) {
-                if (!line.startsWith("- ") || line.length() > 220 || privateField(line)
+                if (!line.startsWith("- ") || line.length() > 220 || Lesson.privateField(line)
                         || UNSAFE_ITEM.matcher(Normalizer.normalize(line, Normalizer.Form.NFKC)).find()) continue;
                 OutboundMaterial.check(line, true);
                 items.append("\n").append(line);
@@ -95,16 +89,6 @@ public final class LessonDesk {
         } catch (IOException | SecurityException invalid) {
             return "\n未能安全预览公共检查表，请核对本机规范包。";
         }
-    }
-
-    private static boolean privateField(String value) {
-        return IDENTIFIER.matcher(Normalizer.normalize(value, Normalizer.Form.NFKC)).find();
-    }
-
-    private static boolean missingAnswer(String value) {
-        String simplified = Normalizer.normalize(value, Normalizer.Form.NFKC).toLowerCase(java.util.Locale.ROOT)
-                .replaceAll("[^\\p{L}\\p{N}]", "");
-        return simplified.isEmpty() || MISSING_ANSWERS.contains(simplified);
     }
 
     // A different edition can legitimately have no lessons. A surviving link with no entries
@@ -117,6 +101,21 @@ public final class LessonDesk {
         return List.of(lesson.judgment(), lesson.discovery(), lesson.evidence(), lesson.scope(), lesson.nextCheck());
     }
 
+    // The shared links can exist for an older edition or for entries in need of repair.
+    // Require the same selection checks that a later paper would encounter.
+    private static boolean reusable(LessonBook book, String id, LessonBook.Inspection view) {
+        if (view.lessons().isEmpty() || !view.indexed() || !view.checklistReady()) return false;
+        try {
+            return Set.copyOf(book.select(List.of(id))).containsAll(view.lessons());
+        } catch (IOException | SecurityException changed) {
+            return false;
+        }
+    }
+
+    private static String reuseSummary(boolean ready, int count) {
+        return "本版可供下一篇在本机复用 " + (ready ? count : 0) + " 条。复用前仍需核对证据和适用边界。";
+    }
+
     /**
      * Local sharing consent does not authorize quoting free text in a discussion. Summarize only
      * this edition's counts and unresolved fields using fixed labels, even for older entries.
@@ -125,8 +124,9 @@ public final class LessonDesk {
             throws IOException {
         if (edition < 1) return "";
         LessonBook.Inspection view;
+        var book = new LessonBook(gameHome);
         try {
-            view = new LessonBook(gameHome).inspect(notebook.store(), paperId, edition);
+            view = book.inspect(notebook.store(), paperId, edition);
         } catch (IOException | SecurityException unavailable) {
             return "";
         }
@@ -136,13 +136,14 @@ public final class LessonDesk {
             var values = lessonFields(lesson);
             for (int i = 0; i < gaps.length; i++) {
                 String value = values.get(i);
-                if (privateField(value) || missingAnswer(value)) gaps[i]++;
+                if (Lesson.privateField(value) || Lesson.missingAnswer(value)) gaps[i]++;
             }
         }
         var out = new StringBuilder("第 ").append(edition).append(" 版研究经验共 ")
                 .append(view.lessons().size()).append(" 条。仅统计登记情况，未提供原文或核验证据。")
                 .append("\n本篇索引").append(view.indexed() ? "已关联" : "缺项")
-                .append("，下一篇检查表").append(view.checklistReady() ? "已关联" : "关联待核对").append('。');
+                .append("，下一篇检查表").append(view.checklistReady() ? "已关联" : "关联待核对").append('。')
+                .append('\n').append(reuseSummary(reusable(book, paperId, view), view.lessons().size()));
         for (int i = 0; i < gaps.length; i++) {
             if (gaps[i] > 0) out.append('\n').append(LABELS[i]).append("待核对 ").append(gaps[i]).append(" 条。");
         }
@@ -153,6 +154,12 @@ public final class LessonDesk {
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         if (edition < 1) return MISSING;
+        return report(notebook, paperId, edition, gameHome, profile, null);
+    }
+
+    // A save receipt describes the same confirmed selection that justified clearing the draft.
+    private static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
+                                 LessonBook.Inspection saved) {
         var out = new StringBuilder("研究经验  ·  第 ").append(edition).append(" 版\n");
         try {
             if (edition == notebook.store().open(paperId).versions().size()
@@ -163,7 +170,8 @@ public final class LessonDesk {
             out.append("未能核对个人草稿，请检查本机档案。\n");
         }
         try {
-            var view = new LessonBook(gameHome).inspect(notebook.store(), paperId, edition);
+            var book = new LessonBook(gameHome);
+            var view = saved == null ? book.inspect(notebook.store(), paperId, edition) : saved;
             var lessons = view.lessons();
             if (lostHistory(view)) return out.append(LOST).toString();
             out.append("本版关联 ").append(lessons.size()).append(" 条。");
@@ -173,19 +181,25 @@ public final class LessonDesk {
             if (lessons.isEmpty()) {
                 out.append("\n在最新版点「写下经验」，只记录可复用的判断和做法。证据用章节或记录编号定位。");
             }
-            if (!lessons.isEmpty() || view.otherEntries() > 0 || view.indexed()) {
+            boolean ready = saved != null || reusable(book, paperId, view);
+            if (!lessons.isEmpty()) {
                 out.append("\n本篇索引").append(view.indexed() ? "已关联" : "缺项")
                         .append("  ·  下一篇检查表").append(view.checklistReady() ? "已关联" : "缺项");
+                out.append('\n').append(reuseSummary(ready, lessons.size()));
                 if (!view.indexed() || !view.checklistReady()) {
                     out.append("\n请核对经验文件，重新保存同一条经验可补齐缺项。");
+                } else if (!ready) {
+                    out.append("\n请先核对本篇各版经验的五项内容、去标识情况及共享目录。");
                 }
+            } else if (view.otherEntries() > 0) {
+                out.append("\n本版没有可复用记录，其他版本的关联不计入本版。");
             }
             out.append("\n本机共享目录 paper_lessons_learned。不会自动发送给模型，也不改变研究步骤或上架状态。");
             for (int i = lessons.size() - 1; i >= 0; i--) {
                 Lesson lesson = lessons.get(i);
-                out.append("\n\n经验 ").append(i + 1);
+                out.append("\n\n经验 ").append(i + 1).append(ready ? "  ·  本机可复用" : "  ·  复用待核对");
                 List<String> fields = lessonFields(lesson);
-                if (fields.stream().anyMatch(LessonDesk::privateField)) {
+                if (fields.stream().anyMatch(Lesson::privateField)) {
                     out.append("  ·  可能包含身份信息，已隐藏，请核对本机记录。");
                     continue;
                 }
@@ -248,12 +262,13 @@ public final class LessonDesk {
             String row = rows.get(i + 2);
             if (!row.startsWith(prefix)) return BAD_FORM;
             fields[i] = row.substring(prefix.length());
-            if (privateField(fields[i])) return BAD_FORM;
-            if (!onlyDraft && missingAnswer(fields[i])) {
+            if (Lesson.privateField(fields[i])) return BAD_FORM;
+            if (!onlyDraft && Lesson.missingAnswer(fields[i])) {
                 return "未保存。请明确填写「" + LABELS[i] + "」，不要使用占位文字。";
             }
         }
         String warning = "";
+        LessonBook.Inspection saved;
         try {
             if (edition != notebook.store().open(paperId).versions().size()) return "未保存。" + OLD;
             String revision = LessonBook.archivedRevision(notebook.store(), paperId, edition);
@@ -267,6 +282,12 @@ public final class LessonDesk {
             try {
                 if (lostHistory(book.inspect(notebook.store(), paperId, edition))) return "未保存。" + LOST;
                 book.saveManual(notebook.store(), paperId, edition, revision, lesson);
+                saved = book.inspect(notebook.store(), paperId, edition);
+                if (!saved.lessons().contains(lesson) || !reusable(book, paperId, saved)
+                        || edition != notebook.store().open(paperId).versions().size()
+                        || !revision.equals(LessonBook.archivedRevision(notebook.store(), paperId, edition))) {
+                    return "未能确认本版经验与索引、检查表一致，请重开核对。" + keep(draft, fields);
+                }
             } catch (IOException | SecurityException failure) {
                 return "未能确认保存到共享经验库。请核对经验文件和写入权限，重试相同记录可补齐缺项。" + keep(draft, fields);
             }
@@ -283,7 +304,7 @@ public final class LessonDesk {
             return "未能确认保存。请保留填写内容，核对稿件存档、经验文件和写入权限后重试。";
         }
         return "已回读本篇经验、索引和检查表。同版相同内容只保留一条。" + warning + "\n\n"
-                + report(notebook, paperId, edition, gameHome, profile);
+                + report(notebook, paperId, edition, gameHome, profile, saved);
     }
 
     private static String keep(LessonDraft draft, String[] fields) {

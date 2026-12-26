@@ -41,7 +41,11 @@ public final class MeetingDesk {
     record Note(Role role, Stance stance, String comment, String check) {}
 
     record Topic(int step, String claim, String conditions, String location, List<Role> seats, List<Note> notes,
-                 String summary) {
+                 String summary, String context) {
+        boolean applies(MeetingFile.Context current) {
+            return context.equals(current.digest()) && step == current.step();
+        }
+
         boolean closed() { return !summary.isEmpty(); }
 
         List<Note> current() {
@@ -66,6 +70,7 @@ public final class MeetingDesk {
         }
 
         void validate() throws IOException {
+            if (!context.isEmpty() && !context.matches("[0-9a-f]{64}")) throw new IOException("议题指令记录不完整。");
             if (step < 0 || step > 7 || seats.size() < 2 || !ROLES.keySet().containsAll(seats)
                     || Set.copyOf(seats).size() != seats.size()) {
                 throw new IOException("请填写至少两个不同席位。");
@@ -136,18 +141,30 @@ public final class MeetingDesk {
         if (edition < 1 || paperId == null || paperId.isBlank()) return "";
         var topics = MeetingFile.read(notebook, paperId, edition, profile).topics();
         if (topics.isEmpty()) return "";
+        var current = MeetingFile.Context.read(notebook, paperId);
         var text = new StringBuilder("第 ").append(edition).append(" 版 · 圆桌手录共 ").append(topics.size())
                 .append(" 个议题。仅列状态，不能据此认定证明或独立审核通过。");
         for (int i = topics.size() - 1; i >= 0; i--) {
             var topic = topics.get(i);
             var round = latestRound(topic);
             var line = new StringBuilder("\n议题 ").append(i + 1).append(topic.closed() ? " · 已归档" : " · 讨论中")
-                    .append("，共 ").append(topic.seats.size()).append(" 席");
+                    .append("，第 ").append(topic.step).append(" 步，共 ").append(topic.seats.size()).append(" 席");
+            if (!topic.applies(current)) {
+                line.append(topic.context.isEmpty() ? "。旧记录无法核对指令" : "。步骤、目标或指令已变")
+                        .append("，历史意见不能沿用");
+            }
+            if (topic.closed()) line.append("。归档仍有复核项");
             if (round.number > 0) {
-                line.append("。第 ").append(round.number).append(" 轮").append(round.status(false));
+                line.append("。第 ").append(round.number).append(" 轮")
+                        .append(topic.aligned() && !topic.applies(current) ? "需重新核对" : round.status(false));
                 long counterexamples = round.notes.stream().filter(n -> n.stance == Stance.COUNTEREXAMPLE).count();
                 if (counterexamples > 0) line.append("，反例意见 ").append(counterexamples).append(" 条");
                 if (round.earlierCounterexample.isPresent()) line.append("，早期反例待核");
+                int prior = (round.number - 1) * topic.seats.size();
+                if (topic.notes.subList(0, prior).stream().anyMatch(n ->
+                        n.stance == Stance.OBJECT || n.stance == Stance.UNCERTAIN)) {
+                    line.append("，请复查早期异议或待核项");
+                }
             }
             int pending = topic.pending().size();
             if (pending > 0) line.append("。第 ").append(round.number + 1).append(" 轮尚缺 ").append(pending).append(" 席");
@@ -168,7 +185,8 @@ public final class MeetingDesk {
         requireCurrent(notebook, paperId, edition);
         MeetingFile file = MeetingFile.read(notebook, paperId, edition, profile);
         var topics = file.topics();
-        String header = "# 第 " + edition + " 版 · 仅供本机手录。请勿填写私人资料、凭据或路径。\n绑定=" + file.binding() + "\n";
+        var current = MeetingFile.Context.read(notebook, paperId);
+        String header = "# 第 " + edition + " 版 · 仅供本机手录。请勿填写私人资料、凭据或路径。\n绑定=" + current.bind(file) + "\n";
         if (!topics.isEmpty()) header += """
                 # 回看时不保存。填议题号看完整条件与归档复核项，填议题号/轮次看已收齐的批注，例如 1/2。
                 # 填「反例」查阅各议题已收齐的反例意见，填「反例/2」看第二页。
@@ -189,6 +207,9 @@ public final class MeetingDesk {
         header += "# 议题 " + topics.size() + "　" + topic.claim + "\n# " + topic.location
                 + (topic.conditions.isEmpty() ? "" : "　" + topic.conditions)
                 + "\n# 同名议题按编号区分，请保留下面的议题号和轮次。\n议题与轮次=" + topic.target(topics.size()) + "\n";
+        if (!topic.applies(current)) {
+            return header + "# 原讨论与当前步骤、目标或指令无法核对。请先记录遗留问题并归档，再另开议题。\n操作=归档\n复核=\n";
+        }
         if (topic.aligned()) return header + "# 同意不代表已证明。请填写下一步复核计划。\n操作=归档\n复核=\n";
         var available = topic.pending().isEmpty() ? topic.seats : topic.pending();
         try {
@@ -215,8 +236,9 @@ public final class MeetingDesk {
         if (edition < 1) throw new IOException(EMPTY);
         MeetingFile file = MeetingFile.read(notebook, paperId, edition, profile);
         var fields = parse(form);
-        if (!file.binding().equals(fields.remove("绑定"))) {
-            throw new IOException("稿件版本或讨论记录已变化，请重新打开表单。");
+        var current = MeetingFile.Context.read(notebook, paperId);
+        if (!current.bind(file).equals(fields.remove("绑定"))) {
+            throw new IOException("稿件、研究指令或讨论记录已变化，请重新打开表单。");
         }
         String lookup = fields.remove("回看");
         if (lookup != null && !lookup.isBlank()) return recall(file.topics(), lookup);
@@ -232,9 +254,8 @@ public final class MeetingDesk {
                 seats.add(value(ROLES, label.strip()));
             }
             fields.remove("席位");
-            int step = notebook.run(paperId).map(run -> run.step()).orElse(5);
-            topics.add(new Topic(step, fields.remove("议题"), fields.getOrDefault("条件", ""),
-                    fields.remove("位置"), List.copyOf(seats), List.of(), ""));
+            topics.add(new Topic(current.step(), fields.remove("议题"), fields.getOrDefault("条件", ""),
+                    fields.remove("位置"), List.copyOf(seats), List.of(), "", current.digest()));
             fields.remove("条件");
         } else {
             if (!active.target(topics.size()).equals(fields.remove("议题与轮次"))) {
@@ -247,12 +268,12 @@ public final class MeetingDesk {
                 if (!fields.getOrDefault("批注", "").isEmpty()) throw new IOException("请先保存批注，再归档。");
                 fields.keySet().removeAll(Set.of("发言", "立场", "批注"));
                 summary = check;
-            } else if ("批注".equals(action) && !active.aligned()) {
+            } else if ("批注".equals(action) && !active.aligned() && active.applies(current)) {
                 notes.add(new Note(value(ROLES, fields.remove("发言")), value(STANCES, fields.remove("立场")),
                         checked(fields.remove("批注")), check));
             } else throw new IOException("请按当前表单选择批注或归档。");
             topics.set(topics.size() - 1, new Topic(active.step, active.claim, active.conditions, active.location,
-                    active.seats, List.copyOf(notes), summary));
+                    active.seats, List.copyOf(notes), summary, active.context));
         }
         if (!fields.isEmpty()) throw new IOException("表单出现额外字段，请重新打开并逐行填写。");
         Topic changed = topics.getLast();
@@ -269,6 +290,9 @@ public final class MeetingDesk {
             }
         }
         requireCurrent(notebook, paperId, edition);
+        if (!current.equals(MeetingFile.Context.read(notebook, paperId))) {
+            throw new IOException("研究进度或指令已变化，请重新打开表单。");
+        }
         file.write(topics);
         return "已保存到本机。\n" + describe(edition, topics);
     }

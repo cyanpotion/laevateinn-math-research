@@ -1,6 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn.meetings;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -254,6 +257,68 @@ class MeetingDeskTest {
         assertEquals(result, excerpt());
         Files.writeString(paper(ID).resolve("editions/v001/main.tex"), "changed");
         assertThrows(IOException.class, this::excerpt);
+    }
+
+    private void checkpoint(ResearchRun run) throws IOException {
+        Path folder = Files.createDirectories(paper(ID).resolve("research/workflow"));
+        var card = new Card("card", "Paths", "Q", "", "", "X", true, false, "", "", "", "", "");
+        new JsonMapper().writeValue(folder.resolve("state.json").toFile(), java.util.Map.of(
+                "id", ID, "imported", false, "origin", card, "run", run));
+    }
+
+    @Test void resumedSummaryCannotApplyOldAgreementToNewInstructions() throws Exception {
+        var run = ResearchRun.start(ID, 5).instruct("one", "第一条私人指令");
+        checkpoint(run);
+        save(open());
+        save(note("反对", "缺少第二种情况"));
+        save(note("待核", "先列出假设"));
+        save(note("支持", "已补条件"));
+        save(note("支持", "已有假设"));
+        String archive = edit().replace("复核=", "复核=私人复核计划");
+        checkpoint(run.stop().resume());
+        notebook = new Notebook(HOME, profile, root.resolve("shelf"));
+        assertTrue(excerpt().contains("第 2 轮意见一致"));
+        assertTrue(excerpt().contains("早期异议或待核项"));
+        save(archive);
+        save(open());
+        save(note("反例", "仅供本轮的未收齐批注"));
+        String stale = note("支持", "迟到回信");
+        checkpoint(run.instruct("two", "第二条私人指令"));
+        notebook = new Notebook(HOME, profile, root.resolve("shelf"));
+        assertThrows(IOException.class, () -> save(stale));
+        assertTrue(edit().contains("操作=归档"));
+        assertThrows(IOException.class, () -> save(edit().replace("操作=归档", "操作=批注")
+                .replace("复核=", "复核=下一步") + "\n发言=怀疑者\n立场=支持\n批注=不能追加"));
+        var result = excerpt();
+        assertTrue(result.contains("第 1 轮尚缺 1 席"));
+        assertTrue(result.contains("历史意见不能沿用"));
+        assertTrue(result.contains("归档仍有复核项"));
+        assertFalse(result.contains("反例"));
+        assertFalse(result.contains("意见一致"));
+        assertFalse(result.contains("私人"));
+        save(edit().replace("复核=", "复核=重开后再议"));
+        save(open());
+        save(note("支持", "新假设一"));
+        save(note("支持", "新假设二"));
+        var latest = excerpt().lines().filter(line -> line.startsWith("议题 3")).findFirst().orElseThrow();
+        assertTrue(latest.contains("第 1 轮意见一致"));
+        assertFalse(latest.contains("历史意见"));
+        assertFalse(Files.readString(MeetingFile.read(notebook, ID, 1, profile).path()).contains("私人指令"));
+    }
+
+    @Test void unstampedLegacyRoundRemainsReadableWithoutAttributingItToTheLatestInstruction() throws Exception {
+        save(open());
+        save(note("支持", "现有证明成立"));
+        save(note("支持", "无进一步意见"));
+        var file = MeetingFile.read(notebook, ID, 1, profile).path();
+        var legacy = Files.readString(file).replaceFirst(",\"context\":\"[0-9a-f]{64}\"", "");
+        Files.writeString(file, legacy);
+        assertTrue(report().contains("现有证明成立"));
+        assertTrue(excerpt().contains("旧记录无法核对指令"));
+        assertFalse(excerpt().contains("意见一致"));
+        save(edit().replace("复核=", "复核=重核历史证明"));
+        assertTrue(excerpt().contains("已归档"));
+        assertTrue(excerpt().contains("旧记录无法核对指令"));
     }
 
     @Test void excerptCutsOnlyBetweenIssuesAndCountsOmittedRows() throws Exception {
