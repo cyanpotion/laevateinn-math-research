@@ -23,6 +23,7 @@ final class RisText {
     private final TreeMap<String, String> fields = new TreeMap<>();
     private String secondary;
     private String endPage;
+    private int doiLine;
 
     static boolean startsRecord(String first) {
         if (first.startsWith("\ufeff")) first = first.substring(1).stripLeading();
@@ -84,7 +85,10 @@ final class RisText {
                 if (!value.matches("[0-9]{4}([/-].*)?")) throw invalid(number, "年份须以四位数字开始。");
                 put("year", value.substring(0, 4), number);
             }
-            case "DO" -> put("doi", value, number);
+            case "DO" -> {
+                put("doi", value, number);
+                if (doiLine == 0) doiLine = number;
+            }
             case "JO", "JF" -> put("journal", value, number);
             case "T2" -> secondary = single(secondary, value, number);
             case "PB" -> put("publisher", value, number);
@@ -132,7 +136,7 @@ final class RisText {
         var data = Collections.unmodifiableMap(fields);
         var work = new Work(type, key(new Work(type, "ris", data).bib()), data);
         try {
-            if (new BibText(work.bib()).parse().equals(List.of(work))) return new Located(work, line);
+            if (new BibText(work.bib()).parse().equals(List.of(work))) return new Located(work, line, doiLine);
         } catch (Invalid malformed) {
             // Report the position in the pasted RIS instead of the internal BibTeX conversion.
         }

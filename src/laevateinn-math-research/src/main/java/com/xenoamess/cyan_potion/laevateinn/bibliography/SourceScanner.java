@@ -21,7 +21,9 @@ final class SourceScanner {
             "citetalias", "citepalias", "bibitem");
     private static final Set<String> MANY = Set.of("cites", "parencites", "textcites", "autocites",
             "footcites", "footcitetexts", "smartcites", "supercites");
+    private static final Pattern VOLUME = Pattern.compile("(?:p|f|ft|s|t|a)?volcites?");
     private static final Set<String> LITERAL = Set.of("verbatim", "verbatim*", "Verbatim", "Verbatim*",
+            "BVerbatim", "LVerbatim", "SaveVerbatim", "VerbatimOut", "filecontents", "filecontents*",
             "lstlisting", "minted", "comment");
     private static final Set<String> DYNAMIC = Set.of("def", "gdef", "xdef", "edef", "let", "newcommand",
             "renewcommand", "providecommand", "newenvironment", "newdocumentcommand", "declarecitecommand",
@@ -126,13 +128,17 @@ final class SourceScanner {
             }
             String command = text.substring(start, pos);
             String name = command.toLowerCase(Locale.ROOT);
-            if (name.equals("verb") || name.equals("lstinline") || name.equals("mintinline")) {
+            if (name.equals("verb") || name.equals("lstinline") || name.equals("mintinline")
+                    || name.equals("url") || name.equals("nolinkurl") || name.equals("href")) {
                 inlineLiteral(name, at);
             } else if (name.equals("begin") || name.equals("end")) {
                 spaces();
                 String env = group('{', '}', at);
                 if (name.equals("end") && env.equals("document")) break;
                 if (name.equals("begin") && LITERAL.contains(env)) {
+                    if (env.equals("lstlisting") || env.equals("minted") || env.contains("Verbatim")) {
+                        codeOptions(at);
+                    }
                     String end = "\\end{" + env + "}";
                     int i = literalEnd(end);
                     if (i < 0) {
@@ -141,12 +147,22 @@ final class SourceScanner {
                     }
                     while (pos < i + end.length()) advance();
                 }
-            } else if (SINGLE.contains(name) || MANY.contains(name)) {
+            } else if (SINGLE.contains(name) || MANY.contains(name) || VOLUME.matcher(name).matches()) {
                 spaces();
                 if (take('*')) spaces();
-                boolean many = MANY.contains(name);
+                boolean volume = name.contains("volcite");
+                boolean many = MANY.contains(name) || (volume && name.endsWith("s"));
                 if (many) notes('(', ')', at);
                 do {
+                    // Each biblatex volume citation has [prenote]{volume}[pages]{key}.
+                    if (volume) {
+                        notes('[', ']', at);
+                        if (group('{', '}', at).isBlank()) {
+                            issue(at, "缺少引用卷号");
+                            break;
+                        }
+                        spaces();
+                    }
                     notes('[', ']', at);
                     if (!take('{')) {
                         issue(at, "缺少引用键组");
@@ -185,18 +201,37 @@ final class SourceScanner {
         if (depth > 0) issue(here(), "花括号未闭合");
     }
 
-    private void inlineLiteral(String name, Location at) throws IOException {
-        take('*');
-        boolean verb = name.equals("verb");
-        if (!verb) {
-            while (current() == ' ' || current() == '\t') advance();
-            if (current() == '[') {
-                var options = group('[', ']', at).toLowerCase(Locale.ROOT);
-                if (options.contains("escape") || options.contains("texcl")) {
-                    issue(at, "行内代码可能包含可执行的排版命令，需要人工确认");
-                }
-                while (current() == ' ' || current() == '\t') advance();
+    private void codeOptions(Location at) throws IOException {
+        while (current() == ' ' || current() == '\t') advance();
+        if (current() == '[') {
+            var options = group('[', ']', at).toLowerCase(Locale.ROOT);
+            if (options.contains("escape") || options.contains("texcl") || options.contains("commandchars")) {
+                issue(at, "代码可能夹有可执行的排版命令，需要人工确认");
             }
+            while (current() == ' ' || current() == '\t') advance();
+        }
+    }
+
+    private void inlineLiteral(String name, Location at) throws IOException {
+        boolean url = name.equals("url") || name.equals("nolinkurl") || name.equals("href");
+        if (!url) take('*');
+        boolean verb = name.equals("verb");
+        if (url) {
+            // A URL may contain a literal % escape. Do not discard the rest of the physical line.
+            while (current() == ' ' || current() == '\t') advance();
+            // Only the first argument of href is literal. Its visible label can contain a citation.
+            if (name.equals("href")) {
+                notes('[', ']', at);
+                if (current() != '{') {
+                    issue(at, "缺少链接目标");
+                    return;
+                }
+            } else if (current() == '\\') {
+                issue(at, "链接使用动态参数，需要人工确认");
+                return;
+            }
+        } else if (!verb) {
+            codeOptions(at);
             if (name.equals("mintinline")) {
                 if (group('{', '}', at).isBlank()) {
                     issue(at, "缺少行内代码语言");

@@ -78,6 +78,55 @@ class BibliographyIndexTest {
         }
     }
 
+    @Test void volumeCitationsBindToKeysRatherThanVolumesOrPagesInMathAndFootnotes() throws IOException {
+        var report = index("""
+                \\(x_n\\to 0\\) follows from \\Tvolcite[see]{II}[{Thm.~$[1,2]$}]{limit}.
+                \\footnote{Cf. \\fvolcites(also)(below)[see]{3}[20]{bound}%
+                   {IV}[9]{limit} and \\volcite{4}{missing}.}
+                """, "@book{limit,}@book{bound,}@book{IV,}");
+        assertFalse(report.incomplete(), report.issues().toString());
+        assertEquals(List.of("limit", "bound", "limit", "missing"),
+                report.citations().stream().map(Citation::key).toList());
+        assertEquals(List.of("Tvolcite", "fvolcites", "fvolcites", "volcite"),
+                report.citations().stream().map(Citation::command).toList());
+        assertEquals(report.citations().get(1).commandAt(), report.citations().get(2).commandAt());
+        assertEquals(new Location("main.tex", 3, 12), report.citations().get(2).keyAt());
+        assertEquals(List.of("IV"), report.unused().stream().map(Entry::key).toList());
+        assertEquals(List.of(report.citations().getLast()), report.unresolved());
+        var malformed = BibliographyIndex.scanText("\\volcite{2}[4] \\cite{later}");
+        assertTrue(malformed.incomplete());
+        assertEquals(List.of("later"), malformed.citations().stream().map(Citation::key).toList());
+    }
+
+    @Test void literalFilesAndPercentEncodedUrlsDoNotFabricateOrSwallowManuscriptCitations() throws IOException {
+        var report = BibliographyIndex.scanText("""
+                \\begin{filecontents*}{example.tex}
+                \\cite{sample}\\end{document}
+                \\end{filecontents*}
+                \\begin{VerbatimOut}{notes.tex}
+                \\nocite{*}\\bibitem{example}
+                \\end{VerbatimOut}
+                \\url{https://example.org/a%20b} \\footnote{\\cite{real}}
+                \\nolinkurl|a%20b| $a_n$ \\parencite{second}
+                \\href{https://example.org/b%20a}{cf. \\cite{third}}
+                """);
+        assertFalse(report.incomplete(), report.issues().toString());
+        assertTrue(report.entries().isEmpty());
+        assertEquals(List.of("real", "second", "third"), report.citations().stream().map(Citation::key).toList());
+        assertEquals(new Location("main.tex", 7, 49), report.citations().getFirst().keyAt());
+    }
+
+    @Test void escapedListingRequestsManualReviewWithoutTreatingCodeAsEvidence() throws IOException {
+        var report = BibliographyIndex.scanText("""
+                \\begin{lstlisting}[escapeinside={(*@}{@*)}]
+                \\cite{code} (*@ \\cite{maybe} @*)
+                \\end{lstlisting}
+                \\cite{after}
+                """);
+        assertTrue(report.incomplete());
+        assertEquals(List.of("after"), report.citations().stream().map(Citation::key).toList());
+    }
+
     @Test void aliasDefinitionsDoNotCountAsUsesAndRepeatedUsesKeepTheirLocations() throws IOException {
         var report = index("""
                 \\defcitealias{a}{Paper~I} \\defcitealias{b}{Paper~II}

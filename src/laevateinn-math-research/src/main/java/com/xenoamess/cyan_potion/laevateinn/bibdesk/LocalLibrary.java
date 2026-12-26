@@ -10,6 +10,7 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -95,14 +96,30 @@ final class LocalLibrary {
                 int previous = works.size();
                 rejectConflicts(works.values(), batch);
                 var editions = new HashMap<BibText.Signature, Work>();
-                for (Work old : works.values()) editions.put(old.identity(), old);
+                var similar = new HashMap<String, Located>();
+                for (Work old : works.values()) {
+                    editions.put(old.identity(), old);
+                    if (old.fields().containsKey("doi")) similar.putIfAbsent(doiHint(old), new Located(old, 0));
+                }
                 var retained = new StringBuilder();
                 for (Located entry : batch) {
                     Work work = entry.work();
                     Work same = editions.putIfAbsent(work.identity(), work);
-                    if (same == null) works.put(work.key(), work);
-                    else if (!same.key().equals(work.key()) && retained.length() < 800) {
-                        retained.append("\n").append(work.key()).append(" 未另存，沿用 \\cite{").append(same.key()).append('}');
+                    if (same == null) {
+                        works.put(work.key(), work);
+                        if (!work.fields().containsKey("doi")) continue;
+                        Located near = similar.putIfAbsent(doiHint(work), entry);
+                        if (near != null && retained.length() < 800) {
+                            retained.append("\n").append(work.key()).append(location(entry)).append(" 与 ")
+                                    .append(near.work().key()).append(location(near))
+                                    .append(" 的 DOI 近似，已分别保留。请检查全半角、末尾标点及版本。");
+                        }
+                    } else if (!same.key().equals(work.key()) && retained.length() < 800) {
+                        retained.append("\n").append(work.key()).append(location(entry))
+                                .append(" 未另存，沿用 \\cite{").append(same.key()).append('}');
+                        if (!same.type().equals(work.type()) || !same.fields().equals(work.fields())) {
+                            retained.append("。相同 DOI 的书目信息有差异，请核对原条目。");
+                        }
                     }
                 }
                 int added = works.size() - previous;
@@ -112,6 +129,20 @@ final class LocalLibrary {
                         + "\n可输入 查看=引用键 阅读条目。未改动论文或核验原文。";
             }
         }
+    }
+
+    // This is only a warning index. Punctuation may be part of a DOI; never use this value to merge.
+    private static String doiHint(Work work) {
+        String doi = Normalizer.normalize(work.fields().get("doi"), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        int end = doi.length();
+        while (end > 0 && ".,;:。".indexOf(doi.charAt(end - 1)) >= 0) end--;
+        return doi.substring(0, end);
+    }
+
+    private static String location(Located entry) {
+        if (entry.doiLine() > 0) return "（DOI 第 " + entry.doiLine() + " 行）";
+        if (entry.line() > 0) return "（第 " + entry.line() + " 行）";
+        return entry.line() == 0 ? "（已有条目）" : "";
     }
 
     private static void rejectConflicts(Iterable<Work> existing, List<Located> batch) {

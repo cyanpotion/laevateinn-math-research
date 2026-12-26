@@ -22,7 +22,11 @@ final class BibText {
     record Signature(String type, Map<String, String> fields) {}
 
     // Import positions are transient. They must not affect metadata equality or round-trip checks.
-    record Located(Work work, int line) {}
+    record Located(Work work, int line, int doiLine) {
+        Located(Work work, int line) {
+            this(work, line, 0);
+        }
+    }
 
     record Work(String type, String key, Map<String, String> fields) {
         Signature identity() {
@@ -61,7 +65,7 @@ final class BibText {
     static String checked(String field, String value) {
         if (field.equals("doi")) {
             value = DOI_PREFIX.matcher(value).replaceFirst("").toLowerCase(Locale.ROOT);
-            if (!value.matches("10\\.[0-9]{4,9}/[^\\s?#{}]+")) throw new Invalid("请核对 DOI 字段格式。");
+            if (!value.matches("(?U)10\\.[0-9]{4,9}/[^\\s?#{}]+")) throw new Invalid("请核对 DOI 字段格式。");
         }
         if (value.length() > 2048 || UNSAFE.matcher(value).find()) {
             throw new Invalid("字段过长或疑似含本机路径、凭据、命令。请只保留公开书目信息。");
@@ -77,6 +81,8 @@ final class BibText {
         var works = new ArrayList<Located>();
         skip();
         while (i < input.length()) {
+            // Each pasted BibTeX export can carry a BOM, including after the editor's help lines.
+            if (current() == '\ufeff') i++;
             require('@');
             String type = word();
             if (!type.matches("[a-z][a-z0-9-]{0,39}") || Set.of("preamble", "string").contains(type)) {
@@ -99,24 +105,35 @@ final class BibText {
             int start = i;
             while (i < input.length() && current() != ',' && current() != '%' && !Character.isWhitespace(current())) i++;
             String key = input.substring(start, i);
-            if (!validKey(key)) throw new Invalid("请使用不超过 96 位的英文数字键，可含点、下划线、冒号及加减号。");
+            if (!validKey(key)) throw new Invalid("第 " + keyLine + " 行，请使用不超过 96 位的英文数字键，可含点、下划线、冒号及加减号。");
             require(',');
             var fields = new TreeMap<String, String>();
+            int doiLine = 0;
             while (!take(close)) {
+                int fieldLine = lineNumber();
                 String field = word();
+                if (field.equals("doi")) {
+                    if (doiLine != 0) throw new Invalid("第 " + fieldLine + " 行与第 " + doiLine
+                            + " 行重复填写 DOI，请核实版本并只保留一个 DOI。");
+                    doiLine = fieldLine;
+                }
                 require('=');
                 String value = value(FIELDS.contains(field));
                 if (FIELDS.contains(field) && !value.isEmpty()) {
-                    value = checked(field, value);
-                    if (fields.put(field, value) != null) throw new Invalid("同一条目含重复字段，请先核对。");
+                    try {
+                        value = checked(field, value);
+                    } catch (Invalid error) {
+                        throw new Invalid("第 " + fieldLine + " 行，" + error.getMessage());
+                    }
+                    if (fields.put(field, value) != null) throw new Invalid("第 " + fieldLine + " 行，同一条目含重复字段，请先核对。");
                 }
                 if (!take(',')) {
                     require(close);
                     break;
                 }
             }
-            if (!fields.containsKey("title")) throw new Invalid("每条文献须提供非空 title 字段。");
-            works.add(new Located(new Work(type, key, java.util.Collections.unmodifiableMap(fields)), keyLine));
+            if (!fields.containsKey("title")) throw new Invalid("第 " + keyLine + " 行的文献须提供非空 title 字段。");
+            works.add(new Located(new Work(type, key, java.util.Collections.unmodifiableMap(fields)), keyLine, doiLine));
             skip();
         }
         return works;

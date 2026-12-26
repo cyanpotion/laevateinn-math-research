@@ -33,7 +33,7 @@ public final class TexPreflight {
         UNSUPPORTED,
         /** Path violates the manuscript's relative path convention. */
         INVALID_PATH,
-        /** Source or figure is absent from the supplied snapshot. */
+        /** A source, figure or bibliography is absent from the supplied snapshot. */
         MISSING_FILE,
         /** A chapter recursively includes itself. */
         INCLUDE_CYCLE,
@@ -93,6 +93,9 @@ public final class TexPreflight {
     private final Map<String, String> sources;
     private final Set<String> assets;
     private final String folder;
+    private final boolean checkBibliographies;
+    private Set<String> includedChapters;
+    private boolean omissionReported;
     private final List<Issue> issues = new ArrayList<>();
     private final Set<String> inspected = new LinkedHashSet<>();
     private final Set<String> active = new HashSet<>();
@@ -107,19 +110,21 @@ public final class TexPreflight {
     private int remaining = MAX_CHARS;
     private int visits;
 
-    private TexPreflight(String main, Map<String, String> sources, Set<String> assets) {
+    private TexPreflight(String main, Map<String, String> sources, Set<String> assets, boolean checkBibliographies) {
+        this.checkBibliographies = checkBibliographies;
         this.sources = Map.copyOf(sources);
         this.assets = Set.copyOf(assets);
         folder = main.substring(0, main.lastIndexOf('/') + 1);
     }
 
     /**
-     * Inspect a single main.tex, with no approved includes.
+     * Inspect a single main.tex, with no approved includes. Bibliography names are checked for
+     * unsafe paths only, as the editor does not provide a bibliography inventory.
      * @param source approved manuscript text
      * @return static diagnostics
      */
     public static Report inspect(String source) {
-        return inspect("main.tex", Map.of("main.tex", source), Set.of());
+        return new TexPreflight("main.tex", Map.of("main.tex", source), Set.of(), false).run("main.tex");
     }
 
     /**
@@ -128,18 +133,21 @@ public final class TexPreflight {
      * Supply approved text snapshots in an in-memory map.
      * @param main relative path of the main TeX document
      * @param sources approved source text by relative path
-     * @param assets names of approved figures
+     * @param assets names of approved figures and bibliography files, without file contents
      * @return static diagnostics for the reachable manuscript
      */
     public static Report inspect(String main, Map<String, String> sources, Set<String> assets) {
-        if (!validPath(main) || !main.endsWith(".tex")) {
+        if (!validPath(main) || !texSource(main)) {
             return new Report(List.of(), List.of(new Issue(Kind.INVALID_PATH, "主稿", 1, "请指定稿件内的相对 .tex 文件名。")));
         }
-        TexPreflight check = new TexPreflight(main, sources, assets);
+        return new TexPreflight(main, sources, assets, true).run(main);
+    }
+
+    private Report run(String main) {
         At start = new At(main, 1);
-        check.scan(main, start);
-        if (check.inspected.contains(main) && !check.truncated) check.finish(start);
-        return new Report(List.copyOf(check.inspected), check.issues);
+        scan(main, start);
+        if (inspected.contains(main) && !truncated) finish(start);
+        return new Report(List.copyOf(inspected), issues);
     }
 
     private static boolean validPath(String path) {
@@ -232,7 +240,10 @@ public final class TexPreflight {
                  "directlua", "latelua", "luaexec", "special", "pdfobj", "pdfextension", "pdfshellescape",
                  "immediatewrite", "inputminted" ->
                     issue(at, Kind.EXTERNAL_ACTION, "发现可能访问文件、调用外部程序或嵌入脚本的命令，需人工核对。");
-            case "catcode", "csname", "scantokens", "includeonly", "graphicspath", "import", "subimport" ->
+            case "includeonly" -> includeOnly(cursor, at);
+            case "catcode", "csname", "scantokens", "graphicspath", "import", "subimport", "subfile",
+                 "subfileinclude", "inputfrom", "subinputfrom", "includefrom", "subincludefrom", "endinput",
+                 "InputIfFileExists", "IfFileExists" ->
                     issue(at, Kind.UNSUPPORTED, "该命令可能改变解析规则或文件范围，预检无法确定其效果。");
             case "lstset", "fvset" -> {
                 String settings = literal(cursor, at);
@@ -251,10 +262,15 @@ public final class TexPreflight {
             case "documentclass" -> {
                 if (hasClass || hasDocument) issue(at, Kind.STRUCTURE, "文档类应仅在正文前声明一次。");
                 hasClass = true;
-                dependency(cursor, at, false);
+                dependency(cursor, at, false, false);
             }
-            case "usepackage", "RequirePackage", "bibliography" -> dependency(cursor, at, true);
-            case "LoadClass", "bibliographystyle", "addbibresource" -> dependency(cursor, at, false);
+            case "usepackage", "RequirePackage" -> dependency(cursor, at, true, false);
+            case "LoadClass", "bibliographystyle" -> dependency(cursor, at, false, false);
+            case "bibliography" -> dependency(cursor, at, true, true);
+            case "nobibliography" -> {
+                if (!cursor.take('*')) dependency(cursor, at, true, true);
+            }
+            case "addbibresource", "addglobalbib", "addsectionbib" -> dependency(cursor, at, false, true);
             case "begin", "end" -> environment(cursor, at, name.equals("begin"));
             case "input", "include", "includegraphics" -> include(cursor, at, name);
             case "label" -> {
@@ -400,7 +416,7 @@ public final class TexPreflight {
     }
 
     /** Check literal dependency paths without trying to resolve installed packages or read databases. */
-    private void dependency(TexCursor cursor, At at, boolean commaSeparated) {
+    private void dependency(TexCursor cursor, At at, boolean commaSeparated, boolean bibliography) {
         if (!cursor.options()) {
             issue(at, Kind.UNSUPPORTED, "无法静态读取依赖选项。");
             return;
@@ -410,11 +426,50 @@ public final class TexPreflight {
             issue(at, Kind.UNSUPPORTED, "无法静态确定依赖名称。");
             return;
         }
-        if (commaSeparated) {
-            for (String name : value.split(",", -1)) {
-                if (!name.isBlank()) checkedPath(name.strip(), at);
+        for (String name : commaSeparated ? value.split(",", -1) : new String[]{value}) {
+            if (name.isBlank()) {
+                issue(at, Kind.UNSUPPORTED, "依赖清单中有空项，请核对名称和分隔符。");
+                continue;
             }
-        } else checkedPath(value, at);
+            String path = checkedPath(name.strip(), at);
+            if (bibliography && checkBibliographies && path != null) {
+                String target = folder + path;
+                if (commaSeparated && !path.regionMatches(true, path.length() - 4, ".bib", 0, 4)) target += ".bib";
+                if (!assets.contains(target)) {
+                    issue(at, Kind.MISSING_FILE, "本次附件清单中缺少声明的书目文件，未读取外部书目。");
+                }
+            }
+        }
+    }
+
+    // A literal preamble filter applies only to include, never to input. Do not rely on stale .aux files.
+    private void includeOnly(TexCursor cursor, At at) {
+        String value = cursor.literal();
+        if (value == null || hasDocument || !groups.isEmpty()) {
+            includedChapters = null;
+            issue(at, Kind.UNSUPPORTED, "无法确定选编章节，后续将检查所有可定位的分章。");
+            return;
+        }
+        var selected = new HashSet<String>();
+        if (!value.isBlank()) {
+            for (String entry : value.split(",", -1)) {
+                String path = checkedPath(entry.strip(), at);
+                if (path == null) {
+                    includedChapters = null;
+                    return;
+                }
+                selected.add(texName(path));
+            }
+        }
+        includedChapters = selected;
+    }
+
+    private static boolean texSource(String path) {
+        return path.regionMatches(true, path.length() - 4, ".tex", 0, 4);
+    }
+
+    private static String texName(String path) {
+        return texSource(path) ? path : path + ".tex";
     }
 
     private void include(TexCursor cursor, At at, String command) {
@@ -443,9 +498,14 @@ public final class TexPreflight {
             if (!assets.contains(target) && (extension || GRAPHICS.stream().noneMatch(ext -> assets.contains(target + ext)))) {
                 issue(at, Kind.MISSING_FILE, "未在本次稿件的附件清单中找到插图。");
             }
-        } else if (extension && !target.endsWith(".tex")) {
+        } else if (command.equals("include") && includedChapters != null && !includedChapters.contains(texName(path))) {
+            if (!omissionReported) {
+                issue(at, Kind.UNSUPPORTED, "本次仅检查选编章节，已跳过未选的分章，未读取旧辅助文件。");
+                omissionReported = true;
+            }
+        } else if (extension && !texSource(target) && !sources.containsKey(texName(target))) {
             issue(at, Kind.UNSUPPORTED, "仅展开明确指定的 TeX 源文件。");
-        } else scan(extension ? target : target + ".tex", at);
+        } else scan(texName(target), at);
     }
 
     private String checkedPath(String path, At at) {

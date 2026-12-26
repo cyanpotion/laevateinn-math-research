@@ -99,6 +99,96 @@ class TexPreflightTest {
     }
 
     @Test
+    void explicitSnapshotsResolveBibliographiesFromTheMainFolderWithoutReadingTheirContents() {
+        var sources = Map.of(
+                "draft/main.tex", article("\\input{chapters/ch.1}\\include{appendix}"),
+                "draft/chapters/ch.1.tex", """
+                        \\bibliography{works, % split
+                          refs/other.bib}
+                        \\nobibliography{internals}
+                        \\nobibliography*
+                        % \\bibliography{commented}
+                        """,
+                "draft/appendix.tex", """
+                        \\addbibresource[datatype=bibtex]{./latest.bib}
+                        \\addglobalbib{shared.bib}
+                        \\addsectionbib{supplement.bib}
+                        \\verb|\\bibliography{demo}|
+                        """,
+                "draft/latest.bib", "\\input{not-tex}\\openout");
+        var assets = Set.of("draft/works.bib", "draft/refs/other.bib", "draft/internals.bib",
+                "draft/latest.bib", "draft/shared.bib", "draft/supplement.bib");
+        var complete = TexPreflight.inspect("draft/main.tex", sources, assets);
+        assertTrue(complete.issues().isEmpty(), complete::summary);
+        assertEquals(List.of("draft/main.tex", "draft/chapters/ch.1.tex", "draft/appendix.tex"), complete.inspected());
+        var missing = TexPreflight.inspect("draft/main.tex", sources, Set.of("draft/chapters/works.bib"));
+        assertEquals(List.of(1, 1, 3, 1, 2, 3), missing.issues().stream().map(Issue::line).toList());
+        assertTrue(missing.issues().stream().allMatch(i -> i.kind() == MISSING_FILE && i.message().contains("书目")));
+        assertFalse(missing.summary().contains("internals"));
+    }
+
+    @Test
+    void explicitTexSuffixCasingKeepsTheRealSourceAndCycleLocation() {
+        var files = Map.of("MAIN.TEX", article("\\input{Section.TeX}"),
+                "Section.TeX", "\\bibliography{Works.BIB}\n\\input{MAIN.TEX}\n\\input{C:/outside/PRIVATE.tex}",
+                "Section.tex", "\\bibliography{unrelated}");
+        var check = TexPreflight.inspect("MAIN.TEX", files, Set.of("Works.BIB"));
+        assertEquals(List.of("MAIN.TEX", "Section.TeX"), check.inspected());
+        assertEquals(List.of(INCLUDE_CYCLE, INVALID_PATH), check.issues().stream().map(Issue::kind).toList());
+        assertTrue(check.issues().stream().allMatch(issue -> issue.file().equals("Section.TeX")));
+        assertEquals(List.of(2, 3), check.issues().stream().map(Issue::line).toList());
+        assertFalse(check.summary().contains("PRIVATE"));
+    }
+
+    @Test
+    void skippedChaptersCannotSatisfyReferencesOrCreateCyclesButPlainInputStillRuns() {
+        var sources = Map.of("main.tex", """
+                \\documentclass{article}
+                \\includeonly{selected, % continuation
+                    ./second}
+                \\begin{document}
+                \\include{skipped}
+                \\include{missing}
+                \\include{selected}
+                \\include{second}
+                \\input{extra}
+                \\ref{hidden}\\ref{shown}
+                \\end{document}
+                """,
+                "skipped.tex", "\\label{hidden}\\input{main}\\bibliography{unused}",
+                "selected.tex", "\\input{part}",
+                "part.tex", "\\include{./selected}",
+                "second.tex", "\\label{shown}",
+                "extra.tex", "\\bibliography{missing}");
+        var check = TexPreflight.inspect("main.tex", sources, Set.of());
+        assertEquals(List.of("main.tex", "selected.tex", "part.tex", "second.tex", "extra.tex"), check.inspected());
+        assertEquals(List.of(UNSUPPORTED, INCLUDE_CYCLE, MISSING_FILE, UNKNOWN_LABEL),
+                check.issues().stream().map(Issue::kind).toList());
+        assertEquals(List.of("main.tex", "part.tex", "extra.tex", "main.tex"),
+                check.issues().stream().map(Issue::file).toList());
+        assertTrue(check.summary().contains("已跳过"));
+    }
+
+    @Test
+    void emptySelectionAndUnresolvedSelectionAreDifferentAndCannotHideSkippedWork() {
+        var root = "\\documentclass{article}\\includeonly{%s}\\begin{document}\\include{x}\\end{document}";
+        var empty = TexPreflight.inspect("main.tex", Map.of("main.tex", root.formatted(""),
+                "x.tex", "\\input{main}"), Set.of());
+        assertEquals(List.of(UNSUPPORTED), empty.issues().stream().map(Issue::kind).toList());
+        assertEquals(List.of("main.tex"), empty.inspected());
+        var dynamic = TexPreflight.inspect("main.tex", Map.of("main.tex", root.formatted("\\list"),
+                "x.tex", "\\input{main}"), Set.of());
+        assertEquals(List.of(UNSUPPORTED, INCLUDE_CYCLE), dynamic.issues().stream().map(Issue::kind).toList());
+        for (String macro : List.of("subfile", "subfileinclude", "subinputfrom", "includefrom")) {
+            var unsupported = TexPreflight.inspect(article("\\" + macro + "{chapter}"));
+            assertEquals(List.of(UNSUPPORTED), unsupported.issues().stream().map(Issue::kind).toList());
+        }
+        var traversal = TexPreflight.inspect(article("\\addglobalbib{../PRIVATE}\\nobibliography{../PRIVATE}"));
+        assertEquals(List.of(INVALID_PATH, INVALID_PATH), traversal.issues().stream().map(Issue::kind).toList());
+        assertFalse(traversal.summary().contains("PRIVATE"));
+    }
+
+    @Test
     void reportsLiteralExternalActionsWithoutExposingArguments() {
         var report = TexPreflight.inspect(article("""
                 \\immediate\\write18{PRIVATE-TEXT}

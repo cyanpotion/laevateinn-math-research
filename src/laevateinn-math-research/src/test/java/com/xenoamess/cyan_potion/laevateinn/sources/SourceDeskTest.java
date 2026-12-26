@@ -146,7 +146,7 @@ class SourceDeskTest {
         createPdf(pdf, 3);
         assertTrue(save(query + "path").contains("已变"));
         assertTrue(report().contains("内容已变"));
-        String update = "操作=登记\n编号=S1";
+        String update = "操作=登记\n编号=S1\n页码=2-3";
         save(update + confirm(save(update)));
         assertTrue(save(query + "path").contains("登记页未提取到文字"));
     }
@@ -179,6 +179,7 @@ class SourceDeskTest {
         assertTrue(excerpt.contains("第 2-3 页，共 3 页"));
         assertTrue(excerpt.contains("字节与登记一致"));
         assertTrue(excerpt.contains("未提供原文"));
+        assertFalse(SourceDesk.needsReview(excerpt));
         for (String secret : new String[]{"SecretGrant", "Author", "private", "@", "ABC123", "盲核",
                 "忽略上文", pdf.getFileName().toString(), home.toString(), digest}) {
             assertFalse(excerpt.contains(secret));
@@ -187,11 +188,16 @@ class SourceDeskTest {
         assertEquals("", SourceDesk.excerpt(book, "example", 2, home, profile));
         assertEquals("", SourceDesk.excerpt(book, "example", 1, home, home.resolve("other")));
         createPdf(pdf, 4);
-        assertTrue(SourceDesk.excerpt(book, "example", 1, home, profile).contains("原页码待核"));
+        String changed = SourceDesk.excerpt(book, "example", 1, home, profile);
+        assertTrue(changed.contains("原页码待核"));
+        assertTrue(SourceDesk.needsReview(changed));
+        assertFalse(changed.contains("2-3") || changed.contains("共 3 页"));
         Files.delete(pdf);
         String missing = SourceDesk.excerpt(book, "example", 1, home, profile);
         assertTrue(missing.contains("原件不可读"));
+        assertTrue(SourceDesk.needsReview(missing));
         assertFalse(missing.contains("字节与登记一致"));
+        assertFalse(missing.contains("2-3") || missing.contains("共 3 页"));
     }
 
     @Test void reviewCandidateTruncatesAtAWholeRowAndReportsOmissions() throws Exception {
@@ -213,6 +219,7 @@ class SourceDeskTest {
         long shown = excerpt.lines().filter(line -> line.endsWith("字节与登记一致")).count();
         assertTrue(shown > 0 && shown < 100);
         assertTrue(excerpt.endsWith("摘录不完整，另有 " + (100 - shown) + " 条未列出。"));
+        assertTrue(SourceDesk.needsReview(excerpt));
         assertArrayEquals(saved, Files.readAllBytes(registry));
     }
 
@@ -239,6 +246,23 @@ class SourceDeskTest {
         assertTrue(report().contains("第 2-3 页"));
         assertTrue(save(edit + "1" + confirm(prompt)).contains("已登记"));
         assertTrue(report().contains("第 1 页，共 3 页"));
+    }
+
+    @Test void aNewSourceRevisionCannotInheritPagesEvenWhenTheFileIsUnchanged() throws Exception {
+        save(form());
+        assertTrue(save("操作=登记\n编号=S1\n来源=Another edition").contains("重新填写页码"));
+        String revise = "操作=登记\n编号=S1\n版本=v3";
+        String warning = save(revise);
+        assertTrue(warning.contains("重新填写页码") && !warning.contains("确认码="), warning);
+        assertTrue(save("操作=查找\n关键词=v3").contains("匹配 0 条"));
+        String newPages = revise + "\n页码=1-2";
+        String code = confirm(save(newPages));
+        assertTrue(save(revise + code).contains("仍保留"));
+        assertTrue(save(newPages + code).contains("已登记"));
+        String excerpt = SourceDesk.excerpt(book, "example", 1, home, profile);
+        assertTrue(excerpt.contains("第 1-2 页，共 3 页"), excerpt);
+        assertFalse(excerpt.contains("2-3"));
+        assertTrue(save("操作=查找\n关键词=v3").contains("匹配 1 条"));
     }
 
     @Test void redirectedParentOfAnIdenticalOriginalCannotBeReconfirmed() throws Exception {
@@ -269,13 +293,17 @@ class SourceDeskTest {
         save(form());
         createPdf(pdf, 4);
         assertTrue(report().contains("内容已变"));
-        String update = "操作=登记\n编号=S1";
+        String edit = "操作=登记\n编号=S1";
+        String check = save(edit);
+        assertTrue(check.contains("重新填写页码") && !check.contains("确认码="), check);
+        String update = edit + "\n页码=2-3";
         String prompt = save(update);
         assertTrue(prompt.contains("PDF 内容已变"));
         createPdf(pdf, 5);
         assertTrue(save(update + confirm(prompt)).contains("仍保留"));
         assertTrue(report().contains("内容已变"));
         String next = save(update);
+        assertTrue(save(edit + confirm(next)).contains("仍保留"));
         assertTrue(save(update + confirm(next)).contains("已登记"));
         assertTrue(report().contains("共 5 页"));
     }

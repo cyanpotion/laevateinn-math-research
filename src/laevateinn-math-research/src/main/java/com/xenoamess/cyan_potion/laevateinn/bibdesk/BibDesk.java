@@ -21,6 +21,7 @@ public final class BibDesk {
             % BibTeX 必填 title。RIS 每条从 TY  - JOUR 等开始、以 ER  - 结束，必填 TI 或 T1。
             % RIS 忽略外部编号并自动生成引用键。附件、网址、私注、摘要不收录。
             % 可用 @comment{…} 写多行注释。键名冲突时按本框行号分组提示，整批不保存。
+            % 相同 DOI 沿用原键，近似 DOI 不自动合并。请核对提示行的标点和版本。
             % 也可单独输入以下任一指令，查看时不会改动文献库。
             % 查看=引用键    引用=键一,键二    查找=题名或作者或 DOI    目录=2
             % 下方可直接复制引用。以 % 开头的说明行可以保留。
@@ -137,6 +138,7 @@ public final class BibDesk {
             String text = form.replaceFirst("^(\\s*)\ufeff", "$1");
             String action = text.lines().map(String::strip).filter(s -> !s.isEmpty() && !s.startsWith("%"))
                     .findFirst().orElse("");
+            if (action.startsWith("\ufeff")) action = action.substring(1).stripLeading();
             if (action.isEmpty()) return "文献库未更改。请输入查看指令或粘贴 BibTeX 或 RIS 条目。";
             if (action.startsWith("@")) return library.addBatch(new BibText(text).entries());
             if (RisText.startsRecord(action)) {

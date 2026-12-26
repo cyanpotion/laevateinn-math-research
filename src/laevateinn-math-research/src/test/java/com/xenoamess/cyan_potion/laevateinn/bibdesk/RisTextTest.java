@@ -74,9 +74,35 @@ final class RisTextTest {
 
     @Test void bibtexAndRisShareTheExistingDoiAndCitationKey() throws IOException {
         assertTrue(submit("@article{Initial,title={A},doi={10.1234/sample}}").contains("新增 1 条"));
+        long start = BibDesk.template(null, "", 0, profile, profile).lines().count();
         String result = submit(PAPER);
         assertTrue(result.contains("新增 0 条") && result.contains("\\cite{Initial}"), result);
+        assertTrue(result.contains("DOI 第 " + (start + 11) + " 行"), result);
+        assertTrue(result.contains("书目信息有差异"), result);
+        assertFalse(result.contains("On small trees"), result);
         assertEquals(List.of("Initial"), List.copyOf(new LocalLibrary(profile).read().keySet()));
+    }
+
+    @Test void visuallySimilarDoiNeverReplacesOrAliasesOriginalAndBothRowsAreLocated() throws IOException {
+        assertTrue(submit("\ufeff@article{Initial,title={Original},doi={10.1234/sample}}").contains("新增 1 条"));
+        long start = BibDesk.template(null, "", 0, profile, profile).lines().count();
+        String result = submit(PAPER.replace("/Sample", "/Sample.").replace("\n", "\r\n")
+                + PAPER.replace("/Sample", "/Ｓample"));
+        assertTrue(result.contains("新增 2 条，重复 0 条"), result);
+        assertTrue(result.contains("DOI 第 " + (start + 11) + " 行"), result);
+        assertTrue(result.contains("DOI 第 " + (start + PAPER.lines().count() + 11) + " 行"), result);
+        assertTrue(result.contains("Initial（已有条目） 的 DOI 近似"), result);
+        assertFalse(result.contains("On small trees"), result);
+        var stored = new LocalLibrary(profile).read();
+        assertEquals("Original", stored.get("Initial").fields().get("title"));
+        assertEquals(List.of("10.1234/sample", "10.1234/sample.", "10.1234/ｓample"),
+                stored.values().stream().map(work -> work.fields().get("doi")).toList());
+        byte[] before = Files.readAllBytes(profile.resolve("bibdesk/library.bib"));
+        var key = stored.sequencedKeySet().getLast();
+        long refreshed = BibDesk.template(null, "", 0, profile, profile).lines().count();
+        String conflict = submit("@book{Fresh,title={Other}}\n\ufeff@article{\n" + key + ",title={Replacement}}");
+        assertTrue(conflict.contains(key + "（第 " + (refreshed + 3) + " 行）"), conflict);
+        assertArrayEquals(before, Files.readAllBytes(profile.resolve("bibdesk/library.bib")));
     }
 
     @Test void invalidSecondRecordRejectsTheWholeBatchWithoutLeakingOrOverwriting() throws IOException {

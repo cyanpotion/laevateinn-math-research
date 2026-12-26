@@ -78,8 +78,10 @@ public final class SourceDesk {
                 .append(sources.size()).append(" 条。只有登记页码与文件比对状态，未提供原文，不能据此认定引用成立。");
         int shown = 0;
         for (Source source : sources.values()) {
-            String row = "\n第 " + (shown + 1) + " 条 · 登记时 PDF 第 " + source.pages + " 页，共 "
-                    + source.count + " 页 · " + status(source).summary;
+            Status current = status(source);
+            String pages = current == Status.SAME
+                    ? "登记时 PDF 第 " + source.pages + " 页，共 " + source.count + " 页 · " : "";
+            String row = "\n第 " + (shown + 1) + " 条 · " + pages + current.summary;
             if (text.length() + row.length() > 1960) {
                 text.append("\n摘录不完整，另有 ").append(sources.size() - shown).append(" 条未列出。");
                 break;
@@ -90,6 +92,11 @@ public final class SourceDesk {
         return text.toString();
     }
 
+    /** For the excerpt index only. Check the same snapshot, including its possible omission notice. */
+    public static boolean needsReview(String excerpt) {
+        return excerpt.lines().skip(1).anyMatch(row -> !row.endsWith(Status.SAME.summary));
+    }
+
     /** Native editor only. The guide includes prior metadata for lookup, never a preselected file path. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
@@ -98,6 +105,7 @@ public final class SourceDesk {
                 # 每次登记一份本机 PDF。确认后，查看档案会只读检查已登记文件。
                 # 编号如 S1。来源填公开标识或出处。页码按 PDF 页序，如 5 或 5-8。
                 # PDF 填本机绝对路径。更新时只填编号和改动字段，按提示填确认码。
+                # 来源、版本或 PDF 内容变动后，请按原件重新填写页码。页码相同也要填写。
                 # 移除时只填操作和编号，再按提示确认。不会删除 PDF。
                 # 操作改为「查找」，只填关键词，可查本版题名、出处、版本和用途。
                 # 操作改为「定位」，填编号和关键词，只查已登记页的文字层，不保存查询。
@@ -132,6 +140,11 @@ public final class SourceDesk {
         boolean remove = "移除".equals(fields.get("操作"));
         if (remove && old == null) return "当前版本没有这个编号，未移除资料。";
         Source next = remove ? null : inspect(fields, old);
+        if (!remove && old != null && !fields.containsKey("页码") && (!old.sha256.equals(next.sha256)
+                || !old.origin.equals(next.origin) || !old.version.equals(next.version))) {
+            return "来源、版本或 PDF 内容已变。请按原件重新填写页码（共 " + next.count + " 页）。原登记仍保留。";
+        }
+        if (!remove && !validPages(next)) throw new IOException("页码顺序或范围有误。共 " + next.count + " 页。");
         if (!remove && next.equals(old)) return "登记内容未变化。";
         String reason = remove ? "只移除本版本的登记" : "新增资料";
         if (old != null) {
@@ -139,6 +152,9 @@ public final class SourceDesk {
                 reason = old.path.equals(next.path) ? "原位置" : "位置已变";
                 reason += !old.sha256.equals(next.sha256) ? "，PDF 内容已变，请重新核对页码"
                         : !old.identity.equals(next.identity) ? "，文件记录已变，内容一致" : "，内容一致";
+                if (!old.origin.equals(next.origin) || !old.version.equals(next.version)) {
+                    reason += "，来源或版本已变";
+                }
                 if (!old.pages.equals(next.pages)) {
                     reason += "，PDF 页码由第 " + old.pages + " 页改为第 " + next.pages + " 页";
                 }
@@ -278,7 +294,6 @@ public final class SourceDesk {
         } catch (IOException | RuntimeException invalid) {
             throw new IOException("请指定可读、未加密的本机 PDF。限 32 MiB 和 300 页，不支持网络路径或链接。");
         }
-        if (!validPages(selected)) throw new IOException("页码顺序或范围有误。共 " + selected.count + " 页。");
         return selected;
     }
 

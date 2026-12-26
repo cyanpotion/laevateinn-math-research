@@ -84,6 +84,17 @@ class BibDeskTest {
         assertEquals(old, Files.readString(archive()));
     }
 
+    @Test void malformedAndConflictingDoiFieldsShowTheActualRowsAndPreserveTheWholeLibrary() throws IOException {
+        save(FIRST);
+        var old = Files.readAllBytes(archive());
+        String head = NEXT + "\r\n@article{Second,\r\n title={Another},\r\n";
+        String duplicate = save(head + " doi={},\r\n DOI={10.1234/sample}}");
+        assertTrue(duplicate.contains("第 5 行与第 4 行重复填写 DOI"), duplicate);
+        String error = save(head + " doi={10.1234/a\u00a0b}}");
+        assertTrue(error.contains("第 4 行，请核对 DOI"), error);
+        assertArrayEquals(old, Files.readAllBytes(archive()));
+    }
+
     @Test void conflictsPointToKeyLinesInEveryGroupIncludingTheExistingLibrary() throws IOException {
         save(FIRST);
         String old = Files.readString(archive());
