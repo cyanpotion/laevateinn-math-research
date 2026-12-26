@@ -33,7 +33,11 @@ public final class TexDesk {
             "(?i)\\\\author\\b(?!\\s*\\{\\s*(?:anonymous\\s*)?})"
             + "|\\\\(?:email|address|affil|affiliation|institute|orcid|orcidlink|thanks|authornote)\\b"
             + "|[a-z0-9._+-]@[a-z0-9.-]+\\.[a-z]{2,}|\\b\\d{4}-\\d{4}-\\d{4}-\\d{3}[0-9x]\\b"
-            + "|\\b(?:sk-[a-z0-9_-]{12}|gh[pousr]_|bearer\\s+\\S{8}|(?:api[ _-]?key|password|token)\\s*[:=])"
+            + "|\\b(?:sk-[a-z0-9_-]{12}|gh[pousr]_|github_pat_|bearer\\s+\\S{8})"
+            + "|\\b(?:(?:openai|zenodo|github)[ _-]?)?(?:api[ _-]?key|password|(?:access[ _-]?|refresh[ _-]?)?token)"
+            + "[\"']?\\s*[:=]"
+            // Build notes in TeX comments are archived too. Do not reject public URL paths or f:\mathbb.
+            + "|\\bfile://|\\b[a-z]:[\\\\/]users[\\\\/]|(?<![\\w./-])(?:/(?:home|users)/|~/)"
             + "|-----BEGIN [A-Z0-9 _-]{0,64}PRIVATE KEY");
     private static final String BOUNDARY = "手写源码独立保存。书架仍显示原笔记预览，未编译或更新 PDF。";
     private static final String MISSING = "请先在研究桌保存一版英文草稿，再打开「TeX 原稿」。";
@@ -43,9 +47,13 @@ public final class TexDesk {
 
     private TexDesk() { }
 
-    private record Snapshot(String base, Path directory, String folder, int count, String latest, String text) {
+    private record Snapshot(String base, Path directory, String folder, int count, String previous, String latest,
+                            String text) {
         String marker() {
-            return "% 保留首行，在下方粘贴匿名英文 TeX。首行不写入文件。  " + digest(base + "\n" + latest);
+            // A copy moved to a different collection keeps the same paper id and source digest.
+            return "% 保留首行，在下方粘贴匿名英文 TeX。首行不写入文件。  " + folder + "  "
+                    + (count == 0 ? "笔记源码" : "手写稿第 " + count + " 份") + "  "
+                    + digest(directory + "\n" + base + "\n" + latest);
         }
 
         String name(int index, String source) {
@@ -76,9 +84,46 @@ public final class TexDesk {
         }
         if (snapshot.count == 0) {
             return "英文原稿  ·  第 " + edition + " 版\n本版尚无手写 TeX。编辑时请保留首行，在下方替换整份源码。"
+                    + "\n首次编辑从本版笔记源码开始。保存位置在「打开目录」下的 " + snapshot.folder
                     + "\n只保存匿名英文稿。确认前请自行删除个人资料、路径和凭据。\n" + BOUNDARY;
         }
-        return describe(edition, snapshot.count, snapshot.folder + snapshot.latest, TexPreflight.inspect(snapshot.text));
+        String history = "";
+        if (!snapshot.previous.isEmpty()) {
+            try {
+                String old = readCopy(notebook, paperId, snapshot, snapshot.previous, snapshot.count - 1);
+                history = history(snapshot.previous, old, snapshot.text);
+            } catch (IOException | SecurityException invalid) {
+                history = "上一份手写稿无法核对，未对比差异。请从本篇本地 Git 核查原文件。";
+            }
+        }
+        return describe(edition, snapshot.count, snapshot.folder + snapshot.latest, history, snapshot.text,
+                TexPreflight.inspect(snapshot.text));
+    }
+
+    /**
+     * Prepare counts and line-level checks for the player's discussion preview. The manuscript, comments,
+     * paths and preflight messages may contain private text, so only fixed category names are included.
+     * @param notebook local research notebook
+     * @param paperId selected paper
+     * @param edition archived edition
+     * @param gameHome reserved by the desktop
+     * @param profile reserved by the desktop
+     * @return diagnostics or empty text if the requested manual source is absent or unverifiable
+     * @throws IOException if the local notebook cannot be read
+     */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (paperId == null || paperId.isBlank() || edition < 1) return "";
+        Snapshot snapshot;
+        try {
+            snapshot = load(notebook, paperId, edition);
+        } catch (IOException unavailable) {
+            return "";
+        }
+        if (snapshot.count == 0) return "";
+        return "笔记第 " + edition + " 版 · 第 " + snapshot.count + " 份手写 TeX，共 "
+                + snapshot.text.lines().count() + " 行。未附原文，未编译。\n"
+                + diagnostics(TexPreflight.inspect(snapshot.text), true) + "\n" + TexReview.citations(snapshot.text);
     }
 
     /**
@@ -120,7 +165,7 @@ public final class TexDesk {
             return "未保存。请提供不超过 2 MiB 的非空 UTF-8 文本并移除特殊控制字符。";
         }
         if (PRIVATE.matcher(source).find()) {
-            return "未保存。检测到可能的署名、联系方式或凭据。请先去除这些内容，另在身份卡中管理署名。";
+            return "未保存。检测到可能的署名、联系方式、私有路径或凭据。请先去除这些内容，另在身份卡中管理署名。";
         }
         Report check = TexPreflight.inspect(source);
         if (check.issues().stream().anyMatch(TexDesk::blocking)) {
@@ -133,17 +178,24 @@ public final class TexDesk {
             try (var channel = FileChannel.open(local.resolve("texdesk.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
                  var lock = channel.tryLock()) {
                 if (lock == null) return "另一个窗口正在保存本篇英文原稿，请稍后重试。";
-                Snapshot s = load(notebook, paperId, edition);
-                if (!s.directory.equals(root) || !s.marker().equals(form.substring(0, newline).stripTrailing())) {
-                    return "未保存。" + CHANGED;
+                // Serialize the final edition check and append with saveDraft on this notebook.
+                synchronized (notebook) {
+                    Snapshot s = load(notebook, paperId, edition);
+                    if (!s.directory.equals(root) || !s.marker().equals(form.substring(0, newline).stripTrailing())) {
+                        return "未保存。" + CHANGED + "\n当前所选笔记第 " + edition + " 版"
+                                + (s.count == 0 ? "尚无手写稿。" : "上次保存于 " + s.folder + s.latest);
+                    }
+                    int current = notebook.store().open(paperId).versions().size();
+                    if (current != edition) return READ_ONLY + "\n当前为第 " + edition + " 版，最新为第 " + current + " 版。";
+                    if (notebook.kind(paperId) != Notebook.Kind.NOTES || notebook.run(paperId).isEmpty()) return READ_ONLY;
+                    if (s.text.equals(source)) return "内容没有变化，未新增手写稿。\n"
+                            + report(notebook, paperId, edition, gameHome, profile);
+                    if (s.count >= MAX_COPIES) return "本版手写稿已达到上限，请另存新版笔记。";
+                    String relative = s.folder + s.name(s.count + 1, source);
+                    notebook.store().saveEvidence(paperId, relative, Optional.empty(), source.getBytes(UTF_8));
+                    return "已记入本篇本地 Git。\n" + describe(edition, s.count + 1, relative,
+                            history(s.latest, s.text, source), source, check);
                 }
-                if (notebook.kind(paperId) != Notebook.Kind.NOTES || notebook.run(paperId).isEmpty()
-                        || notebook.store().open(paperId).versions().size() != edition) return READ_ONLY;
-                if (s.text.equals(source)) return "内容没有变化，未新增手写稿。\n" + report(notebook, paperId, edition, gameHome, profile);
-                if (s.count >= MAX_COPIES) return "本版手写稿已达到上限，请另存新版笔记。";
-                String relative = s.folder + s.name(s.count + 1, source);
-                notebook.store().saveEvidence(paperId, relative, Optional.empty(), source.getBytes(UTF_8));
-                return "已记入本篇本地 Git。\n" + describe(edition, s.count + 1, relative, check);
             }
         } catch (OverlappingFileLockException busy) {
             return "另一个窗口正在保存本篇英文原稿，请稍后重试。";
@@ -169,7 +221,7 @@ public final class TexDesk {
             String base = digest(id + "\n" + edition + "\n" + original);
             String folder = String.format(Locale.ROOT, "research/texdesk/v%03d/", edition);
             Path dir = paper.directory();
-            var initial = new Snapshot(base, dir, folder, 0, "", original);
+            var initial = new Snapshot(base, dir, folder, 0, "", "", original);
             for (Path part : Path.of(folder)) {
                 dir = dir.resolve(part);
                 if (Files.notExists(dir, NOFOLLOW_LINKS)) return initial;
@@ -186,13 +238,10 @@ public final class TexDesk {
                         throw new IOException();
                     }
                 }
-                Path file = copies.getLast();
-                if (!regular(file, false) || Files.size(file) > MAX_BYTES) throw new IOException();
-                String latest = file.getFileName().toString();
-                String text = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(
-                        store.readEvidence(id, folder + latest).orElseThrow(IOException::new))).toString();
-                if (!latest.equals(initial.name(count, text))) throw new IOException();
-                return new Snapshot(base, paper.directory(), folder, count, latest, text);
+                String latest = copies.getLast().getFileName().toString();
+                String text = readCopy(notebook, id, initial, latest, count);
+                String previous = count > 1 ? copies.get(count - 2).getFileName().toString() : "";
+                return new Snapshot(base, paper.directory(), folder, count, previous, latest, text);
             }
         } catch (IOException | java.io.UncheckedIOException | SecurityException failure) {
             throw new IOException(UNAVAILABLE);
@@ -205,9 +254,26 @@ public final class TexDesk {
                 && !a.isSymbolicLink() && path.toRealPath().equals(path);
     }
 
-    private static String describe(int edition, int count, String file, Report check) {
+    private static String readCopy(Notebook notebook, String id, Snapshot snapshot, String name, int number)
+            throws IOException {
+        Path file = snapshot.directory.resolve(snapshot.folder).resolve(name);
+        if (!regular(file, false)) throw new IOException();
+        byte[] bytes = notebook.store().readEvidence(id, snapshot.folder + name, MAX_BYTES).orElseThrow(IOException::new);
+        String text = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        if (!name.equals(snapshot.name(number, text))) throw new IOException();
+        return text;
+    }
+
+    private static String history(String name, String old, String current) {
+        if (name.isEmpty()) return "";
+        return "上一份手写稿仍在同一目录下 " + name + "\n" + TexReview.changes(old, current);
+    }
+
+    private static String describe(int edition, int count, String file, String history, String source, Report check) {
         return "英文原稿  ·  笔记第 " + edition + " 版  ·  第 " + count + " 份手写稿\n"
-                + "在「打开目录」中查找\n" + file + "\n" + BOUNDARY + "\n" + diagnostics(check);
+                + "在「打开目录」中查找\n" + file + "\n"
+                + (history.isEmpty() ? "首次手写前的笔记源码仍保留在本版存档中。" : history)
+                + "\n" + BOUNDARY + "\n" + diagnostics(check) + "\n" + TexReview.citations(source);
     }
 
     private static boolean blocking(TexPreflight.Issue i) {
@@ -215,12 +281,27 @@ public final class TexDesk {
     }
 
     private static String diagnostics(Report check) {
+        return diagnostics(check, false);
+    }
+
+    private static String diagnostics(Report check, boolean excerpt) {
         var text = new StringBuilder("预检只查看这一份源码。未展开宏或核对书目，无法保证执行安全。");
         if (check.issues().isEmpty()) return text.append("\n暂未发现可定位的问题。").toString();
         text.append("\n需核对 ").append(check.issues().size()).append(" 处。");
         for (var issue : check.issues().stream()
                 .sorted(Comparator.comparing(TexDesk::blocking).reversed()).limit(10).toList()) {
-            text.append("\n第 ").append(issue.line()).append(" 行  ").append(issue.message());
+            text.append("\n第 ").append(issue.line()).append(" 行  ");
+            text.append(excerpt ? switch (issue.kind()) {
+                case EXTERNAL_ACTION -> "可能访问外部文件或程序";
+                case INVALID_PATH -> "引用路径异常";
+                case MISSING_FILE -> "当前预检缺少所需文件";
+                case INCLUDE_CYCLE -> "文件循环引用";
+                case UNSUPPORTED -> "预检无法解析";
+                case DUPLICATE_LABEL -> "标签重复";
+                case UNKNOWN_LABEL -> "引用的标签未在本稿定义";
+                case STRUCTURE -> "文档结构或配对符异常";
+                case LIMIT -> "已达预检上限，检查不完整";
+            } : issue.message());
         }
         if (check.issues().size() > 10) text.append("\n本页仅列前 10 处。");
         return text.toString();

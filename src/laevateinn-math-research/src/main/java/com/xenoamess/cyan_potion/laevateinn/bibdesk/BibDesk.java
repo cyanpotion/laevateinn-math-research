@@ -17,8 +17,10 @@ import java.util.stream.Collectors;
 public final class BibDesk {
     private static final int PAGE = 15;
     private static final String HELP = """
-            % 本机文献库。粘贴一条或多条 BibTeX，确认后仅保存公开书目字段。
-            % 每条必填 title。附件、网址、私注、摘要不收录。请勿粘贴凭据或非公开材料。
+            % 本机文献库。一次粘贴一种格式，确认后仅保存常用公开书目字段。请勿粘贴凭据或私人信息。
+            % BibTeX 必填 title。RIS 每条从 TY  - JOUR 等开始、以 ER  - 结束，必填 TI 或 T1。
+            % RIS 忽略外部编号并自动生成引用键。附件、网址、私注、摘要不收录。
+            % 可用 @comment{…} 写多行注释。键名冲突时按本框行号分组提示，整批不保存。
             % 也可单独输入以下任一指令，查看时不会改动文献库。
             % 查看=引用键    引用=键一,键二    查找=题名或作者或 DOI    目录=2
             % 下方可直接复制引用。以 % 开头的说明行可以保留。
@@ -41,23 +43,60 @@ public final class BibDesk {
             throws IOException {
         var catalog = new LocalLibrary(profile).read();
         String intro = "文献库  ·  本机共 " + catalog.size() + " 条\n"
-                + "打开本机编辑框，可粘贴 BibTeX、查找文献或复制引用。\n";
+                + "打开本机编辑框，可粘贴 BibTeX 或 RIS、查找文献或复制引用。\n";
         if (paperId == null || paperId.isBlank() || edition < 1) return intro + "保存草稿后即可对照引用键。";
-        BibliographyIndex.Report index;
         try {
-            String source = notebook.store().readVersion(paperId, edition);
-            if (source.startsWith("% Read-only PDF import.")) return intro + "这份 PDF 没有可对照的论文源码。";
-            index = BibliographyIndex.scanText(source);
+            String summary = compare(notebook, paperId, edition, catalog, false);
+            return intro + (summary.isEmpty() ? "这份 PDF 没有可对照的论文源码。" : summary);
         } catch (IOException invalid) {
             return intro + "本版源码无法读取或索引，请确认存档完整。";
         }
+    }
+
+    /**
+     * Prepare candidate material for explicit review. Only counts and numeric locations can leave the library.
+     *
+     * @param notebook active collection
+     * @param paperId selected paper
+     * @param edition archived version
+     * @param gameHome unused host directory
+     * @param profile player's private profile
+     * @return a bounded summary or empty text when there is no evidence to compare
+     * @throws IOException if the local catalog cannot be read
+     */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (paperId == null || paperId.isBlank() || edition < 1) return "";
+        var catalog = new LocalLibrary(profile).read();
+        if (catalog.isEmpty()) return "";
+        try {
+            return compare(notebook, paperId, edition, catalog, true);
+        } catch (IOException unavailable) {
+            return "";
+        }
+    }
+
+    private static String compare(Notebook notebook, String paperId, int edition, Map<String, Work> catalog,
+                                  boolean excerpt) throws IOException {
+        var draft = notebook.draft(paperId, edition);
+        String source = draft.isPresent() ? draft.orElseThrow().body() : notebook.store().readVersion(paperId, edition);
+        if (draft.isEmpty() && source.startsWith("% Read-only PDF import.")) return "";
+        var index = BibliographyIndex.scanText(source);
         var keys = index.citations().stream().filter(c -> !c.bibliographyOnly())
                 .map(BibliographyIndex.Citation::key).collect(Collectors.toSet());
+        if (excerpt && keys.isEmpty()) return "";
         long matches = keys.stream().filter(catalog::containsKey).count();
-        return intro + "第 " + edition + " 版主稿识别 " + keys.size() + " 个不同的正文引用键，库中匹配 "
+        String data = "第 " + edition + " 版主稿识别 " + keys.size() + " 个不同的正文引用键，库中匹配 "
                 + matches + " 个，未匹配 " + (keys.size() - matches) + " 个。"
                 + (index.incomplete() ? "\n存在未解析语法或外部文件，盘点不完整。" : "")
                 + "\n只对照键名。文内书目或外部数据库可能另有记录，仍须在第 6 步查原文。";
+        if (draft.isPresent()) data += "\n按英文草稿正文计行，引用命令仅作线索。";
+        if (!excerpt) return data;
+        var gaps = index.citations().stream().filter(c -> !c.bibliographyOnly() && !catalog.containsKey(c.key()))
+                .map(BibliographyIndex.Citation::keyAt).limit(13).toList();
+        if (gaps.isEmpty()) return data;
+        return data + "\n未匹配位置" + (gaps.size() > 12 ? "（仅列前 12 处）" : "") + "  "
+                + gaps.stream().limit(12).map(p -> "L" + p.line() + ":" + p.column()).collect(Collectors.joining("、"));
     }
 
     /**
@@ -86,7 +125,7 @@ public final class BibDesk {
      * @param edition selected edition, unchanged
      * @param gameHome unused host directory
      * @param profile player's private profile
-     * @param form native-only form or pasted BibTeX
+     * @param form native-only form or pasted BibTeX or RIS
      * @return local feedback, an entry, a page or a copyable citation
      * @throws IOException if the library cannot be read or saved
      */
@@ -95,16 +134,20 @@ public final class BibDesk {
         if (form == null || form.length() > 512 * 1024) return "未保存。请分批粘贴，每批不超过 524288 个字符。";
         var library = new LocalLibrary(profile);
         try {
-            String text = form.strip().replaceFirst("^\ufeff", "");
+            String text = form.replaceFirst("^(\\s*)\ufeff", "$1");
             String action = text.lines().map(String::strip).filter(s -> !s.isEmpty() && !s.startsWith("%"))
                     .findFirst().orElse("");
-            if (action.isEmpty()) return "文献库未更改。请输入查看指令或粘贴 BibTeX 条目。";
-            if (action.startsWith("@")) return library.add(new BibText(text).parse());
+            if (action.isEmpty()) return "文献库未更改。请输入查看指令或粘贴 BibTeX 或 RIS 条目。";
+            if (action.startsWith("@")) return library.addBatch(new BibText(text).entries());
+            if (RisText.startsRecord(action)) {
+                return library.addBatch(RisText.entries(text))
+                        + "\nRIS 仅收录常用书目字段。重开「整理文献」可复制引用键，请核对题名、版本及作者。";
+            }
             if (text.lines().map(String::strip).filter(s -> !s.isEmpty() && !s.startsWith("%")).count() > 1) {
                 throw new Invalid("只读查询与导入请分开操作。");
             }
             var pair = action.split("=", 2);
-            if (pair.length != 2 || pair[1].isBlank()) throw new Invalid("请粘贴 BibTeX 或按说明输入查询指令。");
+            if (pair.length != 2 || pair[1].isBlank()) throw new Invalid("请粘贴 BibTeX、RIS 或按说明输入查询指令。");
             var works = library.read();
             String value = pair[1].strip();
             return switch (pair[0].strip()) {
@@ -128,7 +171,7 @@ public final class BibDesk {
                     if (!value.matches("[1-9][0-9]{0,3}")) throw new Invalid("请输入正确的目录页码。");
                     yield list(List.copyOf(works.values()).reversed(), Integer.parseInt(value));
                 }
-                default -> throw new Invalid("请使用查看、引用、查找、目录，或直接粘贴 BibTeX。");
+                default -> throw new Invalid("请使用查看、引用、查找、目录，或直接粘贴 BibTeX、RIS。");
             };
         } catch (Invalid invalid) {
             return "未保存。" + invalid.getMessage();

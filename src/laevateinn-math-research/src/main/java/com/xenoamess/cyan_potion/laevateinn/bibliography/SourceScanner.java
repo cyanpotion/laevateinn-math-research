@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.bibliography;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Citation;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Entry;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Issue;
+import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Link;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
 
 import java.io.IOException;
@@ -16,7 +17,8 @@ final class SourceScanner {
     private static final Set<String> SINGLE = Set.of("cite", "citep", "citet", "citealt", "citealp", "citeauthor",
             "citeyear", "citeyearpar", "citenum", "citetitle", "citedate", "citeurl", "citefullauthor",
             "parencite", "textcite", "autocite", "footcite", "footcitetext", "smartcite", "supercite",
-            "fullcite", "footfullcite", "notecite", "nocite", "onlinecite", "citeasnoun", "bibitem");
+            "fullcite", "footfullcite", "notecite", "nocite", "onlinecite", "citeasnoun",
+            "citetalias", "citepalias", "bibitem");
     private static final Set<String> MANY = Set.of("cites", "parencites", "textcites", "autocites",
             "footcites", "footcitetexts", "smartcites", "supercites");
     private static final Set<String> LITERAL = Set.of("verbatim", "verbatim*", "Verbatim", "Verbatim*",
@@ -25,22 +27,25 @@ final class SourceScanner {
             "renewcommand", "providecommand", "newenvironment", "newdocumentcommand", "declarecitecommand",
             "catcode", "csname", "includeonly", "import", "subimport", "scantokens", "directlua");
     private static final Pattern KEY = Pattern.compile("[\\p{L}\\p{M}\\p{N}_:.+/@!?-]+");
+    private static final Pattern LITERAL_VALUE = Pattern.compile("\\{([^{}\\\\]*)}|\"([^\"{}\\\\]*)\"");
     private final String file;
     private final String text;
     private final Set<String> files;
     private final List<Entry> entries;
     private final List<Citation> citations;
     private final List<Issue> issues;
+    private final List<Link> links;
     private int pos, line = 1, first, maximum;
 
     SourceScanner(String file, String text, Set<String> files, List<Entry> entries,
-                  List<Citation> citations, List<Issue> issues) {
+                  List<Citation> citations, List<Issue> issues, List<Link> links) {
         this.file = file;
         this.text = text;
         this.files = files;
         this.entries = entries;
         this.citations = citations;
         this.issues = issues;
+        this.links = links;
     }
 
     void scan(int maximum) throws IOException {
@@ -85,7 +90,7 @@ final class SourceScanner {
     }
 
     private void reserve() throws IOException {
-        if (entries.size() + citations.size() + issues.size() >= maximum) {
+        if (entries.size() + citations.size() + issues.size() + links.size() >= maximum) {
             throw new IOException("索引项目过多，请按交付件分别清点");
         }
     }
@@ -121,23 +126,15 @@ final class SourceScanner {
             }
             String command = text.substring(start, pos);
             String name = command.toLowerCase(Locale.ROOT);
-            if (name.equals("verb")) {
-                take('*');
-                char delimiter = current();
-                if (delimiter == '\0' || delimiter == '\n') {
-                    issue(at, "缺少 verb 定界符");
-                    continue;
-                }
-                advance();
-                while (current() != '\0' && current() != '\n' && current() != delimiter) advance();
-                if (!take(delimiter)) issue(at, "verb 未闭合");
+            if (name.equals("verb") || name.equals("lstinline") || name.equals("mintinline")) {
+                inlineLiteral(name, at);
             } else if (name.equals("begin") || name.equals("end")) {
                 spaces();
                 String env = group('{', '}', at);
                 if (name.equals("end") && env.equals("document")) break;
                 if (name.equals("begin") && LITERAL.contains(env)) {
                     String end = "\\end{" + env + "}";
-                    int i = text.indexOf(end, pos);
+                    int i = literalEnd(end);
                     if (i < 0) {
                         issue(at, "原样文本环境未闭合");
                         return;
@@ -163,18 +160,98 @@ final class SourceScanner {
                 spaces();
                 notes('[', ']', at);
                 String suffix = name.equals("bibliography") || name.equals("addbibresource") ? ".bib" : ".tex";
-                String reference = group('{', '}', at);
+                String reference = name.equals("input") && current() != '{'
+                        ? bareInput() : group('{', '}', at);
                 for (String part : reference.split(",", 257)) {
                     String path = part.strip();
                     if (!path.endsWith(suffix)) path += suffix;
                     if (path.startsWith("./")) path = path.substring(2);
                     if (!files.contains(path)) issue(at, "文件引用未在本轮清单中解析，未自动读取");
                 }
+            } else if (name.equals("defcitealias")) {
+                // Defining a natbib alias does not cite the work. Count each use below its own key.
+                spaces();
+                if (!KEY.matcher(group('{', '}', at).strip()).matches()) issue(at, "无法确认引用别名的键");
+                spaces();
+                group('{', '}', at);
+            } else if (name.equals("citetext")) {
+                // Natbib groups ordinary citation commands inside this wrapper.
+                spaces();
+                if (current() != '{') issue(at, "缺少合并引用组");
             } else if (name.contains("cite") || name.startsWith("if") || DYNAMIC.contains(name)) {
                 issue(at, "自定义引用、条件或宏展开需要人工确认");
             }
         }
         if (depth > 0) issue(here(), "花括号未闭合");
+    }
+
+    private void inlineLiteral(String name, Location at) throws IOException {
+        take('*');
+        boolean verb = name.equals("verb");
+        if (!verb) {
+            while (current() == ' ' || current() == '\t') advance();
+            if (current() == '[') {
+                var options = group('[', ']', at).toLowerCase(Locale.ROOT);
+                if (options.contains("escape") || options.contains("texcl")) {
+                    issue(at, "行内代码可能包含可执行的排版命令，需要人工确认");
+                }
+                while (current() == ' ' || current() == '\t') advance();
+            }
+            if (name.equals("mintinline")) {
+                if (group('{', '}', at).isBlank()) {
+                    issue(at, "缺少行内代码语言");
+                    return;
+                }
+                while (current() == ' ' || current() == '\t') advance();
+            }
+        }
+        char delimiter = current();
+        if (delimiter == '\0' || delimiter == '\n') {
+            issue(at, "缺少 " + name + " 定界符");
+            return;
+        }
+        advance();
+        // Inline code treats percent signs as data, including when used as a delimiter.
+        boolean braced = !verb && delimiter == '{';
+        int depth = 1;
+        while (current() != '\0' && current() != '\n') {
+            char c = current();
+            advance();
+            if (!braced) {
+                if (c == delimiter) return;
+            } else if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) return;
+        }
+        issue(at, name + " 未闭合");
+    }
+
+    private int literalEnd(String end) {
+        // A commented example of the end marker inside a literal block is not a closing line.
+        boolean inline = true, permitted = true;
+        for (int i = pos; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (permitted && c == '\\' && text.startsWith(end, i)) return i;
+            if (c == '\n') {
+                inline = false;
+                permitted = true;
+            } else if (c == '%' || (!inline && !Character.isWhitespace(c))) {
+                permitted = false;
+            }
+        }
+        return -1;
+    }
+
+    private String bareInput() {
+        StringBuilder value = new StringBuilder();
+        while (!Character.isWhitespace(current()) && current() != '\0'
+                && current() != '\\' && current() != '}' && current() != '{') {
+            if (current() == '%') comment();
+            else {
+                value.append(current());
+                advance();
+            }
+        }
+        return value.toString();
     }
 
     private void notes(char open, char close, Location at) throws IOException {
@@ -283,6 +360,7 @@ final class SourceScanner {
             char close = opener == '{' ? '}' : ')';
             advance();
             spaces();
+            String child = null;
             if (!type.equals("string") && !type.equals("comment") && !type.equals("preamble")) {
                 Location keyAt = here();
                 int keyStart = pos;
@@ -295,13 +373,43 @@ final class SourceScanner {
                 } else {
                     reserve();
                     entries.add(new Entry(key, type, keyAt));
+                    child = key;
                 }
             }
-            bibBody(close, type.equals("comment"), at);
+            bibBody(close, type.equals("comment"), child, at);
         }
     }
 
-    private void bibBody(char close, boolean commentEntry, Location at) throws IOException {
+    private void relation(String child, String field, char close, Location at) throws IOException {
+        spaces();
+        if (take('=')) {
+            spaces();
+            var literal = LITERAL_VALUE.matcher(text).region(pos, text.length());
+            if (literal.lookingAt()) {
+                String value = literal.group(1) == null ? literal.group(2) : literal.group(1);
+                while (pos < literal.end()) advance();
+                spaces();
+                if (current() == ',' || current() == close) {
+                    String[] targets = value.split(",", maximum + 1);
+                    if (targets.length == 1 || field.equals("xdata")) {
+                        for (String target : targets) {
+                            reserve();
+                            String key = target.strip();
+                            if (KEY.matcher(key).matches()) {
+                                links.add(new Link(child, key, field, at));
+                            } else {
+                                issue(at, "书目关联键无效");
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
+        issue(at, "书目关联含动态或无效字段，需核对生成的文献表");
+    }
+
+    private void bibBody(char close, boolean commentEntry, String child, Location at) throws IOException {
         int braces = 0;
         boolean quoted = false;
         while (pos < text.length()) {
@@ -323,12 +431,14 @@ final class SourceScanner {
                 if (c == ',') {
                     advance();
                     spaces();
+                    Location fieldAt = here();
                     int start = pos;
-                    while (Character.isLetter(current())) advance();
+                    while (Character.isLetterOrDigit(current()) || current() == '-' || current() == '_') advance();
                     String field = text.substring(start, pos).toLowerCase(Locale.ROOT);
-                    if (field.equals("crossref") || field.equals("xref") || field.equals("xdata")
-                            || field.equals("entryset") || field.equals("ids")) {
-                        issue(at, "书目含继承、关联或别名字段，需核对生成的文献表");
+                    if (child != null && (field.equals("crossref") || field.equals("xref") || field.equals("xdata"))) {
+                        relation(child, field, close, fieldAt);
+                    } else if (child != null && (field.equals("entryset") || field.equals("ids"))) {
+                        issue(fieldAt, "书目含集合或别名字段，需核对生成的文献表");
                     }
                     continue;
                 }

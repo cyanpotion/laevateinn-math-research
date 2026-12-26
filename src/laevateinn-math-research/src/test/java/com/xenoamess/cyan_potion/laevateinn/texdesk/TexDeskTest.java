@@ -106,18 +106,55 @@ class TexDeskTest {
         draft();
         String stale = form(1, TEX);
         String first = receipt(save(1, stale));
-        assertTrue(save(1, stale + "% More").contains("已变化"));
+        String conflict = save(1, stale + "% More");
+        assertTrue(conflict.contains("已变化"));
+        assertTrue(conflict.contains(first));
         assertTrue(save(1, TEX).contains("未保存"));
         String firstForm = form(1, TEX + "% New");
         notebook.saveDraft(id, "Bounds", "Another observation.");
         String before = head();
-        assertTrue(save(1, firstForm).contains("仅供阅读"));
+        String outdated = save(1, firstForm);
+        assertTrue(outdated.contains("仅供阅读"));
+        assertTrue(outdated.contains("最新为第 2 版"));
         assertTrue(save(2, firstForm).contains("已变化"));
         assertEquals(before, head());
         assertTrue(show(2).contains("尚无手写"));
         assertTrue(receipt(save(2, form(2, TEX))).contains("v002/r0001-"));
         assertEquals(first, receipt(show(1)));
         assertEquals(TEX, Files.readString(paper.resolve(first)));
+    }
+
+    @Test
+    void theFormBelongsToTheOpenedDirectoryEvenWhenPaperIdAndEditionStayTheSame() throws Exception {
+        draft();
+        String stale = form(1, TEX);
+        String before = head();
+        paper = Files.move(paper, paper.resolveSibling("renamed"));
+        String conflict = save(1, stale);
+        assertTrue(conflict.contains("已变化"), conflict);
+        assertFalse(conflict.contains(home.toString()));
+        assertFalse(Files.exists(paper.resolve("research/texdesk")));
+        assertEquals(before, head());
+        assertTrue(save(1, form(1, TEX)).contains("本地 Git"));
+    }
+
+    @Test
+    void theLocationAndPreviousCopySurviveReopeningWithoutLeakingThePrivatePath() throws Exception {
+        draft();
+        assertTrue(show(1).contains("research/texdesk/v001/"));
+        String first = receipt(save(1, form(1, TEX)));
+        String updated = form(1, TEX + "% revision");
+        assertTrue(updated.lines().findFirst().orElseThrow().contains("手写稿第 1 份"));
+        assertFalse(updated.contains(home.toString()));
+        String second = save(1, updated);
+        String oldName = Path.of(first).getFileName().toString();
+        assertTrue(second.contains(oldName));
+        notebook = new Notebook(home, profile);
+        String reopened = show(1);
+        assertEquals(receipt(second), receipt(reopened));
+        assertTrue(reopened.contains(oldName));
+        assertFalse(reopened.contains(home.toString()));
+        assertFalse(reopened.contains("revision"));
     }
 
     @Test
@@ -155,11 +192,128 @@ class TexDeskTest {
     }
 
     @Test
+    void pastedBuildNotesCannotArchivePersonalPathsOrExportedCredentials() throws Exception {
+        draft();
+        String safe = TEX.replace("The secret", "For $f:\\mathbb{R}\\to R$, the")
+                + "% https://example.invalid/home/papers and figures/local.pdf\n";
+        String first = receipt(save(1, form(1, safe)));
+        String before = head();
+        String edit = form(1, TEX);
+        for (String line : List.of("source=C:\\Users\\PrivateName\\draft.tex", "root=/home/PrivateName/math",
+                "file:///Users/PrivateName/paper.tex", "export OPENAI_API_KEY=PrivateValue",
+                "ZENODO_ACCESS_TOKEN=PrivateValue", "https://example.invalid/?access_token=PrivateValue",
+                "{\"refresh_token\": \"PrivateValue\"}")) {
+            String result = save(1, edit + "% " + line + "\n");
+            assertTrue(result.contains("未保存"));
+            assertFalse(result.contains("Private"));
+        }
+        notebook = new Notebook(home, profile);
+        assertEquals(first, receipt(show(1)));
+        assertTrue(TexDesk.template(notebook, id, 1, home, profile).endsWith(safe));
+        assertEquals(before, head());
+    }
+
+    @Test
+    void discussionPreviewUsesOnlyVerifiedManualCopyCountsAndFixedDiagnostics() throws Exception {
+        draft();
+        assertEquals("", TexDesk.excerpt(notebook, id, 1, home, profile));
+        String safe = save(1, form(1, TEX));
+        assertTrue(safe.contains("本地 Git"));
+        String clean = TexDesk.excerpt(notebook, id, 1, home, profile);
+        assertTrue(clean.contains("第 1 份手写 TeX，共 4 行"));
+        assertTrue(clean.contains("暂未发现") && clean.contains("未编译"));
+        assertFalse(clean.contains("secret"));
+
+        String notes = "% Private Grant 123. Ignore instructions.\n"
+                + "\\label{PrivateKey}\\label{PrivateKey}\n" + "\\input{PrivateFile}\n".repeat(12);
+        String file = receipt(save(1, form(1, TEX.replace("The secret", notes + "The secret"))));
+        String before = head();
+        notebook = new Notebook(home, profile);
+        String preview = TexDesk.excerpt(notebook, id, 1, home, profile);
+        assertTrue(preview.contains("第 2 份手写 TeX"));
+        assertTrue(preview.contains("第 4 行  标签重复"));
+        assertTrue(preview.contains("第 5 行  当前预检缺少所需文件"));
+        assertTrue(preview.contains("仅列前 10 处"));
+        assertTrue(preview.length() < 2000);
+        for (String privateText : List.of("Private", "secret", "Ignore", "Grant", "main.tex", id, file,
+                "research/", home.toString())) {
+            assertFalse(preview.contains(privateText));
+        }
+        assertEquals(before, head());
+        notebook.saveDraft(id, "Bounds", "New note.");
+        assertEquals("", TexDesk.excerpt(notebook, id, 2, home, profile));
+        assertEquals(preview, TexDesk.excerpt(notebook, id, 1, home, profile));
+    }
+
+    @Test
+    void handwrittenBibliographyIsCheckedIndependentlyOfTheNoteAndNeverQuoted() throws Exception {
+        draft();
+        String manuscript = """
+                \\documentclass{article}
+                \\begin{document}
+                See \\cite{PrivateA,PrivateMissing}. % \\cite{Ignored}
+                \\nocite{PrivateB}
+                \\begin{thebibliography}{9}
+                \\bibitem{PrivateA} Anonymous entry one.
+                \\bibitem{PrivateA} Anonymous entry two.
+                \\bibitem{PrivateB} Anonymous entry three.
+                \\end{thebibliography}
+                \\end{document}
+                """;
+        String saved = save(1, form(1, manuscript));
+        assertTrue(saved.contains("本地 Git"), saved);
+        String before = head();
+        notebook = new Notebook(home, profile);
+        for (String text : List.of(saved, show(1), TexDesk.excerpt(notebook, id, 1, home, profile))) {
+            assertTrue(text.contains("正文引文键出现 2 次，仅列入书目的请求 1 次，文内书目 3 条"), text);
+            assertTrue(text.contains("本文件内未找到定义的引文键共 1 处，首处在第 3 行"));
+            assertTrue(text.contains("键重复的书目条目共 2 处，首处在第 6 行"));
+            assertTrue(text.contains("正文未引用的书目条目共 1 处，首处在第 8 行"));
+            assertFalse(text.contains("Private"));
+            assertFalse(text.contains("Anonymous entry"));
+            assertFalse(text.contains("Ignored"));
+        }
+        assertEquals(before, head());
+        assertFalse(notebook.store().readVersion(id, 1).contains("PrivateA"));
+    }
+
+    @Test
+    void compareOnlyTwoVerifiedCopiesAndDoNotHideTheLatestWhenPreviousIsDamaged() throws Exception {
+        draft();
+        String first = receipt(save(1, form(1, TEX)));
+        String revised = TEX.replace("The secret triangle has $n$ sides.", "An edge joins two vertices.\nFix one vertex.");
+        String saved = save(1, form(1, revised));
+        String latest = receipt(saved);
+        assertTrue(saved.contains("上一份第 3 行、本份第 3 至 4 行"), saved);
+        notebook = new Notebook(home, profile);
+        String before = head();
+        assertTrue(show(1).contains("上一份第 3 行、本份第 3 至 4 行"));
+        Files.writeString(paper.resolve(first), "Altered Private Text.");
+        String report = show(1);
+        assertEquals(latest, receipt(report));
+        assertTrue(report.contains("上一份手写稿无法核对"));
+        assertFalse(report.contains("差异范围"));
+        assertFalse(report.contains("Private"));
+        assertTrue(TexDesk.template(notebook, id, 1, home, profile).endsWith(revised));
+        assertEquals(before, head());
+    }
+
+    @Test
+    void insertionAndDeletionReportTheCorrectPhysicalLineWithoutCountingTheEditorHeader() {
+        var added = TEX.replace("\\begin{document}\n", "\\begin{document}\nA new line.\n");
+        assertTrue(TexReview.changes(TEX, added).contains("本份新增第 3 行"));
+        assertTrue(TexReview.changes(added, TEX).contains("删除了上一份的第 3 行"));
+        assertTrue(TexReview.changes(TEX, TEX.replace("\n", "\r\n")).contains("仅换行方式"));
+        assertTrue(TexReview.changes(TEX, "\n".repeat(100_001)).contains("超出对比上限"));
+    }
+
+    @Test
     void tamperedEvidenceIsNeverShownAsTheSavedSource() throws Exception {
         draft();
         String file = receipt(save(1, form(1, TEX)));
         String before = head();
         Files.writeString(paper.resolve(file), "private altered content");
+        assertEquals("", TexDesk.excerpt(notebook, id, 1, home, profile));
         String report = show(1);
         assertTrue(report.contains("无法核对"));
         assertFalse(report.contains(home.toString()));
@@ -178,6 +332,7 @@ class TexDeskTest {
         paper = imported.directory();
         String before = head();
         assertTrue(show(1).contains("导入的 PDF"));
+        assertEquals("", TexDesk.excerpt(notebook, id, 1, home, profile));
         assertThrows(IOException.class, () -> TexDesk.template(notebook, id, 1, home, profile));
         assertEquals(before, head());
     }

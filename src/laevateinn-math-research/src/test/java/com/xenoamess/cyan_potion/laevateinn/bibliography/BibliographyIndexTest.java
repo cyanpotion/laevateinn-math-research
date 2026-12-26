@@ -55,6 +55,43 @@ class BibliographyIndexTest {
         assertEquals(List.of("a", "b", "b"), report.citations().stream().map(Citation::key).toList());
     }
 
+    @Test void inlineCodeIsNotAnOccurrenceEvenWhenItContainsCommentsOrNestedKeys() throws IOException {
+        var report = index("""
+                \\lstinline[language=TeX]|% \\cite{sample}| \\cite{real}
+                \\mintinline[fontsize=\\small]{tex}{\\cite{{x}}% \\bibitem{ghost}} \\cite{other}
+                \\mintinline{tex}|\\cite{example}| \\lstinline%\\cite{fake}%
+                \\lstinline{\\nocite{*}} \\verb{\\cite{ \\cite{last}
+                """, "@book{real,}@misc{unused,}");
+        assertFalse(report.incomplete(), report.issues().toString());
+        assertEquals(List.of("real", "other", "last"), report.citations().stream().map(Citation::key).toList());
+        assertEquals(List.of("unused"), report.unused().stream().map(Entry::key).toList());
+        assertEquals(new Location("main.tex", 4, 43), report.citations().getLast().keyAt());
+    }
+
+    @Test void ambiguousInlineCodeRequestsReviewAndDoesNotHideTheNextLine() throws IOException {
+        for (String code : List.of("\\lstinline|\\cite{sample}", "\\mintinline{tex}{\\cite{fake}",
+                "\\mintinline[escapeinside=||]{tex}{|\\cite{inner}|}", "\\lstinline[texcl]|% \\cite{maybe}|")) {
+            var report = BibliographyIndex.scanText(code + "\n\\cite{next}");
+            assertTrue(report.incomplete(), code);
+            assertEquals(List.of("next"), report.citations().stream().map(Citation::key).toList());
+            assertEquals(new Location("main.tex", 2, 7), report.citations().getFirst().keyAt());
+        }
+    }
+
+    @Test void aliasDefinitionsDoNotCountAsUsesAndRepeatedUsesKeepTheirLocations() throws IOException {
+        var report = index("""
+                \\defcitealias{a}{Paper~I} \\defcitealias{b}{Paper~II}
+                \\citetalias{a}
+                \\citepalias[see][p.~2]{a}
+                """, "@misc{a,}@misc{b,}");
+        assertFalse(report.incomplete(), report.issues().toString());
+        assertEquals(List.of("citetalias", "citepalias"), report.citations().stream().map(Citation::command).toList());
+        assertEquals(List.of("b"), report.uncited().stream().map(Entry::key).toList());
+        assertEquals(new Location("main.tex", 2, 13), report.citations().getFirst().keyAt());
+        assertEquals(new Location("main.tex", 3, 24), report.citations().getLast().keyAt());
+        assertTrue(BibliographyIndex.scanText("\\defcitealias{\\mykey}{Paper~I}").incomplete());
+    }
+
     @Test void multipleArgumentsAndInlineBibliographyDoNotCollapseDuplicates() throws IOException {
         Report report = index("""
                 \\parencites(see)(and)[3]{a}[compare][4]{b,c}
@@ -118,6 +155,68 @@ class BibliographyIndexTest {
         assertEquals(omitted.sha256().get("main.tex"), selected.sha256().get("main.tex"));
     }
 
+    @Test void groupedCitationsAndChapterIncludesSkipPhysicalCommentsWithoutInventingKeys() throws IOException {
+        Files.createDirectory(root.resolve("parts"));
+        Files.writeString(root.resolve("main.tex"), """
+                \\input parts/% chapter name
+                 intro.tex
+                \\bibliography{refs}
+                """);
+        Files.writeString(root.resolve("parts/intro.tex"), """
+                \\section{On % \\cite{ignored}
+                     bounds}
+                \\begin{comment}
+                % \\end{comment}
+                \\cite{commented}
+                \\end{comment}
+                \\citetext{\\citealp{one,two}; \\citealt{one}}
+                \\parencites(see) % \\cite{ignored}
+                  [3]{two}% first
+                  [4]{thr% join
+                  ee}
+                """);
+        Files.writeString(root.resolve("refs.bib"), "@misc{one,}@misc{two,}@misc{three,}");
+        var report = BibliographyIndex.scan(root, List.of("main.tex", "parts/intro.tex", "refs.bib"));
+        assertFalse(report.incomplete(), report.issues().toString());
+        assertEquals(List.of("one", "two", "one", "two", "three"),
+                report.citations().stream().map(Citation::key).toList());
+        assertEquals(new Location("parts/intro.tex", 10, 7), report.citations().getLast().keyAt());
+    }
+
+    @Test void resolvesParentDataAcrossDatabasesWithoutCountingItAsManuscriptCitations() throws IOException {
+        index("\\cite{child}\\bibliography{refs,other}", """
+                @inproceedings{child,
+                  CROSSREF = % field
+                  {proc}, title={Crossref, xref = {bogus}}}
+                @article{unread, crossref="unreadParent"}
+                """);
+        Files.writeString(root.resolve("other.bib"), """
+                @proceedings{proc, xdata={dates, publisher}}
+                @xdata{dates, year=2020}
+                @xdata{publisher, publisher="Test, xref=bogus"}
+                @book{unreadParent,}
+                """);
+        Report report = BibliographyIndex.scan(root, List.of("main.tex", "refs.bib", "other.bib"));
+        assertFalse(report.incomplete(), report.issues().toString());
+        assertEquals(1, report.citations().size());
+        assertEquals(4, report.links().size());
+        assertEquals(5, report.uncited().size());
+        assertEquals(new Location("refs.bib", 2, 3), report.links().getFirst().location());
+        assertEquals(List.of("unread", "unreadParent"), report.unused().stream().map(Entry::key).toList());
+        assertThrows(UnsupportedOperationException.class, () -> report.links().clear());
+    }
+
+    @Test void invalidReferencesAndCyclesRequireReviewWithoutHidingFollowingEntries() throws IOException {
+        for (String input : List.of("@misc{a, crossref={missing}}", "@misc{a, crossref={b} # suffix}",
+                "@misc{a, xref={a}}", "@misc{a, xref={b}}@misc{b, xdata={a}}",
+                "@misc{a, xref={b}}@misc{b,}@misc{b,}")) {
+            var report = index("\\cite{a}", input + "@misc{later,}");
+            assertTrue(report.incomplete(), input);
+            assertEquals("later", report.entries().getLast().key());
+            assertTrue(report.unused().stream().anyMatch(e -> e.key().equals("later")));
+        }
+    }
+
     @Test void unknownDynamicKeysDoNotHideOtherKeysOrBecomePhantomCitations() throws IOException {
         var report = index("\\cite{before,\\macro{a,b},after,\\escaped\\,key,final}", "");
         assertTrue(report.incomplete());
@@ -146,5 +245,36 @@ class BibliographyIndexTest {
         assertThrows(IOException.class, () -> BibliographyIndex.scan(root, List.of("main.tex", "main.tex")));
         Files.write(root.resolve("main.tex"), new byte[] {(byte) 0xc3, (byte) 0xff});
         assertThrows(IOException.class, () -> BibliographyIndex.scan(root, List.of("main.tex")));
+    }
+
+    @Test void importingLinkedCopiesCannotExposeAnUnselectedBibliography() throws IOException {
+        Path approved = Files.createDirectory(root.resolve("selected"));
+        Files.writeString(approved.resolve("main.tex"), "\\bibliography{refs}");
+        Path privateFile = Files.writeString(root.resolve("other.bib"), "@book{PrivateReference,}");
+        Path alias = Files.createLink(approved.resolve("refs.bib"), privateFile);
+        var names = List.of("main.tex", "refs.bib");
+        assertThrows(IOException.class, () -> BibliographyIndex.scan(approved, names));
+        Files.delete(alias);
+        Files.writeString(alias, "@book{selected,}");
+        var report = BibliographyIndex.scan(approved, names);
+        assertEquals(List.of("selected"), report.entries().stream().map(Entry::key).toList());
+        assertEquals("@book{PrivateReference,}", Files.readString(privateFile));
+    }
+
+    @Test void selectedRootMayNotBeAnAliasToAnotherPapersDirectory() throws Exception {
+        Path other = Files.createDirectory(root.resolve("other"));
+        Files.writeString(other.resolve("refs.bib"), "@book{PrivateReference,}");
+        Path alias = root.resolve("selected");
+        if (java.io.File.separatorChar == '\\') {
+            var link = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                    alias.toString(), other.toString()).start();
+            assertEquals(0, link.waitFor());
+        } else Files.createSymbolicLink(alias, other);
+        try {
+            assertThrows(IOException.class, () -> BibliographyIndex.scan(alias, List.of("refs.bib")));
+        } finally {
+            Files.delete(alias);
+        }
+        assertEquals(1, BibliographyIndex.scan(other, List.of("refs.bib")).entries().size());
     }
 }

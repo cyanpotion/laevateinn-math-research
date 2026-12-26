@@ -21,6 +21,9 @@ final class BibText {
 
     record Signature(String type, Map<String, String> fields) {}
 
+    // Import positions are transient. They must not affect metadata equality or round-trip checks.
+    record Located(Work work, int line) {}
+
     record Work(String type, String key, Map<String, String> fields) {
         Signature identity() {
             String doi = fields.get("doi");
@@ -44,6 +47,8 @@ final class BibText {
 
     private final String input;
     private int i;
+    private int counted;
+    private int line = 1;
 
     BibText(String input) {
         this.input = input;
@@ -53,14 +58,28 @@ final class BibText {
         return key.matches("[A-Za-z0-9][A-Za-z0-9._:+-]{0,95}") && !UNSAFE.matcher(key).find();
     }
 
+    static String checked(String field, String value) {
+        if (field.equals("doi")) {
+            value = DOI_PREFIX.matcher(value).replaceFirst("").toLowerCase(Locale.ROOT);
+            if (!value.matches("10\\.[0-9]{4,9}/[^\\s?#{}]+")) throw new Invalid("请核对 DOI 字段格式。");
+        }
+        if (value.length() > 2048 || UNSAFE.matcher(value).find()) {
+            throw new Invalid("字段过长或疑似含本机路径、凭据、命令。请只保留公开书目信息。");
+        }
+        return value;
+    }
+
     List<Work> parse() {
-        var works = new ArrayList<Work>();
+        return entries().stream().map(Located::work).toList();
+    }
+
+    List<Located> entries() {
+        var works = new ArrayList<Located>();
         skip();
         while (i < input.length()) {
-            if (works.size() == 10_000) throw new Invalid("最多可收录 10000 条书目。");
             require('@');
             String type = word();
-            if (!type.matches("[a-z][a-z0-9-]{0,39}") || Set.of("preamble", "string", "comment").contains(type)) {
+            if (!type.matches("[a-z][a-z0-9-]{0,39}") || Set.of("preamble", "string").contains(type)) {
                 throw new Invalid("仅支持独立的 BibTeX 条目，请移除宏及前言。");
             }
             char close;
@@ -69,9 +88,16 @@ final class BibText {
                 require('(');
                 close = ')';
             }
+            if (type.equals("comment")) {
+                comment(close);
+                skip();
+                continue;
+            }
+            if (works.size() == 10_000) throw new Invalid("最多可收录 10000 条书目。");
             skip();
+            int keyLine = lineNumber();
             int start = i;
-            while (i < input.length() && current() != ',' && !Character.isWhitespace(current())) i++;
+            while (i < input.length() && current() != ',' && current() != '%' && !Character.isWhitespace(current())) i++;
             String key = input.substring(start, i);
             if (!validKey(key)) throw new Invalid("请使用不超过 96 位的英文数字键，可含点、下划线、冒号及加减号。");
             require(',');
@@ -81,13 +107,7 @@ final class BibText {
                 require('=');
                 String value = value(FIELDS.contains(field));
                 if (FIELDS.contains(field) && !value.isEmpty()) {
-                    if (field.equals("doi")) {
-                        value = DOI_PREFIX.matcher(value).replaceFirst("").toLowerCase(Locale.ROOT);
-                        if (!value.matches("10\\.[0-9]{4,9}/[^\\s?#{}]+")) throw new Invalid("请核对 DOI 字段格式。");
-                    }
-                    if (value.length() > 2048 || UNSAFE.matcher(value).find()) {
-                        throw new Invalid("字段过长或疑似含本机路径、凭据、命令。请只保留公开书目信息。");
-                    }
+                    value = checked(field, value);
                     if (fields.put(field, value) != null) throw new Invalid("同一条目含重复字段，请先核对。");
                 }
                 if (!take(',')) {
@@ -96,10 +116,36 @@ final class BibText {
                 }
             }
             if (!fields.containsKey("title")) throw new Invalid("每条文献须提供非空 title 字段。");
-            works.add(new Work(type, key, java.util.Collections.unmodifiableMap(fields)));
+            works.add(new Located(new Work(type, key, java.util.Collections.unmodifiableMap(fields)), keyLine));
             skip();
         }
         return works;
+    }
+
+    private int lineNumber() {
+        while (counted < i) {
+            char c = input.charAt(counted++);
+            if (c == '\r' || c == '\n' && (counted == 1 || input.charAt(counted - 2) != '\r')) line++;
+        }
+        return line;
+    }
+
+    private void comment(char close) {
+        int start = lineNumber();
+        int braces = 0;
+        int parentheses = 0;
+        while (i < input.length()) {
+            char c = input.charAt(i++);
+            if (c == '\\' && i < input.length()) i++;
+            else if (c == '{') braces++;
+            else if (c == '}' && braces > 0) braces--;
+            else if (braces == 0 && c == '(' && close == ')') parentheses++;
+            else if (braces == 0 && c == close) {
+                if (parentheses == 0) return;
+                parentheses--;
+            }
+        }
+        throw new Invalid("第 " + start + " 行的多行注释未闭合。");
     }
 
     private String word() {
@@ -163,6 +209,6 @@ final class BibText {
     }
 
     private Invalid syntax() {
-        return new Invalid("第 " + (i + 1) + " 个字符附近的 BibTeX 格式无法识别。请检查括号、引号及字段分隔符。");
+        return new Invalid("第 " + lineNumber() + " 行附近的 BibTeX 格式无法识别。请检查括号、引号及字段分隔符。");
     }
 }

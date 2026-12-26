@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.bibdesk;
 
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Invalid;
+import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Located;
 import com.xenoamess.cyan_potion.laevateinn.bibdesk.BibText.Work;
 
 import java.io.IOException;
@@ -9,7 +10,9 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -49,7 +52,18 @@ final class LocalLibrary {
             byte[] raw = stream.readNBytes(LIMIT + 1);
             if (raw.length > LIMIT) throw new IOException("文献库超过 8 MiB。");
             String content = UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
-            for (Work item : new BibText(content).parse()) works.put(item.key(), item);
+            // Windows backup tools may have changed the encoding marker and line endings.
+            // Queries must not rewrite that file. Keep the canonical comparison for every field.
+            if (content.startsWith("\ufeff")) content = content.substring(1);
+            content = content.replace("\r\n", "\n");
+            var keys = new HashSet<String>();
+            var editions = new HashSet<BibText.Signature>();
+            for (Work item : new BibText(content).parse()) {
+                if (!keys.add(item.key().toLowerCase(Locale.ROOT)) || !editions.add(item.identity())) {
+                    throw new IOException("文献库存在冲突的引用键或重复收录的版本，请核对备份。");
+                }
+                works.put(item.key(), item);
+            }
             if (works.isEmpty() || !text(works).equals(content)) throw new IOException("文献库已损坏或被外部改写。");
         } catch (Invalid error) {
             throw new IOException("现有文献库无法解析，未改动旧档。");
@@ -64,6 +78,10 @@ final class LocalLibrary {
     }
 
     String add(List<Work> batch) throws IOException {
+        return addBatch(batch.stream().map(item -> new Located(item, -1)).toList());
+    }
+
+    String addBatch(List<Located> batch) throws IOException {
         if (batch.isEmpty()) throw new Invalid("请粘贴至少一条 BibTeX 文献。");
         synchronized (WRITER) {
             Files.createDirectories(folder.getParent());
@@ -75,18 +93,12 @@ final class LocalLibrary {
                 if (!lock.isValid()) throw new IOException("无法独占文献库。");
                 var works = read();
                 int previous = works.size();
-                var keys = new HashMap<String, Work>();
+                rejectConflicts(works.values(), batch);
                 var editions = new HashMap<BibText.Signature, Work>();
-                for (Work old : works.values()) {
-                    keys.put(old.key().toLowerCase(Locale.ROOT), old);
-                    editions.put(old.identity(), old);
-                }
+                for (Work old : works.values()) editions.put(old.identity(), old);
                 var retained = new StringBuilder();
-                for (Work work : batch) {
-                    Work existing = keys.putIfAbsent(work.key().toLowerCase(Locale.ROOT), work);
-                    if (existing != null && !work.equals(existing)) {
-                        throw new Invalid("引用键 " + work.key() + " 与已有条目冲突。请核对差异或使用新键。");
-                    }
+                for (Located entry : batch) {
+                    Work work = entry.work();
                     Work same = editions.putIfAbsent(work.identity(), work);
                     if (same == null) works.put(work.key(), work);
                     else if (!same.key().equals(work.key()) && retained.length() < 800) {
@@ -99,6 +111,40 @@ final class LocalLibrary {
                         + works.size() + " 条。重复项保留先收录的资料，请核对版本。" + retained
                         + "\n可输入 查看=引用键 阅读条目。未改动论文或核验原文。";
             }
+        }
+    }
+
+    private static void rejectConflicts(Iterable<Work> existing, List<Located> batch) {
+        var groups = new LinkedHashMap<String, List<Located>>();
+        for (Located entry : batch) {
+            String key = entry.work().key().toLowerCase(Locale.ROOT);
+            groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(entry);
+        }
+        for (Work work : existing) {
+            var group = groups.get(work.key().toLowerCase(Locale.ROOT));
+            if (group != null) group.addFirst(new Located(work, 0));
+        }
+        int conflicts = 0;
+        var details = new StringBuilder();
+        for (var group : groups.values()) {
+            Work first = group.getFirst().work();
+            if (group.size() == 1 || group.stream().allMatch(entry -> first.equals(entry.work()))) continue;
+            if (++conflicts > 10) continue;
+            details.append("\n第 ").append(conflicts).append(" 组");
+            int listed = 0;
+            for (Located entry : group) {
+                if (listed == 6) break;
+                if (listed > 0 && group.size() > 6 && first.equals(entry.work())) continue;
+                details.append("  ").append(entry.work().key());
+                if (entry.line() == 0) details.append("（已有条目）");
+                else if (entry.line() > 0) details.append("（第 ").append(entry.line()).append(" 行）");
+                listed++;
+            }
+            if (group.size() > 6) details.append(" 等共 ").append(group.size()).append(" 条");
+        }
+        if (conflicts > 0) {
+            throw new Invalid("引用键冲突共 " + conflicts + " 组，本批未导入。请核对键的大小写和书目内容。"
+                    + (conflicts > 10 ? "仅列前 10 组。" : "") + details);
         }
     }
 

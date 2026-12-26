@@ -84,6 +84,57 @@ class BibDeskTest {
         assertEquals(old, Files.readString(archive()));
     }
 
+    @Test void conflictsPointToKeyLinesInEveryGroupIncludingTheExistingLibrary() throws IOException {
+        save(FIRST);
+        String old = Files.readString(archive());
+        String result = save("\ufeff\r\n% paste\r\n@article{\r\n example:1, title={Other}}\r\n"
+                + NEXT + "\r@comment{ignored\n@book{Key2,title={hidden}}}\n"
+                + "@book{key2,title={private_title}}\n@book{fresh,title={Unused}}");
+        assertTrue(result.contains("冲突共 2 组"), result);
+        assertTrue(result.contains("第 1 组  Example:1（已有条目）  example:1（第 4 行）"), result);
+        assertTrue(result.contains("第 2 组  Key2（第 5 行）  key2（第 8 行）"), result);
+        assertFalse(result.contains("private_title"));
+        assertEquals(old, Files.readString(archive()));
+    }
+
+    @Test void commentsNeverImportNestedEntriesAndLiteralValuesKeepPercentSigns() throws IOException {
+        String response = save("""
+                @Comment{hidden, \\}
+                    @book{hidden,title={Secret}}
+                }
+                @COMMENT(outer (inner) {braced ) text}
+                    @book(hidden, title={Secret})
+                )
+                @book{Real% after the key
+                    , % before a field
+                    title={50\\% of {X} and 50% of Y},
+                    % @book{hidden,title={Secret}}
+                    year=2026
+                }
+                """);
+        assertTrue(response.contains("新增 1 条"), response);
+        String stored = Files.readString(archive());
+        assertFalse(stored.contains("Secret"));
+        assertTrue(stored.contains("50\\% of {X} and 50% of Y"));
+        assertTrue(save(NEXT + "\n@comment{unclosed\n" + FIRST).contains("第 2 行的多行注释未闭合"));
+        assertEquals(stored, Files.readString(archive()));
+    }
+
+    @Test void longConflictGroupsStillLocateTheDifferentEntryAndLimitTheReport() throws IOException {
+        StringBuilder batch = new StringBuilder((NEXT + "\n").repeat(12))
+                .append(NEXT.replace("Two", "Three")).append('\n');
+        for (int i = 0; i < 12; i++) {
+            batch.append("@book{a").append(i).append(",title={One}}\n")
+                    .append("@book{A").append(i).append(",title={Two}}\n");
+        }
+        String result = save(batch.toString());
+        assertTrue(result.contains("冲突共 13 组"), result);
+        assertTrue(result.contains("Key2（第 13 行）"), result);
+        assertTrue(result.contains("仅列前 10 组"), result);
+        assertFalse(result.contains("第 11 组"));
+        assertFalse(Files.exists(archive()));
+    }
+
     @Test void invalidInputAndNonliteralFieldsNeverImportAnyPart() throws IOException {
         for (String invalid : new String[]{"@article{key,year=2026}", "@misc{key,title=macro # {more}}",
                 "@preamble{\"unsafe\"}", "@string{x=\"title\"}", "@book{key,title={unclosed}",
@@ -132,6 +183,34 @@ class BibDeskTest {
         assertTrue(template().contains("共 2 条"));
     }
 
+    @Test void excerptOnlyIncludesVersionSpecificCountsAndBoundedNumericLocations() throws Exception {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var topic = notebook.topics().add("Private topic", "Count the paths in a small tree.");
+        String id = notebook.start(topic.id(), "stable").id();
+        String body = "Private contact example@example.invalid\n\\cite{Example:1}\n"
+                + "\\cite{HiddenKey}\n".repeat(15) + "\\nocite{IgnoreMe}";
+        notebook.saveDraft(id, 0, "Private title", body);
+        assertEquals("", BibDesk.excerpt(notebook, id, 1, home, profile));
+        save(FIRST);
+        String first = BibDesk.excerpt(notebook, id, 1, home, profile);
+        assertTrue(first.contains("库中匹配 1 个，未匹配 1 个"));
+        assertTrue(first.contains("仅列前 12 处") && first.contains("L3:7") && first.contains("L14:7"));
+        assertFalse(first.contains("L15:7"));
+        assertTrue(first.length() < 2000);
+        for (String hidden : new String[]{"Example", "private", "Private", "HiddenKey", "IgnoreMe", "Demo",
+                "10.1234", "example@", "Key2", id, home.toString(), "本机共"}) {
+            assertFalse(first.contains(hidden));
+        }
+        save(NEXT);
+        byte[] before = Files.readAllBytes(archive());
+        notebook.saveDraft(id, 1, "New title", "\\nocite{Key2}");
+        assertEquals("", BibDesk.excerpt(notebook, id, 2, home, profile));
+        assertEquals("", BibDesk.excerpt(notebook, id, 3, home, profile));
+        assertEquals(first, BibDesk.excerpt(notebook, id, 1, home, profile));
+        assertArrayEquals(before, Files.readAllBytes(archive()));
+    }
+
     @Test void comparesOnlyTheSelectedEditionAndNeverExposesItsKeys() throws Exception {
         var profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
@@ -150,6 +229,9 @@ class BibDeskTest {
         assertTrue(report.contains("库中匹配 1 个"));
         assertFalse(report.contains("Example:1"));
         assertFalse(report.contains("hidden"));
+        var excerpt = BibDesk.excerpt(notebook, "example", 1, home, profile);
+        assertTrue(excerpt.contains("库中匹配 1 个，未匹配 1 个"));
+        assertFalse(excerpt.contains("Example:1") || excerpt.contains("hidden"));
         assertFalse(report.contains("private"));
         assertTrue(BibDesk.report(notebook, "example", 2, home, profile).contains("无法读取"));
         assertEquals(tex, Files.readString(root.resolve("editions/v001/main.tex")));

@@ -63,6 +63,42 @@ class TexPreflightTest {
     }
 
     @Test
+    void dependenciesCannotSilentlyPointOutsideThePaperOrExposeNames() {
+        var report = TexPreflight.inspect("""
+                \\documentclass[11pt]{../private/local}
+                \\usepackage{amsmath, ../../private/style}
+                \\RequirePackage{private/../../../package}
+                \\begin{document}
+                \\bibliography{refs, % split list
+                 ../private/library}
+                \\addbibresource[datatype=bibtex]{C:/private/library.bib}
+                \\bibliographystyle{/private/style}
+                \\end{document}
+                """);
+        assertEquals(List.of(1, 2, 3, 5, 7, 8), report.issues().stream().map(Issue::line).toList());
+        assertTrue(report.issues().stream().allMatch(i -> i.kind() == INVALID_PATH));
+        assertEquals(List.of("main.tex"), report.inspected());
+        assertFalse(report.summary().contains("private"));
+    }
+
+    @Test
+    void checkingDependencyNamesDoesNotReadTheBibliographyOrRequireInstalledStylesInTheSnapshot() {
+        var report = TexPreflight.inspect("""
+                \\documentclass[11pt]{article}
+                \\usepackage[utf8]{inputenc}
+                \\usepackage{amsmath,amssymb}
+                \\addbibresource[datatype=bibtex]{./refs/articles.bib}
+                \\begin{document}
+                \\verb|\\addbibresource{../private.bib}|
+                \\bibliography{./books, refs/articles}
+                \\bibliographystyle{plain}
+                \\end{document}
+                """);
+        assertTrue(report.issues().isEmpty(), report::summary);
+        assertEquals(List.of("main.tex"), report.inspected());
+    }
+
+    @Test
     void reportsLiteralExternalActionsWithoutExposingArguments() {
         var report = TexPreflight.inspect(article("""
                 \\immediate\\write18{PRIVATE-TEXT}
@@ -105,6 +141,32 @@ class TexPreflightTest {
         assertEquals(List.of(3, 4), report.issues().stream().map(Issue::line).toList());
         assertTrue(report.summary().contains("main.tex 第 3 行"));
         assertTrue(report.summary().contains("part.tex 第 4 行"));
+    }
+
+    @Test
+    void referencesCannotBeSatisfiedByAnAppendixAfterTheDocumentEnd() {
+        var report = TexPreflight.inspect("main.tex", Map.of(
+                "main.tex", article("\\ref{PRIVATE}\n\\input{final}") + "% ignored\n\\label{PRIVATE}\n\\openout0=PRIVATE",
+                "final.tex", "\\end{document}"), Set.of());
+        assertTrue(report.issues().stream().anyMatch(i -> i.kind() == UNKNOWN_LABEL && i.line() == 3), report::summary);
+        assertTrue(report.issues().stream().anyMatch(i -> i.kind() == STRUCTURE && i.line() == 5
+                && i.message().contains("final.tex 第 1 行")), report::summary);
+        assertTrue(report.issues().stream().anyMatch(i -> i.kind() == EXTERNAL_ACTION && i.line() == 8));
+        assertFalse(report.summary().contains("PRIVATE"));
+        assertTrue(TexPreflight.inspect(article("Text.") + "\n  % \\label{comment}\n").issues().isEmpty());
+    }
+
+    @Test
+    void allAffectedLinesAreLocatedForRepeatedAndPageRangeReferences() {
+        var report = TexPreflight.inspect("main.tex", Map.of(
+                "main.tex", article("\\ref{PRIVATE}\\ref{PRIVATE}\n\\input{part}\n\\label{known}"),
+                "part.tex", "\\Cpageref*{known, PRIVATE}\n\\cpagerefrange{known}{PRIVATE}\n\\labelcref{PRIVATE}"),
+                Set.of());
+        assertEquals(List.of("main.tex", "part.tex", "part.tex", "part.tex"),
+                report.issues().stream().map(Issue::file).toList(), report::summary);
+        assertEquals(List.of(3, 1, 2, 3), report.issues().stream().map(Issue::line).toList());
+        assertTrue(report.issues().stream().allMatch(i -> i.kind() == UNKNOWN_LABEL));
+        assertFalse(report.summary().contains("PRIVATE"));
     }
 
     @Test
@@ -268,6 +330,83 @@ class TexPreflightTest {
             var report = TexPreflight.inspect(source);
             assertEquals(LIMIT, report.issues().getLast().kind());
             assertTrue(report.issues().size() <= 201);
+        }
+    }
+
+    @Test
+    void handlesEscapedSpecialCharactersAndAdjacentInlineMath() {
+        var source = article("""
+                \\includegraphics[alt={\\{cost \\$1, 5\\% \\& \\#\\_\\}},width=\\linewidth]{plot}
+                \\$10 and $x$$y$ and $a$$$b$$
+                \\begin{align*}
+                p &= \\{x \\mid x > 0\\} \\\\% \\end{align*}
+                q &= 1 \\quad \\text{when $x$ is positive and \\$ is literal}
+                \\end{align*}
+                \\[\\begin{aligned}a &= b \\\\ c &= d\\end{aligned}\\]
+                """);
+        var report = TexPreflight.inspect("main.tex", Map.of("main.tex", source), Set.of("plot.pdf"));
+        assertTrue(report.issues().isEmpty(), report::summary);
+    }
+
+    @Test
+    void crossFileMathMismatchNamesBothLocationsWithoutEchoingManuscript() {
+        var report = TexPreflight.inspect("paper/main.tex", Map.of(
+                "paper/main.tex", article("\\input{start}\n\\input{finish}"),
+                "paper/start.tex", "% ignored\r\n\\[ PRIVATE ",
+                "paper/finish.tex", "\\% 10\r% \\]\r\n\\)"), Set.of());
+        assertEquals(1, report.issues().size(), report::summary);
+        var problem = report.issues().getFirst();
+        assertEquals(STRUCTURE, problem.kind());
+        assertEquals("paper/finish.tex", problem.file());
+        assertEquals(3, problem.line());
+        assertTrue(problem.message().contains("paper/start.tex 第 2 行"), report::summary);
+        assertFalse(report.summary().contains("PRIVATE"));
+    }
+
+    @Test
+    void detectsDisplayMathNestedInMathEnvironmentsButAllowsTextAndInnerAlignment() {
+        for (String env : List.of("equation", "equation*", "math", "displaymath", "align", "alignat*",
+                "flalign", "multline*", "gather", "eqnarray*")) {
+            for (String nested : List.of("$a$", "\\[a\\]", "\\begin{equation}a\\end{equation}")) {
+                var report = TexPreflight.inspect(article("\\begin{" + env + "}\n" + nested + "\n\\end{" + env + "}"));
+                assertEquals(1, report.issues().size(), report::summary);
+                Issue issue = report.issues().getFirst();
+                assertEquals(STRUCTURE, issue.kind());
+                assertEquals(4, issue.line());
+                assertTrue(issue.message().contains("main.tex 第 3 行"), report::summary);
+            }
+        }
+    }
+
+    @Test
+    void unmatchedScalableDelimitersCannotCrossMathGroupsOrSeparateEquations() {
+        var report = TexPreflight.inspect(article("""
+                $\\left( PRIVATE$
+                $x\\right)$
+                \\[\\frac{\\left( x}{y \\right)}\\]
+                \\begin{equation}
+                x \\middle| y
+                \\end{equation}
+                """));
+        assertEquals(List.of(3, 4, 5, 5, 7), report.issues().stream().map(Issue::line).toList(), report::summary);
+        assertTrue(report.issues().stream().allMatch(i -> i.kind() == STRUCTURE));
+        assertFalse(report.summary().contains("PRIVATE"));
+        var valid = TexPreflight.inspect("main.tex", Map.of(
+                "main.tex", article("\\[\\left\\{ x\\middle| \\input{interval} \\right.\\]\n"
+                        + "% \\left(\n\\verb|$\\right)$|\n$\\left( \\text{for $y$} \\right)$"),
+                "interval.tex", "x \\in \\left(0,1\\right]"), Set.of());
+        assertTrue(valid.issues().isEmpty(), valid::summary);
+    }
+
+    @Test
+    void mathCannotSpanClosingGroupOrEnvironmentAndScannerRecovers() {
+        for (String body : List.of("{\\( x } \\)", "\\begin{proof}\\[x\\end{proof}\\]",
+                "\\begin{equation}{x\\end{equation}}")) {
+            var report = TexPreflight.inspect(article(body + "\n\\write18{PRIVATE}"));
+            assertTrue(report.issues().stream().anyMatch(i -> i.kind() == STRUCTURE && i.line() == 3), report::summary);
+            assertEquals(EXTERNAL_ACTION, report.issues().getLast().kind());
+            assertEquals(4, report.issues().getLast().line());
+            assertFalse(report.summary().contains("PRIVATE"));
         }
     }
 }

@@ -1,14 +1,16 @@
 package com.xenoamess.cyan_potion.laevateinn.bibliography;
 
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -62,6 +64,16 @@ public final class BibliographyIndex {
     }
 
     /**
+     * A literal link between database entries, distinct from a manuscript citation.
+     *
+     * @param child referencing database key
+     * @param parent key supplying inherited data
+     * @param field name of the link field, in lowercase
+     * @param location position of the field name
+     */
+    public record Link(String child, String parent, String field, Location location) {}
+
+    /**
      * An unsupported construct or malformed source requiring manual review.
      *
      * @param location site to inspect
@@ -76,14 +88,29 @@ public final class BibliographyIndex {
      * @param entries known definitions in source order
      * @param citations individual occurrences including bibliography-only requests
      * @param issues syntactic gaps requiring review
+     * @param links literal cross-references in the selected databases
      */
-    public record Report(Map<String, String> sha256, List<Entry> entries, List<Citation> citations, List<Issue> issues) {
+    public record Report(Map<String, String> sha256, List<Entry> entries, List<Citation> citations, List<Issue> issues,
+                         List<Link> links) {
+        /**
+         * Inventory without database links.
+         *
+         * @param sha256 source digests
+         * @param entries known definitions
+         * @param citations citation occurrences
+         * @param issues gaps requiring review
+         */
+        public Report(Map<String, String> sha256, List<Entry> entries, List<Citation> citations, List<Issue> issues) {
+            this(sha256, entries, citations, issues, List.of());
+        }
+
         /** Immutable copies of this scan. */
         public Report {
             sha256 = Map.copyOf(sha256);
             entries = List.copyOf(entries);
             citations = List.copyOf(citations);
             issues = List.copyOf(issues);
+            links = List.copyOf(links);
         }
 
         /** {@return every definition sharing a key with another definition, including the first one} */
@@ -103,7 +130,7 @@ public final class BibliographyIndex {
             return unmatched(false);
         }
 
-        /** {@return entries with neither a textual citation nor an explicit bibliography request} */
+        /** {@return entries unreachable from both citations and explicit bibliography requests} */
         public List<Entry> unused() {
             return unmatched(true);
         }
@@ -114,6 +141,15 @@ public final class BibliographyIndex {
                 if (countRequests || !cite.bibliographyOnly()) used.add(cite.key);
             }
             if (used.contains("*")) return List.of();
+            if (countRequests && !links.isEmpty()) {
+                var parents = links.stream().collect(Collectors.groupingBy(Link::child));
+                var queue = new ArrayDeque<>(used);
+                while (!queue.isEmpty()) {
+                    for (Link link : parents.getOrDefault(queue.remove(), List.of())) {
+                        if (used.add(link.parent)) queue.add(link.parent);
+                    }
+                }
+            }
             return entries.stream().filter(e -> !used.contains(e.key)).toList();
         }
 
@@ -154,7 +190,9 @@ public final class BibliographyIndex {
      */
     public static Report scan(Path directory, Collection<String> files) throws IOException {
         if (files.isEmpty() || files.size() > 256) throw new IOException("请选择 1 到 256 个稿件源文件");
-        Path root = directory.toRealPath();
+        // Resolving the root first would silently approve the target of a redirected directory.
+        Path root = directory.toAbsolutePath().normalize();
+        if (!RecoveryFiles.attributes(root).isDirectory()) throw new IOException("请选择本地稿件目录");
         Map<String, Source> sources = new LinkedHashMap<>();
         Set<Path> seen = new HashSet<>();
         for (String name : files) {
@@ -167,18 +205,13 @@ public final class BibliographyIndex {
             for (String part : normalized.split("/", -1)) {
                 if (part.isBlank() || part.equals(".") || part.equals("..")) throw new IOException("稿件路径无效");
                 file = file.resolve(part);
-                if (Files.isSymbolicLink(file)) throw new IOException("稿件路径含链接");
             }
-            if (!file.startsWith(root) || !file.toRealPath().equals(file)
-                    || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || !seen.add(file)) {
-                throw new IOException("源文件重复或不是指定目录内的普通文件");
+            if (!file.startsWith(root) || !seen.add(file)) {
+                throw new IOException("源文件重复或不在指定目录内");
             }
             Path approved = file;
-            sources.put(normalized, limit -> {
-                try (var in = Files.newInputStream(approved, LinkOption.NOFOLLOW_LINKS)) {
-                    return in.readNBytes(limit);
-                }
-            });
+            // The shared reader validates parent components, link count, size and identity around the read.
+            sources.put(normalized, limit -> RecoveryFiles.read(approved, limit));
         }
         return readSources(sources);
     }
@@ -188,6 +221,7 @@ public final class BibliographyIndex {
         List<Entry> entries = new ArrayList<>();
         List<Citation> citations = new ArrayList<>();
         List<Issue> issues = new ArrayList<>();
+        List<Link> links = new ArrayList<>();
         int remaining = MAX_BYTES;
         for (var source : sources.entrySet()) {
             byte[] bytes = source.getValue().read(remaining + 1);
@@ -199,10 +233,44 @@ public final class BibliographyIndex {
             String file = source.getKey();
             hashes.put(file, digest(bytes));
             var reader = new SourceScanner(file, text.replace("\r\n", "\n").replace('\r', '\n'), sources.keySet(),
-                    entries, citations, issues);
+                    entries, citations, issues, links);
             reader.scan(MAX_RECORDS);
         }
-        return new Report(hashes, entries, citations, issues);
+        if (!links.isEmpty()) checkLinks(entries, links, issues);
+        if (entries.size() + citations.size() + issues.size() + links.size() > MAX_RECORDS) {
+            throw new IOException("索引项目过多，请按交付件分别清点");
+        }
+        return new Report(hashes, entries, citations, issues, links);
+    }
+
+    // Check only after all selected databases have been scanned, including forward references.
+    private static void checkLinks(List<Entry> entries, List<Link> links, List<Issue> issues) {
+        var definitions = entries.stream().filter(e -> !e.type.equals("bibitem"))
+                .collect(Collectors.groupingBy(Entry::key, Collectors.counting()));
+        var children = new HashMap<String, List<String>>();
+        var remaining = new HashMap<String, Integer>();
+        for (Link link : links) {
+            if (definitions.getOrDefault(link.parent, 0L) != 1 || definitions.getOrDefault(link.child, 0L) != 1) {
+                issues.add(new Issue(link.location, "书目关联键缺失或重复，需核对生成的文献表"));
+                continue;
+            }
+            children.computeIfAbsent(link.parent, k -> new ArrayList<>()).add(link.child);
+            remaining.putIfAbsent(link.parent, 0);
+            remaining.merge(link.child, 1, Integer::sum);
+        }
+        var ready = new ArrayDeque<String>();
+        remaining.forEach((key, count) -> { if (count == 0) ready.add(key); });
+        while (!ready.isEmpty()) {
+            for (String child : children.getOrDefault(ready.remove(), List.of())) {
+                if (remaining.merge(child, -1, Integer::sum) == 0) ready.add(child);
+            }
+        }
+        for (Link link : links) {
+            if (remaining.getOrDefault(link.parent, 0) > 0) {
+                issues.add(new Issue(link.location, "书目关联中存在循环依赖"));
+                break;
+            }
+        }
     }
 
     private static String digest(byte[] bytes) {

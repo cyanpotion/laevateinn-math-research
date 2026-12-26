@@ -1,0 +1,67 @@
+package com.xenoamess.cyan_potion.laevateinn.texdesk;
+
+import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.function.Function;
+
+/** Diagnostics for a handwritten attachment, separate from the shelf's generated main.tex. */
+final class TexReview {
+    private static final int MAX_LINES = 100_000;
+
+    private TexReview() { }
+
+    // Report the extent, not a count of modified lines. Internal lines can be unchanged.
+    static String changes(String previous, String current) {
+        String[] old = previous.lines().limit(MAX_LINES + 1).toArray(String[]::new);
+        String[] next = current.lines().limit(MAX_LINES + 1).toArray(String[]::new);
+        if (old.length > MAX_LINES || next.length > MAX_LINES) {
+            return "行数超出对比上限，请在论文目录核对前后两份手写稿。";
+        }
+        int first = 0, left = old.length, right = next.length;
+        while (first < left && first < right && old[first].equals(next[first])) first++;
+        while (first < left && first < right && old[left - 1].equals(next[right - 1])) {
+            left--;
+            right--;
+        }
+        if (first == left && first == right) return "与上一份逐行相同，仅换行方式或末尾换行不同。";
+        String difference;
+        if (first == left) difference = "本份新增" + range(first, right);
+        else if (first == right) difference = "本份删除了上一份的" + range(first, left);
+        else difference = "首尾差异范围为上一份" + range(first, left) + "、本份" + range(first, right)
+                + "，范围内可能有未改行";
+        return difference + "。如改动结论、证明或引文，请复查相应证据。";
+    }
+
+    private static String range(int first, int end) {
+        return "第 " + (first + 1) + (first + 1 == end ? "" : " 至 " + end) + " 行";
+    }
+
+    // Only counts and physical positions are eligible for the optional discussion preview.
+    static String citations(String source) {
+        BibliographyIndex.Report index;
+        try {
+            index = BibliographyIndex.scanText(source);
+        } catch (IOException unavailable) {
+            return "手写稿引文盘点未完成，请检查编码或分段核对条目。";
+        }
+        long requests = index.citations().stream().filter(BibliographyIndex.Citation::bibliographyOnly).count();
+        var text = new StringBuilder("手写稿引文盘点 · 正文引文键出现 ").append(index.citations().size() - requests)
+                .append(" 次，仅列入书目的请求 ").append(requests).append(" 次，文内书目 ").append(index.entries().size())
+                .append(" 条。仅比对本文件，未读取外部书目或原始文献。");
+        if (index.incomplete()) text.append("\n部分语法或依赖未解析，统计可能不完整。");
+        locations(text, "待人工检查", index.issues(), BibliographyIndex.Issue::location);
+        locations(text, "本文件内未找到定义的引文键", index.unresolved(), BibliographyIndex.Citation::keyAt);
+        locations(text, "键重复的书目条目", index.duplicates(), BibliographyIndex.Entry::location);
+        locations(text, "正文未引用的书目条目", index.uncited(), BibliographyIndex.Entry::location);
+        return text.toString();
+    }
+
+    private static <T> void locations(StringBuilder text, String label, List<T> items,
+                                      Function<T, BibliographyIndex.Location> position) {
+        if (items.isEmpty()) return;
+        text.append('\n').append(label).append("共 ").append(items.size()).append(" 处，首处在第 ")
+                .append(position.apply(items.getFirst()).line()).append(" 行。");
+    }
+}

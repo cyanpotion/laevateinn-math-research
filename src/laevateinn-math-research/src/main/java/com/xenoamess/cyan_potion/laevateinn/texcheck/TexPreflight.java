@@ -18,6 +18,9 @@ public final class TexPreflight {
     private static final int MAX_ISSUES = 200;
     private static final int MAX_NESTING = 512;
     private static final List<String> GRAPHICS = List.of(".pdf", ".png", ".jpg", ".jpeg", ".eps");
+    private static final Set<String> MATH_ENVIRONMENTS = Set.of("math", "displaymath", "equation", "equation*",
+            "eqnarray", "eqnarray*", "align", "align*", "alignat", "alignat*", "flalign", "flalign*",
+            "gather", "gather*", "multline", "multline*");
     private static final Set<String> LISTINGS = Set.of("Verbatim", "Verbatim*", "lstlisting");
     private static final Set<String> EXTERNAL_BLOCKS = Set.of("minted", "luacode", "luacode*", "filecontents", "filecontents*");
     private static final String NOTICE = "仅检查已提供的源码与附件清单。未展开宏、运行 TeX 或核验书目，不能证明编译成功或执行安全。";
@@ -80,7 +83,12 @@ public final class TexPreflight {
     }
 
     private record At(String file, int line) {}
+    private record Reference(String key, At at) {}
     private record Open(String token, At at) {}
+    private record Delimiter(At at, int formulaDepth, int groupDepth, int environmentDepth) {}
+    private record Formula(String token, At at, int groupDepth, int environmentDepth) {
+        boolean environment() { return MATH_ENVIRONMENTS.contains(token); }
+    }
 
     private final Map<String, String> sources;
     private final Set<String> assets;
@@ -89,11 +97,13 @@ public final class TexPreflight {
     private final Set<String> inspected = new LinkedHashSet<>();
     private final Set<String> active = new HashSet<>();
     private final Map<String, At> labels = new LinkedHashMap<>();
-    private final Map<String, At> references = new LinkedHashMap<>();
+    private final Set<Reference> references = new LinkedHashSet<>();
     private final ArrayDeque<Open> groups = new ArrayDeque<>();
     private final ArrayDeque<Open> environments = new ArrayDeque<>();
-    private Open math;
-    private boolean hasClass, hasDocument, truncated;
+    private final ArrayDeque<Formula> formulas = new ArrayDeque<>();
+    private final ArrayDeque<Delimiter> delimiters = new ArrayDeque<>();
+    private At documentEnd;
+    private boolean hasClass, hasDocument, trailingReported, truncated;
     private int remaining = MAX_CHARS;
     private int visits;
 
@@ -173,6 +183,12 @@ public final class TexPreflight {
         TexCursor cursor = new TexCursor(text);
         while (cursor.more() && !truncated) {
             char c = cursor.next();
+            if (documentEnd != null && !trailingReported && c != '%' && !Character.isWhitespace(c)) {
+                // Still inspect the entire saved text for file operations and other unsafe commands.
+                issue(new At(file, cursor.line()), Kind.STRUCTURE, "正文终点后仍有内容，可能不会排入 PDF。终点位于 "
+                        + documentEnd.file() + " 第 " + documentEnd.line() + " 行。");
+                trailingReported = true;
+            }
             if ("%{}$^\\".indexOf(c) < 0) continue;
             At at = new At(file, cursor.line());
             switch (c) {
@@ -180,12 +196,20 @@ public final class TexPreflight {
                 case '{' -> groups.push(new Open("{", at));
                 case '}' -> {
                     if (groups.isEmpty()) issue(at, Kind.STRUCTURE, "缺少配对的左花括号。");
-                    else groups.pop();
+                    else {
+                        groups.pop();
+                        finishFormulasOutsideScope();
+                    }
                 }
                 case '$' -> {
-                    String token = cursor.take('$') ? "$$" : "$";
-                    if (math == null) math = new Open(token, at);
-                    else closeMath(at, token);
+                    Formula current = currentFormula();
+                    // In $a$$b$ the middle dollars close and reopen inline math.
+                    if (current != null && current.token.equals("$")) closeMath(at, "$");
+                    else {
+                        String token = cursor.take('$') ? "$$" : "$";
+                        if (current == null || current.environment()) openMath(at, token);
+                        else closeMath(at, token);
+                    }
                 }
                 case '^' -> {
                     if (cursor.take('^')) issue(at, Kind.UNSUPPORTED, "发现可重新编码的字符，需人工核对。");
@@ -193,7 +217,8 @@ public final class TexPreflight {
                 case '\\' -> command(cursor, at);
                 default -> { }
             }
-            if (groups.size() + environments.size() > MAX_NESTING || labels.size() + references.size() > 20000) {
+            if (groups.size() + environments.size() + formulas.size() + delimiters.size() > MAX_NESTING
+                    || labels.size() + references.size() > 20000) {
                 issue(at, Kind.LIMIT, "");
             }
         }
@@ -219,36 +244,40 @@ public final class TexPreflight {
                 checkLiteralContext(at);
                 if (!cursor.skipVerb()) issue(at, Kind.STRUCTURE, "行内原文缺少结束符。");
             }
-            case "(", "[" -> {
-                if (math != null) issue(at, Kind.STRUCTURE, "前一公式尚未结束。");
-                else math = new Open(name, at);
-            }
+            case "(", "[" -> openMath(at, name);
             case ")" -> closeMath(at, "(");
             case "]" -> closeMath(at, "[");
+            case "left", "right", "middle" -> delimiter(at, name);
             case "documentclass" -> {
                 if (hasClass || hasDocument) issue(at, Kind.STRUCTURE, "文档类应仅在正文前声明一次。");
                 hasClass = true;
-                if (!cursor.options()) issue(at, Kind.UNSUPPORTED, "无法静态读取文档类选项。");
-                else literal(cursor, at);
+                dependency(cursor, at, false);
             }
+            case "usepackage", "RequirePackage", "bibliography" -> dependency(cursor, at, true);
+            case "LoadClass", "bibliographystyle", "addbibresource" -> dependency(cursor, at, false);
             case "begin", "end" -> environment(cursor, at, name.equals("begin"));
             case "input", "include", "includegraphics" -> include(cursor, at, name);
             case "label" -> {
                 String key = literal(cursor, at);
-                if (key == null) return;
+                if (key == null || documentEnd != null) return;
                 At previous = labels.putIfAbsent(key, at);
                 if (previous != null) issue(at, Kind.DUPLICATE_LABEL, "标签重复，首次定义位于 "
                         + previous.file() + " 第 " + previous.line() + " 行。");
             }
             case "ref", "eqref", "pageref", "autoref", "nameref", "vref", "Vref", "cref", "Cref",
-                 "crefrange", "Crefrange" -> {
+                 "cpageref", "Cpageref", "labelcref", "labelcpageref",
+                 "crefrange", "Crefrange", "cpagerefrange", "Cpagerefrange" -> {
                 cursor.take('*');
                 int count = name.endsWith("range") ? 2 : 1;
+                boolean list = switch (name) {
+                    case "cref", "Cref", "cpageref", "Cpageref", "labelcref", "labelcpageref" -> true;
+                    default -> false;
+                };
                 for (int i = 0; i < count; i++) {
                     String keys = literal(cursor, at);
-                    if (keys == null) return;
-                    String[] entries = name.equals("cref") || name.equals("Cref") ? keys.split(",", -1) : new String[]{keys};
-                    for (String entry : entries) references.putIfAbsent(entry.strip(), at);
+                    if (keys == null || documentEnd != null) return;
+                    String[] entries = list ? keys.split(",", -1) : new String[]{keys};
+                    for (String entry : entries) references.add(new Reference(entry.strip(), at));
                 }
             }
             default -> { }
@@ -270,11 +299,69 @@ public final class TexPreflight {
         if (!groups.isEmpty()) issue(at, Kind.UNSUPPORTED, "原文内容位于花括号组内，需确认是否作为宏参数读取。");
     }
 
+    private static String origin(At at) {
+        return "起点位于 " + at.file() + " 第 " + at.line() + " 行。";
+    }
+
+    private Formula currentFormula() {
+        // Braced arguments such as \text{...} may legitimately start their own inline math.
+        Formula current = formulas.peek();
+        return current != null && current.groupDepth == groups.size() ? current : null;
+    }
+
+    private void openMath(At at, String token) {
+        Formula current = currentFormula();
+        if (current != null) issue(at, Kind.STRUCTURE, "前一公式尚未结束，" + origin(current.at));
+        formulas.push(new Formula(token, at, groups.size(), environments.size()));
+    }
+
     private void closeMath(At at, String opening) {
-        if (math == null || !math.token.equals(opening)) {
-            issue(at, Kind.STRUCTURE, "数学模式的起止符不匹配。");
+        Formula current = currentFormula();
+        if (current == null) {
+            issue(at, Kind.STRUCTURE, "数学模式缺少配对的起始符。");
+            return;
         }
-        math = null;
+        if (!current.token.equals(opening) || current.environmentDepth != environments.size()) {
+            issue(at, Kind.STRUCTURE, "数学模式的起止符不匹配，" + origin(current.at));
+        }
+        if (!current.environment()) {
+            formulas.pop();
+            finishDelimitersOutsideScope();
+        }
+    }
+
+    // \left( ... \right] and invisible delimiters are valid. Only the command pairs must balance.
+    private void delimiter(At at, String name) {
+        if (formulas.isEmpty()) return;
+        if (name.equals("left")) {
+            delimiters.push(new Delimiter(at, formulas.size(), groups.size(), environments.size()));
+            return;
+        }
+        Delimiter left = delimiters.peek();
+        if (left == null || left.formulaDepth != formulas.size() || left.groupDepth != groups.size()
+                || left.environmentDepth != environments.size()) {
+            issue(at, Kind.STRUCTURE, "公式中的 \\" + name + " 在同一分组内缺少配对的 \\left。");
+        } else if (name.equals("right")) delimiters.pop();
+    }
+
+    private void finishDelimitersOutsideScope() {
+        while (!delimiters.isEmpty()) {
+            Delimiter left = delimiters.peek();
+            if (left.formulaDepth <= formulas.size() && left.groupDepth <= groups.size()
+                    && left.environmentDepth <= environments.size()) break;
+            issue(delimiters.pop().at, Kind.STRUCTURE, "公式中的 \\left 在同一分组内缺少配对的 \\right。");
+        }
+    }
+
+    private void finishFormulasOutsideScope() {
+        while (!formulas.isEmpty()) {
+            Formula formula = formulas.peek();
+            if (formula.groupDepth <= groups.size() && formula.environmentDepth <= environments.size()) break;
+            formulas.pop();
+            if (formula.environment() && formula.groupDepth == groups.size()) continue;
+            issue(formula.at, Kind.STRUCTURE, "分组或环境结束时公式尚未闭合。");
+        }
+        finishDelimitersOutsideScope();
     }
 
     private void environment(TexCursor cursor, At at, boolean opening) {
@@ -298,13 +385,36 @@ public final class TexPreflight {
                 return;
             }
             environments.push(new Open(value, at));
+            if (MATH_ENVIRONMENTS.contains(value)) openMath(at, value);
         } else {
-            if (environments.isEmpty() || !environments.peek().token.equals(value)) {
-                issue(at, Kind.STRUCTURE, "环境结束标记与当前环境不匹配。");
+            if (environments.isEmpty()) {
+                issue(at, Kind.STRUCTURE, "环境缺少配对的起点。");
+            } else if (!environments.peek().token.equals(value)) {
+                issue(at, Kind.STRUCTURE, "环境结束标记与当前环境不匹配，" + origin(environments.peek().at));
             } else {
                 environments.pop();
+                if (document && documentEnd == null) documentEnd = at;
+                finishFormulasOutsideScope();
             }
         }
+    }
+
+    /** Check literal dependency paths without trying to resolve installed packages or read databases. */
+    private void dependency(TexCursor cursor, At at, boolean commaSeparated) {
+        if (!cursor.options()) {
+            issue(at, Kind.UNSUPPORTED, "无法静态读取依赖选项。");
+            return;
+        }
+        String value = cursor.literal();
+        if (value == null || value.isBlank()) {
+            issue(at, Kind.UNSUPPORTED, "无法静态确定依赖名称。");
+            return;
+        }
+        if (commaSeparated) {
+            for (String name : value.split(",", -1)) {
+                if (!name.isBlank()) checkedPath(name.strip(), at);
+            }
+        } else checkedPath(value, at);
     }
 
     private void include(TexCursor cursor, At at, String command) {
@@ -325,22 +435,8 @@ public final class TexPreflight {
             issue(at, Kind.UNSUPPORTED, "无法确定文件名，未读取其他文件。");
             return;
         }
-        if (path.length() > 512) {
-            issue(at, Kind.INVALID_PATH, "文件名过长，无法在快照中定位。");
-            return;
-        }
-        int start = 0;
-        while (path.startsWith("./", start)) start += 2;
-        path = path.substring(start);
-        // Keep literal traversal diagnostics even if part of the name is a macro parameter.
-        if (!validPath(path.replace('#', '_'))) {
-            issue(at, Kind.INVALID_PATH, "请使用主稿目录内的相对路径，不能包含上级目录或特殊路径。");
-            return;
-        }
-        if (computed(path)) {
-            issue(at, Kind.UNSUPPORTED, "文件名含宏参数或字符重编码，未读取其他文件。");
-            return;
-        }
+        path = checkedPath(path, at);
+        if (path == null) return;
         String target = folder + path;
         boolean extension = path.lastIndexOf('.') > path.lastIndexOf('/');
         if (graphic) {
@@ -352,16 +448,40 @@ public final class TexPreflight {
         } else scan(extension ? target : target + ".tex", at);
     }
 
+    private String checkedPath(String path, At at) {
+        if (path.length() > 512) {
+            issue(at, Kind.INVALID_PATH, "文件名过长，无法在快照中定位。");
+            return null;
+        }
+        int start = 0;
+        while (path.startsWith("./", start)) start += 2;
+        path = path.substring(start);
+        // Keep literal traversal diagnostics even if part of the name is a macro parameter.
+        if (!validPath(path.replace('#', '_'))) {
+            issue(at, Kind.INVALID_PATH, "请使用主稿目录内的相对路径，不能包含上级目录或特殊路径。");
+            return null;
+        }
+        if (computed(path)) {
+            issue(at, Kind.UNSUPPORTED, "文件名含宏参数或字符重编码，未读取其他文件。");
+            return null;
+        }
+        return path;
+    }
+
     private void finish(At start) {
         if (!hasClass) issue(start, Kind.STRUCTURE, "未找到文档类声明。");
         if (!hasDocument) issue(start, Kind.STRUCTURE, "未找到正文起点。");
-        if (math != null) issue(math.at, Kind.STRUCTURE, "公式没有结束。");
+        for (Formula formula : formulas) {
+            if (!formula.environment()) issue(formula.at, Kind.STRUCTURE, "公式没有结束。");
+        }
         for (Open group : groups) issue(group.at, Kind.STRUCTURE, "缺少配对的右花括号。");
         for (Open env : environments) {
             issue(env.at, Kind.STRUCTURE, env.token.equals("document") ? "未找到正文终点。" : "环境没有结束。");
         }
-        references.forEach((key, at) -> {
-            if (!labels.containsKey(key)) issue(at, Kind.UNKNOWN_LABEL, "此处引用的标签未在已检查的源码中定义。");
-        });
+        for (Reference reference : references) {
+            if (!labels.containsKey(reference.key)) {
+                issue(reference.at, Kind.UNKNOWN_LABEL, "此处引用的标签未在正文结束前的已检查源码中定义。");
+            }
+        }
     }
 }

@@ -110,7 +110,8 @@ final class TexCursor {
             } else if (take('%')) comment();
             else if (take('\\')) {
                 switch (command()) {
-                    case "textwidth", "linewidth", "columnwidth", "textheight" -> { }
+                    case "textwidth", "linewidth", "columnwidth", "textheight",
+                         "%", "$", "&", "#", "_", "{", "}" -> { }
                     default -> {
                         offset = start;
                         line = startLine;
