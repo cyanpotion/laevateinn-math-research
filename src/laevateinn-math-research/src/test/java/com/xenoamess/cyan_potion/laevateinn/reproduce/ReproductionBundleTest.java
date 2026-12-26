@@ -142,6 +142,52 @@ class ReproductionBundleTest {
     }
 
     @Test
+    void rejectsSameLengthSubstitutionFromAnotherRegisteredEdition(@TempDir Path output) throws IOException {
+        var local = new PaperStore(output.resolve("library"));
+        local.create("p", "Review");
+        String source = "\uFEFF" + LATEX + " 𝑥";
+        String revised = source.replace("old input", "new input");
+        byte[] revisedPdf = PDF.clone();
+        revisedPdf[7] = '6';
+        var original = local.saveDraft("p", source, PDF).versions().getFirst();
+        local.saveDraft("p", revised, revisedPdf);
+        var selected = ReproductionBundle.preview(local, "p", 1, BOTH);
+        assertArrayEquals(source.getBytes(UTF_8), selected.bytes(Material.SOURCE));
+        assertArrayEquals(PDF, selected.bytes(Material.PDF));
+
+        Path pdf = original.pdf().orElseThrow();
+        var timestamp = Files.getLastModifiedTime(pdf);
+        Files.write(pdf, revisedPdf);
+        Files.setLastModifiedTime(pdf, timestamp);
+        assertThrows(IOException.class, () -> ReproductionBundle.preview(local, "p", 1, Set.of(Material.PDF)));
+        assertThrows(IOException.class, () -> ReproductionBundle.preview(local, "p", 1, BOTH));
+        assertArrayEquals(PDF, selected.bytes(Material.PDF));
+        Path zip = output.resolve("stale.zip");
+        assertThrows(IOException.class, () -> selected.export(zip, approve(selected)));
+        assertFalse(Files.exists(zip));
+
+        Files.write(pdf, PDF);
+        Files.writeString(original.source(), revised);
+        assertThrows(IOException.class, () -> ReproductionBundle.preview(local, "p", 1, BOTH));
+        assertArrayEquals(PDF, ReproductionBundle.preview(local, "p", 1, Set.of(Material.PDF)).bytes(Material.PDF));
+        assertArrayEquals(revisedPdf, ReproductionBundle.preview(local, "p", 2, BOTH).bytes(Material.PDF));
+    }
+
+    @Test
+    void rejectsMalformedUtf8EvenWithMatchingRegisteredDigest(@TempDir Path output) throws Exception {
+        var local = new PaperStore(output.resolve("library"));
+        Path root = local.create("p", "Review").directory();
+        Path source = local.saveDraft("p", LATEX, PDF).versions().getFirst().source();
+        byte[] invalid = {(byte) 0xc3, 0x28};
+        Path manifest = root.resolve("paper.json");
+        String registered = Files.readString(manifest).replace(sha256(Files.readAllBytes(source)), sha256(invalid));
+        Files.writeString(manifest, registered);
+        Files.write(source, invalid);
+        assertThrows(IOException.class, () -> ReproductionBundle.preview(local, "p", 1, Set.of(Material.SOURCE)));
+        assertArrayEquals(PDF, ReproductionBundle.preview(local, "p", 1, Set.of(Material.PDF)).bytes(Material.PDF));
+    }
+
+    @Test
     void rejectsUnknownPathsDuplicatesAndCorruptionWithoutExtracting(@TempDir Path output) throws IOException {
         Path zip = output.resolve("test.zip");
         String raw = Files.readString(exported, ISO_8859_1);

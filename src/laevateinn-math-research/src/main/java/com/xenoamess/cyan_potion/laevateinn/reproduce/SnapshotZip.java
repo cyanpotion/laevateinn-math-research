@@ -23,7 +23,6 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
-import java.util.Objects;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -175,26 +174,11 @@ final class SnapshotZip {
         return rebuilt.receipt;
     }
 
-    static byte[] readLimited(Path path, int limit) throws IOException {
-        var before = checkSize(path, limit);
-        try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
-            byte[] bytes = input.readNBytes(limit + 1);
-            var after = checkSize(path, limit);
-            if (bytes.length != before.size() || bytes.length != after.size()
-                    || !Objects.equals(before.fileKey(), after.fileKey())
-                    || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
-                throw new IOException("读取期间存档文件已变化");
-            }
-            return bytes;
-        }
-    }
-
-    private static BasicFileAttributes checkSize(Path file, int limit) throws IOException {
+    private static void checkSize(Path file, int limit) throws IOException {
         var attributes = Files.readAttributes(file, BasicFileAttributes.class, NOFOLLOW_LINKS);
         if (!attributes.isRegularFile() || attributes.size() > limit) {
             throw new IOException("复现材料缺失、类型无效或过大");
         }
-        return attributes;
     }
 
     private static Entry describe(String path, String mediaType, byte[] bytes) {

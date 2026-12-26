@@ -5,7 +5,6 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
@@ -79,21 +78,23 @@ public final class ReproductionBundle {
             throw new IOException("请选择已存档的版本和要核对的材料");
         }
         var edition = paper.versions().get(version - 1);
+        Set<Material> selection = Set.copyOf(selected);
+        if (selection.contains(Material.PDF) && edition.pdf().isEmpty()) {
+            throw new IOException("该稿未保存 PDF 或文件已缺失");
+        }
         var materials = new EnumMap<Material, byte[]>(Material.class);
-        for (Material item : Set.copyOf(selected)) {
-            Path path = switch (item) {
-                case SOURCE -> edition.source();
-                case PDF -> edition.pdf().orElseThrow(() -> new IOException("该稿未保存 PDF 或文件已缺失"));
-            };
-            byte[] bytes = SnapshotZip.readLimited(path, item.limit);
-            boolean registered = switch (item) {
-                case SOURCE -> Arrays.equals(bytes, store.readVersion(id, version).getBytes(UTF_8));
-                case PDF -> store.pdf(id, version).filter(path::equals).isPresent();
-            };
-            if (!registered) {
-                throw new IOException("存档材料已变化，请重新核对");
-            }
-            materials.put(item, bytes);
+        for (Material item : selection) {
+            // Freeze the bytes checked by PaperStore. Verifying a separately reopened path could
+            // approve a different file from the one displayed in this preview.
+            materials.put(item, switch (item) {
+                case SOURCE -> store.readVersion(id, version, item.limit).getBytes(UTF_8);
+                case PDF -> store.readPdf(id, version, item.limit);
+            });
+        }
+        var current = store.open(id);
+        if (!paper.directory().equals(current.directory()) || current.versions().size() < version
+                || !edition.equals(current.versions().get(version - 1))) {
+            throw new IOException("存档材料已变化，请重新核对");
         }
         return new ReproductionBundle(store, paper.directory().getParent(), new SnapshotZip(id, version, materials));
     }
