@@ -229,6 +229,98 @@ class ResearchBudgetTest {
         assertEquals(0, budget.summary(Scope.ROOM).concurrent());
     }
 
+    @Test
+    void partialUsageCanOnlyFillGapsOnTheOriginalReceipt() throws Exception {
+        budget.bind("paper", A);
+        Request original = request(A, "paper", 1);
+        budget.begin(original).finish(new Usage(Outcome.UNKNOWN, 11, -1));
+        var restored = new ResearchBudget(ROOM, budget.checkpoint(), clock);
+        assertFalse(restored.settle(request(B, "paper", 1), DONE));
+        assertFalse(restored.settle(request(A, "unrelated", 1), DONE));
+        assertTrue(restored.settle(original, new Usage(Outcome.COMPLETED, -1, -1)));
+        assertEquals(11, restored.summary(PAPER).inputTokens());
+        assertEquals(0, restored.summary(PAPER).unresolved());
+        assertEquals(1, restored.summary(PAPER).missingOutputs());
+        assertFalse(restored.settle(original, new Usage(Outcome.FAILED, 11, 3)));
+        assertFalse(restored.settle(original, new Usage(Outcome.COMPLETED, 12, 3)));
+        var reports = concurrently(20, i -> () ->
+                restored.settle(original, new Usage(Outcome.COMPLETED, -1, 3)));
+        assertEquals(1, reports.stream().filter(Boolean::booleanValue).count());
+        assertEquals(1, restored.summary(PAPER).requests());
+        assertEquals(0, restored.summary(PAPER).missingOutputs());
+        assertEquals(new Usage(Outcome.COMPLETED, 11, 3), restored.checkpoint().getFirst().usage());
+    }
+
+    @Test
+    void duplicateKeysArePerRegistrationAndNeverReleaseAnotherPapersSlot() throws Exception {
+        budget.bind("paper", A);
+        budget.bind("review", A);
+        budget.bind("other", B);
+        Request original = request(A, "paper", 1);
+        Request collision = request(A, "review", 1);
+        Request independent = request(B, "other", 1);
+        var permits = concurrently(30, i -> () -> {
+            try {
+                return budget.begin(i % 2 == 0 ? original : independent);
+            } catch (Denied duplicate) {
+                assertEquals(Reason.DUPLICATE, duplicate.reason());
+                return null;
+            }
+        });
+        assertEquals(2, permits.size());
+        denied(budget, collision, Reason.DUPLICATE, Scope.registration(A.registration()));
+        assertFalse(budget.settle(collision, DONE));
+        assertTrue(budget.settle(independent, DONE));
+        assertEquals(1, budget.summary(PAPER).concurrent());
+        assertEquals(0, budget.summary(PAPER).inputTokens());
+        assertEquals(100, budget.summary(Scope.paper("other")).inputTokens());
+        permits.forEach(Permit::close);
+        denied(budget, collision, Reason.DUPLICATE, Scope.registration(A.registration()));
+        assertEquals(2, budget.summary(Scope.workspace("lab")).requests());
+        assertEquals(0, budget.summary(Scope.paper("review")).requests());
+    }
+
+    @Test
+    void pausingWhileRoundsSettleNeverRestoresCapacityOrResetsLocalTotals() throws Exception {
+        Scope registration = Scope.registration(A.registration());
+        budget.limit(registration, limits(3, 5, 60));
+        budget.bind("paper", A);
+        budget.bind("other", B);
+        var first = budget.begin(request(A, "paper", 1));
+        var second = budget.begin(request(A, "paper", 2));
+        var missing = new Usage(Outcome.COMPLETED, -1, -1);
+        first.finish(missing);
+        // Absent service counts alone do not signal a subscription stop.
+        var third = budget.begin(request(A, "paper", 3));
+        budget.limit(registration, limits(0, 5, 60));
+        concurrently(60, i -> () -> {
+            if (i % 3 == 0) second.close();
+            else if (i % 3 == 1) third.finish(missing);
+            else denied(budget, request(A, "paper", 10 + i), Reason.CONCURRENCY, registration);
+            return null;
+        });
+        assertEquals(0, budget.summary(registration).concurrent());
+        assertEquals(3, budget.summary(registration).requests());
+        assertEquals(3, budget.summary(registration).missingInputs());
+        assertTrue(budget.begin(request(B, "other", 1)).finish(DONE));
+        clock.minute += 60 * 24 * 40;
+        // An account window change cannot lift a local pause or refund requests.
+        denied(budget, request(A, "paper", 4), Reason.CONCURRENCY, registration);
+        budget.limit(registration, limits(3, 5, 60));
+        var admitted = concurrently(30, i -> () -> {
+            try {
+                return budget.begin(request(A, "paper", 100 + i));
+            } catch (Denied rejected) {
+                assertEquals(Reason.REQUESTS, rejected.reason());
+                return null;
+            }
+        });
+        assertEquals(2, admitted.size());
+        admitted.forEach(Permit::close);
+        assertEquals(5, budget.summary(registration).requests());
+        assertEquals(6, budget.summary(Scope.ROOM).requests());
+    }
+
     private static <T> List<T> concurrently(int count, IntFunction<Callable<T>> action) throws Exception {
         var ready = new CountDownLatch(count);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {

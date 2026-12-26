@@ -116,6 +116,18 @@ public final class ResearchBudget {
                 throw new IllegalArgumentException("Invalid token usage");
             }
         }
+
+        // Service counts may arrive separately from the outcome. They are totals, not deltas.
+        private Usage completeWith(Usage update) {
+            if (outcome != Outcome.UNKNOWN && update.outcome != Outcome.UNKNOWN && outcome != update.outcome
+                    || inputTokens >= 0 && update.inputTokens >= 0 && inputTokens != update.inputTokens
+                    || outputTokens >= 0 && update.outputTokens >= 0 && outputTokens != update.outputTokens) {
+                return this;
+            }
+            return new Usage(outcome == Outcome.UNKNOWN ? update.outcome : outcome,
+                    inputTokens < 0 ? update.inputTokens : inputTokens,
+                    outputTokens < 0 ? update.outputTokens : outputTokens);
+        }
     }
 
     /** A successful, failed, or unresolved send. No prompt, answer or authorization data. */
@@ -306,18 +318,20 @@ public final class ResearchBudget {
         }
     }
 
-    /** Settle a live send or reconcile a saved unknown outcome without replaying it. */
+    /**
+     * Settle a live send or fill missing fields of its exact receipt, including after restart.
+     * Repeated or contradictory reports do not change counters, release slots or reset limits.
+     */
     public synchronized boolean settle(Request request, Usage usage) {
         Objects.requireNonNull(usage);
         Key key = request.key();
         Permit permit = running.get(key);
         if (permit == null) {
             Receipt prior = receipts.get(key);
-            if (prior == null || !request.equals(prior.request) || prior.usage.outcome != Outcome.UNKNOWN
-                    || usage.outcome == Outcome.UNKNOWN) {
-                return false;
-            }
-            receipts.put(key, new Receipt(request, prior.started, prior.ended, usage));
+            if (prior == null || !request.equals(prior.request)) return false;
+            Usage reconciled = prior.usage.completeWith(usage);
+            if (prior.usage.equals(reconciled)) return false;
+            receipts.put(key, new Receipt(request, prior.started, prior.ended, reconciled));
             return true;
         }
         if (!request.equals(permit.request)) {
