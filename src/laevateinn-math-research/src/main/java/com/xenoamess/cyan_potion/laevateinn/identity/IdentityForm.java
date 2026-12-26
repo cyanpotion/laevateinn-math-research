@@ -16,6 +16,8 @@ final class IdentityForm {
     private static final List<String> DISCLOSABLE = List.of(
             "机构", "院系", "实验室", "其他机构", "机构地址", "独立研究者", "通信作者", "ORCID",
             "邮箱", "地址", "城市", "州省", "邮编", "国家或地区");
+    private static final Map<String, String> ROLE_LABELS = Map.of(
+            "独立研究者", "Independent researcher", "通信作者", "Corresponding author");
     private static final List<String> DECLARATIONS = List.of(
             "贡献", "资金和项目号", "外部支持", "专利", "利益冲突", "致谢", "AI使用说明");
     private static final List<String> HEADINGS = List.of(
@@ -136,12 +138,12 @@ final class IdentityForm {
                     if (!DISCLOSABLE.contains(key) || value.isBlank() || author.containsKey(key)) {
                         throw new IOException("披露字段为空、重复或不在可选范围内");
                     }
-                    if (key.equals("独立研究者") || key.equals("通信作者")) {
+                    if (ROLE_LABELS.containsKey(key)) {
                         if (!value.equals("是") || key.equals("通信作者") && corresponding) {
                             throw new IOException("请核对身份选择和唯一通信作者");
                         }
                         corresponding |= key.equals("通信作者");
-                        value = key.equals("通信作者") ? "Corresponding author" : "Independent researcher";
+                        value = ROLE_LABELS.get(key);
                     }
                     author.put(key, value);
                 }
@@ -161,8 +163,7 @@ final class IdentityForm {
                 continue;
             }
             int split = line.indexOf('=');
-            if (split <= 0 || line.length() > 4096 || line.codePoints().anyMatch(c ->
-                    Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)) {
+            if (split <= 0 || line.length() > 4096 || line.codePoints().anyMatch(IdentityForm::unsafeCharacter)) {
                 throw new IOException("每行请填写字段名、等号和纯文本内容");
             }
             String key = line.substring(0, split).strip();
@@ -181,11 +182,22 @@ final class IdentityForm {
                 || declarations.values().stream().anyMatch(IdentityForm::invalidValue)) {
             throw new IllegalArgumentException("请核对本篇声明");
         }
+        boolean corresponding = false;
         for (var author : authors) {
             if (author.values().stream().anyMatch(IdentityForm::invalidValue) || author.getOrDefault("英文署名", "").isBlank()
                     || !author.keySet().iterator().next().equals("英文署名")
                     || author.keySet().stream().skip(1).anyMatch(key -> !DISCLOSABLE.contains(key))) {
                 throw new IllegalArgumentException("请核对本篇署名");
+            }
+            // A restored snapshot bypasses the card editor. Roles are fixed labels, never free text.
+            for (var role : ROLE_LABELS.entrySet()) {
+                if (author.containsKey(role.getKey()) && !role.getValue().equals(author.get(role.getKey()))) {
+                    throw new IllegalArgumentException("请核对本篇作者身份");
+                }
+            }
+            if (author.containsKey("通信作者")) {
+                if (corresponding) throw new IllegalArgumentException("请核对唯一通信作者");
+                corresponding = true;
             }
             try {
                 if (author.containsKey("ORCID") && !orcid(author.get("ORCID")).equals(author.get("ORCID"))) {
@@ -199,8 +211,17 @@ final class IdentityForm {
     }
 
     private static boolean invalidValue(String value) {
-        return value == null || value.isBlank() || value.length() > 4096 || value.codePoints()
-                .anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE);
+        return value == null || value.isBlank() || value.length() > 4096
+                || value.codePoints().anyMatch(IdentityForm::unsafeCharacter);
+    }
+
+    // Keep joiners used in names, but prevent hidden rows or direction overrides in the preview.
+    private static boolean unsafeCharacter(int codePoint) {
+        return switch (Character.getType(codePoint)) {
+            case Character.CONTROL, Character.SURROGATE, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> true;
+            case Character.FORMAT -> codePoint != 0x200c && codePoint != 0x200d;
+            default -> false;
+        };
     }
 
     static String heading(String key) {

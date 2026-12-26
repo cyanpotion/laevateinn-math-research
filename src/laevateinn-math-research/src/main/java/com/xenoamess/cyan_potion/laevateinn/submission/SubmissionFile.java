@@ -16,9 +16,12 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.require;
@@ -46,6 +49,7 @@ final class SubmissionFile {
 
     private record Log(Registration registration, List<Change> changes) {}
     private record Archive(int schema, List<Log> logs) {}
+    private record Snapshot(List<Log> logs, List<Timeline> timelines, Set<UUID> impossibleDeadlines) {}
 
     SubmissionFile(Path profile) {
         folder = profile.toAbsolutePath().normalize().resolve("submissions");
@@ -53,7 +57,7 @@ final class SubmissionFile {
     }
 
     List<Timeline> read() throws IOException {
-        return load().logs().stream().map(log -> SubmissionLedger.replay(log.registration(), log.changes())).toList();
+        return load().timelines();
     }
 
     Timeline record(UUID id, Registration opening, Change change) throws IOException {
@@ -64,32 +68,32 @@ final class SubmissionFile {
             try (var channel = FileChannel.open(folder.resolve("ledger.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
                  var lock = channel.lock()) {
                 if (!lock.isValid()) throw new IOException("未能锁定投稿档案");
-                List<Log> logs = new ArrayList<>(load().logs());
+                Snapshot previous = load();
+                List<Log> logs = new ArrayList<>(previous.logs());
                 int index = 0;
                 while (index < logs.size() && !logs.get(index).registration().id().equals(id)) index++;
-                Log log;
                 if (index == logs.size()) {
                     require(opening != null);
-                    log = new Log(opening, List.of(change));
-                    logs.add(log);
+                    logs.add(new Log(opening, List.of(change)));
                 } else {
                     Log old = logs.get(index);
                     if (opening != null) {
                         require(opening.equals(old.registration()) && old.changes().getFirst().equals(change));
-                        return SubmissionLedger.replay(opening, old.changes());
+                        return previous.timelines().get(index);
                     }
-                    if (old.changes().contains(change)) return SubmissionLedger.replay(old.registration(), old.changes());
+                    if (old.changes().contains(change)) return previous.timelines().get(index);
                     var article = change.event().article();
                     require(article == null || !article.conflictingReference());
                     var changes = new ArrayList<>(old.changes());
                     changes.add(change);
-                    log = new Log(old.registration(), changes);
-                    logs.set(index, log);
+                    logs.set(index, new Log(old.registration(), changes));
                 }
                 var archive = new Archive(1, logs);
-                validate(archive);
+                Snapshot updated = validate(archive);
+                // Old conflicts can be repaired one at a time. Edits must never create a new one.
+                require(previous.impossibleDeadlines().containsAll(updated.impossibleDeadlines()));
                 save(archive);
-                return SubmissionLedger.replay(log.registration(), log.changes());
+                return updated.timelines().get(index);
             }
         }
     }
@@ -100,35 +104,40 @@ final class SubmissionFile {
         }
     }
 
-    private Archive load() throws IOException {
-        if (Files.notExists(folder, NOFOLLOW_LINKS)) return new Archive(1, List.of());
+    private Snapshot load() throws IOException {
+        if (Files.notExists(folder, NOFOLLOW_LINKS)) return new Snapshot(List.of(), List.of(), Set.of());
         checkFolder();
-        if (Files.notExists(file, NOFOLLOW_LINKS)) return new Archive(1, List.of());
+        if (Files.notExists(file, NOFOLLOW_LINKS)) return new Snapshot(List.of(), List.of(), Set.of());
         try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
             require(Files.isRegularFile(file, NOFOLLOW_LINKS) && file.toRealPath().equals(file));
             byte[] bytes = input.readNBytes(LIMIT + 1);
             require(bytes.length <= LIMIT);
-            var archive = JSON.readValue(bytes, Archive.class);
-            validate(archive);
-            return archive;
+            return validate(JSON.readValue(bytes, Archive.class));
         } catch (IOException | RuntimeException invalid) {
             // A parsing diagnostic may include reviewer or author details.
             throw new IOException("无法读取投稿档案，已保留原件");
         }
     }
 
-    private static void validate(Archive archive) {
+    private static Snapshot validate(Archive archive) {
         require(archive.schema() == 1);
         var attempts = new HashSet<UUID>();
         var events = new HashSet<UUID>();
         var blocked = new HashSet<String>();
-        var lastKnown = new java.util.HashMap<String, java.time.ZonedDateTime>();
+        var lastKnown = new HashMap<String, ZonedDateTime>();
+        var impossible = new HashSet<UUID>();
+        var timelines = new ArrayList<Timeline>();
         for (Log log : archive.logs()) {
             Registration registration = log.registration();
             require(attempts.add(registration.id()) && !blocked.contains(registration.paperId()));
             for (Change change : log.changes()) require(events.add(change.event().id()));
             Timeline t = SubmissionLedger.replay(registration, log.changes());
+            // Transferring an undated submission does not erase the earlier journal's decision time.
+            // An old revision deadline, however, is not itself an event and sets no such lower bound.
+            var prior = lastKnown.get(registration.paperId());
             for (var event : t.events()) {
+                if (prior != null && event.deadline() != null && event.deadline().isBefore(prior))
+                    impossible.add(event.id());
                 if (event.at() == null) continue;
                 var earlier = lastKnown.put(registration.paperId(), event.at());
                 require(earlier == null || !event.at().isBefore(earlier));
@@ -136,7 +145,14 @@ final class SubmissionFile {
             if (t.occupiesSlot() || t.status() == Type.ACCEPTED || t.status() == Type.PUBLISHED) {
                 blocked.add(registration.paperId());
             }
+            if (prior != null && t.deadline() != null && t.deadline().isBefore(prior)) {
+                // Preserve legacy evidence for correction, but do not schedule an impossible reminder.
+                t = new Timeline(registration, t.history(), t.events(), t.status(), t.delivery(),
+                        t.resubmissions(), null, t.withdrawalRequested());
+            }
+            timelines.add(t);
         }
+        return new Snapshot(archive.logs(), List.copyOf(timelines), impossible);
     }
 
     private void save(Archive archive) throws IOException {

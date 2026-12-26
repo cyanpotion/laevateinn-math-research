@@ -216,13 +216,23 @@ public final class PublicationJournal {
             }
         }
         try {
-            return release.send(receipt -> {
+            Receipt result = release.send(receipt -> {
                 try {
                     checkpoint(receipt);
                 } catch (IOException failed) {
                     throw new UncheckedIOException(failed);
                 }
             });
+            validate(result);
+            List<Checkpoint> saved = history();
+            if (saved.isEmpty()) throw new IOException(CHECK_ORIGINAL);
+            Receipt latest = saved.getLast().receipt;
+            // Another reader may finish verification while the publisher waits for DOI indexing.
+            if (result.equals(latest) || result.stage() == Stage.PENDING && latest.stage() == Stage.VERIFIED
+                    && result.depositId() == latest.depositId()) {
+                return latest;
+            }
+            throw new IOException(CHECK_ORIGINAL);
         } catch (UncheckedIOException failed) {
             throw failed.getCause();
         }
@@ -262,13 +272,27 @@ public final class PublicationJournal {
             throw new IOException("远端回执与原记录不符。");
         }
         if (result.stage() == Stage.PENDING) {
-            return prior;
+            return latestSince(records, history());
         }
-        checkpoint(result);
+        checkpoint(result, records);
         return result;
     }
 
+    // Remote reads race with other checks and profile restores. Accept later observations
+    // only if the reservation that started this read still belongs to the same history.
+    private static Receipt latestSince(List<Checkpoint> prior, List<Checkpoint> current) throws IOException {
+        if (current.isEmpty() || current.size() < prior.size()
+                || !current.subList(0, prior.size()).equals(prior)) {
+            throw new IOException(CHECK_ORIGINAL);
+        }
+        return current.getLast().receipt;
+    }
+
     void checkpoint(Receipt receipt) throws IOException {
+        checkpoint(receipt, List.of());
+    }
+
+    private void checkpoint(Receipt receipt, List<Checkpoint> prior) throws IOException {
         validate(receipt);
         boolean first = receipt.stage() == Stage.CREATING;
         if (first && observed) throw new IOException(CHECK_ORIGINAL);
@@ -284,7 +308,7 @@ public final class PublicationJournal {
             }
             checkStorage(true);
             if (!first) {
-                Receipt last = read(channel).getLast().receipt;
+                Receipt last = latestSince(prior, read(channel));
                 if (receipt.stage() == Stage.VERIFIED && receipt.equals(last)) {
                     return;
                 }
@@ -293,7 +317,10 @@ public final class PublicationJournal {
             Entry entry = new Entry(1, System.currentTimeMillis(), binding, receipt.stage(),
                     receipt.depositId(), receipt.doi(), receipt.conceptDoi());
             ByteBuffer line = StandardCharsets.UTF_8.encode(JSON.writeValueAsString(entry) + "\n");
-            channel.position(channel.size());
+            long size = channel.size();
+            // A reservation that cannot be replayed must never authorize the next network write.
+            if (size > MAX_BYTES - line.remaining()) throw new IOException(CHECK_ORIGINAL);
+            channel.position(size);
             while (line.hasRemaining()) {
                 channel.write(line);
             }

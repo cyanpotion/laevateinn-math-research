@@ -117,6 +117,88 @@ class PublicationJournalTest {
     }
 
     @Test
+    void pendingReceiptWithAReservedDoiCannotBePresentedAsPublicOrReleaseTheReservation() throws IOException {
+        var reserved = new Receipt(Site.SANDBOX, PAPER, VERSION, DIGEST, Stage.PENDING, 71,
+                "10.5072/zenodo.71", "");
+        assertThrows(IOException.class, () -> reopen().publish(DIGEST, save -> {
+            for (Stage stage : List.of(Stage.CREATING, Stage.DRAFT, Stage.UPLOADED, Stage.PUBLISHING, Stage.PENDING)) {
+                save.accept(receipt(stage));
+            }
+            return reserved;
+        }));
+        assertThrows(IOException.class, () -> reopen().verifyPublic(DIGEST, id -> reserved));
+        assertEquals(Recovery.CHECK_DOI, reopen().recovery());
+        assertFalse(Files.readString(file()).contains(reserved.doi()));
+        assertThrows(IOException.class, () -> reopen().publish(DIGEST, ignored -> fail("Repeat release")));
+    }
+
+    @Test
+    void initialPublicationReturnsTheLatestDurableResultWhileIndexing() throws IOException {
+        var result = reopen().publish(DIGEST, save -> {
+            for (Stage stage : List.of(Stage.CREATING, Stage.DRAFT, Stage.UPLOADED, Stage.PUBLISHING, Stage.PENDING)) {
+                save.accept(receipt(stage));
+            }
+            reopen().verifyPublic(DIGEST, id -> receipt(Stage.VERIFIED));
+            return receipt(Stage.PENDING);
+        });
+        assertEquals(receipt(Stage.VERIFIED), result);
+        assertEquals(6, reopen().history().size());
+    }
+
+    @Test
+    void latePendingReadUsesTheVerifiedCheckpointInsteadOfRevivingATimeout() throws IOException {
+        for (Stage stage : List.of(Stage.CREATING, Stage.DRAFT, Stage.UPLOADED, Stage.PUBLISHING)) {
+            reopen().checkpoint(receipt(stage));
+        }
+        var slow = reopen();
+        Receipt finalState = slow.verifyPublic(DIGEST, id -> {
+            assertEquals(71, id);
+            reopen().verifyPublic(DIGEST, sameId -> receipt(Stage.VERIFIED));
+            return receipt(Stage.PENDING);
+        });
+        assertEquals(receipt(Stage.VERIFIED), finalState);
+        assertEquals(5, slow.history().size());
+        assertThrows(IOException.class, () -> reopen().publish(DIGEST, ignored -> fail("No second release")));
+    }
+
+    @Test
+    void restoringAnOlderDraftDuringAnAnonymousCheckRequiresAnotherRead() throws IOException {
+        reopen().checkpoint(receipt(Stage.CREATING));
+        reopen().checkpoint(receipt(Stage.DRAFT));
+        var journal = file();
+        var oldDraft = Files.readString(journal);
+        for (var response : List.of(Stage.PENDING, Stage.VERIFIED)) {
+            reopen().checkpoint(receipt(Stage.UPLOADED));
+            reopen().checkpoint(receipt(Stage.PUBLISHING));
+            assertThrows(IOException.class, () -> reopen().verifyPublic(DIGEST, id -> {
+                Files.writeString(journal, oldDraft);
+                return receipt(response);
+            }));
+            assertEquals(oldDraft, Files.readString(journal));
+            assertThrows(IOException.class, () -> reopen().publish(DIGEST, ignored -> fail("No new draft")));
+        }
+    }
+
+    @Test
+    void anUnreadableNextCheckpointMustStopThePublishRequestBeforeItLeaves() throws IOException {
+        var sent = new AtomicInteger();
+        assertThrows(IOException.class, () -> reopen().publish(DIGEST, save -> {
+            save.accept(receipt(Stage.CREATING));
+            save.accept(receipt(Stage.DRAFT));
+            save.accept(receipt(Stage.UPLOADED));
+            // A restored log may be valid JSON with extra whitespace but too large for one more entry.
+            Path log = file();
+            Files.writeString(log, " ".repeat(16 * 1024 - Files.readString(log).length()) + Files.readString(log));
+            assertEquals(Recovery.INSPECT_UPLOAD, reopen().recovery());
+            save.accept(receipt(Stage.PUBLISHING));
+            sent.incrementAndGet();
+            return receipt(Stage.PUBLISHING);
+        }));
+        assertEquals(0, sent.get());
+        assertEquals(Recovery.INSPECT_UPLOAD, reopen().recovery());
+    }
+
+    @Test
     void switchedAccountAndChangedDigestCannotBypassTheReservation() throws IOException {
         reopen().checkpoint(receipt(Stage.CREATING));
         PublicationJournal other = new PublicationJournal(directory, "other", Site.SANDBOX, PAPER, VERSION, DIGEST);

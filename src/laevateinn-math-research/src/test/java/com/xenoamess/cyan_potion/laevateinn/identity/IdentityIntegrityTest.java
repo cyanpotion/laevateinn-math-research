@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
@@ -16,6 +17,49 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class IdentityIntegrityTest {
     @TempDir Path profile;
+
+    @Test
+    void singleLineValuesCannotIntroduceAnotherApparentAuthorOrReverseThePreview() throws IOException {
+        var book = new IdentityBook(profile);
+        book.save("别名=甲\r\n英文署名=J. O’Neil\r\n机构=R&D\r\n通信作者=是");
+        book.save("别名=乙\r\n英文署名=Test-\u200cÆ\r\n邮箱=private@example.invalid");
+        String choices = "作者=乙\r\n作者=甲|机构,通信作者\r\n致谢=Team #1";
+        var signed = book.bind("test", 1, choices);
+        assertEquals(List.of("英文署名　Test-\u200cÆ", "英文署名　J. O’Neil", "机构　R&D",
+                "通信作者　Corresponding author", "致谢　Team #1"), signed.preview().lines().toList());
+        assertTrue(signed.latex().startsWith("\\author{Test-\u200cÆ \\and J. O’Neil"));
+        assertTrue(signed.latex().contains("R\\&D"));
+        assertFalse(signed.latex().contains("private"));
+        for (String control : List.of("\u2028", "\u2029", "\u202e", "\u2066", "\u200b")) {
+            String extra = control + "英文署名　Hidden";
+            assertThrows(IOException.class, () -> book.save("别名=乙\n英文署名=Test" + extra));
+            assertThrows(IOException.class, () -> book.preview(choices + extra));
+        }
+        assertEquals(signed, book.preview(choices));
+    }
+
+    @Test
+    void frozenBylineMustRespectTheSameAuthorAndDisplayRulesAsTheEditor() throws IOException {
+        var book = new IdentityBook(profile);
+        book.save("别名=甲\n英文署名=Test A\n通信作者=是");
+        book.save("别名=乙\n英文署名=Test B\n独立研究者=是");
+        book.bind("paper", 1, "作者=甲|通信作者\n作者=乙|独立研究者");
+        Path data = profile.resolve("identity/book.json");
+        var mapper = JsonMapper.builder().build();
+        var original = mapper.readTree(Files.readAllBytes(data));
+        for (String field : List.of("英文署名", "通信作者", "独立研究者")) {
+            var altered = original.deepCopy();
+            var second = (ObjectNode) altered.at("/bindings/paper~11/authors/1");
+            second.put(field, switch (field) {
+                case "英文署名" -> "Test B\u2029Hidden";
+                case "通信作者" -> "Corresponding author";
+                default -> "private@example.invalid";
+            });
+            Files.write(data, mapper.writeValueAsBytes(altered));
+            IOException failure = assertThrows(IOException.class, () -> book.snapshot("paper", 1));
+            assertFalse(failure.getMessage().contains("private"));
+        }
+    }
 
     @Test
     void identicalDisplayNamesDoNotShareAffiliationsAndIdentifiers() throws IOException {

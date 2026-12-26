@@ -272,6 +272,60 @@ class SubmissionLedgerTest {
         assertEquals(initial, ledger.timelines().getFirst());
     }
 
+    @Test void undatedTransferKeepsTheWithdrawalTimeAsALowerBoundEvenAfterCorrections() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var a = attempt("paper", "A");
+        var b = attempt("paper", "B");
+        ledger.open(a, delivery(SUBMITTED, 1, 0));
+        ledger.record(a.id(), withDeadline(MAJOR_REVISION, 1, 30));
+        assertEquals(DATE.plusDays(30), ledger.record(a.id(), response(WITHDRAWAL_REQUESTED, 2)).deadline());
+        var withdrawn = response(WITHDRAWN, 4);
+        assertNull(ledger.record(a.id(), withdrawn).deadline());
+        ledger.open(b, new Event(UUID.randomUUID(), SUBMITTED, null, new Delivery(2, "", ""), null, LETTER, null));
+        var earliest = withdrawn.at().withZoneSameInstant(java.time.ZoneOffset.UTC);
+        assertThrows(IllegalArgumentException.class, () -> ledger.record(b.id(), new Event(
+                UUID.randomUUID(), MINOR_REVISION, null, null, earliest.minusSeconds(1), LETTER, null)));
+        var due = new Event(UUID.randomUUID(), MINOR_REVISION, null, null, earliest, LETTER, null);
+        assertEquals(earliest, ledger.record(b.id(), due).deadline());
+        var before = ledger.timelines();
+        assertThrows(IllegalArgumentException.class,
+                () -> ledger.correct(a.id(), withdrawn.id(), response(WITHDRAWN, 5), "would move past due date"));
+        assertEquals(before, ledger.timelines());
+        var accepted = response(ACCEPTED, 7);
+        assertNull(ledger.record(b.id(), accepted).deadline());
+        var correction = Event.decision(UUID.randomUUID(), REPLY, DATE.plusDays(7), LETTER);
+        var reopened = ledger.correct(b.id(), accepted.id(), correction, "journal only acknowledged receipt");
+        assertEquals(earliest, reopened.deadline());
+        assertFalse(reopened.confirmed(ACCEPTED));
+        assertEquals(0, ledger.statistics().acceptedPapers());
+        assertEquals(1, ledger.slots("B"));
+        assertEquals(reopened, new SubmissionLedger(profile).timelines().getLast());
+    }
+
+    @Test void impossibleLegacyDeadlineStaysInHistoryButCannotDriveTheNextReminder() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var a = attempt("paper", "A");
+        var b = attempt("paper", "B");
+        ledger.open(a, delivery(SUBMITTED, 1, 0));
+        ledger.record(a.id(), response(REJECTED, 8));
+        ledger.open(b, new Event(UUID.randomUUID(), SUBMITTED, null, new Delivery(2, "", ""), null, LETTER, null));
+        ledger.record(b.id(), Event.decision(UUID.randomUUID(), MAJOR_REVISION, null, LETTER));
+        var extension = new Event(UUID.randomUUID(), EXTENSION, null, null, DATE.plusDays(10), LETTER, null);
+        ledger.record(b.id(), extension);
+        var archive = profile.resolve("submissions/ledger.json");
+        var legacy = Files.readString(archive).replace("2025-01-11", "2025-01-04");
+        Files.writeString(archive, legacy);
+        var read = new SubmissionLedger(profile).timelines().getLast();
+        assertNull(read.deadline());
+        assertEquals(DATE.plusDays(3), read.events().getLast().deadline());
+        assertEquals(legacy, Files.readString(archive));
+        assertEquals(read, ledger.record(b.id(), read.events().getLast()));
+        ledger.open(attempt("different", "A"), delivery(SUBMITTED, 1, 1));
+        var corrected = withDeadline(EXTENSION, 9, 12);
+        assertEquals(corrected.deadline(), ledger.correct(b.id(), extension.id(), corrected, "checked letter").deadline());
+        assertEquals(corrected.deadline(), new SubmissionLedger(profile).timelines().get(1).deadline());
+    }
+
     @Test void evidenceConfirmationMustBeAnActualBoolean() throws Exception {
         var ledger = new SubmissionLedger(profile);
         var a = attempt("p", "A");
