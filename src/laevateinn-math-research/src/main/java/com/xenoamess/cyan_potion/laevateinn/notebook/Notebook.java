@@ -1,0 +1,195 @@
+package com.xenoamess.cyan_potion.laevateinn.notebook;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Optional;
+import java.util.UUID;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Local desk operations shared by the client and automation. No model, TeX or Lean invocation. */
+public final class Notebook {
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                    DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
+                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .build();
+    private static final String STATE = "research/workflow/state.json";
+    private final PaperStore store;
+    private final TopicPool topics;
+
+    /** Notes remain on the desk until the actual workflow shelves the paper. */
+    public enum Kind { NOTES, IMPORTED, COMPLETED }
+
+    /** Original plain text of one manual edition, separate from the topic's display title. */
+    public record Draft(String title, String body) {}
+
+    private record State(String id, boolean imported, Card origin, ResearchRun run) {
+        private State {
+            if (imported ? origin != null || run != null
+                    : origin == null || run == null || !run.id().equals(id) || run.step() == 0) {
+                throw new IllegalArgumentException("开题记录与研究任务不符");
+            }
+        }
+
+        Kind kind() {
+            if (imported) {
+                return Kind.IMPORTED;
+            }
+            return run.status() == ResearchRun.Status.SHELVED ? Kind.COMPLETED : Kind.NOTES;
+        }
+    }
+
+    /** Open the default shelf under the installation directory. */
+    public Notebook(Path gameHome, Path profile) throws IOException {
+        this(gameHome, profile, gameHome.resolve("researches"));
+    }
+
+    /** Use a chosen collection while keeping cards in the player's profile. */
+    public Notebook(Path gameHome, Path profile, Path collection) throws IOException {
+        store = new PaperStore(collection);
+        topics = new TopicPool(profile, gameHome.resolve("math_research_public"));
+    }
+
+    /** Local papers and archived editions. */
+    public PaperStore store() {
+        return store;
+    }
+
+    /** Profile-local cards and draw batches. */
+    public TopicPool topics() {
+        return topics;
+    }
+
+    /** Open step one, or resume the linked paper. A floating Lean choice stays unresolved offline. */
+    public synchronized Paper start(String cardId, String leanVersion) throws IOException {
+        Card card = topics.cards().stream().filter(c -> c.id().equals(cardId)).findFirst()
+                .orElseThrow(() -> new IOException("找不到题卡"));
+        if (card.trashed() || "冻结".equals(card.grade())) {
+            throw new IOException("已丢弃或冻结的题卡不能开题");
+        }
+        // A retry between creating the repository and linking the profile must find the same paper.
+        String id = card.started() ? card.paperId()
+                : UUID.nameUUIDFromBytes(("paper:" + cardId).getBytes(UTF_8)).toString();
+        var choice = card.started() || leanVersion == null || leanVersion.isBlank()
+                ? LeanToolchains.latest() : LeanToolchains.choose(leanVersion);
+        Paper paper = card.started() ? store.open(id) : store.create(id, card.title());
+        var prior = state(id);
+        if (prior.isPresent()) {
+            if (prior.get().imported() || !cardId.equals(prior.get().origin().id())) {
+                throw new IOException("论文已关联其他来源");
+            }
+        } else {
+            if (card.started() || !paper.versions().isEmpty()) {
+                throw new IOException("缺少开题记录，请先核对现有论文");
+            }
+            var pin = LeanToolchains.resolveForPaper(paper.directory(), choice, null, LeanToolchains.offline());
+            if (pin.isPresent()) {
+                store.saveEvidence(id, "lean/lean-toolchain", (pin.get() + "\n").getBytes(UTF_8));
+            }
+            write(new State(id, false, card, ResearchRun.start(id, 1)));
+        }
+        if (!card.started()) {
+            topics.markStarted(cardId, id);
+        }
+        return paper;
+    }
+
+    /** Frozen card as it appeared before the profile link was added. */
+    public Optional<Card> origin(String paperId) throws IOException {
+        return state(paperId).map(State::origin);
+    }
+
+    /** Read the checkpoint verbatim without dispatching or settling requests. */
+    public Optional<ResearchRun> run(String paperId) throws IOException {
+        return state(paperId).map(State::run);
+    }
+
+    /** Append trusted workflow transitions, rejecting stale snapshots and foreign IDs. */
+    public synchronized void saveRun(String paperId, ResearchRun next) throws IOException {
+        State state = editable(paperId);
+        var previous = state.run();
+        if (previous.equals(next)) {
+            return;
+        }
+        int size = previous.history().size();
+        if (!paperId.equals(next.id()) || next.limit() != previous.limit() || next.step() == 0
+                || next.history().size() <= size || !next.history().subList(0, size).equals(previous.history())) {
+            throw new IOException("研究任务不符或记录已更新，请重新读取");
+        }
+        write(new State(paperId, false, state.origin(), next));
+    }
+
+    /** Missing workflow data never implies completion. */
+    public Kind kind(String paperId) throws IOException {
+        return state(paperId).map(State::kind).orElse(Kind.NOTES);
+    }
+
+    /** Archive escaped source and a searchable text preview without awarding workflow credit. */
+    public synchronized Paper saveDraft(String paperId, String title, String body) throws IOException {
+        editable(paperId);
+        String current = store.readDraft(paperId);
+        if (!current.isEmpty() && DraftSource.read(current).isEmpty()) {
+            throw new IOException("现有稿件不是笔记格式，请保留原稿并另存");
+        }
+        if (title == null || title.isBlank() || body == null || body.isBlank()) {
+            throw new IOException("请填写英文标题和正文");
+        }
+        if (!DraftSource.plainText(title) || !DraftSource.plainText(body)) {
+            throw new IOException("请移除无效字符或控制符");
+        }
+        byte[] pdf = PaperPdf.draft(title, "Plain-text preview. LaTeX has not been compiled.\n\n" + body);
+        return store.saveDraft(paperId, DraftSource.write(new Draft(title, body)), pdf);
+    }
+
+    /** Recover editable text only for recognized desk drafts. Other sources remain available via the store. */
+    public Optional<Draft> draft(String paperId) throws IOException {
+        return DraftSource.read(store.readDraft(paperId));
+    }
+
+    /** Validate once, then archive those exact bytes in a separate read-only paper. */
+    public Paper importPdf(Path file) throws IOException {
+        byte[] bytes = PaperPdf.readValidated(file);
+        String title = file.getFileName().toString().replaceFirst("(?i)\\.pdf$", "");
+        String id = UUID.randomUUID().toString();
+        store.create(id, title.isBlank() ? "PDF" : title);
+        write(new State(id, true, null, null));
+        return store.saveDraft(id, "% Read-only PDF import. No manuscript source was provided.\n", bytes);
+    }
+
+    private State editable(String id) throws IOException {
+        State state = state(id).orElseThrow(() -> new IOException("缺少开题记录"));
+        if (state.kind() != Kind.NOTES) {
+            throw new IOException("导入阅读和已上架的论文只读");
+        }
+        return state;
+    }
+
+    private Optional<State> state(String id) throws IOException {
+        var bytes = store.readEvidence(id, STATE);
+        if (bytes.isEmpty()) {
+            return Optional.empty();
+        }
+        State value = JSON.readValue(bytes.get(), State.class);
+        if (value == null || !id.equals(value.id())) {
+            throw new IOException("开题记录与论文编号不符");
+        }
+        return Optional.of(value);
+    }
+
+    private void write(State state) throws IOException {
+        store.saveEvidence(state.id(), STATE, JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(state));
+    }
+}
