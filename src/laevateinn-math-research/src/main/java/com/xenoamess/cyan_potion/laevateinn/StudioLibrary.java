@@ -1,9 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Kind;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 
 import java.awt.Color;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.font.LineBreakMeasurer;
@@ -21,21 +23,29 @@ final class StudioLibrary {
     private static final Color FOIL = new Color(0xECC686);
     private static final Color PAPER = new Color(0xFFF2D4);
     private static final int WIDTH = 174, HEIGHT = 182;
+    private static final Font COVER_FONT = new Font(Font.SERIF, Font.BOLD, 17);
 
     private StudioLibrary() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
         int count = s.papers.size();
         c.title("论文书架", 90, 163, 31, INK);
-        c.text("共 " + count + " 篇", 236, 161, 16, GOLD);
+        c.text((s.unavailable == 0 ? "共 " : "可见 ") + count + " 篇", 236, 161, 16, GOLD);
+        // A damaged manifest can be absent from the catalog altogether. Keep this reachable even on an empty shelf.
+        c.button("check_library", "检查论文库", 354, 130, 136, 42, false, false);
+        if (s.papers.stream().anyMatch(book -> book.versions().stream().anyMatch(v -> v.pdf().isPresent()))) {
+            c.button("last_page", "接着上次读", 508, 130, 164, 42, false, false);
+        }
         c.button("import", "导入 PDF", 692, 130, 142, 42, true, true);
 
         Graphics2D g = (Graphics2D) c.g.create();
         try {
             cabinet(g, count == 0);
             if (count == 0) {
-                invitation(c, g);
+                invitation(c, g, s.unavailable);
             }
+            String detail = "";
+            String position = "";
             for (int slot = 0; slot < 6; slot++) {
                 int index = s.shelf * 6 + slot;
                 if (index >= count) break;
@@ -43,8 +53,28 @@ final class StudioLibrary {
                 String id = "book_" + index;
                 boolean hover = id.equals(s.hovered);
                 var paper = s.papers.get(index);
-                cover(c, g, x, hover ? y - 5 : y, s.kinds.get(index), paper.title(), paper.versions().size(), hover);
+                String code = shortId(s.papers, index);
+                cover(c, g, x, hover ? y - 5 : y, s.kinds.get(index), paper, code, hover);
+                String reading = position(s, paper);
+                if (!reading.isEmpty()) {
+                    position = "研究桌   " + code + "   " + reading;
+                    int top = hover ? y - 5 : y;
+                    g.setColor(new Color(0xD79835));
+                    g.fillPolygon(new int[]{x + 137, x + 153, x + 153, x + 145, x + 137},
+                            new int[]{top, top, top + 27, top + 21, top + 27}, 5);
+                }
+                if (hover) {
+                    g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 16));
+                    String hint = reading.isEmpty() ? hint(s.kinds.get(index), paper) : reading;
+                    detail = caption(g.getFontMetrics(), hint.isEmpty() ? code : code + "   " + hint, paper.title());
+                }
                 c.area(id, x, y - 5, WIDTH, HEIGHT + 5, false);
+            }
+            g.setColor(INK);
+            g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 16));
+            g.drawString(detail.isEmpty() ? position : detail, 92, 718);
+            if (s.unavailable > 0 && count > 0) {
+                c.text("暂不可读 " + s.unavailable + " 条", 430, 677, 14, GOLD);
             }
             int x = 92;
             for (Kind kind : List.of(Kind.NOTES, Kind.IMPORTED, Kind.COMPLETED)) {
@@ -61,6 +91,43 @@ final class StudioLibrary {
         if (s.shelf > 0) c.button("previous", "上一页", 552, 651, 92, 38, false, false);
         if (count > 6) c.text((s.shelf + 1) + " / " + ((count + 5) / 6), 671, 676, 16, INK);
         if ((s.shelf + 1) * 6 < count) c.button("next", "下一页", 742, 651, 92, 38, false, false);
+    }
+
+    static String hint(Kind kind, Paper book) {
+        boolean noPdf = !book.versions().isEmpty() && book.versions().getLast().pdf().isEmpty();
+        if (kind == Kind.IMPORTED && (noPdf || book.versions().isEmpty())) return "找不到导入的 PDF，请检查论文库";
+        String files = noPdf ? "无 PDF，点「打开目录」查看源文件" : "";
+        if (kind != Kind.COMPLETED) return files;
+        if (book.versions().isEmpty()) files = "仅有材料";
+        return (files.isEmpty() ? "" : files + "   ·   ") + "跳过与核验情况见「研究历程」";
+    }
+
+    // Only the paper on the desk has a loaded workflow. Other covers must not imply verification.
+    static String position(ResearchSession s, Paper book) {
+        if (s.paper == null || !book.id().equals(s.paper.id()) || !book.directory().equals(s.paper.directory())
+                || s.edition < 0 || s.edition > book.versions().size()) return "";
+        int latest = book.versions().size();
+        String reading;
+        if (s.edition == 0) {
+            if (latest != 0 || s.kind == null) return "";
+            reading = progress(s.kind, 0);
+        } else {
+            var version = book.versions().get(s.edition - 1);
+            if (version.number() != s.edition) return "";
+            reading = "第 " + s.edition + " 版   ·   ";
+            if (version.pdf().isEmpty()) {
+                reading += s.kind == Kind.IMPORTED ? "PDF 缺失，请检查论文库" : "无 PDF，请打开目录查看";
+            } else {
+                if (s.page < 0 || s.page >= s.pages) return "";
+                reading += "第 " + (s.page + 1) + " / " + s.pages + " 页";
+            }
+            if (s.edition < latest) reading += "   ·   已有第 " + latest + " 版";
+        }
+        if (s.run != null && s.run.id().equals(book.id())) {
+            var steps = s.run.skipped().stream().sorted().map(String::valueOf).toList();
+            if (!steps.isEmpty()) reading += "   ·   已跳过第 " + String.join("、", steps) + " 步，仍未核验";
+        }
+        return reading;
     }
 
     private static Color leather(Kind kind) {
@@ -115,8 +182,32 @@ final class StudioLibrary {
         }
     }
 
-    private static void cover(StudioCanvas c, Graphics2D g, int x, int y, Kind kind, String title,
-                              int editions, boolean hover) {
+    // Keep the permanent ID prefix recognizable even when collisions occur on another page.
+    static String shortId(List<Paper> papers, int index) {
+        String id = papers.get(index).id();
+        String prefix = id.substring(0, Math.min(6, id.length()));
+        int rank = 1;
+        boolean collision = false;
+        for (int i = 0; i < papers.size(); i++) {
+            String other = papers.get(i).id();
+            if (i == index || Math.min(6, other.length()) != prefix.length()
+                    || !other.regionMatches(true, 0, prefix, 0, prefix.length())) continue;
+            collision = true;
+            if (other.compareTo(id) < 0 || other.equals(id) && i < index) rank++;
+        }
+        return "#" + prefix + (collision ? "·" + rank : "");
+    }
+
+    static String progress(Kind kind, int editions) {
+        return switch (kind) {
+            case NOTES -> editions == 0 ? "开题 · 未存稿" : "草稿 · 第 " + editions + " 版";
+            case IMPORTED -> editions == 0 ? "导入文件缺失" : "PDF · 只读";
+            case COMPLETED -> editions == 0 ? "已上架 · 仅材料" : "已上架 · 第 " + editions + " 版";
+        };
+    }
+
+    private static void cover(StudioCanvas c, Graphics2D g, int x, int y, Kind kind, Paper paper,
+                              String code, boolean hover) {
         Color cloth = leather(kind);
         g.setColor(new Color(26, 9, 2, 70));
         for (int i = 2; i <= 8; i += 3) g.fillRoundRect(x + i, y + i / 2, WIDTH, HEIGHT, 7, 7);
@@ -139,31 +230,63 @@ final class StudioLibrary {
         g.drawLine(x + 50, y + 47, x + 84, y + 47);
         g.drawLine(x + 100, y + 47, x + 134, y + 47);
         diamond(g, x + 92, y + 47, 4);
-        coverTitle(g, title, x + 92, y + 93);
-        String edition = editions == 0 ? "开题" : "第 " + editions + " 版";
-        if (kind == Kind.IMPORTED) edition = "PDF";
+        g.setFont(COVER_FONT);
+        g.setColor(PAPER);
+        var lines = titleLines(g, paper.title());
+        int baseline = y + 95 - 9 * (lines.size() - 1);
+        for (String line : lines) {
+            g.drawString(line, x + 92 - g.getFontMetrics().stringWidth(line) / 2, baseline);
+            baseline += 18;
+        }
         g.setColor(FOIL);
-        g.setFont(new Font(Font.SERIF, Font.PLAIN, 14));
-        g.drawString(edition, x + 92 - g.getFontMetrics().stringWidth(edition) / 2, y + 155);
+        g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 14));
+        String progress = paper.versions().isEmpty() || paper.versions().getLast().pdf().isPresent()
+                ? progress(kind, paper.versions().size()) : "第 " + paper.versions().size() + " 版 · 无 PDF";
+        while (g.getFontMetrics().stringWidth(progress) > 126) {
+            g.setFont(g.getFont().deriveFont(g.getFont().getSize2D() - 1));
+        }
+        g.drawString(progress, x + 92 - g.getFontMetrics().stringWidth(progress) / 2, y + 142);
+        g.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
+        g.drawString(code, x + 92 - g.getFontMetrics().stringWidth(code) / 2, y + 159);
     }
 
-    private static void coverTitle(Graphics2D g, String title, int center, int middle) {
-        String value = title.replaceAll("\\s+", " ").strip();
-        if (value.isEmpty()) return;
-        Font font = new Font(Font.SERIF, Font.BOLD, 17);
-        g.setFont(font);
-        g.setColor(PAPER);
+    // Bound layout work for long imported titles, preserving the distinctive ending on hover.
+    private static String sample(String title) {
+        String value = title.strip();
+        if (value.length() > 384) {
+            value = value.substring(0, value.offsetByCodePoints(0, 144)) + "…"
+                    + value.substring(value.offsetByCodePoints(value.length(), -48));
+        }
+        return value.replaceAll("(?U)\\s+", " ");
+    }
+
+    static String caption(FontMetrics metrics, String code, String title) {
+        String value = code + "   " + sample(title);
+        if (metrics.stringWidth(value) <= 740) return value;
+        int end = value.offsetByCodePoints(value.length(), -Math.min(12, value.codePointCount(0, value.length())));
+        String tail = "…" + value.substring(end);
+        while (end > 0 && metrics.stringWidth(value.substring(0, end) + tail) > 740) {
+            end = value.offsetByCodePoints(end, -1);
+        }
+        return value.substring(0, end) + tail;
+    }
+
+    static List<String> titleLines(Graphics2D g, String title) {
+        String value = sample(title);
+        if (value.isEmpty()) return List.of();
+        var metrics = g.getFontMetrics(COVER_FONT);
         var text = new AttributedString(value);
-        text.addAttribute(TextAttribute.FONT, font);
+        text.addAttribute(TextAttribute.FONT, COVER_FONT);
         var breaker = new LineBreakMeasurer(text.getIterator(), g.getFontRenderContext());
         var lines = new ArrayList<String>();
         while (breaker.getPosition() < value.length() && lines.size() < 4) {
             int start = breaker.getPosition();
             int next = breaker.nextOffset(122);
-            if (next <= start) break;
+            if (next < value.length() && Character.isLowSurrogate(value.charAt(next))) next--;
+            if (next <= start) next = value.offsetByCodePoints(start, 1);
             String line = value.substring(start, next).strip();
-            if (lines.size() == 3 && next < value.length()) {
-                while (!line.isEmpty() && g.getFontMetrics().stringWidth(line + "…") > 122) {
+            if ((lines.size() == 3 && next < value.length()) || metrics.stringWidth(line) > 122) {
+                while (!line.isEmpty() && metrics.stringWidth(line + "…") > 122) {
                     line = line.substring(0, line.offsetByCodePoints(line.length(), -1));
                 }
                 line += "…";
@@ -171,18 +294,14 @@ final class StudioLibrary {
             lines.add(line);
             breaker.setPosition(next);
         }
-        int y = middle + 6 - 10 * (lines.size() - 1);
-        for (String line : lines) {
-            g.drawString(line, center - g.getFontMetrics().stringWidth(line) / 2, y);
-            y += 20;
-        }
+        return lines;
     }
 
     private static void diamond(Graphics2D g, int x, int y, int r) {
         g.fillPolygon(new int[]{x, x + r, x, x - r}, new int[]{y - r, y, y + r, y}, 4);
     }
 
-    private static void invitation(StudioCanvas c, Graphics2D g) {
+    private static void invitation(StudioCanvas c, Graphics2D g, int unavailable) {
         g.setColor(new Color(30, 10, 5, 90));
         g.fillRoundRect(209, 272, 522, 293, 7, 7);
         g.setPaint(new GradientPaint(201, 261, new Color(0xFFF9E4), 721, 554, new Color(0xEBD8AC)));
@@ -210,8 +329,14 @@ final class StudioLibrary {
                 g.drawLine(461 + 9 * side, y, 461 + 41 * side, y - 5);
             }
         }
-        c.title("给第一本书留的位置", 344, 423, 26, INK);
-        c.text("在思维池确认开题，研究笔记就会收进书架。", 290, 469, 18, INK);
-        c.text("也可以导入 PDF，原件会保留在原处。", 314, 501, 17, GOLD);
+        if (unavailable > 0) {
+            c.title("论文记录暂不可读", 357, 423, 26, INK);
+            c.text("暂时隐藏 " + unavailable + " 条记录，请保留原件。", 320, 469, 18, INK);
+            c.text("点上方「检查论文库」核对存档和目录。", 307, 501, 17, GOLD);
+        } else {
+            c.title("书架暂无可读论文", 357, 423, 26, INK);
+            c.text("在思维池确认开题，或导入本机的 PDF。", 300, 469, 18, INK);
+            c.text("找不到已有论文时，点上方「检查论文库」。", 295, 501, 17, GOLD);
+        }
     }
 }

@@ -1,0 +1,189 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Version;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Optional;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioDeskTest {
+    @TempDir Path home;
+
+    @Test void missingImportReplacesReadingProgressWithReadOnlyDiagnosis() throws Exception {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var pdf = PaperPdf.draft("Finite trees", "Two paths meet at a vertex.");
+        var original = Files.write(home.resolve("trees.pdf"), pdf);
+        var paper = notebook.importPdf(original);
+        var archive = paper.versions().getFirst().pdf().orElseThrow();
+        var canvas = new StudioCanvas();
+        int[] complete;
+        try (var s = new ResearchSession(home, profile, false)) {
+            press(s, "library");
+            press(s, "book_0");
+            canvas.paint(s);
+            assertEquals(1, s.pages);
+            assertNotNull(canvas.find("reader"));
+            assertNull(canvas.find("check_library"));
+            complete = pixels(canvas, 764, 394, 594, 3);
+        }
+        Files.move(archive, home.resolve("backup.pdf"));
+        try (var s = new ResearchSession(home, profile, false)) {
+            press(s, "library");
+            press(s, "book_0");
+            canvas.paint(s);
+            assertEquals(Notebook.Kind.IMPORTED, s.kind);
+            assertEquals(0, s.state().path("page").asInt(-1));
+            assertEquals(0, s.pages);
+            assertFalse(java.util.Arrays.equals(complete, pixels(canvas, 764, 394, 594, 3)));
+            for (String id : List.of("reader", "reader_page", "previous", "next", "edit")) {
+                assertNull(canvas.find(id), id);
+            }
+            assertNotNull(canvas.find("folder"));
+            assertTrue(report(s, "check_library").contains("存档文件缺失"));
+            assertTrue(Files.notExists(archive));
+            assertArrayEquals(pdf, Files.readAllBytes(original));
+            assertArrayEquals(pdf, Files.readAllBytes(paper.directory().resolve("manuscript/main.pdf")));
+        }
+    }
+
+    @Test void mathematicalTitlesAndQuestionsStayClearOfControlsOnBothEditions() throws IOException {
+        var canvas = new StudioCanvas();
+        var versions = List.of(new Version(1, home.resolve("v1"), Optional.empty()),
+                new Version(2, home.resolve("v2"), Optional.empty()));
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.screen = ResearchSession.Screen.DESK;
+            s.kind = Notebook.Kind.NOTES;
+            s.run = ResearchRun.start("p", 3);
+            for (int edition : List.of(1, 2)) {
+                s.edition = edition;
+                s.paper = new Paper("p", "Paths", home, versions);
+                s.question = "Any shared edges?";
+                canvas.paint(s);
+                var controls = List.copyOf(canvas.controls);
+                int[] toolbar = pixels(canvas, 730, 115, 670, 55);
+                int[] progress = pixels(canvas, 730, 421, 670, 125);
+                int[] margin = pixels(canvas, 1358, 170, 82, 250);
+                int[] comparison = pixels(canvas, 1205, 213, 153, 42);
+                int[] heading = pixels(canvas, 762, 171, 596, 35);
+                for (String part : List.of("𝔽⌈x⌉♟🌿", "x" + "\u0301".repeat(24))) {
+                    String longText = part.repeat(200);
+                    s.paper = new Paper("p", longText, home, versions);
+                    s.question = longText;
+                    canvas.paint(s);
+                    assertFalse(java.util.Arrays.equals(heading, pixels(canvas, 762, 171, 596, 35)));
+                    assertArrayEquals(toolbar, pixels(canvas, 730, 115, 670, 55));
+                    assertArrayEquals(progress, pixels(canvas, 730, 421, 670, 125));
+                    assertArrayEquals(margin, pixels(canvas, 1358, 170, 82, 250));
+                    if (edition > 1) assertArrayEquals(comparison, pixels(canvas, 1205, 213, 153, 42));
+                    assertEquals(controls, canvas.controls);
+                }
+            }
+        }
+    }
+
+    private static int[] pixels(StudioCanvas canvas, int x, int y, int width, int height) {
+        return canvas.frame.getRGB(x, y, width, height, null, 0, width);
+    }
+
+    @Test void deskOpensRulesAndBlockerHistoryWithoutDispatchOrRemoteDecision() throws Exception {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var card = notebook.topics().add("Paths", "Which paths intersect?");
+        var paper = notebook.start(card.id(), "stable");
+        try (var s = new ResearchSession(home, profile, false)) {
+            press(s, "library");
+            press(s, "book_0");
+            assertTrue(report(s, "step_rules").contains("第 1 步"));
+            assertEquals(ResearchRun.Status.READY, s.run.status());
+        }
+        var sent = notebook.run(paper.id()).orElseThrow().dispatch("v1", "rules");
+        var blocked = sent.reject(sent.pending().id(), "private reason");
+        notebook.saveRun(paper.id(), blocked);
+        try (var s = new ResearchSession(home, profile, false)) {
+            press(s, "library");
+            press(s, "book_0");
+            String timeline = report(s, "timeline");
+            assertTrue(timeline.contains("未受理 1 次"));
+            assertFalse(timeline.contains("private reason"));
+            assertTrue(s.state().path("controls").valueStream().anyMatch(c ->
+                    c.path("id").asText().equals("manual_review") && c.path("nativeOnly").asBoolean()));
+            assertThrows(IllegalArgumentException.class, () -> press(s, "manual_review"));
+            assertEquals(blocked, notebook.run(paper.id()).orElseThrow());
+        }
+    }
+
+    @Test void decisionRequiresCurrentIdleNotesAndActionableCheckpoint() throws IOException {
+        var canvas = new StudioCanvas();
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.screen = ResearchSession.Screen.DESK;
+            s.paper = new Paper("p", "Paths", home, List.of(new Version(1, home.resolve("v1"), Optional.empty()),
+                    new Version(2, home.resolve("v2"), Optional.empty())));
+            s.edition = 2;
+            s.kind = Notebook.Kind.NOTES;
+            var sent = ResearchRun.start("p", 7, 1).dispatch("v2", "rules");
+            var id = sent.pending().id();
+            var limit = sent.finish(id, StepReport.unverified("v2", "missing evidence"));
+            var collision = sent.finish(id, new StepReport("v2", "Prior result", StepReport.Meaning.COLLISION,
+                    "Prior result", List.of(), List.of(new StepReport.Receipt(
+                    StepReport.Check.OVERLAP, "v2", "review", "Section 2"))));
+            for (var run : List.of(limit, collision)) {
+                s.run = run;
+                canvas.paint(s);
+                assertEquals("manual_review", canvas.hit(1240, 604));
+                assertNull(canvas.find("discuss"));
+                assertNull(canvas.find("codex"));
+                s.edition = 1;
+                canvas.paint(s);
+                assertNull(canvas.find("manual_review"));
+                assertNull(canvas.find("edit"));
+                s.edition = 2;
+                s.progress = "busy";
+                canvas.paint(s);
+                assertNull(canvas.find("manual_review"));
+                assertNull(canvas.find("timeline"));
+                s.progress = "";
+            }
+            for (var run : List.of(sent, sent.uncertain(id), limit.pause(), limit.stop(), limit.skip())) {
+                s.run = run;
+                if (run.status() == ResearchRun.Status.SHELVED) s.kind = Notebook.Kind.COMPLETED;
+                canvas.paint(s);
+                assertNull(canvas.find("manual_review"));
+                assertNotNull(canvas.find("timeline"));
+                assertNull(canvas.find("discuss"));
+            }
+            assertNull(canvas.find("edit"));
+        }
+    }
+
+    private static String report(ResearchSession session, String id) throws InterruptedException {
+        press(session, id);
+        long start = System.nanoTime();
+        while (!session.progress.isEmpty() && System.nanoTime() - start < Duration.ofSeconds(10).toNanos()) {
+            session.tick();
+            Thread.sleep(5);
+        }
+        assertEquals(ResearchSession.Screen.REPORT, session.screen, session.message);
+        String report = session.report;
+        press(session, "report_close");
+        assertEquals(ResearchSession.Screen.DESK, session.screen);
+        return report;
+    }
+
+    private static void press(ResearchSession session, String id) {
+        assertTrue(session.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
+    }
+}

@@ -3,6 +3,10 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Event;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Timeline;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Type;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
@@ -10,7 +14,14 @@ import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /** Only an explicit refresh reads local evidence. Painting uses a single, redacted snapshot. */
@@ -23,30 +34,139 @@ final class StudioCareer {
     private static final Color MUTED = new Color(0x58685D);
     private static final Achievement[] AWARDS = Achievement.values();
 
-    private record View(String affection, int completed, long skipped, Set<Achievement> awards, int unreadable) {}
+    private record View(String affection, int milestone, int completed, long skipped, Set<Achievement> awards,
+                        int unreadable, int accepted, int published, int zoneOne, Set<Achievement> pending,
+                        Decisions decisions) {}
 
     private final Career career;
+    private final SubmissionLedger journals;
     private volatile View view;
 
     StudioCareer(Path profile) {
         career = new Career(profile);
+        journals = new SubmissionLedger(profile);
     }
 
     void refresh(Notebook notebook) throws IOException {
         try {
             var summary = career.refresh(notebook);
+            var attempts = currentAttempts(journals.timelines(), Instant.now());
             view = new View(BigDecimal.valueOf(summary.affection()).stripTrailingZeros().toPlainString(),
-                    summary.completed(), summary.skipped(), summary.achievements(), summary.unreadable().size());
+                    summary.milestone(), summary.completed(), summary.skipped(), summary.achievements(),
+                    summary.unreadable().size(), summary.accepted().size(), summary.published().size(),
+                    summary.zoneOne().size(), pendingEvidence(summary.achievements(), attempts), decisions(attempts));
         } catch (IOException failed) {
             view = null;
             throw failed;
         }
     }
 
+    // A dated event bounds the undated ones after it, including transfers to the next journal.
+    private static List<List<Event>> currentAttempts(List<Timeline> timelines, Instant now) {
+        var future = new HashSet<String>();
+        var attempts = new ArrayList<List<Event>>();
+        for (var timeline : timelines) {
+            String paper = timeline.registration().paperId();
+            if (future.contains(paper)) continue;
+            var events = timeline.events();
+            boolean submitted = false;
+            int end = 0;
+            for (var event : events) {
+                if (event.at() != null && event.at().toInstant().isAfter(now)) {
+                    future.add(paper);
+                    break;
+                }
+                if (event.type() == Type.SUBMITTED) submitted = true;
+                end++;
+            }
+            if (submitted) attempts.add(events.subList(0, end));
+        }
+        return attempts;
+    }
+
+    // Only effective journal entries can request evidence. Career remains the sole source of awards.
+    private static Set<Achievement> pendingEvidence(Set<Achievement> awards, List<List<Event>> attempts) {
+        var pending = EnumSet.noneOf(Achievement.class);
+        for (var events : attempts) {
+            for (var event : events) {
+                if (event.type() == SubmissionLedger.Type.ACCEPTED && !event.confirmed()) {
+                    pending.add(Achievement.ACCEPTED);
+                }
+                if (event.type() == SubmissionLedger.Type.PUBLISHED) {
+                    var rank = event.article() == null ? null : event.article().ranking();
+                    if (rank == null || rank.quartile() == 1 && (!event.confirmed() || !rank.source().confirmedByPlayer()
+                            || event.at() == null || rank.year() != event.at().getYear())) {
+                        pending.add(Achievement.ZONE_ONE);
+                    }
+                }
+            }
+        }
+        pending.removeAll(awards);
+        return Set.copyOf(pending);
+    }
+
+    // A first decision can be a request for revision. Only a terminal decision affects the acceptance rate.
+    record Decisions(String rate, String elapsed) {}
+
+    static Decisions decisions(List<Timeline> timelines, Instant now) {
+        return decisions(currentAttempts(timelines, now));
+    }
+
+    private static Decisions decisions(List<List<Event>> attempts) {
+        int accepted = 0, rejected = 0, pending = 0, withdrawn = 0, unknown = 0;
+        int samples = 0, missing = 0;
+        double seconds = 0;
+        for (var events : attempts) {
+            boolean sawDecision = false, terminal = false;
+            Instant sent = null;
+            for (var event : events) {
+                Instant at = event.at() == null ? null : event.at().toInstant();
+                if (event.type() == Type.SUBMITTED) sent = at;
+                boolean finalDecision = event.type() == Type.ACCEPTED || event.type() == Type.REJECTED;
+                if (!finalDecision && event.type() != Type.MINOR_REVISION && event.type() != Type.MAJOR_REVISION) continue;
+                boolean checked = event.confirmed();
+                if (!sawDecision) {
+                    sawDecision = true;
+                    if (checked && sent != null && at != null && !at.isBefore(sent)) {
+                        seconds += Duration.between(sent, at).getSeconds();
+                        samples++;
+                    } else missing++;
+                }
+                if (finalDecision) {
+                    terminal = true;
+                    if (!checked) unknown++;
+                    else if (event.type() == Type.ACCEPTED) accepted++;
+                    else rejected++;
+                    break;
+                }
+            }
+            if (!terminal) {
+                if (events.getLast().type() == Type.WITHDRAWN) withdrawn++;
+                else pending++;
+            }
+        }
+        int known = accepted + rejected;
+        String fraction = known == 0 ? "暂无数据"
+                : accepted + "/" + known + "（" + rounded(100.0 * accepted / known) + "%）";
+        String days = samples == 0 ? "暂无数据" : rounded(seconds / samples / 86400.0) + " 天";
+        return new Decisions("按投稿次数  ·  实际录用率 " + fraction + "    待审 " + pending + "    撤回 " + withdrawn
+                + "    待核 " + unknown, "首次决定平均 " + days + "  ·  " + samples + " 次，缺 " + missing + " 次");
+    }
+
+    private static String rounded(double value) {
+        return BigDecimal.valueOf(value).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+    }
+
+    double affection() {
+        View snapshot = view;
+        return snapshot == null ? 0 : Double.parseDouble(snapshot.affection());
+    }
+
     void paint(StudioCanvas c) {
         View current = view;
         c.title("学术生涯", 86, 166, 36, INK);
         c.text("本机档案", 253, 163, 18, GOLD);
+        if (current != null) c.lines(current.decisions.elapsed, 351, 162, 325, 16, 1, MUTED);
         c.button("career_refresh", "刷新档案", 687, 130, 147, 44, true, false);
 
         var g = c.g;
@@ -55,7 +175,8 @@ final class StudioCareer {
         g.setColor(new Color(0xB69B62));
         g.drawRoundRect(92, 198, 737, 92, 12, 12);
         for (int i = 1; i <= 3; i++) g.drawLine(87 + i * 187, 215, 87 + i * 187, 273);
-        metric(c, 117, "好感度", current == null ? "—" : current.affection);
+        String affection = current != null && current.milestone > 0 ? "好感度 · 已达 " + current.milestone : "好感度";
+        metric(c, 117, affection, current == null ? "—" : current.affection);
         metric(c, 303, "首次上架", current == null ? "—" : current.completed + " 篇");
         metric(c, 490, "含人工跳过", current == null ? "—" : current.skipped + " 篇");
         metric(c, 677, "已解锁成就", current == null ? "—" : current.awards.size() + " / " + AWARDS.length);
@@ -70,15 +191,30 @@ final class StudioCareer {
             boolean unlocked = current != null && current.awards.contains(award);
             emblem(g, x + 30, y, award, unlocked);
             c.title(award.label(), x + 74, y - 6, 23, INK);
-            String status = current == null ? "待刷新" : unlocked ? "已解锁" : "未解锁";
-            c.text(status, x + 287, y - 8, 16, unlocked ? GOLD : MUTED);
-            c.lines(condition(award), x + 75, y + 24, 280, 17, 1, MUTED);
+            boolean pending = current != null && current.pending.contains(award);
+            String status = current == null ? "待刷新" : unlocked ? "已解锁" : pending ? "待补证" : "未解锁";
+            c.text(status, x + 287, y - 8, 16, unlocked ? GOLD : pending ? new Color(0x98442C) : MUTED);
+            String detail = award == Achievement.HUNDRED_PAPERS && current != null
+                    ? shelfProgress(current.completed) : condition(award);
+            c.lines(detail, x + 75, y + 24, 280, 17, 1, MUTED);
         }
 
+        if (current != null) {
+            c.lines("已核对的期刊记录    录用 " + current.accepted + " 篇    ·    正式发表 "
+                    + current.published + " 篇    ·    其中一区 " + current.zoneOne + " 篇",
+                    88, 653, 745, 18, 1, INK);
+            c.lines(current.decisions.rate, 88, 679, 745, 17, 1, INK);
+        }
         String note = current == null ? "刷新档案后，可查看本机上架记录与成就。"
                 : current.unreadable > 0 ? "有 " + current.unreadable + " 篇论文暂时无法读取，请核对工作区后再刷新。"
+                : !current.pending.isEmpty() ? "请在投稿记录补证。更正或撤回依据后，成就会重新计算，好感度不变。"
                 : "每篇论文首次上架增加 1 点好感。人工跳过仍计入，导入阅读不计。";
-        c.lines(note, 88, 677, 745, 18, 1, current == null || current.unreadable > 0 ? GOLD : MUTED);
+        c.lines(note, 88, 705, 745, 17, 1, current == null || current.unreadable > 0 ? GOLD : MUTED);
+    }
+
+    static String shelfProgress(int completed) {
+        return completed >= 100 ? "已达百篇，累计上架 " + completed + " 篇"
+                : "已上架 " + completed + " 篇，还差 " + (100 - completed) + " 篇";
     }
 
     private static void metric(StudioCanvas c, int x, String label, String value) {

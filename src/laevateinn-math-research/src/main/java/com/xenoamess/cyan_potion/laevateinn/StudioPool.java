@@ -7,13 +7,18 @@ import java.awt.Color;
 import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.Graphics2D;
+import java.awt.LinearGradientPaint;
+import java.awt.font.TextLayout;
+import java.awt.font.TextMeasurer;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
+import java.text.BreakIterator;
+import java.util.Locale;
 
 /** Single-card view of the local thought pool and its recoverable trash. */
 final class StudioPool {
     private static final Color INK = new Color(0x143E37);
-    private static final Color GOLD = new Color(0xA76E27);
+    private static final Color GOLD = new Color(0x865416);
     private static final Color MUTED = new Color(0x53665B);
     private static final Color FOIL = new Color(0xF8E3AA);
 
@@ -50,12 +55,12 @@ final class StudioPool {
         g.drawLine(88, 621, 834, 621);
         if (s.cards.isEmpty()) {
             plate(c, null, 448);
-            c.title(s.trash ? "垃圾桶是空的" : "从一个问题开始", 346, 376, 30, INK);
-            c.lines(s.trash ? "移入垃圾桶的卡片会留在这里，随时可以放回去。"
-                            : "点「手录琉璃卡」，第一行写题名，换行写下你想研究的问题。手录时不需要登录。",
+            c.title(s.trash ? "暂时没有丢弃的卡片" : "从你的第一个问题开始", 346, 376, 30, INK);
+            c.lines(s.trash ? "在思维池点「移入垃圾桶」后，可以在这里找回题卡。已开题的卡片留在思维池。"
+                            : "不用登录也能开题。点「手录琉璃卡」，首行写题名，换行写下研究问题。",
                     347, 427, 454, 20, 3, MUTED);
             if (!s.trash) {
-                c.lines("也可以选一次连抽，填入研究方向，预览要发送的资料后再决定是否检索。",
+                c.lines("想找灵感时，登录并授权后选上方的十连、三十连或一百连。确认资料后才会联网检索。",
                         347, 534, 454, 18, 3, GOLD);
             }
             c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   手录题目        Tab   查看垃圾桶", 89, 670, 17, MUTED);
@@ -65,24 +70,40 @@ final class StudioPool {
         Card card = s.cards.get(s.selected);
         boolean frozen = card.grade().equals("冻结");
         plate(c, card, 448);
-        String state = card.started() ? "已开题" : frozen ? "冻结" : card.grade().equals("待评")
-                ? "待评" : "评级 " + card.grade();
+        String state = status(card);
+        g.setColor(card.started() ? INK : frozen || s.trash ? MUTED : new Color(0x246B64));
+        g.fillRoundRect(321, 291, 104, 35, 10, 10);
+        c.text(state, 321 + (104 - 18 * state.length()) / 2, 315, 18, Color.WHITE);
         String origin = card.manual() ? "手录" : "选题审核";
-        c.lines(origin + "   ·   " + state + (card.field().isBlank() ? "" : "   ·   " + card.field()),
-                321, 317, 338, 17, 1, GOLD);
-        c.button("card_detail", "查看完整题目", 681, 289, 154, 39, false, false);
-        c.lines(card.title(), 320, 357, 507, 25, 2, INK);
+        String grade = card.grade().length() == 1 ? "评级 " + card.grade() : card.grade();
+        excerpt(g, origin + "  ·  " + grade + (card.field().isBlank() ? "" : "  ·  " + preview(card.field())),
+                438, 316, 222, 17, 1, GOLD, false);
+        c.area("card_detail", 87, 282, 748, 330, false);
+        boolean inspecting = "card_detail".equals(s.hovered);
+        g.setColor(inspecting ? new Color(0x327064) : INK);
+        g.fillRoundRect(681, 289, 154, 39, 14, 14);
+        c.text("查看完整题目  ›", 698, 315, 18, Color.WHITE);
+        excerpt(g, compact(card.title(), Integer.MAX_VALUE), 320, 357, 492, 25, 2, INK, true);
         c.text("问题", 321, 433, 18, GOLD);
-        c.lines(card.question(), 386, 433, 442, 19, 3, INK);
-        c.text("依据", 321, 526, 18, GOLD);
-        String details = card.evidence().isBlank() ? "尚无审核记录。开题前请先核对前作和重合风险。"
-                : card.reason() + "  " + card.evidence();
-        c.lines(details, 386, 526, 442, 17, 2, MUTED);
-        c.text("来源", 321, 591, 18, GOLD);
-        c.lines(card.source().isBlank() ? origin : card.source(), 386, 591, 442, 16, 1, MUTED);
+        excerpt(g, preview(card.question()), 386, 433, 428, 19, 3, INK, false);
+        if (frozen || card.grade().equals("D")) {
+            c.text("暂缓原因", 321, 526, 17, GOLD);
+            excerpt(g, card.reason().isBlank() ? "尚未登记" : preview(card.reason()), 407, 526, 407, 17, 2, MUTED, false);
+            c.text("复评条件", 321, 591, 17, GOLD);
+            excerpt(g, card.condition().isBlank() ? "尚未登记" : preview(card.condition()), 407, 591, 407, 17, 1, INK, false);
+        } else {
+            c.text("依据", 321, 526, 18, GOLD);
+            String details = card.evidence().isBlank() && card.reason().isBlank() ? "尚无审核记录。开题前请先核对前作和重合风险。"
+                    : card.reason() + "  " + card.evidence();
+            excerpt(g, preview(details), 386, 526, 428, 17, 2, MUTED, false);
+            c.text("来源", 321, 591, 18, GOLD);
+            excerpt(g, card.source().isBlank() ? origin : preview(card.source()), 386, 591, 428, 16, 1, MUTED, false);
+        }
 
         if (s.selected > 0) c.button("previous", "上一张", 87, 642, 103, 44, false, false);
-        c.text((s.selected + 1) + " / " + s.cards.size(), 210, 671, 17, INK);
+        String number = (s.selected + 1) + " / " + s.cards.size();
+        int size = number.length() > 11 ? 13 : 17;
+        c.text(number, 253 - g.getFontMetrics(g.getFont().deriveFont((float) size)).stringWidth(number) / 2, 671, size, INK);
         if (s.selected + 1 < s.cards.size()) c.button("next", "下一张", 315, 642, 103, 44, false, false);
         if (s.trash) {
             c.button("restore", "放回思维池", 682, 642, 153, 44, true, false);
@@ -91,9 +112,98 @@ final class StudioPool {
             if (!frozen) c.button("start", card.started() ? "回到论文" : "写论文", 682, 642, 153, 44, true, false);
             else c.text("冻结待复评", 711, 671, 17, GOLD);
         }
+        c.lines(hint(card), 89, 718, 736, 17, 1, MUTED);
     }
 
-    /** A foil-stamped card with a geometric rosette. Empty views only show the reverse. */
+    static String status(Card card) {
+        if (card.trashed()) return "已丢弃";
+        if (card.started()) return "已开题";
+        return switch (card.grade()) {
+            case "冻结" -> "暂缓开题";
+            case "D" -> "建议暂缓";
+            default -> "可复用";
+        };
+    }
+
+    private static String hint(Card card) {
+        if (card.started()) return "已关联原稿。回到论文会打开原有记录，后续抽卡会排除此题。";
+        if (card.grade().equals("冻结")) return "本题已冻结。请在「查看完整题目」中核对理由与复评条件。";
+        if (card.trashed()) return "垃圾桶中的题卡不参与复用。放回思维池后，原有资料会保留。";
+        if (card.grade().length() == 1) return StudioCard.guidance(card) + "。点卡片查看来源和完整审核记录。";
+        return "未开题的旧题可在复评后复用。写作前仍须排查前作和本机论文是否重合。";
+    }
+
+    // Use the detailed reader's actual font runs. A symbol rendered through Dialog can be
+    // much wider than the missing-glyph box measured by the primary CJK font.
+    private static void excerpt(Graphics2D g, String text, int x, int y, int width, int size, int lines,
+                                Color color, boolean keepEnding) {
+        if (text.isEmpty()) return;
+        var font = g.getFont().deriveFont(Font.PLAIN, (float) size);
+        var context = g.getFontRenderContext();
+        var measure = new TextMeasurer(StudioCard.styled(font, text).getIterator(), context);
+        var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
+        clusters.setText(text);
+        var area = (Graphics2D) g.create();
+        try {
+            area.clipRect(x, y - size - 3, width, (size + 8) * lines + 4);
+            area.setColor(color);
+            int start = 0;
+            for (int row = 0; row < lines && start < text.length(); row++) {
+                int end = fit(measure, clusters, start, width - 4);
+                String visible = text.substring(start, end);
+                if (row + 1 == lines && end < text.length()) {
+                    float room = width - 4 - new TextLayout(StudioCard.styled(font, "…").getIterator(), context).getAdvance();
+                    if (keepEnding) {
+                        // Similar titles often differ only in a final case or parameter.
+                        int tail = text.length();
+                        while (tail > start) {
+                            int prev = clusters.preceding(tail);
+                            if (measure.getAdvanceBetween(prev, text.length()) > room) break;
+                            tail = prev;
+                        }
+                        visible = "…" + text.substring(tail).stripLeading();
+                    } else {
+                        visible = text.substring(start, fit(measure, clusters, start, room)).stripTrailing() + "…";
+                    }
+                }
+                area.drawString(StudioCard.styled(font, visible).getIterator(), x, y + row * (size + 8));
+                start = end;
+            }
+        } finally {
+            area.dispose();
+        }
+    }
+
+    private static int fit(TextMeasurer measure, BreakIterator clusters, int start, float width) {
+        int end = measure.getLineBreakIndex(start, width);
+        if (!clusters.isBoundary(end)) end = clusters.preceding(end);
+        return end > start ? end : clusters.following(start);
+    }
+
+    // Keep the original paragraphs in the full card. A long blank paragraph must not bury the question.
+    static String preview(String text) {
+        return compact(text, 256);
+    }
+
+    private static String compact(String text, int limit) {
+        var result = new StringBuilder();
+        boolean space = false;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
+                space = !result.isEmpty();
+                continue;
+            }
+            if (result.length() >= limit) return result.append('…').toString();
+            if (space) result.append(' ');
+            result.appendCodePoint(cp);
+            space = false;
+        }
+        return result.toString();
+    }
+
+    /** Shared by the pool and paginated reader. Grade changes never replace the glass of a manual card. */
     static void plate(StudioCanvas c, Card card, int centerY) {
         String badge = card == null ? "" : card.badge();
         String material = switch (badge) {
@@ -126,37 +236,100 @@ final class StudioPool {
                 g.drawRoundRect(-85, -136, 170, 272, 14, 14);
                 g.rotate(Math.toRadians(3 * i));
             }
-            g.setStroke(new BasicStroke(1.2f));
-            g.drawRoundRect(-81, -132, 162, 264, 11, 11);
+            switch (badge) {
+                case "A" -> {
+                    g.setPaint(new LinearGradientPaint(-80, -138, 83, 118, new float[]{0, .24f, .4f, .8f, 1},
+                            new Color[]{new Color(0x9B5811), new Color(0xFFDE79), metal, metal.darker(), metal}));
+                    g.fillRoundRect(-83, -134, 166, 268, 13, 13);
+                    g.setColor(FOIL);
+                    g.drawRoundRect(-80, -131, 160, 262, 11, 11);
+                    rosette(g, 16, 73);
+                    rosette(g, 8, 57);
+                    jewels(g);
+                }
+                case "B" -> {
+                    g.setColor(new Color(255, 255, 255, 32));
+                    for (int y = -128; y < 132; y += 4) g.drawLine(-81, y, 81, y - 4);
+                    rosette(g, 10, 70);
+                }
+                case "C" -> {
+                    g.setColor(new Color(0x78462D));
+                    g.setStroke(new BasicStroke(3f));
+                    g.drawRoundRect(-82, -133, 164, 266, 11, 11);
+                    g.setStroke(new BasicStroke(1f));
+                    rosette(g, 3, 64);
+                }
+                case "D" -> {
+                    g.setColor(metal.darker());
+                    g.fillRoundRect(-84, -135, 168, 270, 14, 14);
+                    for (int x : new int[]{-70, 70}) for (int y : new int[]{-119, 119}) {
+                        g.setPaint(new GradientPaint(x, y - 5, Color.LIGHT_GRAY, x, y + 6, Color.BLACK));
+                        g.fillOval(x - 5, y - 5, 10, 10);
+                    }
+                }
+                case "X" -> glass(g);
+                default -> {
+                    rosette(g, 12, 71);
+                    jewels(g);
+                }
+            }
             g.translate(0, -9);
-            g.setColor(new Color(255, 240, 188, 130));
-            for (int i = 0; i < 12; i++) {
-                g.draw(new Ellipse2D.Double(-71, -34, 142, 68));
-                g.rotate(Math.PI / 12);
-            }
-            g.rotate(-Math.PI);
-            g.setColor(FOIL);
-            for (int y : new int[]{-91, 91}) {
-                Path2D star = new Path2D.Double();
-                star.moveTo(0, y - 13);
-                star.lineTo(5, y);
-                star.lineTo(0, y + 13);
-                star.lineTo(-5, y);
-                star.closePath();
-                g.fill(star);
-                g.drawLine(-36, y, 36, y);
-            }
             if (badge.length() == 1) {
+                if (badge.equals("A")) {
+                    g.setPaint(new GradientPaint(0, -40, Color.WHITE, 0, 42, GOLD));
+                    g.fillOval(-41, -41, 82, 85);
+                }
                 g.setColor(INK);
                 g.fillOval(-36, -36, 72, 72);
                 g.setColor(FOIL);
                 g.drawOval(-36, -36, 72, 72);
-                g.setFont(new Font(Font.SERIF, Font.BOLD, 47));
+                g.setFont(new Font(Font.SERIF, badge.equals("X") ? Font.ITALIC : Font.BOLD, 47));
                 g.drawString(badge, -g.getFontMetrics().stringWidth(badge) / 2, 17);
             }
         } finally {
             g.dispose();
         }
         if (!material.isEmpty()) c.title(material, 173, centerY + 117, 20, FOIL);
+    }
+
+    private static void rosette(Graphics2D g, int petals, int radius) {
+        var transform = g.getTransform();
+        g.translate(0, -9);
+        g.setColor(new Color(255, 244, 210, 163));
+        var petal = new Ellipse2D.Double(-radius, -34, 2 * radius, 68);
+        for (int i = 0; i < petals; i++) {
+            g.draw(petal);
+            g.rotate(Math.PI / petals);
+        }
+        g.setTransform(transform);
+    }
+
+    private static void jewels(Graphics2D g) {
+        g.setColor(FOIL);
+        for (int y : new int[]{-100, 82}) {
+            g.fillPolygon(new int[]{0, 5, 0, -5}, new int[]{y - 13, y, y + 13, y}, 4);
+            g.drawLine(-36, y, 36, y);
+        }
+    }
+
+    private static void glass(Graphics2D g) {
+        g.setColor(new Color(219, 255, 248, 84));
+        g.fillPolygon(new int[]{-82, 37, -82}, new int[]{-133, -133, 66}, 3);
+        g.fillPolygon(new int[]{-82, 82, 82}, new int[]{133, -52, 15}, 3);
+        g.setColor(new Color(229, 255, 253, 198));
+        g.drawLine(-82, 93, 54, -133);
+        g.drawLine(-82, 113, 82, -72);
+        Path2D feather = new Path2D.Double();
+        feather.moveTo(-15, -71);
+        feather.quadTo(-12, -103, 23, -119);
+        feather.lineTo(18, -95);
+        feather.lineTo(8, -91);
+        feather.lineTo(16, -90);
+        feather.quadTo(10, -77, -15, -71);
+        g.setColor(INK);
+        g.fill(feather);
+        g.setStroke(new BasicStroke(2f));
+        g.setColor(FOIL);
+        g.drawLine(-23, -61, 14, -107);
     }
 }

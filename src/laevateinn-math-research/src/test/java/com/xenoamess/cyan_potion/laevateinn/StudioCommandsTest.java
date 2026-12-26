@@ -4,8 +4,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.mcp.AutomationTarget.Command;
 import java.math.BigInteger;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -31,6 +34,48 @@ final class StudioCommandsTest {
         reject("quit", JSON.createArrayNode());
         reject(null, JSON.createObjectNode());
         reject("unknown", JSON.createObjectNode());
+    }
+
+    @Test void commandDiscoveryMatchesTheLocalWorkflowAndDoesNotTriggerModelRequests(@TempDir Path home)
+            throws Exception {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var commands = session.commands().stream()
+                    .collect(java.util.stream.Collectors.toMap(Command::name, Command::description));
+            var topic = JSON.createObjectNode().put("title", "Test topic").put("question", "Synthetic question?");
+            assertThrows(IllegalArgumentException.class, () -> session.execute("add_topic", topic));
+            session.execute("press", JSON.createObjectNode().put("id", "pool"));
+            var pool = session.state();
+            assertEquals("POOL", pool.path("screen").asText());
+            assertFalse(pool.path("trash").booleanValue());
+            assertTrue(commands.get("add_topic").contains("state.screen=" + pool.get("screen").asText()));
+            assertTrue(commands.get("add_topic").contains("state.trash=" + pool.get("trash").asBoolean()));
+            session.execute("add_topic", topic);
+            session.execute("press", JSON.createObjectNode().put("id", "start"));
+            var desk = session.state();
+            assertEquals(0, desk.get("edition").intValue());
+            assertEquals(0, desk.get("versions").intValue());
+            for (String action : List.of("save_draft", "instruct")) {
+                String description = commands.get(action);
+                assertTrue(description.contains("state.screen=" + desk.get("screen").asText()));
+                assertTrue(description.contains("state.kind=" + desk.get("kind").asText()));
+                assertTrue(description.contains("state.edition=state.versions"));
+            }
+            session.execute("instruct", JSON.createObjectNode().put("text", "Synthetic instruction"));
+            assertFalse(session.state().get("busy").asBoolean());
+            assertEquals(desk.get("status"), session.state().get("status"));
+            session.execute("save_draft", JSON.createObjectNode().put("title", "Example").put("body", "Sample."));
+            var saved = session.state();
+            assertEquals(1, saved.get("edition").intValue());
+            assertEquals(saved.get("edition"), saved.get("versions"));
+            for (var button : saved.get("controls")) {
+                if (button.get("nativeOnly").booleanValue()) continue;
+                StudioCommands.check("press", JSON.createObjectNode().set("id", button.get("id")));
+                StudioCommands.check("ui_click", JSON.createObjectNode().put("x", button.get("x").intValue())
+                        .put("y", button.get("y").intValue()));
+            }
+            session.execute("quit", JSON.createObjectNode());
+            assertTrue(session.state().get("quitting").asBoolean());
+        }
     }
 
     @Test void clickRequiresIntegerCoordinatesOnTheLogicalCanvas() {
@@ -87,6 +132,42 @@ final class StudioCommandsTest {
         reject("instruct", arg.putNull("text"));
         reject("private", JSON.createObjectNode());
         reject("instruct", JSON.createObjectNode().put("private", "private"));
+    }
+
+    @Test void schemaSubstringSearchAndCommandValidationAgreeOnControlIds() {
+        var arg = JSON.createObjectNode();
+        for (String id : List.of("book_0", "book_2147483647", "helper_revisiondesk", "help_prev", "proof_status")) {
+            assertTrue(allowed("press", "id", id));
+            StudioCommands.check("press", arg.put("id", id));
+        }
+        for (String id : List.of("next\n", "back\r\n", "pool\u2028", " room", "room ", "helper-claims")) {
+            assertFalse(allowed("press", "id", id));
+            reject("press", arg.put("id", id));
+        }
+    }
+
+    @Test void rawLengthIncludesWhitespaceAndCountsSupplementaryCharactersOnce() {
+        String max = "\t" + "𝑥".repeat(199_998) + "\n";
+        var draft = JSON.createObjectNode().put("title", "  A  ").put("body", max);
+        assertTrue(allowed("save_draft", "body", max));
+        StudioCommands.check("save_draft", draft);
+        assertFalse(allowed("save_draft", "body", max + " "));
+        reject("save_draft", draft.put("body", max + " "));
+        var topic = JSON.createObjectNode().put("title", "  " + "题".repeat(238)).put("question", " x ");
+        StudioCommands.check("add_topic", topic);
+        reject("add_topic", topic.put("title", "  " + "题".repeat(238) + "\t"));
+        for (String bad : List.of("x\u0085", "\ud800x", "𝑥\ud800", "\udfff𝑥", "𝑥\udfff",
+                "\n\u3000\u00a0", "\u200b\ufeff", " ".repeat(200_000))) {
+            assertFalse(allowed("save_draft", "body", bad));
+            reject("save_draft", draft.put("body", bad));
+        }
+    }
+
+    private static boolean allowed(String command, String field, String value) {
+        var rule = schema(command, field);
+        int length = value.codePointCount(0, value.length());
+        return length >= rule.get("minLength").intValue() && length <= rule.get("maxLength").intValue()
+                && Pattern.compile(rule.get("pattern").textValue()).matcher(value).find();
     }
 
     private static JsonNode schema(String command, String field) {

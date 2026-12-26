@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.mcp.AutomationBridge;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -39,6 +40,44 @@ final class StudioResourcesTest {
         assertTrue(StudioResources.Vitals.averageLoad(1, 2_000L, 0) < 0);
     }
 
+    @Test void unavailableCpuAndMeasurementErrorsDoNotEraseHealthyMetrics() {
+        var missing = StudioResources.Vitals.sample(() -> { throw new UnsupportedOperationException(); },
+                () -> 1048576L, () -> 5000L, 4);
+        assertEquals("未知", missing.cpu());
+        assertEquals("1.0 MiB", missing.heap());
+        assertEquals("00:00:05", missing.uptime());
+        var denied = StudioResources.Vitals.sample(() -> { throw new SecurityException("private"); },
+                () -> 0L, () -> 5000L, 4);
+        assertEquals("读取失败", denied.cpu());
+        assertEquals("0.0 MiB", denied.heap());
+        var refreshed = StudioResources.Vitals.sample(() -> 0L, () -> { throw new IllegalStateException(); },
+                () -> 6000L, 4);
+        assertEquals("0.0%", refreshed.cpu());
+        assertEquals("读取失败", refreshed.heap());
+        assertEquals("00:00:06", refreshed.uptime());
+    }
+
+    @Test void subscriptionUnknownDoesNotHideAnExplicitUsageStop() {
+        assertTrue(StudioResources.subscription(false, false, false).contains("未登录"));
+        assertTrue(StudioResources.subscription(true, false, false).contains("未授权"));
+        assertTrue(StudioResources.subscription(true, true, false).contains("剩余比例未知"));
+        String limited = StudioResources.subscription(true, true, true);
+        assertTrue(limited.contains("已达上限，已暂停"));
+        assertFalse(limited.contains("%"));
+    }
+
+    @Test void codexPresenceDoesNotClaimThatTheRequiredVersionWasVerified() {
+        String missing = StudioResources.runtime(false, true);
+        assertTrue(missing.contains("Codex 要求 0.180.0"));
+        assertTrue(missing.endsWith("python -I -B tools/install_codex.py"));
+        assertTrue(StudioResources.runtime(false, false).endsWith("python3 -I -B tools/install_codex.py"));
+        String present = StudioResources.runtime(true, true);
+        assertTrue(present.contains("已找到文件"));
+        assertTrue(present.contains("检查 Codex"));
+        assertTrue(present.contains("Shell 关闭"));
+        assertFalse(present.contains("install_codex"));
+    }
+
     @Test void countsOnlySettledAttemptsAndSeparatesReconciliationFromProgress() {
         var sent = ResearchRun.start("paper", 1, 1).dispatch("v1", "rules");
         var pending = sent.uncertain(sent.pending().id());
@@ -52,7 +91,46 @@ final class StudioResourcesTest {
         assertEquals("已暂停", StudioResources.status(next.pause()));
     }
 
-    @Test void panelStaysInsidePaperAndOffersOnlyLocalRefresh() throws Exception {
+    @Test void reportsSystemFreeAndTotalMemoryIndependentlyOfJvmHeap() {
+        assertEquals("512.0 MiB / 4096.0 MiB", StudioResources.Vitals.memory(512L << 20, 4096L << 20));
+        assertEquals("0.0 MiB / 1.0 MiB", StudioResources.Vitals.memory(0, 1L << 20));
+        assertEquals("未知", StudioResources.Vitals.memory(-1, 1024));
+        assertEquals("未知", StudioResources.Vitals.memory(1025, 1024));
+        assertEquals("读取失败", StudioResources.Vitals.memory(Long.MIN_VALUE, 1024));
+    }
+
+    @Test void pausingCannotHideAReservedAttemptOrCountItTwice() {
+        var first = ResearchRun.start("paper", 1).dispatch("v1", "rules");
+        var sent = first.interrupted(first.pending().id(), "中断").recover().dispatch("v1", "rules");
+        assertTrue(StudioResources.reservation(sent.pause()).contains("第 2 次尚未计入"));
+        var uncertain = sent.uncertain(sent.pending().id()).pause();
+        assertTrue(StudioResources.reservation(uncertain).contains("受理情况待核对"));
+        assertEquals(1, uncertain.total());
+        assertTrue(StudioResources.reservation(uncertain.reject(sent.pending().id(), "拒绝")).isEmpty());
+    }
+
+    @Test void resourcePanelOpensTheCurrentResearchRecordWithoutResumingIt() throws Exception {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var args = AutomationBridge.JSON.createObjectNode();
+            session.execute("press", args.put("id", "pool"));
+            session.execute("add_topic", AutomationBridge.JSON.createObjectNode()
+                    .put("title", "行数").put("question", "前三排共有多少座位？"));
+            for (String id : List.of("start", "pause", "more", "resources", "resource_refresh")) {
+                session.execute("press", args.put("id", id));
+            }
+            var before = session.run;
+            assertEquals(ResearchRun.Status.PAUSED, before.status());
+            var button = session.state().get("controls").valueStream()
+                    .filter(item -> item.path("id").asText().equals("research_record")).findFirst().orElseThrow();
+            session.execute("ui_click", AutomationBridge.JSON.createObjectNode()
+                    .put("x", button.get("x").asInt()).put("y", button.get("y").asInt()));
+            assertEquals("RESEARCH", session.state().get("screen").asText());
+            assertEquals(before, session.run);
+            assertEquals(before.id(), session.paper.id());
+        }
+    }
+
+    @Test void panelStaysInsidePaperAndOnlyLinksAnActiveResearchRecord() throws Exception {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             paint(session);
             session.paper = new PaperStore.Paper("example", "长题名".repeat(256), home, List.of());
@@ -61,6 +139,8 @@ final class StudioResourcesTest {
             session.kind = Notebook.Kind.NOTES;
             session.run = ResearchRun.start("example", 7);
             session.progress = "正在核对材料";
+            paint(session);
+            session.run = session.run.dispatch("v1", "rules").pause();
             paint(session);
             assertEquals(0, session.run.used());
             assertFalse(session.advisor.signedIn());
@@ -75,7 +155,8 @@ final class StudioResourcesTest {
         } finally {
             canvas.g.dispose();
         }
-        assertEquals(1, canvas.controls.size());
+        assertEquals(session.run == null ? 1 : 2, canvas.controls.size());
+        assertEquals(session.run != null, canvas.find("research_record") != null);
         var button = canvas.find("resource_refresh");
         assertNotNull(button);
         assertFalse(button.nativeOnly());

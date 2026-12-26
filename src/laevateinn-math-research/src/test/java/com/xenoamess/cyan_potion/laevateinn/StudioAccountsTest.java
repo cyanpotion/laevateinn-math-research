@@ -77,6 +77,7 @@ class StudioAccountsTest {
         assertEquals(-1, StudioAccounts.dropIndex(500, 350, 9, 2));
         assertEquals(-1, StudioAccounts.dropIndex(500, 309, 9, 1));
         assertEquals(-1, StudioAccounts.dropIndex(31, 250, 9, 1));
+        assertFalse(last.contains("account_drag_8"));
     }
 
     @Test
@@ -89,6 +90,109 @@ class StudioAccountsTest {
         assertFalse(Arrays.equals(original, pixels(canvas, profile("实验室", AUTHORIZED, false, true))));
         assertArrayEquals(pixels(canvas, profile("private@example.test", AUTHORIZED, false, false)),
                 pixels(canvas, profile("someone＠example.test", another, false, false)));
+    }
+
+    @Test
+    void selectedWorkspaceAndUsageStopStayVisibleWhenPagingAway() throws IOException {
+        var canvas = new StudioCanvas();
+        var rows = new ArrayList<>(IntStream.range(0, 4)
+                .mapToObj(i -> profile("研究组 " + i, AUTHORIZED, false, false)).toList());
+        rows.add(profile("实验室", AUTHORIZED, true, false));
+        var original = header(canvas, rows);
+        var another = new Account("different@example.test", true);
+        rows.set(4, profile("实验室", another, true, false));
+        assertArrayEquals(original, header(canvas, rows));
+        rows.set(4, profile("个人研究", another, true, false));
+        assertFalse(Arrays.equals(original, header(canvas, rows)));
+        rows.set(4, profile("实验室", another, true, true));
+        assertFalse(Arrays.equals(original, header(canvas, rows)));
+        rows.set(4, profile("someone＠example.test", another, true, false));
+        var hidden = header(canvas, rows);
+        rows.set(4, profile("private@example.test", AUTHORIZED, true, false));
+        assertArrayEquals(hidden, header(canvas, rows));
+        assertFalse(paint(canvas, rows, 0).contains("account_logout_4"));
+    }
+
+    private static int[] header(StudioCanvas canvas, List<Profile> rows) {
+        paint(canvas, rows, 0);
+        return canvas.frame.getRGB(303, 115, 269, 58, null, 0, 269);
+    }
+
+    @Test
+    void locallyRememberedRegistrationStillRequiresBrowserSignIn() {
+        var row = new Profile(UUID.randomUUID(), "实验室", Optional.empty(), Optional.of(Instant.EPOCH),
+                false, false);
+        assertTrue(StudioAccounts.state(row).contains("浏览器重新登录"));
+        var paused = new Profile(row.id(), row.alias(), row.identity(), row.lastVerifiedAt(), false, true);
+        assertTrue(StudioAccounts.state(paused).contains("重新登录"));
+        assertTrue(StudioAccounts.state(paused).contains("暂停"));
+    }
+
+    @Test
+    void longAliasesKeepSuffixesWithoutIntrudingOnSelectionOrLogin() throws IOException {
+        var canvas = new StudioCanvas();
+        String prefix = "实验室的数论研究工作区".repeat(4);
+        var g = canvas.frame.createGraphics();
+        try {
+            var metrics = g.getFontMetrics(g.getFont().deriveFont(20f));
+            String shortName = StudioAccounts.alias(prefix + "🔴甲", metrics);
+            assertTrue(shortName.endsWith("🔴甲"));
+            assertTrue(shortName.contains("…"));
+            assertTrue(metrics.stringWidth(shortName) <= 158);
+            assertEquals("", StudioAccounts.alias("anna＠example.org", metrics));
+            assertEquals("", StudioAccounts.alias("隐藏\u202e姓名", metrics));
+        } finally {
+            g.dispose();
+        }
+        assertFalse(Arrays.equals(pixels(canvas, profile(prefix + "A", AUTHORIZED, true, false)),
+                pixels(canvas, profile(prefix + "B", AUTHORIZED, true, false))));
+    }
+
+    @Test
+    void detectsIndistinguishableLabelsEvenAcrossPagesAndKeepsPriorityControls() throws IOException {
+        var canvas = new StudioCanvas();
+        var rows = new ArrayList<>(IntStream.range(0, 5)
+                .mapToObj(i -> profile("实验室 " + i, AUTHORIZED, i == 0, false)).toList());
+        paint(canvas, rows, 0);
+        var rename = canvas.find("account_rename_0");
+        int before = canvas.frame.getRGB(rename.x() + 8, rename.y() + 8);
+        rows.set(4, profile("实验室 ０", AUTHORIZED, false, false));
+        var controls = paint(canvas, rows, 0);
+        assertNotEquals(before, canvas.frame.getRGB(rename.x() + 8, rename.y() + 8));
+        assertTrue(controls.contains("account_down_0"));
+        assertFalse(controls.contains("account_select_0"));
+        assertTrue(paint(canvas, rows, 1).contains("account_up_4"));
+    }
+
+    @Test
+    void hiddenAndLiteralAliasesCollidingOnAnotherPageWarnInBothHeaderAndRow() throws IOException {
+        var canvas = new StudioCanvas();
+        var rows = new ArrayList<>(IntStream.range(0, 5)
+                .mapToObj(i -> profile("研究组 " + i, AUTHORIZED, false, false)).toList());
+        rows.set(4, profile("private@example.test", AUTHORIZED, true, false));
+        var unique = header(canvas, rows);
+        var rename = canvas.find("account_rename_0");
+        int before = canvas.frame.getRGB(rename.x() + 8, rename.y() + 8);
+        rows.set(0, profile("别名已隐藏", AUTHORIZED, false, false));
+        var collision = header(canvas, rows);
+        assertFalse(Arrays.equals(unique, collision));
+        assertNotEquals(before, canvas.frame.getRGB(rename.x() + 8, rename.y() + 8));
+        rows.set(4, profile("another@example.test", AUTHORIZED, true, false));
+        assertArrayEquals(collision, header(canvas, rows));
+        rows.set(0, profile("已改名", AUTHORIZED, false, false));
+        assertArrayEquals(unique, header(canvas, rows));
+    }
+
+    @Test
+    void unknownUsageAndExplicitLimitHaveDifferentNextActions() {
+        var enabled = profile("实验室", AUTHORIZED, false, false);
+        assertTrue(StudioAccounts.state(enabled).contains("剩余比例未知"));
+        assertFalse(StudioAccounts.state(enabled).contains("%"));
+        assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, true, true)).contains("恢复"));
+        assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, false, true)).contains("选用"));
+        assertTrue(StudioAccounts.state(profile("实验室", null, false, true)).contains("暂停"));
+        assertTrue(StudioAccounts.state(profile("实验室", null, false, false)).contains("浏览器"));
+        assertTrue(StudioAccounts.state(profile("实验室", new Account("x", false), false, false)).contains("授权"));
     }
 
     private static Profile profile(String alias, Account account, boolean active, boolean limited) {

@@ -99,6 +99,10 @@ async function exercise(client, state, tag) {
     });
     assert.equal(result.ok, true, action);
     state = await client.state();
+    for (let retry = 0; state.busy && retry < 200; retry++) {
+      await delay(25);
+      state = await client.state();
+    }
     assert.ok(state.revision > before, 'Unchanged revision after ' + action);
     expect({ shellEnabled: false, busy: false, ...expected });
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
@@ -111,6 +115,22 @@ async function exercise(client, state, tag) {
   }
   const key = (key, expected) => act('ui_key', { key }, expected);
   const press = (id, expected) => act('press', { id }, expected);
+  const visible = id => state.controls.some(item => item.id === id);
+  async function rejectDesktopActions(...ids) {
+    const { screen, cards, papers, versions, edition } = state;
+    for (const id of ids) {
+      assert.equal(control(id).nativeOnly, true, id);
+      await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
+      state = await client.state();
+      expect({ screen, cards, papers, versions, edition, busy: false, shellEnabled: false });
+    }
+  }
+  async function advancePrologueUntil(id) {
+    for (let page = 0; !visible(id); page++) {
+      assert.ok(page < 64, 'Prologue did not reach ' + id);
+      await click('prologue_next', { screen: 'PROLOGUE' });
+    }
+  }
 
   let previous;
   async function capture(name) {
@@ -150,6 +170,71 @@ async function exercise(client, state, tag) {
 
   expect({ cards: 0, papers: 0, status: 'NONE' });
   await capture('01-room');
+  await click('career', { screen: 'CAREER' });
+  await click('career_refresh', { screen: 'CAREER' });
+  await capture('00-achievements');
+  await click('room', { screen: 'ROOM' });
+  await click('more', { screen: 'MORE' });
+  await capture('01a-more');
+  await click('guide', { screen: 'GUIDE' });
+  await capture('01b-guide');
+  await click('more', { screen: 'MORE' });
+  await click('resources', { screen: 'RESOURCES' });
+  await click('resource_refresh', { screen: 'RESOURCES' });
+  await capture('01c-resources');
+  await click('room', { screen: 'ROOM' });
+  await click('more', { screen: 'MORE' });
+  await click('accounts', { screen: 'ACCOUNTS' });
+  await capture('01d-accounts');
+  await rejectDesktopActions('account_add', 'account_usage');
+  await click('room', { screen: 'ROOM' });
+  passed(runtime + ' guide, resource refresh and desktop-only account controls');
+
+  await click('more', { screen: 'MORE' });
+  await click('prologue', { screen: 'PROLOGUE' });
+  await capture('01e-prologue');
+  await advancePrologueUntil('prologue_explain');
+  await capture('01f-choice');
+  await click('prologue_explain', { screen: 'PROLOGUE' });
+  assert.ok(visible('prologue_next'), 'Expected the first lesson page');
+  await advancePrologueUntil('prologue_pool');
+  await capture('01g-lesson');
+  await click('prologue_skip', { screen: 'ROOM', cards: 0, papers: 0 });
+  passed(runtime + ' prologue, explanation and return without creating a paper');
+
+  const daily = { screen: 'DAILY', cards: 0, papers: 0, status: 'NONE' };
+  await click('daily', daily);
+  await capture('01h-daily');
+  await rejectDesktopActions('room_options', 'calendar_edit');
+  await click('post', { screen: 'POST' });
+  await capture('01i-post');
+  await key('ESCAPE', daily);
+  for (const id of ['calendar', 'moment']) {
+    await click(id, { screen: 'REPORT' });
+    await capture('01j-' + id);
+    await key('ESCAPE', daily);
+  }
+  passed(runtime + ' mailbox, calendar, bookmark story and desktop-only room settings');
+
+  await click('lecture', { screen: 'LECTURE' });
+  await capture('01k-lecture');
+  for (let level = 0; level < 4; level++) {
+    await click('lecture_' + level, { screen: 'REPORT' });
+    await capture('01k-lecture-' + level);
+    await key('ESCAPE', { screen: 'LECTURE' });
+  }
+  await key('ESCAPE', daily);
+  await click('rest', daily);
+  await capture('01l-rest');
+  await click('rest', daily);
+  await capture('01m-resumed');
+  await key('ESCAPE', { screen: 'ROOM', cards: 0, papers: 0, status: 'NONE' });
+  passed(runtime + ' all four lecture levels, quiet time toggle and return to the empty room');
+
+  for (const id of ['clip', 'bookmark', 'greenbook']) {
+    await click(id, { screen: 'ROOM', cards: 0, papers: 0 });
+    await capture('02-' + id);
+  }
   await click('face', { screen: 'ROOM' });
   await capture('02-greeting');
   await click('pool', { screen: 'POOL', trash: false });
@@ -160,11 +245,14 @@ async function exercise(client, state, tag) {
     state = await client.state();
     expect({ screen: 'POOL', cards: 0, busy: false, shellEnabled: false });
   }
-  passed(runtime + ' MCP discovery, face interaction and rejection of desktop-only input');
+  passed(runtime + ' MCP discovery, four room interactions and rejection of desktop-only input');
 
   await act('add_topic', { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' },
     { screen: 'POOL', cards: 1, badge: 'X' });
   await capture('03-pool');
+  await click('card_detail', { screen: 'CARD', cards: 1, badge: 'X' });
+  await capture('03a-card');
+  await click('card_close', { screen: 'POOL', cards: 1, selected: 0 });
   await click('trash', { trash: false, cards: 0 });
   await press('trash_view', { trash: true, cards: 1 });
   await click('restore', { trash: true, cards: 0 });
@@ -179,12 +267,78 @@ async function exercise(client, state, tag) {
   await act('save_draft', { title, body: second }, reopened);
   assert.ok(state.pages >= 2);
   const pages = state.pages;
+  await click('diff', { screen: 'DIFF', versions: 2, edition: 2 });
+  await capture('03b-diff');
+  if (visible('diff_next')) {
+    await click('diff_next', { screen: 'DIFF' });
+    await click('diff_prev', { screen: 'DIFF' });
+  }
+  await click('diff_close', reopened);
+  passed(runtime + ' full topic card and read-only comparison of adjacent drafts');
   await click('older', { versions: 2, edition: 1, pages: 1 });
+  assert.equal(visible('note'), false);
   await assert.rejects(client.command('save_draft', { title, body: 'Stale edit' }), /Research room action unavailable/);
+  await assert.rejects(client.command('instruct', { text: 'Stale instruction' }), /Research room action unavailable/);
   state = await client.state();
   expect({ versions: 2, edition: 1 });
   await click('newer', { edition: 2, page: 1, pages });
   await capture('04-draft');
+  await rejectDesktopActions('codex', 'discuss', 'folder');
+  await click('paper_tools', { screen: 'PAPER_TOOLS' });
+  await capture('04b-tools');
+  await rejectDesktopActions('tools_scan', 'export_zip');
+  for (const id of ['preflight', 'citations', 'check_library']) {
+    await click(id, { screen: 'REPORT' });
+    await capture('04c-' + id);
+    await click('report_close', { screen: 'PAPER_TOOLS' });
+  }
+  await click('desk', reopened);
+  passed(runtime + ' achievements and read-only paper checks');
+
+  await click('research_record', { screen: 'RESEARCH', versions: 2, edition: 2 });
+  await capture('04d-research-record');
+  for (const id of ['timeline', 'step_rules', 'proof_status', 'submissions']) {
+    await click(id, { screen: 'REPORT' });
+    await capture('04e-' + id);
+    await key('ESCAPE', { screen: 'RESEARCH', versions: 2, edition: 2 });
+  }
+
+  const assistantPages = [
+    ['prior', 'claims', 'venues', 'auditdesk'],
+    ['refdesk', 'leandesk', 'texdesk', 'lessonsdesk'],
+    ['preprints', 'letters', 'ideas', 'meetings'],
+    ['crosspaper', 'bibdesk', 'sources', 'revisiondesk'],
+  ];
+  function expectAssistantPage(page) {
+    const visibleHelpers = state.controls.map(item => item.id).filter(id => id.startsWith('helper_'));
+    assert.deepEqual(visibleHelpers.sort(), assistantPages[page].map(id => 'helper_' + id).sort(),
+      'Unexpected helpers on page ' + (page + 1));
+  }
+  await click('assistants', { screen: 'ASSISTANTS' });
+  await click('excerpt_index', { screen: 'REPORT' });
+  await key('ESCAPE', { screen: 'ASSISTANTS', versions: 2, edition: 2 });
+  for (const [page, helpers] of assistantPages.entries()) {
+    if (page > 0) await click('help_next', { screen: 'ASSISTANTS' });
+    expectAssistantPage(page);
+    await capture('04f-assistants-' + (page + 1));
+    for (const id of helpers) {
+      await click('helper_' + id, { screen: 'REPORT' });
+      await key('ESCAPE', { screen: 'ASSISTANTS', versions: 2, edition: 2 });
+      expectAssistantPage(page);
+      await rejectDesktopActions('edit_' + id);
+    }
+  }
+  for (let page = assistantPages.length - 2; page >= 0; page--) {
+    await click('help_prev', { screen: 'ASSISTANTS' });
+    expectAssistantPage(page);
+  }
+  await key('ESCAPE', { screen: 'RESEARCH', versions: 2, edition: 2 });
+  passed(runtime + ' all 16 assistant reports, page restoration and desktop-only edits');
+
+  await rejectDesktopActions('record_submission', 'target_rate');
+  await key('ESCAPE', reopened);
+  passed(runtime + ' research reports, desktop-only submission controls and return to the same draft');
+
   await click('reader', { screen: 'READER', readOffset: 0 });
   await key('DOWN', {});
   assert.ok(state.readOffset > 0);
@@ -201,13 +355,16 @@ async function exercise(client, state, tag) {
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
-  for (const id of ['identity', 'login', 'usage', 'collection', 'releases']) {
-    assert.ok(control(id).nativeOnly);
-    await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
-  }
+  await rejectDesktopActions('identity', 'login', 'usage', 'collection', 'releases', 'verify_codex');
+  await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
+  await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');
 
-  const events = (await client.tool('engine_events')).structuredContent.data;
+  const history = await client.tool('engine_events');
+  const events = history.structuredContent.data;
+  assert.equal(history._meta?.['com.xenoamess.cyan-potion/firstRetainedEvent'], undefined, 'MCP history was truncated');
+  assert.equal(events.length, transitions.filter(item => item.tag === tag).length, 'Missing or unexpected MCP events');
+  events.forEach((event, index) => assert.equal(event.sequence, index + 1, 'Gap in MCP history'));
   assert.deepEqual(events.filter(event => event.command === 'save_draft').map(event => event.arguments.body),
     [first, second]);
   for (const name of ['ui_click', 'ui_key', 'press', 'add_topic', 'instruct']) {

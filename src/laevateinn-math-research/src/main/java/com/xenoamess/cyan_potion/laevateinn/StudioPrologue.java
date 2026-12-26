@@ -15,6 +15,7 @@ final class StudioPrologue {
     private record Line(String speaker, String text) {}
     private record Question(String title, String question) {}
     private record Script(List<Line> lines, Question question) {}
+    private enum Trace { NONE, AT_JUNCTION, COMPLETE }
 
     private static final Color GOLD = new Color(0xffdd95);
     private static final Color PAPER = new Color(0xfff7e2);
@@ -45,6 +46,7 @@ final class StudioPrologue {
     }
 
     void explain() {
+        if (explaining || !last()) return;
         explaining = true;
         page = 0;
     }
@@ -69,7 +71,8 @@ final class StudioPrologue {
         }
         c.g.setPaint(new GradientPaint(320, 0, new Color(5, 28, 28, 144), 730, 0, new Color(5, 28, 28, 0)));
         c.g.fillRect(0, 0, 730, 900);
-        c.button("prologue_skip", explaining || last() ? "回研究室" : "跳过序章", 1252, 32, 146, 48, false, false);
+        // A second click lands below the room settings and achievement buttons.
+        c.button("prologue_skip", explaining || last() ? "回研究室  Esc" : "跳过序章  Esc", 1252, 152, 146, 48, false, false);
         chapter(c);
         dialogue(c);
     }
@@ -85,44 +88,51 @@ final class StudioPrologue {
 
         if (explaining || page >= TREE_APPEARS && !last()) {
             c.title(explaining ? script.question().title() : "纸角的小树", 82, 163, 37, PAPER);
-            tree(c, explaining ? page > 0 : page >= PATHS_APPEAR);
+            tree(c, trace());
             if (explaining && page >= 2) c.text("两路各长　2 条边", 382, 399, 22, PAPER);
-            if (explaining && last()) c.text("共同经过　0 条边", 382, 438, 22, PAPER);
+            if (explaining && last()) {
+                c.text("共用顶点　只有 O", 382, 438, 22, PAPER);
+                c.text("共同经过　0 条边", 382, 477, 22, PAPER);
+                c.text("你的边　AO、OB", 342, 539, 22, GOLD);
+                c.text("我的边　CO、OD", 342, 577, 22, MINT);
+            }
         } else {
             c.title("纸和笔都有", 81, 214, 62, PAPER);
             g.setFont(new Font("Serif", Font.ITALIC, 26));
             g.setColor(GOLD);
             g.drawString("Mathematical Days with Dr. Lævateinn", 85, 267);
-            if (last()) {
-                c.button("prologue_pool", "我先去选题", 86, 351, 222, 59, true, false);
-                c.button("prologue_explain", "听博士讲完", 328, 351, 222, 59, false, false);
-            }
+            if (page == 0) c.text("本地播放  ·  退出后可从「更多功能」重读序章", 86, 322, 19, PAPER);
         }
     }
 
+    private Trace trace() {
+        if (explaining) return page == 0 ? Trace.NONE : Trace.COMPLETE;
+        if (page < PATHS_APPEAR) return Trace.NONE;
+        return page == PATHS_APPEAR ? Trace.AT_JUNCTION : Trace.COMPLETE;
+    }
+
     /** The two paths also differ by line style. Their only common vertex is O. */
-    private static void tree(StudioCanvas c, boolean trace) {
+    private static void tree(StudioCanvas c, Trace trace) {
         Graphics2D g = (Graphics2D) c.g.create();
         try {
             g.setStroke(new BasicStroke(4, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-            g.setColor(trace ? GOLD : PAPER);
-            g.drawLine(211, 238, 211, 336);
-            g.drawLine(211, 336, 113, 336);
-            g.fillOval(204, 231, 14, 14);
-            g.fillOval(106, 329, 14, 14);
-            if (trace) {
+            boolean arrived = trace == Trace.COMPLETE;
+            g.setColor(arrived ? GOLD : PAPER);
+            branch(g, 113, 336);
+            if (!arrived) branch(g, 211, 434);
+            if (trace != Trace.NONE) g.setColor(GOLD);
+            branch(g, 211, 238);
+            if (trace != Trace.NONE) {
                 g.drawLine(384, 263, 423, 263);
-                c.text("A — O — B", 439, 271, 22, GOLD);
+                c.text(arrived ? "A — O — B" : "A — O", 439, 271, 22, GOLD);
                 g.setColor(MINT);
                 g.setStroke(new BasicStroke(4, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND,
                         1, new float[]{7, 9}, 0));
                 g.drawLine(384, 313, 423, 313);
-                c.text("C — O — D", 439, 321, 22, MINT);
+                c.text(arrived ? "C — O — D" : "C — O", 439, 321, 22, MINT);
             }
-            g.drawLine(211, 336, 309, 336);
-            g.drawLine(211, 336, 211, 434);
-            g.fillOval(302, 329, 14, 14);
-            g.fillOval(204, 427, 14, 14);
+            branch(g, 309, 336);
+            if (arrived) branch(g, 211, 434);
             g.setColor(PAPER);
             g.fillOval(193, 318, 36, 36);
             c.text("O", 202, 344, 22, INK);
@@ -135,16 +145,29 @@ final class StudioPrologue {
         }
     }
 
+    private static void branch(Graphics2D g, int x, int y) {
+        g.drawLine(211, 336, x, y);
+        g.fillOval(x - 7, y - 7, 14, 14);
+    }
+
     private void dialogue(StudioCanvas c) {
         var g = c.g;
         var line = lines().get(page);
         g.setPaint(new GradientPaint(0, 615, new Color(3, 22, 21, 0), 0, 754, new Color(3, 22, 21, 235)));
         g.fillRect(0, 615, 1440, 285);
         c.title(line.speaker(), 84, 759, 31, GOLD);
-        g.drawLine(211, 750, 1151, 750);
+        g.drawLine(211, 750, last() ? explaining ? 909 : 679 : 1151, 750);
         c.text("%02d  /  %02d".formatted(page + 1, lines().size()), 1202, 756, 19, GOLD);
         c.lines(line.text(), 85, 812, 1070, 27, 2, PAPER);
-        if (!last()) c.button("prologue_next", "下一句", 1198, 785, 161, 56, true, false);
-        else if (explaining) c.button("prologue_pool", "去选题", 1198, 785, 161, 56, true, false);
+        if (!last()) {
+            c.button("prologue_next", "下一句", 1198, 785, 161, 56, true, false);
+            c.text("空格或回车继续", 1216, 872, 18, PAPER);
+        } else {
+            // Both exits sit below the pool controls. A second click must not open the player's
+            // existing topic card, and the old next-caption target must not choose a branch.
+            if (!explaining) c.button("prologue_explain", "听博士讲完", 699, 724, 222, 50, false, false);
+            c.button("prologue_pool", explaining ? "去选题" : "我先去选题", 941, 724, 210, 50, true, false);
+            c.text("Esc 返回研究室", 1216, 872, 18, PAPER);
+        }
     }
 }

@@ -15,19 +15,35 @@ final class StudioPaperTools {
                 && s.paper.versions().get(s.edition - 1).number() == s.edition;
         boolean editable = saved && s.edition == s.paper.versions().size()
                 && s.kind == Notebook.Kind.NOTES && s.run != null;
+        boolean imported = s.kind == Notebook.Kind.IMPORTED;
+        boolean old = saved && s.edition < s.paper.versions().size();
         c.title("论文工具", 78, 159, 36, INK);
-        c.text(saved ? "第 " + s.edition + " 版" + (editable ? "   ·   本机草稿" : "   ·   只读")
-                : "未选中已保存版本", 254, 157, 18, GOLD);
+        if (saved) {
+            String status = imported ? "导入副本  ·  只读" : old ? "历史版本  ·  只读"
+                    : editable ? "本机草稿" : s.kind == Notebook.Kind.COMPLETED ? "已上架  ·  只读" : "只读";
+            c.text("第 " + s.edition + " 版   ·   " + status, 254, 157, 18, GOLD);
+            c.button("folder", imported ? "打开副本目录" : "打开论文目录", 646, 120, 184, 48, false, true);
+        } else {
+            c.text("未选中已保存版本", 254, 157, 18, GOLD);
+        }
         c.lines(s.paper == null ? "请先在书架选择论文。" : s.paper.title(), 81, 197, 740, 20, 1, INK);
 
         section(c, "稿件检查", 242);
         if (editable) {
-            entry(c, "preflight", "源码预检", "只读检查 TeX 源码，不编译稿件或运行命令。", 262, false);
-            entry(c, "citations", "引用索引", "整理本机引用位置与文献键，文献内容仍需核对。", 328, false);
+            entry(c, "preflight", "源码预检", "只读检查本版存档 main.tex，不编译，也不检查另存的「TeX 原稿」。", 262, false);
+            entry(c, "citations", "引用索引", "在本版源码中定位引文和文献键，不解析 PDF。", 328, false);
         } else {
             c.title("源码预检与引用索引", 85, 300, 23, MUTED);
-            c.text(!saved ? "保存第一份草稿后即可使用。" : "请切换到最新的可编辑研究笔记。",
-                    85, 345, 19, MUTED);
+            String hint;
+            if (!saved) hint = "保存第一份草稿后即可使用。";
+            else if (imported) hint = "本机只导入了 PDF，没有可供检查的 TeX 原稿。原文件仍在导入前的位置。";
+            else if (s.kind == Notebook.Kind.COMPLETED) hint = "上架论文仅供阅读。可打开论文目录查看原稿，或导出所选版本。";
+            else if (old && s.run != null) {
+                hint = "两项检查只适用于最新草稿。点「下一版」回到研究桌，切到第 "
+                        + s.paper.versions().size() + " 版后再打开工具。";
+            } else hint = "这篇笔记缺少研究记录。请打开论文目录核对稿件。";
+            if (old) c.button("newer", "下一版", 646, 264, 184, 48, false, false);
+            c.lines(hint, 85, 342, 740, 19, 2, MUTED);
         }
         section(c, "本机环境", 417);
         entry(c, "check_library", "检查论文库", "只读检查当前论文集合，保留原件。", 437, false);
@@ -35,7 +51,17 @@ final class StudioPaperTools {
 
         section(c, "资料导出", 592);
         if (saved) {
-            entry(c, "export_zip", "导出复现包", "将所选版本打包为 ZIP。原稿可能包含署名，请在确认前核对。", 619, true);
+            boolean pdf = s.paper.versions().get(s.edition - 1).pdf().isPresent();
+            String archive = String.format(java.util.Locale.ROOT, "editions/v%03d/", s.edition);
+            if (imported && !pdf) {
+                c.text("未找到导入的 PDF。请打开副本目录检查存档，暂时无法导出。", 85, 652, 19, MUTED);
+                c.text("请核对缺失的文件   " + archive + "main.pdf", 84, 710, 17, MUTED);
+            } else {
+                String contents = imported ? "仅打包本版 PDF 副本。"
+                        : pdf ? "默认打包源码和 PDF，可只选一项。" : "仅打包本版源码，不含 PDF。";
+                entry(c, "export_zip", "导出复现包", contents + "文件可能包含署名，请在确认前核对。", 619, true);
+                c.text("打开目录后查看本版存档   " + archive + (imported ? "main.pdf" : "main.tex"), 84, 710, 17, MUTED);
+            }
         } else {
             c.text("请先保存草稿或选择书架上的已有版本，再导出复现包。", 85, 652, 19, MUTED);
         }

@@ -32,7 +32,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, LIBRARY, DESK, SETTINGS, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, REPORT }
+    enum Screen { ROOM, POOL, LIBRARY, DESK, SETTINGS, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE }
     private final boolean nativeMode;
     private final StudioCanvas canvas = new StudioCanvas();
     private final Path home, profile;
@@ -51,12 +51,32 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     StudioReveal reveal;
     StudioDiff diff;
     int detailPage, reportPage;
-    String report = "";
+    int helperPage;
+    private Screen reportOrigin = Screen.PAPER_TOOLS;
+    String report = "", reportTitle = "本机检查";
     final StudioCareer career;
     private final StudioConsent consent;
     private final com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger ledger;
     boolean canSteer() { return canSteer && !steering; }
-    private int greeting;
+    private Supplier<StudioProposal> reviewDraft = () -> null;
+
+    boolean canAdopt() {
+        return screen == Screen.REPLY && worker == null && kind == Notebook.Kind.NOTES
+                && paper != null && edition == paper.versions().size() && reviewDraft.get() != null;
+    }
+
+    private final java.util.Map<String, Integer> touches = new java.util.HashMap<>();
+    final StudioRest rest = new StudioRest();
+    StudioRoomOptions options = new StudioRoomOptions();
+    int postPage, moment, lectureIndex;
+    List<String> letters = List.of();
+    private double affection;
+    private String activeHelper;
+    private String helperNote = "";
+    private String notePaper = "";
+    private int noteEdition;
+    boolean hasHelper() { return screen == Screen.REPORT && reportOrigin == Screen.ASSISTANTS && activeHelper != null
+            && kind == Notebook.Kind.NOTES && paper != null && edition == paper.versions().size() && worker == null; }
     private Screen returnTo = Screen.ROOM;
 
     Screen screen = Screen.ROOM;
@@ -72,7 +92,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     List<Paper> papers = List.of();
     List<Notebook.Kind> kinds = List.of();
     boolean trash;
-    int selected, shelf;
+    int selected, shelf, unavailable;
     Paper paper;
     ResearchRun run;
     Notebook.Kind kind;
@@ -94,6 +114,46 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         notebook = new Notebook(this.home, this.profile, collection);
         refresh();
         advisor = Advisor.withAccounts(this.home, this.profile);
+        boolean settingsOk = true;
+        try {
+            options = StudioRoomOptions.load(this.profile);
+        } catch (IOException invalid) {
+            settingsOk = false;
+        }
+        try {
+            updateCareer();
+        } catch (IOException invalid) {
+            settingsOk = false;
+        }
+        message = settingsOk ? welcome() : "部分日常设置或记录未能读取，研究笔记仍可打开。";
+    }
+
+    private long minute = Math.floorDiv(System.currentTimeMillis(), 60_000L);
+    private java.time.LocalDate lastWelcome;
+    private String lastGreeting;
+
+    private String welcome() {
+        var now = java.time.LocalDateTime.now();
+        String greeting = StudioHour.greeting(now, affection);
+        if (!options.greetingsAt(now.toLocalTime()) || rest.resting()
+                || now.toLocalDate().equals(lastWelcome) && greeting.equals(lastGreeting)) {
+            return "研究室已就绪。";
+        }
+        lastWelcome = now.toLocalDate();
+        lastGreeting = greeting;
+        return greeting;
+    }
+
+    void refreshClock(long currentMinute) {
+        if (currentMinute == minute) return;
+        minute = currentMinute;
+        if (screen == Screen.ROOM && message.equals(lastGreeting)) message = welcome();
+        if (screen == Screen.ROOM || screen == Screen.DAILY) revision++;
+    }
+
+    private void updateCareer() throws IOException {
+        career.refresh(notebook);
+        affection = career.affection();
     }
 
     private String setting(String key, String fallback) throws IOException {
@@ -109,33 +169,72 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void refresh() throws IOException {
         cards = notebook.topics().cards().reversed().stream().filter(c -> c.trashed() == trash).toList();
         selected = Math.clamp(selected, 0, Math.max(0, cards.size() - 1));
-        papers = notebook.store().list();
+        var readable = new java.util.ArrayList<Paper>();
         var labels = new java.util.ArrayList<Notebook.Kind>();
-        for (Paper book : papers) labels.add(notebook.kind(book.id()));
+        int skipped = 0;
+        for (Paper book : notebook.store().list()) {
+            try {
+                labels.add(notebook.kind(book.id()));
+                readable.add(book);
+            } catch (IOException unreadable) {
+                skipped++;
+            }
+        }
+        unavailable = skipped;
+        papers = List.copyOf(readable);
         kinds = List.copyOf(labels);
         shelf = Math.clamp(shelf, 0, Math.max(0, (papers.size() - 1) / 6));
     }
 
     private void open(Paper book, int version, int index) throws IOException {
         int v = version == 0 ? book.versions().size() : version;
-        var file = v == 0 ? null : notebook.store().pdf(book.id(), v).orElseThrow(IOException::new);
-        var preview = file == null ? null : PaperPdf.render(file, index, 1080);
-        int count = file == null ? 0 : PaperPdf.pageCount(file);
+        var preview = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null : PaperPdf.preview(
+                notebook.store().readPdf(book.id(), v, 32 * 1024 * 1024), index, 1080);
         var state = notebook.run(book.id()).orElse(null);
         var source = notebook.origin(book.id()).map(Card::question).orElse("");
         kind = notebook.kind(book.id());
+        if (!book.id().equals(notePaper) || noteEdition != v) helperNote = "";
         paper = book;
         run = state;
         page = index;
         readOffset = 0;
         edition = v;
-        pdf = preview;
-        pages = count;
+        pdf = preview == null ? null : preview.image();
+        pages = preview == null ? 0 : preview.pageCount();
         question = source;
         screen = Screen.DESK;
-        message = kind == Notebook.Kind.IMPORTED ? "这份 PDF 仅供阅读，原件保留在原处。"
+        message = kind == Notebook.Kind.IMPORTED && preview == null ? "此版缺少归档 PDF，请检查本机目录或重新导入。"
+                : kind == Notebook.Kind.IMPORTED ? "这份 PDF 仅供阅读，原件保留在原处。"
                 : v == 0 ? "先写下你确信的那一步吧。开题笔记保存在这篇论文自己的本地 Git 仓库。"
                 : "你可以翻页、看旧版，或在本机打开论文目录。";
+        if (preview != null) {
+            try {
+                StudioLibraryMark.save(profile, collection, book.id(), v, index);
+            } catch (IOException | SecurityException failure) {
+                message = "页面已打开，但未能保存阅读位置。请检查本机档案。";
+            }
+        }
+    }
+
+    private void lastPage() throws IOException {
+        try {
+            var mark = StudioLibraryMark.load(profile, collection).orElse(null);
+            if (mark != null) {
+                Paper marked = notebook.store().open(mark.paperId());
+                if (mark.edition() < 1 || mark.edition() > marked.versions().size()
+                        || marked.versions().get(mark.edition() - 1).pdf().isEmpty()) {
+                    throw new IOException("书签对应的版本或预览已不可用。");
+                }
+                open(marked, mark.edition(), mark.page());
+                return;
+            }
+        } catch (IOException | SecurityException failure) {
+            navigate(Screen.LIBRARY);
+            message = "找不到上次阅读的稿件、版本或页面，请从书架重新选择。";
+            return;
+        }
+        navigate(Screen.LIBRARY);
+        message = "还没有阅读记录，先从书架选一篇吧。";
     }
 
     private void navigate(Screen next) throws IOException {
@@ -146,6 +245,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         screen = next;
         message = switch (screen) {
             case PAPER_TOOLS, REPORT -> "本地检查只提示能发现的问题。还要复核数学内容。";
+            case RESEARCH -> "在这里回顾研究进展、核对证据和处理待决定的事项。";
+            case ASSISTANTS -> "左右翻页查看研究助手，按 Esc 回到研究记录。";
             case CAREER -> "这里的每一枚纪念章都有对应的研究记录。";
             case CARD -> "把已有结果和你打算证明的内容分开看。";
             case DIFF -> "这里对照两版归档稿源。";
@@ -153,9 +254,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case ACCOUNTS -> "优先级可拖拽调整。切换账号前先核对正在进行的工作。";
             case RESOURCES -> "这里显示的是本机实际读数。";
             case PROLOGUE -> "";
-            case ROOM -> "我们慢慢来。好问题值得在黑板上多留一会儿。";
+            case ROOM -> welcome();
+            case DAILY -> "今天要不要从桌角的一封信开始？";
+            case POST -> "这些话，等你有空的时候再看就好。";
+            case LECTURE -> "同一个问题，试着换一种讲法吧。";
             case POOL -> trash ? "丢弃的题目仍可放回思维池。" : "自己写的题目会收进琉璃卡。开题前，先读一读问题。";
-            case LIBRARY -> "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
+            case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请从论文工具检查论文库。"
+                    : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
             case DESK -> "每篇论文单独保存。博士的建议需要复核。";
             case SETTINGS -> "本地功能无需登录。使用 ChatGPT 方案可能消耗订阅用量或额度。";
@@ -165,8 +270,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Called on the game thread after Swing events or async requests. */
     public void tick() {
+        refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
+        if (rest.expire()) {
+            if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
+            revision++;
+        }
         if (reveal != null) {
             if (!reveal.active(System.nanoTime())) reveal = null;
             revision++;
@@ -268,6 +378,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         try {
             switch (command) {
                 case "ui_click" -> {
+                    if (local) accounts.cancelDrag();
                     String id = canvas.hit(args.get("x").intValue(), args.get("y").intValue());
                     if (!id.isEmpty()) press(id, local);
                 }
@@ -295,12 +406,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (key.equals("ESCAPE")) {
+            if (screen == Screen.POST || screen == Screen.LECTURE || screen == Screen.DAILY) {
+                navigate(screen == Screen.DAILY ? Screen.ROOM : Screen.DAILY);
+                return;
+            }
+            if (screen == Screen.ASSISTANTS) {
+                navigate(Screen.RESEARCH);
+                return;
+            }
             String close = switch (screen) {
                 case PROLOGUE -> "prologue_skip";
                 case CARD -> "card_close";
                 case DIFF -> "diff_close";
                 case REPORT -> "report_close";
-                case PAPER_TOOLS -> "desk";
+                case PAPER_TOOLS, RESEARCH -> "desk";
                 case GUIDE -> "more";
                 default -> "";
             };
@@ -334,6 +453,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case DIFF -> "diff_" + dir;
                 case CARD -> "card_" + dir;
                 case REPORT -> "report_" + dir;
+                case ASSISTANTS -> "help_" + dir;
+                case POST -> "post_" + dir;
                 default -> id;
             };
         }
@@ -362,7 +483,34 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "prologue_explain" -> prologue.explain();
             case "prologue_pool" -> { trash = false; navigate(Screen.POOL); }
             case "prologue_skip" -> navigate(Screen.ROOM);
-            case "career", "career_refresh" -> { career.refresh(notebook); navigate(Screen.CAREER); }
+            case "career", "career_refresh" -> { updateCareer(); navigate(Screen.CAREER); }
+            case "daily" -> navigate(Screen.DAILY);
+            case "post" -> {
+                letters = StudioPost.letters(profile, java.time.LocalDate.now(), affection);
+                postPage = 0;
+                navigate(Screen.POST);
+            }
+            case "post_next" -> postPage++;
+            case "post_prev" -> postPage--;
+            case "calendar" -> {
+                reportFromHere(StudioCalendar.report(profile, java.time.LocalDate.now()));
+                reportTitle = "研究日历";
+                message = "想添一条提醒的话，回到窗边点「编辑提醒」就好。";
+            }
+            case "moment" -> {
+                reportFromHere(StudioMoment.next(java.time.LocalDate.now(), moment++, affection));
+                reportTitle = "窗边书签";
+                message = "书页里还夹着几张。要不要再翻一张？";
+            }
+            case "lecture" -> navigate(Screen.LECTURE);
+            case "lecture_0", "lecture_1", "lecture_2", "lecture_3" -> {
+                lectureIndex = Integer.parseInt(id.substring("lecture_".length()));
+                reportFromHere(StudioLecture.page(lectureIndex));
+                reportTitle = "博士讲堂 · " + StudioLecture.title(lectureIndex);
+                message = "先看这两条路在哪里相遇，再想想它们有没有共用一条边。";
+            }
+            case "rest" -> message = rest.toggle();
+            case "last_page" -> lastPage();
             case "reveal_skip" -> reveal = null;
             case "card_detail" -> { detailPage = 0; navigate(Screen.CARD); }
             case "card_close" -> navigate(Screen.POOL);
@@ -375,10 +523,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 navigate(Screen.DIFF);
             }
             case "diff_close" -> { diff = null; navigate(Screen.DESK); }
-            case "paper_tools", "report_close" -> navigate(Screen.PAPER_TOOLS);
+            case "paper_tools" -> navigate(Screen.PAPER_TOOLS);
+            case "research_record" -> navigate(Screen.RESEARCH);
+            case "assistants" -> { helperPage = 0; navigate(Screen.ASSISTANTS); }
+            case "help_next" -> helperPage++;
+            case "help_prev" -> helperPage--;
+            case "report_close" -> navigate(reportOrigin);
             case "report_next" -> reportPage++;
             case "report_prev" -> reportPage--;
-            case "preflight", "citations", "check_library" -> inspect(id);
+            case "preflight", "citations", "check_library", "excerpt_index", "timeline", "step_rules", "proof_status", "submissions" -> inspect(id);
             case "room" -> navigate(Screen.ROOM);
             case "pool", "notebook" -> navigate(Screen.POOL);
             case "library", "books" -> navigate(Screen.LIBRARY);
@@ -389,11 +542,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "scroll_up" -> readOffset = Math.max(0, readOffset - StudioReader.STRIDE);
             case "reply" -> navigate(Screen.REPLY);
             case "back" -> navigate(returnTo);
-            case "face" -> message = switch (greeting++ % 3) {
-                case 0 -> "哎，眼镜要歪啦。你是不是也看出这棵树少了一条边？";
-                case 1 -> "嗯？先别擦黑板。我想再想想，那个等号真的成立吗？";
-                default -> "你看，银杏叶又落了一片。正好拿来当书签。";
-            };
+            case "face", "clip", "greenbook", "bookmark" -> {
+                if (options.touch() && !rest.resting()) {
+                    int count = touches.getOrDefault(id, 0);
+                    message = StudioTouch.line(id, affection, count);
+                    touches.put(id, count + 1);
+                }
+            }
             case "trash_view" -> { trash = !trash; selected = 0; navigate(Screen.POOL); }
             case "trash", "restore" -> {
                 String cardId = cards.get(selected).id();
@@ -426,6 +581,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "pause", "resume" -> checkpoint(id.equals("pause") ? run.pause() : run.resume());
             case "model", "effort" -> selectModel(id.equals("model"));
             default -> {
+                if (id.startsWith("helper_")) {
+                    inspect(id);
+                    return;
+                }
                 if (!id.startsWith("book_")) throw new IllegalArgumentException();
                 open(papers.get(Integer.parseInt(id.substring(5))), 0, 0);
             }
@@ -442,34 +601,53 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void save(String title, String text) throws IOException {
         if (screen != Screen.DESK || edition != paper.versions().size()) throw new IllegalStateException();
-        var saved = notebook.saveDraft(paper.id(), title.strip(), text);
+        var saved = notebook.saveDraft(paper.id(), edition, title.strip(), text);
         refresh();
         open(saved, 0, 0);
         message = "已保存英文笔记、排版源文件与纯文本预览。尚未编译 TeX 或核验证明。";
     }
 
-    private void checkpoint(ResearchRun next) throws IOException {
+    void checkpoint(ResearchRun next) throws IOException {
         notebook.saveRun(paper.id(), next);
         run = next;
+        if (next.status() == ResearchRun.Status.SHELVED) {
+            kind = notebook.kind(paper.id());
+            refresh();
+            updateCareer();
+        }
         message = "已保存本次研究记录。";
     }
 
     private void instruct(String text) throws IOException {
-        if (screen != Screen.DESK || run == null) throw new IllegalStateException();
+        if (screen != Screen.DESK || paper == null || kind != Notebook.Kind.NOTES || run == null
+                || edition != paper.versions().size() || edition != notebook.store().open(paper.id()).versions().size()) {
+            throw new IllegalStateException();
+        }
         checkpoint(run.instruct(UUID.randomUUID().toString(), text));
         message = "插话已记在本篇研究记录里，不会自动发送。";
     }
 
     private void selectModel(boolean change) {
-        var models = advisor.listModels();
-        var current = models.stream().filter(m -> m.slug().equals(advisor.model())).findFirst().orElse(null);
-        var next = change || current == null ? models.get((models.indexOf(current) + 1) % models.size()) : current;
+        var choice = chooseModel(advisor.listModels(), advisor.model(), advisor.effort(), change);
+        advisor.select(choice.slug(), choice.effort());
+        message = "已选择 " + choice.slug() + " · " + choice.effort() + "，以实际请求结果为准。";
+    }
+
+    record ModelChoice(String slug, String effort) {}
+
+    static ModelChoice chooseModel(
+            List<com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model> models,
+            String slug, String currentEffort, boolean change) {
+        if (models.isEmpty()) throw new IllegalArgumentException("模型目录为空，请刷新后选择模型。");
+        // The preference label or a model removed during refresh may have no catalog entry.
+        var current = models.stream().filter(m -> m.slug().equals(slug)).findFirst().orElse(null);
+        var next = current == null ? models.getFirst()
+                : change ? models.get((models.indexOf(current) + 1) % models.size()) : current;
         var efforts = next.efforts();
         if (efforts.isEmpty()) efforts = List.of("xhigh", "high", "medium", "low");
         String effort = change ? (efforts.contains("xhigh") ? "xhigh" : efforts.getFirst())
-                : efforts.get((efforts.indexOf(advisor.effort()) + 1) % efforts.size());
-        advisor.select(next.slug(), effort);
-        message = "已选择 " + next.slug() + " · " + effort + "，以实际请求结果为准。";
+                : efforts.get((efforts.indexOf(currentEffort) + 1) % efforts.size());
+        return new ModelChoice(next.slug(), effort);
     }
 
     @FunctionalInterface interface Edit { void accept(String value) throws IOException; }
@@ -477,9 +655,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     void edit(String title, String initial, Edit edit) {
         var origin = screen;
         var book = paper;
+        var originalNotebook = notebook;
+        int originalEdition = edition;
         editor.request(title, initial, value -> {
             try {
-                if (origin != screen || paper != book) throw new IllegalStateException();
+                if (origin != screen || paper != book || notebook != originalNotebook || edition != originalEdition) {
+                    throw new IllegalStateException();
+                }
                 edit.accept(value);
             } catch (IOException | RuntimeException error) {
                 message = "本次输入未能处理，请核对格式、重复项和本地文件。";
@@ -489,6 +671,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void external(String id) throws IOException {
+        if (id.startsWith("edit_")) {
+            editAssistant(id.substring(5));
+            return;
+        }
         if (id.startsWith("account_")) {
             accounts.press(this, id);
             return;
@@ -503,6 +689,43 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
                 progress = "正在取消…";
             }
+            case "review_draft" -> {
+                if (!canAdopt()) throw new IllegalStateException();
+                StudioProposal proposal = reviewDraft.get();
+                edit("核对英文草稿  ·  首行标题，其余为正文  ·  确认后保存为本篇新版本", proposal.template(), form -> {
+                    if (!canAdopt() || reviewDraft.get() != proposal) {
+                        message = "回信或当前稿件已变化，请重新核对。";
+                        return;
+                    }
+                    Paper saved;
+                    try {
+                        saved = proposal.save(notebook, form);
+                    } catch (IOException failed) {
+                        message = "未确认保存成功，请核对英文标题、正文、最新稿件和研究记录。";
+                        return;
+                    }
+                    reviewDraft = () -> null;
+                    try {
+                        refresh();
+                        open(saved, 0, 0);
+                        message = "已将核对后的英文草稿保存为新版本。研究阶段未变，证明和引用仍需验证。";
+                    } catch (IOException failed) {
+                        message = "新稿已保存，请从书架重新打开本篇。";
+                    }
+                });
+            }
+            case "target_rate", "manual_review", "record_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
+            case "legacy_preview" -> migration();
+            case "room_options" -> edit("日常设置  ·  仅保存在本机", options.template(), value -> {
+                options = StudioRoomOptions.save(profile, value);
+                message = "研究室已按你的习惯调整。";
+            });
+            case "calendar_edit" -> {
+                var date = java.time.LocalDate.now();
+                edit("研究日历  ·  仅保存在本机", StudioCalendar.template(profile, date), value ->
+                        message = StudioCalendar.save(profile, java.time.LocalDate.now(), value));
+            }
+            case "excerpt" -> prepareExcerpt();
             case "export_zip" -> StudioExport.request(this);
             case "tools_scan" -> inspect(id);
             case "weights" -> {
@@ -544,6 +767,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         replacement.store().list();
                         store("collection", path.toString());
                         collection = path;
+                        helperNote = "";
                         notebook = replacement;
                         paper = null;
                         run = null;
@@ -596,7 +820,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     value -> ask(false, value, false));
             case "verify_codex" -> {
                 if (!codex.installed()) {
-                    message = "尚未安装。请在游戏目录运行 python tools/install_codex.py。";
+                    message = "尚未安装。请在游戏目录运行 python -I -B tools/install_codex.py。";
                     return;
                 }
                 async("正在核对 Codex 文件与只读配置", () -> {
@@ -613,15 +837,30 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 boolean embedded = id.equals("codex");
                 if (embedded && !codex.installed()) {
                     navigate(Screen.SETTINGS);
-                    message = "请先运行 python tools/install_codex.py，再点「检查 Codex」。";
+                    message = "请先运行 python -I -B tools/install_codex.py，再点「检查 Codex」。";
                     return;
                 }
                 if (embedded && unresolved()) return;
-                String draft = notebook.draft(paper.id()).map(d -> d.title() + "\n" + d.body()).orElse("");
+                if (!currentDiscussion()) return;
+                var snapshot = notebook.draft(paper.id());
+                if (!snapshot.equals(notebook.draft(paper.id(), edition))) {
+                    message = "预览期间稿件已变化，请重开论文并重新核对。";
+                    return;
+                }
+                String draft = snapshot.map(d -> d.title() + "\n" + d.body()).orElse("");
                 String notes = String.join("\n", run.instructions().stream().map(ResearchRun.Instruction::text).toList());
                 consent.request(this, paper.id(), embedded ? "Codex 只读讨论  ·  发送框内内容和公共规范至 ChatGPT，保留本机会话，不检索"
                                 : "发送框内内容和本步公共规范至 ChatGPT  ·  开题会联网检索，确认前可删改",
-                        paper.title() + "\n" + question + "\n" + notes + "\n" + draft, value -> ask(true, value, embedded));
+                        paper.title() + "\n" + question + "\n" + (run.step() == 3 ? "优化目标 " + StudioGoal.target(profile, paper.id())
+                                + "%，只作参考，主线充分时停下。\n" : "") + notes + "\n" + draft + selectedExcerpt(), value -> {
+                            if (!currentDiscussion()) return;
+                            if (!snapshot.equals(notebook.draft(paper.id()))) {
+                                message = "稿件已被替换，未发送。请重开论文并重新核对。";
+                                return;
+                            }
+                            helperNote = "";
+                            ask(true, value, embedded);
+                        });
             }
             default -> {
                 if (!id.startsWith("draw_")) throw new IllegalArgumentException();
@@ -647,7 +886,114 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         return true;
     }
 
+    void reportFromHere(String result) {
+        reportOrigin = screen;
+        activeHelper = null;
+        reportTitle = "本机检查";
+        report = result;
+        reportPage = 0;
+        screen = Screen.REPORT;
+        message = "这是本机报告。尚需核对内容和依据。";
+    }
+
+    // Check the disk at both the preview and confirmation boundaries. Another game window may have saved.
+    boolean currentDiscussion() throws IOException {
+        if (screen == Screen.DESK && kind == Notebook.Kind.NOTES && paper != null && run != null
+                && run.status() == ResearchRun.Status.READY && edition == paper.versions().size()
+                && paper.equals(notebook.store().open(paper.id()))
+                && notebook.run(paper.id()).filter(run::equals).isPresent()) return true;
+        message = "稿件或研究记录已变化，未发送。请重开论文并重新核对。";
+        return false;
+    }
+
+    private String selectedExcerpt() {
+        if (helperNote.isEmpty() || !paper.id().equals(notePaper) || noteEdition != edition) return "";
+        return "\n\n【本轮手选的本机资料，仅作参考】\n" + helperNote;
+    }
+
+    private void prepareExcerpt() {
+        if (!hasHelper()) throw new IllegalStateException();
+        var source = notebook;
+        var selected = paper;
+        var key = activeHelper;
+        int version = edition;
+        async("正在核对可摘录的本机资料…", () -> {
+            String candidate;
+            try {
+                candidate = StudioAssistantActions.excerpt(key, source, selected.id(), version, home, profile);
+            } catch (IOException rejected) {
+                return () -> message = "无法摘录。请核对当前版本、敏感字段和授权范围。";
+            }
+            return () -> {
+                if (!hasHelper() || source != notebook || selected != paper || version != edition
+                        || !key.equals(activeHelper)) return;
+                if (candidate.isBlank()) {
+                    message = "本版还没有适合分享的摘录。";
+                    return;
+                }
+                edit("替换下一次本篇讨论的摘录  ·  请先去除隐私。此处仅暂存，发送前另行确认", candidate, text -> {
+                    String checked = StudioAssistantActions.checkedExcerpt(text);
+                    helperNote = checked.isBlank() ? "" : StudioAssistantActions.title(key) + "\n" + checked;
+                    notePaper = selected.id();
+                    noteEdition = version;
+                    message = helperNote.isEmpty() ? "已清除摘录。" : "已暂存。回研究桌讨论时可再次删改。";
+                });
+            };
+        });
+    }
+
+    private void editAssistant(String key) {
+        var source = notebook;
+        var selectedBook = paper;
+        int version = edition;
+        Supplier<Boolean> visible = () -> screen == Screen.ASSISTANTS && source == notebook
+                && selectedBook == paper && version == edition;
+        String label = switch (key) {
+            case "auditdesk" -> "登记审稿  ·  确认后用本机公共 Python 评分器复算，最多约 30 秒";
+            case "crosspaper" -> "跨文检索  ·  仅在本机查询";
+            case "preprints" -> "预印本准备  ·  仅保存本机草稿，不上传，请勿填入令牌";
+            default -> "研究助手  ·  第 " + version + " 版  ·  请核对表单，确认后在本机处理";
+        };
+        async("正在读取本机记录…", () -> {
+            String form = StudioAssistantActions.template(key, source, selectedBook.id(), version, home, profile);
+            return () -> {
+                if (!visible.get()) return;
+                edit(label, form, input -> {
+                    if (!visible.get()) throw new IllegalStateException();
+                    async("正在处理本机表单…", () -> {
+                        String result = StudioAssistantActions.save(key, source, selectedBook.id(), version, home, profile, input);
+                        return () -> {
+                            if (visible.get()) {
+                                reportFromHere(result);
+                                activeHelper = key;
+                            }
+                            else message = "已处理原稿件的本机表单，请回到对应版本查看结果。";
+                        };
+                    });
+                });
+            };
+        });
+    }
+
+    private void migration() {
+        edit("旧项目预检  ·  填写绝对路径，只读检查本机目录", "", value -> {
+            Path workspace = Path.of(value.strip());
+            if (!workspace.isAbsolute() || !Files.isDirectory(workspace)) throw new IllegalArgumentException();
+            var target = collection;
+            async("正在核对旧项目的稿件清单…", () -> {
+                String summary = StudioMigration.report(workspace, target);
+                return () -> {
+                    if (screen == Screen.SETTINGS && target.equals(collection)) reportFromHere(summary);
+                };
+            });
+        });
+    }
+
     private void inspect(String id) throws IOException {
+        Screen origin = screen;
+        var journal = run;
+        var source = notebook;
+        var preference = lean;
         var selectedBook = paper;
         var shelfStore = notebook.store();
         var shelfRoot = collection;
@@ -658,17 +1004,24 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "citations" -> StudioChecks.citations(shelfStore.readVersion(selectedBook.id(), version));
                 case "check_library" -> StudioChecks.library(shelfRoot);
                 case "tools_scan" -> StudioChecks.tools(shelfRoot);
-                default -> throw new IllegalArgumentException();
+                case "excerpt_index" -> StudioAssistantUsage.report(source, selectedBook.id(), version, home, profile);
+                case "timeline" -> StudioTimeline.report(journal) + "\n\n" + StudioStepChecklist.report(journal);
+                case "step_rules" -> StudioRules.report(home, journal.step());
+                case "proof_status" -> StudioLean.report(source, selectedBook.id(), preference);
+                case "submissions" -> StudioSubmissions.report(profile, selectedBook.id());
+                default -> StudioAssistantActions.report(id.substring("helper_".length()), source, selectedBook.id(), version, home, profile);
             };
             return () -> {
-                if (paper != selectedBook || edition != version || screen != Screen.PAPER_TOOLS) {
+                if (paper != selectedBook || edition != version || screen != origin || notebook != source || run != journal) {
                     message = "已离开本版工具页，未在其他稿件上显示报告。";
                     return;
                 }
-                report = result;
-                reportPage = 0;
-                screen = Screen.REPORT;
-                message = "检查报告仅供本机参考，未运行稿件或上传。";
+                reportFromHere(result);
+                if (id.equals("excerpt_index")) reportTitle = "摘录索引";
+                if (id.startsWith("helper_")) {
+                    activeHelper = id.substring(7);
+                    reportTitle = StudioAssistantActions.title(activeHelper);
+                }
             };
         });
     }
@@ -709,6 +1062,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void ask(boolean paperTask, String content, boolean embedded) throws IOException {
         int step = paperTask ? run.step() : -1;
+        Notebook sourceNotebook = notebook;
+        Paper sourcePaper = paper;
+        ResearchRun sourceRun = run;
+        boolean editable = paperTask && kind == Notebook.Kind.NOTES && edition == paper.versions().size();
+        StudioProposal base = editable ? StudioProposal.bind(sourceNotebook, sourcePaper, sourceRun, "") : null;
+        reviewDraft = () -> null;
         reply = "";
         replyPage = 0;
         navigate(Screen.REPLY);
@@ -737,6 +1096,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             } else result = paperTask ? advisor.research(owner, step, content, delta) : advisor.chat(owner, content, delta);
             return () -> {
                 reply = result;
+                if (base != null && !result.isBlank()) {
+                    StudioProposal proposal = base.withReply(result);
+                    reviewDraft = () -> notebook == sourceNotebook && sourcePaper.equals(paper)
+                            && sourceRun.equals(run) && result.equals(reply) ? proposal : null;
+                }
                 message = "本轮回复已收齐，尚未验证。请在下一次对话前保存所需内容。";
             };
         });
@@ -772,6 +1136,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     void async(String status, Job job) {
         if (worker != null) throw new IllegalStateException();
+        accounts.cancelDrag();
         revision++;
         int ticket = ++task;
         steering = false;
@@ -783,7 +1148,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 result = () -> message = "请求已中止。";
-            } catch (Advisor.Notice safe) {
+            } catch (Advisor.Notice | ResearchAgent.Notice safe) {
                 result = () -> message = safe.getMessage();
             } catch (IOException | RuntimeException error) {
                 result = () -> message = "未取得完整结果，请核对授权、模型、规范和网络。已显示的片段仅供参考。";

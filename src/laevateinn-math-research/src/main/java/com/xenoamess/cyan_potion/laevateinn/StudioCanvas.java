@@ -51,9 +51,27 @@ final class StudioCanvas {
     }
 
     void text(String text, int x, int y, int size, Color color) {
-        g.setFont(sans.deriveFont((float) size));
+        Font font = sans.deriveFont((float) size);
+        // The four-leaf tree lesson uses ceiling brackets missing from some Chinese fonts.
+        g.setFont(font);
         g.setColor(color);
-        g.drawString(text, x, y);
+        int missing = font.canDisplayUpTo(text);
+        if (missing < 0) {
+            g.drawString(text, x, y);
+            return;
+        }
+        var fallback = new Font(Font.DIALOG, Font.PLAIN, size);
+        var line = new java.text.AttributedString(text);
+        line.addAttribute(java.awt.font.TextAttribute.FONT, font);
+        for (int i = missing; i < text.length();) {
+            int cp = text.codePointAt(i);
+            int next = i + Character.charCount(cp);
+            if (!font.canDisplay(cp) && fallback.canDisplay(cp)) {
+                line.addAttribute(java.awt.font.TextAttribute.FONT, fallback, i, next);
+            }
+            i = next;
+        }
+        g.drawString(line.getIterator(), x, y);
     }
 
     void title(String text, int x, int y, int size, Color color) {
@@ -135,6 +153,7 @@ final class StudioCanvas {
     }
 
     private void room(ResearchSession s) {
+        if (s.options.lighting()) StudioLight.paint(g, java.time.LocalTime.now().getHour());
         title("与莱雯婷博士一起的", 88, 155, 30, GOLD);
         title("快乐数学研究时光", 82, 234, 62, PAPER);
         g.setFont(new Font("Serif", Font.ITALIC, 25));
@@ -146,13 +165,40 @@ final class StudioCanvas {
         button("library", "翻开论文书架", 342, 356, 209, 58, false, false);
         button("settings", "研究设置", 1256, 28, 144, 46, false, false);
         button("career", "研究成就", 1256, 88, 144, 46, false, false);
-        if (s.paper != null) button("desk", "回到研究桌", 86, 430, 236, 48, false, false);
-        button("more", "更多功能", s.paper == null ? 86 : 342, 430, s.paper == null ? 465 : 209, 48, false, false);
-        area("books", 116, 627, 255, 112, false);
-        area("notebook", 825, 713, 405, 35, false);
-        area("face", 886, 228, 237, 184, false);
-        if (hover.equals("face")) title("？", 1178, 247, 55, PAPER);
-        if (hover.equals("books")) title("翻开书架", 150, 610, 26, PAPER);
+        button("daily", "窗边日常", 86, 430, 236, 48, false, false);
+        button("last_page", "接着上次读", 342, 430, 209, 48, false, false);
+        if (s.paper != null) button("desk", "回到研究桌", 86, 494, 236, 48, false, false);
+        button("more", "更多功能", s.paper == null ? 86 : 342, 494, s.paper == null ? 465 : 209, 48, false, false);
+        area("books", 120, 699, 211, 60, false);
+        area("notebook", 825, 713, 382, 47, false);
+        if (s.options.touch() && !s.rest.resting()) {
+            area("face", 886, 228, 237, 184, false);
+            area("clip", 1045, 130, 97, 62, false);
+            area("greenbook", 164, 612, 182, 79, false);
+            area("bookmark", 1214, 728, 73, 33, false);
+            // The folded paper wraps the edge of the open notebook, above the dialogue strip.
+            g.setColor(new Color(0x92332b));
+            g.fillPolygon(new int[]{1223, 1278, 1275, 1248, 1225}, new int[]{733, 735, 760, 752, 759}, 5);
+            g.setColor(GOLD);
+            g.drawLine(1226, 737, 1275, 739);
+            g.fillPolygon(new int[]{1245, 1250, 1255, 1250}, new int[]{745, 740, 745, 750}, 4);
+            switch (hover) {
+                case "face" -> title("？", 1178, 247, 55, PAPER);
+                case "clip" -> hint("双环发夹", 1148, 157);
+                case "greenbook" -> hint("绿皮誊本", 175, 565);
+                case "bookmark" -> hint("折角书签", 1190, 674);
+                default -> { }
+            }
+        }
+        if (hover.equals("books")) hint("翻开书架", 151, 565);
+    }
+
+    private void hint(String name, int x, int y) {
+        g.setColor(INK);
+        g.fillRoundRect(x, y, 122, 39, 12, 12);
+        g.setColor(GOLD);
+        g.drawRoundRect(x, y, 122, 39, 12, 12);
+        text(name, x + 19, y + 27, 21, PAPER);
     }
 
     private void interior(ResearchSession s) {
@@ -182,6 +228,12 @@ final class StudioCanvas {
             case DESK -> StudioDesk.paint(this, s);
             case READER -> StudioReader.paint(this, s);
             case MORE -> StudioMenu.paint(this, s);
+            case DAILY -> StudioClockwork.paint(this, s);
+            case POST -> {
+                StudioLetterReader.paint(this, s.letters, s.postPage);
+                button("daily", "窗边日常", 674, 117, 164, 42, false, false);
+            }
+            case LECTURE -> StudioClockwork.lecture(this);
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
             case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page());
@@ -190,6 +242,8 @@ final class StudioCanvas {
             case SETTINGS -> settings(s);
             case CAREER -> s.career.paint(this);
             case PAPER_TOOLS -> StudioPaperTools.paint(this, s);
+            case RESEARCH -> StudioResearch.paint(this, s);
+            case ASSISTANTS -> StudioAssistants.paint(this, s, s.helperPage);
             case REPLY, REPORT -> reply(s);
             default -> throw new IllegalStateException();
         }
@@ -203,8 +257,18 @@ final class StudioCanvas {
         if (ready) {
             button("identity", "我的身份卡", 80, 223, 178, 45, true, true);
             button("collection", "切换论文目录", 277, 223, 192, 45, false, true);
+            button("legacy_preview", "旧项目预检", 489, 223, 176, 45, false, true);
         }
-        lines(s.collection.toString(), 82, 298, 720, 17, 1, INK);
+        String path = s.collection.toString();
+        var metrics = g.getFontMetrics(sans.deriveFont(17f));
+        if (metrics.stringWidth(path) > 706) {
+            int end = path.length();
+            while (end > 0 && metrics.stringWidth(path.substring(end)) < 650) {
+                end = path.offsetByCodePoints(end, -1);
+            }
+            path = "…" + path.substring(end);
+        }
+        lines(path, 82, 298, 720, 17, 1, INK);
         text("02    /    新论文的 Lean 版本", 80, 342, 19, HONEY);
         var release = s.releases.latestStable();
         String label = s.lean.version().equals("stable") ? "最新正式版 · " + release.orElse("待联网核对")
@@ -239,11 +303,14 @@ final class StudioCanvas {
 
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
-        title(report ? "本机检查" : "博士的回信", 78, 156, 32, INK);
+        title(report ? s.reportTitle : "博士的回信", 78, 156, 32, INK);
+        if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
         button(report ? "report_close" : "back", "收起", 680, 122, 137, 42, false, false);
+        if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);
         String content = report ? s.report : s.reply;
         if (content.isBlank()) content = report ? "还没有检查结果。" : "稍等，我再想一想……";
-        var rows = wrap(content, 727, 20, 20000);
+        int fontSize = report ? 19 : 20;
+        var rows = wrap(content, report ? 752 : 727, fontSize, 20000);
         int pages = Math.ceilDiv(rows.size(), 16);
         int page = Math.clamp(report ? s.reportPage : s.replyPage, 0, pages - 1);
         if (report) {
@@ -254,7 +321,7 @@ final class StudioCanvas {
         }
         int start = page * 16;
         for (int i = start; i < Math.min(start + 16, rows.size()); i++)
-            text(rows.get(i), 80, 201 + (i - start) * 28, 20, INK);
+            text(rows.get(i), 80, 201 + (i - start) * 28, fontSize, INK);
         text((page + 1) + "  /  " + pages, 415, 691, 18, HONEY);
         if (page > 0) button(report ? "report_prev" : "previous", "上一页", 80, 659, 155, 45, false, false);
         if (page + 1 < pages) button(report ? "report_next" : "next", "下一页", 661, 659, 155, 45, false, false);

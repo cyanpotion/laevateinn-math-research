@@ -1,6 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -13,6 +18,7 @@ import java.nio.file.Path;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioReaderTest {
@@ -86,6 +92,138 @@ final class StudioReaderTest {
         }
     }
 
+    @Test void scaledPagesKeepBothOuterPixelCentersAtTopAndBottom() throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            session.pdf = new BufferedImage(3241, 2239, BufferedImage.TYPE_BYTE_GRAY);
+            session.pdf.setRGB(0, 0, Color.WHITE.getRGB());
+            session.pdf.setRGB(3240, 2238, Color.WHITE.getRGB());
+            session.pages = 3;
+            session.page = 1;
+            session.edition = 1;
+            paint(canvas, session);
+            // Java2D's bilinear sampler can round a white border down by a few levels.
+            assertTrue((canvas.frame.getRGB(180, 109) & 255) >= 250);
+            session.readOffset = StudioReader.maxOffset(session.pdf);
+            assertEquals(Set.of("reader_close", "scroll_up", "previous", "next"), paint(canvas, session));
+            assertTrue((canvas.frame.getRGB(1259, 728) & 255) >= 250);
+        }
+    }
+
+    @Test void progressTracksTheDisplayedPageAndOnlyShowsTheEndAtTheLastRow() {
+        var tall = new BufferedImage(5, 100_000, BufferedImage.TYPE_BYTE_GRAY);
+        int limit = StudioReader.maxOffset(tall);
+        assertEquals(99_380, limit);
+        assertEquals("页首", StudioReader.position(-1, limit));
+        assertEquals("本页 50%", StudioReader.position(limit / 2, limit));
+        assertEquals("本页 99%", StudioReader.position(limit - 1, limit));
+        assertEquals("页底", StudioReader.position(limit, limit));
+        assertEquals("整页可见", StudioReader.position(limit, 0));
+    }
+
+    @Test void readingModeCanLocateThePaperAndReviewThePreviousEditionWithoutExposingTheFolderToMcp()
+            throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            press(session, "pool");
+            session.execute("add_topic", JSON.createObjectNode().put("title", "路径上的边数与顶点数".repeat(4))
+                    .put("question", "How many edges does a path have?"));
+            press(session, "start");
+            for (String body : new String[]{"Count the vertices.", "Count consecutive pairs."}) {
+                session.execute("save_draft", JSON.createObjectNode().put("title", "Paths").put("body", body));
+            }
+            press(session, "reader_page");
+            assertEquals("READER", session.state().path("screen").asText());
+            var canvas = new StudioCanvas();
+            var latest = paint(canvas, session);
+            assertTrue(latest.containsAll(Set.of("folder", "older", "diff")));
+            assertFalse(latest.contains("newer"));
+            assertArrayEquals(session.pdf.getRGB(0, 0, 1080, 620, null, 0, 1080),
+                    canvas.frame.getRGB(180, 109, 1080, 620, null, 0, 1080));
+            var folder = canvas.find("folder");
+            assertThrows(IllegalArgumentException.class, () -> press(session, "folder"));
+            assertThrows(IllegalArgumentException.class, () -> session.execute("ui_click", JSON.createObjectNode()
+                    .put("x", folder.x() + folder.w() / 2).put("y", folder.y() + folder.h() / 2)));
+            press(session, "scroll_down");
+            press(session, "older");
+            assertEquals("DESK", session.state().path("screen").asText());
+            assertEquals(1, session.edition);
+            assertEquals(0, session.readOffset);
+            press(session, "reader");
+            var historical = paint(canvas, session);
+            assertTrue(historical.containsAll(Set.of("folder", "newer")));
+            assertFalse(historical.contains("older"));
+            assertFalse(historical.contains("diff"));
+            press(session, "newer");
+            press(session, "reader");
+            press(session, "diff");
+            assertEquals("DIFF", session.state().path("screen").asText());
+            assertEquals(2, session.edition);
+        }
+    }
+
+    @Test void scannedImportReachesItsActualLastPageWithoutTextOrAnExtraStep() throws IOException {
+        Path scan = home.resolve("scan.pdf");
+        try (var document = new PDDocument()) {
+            for (var ink : new Color[]{Color.RED, Color.BLUE}) {
+                var page = new PDPage(new PDRectangle(360, 180));
+                document.addPage(page);
+                var pixels = new BufferedImage(16, 8, BufferedImage.TYPE_INT_RGB);
+                for (int x = 0; x < 16; x++) for (int y = 0; y < 8; y++) pixels.setRGB(x, y, ink.getRGB());
+                try (var content = new PDPageContentStream(document, page)) {
+                    content.drawImage(LosslessFactory.createFromImage(document, pixels), 0, 0, 360, 180);
+                }
+            }
+            document.save(scan.toFile());
+        }
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            session.notebook.importPdf(scan);
+            Files.delete(scan);
+            for (String action : new String[]{"library", "book_0", "reader"}) press(session, action);
+            var canvas = new StudioCanvas();
+            assertEquals(Set.of("reader_close", "folder", "next"), paint(canvas, session));
+            assertEquals(Color.RED.getRGB(), canvas.frame.getRGB(720, 419));
+            press(session, "next");
+            assertEquals(2, session.state().path("page").asInt());
+            assertEquals(2, session.state().path("pages").asInt());
+            assertEquals(Set.of("reader_close", "folder", "previous"), paint(canvas, session));
+            assertEquals(Color.BLUE.getRGB(), canvas.frame.getRGB(720, 419));
+            assertThrows(IllegalArgumentException.class, () -> press(session, "next"));
+            assertEquals(2, session.state().path("page").asInt());
+        }
+    }
+
+    @Test void longTitleLeavesThePageUntouchedAndSourceOnlyNeighboursOpenAtTheDesk() throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var store = session.notebook.store();
+            store.create("synthetic", ("路径 A" + "\u0302".repeat(80) + " 连接\n").repeat(8));
+            store.saveDraft("synthetic", "first source", null);
+            store.saveDraft("synthetic", "second source", PaperPdf.draft("Paths", "Count the edges."));
+            store.saveDraft("synthetic", "third source", null);
+            for (String action : new String[]{"library", "book_0", "older", "reader"}) press(session, action);
+            var canvas = new StudioCanvas();
+            assertTrue(paint(canvas, session).containsAll(Set.of("older", "newer")));
+            assertArrayEquals(session.pdf.getRGB(0, 0, 1080, 620, null, 0, 1080),
+                    canvas.frame.getRGB(180, 109, 1080, 620, null, 0, 1080));
+            for (String direction : new String[]{"older", "newer"}) {
+                press(session, direction);
+                assertEquals("DESK", session.state().path("screen").asText());
+                assertEquals(direction.equals("older") ? 1 : 3, session.edition);
+                assertEquals(0, session.state().path("page").asInt());
+                assertEquals(0, session.pages);
+                assertNull(session.pdf);
+                assertThrows(IllegalArgumentException.class, () -> press(session, "reader"));
+                if (direction.equals("older")) {
+                    press(session, "newer");
+                    press(session, "reader");
+                }
+            }
+        }
+    }
+
+    private static void press(ResearchSession session, String id) {
+        session.execute("press", JSON.createObjectNode().put("id", id));
+    }
+
     private static Set<String> paint(StudioCanvas canvas, ResearchSession session) {
         canvas.controls.clear();
         canvas.g = canvas.frame.createGraphics();
@@ -95,7 +233,7 @@ final class StudioReaderTest {
             canvas.g.dispose();
         }
         for (var button : canvas.controls) {
-            assertFalse(button.nativeOnly());
+            assertEquals(button.id().equals("folder"), button.nativeOnly());
             var bounds = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(new Rectangle(48, 100, 1344, 638).contains(bounds));
             assertFalse(new Rectangle(180, 109, 1080, 620).intersects(bounds));

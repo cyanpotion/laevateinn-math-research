@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 
@@ -40,35 +41,64 @@ final class StudioExport {
         var screen = s.screen;
         BooleanSupplier current = () -> s.notebook == notebook && s.paper == paper && s.edition == edition
                 && s.kind == kind && s.screen == screen;
-        var selected = EnumSet.noneOf(Material.class);
-        if (kind != Notebook.Kind.IMPORTED) selected.add(Material.SOURCE);
+        var available = EnumSet.noneOf(Material.class);
+        if (kind != Notebook.Kind.IMPORTED) available.add(Material.SOURCE);
         if (kind == Notebook.Kind.IMPORTED || paper.versions().get(edition - 1).pdf().isPresent()) {
-            selected.add(Material.PDF);
+            available.add(Material.PDF);
         }
-        ReproductionBundle bundle;
-        try {
-            bundle = ReproductionBundle.preview(notebook.store(), paper.id(), edition, selected);
-        } catch (IOException failure) {
-            s.message = "无法核对第 " + edition + " 稿。请检查存档文件是否缺失、变更或过大。";
-            return;
-        }
+        boolean choose = available.size() == 2;
+        // If a choice is possible, preflight just the chosen materials. A private TeX
+        // comment must neither travel with a PDF-only export nor block that selection.
+        var single = choose ? null : preview(s, available);
+        if (!choose && single == null) return;
         s.message = "第 " + edition + " 稿尚未导出。核对清单并确认后才会保存到本机。";
-        dialog.edit("本机复现包 · 输入新 ZIP 文件的绝对路径", "", value -> {
+        String prompt = "本机复现包 · 首行填新 ZIP 绝对路径"
+                + (choose ? " · 默认两份，第二行可填「仅 PDF」或「仅源码」"
+                : available.contains(Material.PDF) ? " · 仅 PDF" : " · 仅源码");
+        dialog.edit(prompt, "", value -> {
             if (!current.getAsBoolean()) {
                 s.message = "当前稿件已切换，请重新选择导出版本。";
                 return;
             }
+            if (value == null) return;
+            String[] lines = value.replace("\r\n", "\n").stripTrailing().split("\n", -1);
+            Set<Material> selected = available;
+            if (lines.length > 1) {
+                if (lines.length != 2) {
+                    s.message = "请核对本版可导出的材料和输入行数，未导出。";
+                    return;
+                }
+                selected = switch (lines[1].strip().toUpperCase(Locale.ROOT)) {
+                    case "仅 PDF", "仅PDF" -> Set.of(Material.PDF);
+                    case "仅源码" -> Set.of(Material.SOURCE);
+                    default -> Set.of();
+                };
+                if (selected.isEmpty()) {
+                    s.message = "第二行请填写「仅 PDF」或「仅源码」。未确认材料范围，未导出。";
+                    return;
+                }
+                if (!available.containsAll(selected)) {
+                    s.message = "本版不提供所选材料，请核对版号和材料范围，未导出。";
+                    return;
+                }
+            }
             Path target;
+            Object folder;
             try {
-                target = destination(value, paper.directory().getParent());
-            } catch (InvalidPathException invalid) {
+                target = destination(lines[0], paper.directory().getParent());
+                folder = directoryKey(target);
+            } catch (InvalidPathException | IOException invalid) {
                 s.message = "请填写论文集合外的新 ZIP 绝对路径，目标文件夹须已存在。";
                 return;
             }
-            if (!Files.notExists(target, NOFOLLOW_LINKS)) {
-                s.message = "目标文件已存在或不可访问。请换一个文件名，原文件会保留。";
+            try {
+                ReproductionBundle.checkArchiveName(target);
+            } catch (IOException invalidName) {
+                s.message = "目标文件重名、文件名不适用或无法访问。请换一个较短的新文件名，原文件会保留。";
                 return;
             }
+            var bundle = choose ? preview(s, selected) : single;
+            if (bundle == null) return;
             String summary = summary(bundle, selected, target);
             dialog.edit("授权导出原稿及可能包含的署名 · 不同意请取消", summary, approved -> {
                 if (!current.getAsBoolean() || !summary.equals(approved)) {
@@ -76,13 +106,30 @@ final class StudioExport {
                     return;
                 }
                 try {
+                    if (!folder.equals(directoryKey(target))) throw new IOException();
                     bundle.export(target, new ReproductionBundle.Approval(bundle.receipt().archiveSha256(), true));
                     s.message = "第 " + edition + " 稿复现包已在本机保存并核对。未上传，未运行复现实验。";
                 } catch (IOException failure) {
-                    s.message = "导出未完成。请核对原稿、文件名冲突和目录写入权限。";
+                    s.message = "导出未完成，本次确认已失效。请核对存档、文件名及权限后重新预览。";
                 }
             });
         });
+    }
+
+    private static ReproductionBundle preview(ResearchSession s, Set<Material> selected) {
+        try {
+            return ReproductionBundle.preview(s.notebook.store(), s.paper.id(), s.edition, selected);
+        } catch (IOException failure) {
+            // Never copy an exception into the room. It may contain paths or document fragments.
+            s.message = "无法核对第 " + s.edition + " 稿。请检查疑似凭据、存档完整性与大小，未导出。";
+            return null;
+        }
+    }
+
+    private static Object directoryKey(Path target) throws IOException {
+        Path parent = target.getParent();
+        // RecoveryFiles checks components below a volume root.
+        return parent.equals(parent.getRoot()) ? Files.getFileStore(parent) : RecoveryFiles.fileKey(parent);
     }
 
     private static Path destination(String input, Path collection) {
@@ -92,7 +139,9 @@ final class StudioExport {
         }
         Path file = Path.of(value);
         if (!file.isAbsolute() || !file.equals(file.normalize()) || value.startsWith("\\\\") || value.startsWith("//")
-                || value.codePoints().anyMatch(Character::isISOControl) || file.startsWith(collection)
+                || value.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
+                        || Character.getType(c) == Character.LINE_SEPARATOR || Character.getType(c) == Character.PARAGRAPH_SEPARATOR)
+                || file.startsWith(collection)
                 || !value.toLowerCase(Locale.ROOT).endsWith(".zip") || !Files.isDirectory(file.getParent(), NOFOLLOW_LINKS)) {
             throw new InvalidPathException("", "请选择本机的新 ZIP 路径");
         }
@@ -106,10 +155,12 @@ final class StudioExport {
                 : selected.contains(Material.SOURCE) ? "仅 LaTeX 源码，无 PDF" : "仅 PDF，无源码";
         var text = new StringBuilder("第 ").append(manifest.version()).append(" 稿 · ").append(scope)
                 .append(" · 仅存本机，不上传\n")
-                .append(ReproductionBundle.DISCLOSURE).append("\n")
+                .append(bundle.disclosure()).append("\n")
+                .append("请另行阅读正文和图像。确认将保留所选文件中的原始信息。\n")
                 .append("保存到 ").append(target).append("\n")
                 .append("ZIP 的 SHA-256 摘要\n").append(receipt.archiveSha256()).append("\n\n")
                 .append("论文 ID  ").append(manifest.paperId()).append("\n")
+                .append("不记录源码提交，不另附参考文献库、图片、实验输入或证明环境。\n")
                 .append("包内含 manifest.json 和以下文件。请核对文件大小和 SHA-256。\n");
         for (var file : manifest.files()) {
             text.append(file.path()).append("  ").append(file.bytes()).append(" 字节\n")

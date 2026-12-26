@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Version;
@@ -43,19 +44,55 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "P".repeat(250), home, List.of(first, second));
             s.kind = Notebook.Kind.NOTES;
             s.edition = 2;
-            var readOnly = Set.of("check_library", "tools_scan", "export_zip");
+            var readOnly = Set.of("check_library", "tools_scan", "export_zip", "folder");
             assertEquals(readOnly, paint(canvas, s));
             s.run = ResearchRun.start("a", 1);
-            assertEquals(Set.of("preflight", "citations", "check_library", "tools_scan", "export_zip"),
+            assertEquals(Set.of("preflight", "citations", "check_library", "tools_scan", "export_zip", "folder"),
                     paint(canvas, s));
             s.edition = 1;
-            assertEquals(readOnly, paint(canvas, s));
+            assertEquals(Set.of("check_library", "tools_scan", "export_zip", "folder", "newer"), paint(canvas, s));
             s.edition = 2;
             for (var kind : List.of(Notebook.Kind.IMPORTED, Notebook.Kind.COMPLETED)) {
                 s.kind = kind;
                 assertEquals(readOnly, paint(canvas, s));
             }
         }
+    }
+
+    @Test void missingImportedCopyKeepsLocalFolderButDisablesUnavailableExport() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            var missing = new Version(1, home.resolve("v1.tex"), Optional.empty());
+            s.paper = new Paper("a", "Imported paper", home, List.of(missing));
+            s.kind = Notebook.Kind.IMPORTED;
+            s.edition = 1;
+            assertEquals(Set.of("check_library", "tools_scan", "folder"), paint(canvas, s));
+        }
+    }
+
+    @Test void sourceOnlyHistoryCanReturnToTheNewerEditionWithoutAnActiveWorkflow() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var store = s.notebook.store();
+            store.create("example", "Source only");
+            store.saveDraft("example", "First archived source", null);
+            store.saveDraft("example", "Second archived source", null);
+            for (String control : List.of("library", "book_0", "older", "paper_tools")) press(s, control);
+            assertEquals(ResearchSession.Screen.PAPER_TOOLS, s.screen);
+            assertEquals(1, s.edition);
+            assertNull(s.pdf);
+            assertNull(s.run);
+            assertEquals(Set.of("newer", "check_library", "tools_scan", "folder", "export_zip"),
+                    paint(new StudioCanvas(), s));
+            press(s, "newer");
+            assertEquals(ResearchSession.Screen.DESK, s.screen);
+            assertEquals(2, s.edition);
+            assertNull(s.pdf);
+            assertEquals("First archived source", store.readVersion("example", 1));
+        }
+    }
+
+    private static void press(ResearchSession session, String control) {
+        session.execute("press", JsonNodeFactory.instance.objectNode().put("id", control));
     }
 
     private static Set<String> paint(StudioCanvas canvas, ResearchSession s) {
@@ -70,7 +107,7 @@ final class StudioPaperToolsTest {
         var areas = new ArrayList<Rectangle>();
         for (var button : canvas.controls) {
             assertTrue(controls.add(button.id()));
-            assertEquals(Set.of("tools_scan", "export_zip").contains(button.id()), button.nativeOnly());
+            assertEquals(Set.of("tools_scan", "export_zip", "folder").contains(button.id()), button.nativeOnly());
             var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(new Rectangle(58, 115, 807, 598).contains(rect));
             assertTrue(areas.stream().noneMatch(rect::intersects));

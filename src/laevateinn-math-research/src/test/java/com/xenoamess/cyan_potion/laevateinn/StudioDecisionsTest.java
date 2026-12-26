@@ -1,0 +1,223 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Drive the actual confirmation callbacks against a fresh notebook, without Swing or network calls. */
+final class StudioDecisionsTest {
+    @TempDir Path home;
+    private Path profile;
+    private Notebook notebook;
+    private String paper;
+
+    private static final class Dialog implements StudioDecisions.Dialog {
+        String title;
+        String text;
+        ResearchSession.Edit accept;
+
+        @Override public void edit(String title, String initial, ResearchSession.Edit onConfirm) {
+            this.title = title;
+            text = initial;
+            accept = onConfirm;
+        }
+    }
+
+    private static String feedback(ResearchRun run, String choice) {
+        var form = StudioReview.template(run).replaceFirst("选择=", "选择=" + choice);
+        return StudioDecisions.decisionMessage(StudioReview.apply(run, form));
+    }
+
+    @Test void finalInterruptedAttemptDoesNotPromiseAnotherRequestAfterRecovery() throws IOException {
+        var run = notebook.run(paper).orElseThrow();
+        for (int i = 1; i < 10; i++) {
+            var attempt = run.dispatch("v1", "rules");
+            run = attempt.finish(attempt.pending().id(), StepReport.unverified("v1", "缺少证据"));
+        }
+        var tenth = run.dispatch("v1", "rules");
+        var blocked = tenth.interrupted(tenth.pending().id(), "中断");
+        notebook.saveRun(paper, blocked);
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除"));
+            assertEquals(ResearchRun.Status.LIMIT, s.run.status());
+            assertTrue(s.message.contains("已用完 10 次") && s.message.contains("处理研究"), s.message);
+            assertTrue(feedback(s.run, "续组").contains("第 2 组，可用 10 次"));
+            assertTrue(feedback(s.run, "停下").contains("仍需处理本组上限"));
+            assertTrue(feedback(s.run, "跳过").contains("缺口仍未核验。已进入第 2 步"));
+            assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
+        }
+    }
+
+    @BeforeEach void start() throws IOException {
+        profile = home.resolve("profile");
+        notebook = new Notebook(home, profile);
+        var card = notebook.topics().add("Tree paths", "Which paths have a common vertex?");
+        paper = notebook.start(card.id(), "stable").id();
+        notebook.saveDraft(paper, card.title(), "Let T be a finite tree.");
+    }
+
+    private ResearchSession open() throws IOException {
+        var s = new ResearchSession(home, profile, false);
+        for (String action : new String[]{"library", "book_0", "research_record"}) {
+            assertTrue(s.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean());
+        }
+        return s;
+    }
+
+    @Test void targetRequiresConfirmationAndRejectsAnOutdatedGoalOrDraft() throws IOException {
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "target_rate", dialog);
+            assertEquals("70%", dialog.text, s.message);
+            dialog.accept.accept("83%");
+            assertEquals(83, StudioGoal.target(profile, paper));
+            assertTrue(s.message.contains("目标"));
+            StudioDecisions.handle(s, profile, "target_rate", dialog);
+            var second = new Dialog();
+            StudioDecisions.handle(s, profile, "target_rate", second);
+            assertEquals("83%", dialog.text);
+            assertEquals(dialog.text, second.text);
+            second.accept.accept("51%");
+            dialog.accept.accept("66%");
+            assertEquals("本篇优化目标已更新，请重新核对。", s.message);
+            assertEquals(51, StudioGoal.target(profile, paper));
+            StudioDecisions.handle(s, profile, "target_rate", dialog);
+            notebook.saveDraft(paper, "Tree paths", "A newer version.");
+            dialog.accept.accept("77%");
+            assertEquals(51, StudioGoal.target(profile, paper));
+            assertTrue(s.message.contains("重新打开"));
+        }
+    }
+
+    @Test void manualDecisionCommitsOnlyAValidChoiceAndSendsNothing() throws IOException {
+        var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
+        var blocked = pending.reject(pending.pending().id(), "需要核对");
+        notebook.saveRun(paper, blocked);
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            dialog.accept.accept(dialog.text);
+            assertEquals(blocked, notebook.run(paper).orElseThrow());
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除"));
+            assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
+            assertEquals(ResearchRun.Status.READY, s.run.status());
+            assertTrue(s.message.contains("还可用 10 次") && s.message.contains("未自动发送"));
+        }
+    }
+
+    @Test void anOpenReviewCannotOverrideASeparateDecisionOnTheSameEdition() throws IOException {
+        var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
+        var blocked = pending.reject(pending.pending().id(), "需要核对");
+        notebook.saveRun(paper, blocked);
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            notebook.saveRun(paper, blocked.stop());
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=已解除"));
+            assertEquals(blocked.stop(), notebook.run(paper).orElseThrow());
+            assertTrue(s.message.contains("重新打开"));
+        }
+    }
+
+    @Test void invalidChoiceCanBeCorrectedOrCancelledWithoutLosingTheOriginalDecision() throws IOException {
+        var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
+        var blocked = pending.reject(pending.pending().id(), "待核对");
+        notebook.saveRun(paper, blocked);
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            var original = dialog.text;
+            var typo = original.replaceFirst("选择=", "选择=解除");
+            dialog.accept.accept(typo);
+            assertTrue(dialog.title.contains("已解除"));
+            assertEquals(typo, dialog.text);
+            // Closing the editor does not invoke its confirmation callback.
+            assertEquals(blocked, notebook.run(paper).orElseThrow());
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            assertEquals(original, dialog.text);
+            for (String invalid : List.of("", "选择=停下", "选择＝停下", original + "选择=停下",
+                    original.replaceFirst("选择=", "选择=停下").replace("待核对", "已核对"))) {
+                dialog.accept.accept(invalid);
+                assertEquals(original, dialog.text);
+                assertTrue(dialog.title.contains("已恢复说明"));
+                assertEquals(blocked, notebook.run(paper).orElseThrow());
+            }
+            dialog.accept.accept(typo);
+            dialog.accept.accept(dialog.text.replace("选择=解除", "选择=已解除"));
+            assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
+            dialog.accept.accept(original.replaceFirst("选择=", "选择=停下"));
+            assertEquals(blocked.recover(), notebook.run(paper).orElseThrow());
+        }
+    }
+
+    @Test void retryUsesCollisionOptionsAndRechecksTheSavedRun() throws IOException {
+        var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
+        var report = new StepReport("v1", "该问题已经解决", StepReport.Meaning.COLLISION, "已经解决",
+                List.of(), List.of(new StepReport.Receipt(StepReport.Check.OVERLAP, "v1", "审阅", "定理一")));
+        var collision = pending.finish(pending.pending().id(), report);
+        notebook.saveRun(paper, collision);
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "manual_review", dialog);
+            dialog.accept.accept(dialog.text.replaceFirst("选择=", "选择=B"));
+            assertTrue(dialog.title.contains("A 或 C"));
+            assertEquals(collision, notebook.run(paper).orElseThrow());
+            assertTrue(feedback(collision, "A").contains("衍生目标仍需另存并重新查重"));
+            assertTrue(feedback(collision, "C").contains("记为失败。保留原稿和证据，未上架"));
+            notebook.saveRun(paper, collision.pause());
+            dialog.accept.accept(dialog.text.replaceFirst("选择=B", "选择=C"));
+            assertTrue(s.message.contains("重新打开"));
+            assertEquals(collision.pause(), notebook.run(paper).orElseThrow());
+        }
+    }
+
+    @Test void submissionIsBoundToSavedVersionsAndOpensARedactedReport() throws IOException {
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "record_submission", dialog);
+            String form = dialog.text.replace("期刊=", "期刊=Local Journal").replace("事件=", "事件=投稿")
+                    .replace("稿号=", "稿号=LOCAL-SECRET");
+            dialog.accept.accept(form.replace("版本=", "版本=2"));
+            assertTrue(StudioSubmissions.report(profile, paper).contains("暂无"));
+            dialog.accept.accept(form.replace("版本=", "版本=1"));
+            assertEquals(ResearchSession.Screen.REPORT, s.screen, s.message);
+            assertTrue(s.report.contains("Local Journal"));
+            assertFalse(s.report.contains("LOCAL-SECRET"));
+        }
+    }
+
+    @Test void leanRequiresExactSecondConfirmationAndKeepsExistingPin() throws IOException {
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "pin_lean", dialog);
+            dialog.accept.accept("stable");
+            assertTrue(s.message.contains("联网核对"));
+            dialog.accept.accept("v4.29.0-rc1");
+            assertTrue(dialog.text.contains("预发布"));
+            var dir = s.paper.directory();
+            dialog.accept.accept(dialog.text + "changed");
+            assertTrue(LeanToolchains.readLock(dir).isEmpty());
+            dialog.accept.accept(dialog.text);
+            assertEquals("leanprover/lean4:v4.29.0-rc1", LeanToolchains.readLock(dir).orElseThrow());
+            StudioDecisions.handle(s, profile, "pin_lean", (title, text, action) -> {
+                throw new AssertionError("The paper already has a lock");
+            });
+            assertTrue(s.message.contains("已固定"));
+        }
+    }
+}

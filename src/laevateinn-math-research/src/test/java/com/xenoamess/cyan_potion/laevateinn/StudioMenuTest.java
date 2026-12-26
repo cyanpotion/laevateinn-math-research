@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioMenuTest {
@@ -24,12 +25,12 @@ final class StudioMenuTest {
                 } finally {
                     canvas.g.dispose();
                 }
-                assertControls(canvas, "prologue", "resources", "accounts", "guide");
+                assertControls(canvas, "prologue", "daily", "resources", "accounts", "guide");
             }
         }
     }
 
-    @Test void guideOffersOnlyTheReturnToMenuControl() throws IOException {
+    @Test void guideKeepsTheResearchRouteAndExistingHelpOnOnePage() throws IOException {
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         try {
@@ -37,7 +38,61 @@ final class StudioMenuTest {
         } finally {
             canvas.g.dispose();
         }
-        assertControls(canvas, "more");
+        assertControls(canvas, "daily", "more");
+        // Draw on a transparent frame so a misplaced row or a lost line gap is visible.
+        int bands = 0;
+        boolean previous = false;
+        for (int y = 0; y < canvas.frame.getHeight(); y++) {
+            boolean ink = false;
+            for (int x = 0; x < canvas.frame.getWidth(); x++) {
+                if (canvas.frame.getRGB(x, y) >>> 24 == 0) continue;
+                assertTrue(PANEL.contains(x, y), "Guide exceeds the paper panel");
+                if ((y >= 207 && y <= 307 || y >= 347 && y <= 521) && x >= 284 && x < 293) {
+                    fail("Shortcut labels must stay clear of their descriptions");
+                }
+                ink = true;
+            }
+            if (ink && !previous) bands++;
+            previous = ink;
+        }
+        // Title, four headings, four routes, seven shortcuts, two archive and two account lines.
+        assertTrue(bands >= 1 + 4 + 4 + 7 + 2 + 2, "Guide lines must remain separate");
+    }
+
+    @Test void guideRoutesAndEscapeMatchDailyActivityDestinations(@TempDir Path home) throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            press(session, "more", "MORE");
+            press(session, "guide", "GUIDE");
+            key(session, "ESCAPE", "MORE");
+            press(session, "guide", "GUIDE");
+            press(session, "daily", "DAILY");
+            press(session, "post", "POST");
+            key(session, "ESCAPE", "DAILY");
+            press(session, "lecture", "LECTURE");
+            press(session, "lecture_0", "REPORT");
+            key(session, "ESCAPE", "LECTURE");
+            key(session, "ESCAPE", "DAILY");
+            key(session, "ESCAPE", "ROOM");
+            press(session, "more", "MORE");
+            key(session, "ALT+2", "POOL");
+            key(session, "TAB", "POOL");
+            assertTrue(session.state().path("trash").asBoolean());
+            key(session, "TAB", "POOL");
+            assertFalse(session.state().path("trash").asBoolean());
+            key(session, "ALT+3", "LIBRARY");
+            key(session, "ALT+4", "SETTINGS");
+            key(session, "ALT+1", "ROOM");
+        }
+    }
+
+    private static void press(ResearchSession session, String id, String screen) {
+        session.execute("press", JSON.createObjectNode().put("id", id));
+        assertEquals(screen, session.state().path("screen").textValue(), id);
+    }
+
+    private static void key(ResearchSession session, String key, String screen) {
+        session.execute("ui_key", JSON.createObjectNode().put("key", key));
+        assertEquals(screen, session.state().path("screen").textValue(), key);
     }
 
     private static void assertControls(StudioCanvas canvas, String... expected) {

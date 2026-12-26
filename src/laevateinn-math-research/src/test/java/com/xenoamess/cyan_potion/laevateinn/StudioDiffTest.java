@@ -53,6 +53,24 @@ final class StudioDiffTest {
         assertEquals(replacement, parts.getFirst().newText());
     }
 
+    @Test void pageBreakCannotDetachTheChangedAccentFromItsMathVariable() {
+        String prefix = "a".repeat(37 * 13 - 1) + "x";
+        String original = prefix + "\u0302\u0301 and y";
+        String revised = prefix + "\u0307 and y";
+        var view = new StudioDiff("Head\n" + original + "\nBoundary\nOld",
+                "Inserted\nHead\n" + revised + "\nBoundary\nNew");
+        assertTrue(view.pages() > 1);
+        var rows = IntStream.range(0, view.pages()).boxed().flatMap(page -> view.pageRows(page).stream()).toList();
+        assertEquals(new StudioDiff.Row(0, "", 1, "Inserted"), rows.getFirst());
+        assertEquals(new StudioDiff.Row(4, "Old", 5, "New"), rows.getLast());
+        var parts = rows.subList(1, rows.size() - 1);
+        assertTrue(parts.stream().allMatch(r -> r.oldLine() == 2 && r.newLine() == 3));
+        assertEquals(original, parts.stream().map(StudioDiff.Row::oldText).collect(Collectors.joining()));
+        assertEquals(revised, parts.stream().map(StudioDiff.Row::newText).collect(Collectors.joining()));
+        assertTrue(parts.stream().anyMatch(r -> r.oldText().contains("x\u0302\u0301")
+                && r.newText().contains("x\u0307")));
+    }
+
     @Test void readableColumnsWrapEnglishWordsAndLeaveTheAdjacentGutterClear() throws IOException {
         String text = "Two copies fit into an n by (n + 1) rectangle. The total is n(n + 1)/2.";
         var view = new StudioDiff(text, "");
@@ -76,6 +94,49 @@ final class StudioDiffTest {
         assertEquals(1, new StudioDiff("x".repeat(4_000_001), "y").pages());
     }
 
+    @Test void movingAPragraphDoesNotTurnTheUnchangedManuscriptIntoThousandsOfReplacements() {
+        String body = IntStream.rangeClosed(1, 1500).mapToObj(n -> "Lemma " + n + "\n")
+                .collect(Collectors.joining());
+        String paragraph = "Moved proof\nx = y\n";
+        for (boolean reversed : List.of(false, true)) {
+            String previous = reversed ? body + paragraph : paragraph + body;
+            String current = reversed ? paragraph + body : body + paragraph;
+            var diff = new StudioDiff("Start\n" + previous + "End", "Start\n" + current + "End");
+            assertEquals(1, diff.pages());
+            int old = reversed ? 1502 : 2;
+            int next = reversed ? 2 : 1502;
+            var rows = diff.pageRows(0);
+            assertEquals(4, rows.size());
+            assertTrue(rows.containsAll(List.of(
+                    new StudioDiff.Row(old, "Moved proof", 0, ""),
+                    new StudioDiff.Row(old + 1, "x = y", 0, ""),
+                    new StudioDiff.Row(0, "", next, "Moved proof"),
+                    new StudioDiff.Row(0, "", next + 1, "x = y"))));
+        }
+    }
+
+    @Test void separateEquationEditsLeaveTheUnchangedMiddleUnshadedAcrossWrappedRows() throws IOException {
+        var canvas = new StudioCanvas();
+        String middle = "a".repeat(110);
+        var diff = new StudioDiff("1+" + middle + "≤2", "3+" + middle + "≤4");
+        paint(canvas, diff, 0);
+        int last = diff.pageRows(0).size() - 1;
+        assertTrue(last >= 2);
+        for (int color : List.of(0xf2b398, 0x94d4b1)) {
+            assertFalse(pixels(canvas, color, 214, 30).isEmpty());
+            assertTrue(pixels(canvas, color, 245, 30).isEmpty());
+            assertFalse(pixels(canvas, color, 214 + last * 31, 30).isEmpty());
+        }
+    }
+
+    @Test void oneSymbolEquationStillGetsAVisibleReplacementHighlight() throws IOException {
+        var canvas = new StudioCanvas();
+        var diff = new StudioDiff("≤", "≥");
+        paint(canvas, diff, 0);
+        assertFalse(pixels(canvas, 0xf2b398, 214, 30).isEmpty());
+        assertFalse(pixels(canvas, 0x94d4b1, 214, 30).isEmpty());
+    }
+
     @Test void navigationIsLimitedToExistingPagesAndCurrentBounds() throws IOException {
         var canvas = new StudioCanvas();
         var view = new StudioDiff("", "Lemma\n".repeat(29));
@@ -84,6 +145,54 @@ final class StudioDiffTest {
         assertEquals(Set.of("diff_close", "diff_prev", "diff_next"), paint(canvas, view, 1));
         assertEquals(Set.of("diff_close", "diff_prev"), paint(canvas, view, Integer.MAX_VALUE));
         assertEquals(29, view.pageRows(2).getFirst().newLine());
+    }
+
+    @Test void aSingleChangedMathSymbolIsVisibleAfterAFullPageAndATab() throws IOException {
+        var canvas = new StudioCanvas();
+        String prefix = "p".repeat(37 * 14) + "\t0 ";
+        var diff = new StudioDiff(prefix + "< n", prefix + "= n");
+        paint(canvas, diff, 0);
+        assertTrue(pixels(canvas, 0xf2b398, 214, 14 * 31).isEmpty());
+        assertTrue(pixels(canvas, 0x94d4b1, 214, 14 * 31).isEmpty());
+        paint(canvas, diff, 1);
+        var changed = pixels(canvas, 0xf2b398, 214, 30);
+        assertTrue(changed.width > 5 && changed.width < 24, changed.toString());
+        assertTrue(changed.x >= 185 + 4 * 10 && changed.x < 185 + 4 * 17, changed.toString());
+        changed.translate(730 - 76, 0);
+        assertEquals(changed, pixels(canvas, 0x94d4b1, 214, 30));
+    }
+
+    @Test void insertingAQuantifierDoesNotHighlightTheWholeReflowedParagraph() throws IOException {
+        var canvas = new StudioCanvas();
+        String suffix = " pairs are adjacent in the following finite graph.".repeat(4);
+        var diff = new StudioDiff("Then" + suffix, "Then all" + suffix);
+        paint(canvas, diff, 0);
+        assertTrue(pixels(canvas, 0xf2b398, 214, 14 * 31).isEmpty());
+        var changed = pixels(canvas, 0x94d4b1, 214, 14 * 31);
+        assertTrue(changed.width >= 34 && changed.width < 82, changed.toString());
+        assertTrue(changed.y + changed.height <= 245);
+        assertEquals("Then all" + suffix, diff.pageRows(0).stream()
+                .map(StudioDiff.Row::newText).collect(Collectors.joining()));
+    }
+
+    @Test void overlayChangesHighlightTheBaseAndDoNotSplitMathematicalLetters() throws IOException {
+        var canvas = new StudioCanvas();
+        var diff = new StudioDiff("Let 𝑥\u0302 be fixed.", "Let 𝑥\u0307 be fixed.");
+        paint(canvas, diff, 0);
+        var before = pixels(canvas, 0xf2b398, 214, 30);
+        var after = pixels(canvas, 0x94d4b1, 214, 30);
+        assertTrue(before.width > 0 && before.width < 45, before.toString());
+        assertTrue(after.width > 0 && after.width < 45, after.toString());
+    }
+
+    private static Rectangle pixels(StudioCanvas canvas, int color, int top, int height) {
+        var bounds = new Rectangle(0, 0, -1, -1);
+        for (int y = top; y < top + height; y++) {
+            for (int x = 76; x < 1364; x++) {
+                if (canvas.frame.getRGB(x, y) == (0xff000000 | color)) bounds.add(x, y);
+            }
+        }
+        return bounds;
     }
 
     private static Set<String> paint(StudioCanvas canvas, StudioDiff view, int page) {

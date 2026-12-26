@@ -1,14 +1,18 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.Rectangle;
 import java.awt.image.DataBufferInt;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioPrologueTest {
@@ -46,6 +50,132 @@ final class StudioPrologueTest {
         story.restart();
         assertEquals(READING, paint(c, story));
         assertEquals(first, frameHash(c));
+    }
+
+    @Test void bothPathsPauseAtTheJunctionBeforeContinuingToTheOtherLeaves() throws IOException {
+        var c = new StudioCanvas();
+        var story = new StudioPrologue();
+        for (int i = 1; i < 8; i++) story.next();
+        paint(c, story);
+        int plain = c.frame.getRGB(211, 238);
+        story.next();
+        paint(c, story);
+        int a = c.frame.getRGB(211, 238);
+        int cLeaf = c.frame.getRGB(309, 336);
+        assertNotEquals(plain, a);
+        assertNotEquals(plain, cLeaf);
+        assertNotEquals(a, cLeaf);
+        assertEquals(plain, c.frame.getRGB(113, 336));
+        assertEquals(plain, c.frame.getRGB(211, 434));
+        story.next();
+        paint(c, story);
+        assertEquals(a, c.frame.getRGB(113, 336));
+        assertEquals(cLeaf, c.frame.getRGB(211, 434));
+    }
+
+    @Test void keyboardAdvancesToTheChoiceWithoutSelectingEitherOption(@TempDir Path root) throws IOException {
+        try (var room = new ResearchSession(root, root.resolve("profile"), false)) {
+            press(room, "more");
+            press(room, "prologue");
+            for (int i = 0; i < 13; i++) {
+                room.execute("ui_key", JSON.createObjectNode().put("key", i % 2 == 0 ? "SPACE" : "ENTER"));
+            }
+            assertEquals("PROLOGUE", room.state().get("screen").asText());
+            press(room, "prologue_explain");
+            room.execute("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
+            assertEquals("ROOM", room.state().get("screen").asText());
+            assertEquals(0, room.state().get("cards").asInt());
+        }
+    }
+
+    @Test void lessonEntryIsOnlyValidAtTheChoiceAndDoesNotRewindOnANewClick() throws IOException {
+        var c = new StudioCanvas();
+        var story = new StudioPrologue();
+        paint(c, story);
+        int opening = frameHash(c);
+        story.explain();
+        paint(c, story);
+        assertEquals(opening, frameHash(c));
+        for (int i = 1; i < 12; i++) story.next();
+        story.explain();
+        story.next();
+        paint(c, story);
+        int traced = frameHash(c);
+        story.explain();
+        paint(c, story);
+        assertEquals(traced, frameHash(c));
+        story.restart();
+        paint(c, story);
+        assertEquals(opening, frameHash(c));
+    }
+
+    @Test void rapidClicksDoNotDismissTheAnswerOpenSettingsOrStartAPaper(@TempDir Path root) throws IOException {
+        try (var room = new ResearchSession(root, root.resolve("profile"), false)) {
+            press(room, "pool");
+            room.execute("add_topic", JSON.createObjectNode().put("title", "Example").put("question", "Paths"));
+            press(room, "more");
+            press(room, "prologue");
+            clickTwice(room, "prologue_skip");
+            assertEquals("ROOM", room.state().get("screen").asText());
+
+            press(room, "more");
+            press(room, "prologue");
+            for (int i = 1; i < 12; i++) press(room, "prologue_next");
+            clickTwice(room, "prologue_explain");
+            for (int i = 1; i < 3; i++) press(room, "prologue_next");
+            clickTwice(room, "prologue_next");
+            assertEquals("PROLOGUE", room.state().get("screen").asText());
+            clickTwice(room, "prologue_pool");
+            assertEquals("POOL", room.state().get("screen").asText());
+            assertEquals(0, room.state().get("papers").asInt());
+            assertEquals(1, room.state().get("cards").asInt());
+            assertFalse(room.cards.getFirst().started());
+        }
+    }
+
+    @Test void interruptedReplayAndDirectPoolChoicePreserveTheSavedEdition(@TempDir Path root) throws IOException {
+        Path profile = root.resolve("profile");
+        StudioLibraryMark.Mark mark;
+        try (var room = new ResearchSession(root, profile, false)) {
+            press(room, "pool");
+            room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Paths"));
+            press(room, "start");
+            room.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", "Count the edges."));
+            mark = StudioLibraryMark.load(profile).orElseThrow();
+            press(room, "more");
+            press(room, "prologue");
+            press(room, "prologue_next");
+        }
+        try (var room = new ResearchSession(root, profile, false)) {
+            press(room, "more");
+            press(room, "prologue");
+            for (int i = 1; i < 12; i++) press(room, "prologue_next");
+            clickTwice(room, "prologue_pool");
+            assertEquals("POOL", room.state().get("screen").asText());
+            assertEquals(1, room.cards.size());
+            assertTrue(room.cards.getFirst().started());
+            assertEquals(mark, StudioLibraryMark.load(profile).orElseThrow());
+            press(room, "room");
+            press(room, "last_page");
+            assertEquals(mark.paperId(), room.paper.id());
+            assertEquals(mark.edition(), room.edition);
+            assertEquals(mark.page(), room.page);
+        }
+    }
+
+    private static void press(ResearchSession room, String id) {
+        room.execute("press", JSON.createObjectNode().put("id", id));
+    }
+
+    private static void clickTwice(ResearchSession room, String id) {
+        for (var control : room.state().get("controls")) {
+            if (!control.get("id").asText().equals(id)) continue;
+            ObjectNode location = JSON.createObjectNode().put("x", control.get("x").asInt())
+                    .put("y", control.get("y").asInt());
+            for (int i = 0; i < 2; i++) assertTrue(room.input("ui_click", location).get("ok").asBoolean());
+            return;
+        }
+        fail("Missing control " + id);
     }
 
     private static int frameHash(StudioCanvas c) {

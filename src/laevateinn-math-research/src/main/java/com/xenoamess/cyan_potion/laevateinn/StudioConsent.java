@@ -6,13 +6,16 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -21,9 +24,10 @@ import java.util.regex.Pattern;
 final class StudioConsent {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9_-]{1,96}");
+    private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9_-]{1,96}|paper:topics");
+    private static final Object WRITERS = new Object();
     private final Path file;
-    private long ticket;
+    private final AtomicLong ticket = new AtomicLong();
 
     StudioConsent(Path profile) {
         file = profile.toAbsolutePath().normalize().resolve("send-accounts.json");
@@ -31,7 +35,15 @@ final class StudioConsent {
 
     void request(ResearchSession s, String scope, String dialogTitle, String payload, ResearchSession.Edit onApproved)
             throws IOException {
-        request(s.advisor::profiles, s::edit, text -> s.message = text, scope, dialogTitle, payload, onApproved);
+        String key = scopeKey(s.screen, scope);
+        String title = "topics".equals(key) ? "选题方向、各领域目标数 · " + dialogTitle
+                : s.run == null ? dialogTitle : "第 " + s.run.step() + " 步 · " + dialogTitle;
+        request(s.advisor::profiles, s::edit, text -> s.message = text, key, title, payload, onApproved);
+    }
+
+    // "topics" is a valid PaperStore ID. A colon cannot occur in any real paper ID.
+    static String scopeKey(ResearchSession.Screen screen, String scope) {
+        return screen == ResearchSession.Screen.DESK && "topics".equals(scope) ? "paper:topics" : scope;
     }
 
     @FunctionalInterface
@@ -41,49 +53,44 @@ final class StudioConsent {
 
     void request(Supplier<List<Profile>> accounts, Dialog dialog, Consumer<String> status, String scope,
                  String dialogTitle, String payload, ResearchSession.Edit onApproved) throws IOException {
-        long preview = ++ticket;
+        long preview = ticket.incrementAndGet();
         if (scope == null || !SCOPE.matcher(scope).matches()) throw new IOException("发送范围无效。");
         Profile selected = current(accounts);
         if (selected == null) {
-            status.accept("请先选择已授权且未暂停的 ChatGPT 账号。");
+            status.accept("请先选择已授权且未暂停的 ChatGPT 账号。本机关联不能代替授权。");
             return;
         }
         UUID owner = selected.id();
         String alias = selected.alias();
         String previous = read().path(scope).textValue();
-        dialog.show("账号「" + alias + "」 · " + dialogTitle, payload, approved -> {
-            if (ticket != preview) return;
-            long confirmation = ++ticket;
-            if (!unchanged(accounts, owner, status)) return;
+        dialog.show("仅本次 · 账号「" + alias + "」 · " + dialogTitle, payload, approved -> {
+            long confirmation = preview + 1;
+            if (!ticket.compareAndSet(preview, confirmation)) return;
+            if (!unchanged(accounts, selected, status)) return;
             boolean topics = scope.equals("topics");
             if (approved.isBlank() || topics && !payload.equals(approved)) {
                 status.accept("内容为空或选题清单已改动，请重新预览。未发送。");
                 return;
             }
             ResearchSession.Edit submit = value -> {
-                if (ticket != confirmation) return;
-                ticket++;
-                if (!unchanged(accounts, owner, status)) return;
-                if (!remember(scope, previous, owner)) {
-                    status.accept("此范围的账号关联已变化，请重新预览。未发送。");
-                    return;
+                if (ticket.compareAndSet(confirmation, confirmation + 1)) {
+                    submit(scope, previous, selected, accounts, status, value, onApproved);
                 }
-                if (unchanged(accounts, owner, status)) onApproved.accept(value);
             };
             if (previous == null || previous.equals(owner.toString())) {
                 submit.accept(approved);
                 return;
             }
             String range = topics ? "选题记录" : "这篇论文";
-            String notice = range + "上次使用了其他账号。\n\n确认后将改用「" + alias
-                    + "」发送上一步核对的内容及所列公共规范，并更新本机账号关联。"
-                    + "之后每次发送仍需确认。\n\n取消将保留原关联，不发送本次资料。";
+            String notice = range + "当前关联其他账号。\n\n确认后改用「" + alias
+                    + "」发送刚核对的内容。仅本次有效。"
+                    + "\n\n上一步的发送说明\n" + dialogTitle
+                    + "\n\n本机只记住此范围关联的注册编号。以后发送仍须逐次确认。"
+                    + "\n取消或修改本页说明将保留原关联，不发送本次资料。";
             dialog.show("确认改用新账号发送", notice, answer -> {
-                if (ticket != confirmation) return;
                 if (notice.equals(answer)) {
                     submit.accept(approved);
-                } else {
-                    ticket++;
+                } else if (ticket.compareAndSet(confirmation, confirmation + 1)) {
                     status.accept("确认说明已修改，未发送。");
                 }
             });
@@ -91,13 +98,19 @@ final class StudioConsent {
     }
 
     private static Profile current(Supplier<List<Profile>> accounts) {
-        return accounts.get().stream().filter(p -> p.selected() && !p.usageLimited()
-                && p.identity().isPresent() && p.identity().get().planEnabled()).findFirst().orElse(null);
+        Profile active = null;
+        for (Profile profile : accounts.get()) {
+            if (!profile.selected()) continue;
+            if (active != null || profile.usageLimited() || profile.identity().isEmpty()
+                    || !profile.identity().get().planEnabled()) return null;
+            active = profile;
+        }
+        return active;
     }
 
-    private static boolean unchanged(Supplier<List<Profile>> accounts, UUID expected, Consumer<String> status) {
-        Profile current = current(accounts);
-        if (current != null && expected.equals(current.id())) return true;
+    private static boolean unchanged(Supplier<List<Profile>> accounts, Profile expected, Consumer<String> status) {
+        // Re-login can reuse a registration UUID. Compare the live snapshot without recording it.
+        if (expected.equals(current(accounts))) return true;
         status.accept("当前账号或授权状态已变化，请重新预览。未发送。");
         return false;
     }
@@ -106,7 +119,8 @@ final class StudioConsent {
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return JSON.createObjectNode();
         try {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                    || !(JSON.readTree(file.toFile()) instanceof ObjectNode index)) throw new IOException();
+                    || !(JSON.readTree(Files.readAllBytes(file)) instanceof ObjectNode index)
+                    || index.isEmpty()) throw new IOException();
             for (var item : index.properties()) {
                 String id = item.getValue().textValue();
                 if (!SCOPE.matcher(item.getKey()).matches() || id == null || !UUID.fromString(id).toString().equals(id)) {
@@ -119,15 +133,42 @@ final class StudioConsent {
         }
     }
 
-    private boolean remember(String scope, String expected, UUID owner) throws IOException {
-        ObjectNode index = read();
-        if (!Objects.equals(index.path(scope).textValue(), expected)) return false;
-        if (owner.toString().equals(expected)) return true;
+    private void submit(String scope, String expected, Profile selected, Supplier<List<Profile>> accounts,
+                        Consumer<String> status, String approved, ResearchSession.Edit onApproved) throws IOException {
+        // The JSON file is replaced on commit. Lock a stable sibling across processes, and serialize
+        // JVM-local writers to avoid overlapping FileLocks. Never hold either lock during a dialog.
+        synchronized (WRITERS) {
+            try (var channel = FileChannel.open(file.resolveSibling("send-accounts.lock"),
+                    StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+                 var _ = channel.lock()) {
+                ObjectNode index = read();
+                if (!Objects.equals(index.path(scope).textValue(), expected)) {
+                    status.accept("此范围的账号关联已变化，请重新预览。未发送。");
+                    return;
+                }
+                if (!unchanged(accounts, selected, status)) return;
+                String owner = selected.id().toString();
+                if (!owner.equals(expected)) {
+                    save(index.deepCopy().put(scope, owner));
+                    // The grant may have been revoked while persisting. Restore the prior
+                    // association while we still own the writer lock, before any handoff.
+                    if (!unchanged(accounts, selected, status)) {
+                        if (index.isEmpty()) Files.delete(file);
+                        else save(index);
+                        return;
+                    }
+                }
+                // Serialize the local handoff with the binding, not the asynchronous network request.
+                onApproved.accept(approved);
+            }
+        }
+    }
+
+    private void save(ObjectNode index) throws IOException {
         Path staged = Files.createTempFile(file.getParent(), "send-accounts-", ".tmp");
         try {
-            JSON.writeValue(staged.toFile(), index.put(scope, owner.toString()));
+            Files.write(staged, JSON.writeValueAsBytes(index), StandardOpenOption.WRITE, StandardOpenOption.SYNC);
             Files.move(staged, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            return true;
         } finally {
             Files.deleteIfExists(staged);
         }

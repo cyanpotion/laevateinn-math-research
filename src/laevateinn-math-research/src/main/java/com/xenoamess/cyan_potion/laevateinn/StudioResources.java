@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.sun.management.OperatingSystemMXBean;
@@ -9,6 +10,7 @@ import java.time.Duration;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
+import java.util.function.LongSupplier;
 
 /** A local snapshot. JVM figures describe this process only, never a paper or a Codex child. */
 final class StudioResources {
@@ -21,13 +23,32 @@ final class StudioResources {
     private StudioResources() { }
 
     record Vitals(double load, long usedBytes, long uptimeMillis) {
+        private static final long FAILED = Long.MIN_VALUE;
+
         static Vitals sample() {
-            var os = ManagementFactory.getOperatingSystemMXBean();
             // getProcessCpuLoad can stall the Windows render thread for several seconds.
-            long cpuNanos = os instanceof OperatingSystemMXBean process ? process.getProcessCpuTime() : -1;
-            long uptime = ManagementFactory.getRuntimeMXBean().getUptime();
-            return new Vitals(averageLoad(cpuNanos, uptime, os.getAvailableProcessors()),
-                    ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(), uptime);
+            return sample(() -> ManagementFactory.getOperatingSystemMXBean() instanceof OperatingSystemMXBean process
+                            ? process.getProcessCpuTime() : -1,
+                    () -> ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed(),
+                    () -> ManagementFactory.getRuntimeMXBean().getUptime(), Runtime.getRuntime().availableProcessors());
+        }
+
+        static Vitals sample(LongSupplier cpuTime, LongSupplier usedHeap, LongSupplier uptime, int processors) {
+            long nanos = read(cpuTime);
+            long millis = read(uptime);
+            double load = nanos == FAILED || millis == FAILED ? FAILED : averageLoad(nanos, millis, processors);
+            return new Vitals(load, read(usedHeap), millis);
+        }
+
+        // One unavailable metric should not hide the rest of the panel or a pending player decision.
+        private static long read(LongSupplier metric) {
+            try {
+                return metric.getAsLong();
+            } catch (UnsupportedOperationException unsupported) {
+                return -1;
+            } catch (RuntimeException failure) {
+                return FAILED;
+            }
         }
 
         static double averageLoad(long cpuNanos, long uptimeMillis, int processors) {
@@ -36,18 +57,47 @@ final class StudioResources {
         }
 
         String cpu() {
+            if (load == FAILED) return "读取失败";
             return load >= 0 && load <= 1 ? String.format(Locale.ROOT, "%.1f%%", load * 100) : "未知";
         }
 
         String heap() {
+            if (usedBytes == FAILED) return "读取失败";
             return usedBytes < 0 ? "未知" : String.format(Locale.ROOT, "%.1f MiB", usedBytes / 1048576.0);
         }
 
+        static String systemMemory() {
+            return memory(read(() -> ManagementFactory.getOperatingSystemMXBean() instanceof OperatingSystemMXBean os
+                            ? os.getFreeMemorySize() : -1),
+                    read(() -> ManagementFactory.getOperatingSystemMXBean() instanceof OperatingSystemMXBean os
+                            ? os.getTotalMemorySize() : -1));
+        }
+
+        static String memory(long free, long total) {
+            if (free == FAILED || total == FAILED) return "读取失败";
+            if (free < 0 || total <= 0 || free > total) return "未知";
+            return String.format(Locale.ROOT, "%.1f MiB / %.1f MiB", free / 1048576.0, total / 1048576.0);
+        }
+
         String uptime() {
+            if (uptimeMillis == FAILED) return "读取失败";
             if (uptimeMillis < 0) return "未知";
             var d = Duration.ofMillis(uptimeMillis);
             return String.format(Locale.ROOT, "%02d:%02d:%02d", d.toHours(), d.toMinutesPart(), d.toSecondsPart());
         }
+    }
+
+    static String subscription(boolean signedIn, boolean enabled, boolean limited) {
+        String access = enabled ? "已授权" : signedIn ? "已登录，未授权" : "未登录";
+        return "ChatGPT  ·  " + access + (limited ? "  ·  已达上限，已暂停" : "  ·  剩余比例未知");
+    }
+
+    static String runtime(boolean present, boolean windows) {
+        String required = "Codex 要求 " + CodexAppServer.REQUIRED_VERSION + "  ·  ";
+        // A regular file in the expected location is not proof of its version or integrity.
+        if (present) return required + "已找到文件，请在「研究设置」检查 Codex    ·    Shell 关闭";
+        return required + "未找到，请在游戏目录运行 " + (windows ? "python" : "python3")
+                + " -I -B tools/install_codex.py";
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
@@ -57,21 +107,23 @@ final class StudioResources {
         c.button("resource_refresh", "刷新", 682, 122, 147, 46, true, false);
 
         c.g.setColor(new Color(0xeee3cb));
-        c.g.fillRoundRect(80, 193, 749, 111, 16, 16);
+        c.g.fillRoundRect(80, 193, 749, 90, 16, 16);
         c.g.setColor(RULE);
-        c.g.drawLine(315, 211, 315, 285);
-        c.g.drawLine(572, 211, 572, 285);
+        c.g.drawLine(315, 208, 315, 268);
+        c.g.drawLine(572, 208, 572, 268);
         metric(c, 107, "进程平均 CPU", sample.cpu());
         metric(c, 346, "已用堆内存", sample.heap());
         metric(c, 605, "JVM 运行时长", sample.uptime());
-        c.text("CPU 为游戏启动至今占可用逻辑核的平均比例，未计入外部进程。", 83, 336, 17, MUTED);
+        c.text("CPU 为游戏启动至今占可用逻辑核的平均比例，未计入外部进程。", 83, 305, 17, MUTED);
+        c.lines("系统内存（空闲 / 总量）    " + Vitals.systemMemory(), 83, 331, 740, 17, 1, MUTED);
 
         var ai = s.advisor;
-        String access = ai.planEnabled() ? "已授权" : ai.signedIn() ? "已登录，未授权" : "未登录";
-        c.title("研究室任务", 81, 387, 24, INK);
-        c.text("ChatGPT   ·   " + access + "   ·   剩余额度未知", 424, 385, 17, MUTED);
-        row(c, 427, "模型偏好", ai.model() + "    /    " + ai.effort());
-        row(c, 465, "当前操作", s.progress.isBlank() ? "空闲" : s.progress + "    ·    任务时长未知");
+        boolean limited = ai.usageLimited();
+        c.title("研究室任务", 81, 367, 24, INK);
+        c.lines(subscription(ai.signedIn(), ai.planEnabled(), limited), 405, 365, 424, 17, 1, limited ? GOLD : MUTED);
+        c.lines(runtime(s.codex.installed(), java.io.File.separatorChar == '\\'), 83, 397, 740, 17, 1, MUTED);
+        row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());
+        row(c, 465, s.canSteer() ? "可插话" : "当前操作", s.progress.isBlank() ? "暂无前台操作" : s.progress);
 
         c.g.setColor(RULE);
         c.g.drawLine(80, 490, 829, 490);
@@ -80,19 +132,21 @@ final class StudioResources {
             c.text("尚未打开论文。可以从书架打开已有稿件，或从思维池开题。", 83, 581, 20, MUTED);
             return;
         }
-        c.lines(s.paper.title(), 82, 575, 728, 21, 2, INK);
+        c.lines(s.paper.title(), 82, 569, 728, 21, 2, INK);
         if (s.run == null) {
             c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入，未建立研究任务。" : "暂无可核对的研究进度。",
                     83, 648, 19, MUTED);
             return;
         }
-        row(c, 650, "当前阶段", "第 " + s.run.step() + " 步    ·    " + status(s.run));
-        row(c, 692, "主请求", attempts(s.run));
+        c.button("research_record", "研究记录", 682, 501, 147, 43, false, false);
+        row(c, 630, "当前阶段", "第 " + s.run.step() + " 步    ·    " + status(s.run));
+        row(c, 662, "主请求", attempts(s.run));
+        if (s.run.pending() != null) row(c, 694, "预留名额", reservation(s.run));
     }
 
     private static void metric(StudioCanvas c, int x, String label, String value) {
-        c.text(label, x, 234, 18, GOLD);
-        c.text(value, x, 278, 26, INK);
+        c.text(label, x, 224, 18, GOLD);
+        c.text(value, x, 262, 26, INK);
     }
 
     private static void row(StudioCanvas c, int y, String label, String value) {
@@ -103,6 +157,13 @@ final class StudioResources {
     static String attempts(ResearchRun run) {
         return "第 " + run.group() + " 组    ·    已计 " + run.used() + " / " + run.limit()
                 + " 次    ·    累计 " + run.total() + " 次";
+    }
+
+    static String reservation(ResearchRun run) {
+        // Pausing dispatch does not settle a request that was already sent.
+        if (run.pending() == null) return "";
+        String action = run.phase() == ResearchRun.Status.UNKNOWN ? "受理情况待核对，请勿重复发送" : "等待回复";
+        return "本组第 " + run.pending().number() + " 次尚未计入    ·    " + action;
     }
 
     static String status(ResearchRun run) {

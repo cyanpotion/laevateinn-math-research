@@ -3,8 +3,14 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import java.awt.Color;
+import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.font.TextAttribute;
+import java.awt.font.TextMeasurer;
+import java.text.AttributedString;
+import java.text.BreakIterator;
+import java.util.Locale;
 
 /** The open paper and its research journal share a desk, including for read-only editions. */
 final class StudioDesk {
@@ -35,7 +41,7 @@ final class StudioDesk {
         c.button("paper_tools", "工具", 908, 121, 98, 45, false, false);
         if (s.edition > 1) c.button("diff", "对比前版", 1205, 213, 153, 42, false, false);
         c.button("folder", "打开目录", 1220, 121, 138, 45, false, true);
-        c.lines(s.paper.title(), 762, 199, 596, 28, s.edition > 1 ? 1 : 2, INK);
+        preview(c, s.paper.title(), 762, 199, 28, s.edition > 1 ? 1 : 2);
         c.g.setColor(RULE);
         c.g.drawLine(764, 266, 1358, 266);
 
@@ -44,10 +50,11 @@ final class StudioDesk {
             return;
         }
         c.title("研究问题", 764, 303, 23, GOLD);
-        c.lines(s.question.isBlank() ? "本篇没有关联题卡。" : s.question, 764, 342, 594, 20, 3, INK);
+        preview(c, s.question.isBlank() ? "本篇没有关联题卡。" : s.question, 764, 342, 20, 3);
         c.g.setColor(RULE);
         c.g.drawLine(764, 421, 1358, 421);
         c.title("研究进展", 764, 461, 23, GOLD);
+        c.button("research_record", "研究记录", 1048, 428, 154, 45, false, false);
         if (s.run == null) {
             c.lines("缺少开题记录。请打开论文目录，核对本机文件。", 764, 505, 594, 19, 2, MUTED);
             return;
@@ -55,19 +62,29 @@ final class StudioDesk {
 
         ResearchRun run = s.run;
         var status = run.status();
+        if (s.progress.isEmpty()) {
+            if (editable && status == ResearchRun.Status.READY) {
+                c.button("step_rules", "本步规范", 890, 428, 140, 45, false, false);
+            } else {
+                c.button("timeline", "研究历程", 890, 428, 140, 45, false, false);
+            }
+        }
         c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + label(status), 764, 501, 21, INK);
         c.text("第 " + run.group() + " 组     " + run.used() + " / " + run.limit()
                 + " 次请求      本地指令 " + run.instructions().size() + " 条", 764, 537, 17, MUTED);
         if (!editable) {
-            String hint = latest ? "已上架的论文仅供阅读。仍需核对结论和引用。"
-                    : "正在阅读旧版。翻到最新版本后，可继续处理本篇。";
-            c.lines(hint, 764, 617, 594, 19, 2, MUTED);
+            if (latest && status == ResearchRun.Status.SHELVED) {
+                c.lines(StudioResearch.guidance(run, false, false), 764, 595, 594, 19, 2, INK);
+                c.text("上架仅表示流程结束。仍需核对结论和引用。", 764, 673, 17, MUTED);
+            } else {
+                c.lines(StudioResearch.guidance(run, !latest, false), 764, 617, 594, 19, 2, MUTED);
+            }
             return;
         }
         if (status == ResearchRun.Status.READY) {
-            c.button("pause", "暂停研究", 1220, 458, 138, 45, false, false);
-        } else if (status == ResearchRun.Status.PAUSED) {
-            c.button("resume", "恢复研究", 1220, 458, 138, 45, false, false);
+            c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
+        } else if (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED) {
+            c.button("resume", "恢复研究", 1220, 428, 138, 45, false, false);
         }
         c.button("edit", s.edition == 0 ? "写英文草稿" : "编辑草稿", 764, 578, 180, 52, true, true);
         if (status != ResearchRun.Status.FAILED) {
@@ -76,9 +93,54 @@ final class StudioDesk {
         if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
             c.button("discuss", "请博士提建议", 1140, 578, 218, 52, false, true);
             c.button("codex", "Codex 讨论", 1179, 643, 179, 45, false, true);
+        } else if (s.progress.isEmpty()) {
+            switch (status) {
+                case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 1140, 578, 218, 52, true, true);
+                default -> { }
+            }
+            String hint = status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED
+                    ? "进度和计数已保留。点「恢复研究」回到暂停前的状态。"
+                    : StudioResearch.guidance(run, false, true);
+            c.lines(hint, 764, 669, 594, 17, 2, INK);
+            return;
         }
         c.text("草稿在本机生成纯文本预览，未编译 TeX。", 764, 672, 17, MUTED);
         c.text("Codex 只读讨论可插话，不检索、不改稿。", 764, 703, 17, MUTED);
+    }
+
+    // Use the same composite font to measure and draw fallback glyphs. Keep tall combining
+    // marks inside the field so they cannot cover the surrounding buttons.
+    private static void preview(StudioCanvas c, String value, int x, int baseline, int size, int rows) {
+        String text = StudioPool.preview(value);
+        if (text.isEmpty()) return;
+        Graphics2D g = (Graphics2D) c.g.create();
+        try {
+            int width = 1358 - x;
+            g.clipRect(x, baseline - size, width, rows * (size + 8) + 2);
+            g.setColor(INK);
+            g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, size));
+            var styled = new AttributedString(text);
+            styled.addAttribute(TextAttribute.FONT, g.getFont());
+            var measure = new TextMeasurer(styled.getIterator(), g.getFontRenderContext());
+            var characters = BreakIterator.getCharacterInstance(Locale.ROOT);
+            characters.setText(text);
+            int start = 0;
+            for (int row = 0; row < rows && start < text.length(); row++) {
+                int end = measure.getLineBreakIndex(start, width);
+                boolean truncate = row == rows - 1 && end < text.length();
+                if (truncate) end = measure.getLineBreakIndex(start, width - g.getFontMetrics().stringWidth("…"));
+                if (!characters.isBoundary(end)) end = characters.preceding(end);
+                if (end <= start) {
+                    g.drawString("…", x, baseline);
+                    return;
+                }
+                g.drawString(text.substring(start, end) + (truncate ? "…" : ""), x, baseline);
+                start = end;
+                baseline += size + 8;
+            }
+        } finally {
+            g.dispose();
+        }
     }
 
     private static void readingPane(StudioCanvas c, ResearchSession s, boolean editable) {
@@ -105,9 +167,14 @@ final class StudioDesk {
                 g.fillPolygon(new int[]{234, 264, 264, 249, 234}, new int[]{131, 131, 202, 190, 202}, 5);
                 g.setColor(RULE);
                 for (int line = 402; line < 610; line += 34) g.drawLine(236, line, 540, line);
-                c.title(editable ? "第一份草稿" : "暂无书页", 236, 266, 29, INK);
-                c.lines(editable ? "点右侧的「写英文草稿」，首行写标题，换行后写正文。"
-                        : "可打开目录查看本机保存的资料。", 236, 321, 302, 19, 3, MUTED);
+                if (s.kind == Notebook.Kind.IMPORTED) {
+                    c.title("未找到 PDF 副本", 236, 266, 29, INK);
+                    c.lines("导入时只保存了 PDF，没有可供阅读的论文源码。", 236, 321, 302, 19, 3, MUTED);
+                } else {
+                    c.title(s.edition > 0 ? "本版仅有源码" : editable ? "第一份草稿" : "暂无书页", 236, 266, 29, INK);
+                    c.lines(editable && s.edition == 0 ? "点右侧的「写英文草稿」，首行写标题，换行后写正文。"
+                            : "可打开目录查看本机保存的资料。", 236, 321, 302, 19, 3, MUTED);
+                }
             }
         } finally {
             g.dispose();
@@ -131,12 +198,22 @@ final class StudioDesk {
 
     private static void imported(StudioCanvas c, ResearchSession s) {
         c.title("本机阅读", 764, 321, 26, INK);
+        c.button("research_record", "研究记录", 1204, 288, 154, 45, false, false);
+        if (s.pages == 0) {
+            c.text("暂时无法阅读。请点右上角的「打开目录」核对存档。", 764, 364, 20, MUTED);
+            String archive = s.edition > 0 ? String.format(Locale.ROOT, "editions/v%03d/main.pdf", s.edition)
+                    : "本篇尚无已保存的版本。";
+            c.text(archive, 764, 405, 20, INK);
+            if (s.progress.isEmpty()) c.button("check_library", "检查论文库", 764, 458, 176, 46, true, false);
+            c.lines("检查只读取本机资料，不会改写副本或原件。", 764, 546, 594, 18, 2, MUTED);
+            return;
+        }
         c.text("第 " + (s.page + 1) + " 页，共 " + s.pages + " 页", 764, 364, 20, MUTED);
         c.g.setColor(RULE);
         c.g.fillRect(764, 394, 594, 3);
         c.g.setColor(GOLD);
-        c.g.fillRect(764, 394, Math.round(594f * (s.page + 1) / Math.max(1, s.pages)), 3);
-        c.lines("这里展示的是本机保存的 PDF 副本。原件仍在导入时的位置，导入不会启动研究。", 764, 459,
+        c.g.fillRect(764, 394, Math.round(594f * (s.page + 1) / s.pages), 3);
+        c.lines("这里展示的是本机保存的 PDF 副本。导入不会移动原件或启动研究。", 764, 459,
                 594, 20, 3, INK);
         if (s.pages > 1) c.text("按左右方向键翻页。", 764, 554, 18, MUTED);
     }

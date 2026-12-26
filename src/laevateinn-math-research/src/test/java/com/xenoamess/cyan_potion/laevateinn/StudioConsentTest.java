@@ -122,6 +122,59 @@ final class StudioConsentTest {
         assertEquals(1, sent.size());
     }
 
+    @Test void reauthOrAccountRenameInvalidatesTheDisplayedChoiceWithoutLeakingTheIdentity() throws Exception {
+        var consent = new StudioConsent(profile);
+        for (var change : List.of(account(A.id(), "新别名"),
+                new Profile(A.id(), A.alias(), A.identity(), Optional.of(java.time.Instant.EPOCH), true, false),
+                new Profile(A.id(), A.alias(), Optional.of(new Account("other@example.test", true)),
+                        Optional.empty(), true, false))) {
+            active = A;
+            var dialog = preview(consent, PAPER);
+            active = change;
+            dialog.confirm();
+            assertTrue(sent.isEmpty());
+            assertFalse(Files.exists(index()));
+            assertTrue(status.contains("重新预览"));
+            assertFalse(status.contains("example.test"));
+        }
+    }
+
+    @Test void revokedPlanAtHandoffDoesNotReplaceTheEarlierBinding() throws Exception {
+        var consent = new StudioConsent(profile);
+        preview(consent, PAPER).confirm();
+        String original = Files.readString(index());
+        var revoked = new Profile(B.id(), B.alias(), Optional.of(new Account("same@example.test", false)),
+                Optional.empty(), true, false);
+        consent.request(() -> {
+            try {
+                return List.of(Files.readString(index()).equals(original) ? B : revoked);
+            } catch (IOException error) {
+                throw new AssertionError(error);
+            }
+        }, (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)), message -> status = message,
+                PAPER, "检查本次资料", PAYLOAD, sent::add);
+        dialogs.getLast().confirm();
+        Prompt switchDialog = dialogs.getLast();
+        assertTrue(switchDialog.text().contains("仅本次"));
+        assertFalse(switchDialog.text().contains(A.alias()));
+        assertFalse(switchDialog.text().contains(PAYLOAD));
+        switchDialog.confirm();
+        assertTrue(status.contains("未发送"));
+        assertEquals(1, sent.size());
+        assertEquals(original, Files.readString(index()));
+    }
+
+    @Test void revokedInitialApprovalLeavesNoRegistrationBehind() throws Exception {
+        var consent = new StudioConsent(profile);
+        consent.request(() -> Files.exists(index()) ? List.of() : List.of(A),
+                (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)), message -> status = message,
+                PAPER, "检查本次资料", PAYLOAD, sent::add);
+        dialogs.getLast().confirm();
+        assertTrue(status.contains("未发送"));
+        assertTrue(sent.isEmpty());
+        assertFalse(Files.exists(index()));
+    }
+
     @Test void topicsAndPapersHaveSeparateOwnersAndChangedTopicRequestsAreBlocked() throws Exception {
         var consent = new StudioConsent(profile);
         preview(consent, PAPER).confirm();
@@ -139,6 +192,37 @@ final class StudioConsentTest {
         dialogs.getLast().action().accept("改过确认说明");
         assertEquals(3, sent.size());
         assertTrue(status.contains("未发送"));
+    }
+
+    @Test void switchingAccountsRepeatsTheChannelAndSearchNoticeWithoutTheEditedPaper() throws Exception {
+        var consent = new StudioConsent(profile);
+        preview(consent, PAPER).confirm();
+        active = B;
+        String scope = "Codex 只读讨论 · 保留本机会话，不检索";
+        consent.request(() -> List.of(active), (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)),
+                message -> status = message, PAPER, scope, PAYLOAD, sent::add);
+        dialogs.getLast().action().accept("edited draft");
+        Prompt confirmation = dialogs.getLast();
+        assertTrue(confirmation.text().contains(scope), confirmation.text());
+        assertFalse(confirmation.text().contains(PAYLOAD) || confirmation.text().contains("edited draft"));
+        confirmation.confirm();
+        assertEquals(List.of(PAYLOAD, "edited draft"), sent);
+    }
+
+    @Test void aPaperNamedTopicsCanBeEditedWithoutRebindingOrEditingTheTopicHistory() throws Exception {
+        var consent = new StudioConsent(profile);
+        String pool = StudioConsent.scopeKey(ResearchSession.Screen.POOL, "topics");
+        String paper = StudioConsent.scopeKey(ResearchSession.Screen.DESK, "topics");
+        preview(consent, pool).confirm();
+        active = B;
+        preview(consent, paper).action().accept("edited paper");
+        assertEquals(List.of(PAYLOAD, "edited paper"), sent);
+        preview(consent, pool).action().accept("edited history");
+        assertTrue(status.contains("选题清单已改动"));
+        assertEquals(2, sent.size());
+        var data = new ObjectMapper().readTree(index().toFile());
+        assertEquals(A.id().toString(), data.path("topics").textValue());
+        assertEquals(B.id().toString(), data.path(paper).textValue());
     }
 
     @Test void staleIndexAndMalformedStorageDoNotBypassAccountCheck() throws Exception {

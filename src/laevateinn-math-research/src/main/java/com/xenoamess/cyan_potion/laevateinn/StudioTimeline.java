@@ -1,0 +1,255 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
+
+/** Read-only desk summary. Only local labels and counts are safe to display in screenshots. */
+final class StudioTimeline {
+    private static final int EVENTS = 24;
+    private static final int GAPS = 10;
+    private static final String[] STEPS = {"选题", "开题与初稿", "选刊", "迭代优化", "本机形式化",
+            "审计与修稿", "核验参考文献", "梳理经验与上架"};
+    private static final Map<String, String> GAP_LABELS = gapLabels();
+
+    private StudioTimeline() { }
+
+    static String report(ResearchRun run) {
+        if (run == null) return "研究时间线\n没有可读取的研究记录，无法判断进度。";
+
+        int dispatches = 0, answers = 0, rejected = 0, interrupted = 0, instructions = 0;
+        for (var event : run.history()) {
+            switch (event.action()) {
+                case DISPATCH -> dispatches++;
+                case REJECT -> rejected++;
+                case INTERRUPT -> interrupted++;
+                case INSTRUCT -> instructions++;
+                default -> { }
+            }
+            if (event.report() != null) answers++;
+        }
+        var text = new StringBuilder("研究时间线  ·  第 ").append(run.step()).append(" 步  ")
+                .append(STEPS[run.step()]).append('\n');
+        switch (run.hold()) {
+            case PAUSED -> text.append("已暂停，恢复前不再派发。\n");
+            case STOPPED -> text.append("已停止，已保留进度和本组计数。\n");
+            case NONE -> { }
+        }
+        text.append(status(run)).append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
+                .append(run.used()).append(" / ").append(run.limit()).append(" 次");
+        if (run.pending() != null) text.append("  ·  另预留 1 次");
+        text.append("\n累计派发记录 ").append(dispatches).append(" 条  ·  已发且确认受理 ")
+                .append(run.total()).append(" 次  ·  有结果 ").append(answers).append(" 次");
+        if (rejected + interrupted > 0) {
+            text.append("\n未受理 ").append(rejected).append(" 次，不计入上限。受理后中断 ")
+                    .append(interrupted).append(" 次，计入上限。");
+        }
+        var skippedSteps = run.skipped();
+        String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
+        text.append("\n本地指令 ").append(instructions).append(" 条  ·  本目标人工跳过")
+                .append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，仍未核实");
+        if (run.phase() == ResearchRun.Status.SHELVED) appendShelfChecks(text, run);
+        var target = currentTarget(run.history());
+        if (!skipped.isEmpty()) appendSkipped(text, target);
+        if (!run.gaps().isEmpty() && !skippedSteps.contains(run.step())) {
+            text.append("\n\n本步缺口与待核记录  ·  ").append(run.gaps().size()).append(" 项");
+            appendGaps(text, run.gaps(), GAPS);
+        }
+
+        int size = run.history().size();
+        if (size == 0) return text.append("\n\n暂无研究事件。").toString();
+        if (target.size() > EVENTS) appendEarlierIssues(text, target.subList(0, target.size() - EVENTS));
+        text.append("\n\n最近记录  ·  从新到旧");
+        for (int i = size; i > Math.max(0, size - EVENTS); i--) {
+            var event = run.history().get(i - 1);
+            text.append('\n').append(i).append("  第 ").append(event.step()).append(" 步  ")
+                    .append(event.group()).append(" 组");
+            if (event.attempt() != null) text.append(" 第 ").append(event.attempt().number()).append(" 次");
+            text.append("  ·  ").append(describe(run.history(), i - 1, instructions));
+            if (event.action() == ResearchRun.Action.INSTRUCT) instructions--;
+        }
+        if (size > EVENTS) text.append("\n另有 ").append(size - EVENTS).append(" 条更早的记录。");
+        return text.toString();
+    }
+
+    private static List<ResearchRun.Event> currentTarget(List<ResearchRun.Event> history) {
+        int start = history.size();
+        while (start > 0 && history.get(start - 1).action() != ResearchRun.Action.DERIVE) start--;
+        return history.subList(start, history.size());
+    }
+
+    // Retain the location of earlier issues even after a successful retry clears the live gaps.
+    private static void appendEarlierIssues(StringBuilder text, List<ResearchRun.Event> history) {
+        var counts = new TreeMap<Integer, Map<String, Integer>>();
+        int[] lastGroup = new int[STEPS.length];
+        for (var event : history) {
+            if (event.step() < 0 || event.step() >= STEPS.length) continue;
+            String label = switch (event.action()) {
+                case REJECT -> "未受理";
+                case INTERRUPT -> "中断";
+                case RETRY -> "需重试";
+                case BLOCK -> "遇阻";
+                case QUARANTINE -> "隔离旧提案";
+                default -> null;
+            };
+            if (label == null) continue;
+            counts.computeIfAbsent(event.step(), ignored -> new LinkedHashMap<>()).merge(label, 1, Integer::sum);
+            lastGroup[event.step()] = event.group();
+        }
+        if (counts.isEmpty()) return;
+        text.append("\n\n本目标更早的异常记录  ·  不含最近 ").append(EVENTS).append(" 条");
+        counts.forEach((step, issues) -> text.append("\n· 第 ").append(step).append(" 步  ").append(STEPS[step])
+                .append("  ·  ").append(issues.entrySet().stream()
+                        .map(entry -> entry.getKey() + " " + entry.getValue() + " 次").collect(Collectors.joining("、")))
+                .append("  ·  最后出现在第 ").append(lastGroup[step]).append(" 组"));
+    }
+
+    private static String status(ResearchRun run) {
+        return switch (run.phase()) {
+            case READY -> run.hold() == ResearchRun.Hold.NONE ? "就绪，等待派发。" : "本步尚未结束。";
+            case PENDING -> "已预留请求，正在等待回执。";
+            case UNKNOWN -> "尚未确认请求是否受理。请先核对回执，不自动重发。";
+            case BLOCKED -> "遇到阻碍，需先核对并解除阻碍才能继续。";
+            case PAUSED -> "本步结果已通过，恢复后才推进。";
+            case STOPPED -> "本步已停止。";
+            case LIMIT -> "本组已达上限，本步未通过。"
+                    + (run.hold() == ResearchRun.Hold.NONE ? "请选择" : "恢复后可选择")
+                    + "继续一组、停止或跳过本步。";
+            case COLLISION -> "遇到撞题，请决定寻找衍生问题，或结束本篇并退回思维池。";
+            case SHELVED -> "流程已结束，论文已上架。结论和引用仍以核验记录为准。";
+            case POOL -> "本批已结束，仅保留核实的题卡。";
+            case FAILED -> "本篇研究已终止，未上架。";
+        };
+    }
+
+    // Registration is not a new verification of the file currently on disk. Compare only recorded revisions.
+    private static void appendShelfChecks(StringBuilder text, ResearchRun run) {
+        String latest = null;
+        StepReport proof = null, references = null;
+        boolean uncertain = false;
+        for (var event : run.history().reversed()) {
+            if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (latest == null && (event.action() == ResearchRun.Action.QUARANTINE
+                    || event.action() == ResearchRun.Action.INTERRUPT
+                    || event.action() == ResearchRun.Action.INSTRUCT)) uncertain = true;
+            if (event.report() == null || event.action() == ResearchRun.Action.QUARANTINE) continue;
+            if (latest == null && event.step() == 7) latest = event.report().revision();
+            if (event.action() == ResearchRun.Action.PASS) {
+                if (event.step() == 4 && proof == null) proof = event.report();
+                if (event.step() == 6 && references == null) references = event.report();
+            }
+        }
+        text.append("\n\n上架时的核验记录  ·  仅对照历程，未重读磁盘稿件");
+        for (int step : new int[]{4, 6}) {
+            StepReport recorded = step == 4 ? proof : references;
+            text.append("\n· ").append(STEPS[step]).append("  ·  ");
+            if (run.skipped().contains(step)) {
+                text.append("人工跳过，未核验");
+            } else if (recorded == null || !recorded.gaps(step).isEmpty()) {
+                text.append("缺少完整验收记录，待核对");
+            } else if (latest == null || uncertain) {
+                text.append("上架版本未能确认，请核对补验记录");
+            } else if (!recorded.revision().equals(latest)) {
+                text.append("与最近回执的稿件版本不同，请核对补验记录");
+            } else {
+                text.append(step == 4 ? "同版已记录 Lean 与本机 Comparator 双检" : "同版已记录初核与独立盲核");
+            }
+        }
+        text.append("\n官方核验未执行。");
+    }
+
+    // A skip's unresolved items are cleared from the live checkpoint when the next step starts.
+    // Keep a short, local-only summary even after that decision leaves the recent-event window.
+    private static void appendSkipped(StringBuilder text, List<ResearchRun.Event> history) {
+        for (var event : history) {
+            if (event.action() != ResearchRun.Action.SKIP || event.step() < 0 || event.step() >= STEPS.length) continue;
+            text.append("\n· 第 ").append(event.step()).append(" 步  ").append(STEPS[event.step()])
+                    .append("  ·  第 ").append(event.group()).append(" 组已达上限，仍有 ")
+                    .append(event.gaps().size()).append(" 项待核");
+            appendGaps(text, event.gaps(), GAPS);
+        }
+    }
+
+    private static String dispatchLabel(List<ResearchRun.Event> history, int index) {
+        for (int i = index - 1; i >= 0; i--) {
+            switch (history.get(i).action()) {
+                case INSTRUCT, PAUSE, STOP, RESUME -> { }
+                case RECOVER -> { return "解除阻碍后重新派发，预留请求"; }
+                case EXTEND -> { return "新一组首次派发，预留请求"; }
+                case RETRY, QUARANTINE -> { return "仍有待核项，重新派发并预留请求"; }
+                default -> { return "预留请求"; }
+            }
+        }
+        return "预留请求";
+    }
+
+    private static String describe(List<ResearchRun.Event> history, int index, int instruction) {
+        var event = history.get(index);
+        return switch (event.action()) {
+            case DISPATCH -> dispatchLabel(history, index);
+            case UNKNOWN -> "受理情况待核对";
+            case REJECT -> "未受理，已释放预留";
+            case INTERRUPT -> "受理后中断，未取得结果";
+            case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
+            case QUARANTINE -> "版本或指令已变，隔离旧提案";
+            case RETRY -> retryLabel(event) + "，仍有 " + event.gaps().size() + " 项待核";
+            case BLOCK -> "收到结果，需处理阻碍";
+            case PASS -> "本步验收通过";
+            case PAUSE -> "暂停研究";
+            case STOP -> "停止研究";
+            case RESUME -> event.attempt() == null ? "恢复研究" : "恢复研究，保留原请求，未重发";
+            case RECOVER -> "已解除阻碍，保留本组计数";
+            case EXTEND -> "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组";
+            case SKIP -> "本组已达上限，人工跳过，保留 " + event.gaps().size() + " 项缺口";
+            case COLLISION -> "撞题，等候决定";
+            case DERIVE -> "撞题后改找衍生问题，重新开题，原目标的跳过记录不沿用";
+            case ABANDON -> "撞题后结束本篇，退回思维池";
+        };
+    }
+
+    private static String retryLabel(ResearchRun.Event event) {
+        if (event.report() == null) return "收到结果";
+        return switch (event.report().meaning()) {
+            case COMPLETE -> "回复称已完成，验收条件不足";
+            case INCOMPLETE -> "回复明确未完成";
+            case UNCLEAR -> "回复没有明确结论";
+            case COLLISION -> "撞题依据待核对";
+            case BLOCKED -> "回复提到阻碍";
+        };
+    }
+
+    private static void appendGaps(StringBuilder text, List<String> gaps, int limit) {
+        int shown = 0;
+        for (String gap : gaps) {
+            String label = GAP_LABELS.get(gap);
+            if (label != null) {
+                text.append("\n    · ").append(label);
+                if (++shown == limit) break;
+            }
+        }
+        if (shown < gaps.size()) text.append("\n    另有 ").append(gaps.size() - shown).append(" 项，详情未在此展开。");
+    }
+
+    // Unknown gaps may be free text from a rejected request, a private document or a player.
+    private static Map<String, String> gapLabels() {
+        var labels = new HashMap<String, String>();
+        for (var check : StepReport.Check.values()) {
+            for (String prefix : List.of("缺少核验", "回执版本不符", "回执重复")) {
+                String label = prefix + " · " + check.description();
+                labels.put(label, label);
+            }
+        }
+        labels.put("主任务尚无明确完成结论及原句", "主任务尚无明确完成结论及原句");
+        labels.put("回复仍含条件或未完成事项，请核对全文", "回复仍含条件或未完成事项");
+        labels.put("请核对盲核会话和表格的独立性", "需核对盲核会话和表格的独立性");
+        labels.put("须在两次独立轮次分别提交审稿记录", "需两轮独立审稿记录");
+        labels.put("需核实同刊估计达标或主线已讲透且无可执行改进", "需核对录用目标或主线收束依据");
+        return Map.copyOf(labels);
+    }
+}

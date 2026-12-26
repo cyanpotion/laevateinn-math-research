@@ -1,0 +1,227 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Version;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.awt.Rectangle;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioResearchTest {
+    @TempDir Path home;
+    private static final Set<String> LOCAL = Set.of("manual_review", "target_rate", "pin_lean", "record_submission");
+
+    @Test void openingNotesCanSetGoalsAndPinLeanButCannotOpenAssistantsOrRegister() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            assertEquals(Set.of(), paint(canvas, s));
+            s.paper = new Paper("p", "问题", home, List.of());
+            s.kind = Notebook.Kind.NOTES;
+            s.run = ResearchRun.start("p", 1);
+            assertEquals(Set.of("timeline", "step_rules", "proof_status", "pause", "target_rate", "pin_lean"), paint(canvas, s));
+            s.edition = 1;
+            assertEquals(Set.of("timeline", "step_rules", "proof_status"), paint(canvas, s));
+        }
+    }
+
+    @Test void savedPapersHaveAssistantsAndAllowRegistrationOnlyOnLatestRecognizedEdition() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            s.paper = paper();
+            for (var kind : Notebook.Kind.values()) {
+                s.kind = kind;
+                s.edition = 1;
+                assertEquals(Set.of("assistants", "submissions"), paint(canvas, s));
+                s.edition = 2;
+                assertEquals(Set.of("assistants", "submissions", "record_submission"), paint(canvas, s));
+            }
+            s.kind = Notebook.Kind.COMPLETED;
+            s.run = ResearchRun.start("p", 7);
+            assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions", "record_submission"),
+                    paint(canvas, s));
+        }
+    }
+
+    @Test void onlyActionableCheckpointsOnCurrentNotesOfferManualDecisions() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            s.paper = paper();
+            var sent = ResearchRun.start("p", 1, 1).dispatch("revision", "rules");
+            String id = sent.pending().id();
+            var collision = sent.finish(id, new StepReport("revision", "已有相同结论", StepReport.Meaning.COLLISION,
+                    "已有相同结论", List.of(), List.of(new StepReport.Receipt(
+                    StepReport.Check.OVERLAP, "revision", "review", "Section 2"))));
+            var limit = sent.finish(id, StepReport.unverified("revision", "待补充"));
+            var blocked = sent.reject(id, "无法完成");
+            for (var run : List.of(collision, limit, blocked)) {
+                s.run = run;
+                s.edition = 2;
+                s.kind = Notebook.Kind.NOTES;
+                assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
+                        "record_submission", "manual_review", "target_rate", "pin_lean"), paint(canvas, s));
+                s.edition = 1;
+                assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions"), paint(canvas, s));
+                s.edition = 2;
+                s.kind = Notebook.Kind.COMPLETED;
+                assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
+                        "record_submission"), paint(canvas, s));
+            }
+            s.kind = Notebook.Kind.NOTES;
+            s.run = collision.abandon();
+            assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
+                    "record_submission"), paint(canvas, s));
+            for (var run : List.of(sent, sent.uncertain(id), sent.pause(), limit.extend())) {
+                s.run = run;
+                assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
+                        "record_submission", "target_rate", "pin_lean",
+                        run.hold() == ResearchRun.Hold.NONE ? "pause" : "resume"), paint(canvas, s));
+            }
+        }
+    }
+
+    @Test void explainsTheRemainingChoicesWithoutTreatingASkipAsApproval() {
+        var pending = ResearchRun.start("p", 7, 1).dispatch("revision", "rules");
+        assertTrue(StudioResearch.guidance(pending, false, true).contains("预留"));
+        var limit = pending.finish(pending.pending().id(), StepReport.unverified("revision", "未核对"));
+        assertTrue(StudioResearch.guidance(limit, false, true).contains("续组、停下或跳过"));
+        assertTrue(StudioResearch.guidance(limit, false, true).contains("再请求 1 次"));
+        assertTrue(StudioResearch.guidance(limit.pause(), false, true).contains("恢复研究后"));
+        String historical = StudioResearch.guidance(limit, true, false);
+        assertTrue(historical.contains("最新版"));
+        assertFalse(historical.contains("处理研究"));
+        assertTrue(StudioResearch.guidance(limit.skip(), false, false).contains("第 7 步仍未核验"));
+        assertEquals("第2组　已计 0/1 次", StudioResearch.attempts(limit.extend()));
+    }
+
+    @Test void historicalRecordsKeepFinalDecisionsAndNeverSuggestResumingAClosedPaper() {
+        var attempt = ResearchRun.start("p", 7, 1).dispatch("version", "rules");
+        var shelf = attempt.finish(attempt.pending().id(), StepReport.unverified("version", "未核实")).skip();
+        String readOnly = StudioResearch.guidance(shelf, true, false);
+        assertTrue(readOnly.contains("历史稿"));
+        assertTrue(readOnly.contains("第 7 步仍未核验"));
+        assertFalse(readOnly.contains("处理当前任务"));
+        var collision = attempt.finish(attempt.pending().id(), new StepReport("version", "已撞题",
+                StepReport.Meaning.COLLISION, "已撞题", List.of(), List.of(new StepReport.Receipt(
+                StepReport.Check.OVERLAP, "version", "review", "Section 3"))));
+        assertTrue(StudioResearch.guidance(collision.stop(), false, true).contains("A 或 C"));
+        assertTrue(StudioResearch.guidance(collision.derive(), false, true).contains("重新查重"));
+        String closed = StudioResearch.guidance(collision.abandon(), true, false);
+        assertTrue(closed.contains("已终止"));
+        assertFalse(closed.contains("处理当前任务"));
+    }
+
+    @Test void lastInterruptedAttemptMustClearItsBlockBeforeThePlayerCanGrantOneMoreGroup() {
+        var sent = ResearchRun.start("p", 4, 1).dispatch("version", "rules");
+        var blocked = sent.interrupted(sent.pending().id(), "断线");
+        assertTrue(StudioResearch.guidance(blocked, false, true).contains("已达上限"));
+        var limit = StudioReview.apply(blocked, StudioReview.template(blocked).replaceFirst("选择=", "选择=已解除"));
+        assertEquals(ResearchRun.Status.LIMIT, limit.status());
+        var ready = StudioReview.apply(limit, StudioReview.template(limit).replaceFirst("选择=", "选择=续组"));
+        assertTrue(StudioResearch.guidance(ready, false, true).contains("未发送"));
+        assertEquals(2, ready.group());
+        assertEquals(0, ready.used());
+        assertNull(ready.pending());
+    }
+
+    @Test void pausedUnconfirmedRequestRetainsItsReservationAcrossRestartAndResume() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = notebook.start(notebook.topics().add("Tree", "Which path?").id(), "stable").id();
+        var sent = notebook.run(id).orElseThrow().dispatch("version", "rules");
+        var unknown = sent.uncertain(sent.pending().id());
+        notebook.saveRun(id, unknown);
+        try (var s = new ResearchSession(home, profile, false)) {
+            for (var action : List.of("library", "book_0", "research_record", "pause")) {
+                s.execute("press", JSON.createObjectNode().put("id", action));
+            }
+            assertEquals("RESEARCH", s.state().path("screen").textValue());
+            assertEquals(unknown.pause(), notebook.run(id).orElseThrow());
+            assertTrue(StudioResearch.guidance(s.run, false, true).contains("不会重发"));
+            assertTrue(StudioResearch.notice(s.run).contains("第 1 次已预留"));
+        }
+        try (var s = new ResearchSession(home, profile, false)) {
+            for (var action : List.of("library", "book_0", "research_record", "resume")) {
+                s.execute("press", JSON.createObjectNode().put("id", action));
+            }
+            assertEquals(unknown.pause().resume(), notebook.run(id).orElseThrow());
+            assertEquals(0, s.run.used());
+            assertEquals(unknown.pending(), s.run.pending());
+            assertEquals("UNKNOWN", s.state().path("status").textValue());
+            assertFalse(s.state().path("busy").asBoolean());
+        }
+    }
+
+    @Test void decisionBannerSeparatesCurrentGapsFromEarlierSkippedStepsWithoutQuotingNotes() {
+        var sent = ResearchRun.start("p", 4, 1).dispatch("private revision", "private rules");
+        var fifth = sent.finish(sent.pending().id(), StepReport.unverified("private revision", "private")).skip();
+        var attempt = fifth.dispatch("private revision", "private rules");
+        var blocked = attempt.reject(attempt.pending().id(), "private note");
+        assertEquals("本步待核 1 项   ·   跳过第 4 步，仍未核验", StudioResearch.notice(blocked));
+        assertTrue(StudioResearch.guidance(blocked.stop(), false, true).contains("阻碍"));
+        assertTrue(StudioResearch.guidance(sent, false, true).contains("预留"));
+        assertTrue(StudioResearch.guidance(ResearchRun.start("p", 4), false, true).contains("本机"));
+        assertTrue(StudioResearch.guidance(ResearchRun.start("p", 4), false, true).contains("官方核验"));
+        var last = ResearchRun.start("p", 7, 1).dispatch("version", "rules");
+        var shelf = last.finish(last.pending().id(), StepReport.unverified("version", "private")).skip();
+        assertTrue(StudioResearch.guidance(shelf, false, false).contains("官方核验未执行"));
+    }
+
+    @Test void fullWidthTitleAndLargeCountersStayInsideTheRecordPanel() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            s.paper = paper();
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 2;
+            s.run = new ResearchRun("p", Integer.MAX_VALUE, 4, Integer.MAX_VALUE, Integer.MAX_VALUE,
+                    ResearchRun.Status.LIMIT, ResearchRun.Hold.NONE, null, List.of(), List.of());
+            assertTrue(paint(canvas, s).contains("manual_review"));
+            assertEquals("第2147483647组　已计 2147483647/2147483647 次", StudioResearch.attempts(s.run));
+            for (int y = 100; y <= 720; y++) {
+                for (int x = 856; x < canvas.frame.getWidth(); x++) {
+                    if (canvas.frame.getRGB(x, y) != 0) fail("研究记录越界 " + x + ", " + y);
+                }
+            }
+        }
+    }
+
+    private Paper paper() {
+        var first = new Version(1, home.resolve("one.tex"), Optional.empty());
+        var second = new Version(2, home.resolve("two.tex"), Optional.empty());
+        return new Paper("p", "长题名".repeat(150), home, List.of(first, second));
+    }
+
+    private static Set<String> paint(StudioCanvas canvas, ResearchSession s) {
+        canvas.controls.clear();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            StudioResearch.paint(canvas, s);
+        } finally {
+            canvas.g.dispose();
+        }
+        var ids = new HashSet<String>();
+        var boxes = new ArrayList<Rectangle>();
+        for (var button : canvas.controls) {
+            assertTrue(ids.add(button.id()));
+            assertEquals(LOCAL.contains(button.id()), button.nativeOnly());
+            var box = new Rectangle(button.x(), button.y(), button.w(), button.h());
+            assertTrue(new Rectangle(58, 115, 807, 598).contains(box));
+            assertTrue(boxes.stream().noneMatch(box::intersects));
+            boxes.add(box);
+            assertEquals(button.id(), canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
+        }
+        return ids;
+    }
+}

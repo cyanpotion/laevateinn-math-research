@@ -1,0 +1,205 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Objects;
+
+/** Local desktop decisions. Opening or cancelling a dialog never advances a paper or sends a request. */
+final class StudioDecisions {
+    private StudioDecisions() {}
+
+    @FunctionalInterface
+    interface Dialog {
+        void edit(String title, String initial, ResearchSession.Edit onConfirm);
+    }
+
+    static void handle(ResearchSession s, Path profile, String id) throws IOException {
+        handle(s, profile, id, s::edit);
+    }
+
+    static void handle(ResearchSession s, Path profile, String id, Dialog dialog) throws IOException {
+        if (s.paper == null) {
+            s.message = "请先从书架打开论文。";
+            return;
+        }
+        var task = new Task(s, s.screen, s.notebook, s.paper, s.edition, s.run, s.kind);
+        if (!task.current()) return;
+        if ("record_submission".equals(id)) {
+            task.submission(dialog, profile);
+            return;
+        }
+        if (task.kind != Notebook.Kind.NOTES || task.run == null) {
+            s.message = "请选择有研究记录的本机笔记。";
+            return;
+        }
+        switch (id) {
+            case "target_rate" -> task.target(dialog, profile);
+            case "manual_review" -> task.review(dialog);
+            case "pin_lean" -> task.pin(dialog);
+            default -> throw new IllegalArgumentException("未知研究操作");
+        }
+    }
+
+    // Report the persisted transition. Clearing a blocker may still leave the group exhausted.
+    static String decisionMessage(ResearchRun next) {
+        var decision = next.history().getLast();
+        return switch (decision.action()) {
+            case EXTEND -> "第 " + next.step() + " 步已续至第 " + next.group() + " 组，可用 "
+                    + next.limit() + " 次。未自动发送请求。";
+            case STOP -> next.phase() == ResearchRun.Status.LIMIT
+                    ? "研究已停下。恢复后仍需处理本组上限，未增加次数。"
+                    : "研究已停下。恢复后仍需核对阻碍。";
+            case RECOVER -> next.status() == ResearchRun.Status.LIMIT
+                    ? "已记录解除阻碍。本组已用完 " + next.limit() + " 次，请再次点「处理研究」决定下一步。"
+                    : "已记录解除阻碍。本组还可用 " + (next.limit() - next.used()) + " 次。未自动发送请求。";
+            case SKIP -> switch (next.status()) {
+                case SHELVED -> "已跳过第 7 步并上架。人工跳过的步骤仍列为未核验。";
+                case POOL -> "已跳过缺额，保留已核实的题卡，回到思维池。";
+                default -> "已跳过第 " + decision.step() + " 步，缺口仍未核验。已进入第 " + next.step()
+                        + " 步，未自动发送请求。";
+            };
+            case DERIVE -> "已选 A，保留原稿，回到第 1 步。衍生目标仍需另存并重新查重，未自动发送请求。";
+            case ABANDON -> "已选 C，本次研究记为失败。保留原稿和证据，未上架。";
+            default -> "已保存本次研究记录。";
+        };
+    }
+
+    // Keep a copy of the selected edition and checkpoint while the asynchronous editor is open.
+    private record Task(ResearchSession s, ResearchSession.Screen screen, Notebook notebook,
+                        Paper paper, int edition, ResearchRun run, Notebook.Kind kind) {
+        boolean current() throws IOException {
+            if (s.screen == screen && s.notebook == notebook && s.paper == paper && s.edition == edition
+                    && s.run == run && s.kind == kind && edition == paper.versions().size()
+                    && notebook.store().open(paper.id()).equals(paper)
+                    && Objects.equals(notebook.run(paper.id()).orElse(null), run)) return true;
+            s.message = "稿件或进度已变化，请重新打开最新版本。";
+            return false;
+        }
+
+        void target(Dialog dialog, Path profile) throws IOException {
+            int old = StudioGoal.target(profile, paper.id());
+            dialog.edit("本篇优化目标  ·  0 到 100 的整数百分比，实际录用由期刊决定", old + "%", input -> {
+                if (!current()) return;
+                int value;
+                try {
+                    // Compare the value shown in this dialog under the profile's write lock.
+                    value = StudioGoal.save(profile, paper.id(), input, old);
+                } catch (IOException failure) {
+                    if (StudioGoal.target(profile, paper.id()) == old) throw failure;
+                    s.message = "本篇优化目标已更新，请重新核对。";
+                    return;
+                }
+                s.message = "本篇第 3 步优化目标已设为 " + value + "%。这只是目标，实际录用率仍需评估。";
+            });
+        }
+
+        void review(Dialog dialog) {
+            switch (run.status()) {
+                case LIMIT, BLOCKED, COLLISION -> { }
+                default -> {
+                    s.message = "当前没有等待处理的研究决定。";
+                    return;
+                }
+            }
+            String template = StudioReview.template(run);
+            requestDecision(dialog, template, template, "处理研究  ·  只填写首行，确认后记录决定");
+        }
+
+        private void requestDecision(Dialog dialog, String template, String initial, String title) {
+            dialog.edit(title, initial, input -> {
+                if (input == null) return;
+                if (!current()) return;
+                ResearchRun next;
+                try {
+                    next = StudioReview.apply(run, input);
+                } catch (IllegalArgumentException invalid) {
+                    String text = input.replace("\r\n", "\n");
+                    int first = text.indexOf('\n');
+                    // Keep a short typo for correction only if the entire original context is intact.
+                    // Never resurrect a valid choice from a pasted, duplicated or altered form.
+                    boolean intact = text.startsWith("选择=") && first >= 0
+                            && text.substring(first).equals(template.substring(template.indexOf('\n')));
+                    String prompt = !intact ? "已恢复说明，请只在首行等号后重新选择" : switch (run.status()) {
+                        case LIMIT -> "首行请填「续组」「停下」或「跳过」其中一项";
+                        case BLOCKED -> "阻碍消除后填「已解除」，也可填「停下」";
+                        case COLLISION -> "首行只填 A 或 C，取消可保留待决定状态";
+                        default -> throw new IllegalStateException();
+                    };
+                    s.message = "决定未保存。" + prompt + "。";
+                    requestDecision(dialog, template, intact && first <= 32 ? text : template, s.message);
+                    return;
+                }
+                s.checkpoint(next);
+                s.kind = notebook.kind(paper.id());
+                s.message = decisionMessage(next);
+            });
+        }
+
+        void submission(Dialog dialog, Path profile) throws IOException {
+            if (edition < 1) {
+                s.message = "请先保存稿件，再登记投稿进展。";
+                return;
+            }
+            String form = "# 最新稿为第 " + edition + " 版。请按实际投出的版本登记。修回时如收到新稿号，请填新稿号。\n"
+                    + StudioSubmissions.template(profile, paper.id());
+            dialog.edit("登记投稿  ·  仅保存本机记录，不会递交稿件", form, input -> {
+                if (!current()) return;
+                for (String line : input.lines().toList()) {
+                    String[] parts = line.split("=", 2);
+                    if (parts.length == 2 && parts[0].strip().equals("版本")
+                            && parts[1].strip().matches("[1-9][0-9]{0,8}") && Integer.parseInt(parts[1].strip()) > edition) {
+                        s.message = "本篇只保存到第 " + edition + " 版，请核对实际投出的版本。";
+                        return;
+                    }
+                }
+                String status = StudioSubmissions.record(profile, paper.id(), input);
+                if (status.startsWith("已在本机登记")) {
+                    s.reportFromHere(StudioSubmissions.report(profile, paper.id()));
+                }
+                s.message = status;
+            });
+        }
+
+        void pin(Dialog dialog) throws IOException {
+            var existing = LeanToolchains.readLock(paper.directory());
+            if (existing.isPresent()) {
+                s.message = "本篇已固定 " + existing.get() + "，未更换版本。";
+                return;
+            }
+            var catalog = s.releases;
+            String suggested = LeanToolchains.resolve(s.lean, catalog).orElse("stable");
+            dialog.edit("仅本篇  ·  填写确切 Lean 版本或已联网核对的 stable", suggested, input -> {
+                if (!current()) return;
+                LeanToolchains.Selection selected;
+                try {
+                    selected = LeanToolchains.choose(input);
+                } catch (IllegalArgumentException invalid) {
+                    s.message = "请填写正式版、明确的预发布版或 stable。";
+                    return;
+                }
+                var exact = LeanToolchains.resolve(selected, catalog);
+                if (exact.isEmpty()) {
+                    s.message = "请在设置中联网核对最新正式版，或为本篇填写确切版本。";
+                    return;
+                }
+                String prompt = (selected.prerelease() ? "注意，本次选择的是预发布版。\n" : "")
+                        + "固定版本  " + exact.get() + "\n写入本篇本地 Git，不安装工具或运行证明。";
+                dialog.edit("确认版本锁  ·  保留以下内容并确认写入，或取消", prompt, confirmed -> {
+                    if (!current()) return;
+                    if (!prompt.equals(confirmed.replace("\r\n", "\n"))) {
+                        s.message = "确认内容已变化，未固定版本。";
+                        return;
+                    }
+                    String pinned = LeanToolchains.pinPending(notebook.store(), paper.id(), selected, catalog);
+                    s.message = exact.get().equals(pinned) ? "本篇已固定 " + pinned + "。尚未验证证明。"
+                            : "本篇已有其他版本锁，已保留 " + pinned + "。";
+                });
+            });
+        }
+    }
+}

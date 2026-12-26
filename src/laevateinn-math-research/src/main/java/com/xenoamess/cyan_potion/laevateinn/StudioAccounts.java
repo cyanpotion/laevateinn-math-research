@@ -4,10 +4,15 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 
 import java.awt.Color;
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.text.Normalizer;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /** Native account picker. Control suffixes are absolute zero-based indices in the displayed snapshot. */
 final class StudioAccounts {
@@ -41,23 +46,39 @@ final class StudioAccounts {
         int count = accounts.size();
         int pages = pageCount(count);
         page = Math.clamp(page, 0, pages - 1);
+        int start = page * PAGE_SIZE;
         c.title("ChatGPT 账号", 79, 159, 34, INK);
         c.button("account_usage", "管理用量", 572, 123, 128, 44, false, true);
         c.button("account_add", "添加账号", 713, 123, 131, 44, true, true);
-        c.text("排序只影响新任务的预选。切换账号不会转移已绑定的论文。", 81, 195, 17, MUTED);
+        c.text(count < 2 ? "登录并授权方案后，请点「选用账号」。已绑定的论文仍使用原账号。"
+                : count - start == 1 ? "本页只有一个账号。点「上移」可将它移至上一页。调序不切换账号。"
+                : "从上到下优先级递减。拖动左侧序号调整顺序，跨页可用「上移」「下移」。调序不切换账号。",
+                81, 195, 17, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 207, RIGHT, 207);
         c.g.drawLine(LEFT, 612, RIGHT, 612);
         if (count == 0) {
             invitation(c);
         }
-        int start = page * PAGE_SIZE;
+        var metrics = c.g.getFontMetrics(c.g.getFont().deriveFont(20f));
+        var names = accounts.stream().map(p -> alias(p.alias(), metrics)).toList();
+        var occurrences = new HashMap<String, Integer>();
+        for (String name : names) occurrences.merge(display(name).toLowerCase(Locale.ROOT), 1, Integer::sum);
+        if (count > 0) selection(c, accounts, names, occurrences);
+        boolean ambiguous = false;
         for (int row = 0; row < PAGE_SIZE && start + row < count; row++) {
-            entry(c, accounts.get(start + row), start + row, TOP + row * STEP, count);
+            int index = start + row;
+            String name = names.get(index);
+            boolean duplicate = occurrences.get(display(name).toLowerCase(Locale.ROOT)) > 1;
+            ambiguous |= duplicate || name.isEmpty();
+            entry(c, accounts.get(index), index, TOP + row * STEP, count, name, duplicate);
         }
 
-        c.text("获准的请求会使用 ChatGPT 方案或额度。", 81, 648, 17, INK);
-        c.text("达到上限时暂停原账号，请核对用量后恢复。", 81, 679, 16, MUTED);
+        c.text("获准的请求会使用 ChatGPT 方案或额度。", 81, 642, 17, INK);
+        c.text("到限后暂停此账号，请在「管理用量」核对后手动恢复。", 81, 671, 16, MUTED);
+        String signIn = "登录仅本次有效，重启后请用浏览器重新登录。";
+        c.text(ambiguous ? "别名相同或已隐藏，请先「改名」。" + signIn : signIn,
+                81, 700, 16, ambiguous ? ALERT : MUTED);
         if (pages > 1) {
             if (page > 0) c.button("account_previous", "上一页", 547, 638, 92, 40, false, true);
             c.text((page + 1) + " / " + pages, pages > 9 ? 654 : 670, 664, pages > 99 ? 15 : 17, INK);
@@ -65,7 +86,61 @@ final class StudioAccounts {
         }
     }
 
-    private static void entry(StudioCanvas c, Profile profile, int index, int y, int count) {
+    private static String display(String alias) {
+        return alias.isEmpty() ? "别名已隐藏" : alias;
+    }
+
+    private static void selection(StudioCanvas c, List<Profile> accounts, List<String> names,
+                                  Map<String, Integer> occurrences) {
+        for (int i = 0; i < accounts.size(); i++) {
+            Profile profile = accounts.get(i);
+            if (!profile.selected()) continue;
+            String page = accounts.size() > PAGE_SIZE ? " · 第 " + (i / PAGE_SIZE + 1) + " 页" : "";
+            String status = profile.usageLimited() ? " · 用量暂停" : "";
+            c.text("选中第 " + (i + 1) + " 位" + page + status, 311, 139, 15,
+                    profile.usageLimited() ? ALERT : MUTED);
+            String label = display(names.get(i));
+            c.text(label, 311, 164, 18, INK);
+            if (occurrences.get(label.toLowerCase(Locale.ROOT)) > 1) c.text("同名", 480, 164, 15, ALERT);
+            return;
+        }
+        c.text("尚未选用账号", 376, 152, 17, INK);
+    }
+
+    // Preserve distinguishing suffixes when several workspaces share the same long prefix.
+    static String alias(String value, FontMetrics metrics) {
+        if (value == null) return "";
+        String name = Normalizer.normalize(value, Normalizer.Form.NFKC).strip();
+        if (name.contains("@") || name.codePoints().anyMatch(c ->
+                Character.isISOControl(c) || Character.getType(c) == Character.FORMAT)) return "";
+        if (name.length() < 128 && metrics.stringWidth(name) <= 158) return name;
+        int left = 0, right = name.length();
+        String shortened = "…";
+        while (left < right && left + name.length() - right < 128) {
+            if (left <= name.length() - right) left = name.offsetByCodePoints(left, 1);
+            else right = name.offsetByCodePoints(right, -1);
+            String next = name.substring(0, left) + "…" + name.substring(right);
+            if (metrics.stringWidth(next) > 158) break;
+            shortened = next;
+        }
+        return shortened;
+    }
+
+    static String state(Profile profile) {
+        boolean limited = profile.usageLimited();
+        if (profile.identity().isEmpty()) {
+            if (profile.lastVerifiedAt().isPresent()) {
+                return limited ? "用量暂停 · 请先重新登录" : "未登录 · 请用浏览器重新登录";
+            }
+            return limited ? "未登录 · 用量暂停" : "未登录 · 请用浏览器登录";
+        }
+        if (!profile.identity().get().planEnabled()) return limited ? "待授权 · 用量暂停" : "已登录 · 请授权方案";
+        if (!limited) return "方案已授权 · 剩余比例未知";
+        return profile.selected() ? "已到限 · 核对用量后恢复" : "已到限 · 选用后仍需核对";
+    }
+
+    private static void entry(StudioCanvas c, Profile profile, int index, int y, int count, String alias,
+                              boolean duplicate) {
         Graphics2D g = c.g;
         boolean active = profile.selected();
         boolean signedIn = profile.identity().isPresent();
@@ -77,20 +152,18 @@ final class StudioAccounts {
         g.drawRoundRect(LEFT, y, RIGHT - LEFT, HEIGHT, 13, 13);
         if (count > 1 && !(index == count - 1 && index % PAGE_SIZE == 0)) {
             c.area("account_drag_" + index, LEFT + 2, y + 4, 60, HEIGHT - 8, true);
+            g.setColor(active ? INK : GOLD);
             for (int dx : new int[]{90, 96}) {
                 for (int dy : new int[]{36, 43, 50}) g.fillOval(dx, y + dy, 4, 4);
             }
         }
         c.title(Integer.toString(index + 1), 109, y + 52, index < 99 ? 21 : 15, GOLD);
-        String alias = profile.alias();
-        if (alias.contains("@") || alias.contains("＠")) alias = "账号 " + (index + 1);
-        c.lines(alias, 147, y + 27, active ? 154 : 221, 20, 1, INK);
-        if (active) c.text("已选中", 319, y + 26, 15, INK);
-        String state = !signedIn ? "未登录" : plan ? "方案已授权" : "已登录 · 未授权方案";
-        if (limited) state += " · 用量已达上限";
-        else if (plan) state += "  ·  剩余比例未知";
-        c.text(state, 147, y + 52, 15, limited ? ALERT : INK);
-        String last = profile.lastVerifiedAt().map(t -> "上次验证  " + STAMP.format(t)).orElse("尚未验证");
+        c.text(display(alias), 147, y + 27, 20, INK);
+        if (duplicate) c.text(active ? "选中·同名" : "同名", 312, y + 26, 15, ALERT);
+        else if (active) c.text("已选中", 319, y + 26, 15, INK);
+        c.text(state(profile), 147, y + 52, 15, limited ? ALERT : INK);
+        String last = profile.lastVerifiedAt().map(t -> "上次验证  " + STAMP.format(t))
+                .orElse(signedIn ? "验证时间未知" : "尚未验证");
         c.text(last, 147, y + 75, 14, MUTED);
 
         int top = y + 26;
@@ -106,7 +179,7 @@ final class StudioAccounts {
             }
             c.button("account_logout_" + index, "退出", 519, top, 72, 36, false, true);
         }
-        c.button("account_rename_" + index, "改名", 599, top, 72, 36, false, true);
+        c.button("account_rename_" + index, "改名", 599, top, 72, 36, duplicate || alias.isEmpty(), true);
         if (index > 0) c.button("account_up_" + index, "上移", 688, top, 70, 36, false, true);
         if (index + 1 < count) c.button("account_down_" + index, "下移", 766, top, 70, 36, false, true);
     }

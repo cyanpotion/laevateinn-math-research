@@ -11,7 +11,7 @@ import java.util.UUID;
 
 /** Native-only account controls. Never keep a row number as the identity of an asynchronous action. */
 final class StudioAccountActions {
-    private record Drag(UUID id, List<UUID> order, int page) { }
+    private record Drag(UUID id, List<Profile> rows, int page) { }
 
     private int page;
     private Drag drag;
@@ -22,7 +22,6 @@ final class StudioAccountActions {
 
     void press(ResearchSession s, String id) throws IOException {
         cancelDrag();
-        var profiles = s.advisor.profiles();
         switch (id) {
             case "account_usage" -> {
                 Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
@@ -30,7 +29,7 @@ final class StudioAccountActions {
             }
             case "account_previous", "account_next" -> {
                 int shift = id.equals("account_next") ? 1 : -1;
-                page = Math.clamp(page + shift, 0, StudioAccounts.pageCount(profiles.size()) - 1);
+                page = Math.clamp(page + shift, 0, StudioAccounts.pageCount(s.advisor.profiles().size()) - 1);
                 return;
             }
             default -> { }
@@ -41,6 +40,8 @@ final class StudioAccountActions {
             return;
         }
 
+        // Do not even resolve the row of a second click while login or another request is in flight.
+        var profiles = s.advisor.profiles();
         String[] parts = id.split("_", 3);
         if (parts.length != 3 || !parts[0].equals("account")) throw new IllegalArgumentException();
         int index = Integer.parseInt(parts[2]);
@@ -51,15 +52,16 @@ final class StudioAccountActions {
         UUID owner = row.id();
         switch (parts[1]) {
             case "drag" -> {
-                drag = new Drag(owner, order(profiles), page);
+                drag = new Drag(owner, profiles, page);
                 s.message = "把手柄拖到目标位置，松开即可调整优先级。";
             }
             case "up", "down" -> {
                 int target = index + (parts[1].equals("up") ? -1 : 1);
                 if (target >= 0 && target < profiles.size()) move(s, owner, target);
             }
-            case "rename" -> s.edit("修改本机账号别名  ·  请勿填写邮箱、密码或令牌", row.alias(),
-                    alias -> saveAlias(s, owner, alias));
+            case "rename" -> s.edit("修改本机账号别名  ·  请勿填写邮箱、密码或令牌", row.alias(), alias -> {
+                if (stillCurrent(s, index, row)) saveAlias(s, owner, alias);
+            });
             case "login" -> s.async("请在系统浏览器登录并授权", () -> {
                 s.advisor.login(owner);
                 return () -> {
@@ -84,10 +86,20 @@ final class StudioAccountActions {
                 });
             }
             case "logout" -> {
-                if (row.selected()) clearReply(s);
-                s.async("正在退出此账号", () -> {
-                    boolean revoked = s.advisor.logout(owner);
-                    return () -> s.message = revoked ? "此账号已退出。" : "本机已退出，远程撤销尚未确认。";
+                if (row.identity().isEmpty()) throw new IllegalStateException();
+                String label = row.selected() ? "当前选中的" : "";
+                s.edit("退出" + label + "第 " + (index + 1) + " 位账号  ·  输入「退出」确认，保留本机别名", "", value -> {
+                    if (!stillCurrent(s, index, row)) return;
+                    if (!"退出".equals(value.strip())) {
+                        s.message = "未确认退出，登录状态不变。";
+                        return;
+                    }
+                    if (row.selected()) clearReply(s);
+                    s.async("正在退出此账号", () -> {
+                        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                        boolean revoked = s.advisor.logout(owner);
+                        return () -> s.message = revoked ? "此账号已退出。" : "本机已退出，远程撤销尚未确认。";
+                    });
                 });
             }
             default -> throw new IllegalArgumentException();
@@ -95,6 +107,8 @@ final class StudioAccountActions {
     }
 
     void saveAlias(ResearchSession s, UUID owner, String alias) throws IOException {
+        // An editor confirmation can arrive after another pointer-down without changing the UUID order.
+        cancelDrag();
         if (busy(s)) return;
         try {
             if (owner == null) {
@@ -114,9 +128,9 @@ final class StudioAccountActions {
         Drag pending = drag;
         cancelDrag();
         if (pending == null || busy(s)) return;
-        int to = StudioAccounts.dropIndex(x, y, pending.order().size(), pending.page());
-        if (to < 0 || page != pending.page() || pending.order().get(to).equals(pending.id())
-                || !order(s.advisor.profiles()).equals(pending.order())) {
+        int to = StudioAccounts.dropIndex(x, y, pending.rows().size(), pending.page());
+        if (to < 0 || page != pending.page() || pending.rows().get(to).id().equals(pending.id())
+                || !s.advisor.profiles().equals(pending.rows())) {
             s.message = "未更改账号优先级。";
             return;
         }
@@ -129,8 +143,18 @@ final class StudioAccountActions {
         return true;
     }
 
-    private static List<UUID> order(List<Profile> profiles) {
-        return profiles.stream().map(Profile::id).toList();
+    private boolean stillCurrent(ResearchSession s, int index, Profile shown) {
+        cancelDrag();
+        if (busy(s)) return false;
+        if (matches(s.advisor.profiles(), index, page, shown)) return true;
+        s.message = "账号或所在位置已变化，请重新核对。";
+        return false;
+    }
+
+    // Recheck the UUID, alias, verification and current selection after the native editor closes.
+    static boolean matches(List<Profile> current, int index, int page, Profile shown) {
+        return index >= 0 && index < current.size() && index / StudioAccounts.PAGE_SIZE == page
+                && current.get(index).equals(shown);
     }
 
     private void move(ResearchSession s, UUID owner, int target) throws IOException {

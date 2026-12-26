@@ -10,26 +10,39 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** Shared argument rules for local input and the automation catalog. */
 final class StudioCommands {
-    private static final Pattern ID = Pattern.compile("^[a-z0-9_]+$");
-    // Allow paragraphs and tabs, reject whitespace-only values and control characters.
+    // JSON Schema tests a substring. Java's $ can also match before a final line terminator.
+    private static final String END = "(?![\\s\\S])";
+    private static final Pattern ID = Pattern.compile("^[a-z0-9_]+" + END);
+    // Allow paragraphs and tabs, reject whitespace-only values and control characters. Some clients
+    // run the schema regex on UTF-16 units, so reject just unpaired surrogates, not mathematical letters.
     private static final Pattern TEXT = Pattern.compile(
-            "^(?![\\s\\u00a0\\u1680\\u2000-\\u200b\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*$)"
-            + "[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f\\ud800-\\udfff]+$");
+            "^(?![\\s\\u00a0\\u1680\\u2000-\\u200b\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]*" + END + ")"
+            + "(?![\\s\\S]*[\\ud800-\\udbff](?![\\udc00-\\udfff]))"
+            + "(?!(?:[\\s\\S]*[^\\ud800-\\udbff])?[\\udc00-\\udfff])"
+            + "[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f]+" + END);
     private static final List<String> KEYS = List.of("TAB", "ESCAPE", "SPACE", "ENTER", "UP", "DOWN", "LEFT",
             "RIGHT", "ALT+1", "ALT+2", "ALT+3", "ALT+4", "CTRL+V");
+    private static final String EDITABLE = " Requires state.screen=DESK, state.kind=NOTES and "
+            + "state.edition=state.versions (both zero before the first save).";
+    private static final String TEST_DATA = " Use synthetic text. Successful automation events retain arguments.";
     private static final List<Spec> COMMANDS = List.of(
-            new Spec("ui_click", "Click a logical position in the 1440×900 room.",
+            new Spec("ui_click", "Click a logical position in the 1440×900 room. Use x and y from "
+                    + "state.controls with nativeOnly=false. A click outside a control can have no effect.",
                     coordinate("x", 1439), coordinate("y", 899)),
-            new Spec("ui_key", "Press a room shortcut. Desktop-only actions remain unavailable.",
+            new Spec("ui_key", "Press a shortcut on the current screen. Check state.screen afterwards. "
+                    + "CTRL+V cannot open desktop editors remotely. Use add_topic or save_draft to supply text.",
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
-            new Spec("press", "Activate a current control with nativeOnly set to false.", text("id", 40, ID)),
-            new Spec("add_topic", "Add a handwritten question to the local pool.",
+            new Spec("press", "Use an exact id from state.controls with nativeOnly set to false.", text("id", 40, ID)),
+            new Spec("add_topic", "Add a handwritten question with state.screen=POOL and state.trash=false. "
+                    + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),
-            new Spec("save_draft", "Save a draft of the active local paper.",
+            new Spec("save_draft", "Archive local notes and a plain-text PDF preview without compiling TeX."
+                    + EDITABLE + " Only the title is trimmed after validation." + TEST_DATA,
                     text("title", 512, TEXT), text("body", 200_000, TEXT)),
-            new Spec("instruct", "Record an instruction for the active paper.", text("text", 8192, TEXT)),
-            new Spec("quit", "Exit the research room."));
+            new Spec("instruct", "Record an instruction locally without sending it to a model." + EDITABLE
+                    + " The research run must be open. Check state.status." + TEST_DATA, text("text", 8192, TEXT)),
+            new Spec("quit", "Request exit from the research room. Check state.quitting."));
 
     private StudioCommands() { }
 

@@ -1,0 +1,149 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+
+import java.awt.Color;
+import java.util.stream.Collectors;
+
+/** The paper's live research checkpoint and the edition selected for submission records. */
+final class StudioResearch {
+    private static final Color INK = new Color(0x143e37), GOLD = new Color(0x97601e);
+    private static final Color RULE = new Color(0xccb487), MUTED = new Color(0x57685f);
+
+    private StudioResearch() { }
+
+    static void paint(StudioCanvas c, ResearchSession s) {
+        c.title("研究记录", 78, 159, 36, INK);
+        if (s.paper == null) {
+            c.text("请先从书架打开论文，或在思维池选题。", 83, 208, 20, MUTED);
+            return;
+        }
+        var editions = s.paper.versions();
+        boolean saved = s.edition > 0 && s.edition <= editions.size()
+                && editions.get(s.edition - 1).number() == s.edition;
+        boolean latest = saved && s.edition == editions.size();
+        boolean opening = editions.isEmpty() && s.edition == 0;
+        boolean editable = (opening || latest) && s.run != null && s.kind == Notebook.Kind.NOTES
+                && switch (s.run.phase()) {
+                    case FAILED, SHELVED, POOL -> false;
+                    default -> true;
+                };
+        String version = saved ? "第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本，只读")
+                : opening ? "尚未保存第一版" : "未选中有效版本";
+        c.lines(version, 256, 156, 380, 18, 1, GOLD);
+        if (saved) c.button("assistants", "研究助手", 652, 123, 180, 48, false, false);
+        c.lines(s.paper.title(), 81, 194, 738, 19, 2, INK);
+
+        section(c, "研究进展", 259);
+        if (s.run != null) {
+            c.lines("第 " + s.run.step() + " 步  ·  " + StudioResources.status(s.run),
+                    83, 293, 318, 18, 1, INK);
+            c.lines(attempts(s.run), 405, 293, 430, 16, 1, GOLD);
+            c.button("timeline", "研究历程", 82, 311, 228, 48, false, false);
+            c.button("step_rules", "本步规范", 343, 311, 228, 48, false, false);
+            c.button("proof_status", "形式化准备", 604, 311, 228, 48, false, false);
+        } else {
+            c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入的论文没有本机研究任务。" : "暂无本篇的研究进度。",
+                    83, 305, 19, MUTED);
+        }
+
+        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run));
+        if (editable) {
+            c.button("target_rate", "优化目标", 82, 438, 228, 48, false, true);
+            c.button("pin_lean", "固定 Lean", 604, 438, 228, 48, false, true);
+            switch (s.run.status()) {
+                case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 343, 438, 228, 48, true, true);
+                case READY, PENDING, UNKNOWN -> c.button("pause", "暂停研究", 343, 438, 228, 48, false, false);
+                case PAUSED, STOPPED -> c.button("resume", "恢复研究", 343, 438, 228, 48, true, false);
+                default -> { }
+            }
+        }
+        String hint = guidance(s.run, saved && !latest, editable);
+        c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2,
+                c.find("manual_review") == null ? MUTED : GOLD);
+
+        section(c, "期刊投稿", 574);
+        if (saved) {
+            c.button("submissions", "投稿记录", 82, 600, 228, 48, false, false);
+            if (latest) c.button("record_submission", "登记投稿", 343, 600, 228, 48, true, true);
+            c.text(latest ? "登记仅保存在本机。请自行向期刊投稿。" : "历史版本可查阅记录。登记投稿请打开最新版本。",
+                    84, 685, 18, MUTED);
+        } else {
+            c.text("保存稿件后可以查阅或登记投稿记录。", 83, 637, 19, MUTED);
+        }
+    }
+
+    static String attempts(ResearchRun run) {
+        return "第" + run.group() + "组　已计 " + run.used() + "/" + run.limit() + " 次";
+    }
+
+    // The journal may contain unpublished text. Display only local counts and step numbers.
+    static String notice(ResearchRun run) {
+        if (run.status() == ResearchRun.Status.SHELVED) return "";
+        var parts = new java.util.StringJoiner("   ·   ");
+        if (run.pending() != null) parts.add("第 " + run.pending().number() + " 次已预留，未计次");
+        if (!run.gaps().isEmpty()) parts.add("本步待核 " + run.gaps().size() + " 项");
+        String skipped = skippedSteps(run);
+        if (!skipped.isEmpty()) parts.add("跳过第 " + skipped + " 步，仍未核验");
+        return parts.toString();
+    }
+
+    private static String skippedSteps(ResearchRun run) {
+        return run.skipped().stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
+    }
+
+    static String guidance(ResearchRun run, boolean historical, boolean editable) {
+        String prefix = historical ? "历史稿只读。" : "";
+        if (run == null) return prefix + "没有可调整的本机研究任务。";
+        if (run.status() == ResearchRun.Status.SHELVED) {
+            String skipped = skippedSteps(run);
+            return prefix + "本篇已上架。" + (skipped.isEmpty() ? "" : "人工跳过的第 " + skipped + " 步仍未核验。")
+                    + "\nPalomar 官方核验未执行。请在「研究历程」核对结论和引用。";
+        }
+        if (run.status() == ResearchRun.Status.FAILED) return prefix + "本篇研究已终止，未上架。可在「研究历程」查看记录。";
+        if (run.status() == ResearchRun.Status.POOL) return prefix + "本次选题已结束。请在思维池查看题卡。";
+        if (historical) return "历史稿只供查阅，进展显示本篇的当前状态。\n回到研究桌切换到最新版，才能处理当前任务。";
+        if (!editable) return "只有进行中的研究笔记可以调整目标。";
+        return switch (run.status()) {
+            case LIMIT -> "本组次数已用完。点「处理研究」选择续组、停下或跳过。\n续组可再请求 "
+                    + run.limit() + " 次。跳过的环节仍记为未核验。";
+            case BLOCKED -> "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。"
+                    + (run.used() == run.limit() ? "\n本组已达上限。解除后仍需决定续组、停下或跳过。" : "");
+            case COLLISION -> "点「处理研究」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
+            case PENDING, UNKNOWN -> "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";
+            case PAUSED, STOPPED -> switch (run.phase()) {
+                case LIMIT -> "本组已达上限。恢复研究后，仍需决定续组、停下或跳过。";
+                case BLOCKED -> "恢复研究后，仍须核对阻碍并在「处理研究」中确认。";
+                case COLLISION -> "恢复研究后，仍须在「处理研究」中选择 A 或 C。";
+                case PENDING, UNKNOWN -> "恢复研究后保留原请求，不会重发。请先核对受理情况和回执。";
+                case PAUSED -> run.step() == 7 ? "本步已通过。恢复研究后将上架本篇。"
+                        : "本步已通过。恢复研究后将进入下一步。";
+                default -> "进度和计数已保留。点「恢复研究」解除暂停，不会自动发送请求。";
+            };
+            default -> readyHint(run);
+        };
+    }
+
+    private static String readyHint(ResearchRun run) {
+        if (!run.history().isEmpty()) {
+            var last = run.history().getLast().action();
+            if (last == ResearchRun.Action.DERIVE) return "已选 A。请先另存衍生问题，再从第 1 步重新查重。";
+            if (last == ResearchRun.Action.EXTEND) return "已续组，未发送请求。请按「研究历程」中的待核项继续本步。";
+        }
+        return run.step() == 4 ? "本步核对同版 Lean 和本机 Comparator。Palomar 官方核验未执行。"
+                : "目标录用率只用于指导优化。实际录用由期刊决定。";
+    }
+
+    private static void section(StudioCanvas c, String label, int y) {
+        section(c, label, y, "");
+    }
+
+    private static void section(StudioCanvas c, String label, int y, String notice) {
+        c.title(label, 82, y, 23, GOLD);
+        if (!notice.isEmpty()) c.lines(notice, 210, y - 12, 608, 16, 2, INK);
+        c.g.setColor(RULE);
+        if (notice.isEmpty()) c.g.drawLine(209, y - 8, 831, y - 8);
+        c.g.fillPolygon(new int[]{827, 833, 839, 833}, new int[]{y - 8, y - 14, y - 8, y - 2}, 4);
+    }
+}

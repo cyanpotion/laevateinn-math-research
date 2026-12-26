@@ -1,0 +1,251 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/** A local decision form. The caller owns checkpoint persistence and any later dispatch. */
+final class StudioReview {
+    private static final String FIELD = "选择=";
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Pattern LOCATOR = Pattern.compile(
+            "(?:(?:定理|引理|命题|公式|推论|Theorem|Lemma|Proposition|Equation|Corollary|Thm\\.) ?"
+                    + "(?:[A-Z]\\.)?[0-9]{1,6}(?:\\.[0-9]{1,6}){0,4})"
+                    + "(?:[,，] ?(?:p\\. ?[0-9]{1,6}|第 ?[0-9]{1,6} ?页))?");
+    private static final Choice STOP = new Choice("停下", "保留当前进度，停止新请求，之后可恢复。", ResearchRun::stop);
+    private static final Choice PAUSE = new Choice("暂停", "暂停新请求，保留当前记录。", ResearchRun::pause);
+
+    private record Choice(String key, String detail, UnaryOperator<ResearchRun> action) {}
+
+    private StudioReview() {}
+
+    static String template(ResearchRun run) {
+        var choices = choices(run);
+        var text = new StringBuilder();
+        if (!choices.isEmpty()) {
+            text.append(FIELD).append("\n# 只在首行填一项，保留其余说明。这里不会发送请求。\n");
+        }
+        text.append("# 第 ").append(run.step()).append(" 步 · 第 ").append(run.group())
+                .append(" 组 · 已用 ").append(run.used()).append('/').append(run.limit())
+                .append(" 次 · 累计 ").append(run.total()).append(" 次\n");
+        for (var choice : choices) {
+            text.append("# 「").append(choice.key).append("」 ").append(choice.detail).append('\n');
+        }
+        if (choices.isEmpty()) text.append("# 本次研究已结束，没有可执行的操作。\n");
+        var skippedSteps = run.skipped();
+        String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
+        text.append("# 本目标已跳过").append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，保留未核验标记。")
+                .append('\n');
+        if (run.pending() != null) {
+            text.append("# 第 ").append(run.pending().number()).append(" 次请求待核对，保留本次名额，不会重发。\n");
+        }
+        if (skippedSteps.contains(run.step())) {
+            text.append("# 本步已跳过，未验证。以下仅保留当时的核对记录。\n");
+        } else if (!run.gaps().isEmpty() && run.phase() != ResearchRun.Status.COLLISION) {
+            text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
+        }
+        summarizeLastRound(run, text);
+        int shown = 0;
+        for (var event : run.history().reversed()) {
+            String decision = switch (event.action()) {
+                case EXTEND -> "续组";
+                case SKIP -> "跳过";
+                case STOP -> "停下";
+                case PAUSE -> "暂停";
+                case RESUME -> "恢复";
+                case RECOVER -> "解除阻碍";
+                case DERIVE -> "A · 寻找衍生问题";
+                case ABANDON -> "C · 结束研究";
+                default -> null;
+            };
+            if (decision != null) {
+                if (++shown > 8) {
+                    text.append("# 更早决定见研究历程。\n");
+                    break;
+                }
+                text.append("# 先前决定 · 第 ").append(event.step()).append(" 步第 ")
+                        .append(event.group()).append(" 组 · ").append(decision).append('\n');
+            }
+            if (event.action() == ResearchRun.Action.DERIVE) break;
+        }
+        return text.append("# 记录 ").append(run.history().size()).append(" · 绑定 ").append(binding(run)).append('\n')
+                .toString();
+    }
+
+    // Only local journal actions and typed receipts can describe the last round.
+    // Do not render instructions hidden in a model reply, receipt source, gap or task ID.
+    private static void summarizeLastRound(ResearchRun run, StringBuilder text) {
+        for (var event : run.history().reversed()) {
+            if (event.step() != run.step() || event.action() == ResearchRun.Action.DERIVE) return;
+            String unavailable = switch (event.action()) {
+                case INSTRUCT -> "指令已更新，旧证据待复查";
+                case QUARANTINE -> "版本或指令变化，旧提案已隔离";
+                case INTERRUPT -> "受理后中断，未收到完整结果";
+                case REJECT -> event.gaps().contains("授权问题") ? "请求未受理，请核对授权问题" : "请求未受理";
+                default -> null;
+            };
+            if (unavailable != null) {
+                text.append("# 上轮 · ").append(unavailable).append("。\n");
+                return;
+            }
+            if (event.report() == null) continue;
+            if (run.pending() != null && (!run.pending().revision().equals(event.report().revision())
+                    || event.attempt() == null
+                    || !run.pending().rulesVersion().equals(event.attempt().rulesVersion()))) {
+                text.append("# 稿件或规范已变化，上轮证据需重新核对。\n");
+                return;
+            }
+            text.append("# 上次回执 · 第 ").append(event.group()).append(" 组");
+            if (event.attempt() != null) text.append("第 ").append(event.attempt().number()).append(" 次");
+            text.append("，仅核对该轮稿件。\n");
+            var report = event.report();
+            boolean covered = event.action() == ResearchRun.Action.COLLISION
+                    && report.meaning() == StepReport.Meaning.COLLISION
+                    && event.gaps().equals(List.of(report.quote()));
+            if (covered) {
+                text.append("# 已有前作覆盖核心问题。请对照原文的假设、结论和覆盖范围后决定。\n");
+            } else {
+                summarizeGaps(event, text);
+            }
+            var matches = new EnumMap<Check, StepReport.Receipt>(Check.class);
+            var ambiguous = EnumSet.noneOf(Check.class);
+            var outdated = EnumSet.noneOf(Check.class);
+            int stale = 0, repeated = 0;
+            for (var receipt : report.receipts()) {
+                if (!report.revision().equals(receipt.revision())) {
+                    outdated.add(receipt.check());
+                    stale++;
+                } else if (matches.putIfAbsent(receipt.check(), receipt) != null) {
+                    ambiguous.add(receipt.check());
+                    repeated++;
+                }
+            }
+            if (stale + repeated > 0) {
+                text.append("# 版本不符 ").append(stale).append(" 项，重复回执 ").append(repeated).append(" 项，需复核。\n");
+            }
+            for (var receipt : matches.values()) {
+                if (covered && receipt.check() != Check.OVERLAP) continue;
+                text.append("# 同版记录 · ").append(receipt.check().description());
+                String location = receipt.location();
+                if (ambiguous.contains(receipt.check())) {
+                    text.append(" · 回执重复，请核对位置");
+                } else if (outdated.contains(receipt.check())) {
+                    text.append(" · 另有旧版回执，请核对版本");
+                } else if (LOCATOR.matcher(location).matches()
+                        || receipt.check() == Check.INDEX && location.equals("paper_lessons_learned/README.md")
+                        || receipt.check() == Check.CHECKLIST && location.equals("paper_lessons_learned/paper_checklist.md")) {
+                    text.append(" · ").append(location);
+                } else if (location.matches("sha256:[0-9a-f]{64}")) {
+                    text.append(" · 摘要前 12 位 ").append(location, 7, 19);
+                }
+                text.append('\n');
+            }
+            // A confirmed collision suspends the usual step checks until the player decides.
+            if (covered) return;
+            var missing = StepReport.required(run.step()).stream().sorted().filter(check -> !matches.containsKey(check))
+                    .map(Check::description).collect(Collectors.joining("、"));
+            if (!missing.isEmpty()) text.append("# 缺少证据 · ").append(missing).append('\n');
+            if (run.step() == 3 && !matches.containsKey(Check.TARGET) && !matches.containsKey(Check.EXHAUSTED)) {
+                text.append("# 缺少证据 · 录用目标已达或主线已讲透。\n");
+            }
+            return;
+        }
+    }
+
+    private static void summarizeGaps(ResearchRun.Event event, StringBuilder text) {
+        var report = event.report();
+        if (report.meaning() == StepReport.Meaning.BLOCKED) text.append("# 主任务遇到阻碍，本轮已计次。\n");
+        if (!report.unresolved().isEmpty()) {
+            text.append("# 回复另列 ").append(report.unresolved().size()).append(" 项未解决事项，请核对原记录。\n");
+        }
+        // finish() appends its own checks after the report's free-form unresolved entries.
+        // Never let a pasted issue masquerade as one of those local checks.
+        for (int i = report.unresolved().size(); i < event.gaps().size(); i++) {
+            switch (event.gaps().get(i)) {
+                case "主任务尚无明确完成结论及原句" -> text.append("# 主任务缺少明确的完成结论或支持原句。\n");
+                case "回复仍含条件或未完成事项，请核对全文" -> text.append("# 回复仍含条件或未完成事项，请核对全文。\n");
+                case "审稿仍有建设性意见或提高空间，须处理后复审" ->
+                        text.append("# 审稿仍有建设性意见或提高空间，须处理后复审。\n");
+                case "核验中途停下，请继续全量初核、独立盲核和修复复核" ->
+                        text.append("# 核验中途停下，请继续全量初核、独立盲核和修复复核。\n");
+                case "请核对盲核会话和表格的独立性" ->
+                        text.append("# 初核与盲核可能共用会话或表格，需独立复核。\n");
+                case "须在两次独立轮次分别提交审稿记录" ->
+                        text.append("# 缺少可比的两轮独立审稿记录，请核对规范版本、审稿来源和原分表。\n");
+                case "请另存衍生目标并重新查重" ->
+                        text.append("# 缺少可独立核验的衍生目标，请另存新问题并重新查重。\n");
+            }
+        }
+    }
+
+    static ResearchRun apply(ResearchRun run, String form) {
+        var choices = choices(run);
+        if (choices.isEmpty()) throw new IllegalStateException("本次研究已经结束。");
+        String text = form == null ? "" : form.replace("\r\n", "\n");
+        int end = text.indexOf('\n');
+        // Never interpret the model's reply, a gap, or a second pasted command as authorization.
+        if (!text.startsWith(FIELD) || end < 0
+                || !text.substring(end).equals(template(run).substring(FIELD.length()))) {
+            throw new IllegalArgumentException("研究进度或表单说明已变化，请重新打开并只填写首行。");
+        }
+        String selection = text.substring(FIELD.length(), end).strip();
+        for (var choice : choices) {
+            if (choice.key.equals(selection)) return choice.action.apply(run);
+        }
+        throw new IllegalArgumentException("请在首行等号后填写一个列出的选项。");
+    }
+
+    private static List<Choice> choices(ResearchRun run) {
+        return switch (run.status()) {
+            case LIMIT -> List.of(
+                    new Choice("续组", "本组已达上限。同一步再给 " + run.limit() + " 次机会。", ResearchRun::extend),
+                    STOP, new Choice("跳过", switch (run.step()) {
+                        case 0 -> "保留已核实的卡，带着缺额进入思维池。";
+                        case 7 -> "保留未核实项，直接上架。";
+                        default -> "保留未核实项，进入第 " + (run.step() + 1) + " 步。";
+                    }, ResearchRun::skip));
+            case BLOCKED -> List.of(new Choice("已解除", "请先核实阻碍已解除。保留次数，到限后仍须另行决定。",
+                    ResearchRun::recover), STOP);
+            case COLLISION -> List.of(
+                    new Choice("A", "撞题后保留原稿，从第 1 步另找衍生问题，重新查重。", ResearchRun::derive),
+                    new Choice("C", "结束本次研究并记为失败，保留原稿和证据，不上架。", ResearchRun::abandon));
+            case PAUSED -> List.of(resume(run), STOP);
+            case STOPPED -> List.of(resume(run));
+            case READY, PENDING, UNKNOWN -> List.of(PAUSE, STOP);
+            case SHELVED, POOL, FAILED -> List.of();
+        };
+    }
+
+    private static Choice resume(ResearchRun run) {
+        String effect = switch (run.phase()) {
+            case LIMIT -> "恢复后仍需处理本组上限。";
+            case BLOCKED -> "恢复后仍需核对阻碍。";
+            case COLLISION -> "恢复后仍需处理撞题。";
+            case PENDING, UNKNOWN -> "恢复后继续等待原请求的核对结果。";
+            case PAUSED -> "暂停期间本步已通过，恢复后将按流程推进。";
+            default -> "从当前进度恢复，保留已用次数。";
+        };
+        return new Choice("恢复", effect, ResearchRun::resume);
+    }
+
+    // Two redacted summaries can look identical even when the author must decide again.
+    private static String binding(ResearchRun run) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(run)));
+        } catch (NoSuchAlgorithmException | JsonProcessingException failed) {
+            throw new IllegalStateException("未能读取研究记录，请重新核对。");
+        }
+    }
+}

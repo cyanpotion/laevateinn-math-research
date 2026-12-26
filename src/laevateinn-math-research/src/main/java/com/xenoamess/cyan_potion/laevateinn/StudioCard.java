@@ -8,8 +8,10 @@ import java.awt.Graphics2D;
 import java.awt.font.LineBreakMeasurer;
 import java.awt.font.TextAttribute;
 import java.text.AttributedString;
+import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** Paginated reading view. The provenance and research grade remain visible on every page. */
 final class StudioCard {
@@ -30,22 +32,15 @@ final class StudioCard {
         c.title("选题档案", 121, 164, 36, INK);
         StudioPool.plate(c, card, 349);
         String status = card.trashed() ? "垃圾桶" : card.started() ? "已开题" : "未开题";
-        c.text((card.manual() ? "手录" : "抽取") + "    ·    " + status, 118, 545, 20, INK);
-        c.text("研究评级    " + card.grade(), 118, 588, 20, GOLD);
+        String origin = !card.manual() ? "抽取" : card.batchId().isBlank() ? "手录" : "手录复评";
+        c.text(origin + "    ·    " + status, 103, 542, 20, INK);
+        c.text("研究评级    " + card.grade(), 103, 578, 20, GOLD);
         Font body = g.getFont();
-        c.button("card_close", "收起详情", 102, 655, 182, 48, true, false);
+        boolean canStart = !card.trashed() && !card.grade().equals("冻结");
+        c.lines(guidance(card), 103, 618, 218, 17, 1, INK);
+        c.button("card_close", "收起详情", 102, 655, 182, 48, !canStart, false);
 
-        List<Line> lines = new ArrayList<>();
-        section(lines, g, body.deriveFont(Font.BOLD, 23f), "题名", card.title());
-        section(lines, g, body, "主领域", card.field().isBlank() ? "未指定" : card.field());
-        section(lines, g, body, "研究问题", card.question());
-        section(lines, g, body, "来源", card.source());
-        section(lines, g, body, "取舍依据", card.reason());
-        section(lines, g, body, "证据", card.evidence());
-        section(lines, g, body, "复评条件", card.condition());
-        if (!card.batchId().isBlank()) section(lines, g, body, "审核批次", card.batchId());
-        if (card.started()) section(lines, g, body, "关联论文", card.paperId());
-
+        var lines = layout(g, body, card);
         int pages = Math.ceilDiv(lines.size(), ROWS);
         page = Math.clamp(page, 0, pages - 1);
         int first = page * ROWS;
@@ -61,15 +56,78 @@ final class StudioCard {
             }
             g.setColor(INK);
             g.setFont(line.font());
-            g.drawString(line.text(), 506, y);
+            if (line.font().canDisplayUpTo(line.text()) < 0) {
+                g.drawString(line.text(), 506, y);
+            } else {
+                g.drawString(styled(line.font(), line.text()).getIterator(), 506, y);
+            }
         }
         if (page > 0) c.button("card_prev", "上一页", 374, 665, 143, 43, false, false);
         c.text((page + 1) + "   /   " + pages, 826, 694, 19, INK);
+        if (canStart) {
+            c.button("start", card.started() ? "回到论文" : "写论文", 987, 665, 176, 43, true, false);
+        }
         if (page + 1 < pages) c.button("card_next", "下一页", 1207, 665, 144, 43, false, false);
         return pages;
     }
 
-    private record Line(String label, String text, Font font, boolean first) { }
+    static String guidance(Card card) {
+        if (card.trashed()) return "收起详情可找回原卡";
+        if (card.started()) return "接续原稿，不重复建库";
+        return switch (card.grade()) {
+            case "A" -> "优先审议，先核对前作";
+            case "B" -> "先验证风险最高的一步";
+            case "C" -> "先做有限预研";
+            case "D" -> "建议暂缓，先看复评条件";
+            case "冻结" -> "暂不可开题，请补证复评";
+            default -> "先查前作与重合风险";
+        };
+    }
+
+    static List<Line> layout(Graphics2D g, Font body, Card card) {
+        List<Line> lines = new ArrayList<>();
+        section(lines, g, body.deriveFont(Font.BOLD, 23f), "题名", card.title());
+        section(lines, g, body, "主领域", card.field().isBlank() ? "未指定" : card.field());
+        // A long question or citation must not bury a deferral or the evidence needed to lift it.
+        boolean deferred = card.grade().equals("D") || card.grade().equals("冻结");
+        if (deferred) {
+            section(lines, g, body, "取舍依据", card.reason());
+            section(lines, g, body, "复评条件", card.condition());
+        }
+        section(lines, g, body, "研究问题", card.question());
+        section(lines, g, body, "来源", card.source());
+        if (!deferred) section(lines, g, body, "取舍依据", card.reason());
+        section(lines, g, body, "证据", card.evidence());
+        if (!deferred) section(lines, g, body, "复评条件", card.condition());
+        if (!card.batchId().isBlank()) section(lines, g, body, "审核批次", card.batchId());
+        if (card.started()) section(lines, g, body, "关联论文", card.paperId());
+        return lines;
+    }
+
+    record Line(String label, String text, Font font, boolean first) { }
+
+    // Use the same font runs for measuring and drawing. One unknown emoji must not disable
+    // mathematical glyphs elsewhere in a paragraph or replace CJK characters missing from Dialog.
+    static AttributedString styled(Font font, String text) {
+        var source = new AttributedString(text);
+        source.addAttribute(TextAttribute.FONT, font);
+        int missing = font.canDisplayUpTo(text);
+        if (missing < 0 || font.getName().equals(Font.DIALOG)) return source;
+        var fallback = new Font(Font.DIALOG, font.getStyle(), font.getSize());
+        int start = -1;
+        for (int i = missing; i < text.length();) {
+            int cp = text.codePointAt(i);
+            if (!font.canDisplay(cp) && fallback.canDisplay(cp)) {
+                if (start < 0) start = i;
+            } else if (start >= 0) {
+                source.addAttribute(TextAttribute.FONT, fallback, start, i);
+                start = -1;
+            }
+            i += Character.charCount(cp);
+        }
+        if (start >= 0) source.addAttribute(TextAttribute.FONT, fallback, start, text.length());
+        return source;
+    }
 
     private static void section(List<Line> lines, Graphics2D g, Font font, String label, String text) {
         boolean first = true;
@@ -80,13 +138,27 @@ final class StudioCard {
                 first = false;
                 continue;
             }
-            AttributedString source = new AttributedString(paragraph);
-            source.addAttribute(TextAttribute.FONT, font);
+            // A CJK physical font may lack mathematical alphabets available through the logical font.
+            var face = font;
+            if (font.canDisplayUpTo(paragraph) >= 0) {
+                var fallback = new Font(Font.DIALOG, font.getStyle(), font.getSize());
+                if (paragraph.codePoints().noneMatch(cp -> !fallback.canDisplay(cp) && font.canDisplay(cp))) {
+                    face = fallback;
+                }
+            }
+            var source = styled(face, paragraph);
+            var characters = BreakIterator.getCharacterInstance(Locale.ROOT);
+            characters.setText(paragraph);
             var measurer = new LineBreakMeasurer(source.getIterator(), g.getFontRenderContext());
             while (measurer.getPosition() < paragraph.length()) {
                 int start = measurer.getPosition();
                 int end = measurer.nextOffset(TEXT_WIDTH);
-                lines.add(new Line(label, paragraph.substring(start, end), font, first));
+                // Long URLs and mathematical symbols can force a break inside a grapheme.
+                if (!characters.isBoundary(end)) {
+                    int boundary = characters.preceding(end);
+                    end = boundary > start ? boundary : characters.following(start);
+                }
+                lines.add(new Line(label, paragraph.substring(start, end), face, first));
                 measurer.setPosition(end);
                 first = false;
             }

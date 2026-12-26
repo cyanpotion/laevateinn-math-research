@@ -50,6 +50,10 @@ final class StudioExportTest {
         store.saveDraft("a", "older manuscript", "%PDF-1.4\n/Author (Example)".getBytes(UTF_8));
         store.saveDraft("a", "newer manuscript", "%PDF-1.4\nnew".getBytes(UTF_8));
         store.saveDraft("a", "source only", null);
+        store.saveDraft("a", "% /home/localprivate/projects\n\\author{Private Author}\nDraft", null);
+        store.saveDraft("a", "access_token = " + "X".repeat(32), null);
+        store.saveDraft("a", "external change fixture", null);
+        store.saveDraft("a", "access_token = " + "Y".repeat(32), "%PDF-1.4\nsafe copy".getBytes(UTF_8));
     }
 
     @BeforeEach void open() throws IOException {
@@ -75,6 +79,9 @@ final class StudioExportTest {
         assertFalse(Files.exists(target));
         assertTrue(dialog.title.contains("署名"));
         assertTrue(dialog.text.contains(ReproductionBundle.DISCLOSURE));
+        assertTrue(dialog.text.contains("PDF 属性、附件及历史记录未能核对"));
+        assertFalse(dialog.text.contains("Example"));
+        assertFalse(dialog.text.contains("older manuscript"));
         assertTrue(dialog.text.contains("第 1 稿"));
         assertTrue(dialog.text.contains(target.toString()));
         assertTrue(dialog.text.contains(expected.archiveSha256()));
@@ -88,6 +95,168 @@ final class StudioExportTest {
         try (var zip = new ZipFile(target.toFile())) {
             assertEquals("older manuscript", new String(zip.getInputStream(zip.getEntry("paper/main.tex"))
                     .readAllBytes(), UTF_8));
+        }
+    }
+
+    @Test void optionalSelectionRestrictsThePreviewAndTheActualArchive() throws IOException {
+        for (var selection : Material.values()) {
+            boolean pdf = selection == Material.PDF;
+            Path target = output.resolve(selection + ".zip");
+            StudioExport.request(session, dialog);
+            assertTrue(dialog.title.contains("仅 PDF"));
+            assertTrue(dialog.title.contains("仅源码"));
+            dialog.accept(target + (pdf ? "\r\n仅 PDF" : "\n仅源码"));
+            assertEquals(pdf, dialog.text.contains("paper/main.pdf"));
+            assertEquals(!pdf, dialog.text.contains("paper/main.tex"));
+            assertEquals(pdf, dialog.text.contains("PDF 属性、附件及历史记录未能核对"));
+            var expected = ReproductionBundle.preview(session.notebook.store(), "a", 1, Set.of(selection)).receipt();
+            assertTrue(dialog.text.contains(expected.archiveSha256()));
+            dialog.accept(dialog.text);
+            assertEquals(expected, ReproductionBundle.verify(target));
+            try (var zip = new ZipFile(target.toFile())) {
+                assertEquals(pdf, zip.getEntry("paper/main.pdf") != null);
+                assertEquals(!pdf, zip.getEntry("paper/main.tex") != null);
+            }
+        }
+    }
+
+    @Test void privateSourceBlocksFullExportButAllowsExplicitPdfOnly() throws IOException {
+        session.edition = 7;
+        Path target = output.resolve("public.zip");
+        for (String selection : Set.of("", "\n仅源码")) {
+            StudioExport.request(session, dialog);
+            dialog.accept(target + selection);
+            assertNull(dialog.next);
+            assertTrue(session.message.contains("凭据"));
+            assertFalse(session.message.contains("Y".repeat(32)));
+            assertFalse(Files.exists(target));
+        }
+        StudioExport.request(session, dialog);
+        dialog.accept(target + "\n仅PDF");
+        assertTrue(dialog.text.contains("仅 PDF，无源码"));
+        assertFalse(dialog.text.contains("Y".repeat(32)));
+        dialog.accept(dialog.text);
+        assertEquals(ReproductionBundle.preview(session.notebook.store(), "a", 7, Set.of(Material.PDF)).receipt(),
+                ReproductionBundle.verify(target));
+    }
+
+    @Test void unknownContradictoryOrUnavailableSelectionsNeverFallBackToBoth() throws IOException {
+        Path target = output.resolve("ambiguous.zip");
+        for (String selection : Set.of("仅 PFD", "仅 PDF\n仅源码", "仅源码\n仅PDF")) {
+            StudioExport.request(session, dialog);
+            dialog.accept(target + "\n" + selection);
+            assertNull(dialog.next);
+            assertTrue(session.message.contains("未导出"));
+        }
+        session.edition = 3;
+        StudioExport.request(session, dialog);
+        dialog.accept(target + "\n仅 PDF");
+        assertNull(dialog.next);
+        assertFalse(Files.exists(target));
+    }
+
+    @Test void nameCollisionOrUnportableNameRejectsBeforeApprovalAndRetryUsesTheNewEdition() throws IOException {
+        var existing = Files.writeString(output.resolve("ÉTUDE.zip"), "preserve");
+        for (var name : Set.of("ÉTUDE.zip", "E\u0301TUDE.zip", "文".repeat(84) + ".zip")) {
+            StudioExport.request(session, dialog);
+            dialog.accept(output.resolve(name) + "\n仅 PDF");
+            assertNull(dialog.next);
+            assertTrue(session.message.contains("文件名"));
+        }
+        assertEquals("preserve", Files.readString(existing));
+
+        session.edition = 2;
+        var retry = output.resolve("revised.zip");
+        StudioExport.request(session, dialog);
+        dialog.accept(retry + "\n仅 PDF");
+        var expected = ReproductionBundle.preview(session.notebook.store(), "a", 2, Set.of(Material.PDF)).receipt();
+        assertTrue(dialog.text.contains("第 2 稿 · 仅 PDF，无源码"));
+        assertTrue(dialog.text.contains(retry.toString()));
+        assertTrue(dialog.text.contains(expected.archiveSha256()));
+        assertFalse(dialog.text.contains("paper/main.tex"));
+        dialog.accept(dialog.text);
+        assertEquals(expected, ReproductionBundle.verify(retry));
+        assertEquals("preserve", Files.readString(existing));
+    }
+
+    @Test void explicitSingleMaterialMustBeAvailableInThatEdition() throws IOException {
+        var target = output.resolve("single.zip");
+        session.kind = Notebook.Kind.IMPORTED;
+        StudioExport.request(session, dialog);
+        assertTrue(dialog.title.contains("仅 PDF"));
+        dialog.accept(target + "\n仅源码");
+        assertNull(dialog.next);
+        assertFalse(Files.exists(target));
+
+        StudioExport.request(session, dialog);
+        dialog.accept(target + "\n仅 PDF");
+        assertTrue(dialog.text.contains("仅 PDF，无源码"));
+        dialog.accept(dialog.text);
+        assertEquals(ReproductionBundle.preview(session.notebook.store(), "a", 1, Set.of(Material.PDF)).receipt(),
+                ReproductionBundle.verify(target));
+
+        session.kind = Notebook.Kind.NOTES;
+        session.edition = 3;
+        StudioExport.request(session, dialog);
+        assertTrue(dialog.title.contains("仅源码"));
+        var source = output.resolve("single-source.zip");
+        dialog.accept(source + "\n仅源码");
+        assertTrue(dialog.text.contains("仅 LaTeX 源码，无 PDF"));
+        dialog.accept(dialog.text);
+        assertEquals(ReproductionBundle.preview(session.notebook.store(), "a", 3, Set.of(Material.SOURCE)).receipt(),
+                ReproductionBundle.verify(source));
+    }
+
+    @Test void replacingTheDestinationDirectoryInvalidatesApproval() throws IOException {
+        Path dir = Files.createDirectory(output.resolve("before"));
+        Path target = dir.resolve("copy.zip");
+        StudioExport.request(session, dialog);
+        dialog.accept(target.toString());
+        Path moved = Files.move(dir, output.resolve("moved"));
+        Files.createDirectory(dir);
+        dialog.accept(dialog.text);
+        assertTrue(session.message.contains("确认已失效"));
+        assertFalse(Files.exists(target));
+        assertFalse(Files.exists(moved.resolve(target.getFileName())));
+    }
+
+    @Test void disclosureIsBoundToTheActualSelectionAndDoesNotQuoteSensitiveDetails() throws IOException {
+        session.edition = 4;
+        Path target = output.resolve("private.zip");
+        StudioExport.request(session, dialog);
+        dialog.accept(target.toString());
+        assertTrue(dialog.text.contains("源码含疑似本机路径"));
+        assertTrue(dialog.text.contains("源码含疑似身份"));
+        assertFalse(dialog.text.contains("localprivate"));
+        assertFalse(dialog.text.contains("Private Author"));
+        assertFalse(dialog.text.contains("PDF 属性、附件及历史记录未能核对"));
+        dialog.accept(dialog.text.replace("源码含疑似身份", "已核对"));
+        assertTrue(session.message.contains("未导出"));
+        assertFalse(Files.exists(target));
+        session.edition = 5;
+        StudioExport.request(session, dialog);
+        assertNull(dialog.next);
+        assertTrue(session.message.contains("凭据"));
+        assertFalse(session.message.contains("X".repeat(32)));
+        assertFalse(session.message.contains(home.toString()));
+    }
+
+    @Test void externalChangesAfterPreviewInvalidateApprovalAndDoNotExposeDetails() throws IOException {
+        session.edition = 6;
+        Path target = output.resolve("new.zip");
+        StudioExport.request(session, dialog);
+        dialog.accept(target.toString());
+        Path archive = session.paper.versions().get(session.edition - 1).source();
+        byte[] saved = Files.readAllBytes(archive);
+        try {
+            Files.writeString(archive, "Private revision");
+            dialog.accept(dialog.text);
+            assertTrue(session.message.contains("确认已失效"));
+            assertFalse(session.message.contains(home.toString()));
+            assertFalse(session.message.contains("Private"));
+            assertFalse(Files.exists(target));
+        } finally {
+            Files.write(archive, saved);
         }
     }
 
@@ -122,6 +291,7 @@ final class StudioExportTest {
     @Test void onlyNewAbsoluteZipOutsideTheLibraryReachesConfirmation() throws IOException {
         var existing = Files.writeString(output.resolve("exists.zip"), "pending");
         for (String input : Set.of("relative.zip", "\\\\server\\share\\archive.zip", output.resolve("wrong.txt").toString(),
+                output.resolve("file\u202e.zip").toString(), output.resolve("x\u2028file.zip").toString(),
                 session.paper.directory().resolve("unsafe.zip").toString(), existing.toString())) {
             StudioExport.request(session, dialog);
             dialog.accept(input);

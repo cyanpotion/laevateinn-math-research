@@ -1,0 +1,219 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class StudioTimelineTest {
+    private static final String PRIVATE = "Bearer not-for-the-screen";
+
+    @Test
+    void missingAndNewRunsNeverImplyProgress() {
+        assertTrue(StudioTimeline.report(null).contains("无法判断进度"));
+        String text = StudioTimeline.report(ResearchRun.start(PRIVATE, 4));
+        assertTrue(text.contains("第 4 步  本机形式化"));
+        assertTrue(text.contains("已用 0 / 10 次"));
+        assertTrue(text.contains("暂无研究事件"));
+        assertFalse(text.contains("通过"));
+        assertFalse(text.contains(PRIVATE));
+    }
+
+    @Test
+    void distinguishesReservationsRefusalsAndInterruptionsEvenWhilePaused() {
+        var queued = ResearchRun.start(PRIVATE, 1, 3).dispatch(PRIVATE, PRIVATE);
+        var unknown = queued.uncertain(queued.pending().id()).pause();
+        String waiting = StudioTimeline.report(unknown);
+        assertTrue(waiting.contains("已暂停"));
+        assertTrue(waiting.contains("尚未确认请求是否受理"));
+        assertTrue(waiting.contains("已用 0 / 3 次  ·  另预留 1 次"));
+        assertFalse(waiting.contains(PRIVATE));
+        var retry = unknown.reject(queued.pending().id(), PRIVATE).recover().resume().dispatch(PRIVATE, PRIVATE);
+        String text = StudioTimeline.report(retry.interrupted(retry.pending().id(), PRIVATE));
+        assertTrue(text.contains("累计派发记录 2 条  ·  已发且确认受理 1 次  ·  有结果 0 次"));
+        assertTrue(text.contains("未受理 1 次"));
+        assertTrue(text.contains("受理后中断 1 次"));
+        assertTrue(text.indexOf("受理后中断，未取得结果") < text.indexOf("未受理，已释放预留"));
+        assertFalse(text.contains(PRIVATE));
+    }
+
+    @Test
+    void showsVerifiedLabelsOnlyAndNeverEchoesTheClaimedResult() {
+        var queued = ResearchRun.start(PRIVATE, 6, 1).instruct(PRIVATE, PRIVATE).dispatch(PRIVATE, PRIVATE);
+        var report = new StepReport(PRIVATE, "全部通过。" + PRIVATE, StepReport.Meaning.COMPLETE, "全部通过",
+                List.of("缺少核验 · " + PRIVATE), List.of());
+        var capped = queued.finish(queued.pending().id(), report);
+        String text = StudioTimeline.report(capped);
+        assertTrue(text.contains("有结果 1 次"));
+        assertTrue(text.contains("本组已达上限"));
+        assertTrue(text.contains("继续一组、停止或跳过本步"));
+        assertTrue(text.contains("缺少核验 · 独立只读全量盲核表"));
+        assertTrue(text.contains("第 1 条本地指令"));
+        assertFalse(text.contains(PRIVATE));
+        assertFalse(text.contains("全部通过"));
+        assertFalse(text.contains("验收通过"));
+        String skipped = StudioTimeline.report(capped.skip());
+        assertTrue(skipped.contains("人工跳过第 6 步，仍未核实"));
+        assertTrue(skipped.contains("第 7 步"));
+        assertFalse(skipped.contains("验收通过"));
+        assertTrue(StudioTimeline.report(capped.extend()).contains("第 2 组  ·  已用 0 / 1 次"));
+    }
+
+    @Test
+    void collisionDecisionSurvivesAHoldWithoutShowingThePrivateSource() {
+        var queued = ResearchRun.start(PRIVATE, 2, 1).dispatch(PRIVATE, PRIVATE);
+        var report = new StepReport(PRIVATE, PRIVATE, StepReport.Meaning.COLLISION, PRIVATE, List.of(),
+                List.of(new StepReport.Receipt(StepReport.Check.OVERLAP, PRIVATE, PRIVATE, PRIVATE)));
+        var decision = queued.finish(queued.pending().id(), report);
+        String text = StudioTimeline.report(decision.stop());
+        assertTrue(text.contains("已停止"));
+        assertTrue(text.contains("寻找衍生问题"));
+        assertFalse(text.contains("继续一组"));
+        assertFalse(text.contains(PRIVATE));
+        assertTrue(StudioTimeline.report(decision.abandon()).contains("未上架"));
+    }
+
+    @Test
+    void skippedStepEvidenceSurvivesTheEventWindowButNotAChangeOfResearchTarget() {
+        var run = ResearchRun.start(PRIVATE, 4, 1);
+        for (int step = 4; step <= 5; step++) {
+            var attempt = run.dispatch(PRIVATE, PRIVATE);
+            run = attempt.finish(attempt.pending().id(), StepReport.unverified(PRIVATE, PRIVATE)).skip();
+        }
+        for (int i = 0; i < 30; i++) run = run.instruct("note-" + i, PRIVATE);
+        String text = StudioTimeline.report(run);
+        assertTrue(text.contains("人工跳过第 4、5 步，仍未核实"));
+        assertTrue(text.contains("第 4 步  本机形式化  ·  第 1 组已达上限"));
+        assertTrue(text.contains("缺少核验 · 全文结论清单"));
+        assertTrue(text.contains("第 5 步  审计与修稿  ·  第 1 组已达上限"));
+        assertTrue(text.contains("缺少核验 · 独立审稿原分"));
+        assertFalse(text.contains(PRIVATE));
+
+        var pending = run.dispatch(PRIVATE, PRIVATE);
+        var collision = new StepReport(PRIVATE, PRIVATE, StepReport.Meaning.COLLISION, PRIVATE, List.of(),
+                List.of(new StepReport.Receipt(StepReport.Check.OVERLAP, PRIVATE, PRIVATE, PRIVATE)));
+        String derivative = StudioTimeline.report(pending.finish(pending.pending().id(), collision).derive());
+        assertTrue(derivative.contains("原目标的跳过记录不沿用"));
+        assertFalse(derivative.contains("缺少核验 · 独立审稿原分"));
+        assertFalse(derivative.contains("缺少核验 · 全文结论清单"));
+        assertFalse(derivative.contains(PRIVATE));
+    }
+
+    @Test
+    void restoredPendingRequestMustBeReconciledBeforeAnyNewAttempt() {
+        var pending = ResearchRun.start(PRIVATE, 4, 1).dispatch(PRIVATE, PRIVATE).stop().recover().resume();
+        String waiting = StudioTimeline.report(pending);
+        assertTrue(waiting.contains("保留原请求，未重发"));
+        assertTrue(waiting.contains("尚未确认请求是否受理"));
+        assertFalse(waiting.contains("解除阻碍后重新派发"));
+        var retry = pending.reject(pending.pending().id(), PRIVATE).recover().pause().resume().dispatch(PRIVATE, PRIVATE);
+        String resent = StudioTimeline.report(retry);
+        assertTrue(resent.contains("解除阻碍后重新派发"));
+        assertTrue(resent.contains("已用 0 / 1 次  ·  另预留 1 次"));
+        assertFalse(resent.contains(PRIVATE));
+
+        var limit = retry.interrupted(retry.pending().id(), PRIVATE).recover().stop();
+        assertTrue(StudioTimeline.report(limit).contains("恢复后可选择继续一组、停止或跳过本步"));
+        String extended = StudioTimeline.report(limit.resume().extend().dispatch(PRIVATE, PRIVATE));
+        assertTrue(extended.contains("本组已达上限，人工同意续至第 2 组"));
+        assertTrue(extended.contains("新一组首次派发"));
+        assertTrue(extended.contains("累计派发记录 3 条  ·  已发且确认受理 1 次"));
+        assertFalse(extended.contains(PRIVATE));
+    }
+
+    private static ResearchRun finish(ResearchRun run, String revision, boolean complete) {
+        var sent = run.dispatch(revision, PRIVATE);
+        var receipts = StepReport.required(sent.step()).stream()
+                .map(check -> new StepReport.Receipt(check, revision, PRIVATE + check, PRIVATE + check)).toList();
+        var report = complete ? new StepReport(revision, "已完成" + PRIVATE, StepReport.Meaning.COMPLETE,
+                "已完成", List.of(), receipts) : StepReport.unverified(revision, PRIVATE);
+        return sent.finish(sent.pending().id(), report);
+    }
+
+    @Test
+    void shelvedRecordSeparatesSameEditionProofAndReferenceChecksFromOldReceipts() {
+        var proofs = finish(ResearchRun.start(PRIVATE, 4, 1), "frozen-a", true);
+        var reviewSkipped = finish(proofs, "frozen-a", false).skip();
+        for (String revision : List.of("frozen-a", "revised-b")) {
+            var reviewed = finish(reviewSkipped, revision, true);
+            var done = finish(reviewed, revision, true);
+            String text = StudioTimeline.report(done);
+            assertTrue(text.contains("同版已记录初核与独立盲核"));
+            assertTrue(text.contains("官方核验未执行"));
+            assertTrue(text.contains("人工跳过第 5 步"));
+            assertTrue(text.contains("缺少核验 · 改动影响范围与补验"));
+            assertTrue(text.contains(revision.equals("frozen-a")
+                    ? "同版已记录 Lean 与本机 Comparator 双检" : "与最近回执的稿件版本不同"));
+            assertFalse(text.contains(PRIVATE));
+            assertFalse(text.contains(revision));
+        }
+    }
+
+    @Test
+    void skippedFinalStepWithInterruptedRequestCannotProveARevisionMatch() {
+        var checked = finish(ResearchRun.start(PRIVATE, 6, 1), "frozen", true);
+        var pending = checked.dispatch("frozen", PRIVATE);
+        var skipped = pending.interrupted(pending.pending().id(), PRIVATE).recover().skip();
+        String text = StudioTimeline.report(skipped);
+        assertTrue(text.contains("本机形式化  ·  缺少完整验收记录"));
+        assertTrue(text.contains("核验参考文献  ·  上架版本未能确认"));
+        assertFalse(text.contains("同版已记录"));
+        assertFalse(text.contains(PRIVATE));
+    }
+
+    @Test
+    void timelineExplainsWhyAConfidentReplyWasRetriedWithoutPrintingTheReply() {
+        var sent = ResearchRun.start(PRIVATE, 4, 2).dispatch("v1", PRIVATE);
+        var report = new StepReport("v1", "已完成" + PRIVATE, StepReport.Meaning.COMPLETE,
+                "已完成", List.of(), List.of());
+        var retry = sent.finish(sent.pending().id(), report);
+        var capped = finish(retry, "v1", false);
+        String text = StudioTimeline.report(capped);
+        assertTrue(text.contains("回复称已完成，验收条件不足"));
+        assertTrue(text.contains("回复没有明确结论"));
+        assertTrue(text.contains("本组已达上限"));
+        assertFalse(text.contains(PRIVATE));
+    }
+
+    @Test
+    void olderFailuresRemainLocatableAcrossStepsWithoutLeakingPrivateReasonsOrPastTargets() {
+        var sent = ResearchRun.start(PRIVATE, 4, 2).dispatch("frozen", PRIVATE);
+        var recovered = sent.interrupted(sent.pending().id(), PRIVATE).recover();
+        var run = finish(recovered, "frozen", false).extend();
+        run = finish(run, "frozen", true);
+        run = finish(finish(run, "frozen", false), "frozen", false).skip();
+        for (int i = 0; i < 7; i++) {
+            run = finish(finish(run, "frozen", false), "frozen", false).extend();
+        }
+        String text = StudioTimeline.report(run);
+        assertTrue(text.contains("第 4 步  本机形式化  ·  中断 1 次、需重试 1 次"));
+        assertTrue(text.contains("第 5 步  审计与修稿  ·  需重试 2 次"));
+        assertTrue(text.contains("人工跳过第 5 步"));
+        assertTrue(text.contains("第 8 组  ·  已用 0 / 2 次"));
+        assertFalse(text.contains(PRIVATE));
+        assertFalse(text.contains("frozen"));
+
+        var pending = run.dispatch("frozen", PRIVATE);
+        var collision = new StepReport("frozen", PRIVATE, StepReport.Meaning.COLLISION, PRIVATE, List.of(),
+                List.of(new StepReport.Receipt(StepReport.Check.OVERLAP, "frozen", PRIVATE, PRIVATE)));
+        String changed = StudioTimeline.report(pending.finish(pending.pending().id(), collision).derive());
+        assertFalse(changed.contains("第 4 步  本机形式化"));
+        assertFalse(changed.contains("第 5 步  审计与修稿"));
+    }
+
+    @Test
+    void timelineShowsNewestEventsFirstAndBoundsLargeHistories() {
+        var run = ResearchRun.start(PRIVATE, 1);
+        for (int i = 0; i < 80; i++) run = run.instruct("note-" + i, PRIVATE.repeat(250));
+        String text = StudioTimeline.report(run);
+        assertTrue(text.indexOf("第 80 条本地指令") < text.indexOf("第 79 条本地指令"));
+        assertTrue(text.contains("另有 56 条更早的记录"));
+        assertFalse(text.contains("第 56 条本地指令"));
+        assertFalse(text.contains(PRIVATE));
+        assertTrue(text.length() < 2000);
+    }
+}

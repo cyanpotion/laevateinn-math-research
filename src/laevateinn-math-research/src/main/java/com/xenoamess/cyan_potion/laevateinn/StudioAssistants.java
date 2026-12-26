@@ -1,0 +1,102 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+
+import java.awt.Color;
+import java.util.List;
+
+/** The left column opens a report. Only the desktop may open a form in the right column. */
+final class StudioAssistants {
+    private static final Color INK = new Color(0x143e37), GOLD = new Color(0x97601e);
+    private static final Color RULE = new Color(0xccb487), MUTED = new Color(0x57685f);
+
+    private record Entry(String key, String name, String description, String action) { }
+
+    private static final List<Entry> ENTRIES = List.of(
+            new Entry("prior", "前作对照", "比较前人结果与本文的条件和结论。", "填写对照"),
+            new Entry("claims", "数学结论", "梳理定理、引理和待补的证明。", "整理结论"),
+            new Entry("venues", "期刊选择", "比较候选期刊，记录投稿政策出处。", "记录政策"),
+            new Entry("auditdesk", "审稿轮次", "对照历次评分，跟进审稿意见。", "录入评分"),
+            new Entry("refdesk", "引用核验", "逐处核对引用，记录原文依据。", "记录证据"),
+            new Entry("leandesk", "Lean 草稿", "整理证明草稿，保存时不会运行 Lean。", "编辑草稿"),
+            new Entry("texdesk", "TeX 原稿", "查看本版排版源码和正文。", "编辑原稿"),
+            new Entry("lessonsdesk", "研究经验", "记下解题思路、弯路和改进办法。", "写下经验"),
+            new Entry("preprints", "预印本预检", "检查公开信息，填写后不会发布。", "填写信息"),
+            new Entry("letters", "投稿附信", "说明论文贡献，独立准备投稿信。", "编辑附信"),
+            new Entry("ideas", "猜想簿", "收集猜想、反例和待验证的思路。", "记录猜想"),
+            new Entry("meetings", "圆桌讨论", "整理不同观点和有待解决的分歧。", "整理讨论"),
+            new Entry("crosspaper", "跨文检索", "按词句搜索本篇或本机书架。", "输入关键词"),
+            new Entry("bibdesk", "文献库", "整理文献条目和引用键。", "整理文献"),
+            new Entry("sources", "资料档案", "记录研究资料的来源和用途。", "登记资料"),
+            new Entry("revisiondesk", "修订说明", "说明每条审稿意见对应的修改。", "编写说明"));
+    private static final int PER_PAGE = 4;
+    static final int PAGES = Math.ceilDiv(ENTRIES.size(), PER_PAGE);
+
+    private StudioAssistants() { }
+
+    // Rendering only consults the open session. Each desk rechecks the archived files when used.
+    private static String restriction(ResearchSession s, String key) {
+        if (!s.progress.isEmpty()) return "请稍候";
+        if (s.edition != s.paper.versions().size()) return "历史版只读";
+        boolean imported = s.kind == Notebook.Kind.IMPORTED;
+        boolean missingPdf = s.paper.versions().getLast().pdf().isEmpty();
+        return switch (key) {
+            case "claims", "leandesk" -> s.kind == Notebook.Kind.NOTES ? null : "需研究笔记";
+            case "texdesk" -> s.kind == Notebook.Kind.NOTES && s.run != null ? null : "需可编辑原稿";
+            case "refdesk", "revisiondesk" -> imported ? "需正文原稿" : null;
+            case "preprints" -> missingPdf ? "需归档 PDF" : null;
+            case "letters", "ideas" -> imported && missingPdf ? "需归档 PDF" : null;
+            default -> null;
+        };
+    }
+
+    static void paint(StudioCanvas c, ResearchSession s, int page) {
+        int current = Math.clamp(page, 0, PAGES - 1);
+        c.title("研究助手", 78, 159, 36, INK);
+        c.text("第 " + (current + 1) + " / " + PAGES + " 页", 733, 155, 19, GOLD);
+        if (s.paper == null) {
+            c.text("请先从书架打开一篇论文。", 82, 204, 20, MUTED);
+            return;
+        }
+        c.lines(s.paper.title(), 81, 201, 743, 21, 1, INK);
+        var editions = s.paper.versions();
+        if (s.edition < 1 || s.edition > editions.size() || editions.get(s.edition - 1).number() != s.edition) {
+            c.text(editions.isEmpty() ? "保存第一版稿件后即可使用研究助手。" : "请先选择已保存的稿件版本。",
+                    82, 256, 19, MUTED);
+            return;
+        }
+        boolean latest = s.edition == editions.size();
+        boolean ready = s.progress.isEmpty();
+        if (ready) c.button("excerpt_index", "摘录索引", 552, 122, 152, 44, false, false);
+        c.text("第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本"), 256, 156, 18, GOLD);
+        c.title("浏览报告", 82, 249, 22, GOLD);
+        c.title("用途", 294, 249, 22, GOLD);
+        c.title("本机操作", 679, 249, 22, GOLD);
+        int first = current * PER_PAGE;
+        for (int i = 0; i < PER_PAGE && first + i < ENTRIES.size(); i++) {
+            var item = ENTRIES.get(first + i);
+            int y = 283 + i * 84;
+            c.g.setColor(RULE);
+            c.g.drawLine(82, y - 17, 833, y - 17);
+            if (ready) c.button("helper_" + item.key(), item.name(), 82, y, 184, 49, false, false);
+            else c.text(item.name(), 83, y + 32, 20, MUTED);
+            c.lines(item.description(), 294, y + 31, 368, 18, 1, INK);
+            String reason = restriction(s, item.key());
+            if (reason == null) c.button("edit_" + item.key(), item.action(), 677, y, 156, 49, true, true);
+            else c.text(reason, 680, y + 31, 18, MUTED);
+        }
+        c.g.setColor(RULE);
+        c.g.drawLine(82, 603, 833, 603);
+        if (!ready) {
+            c.text("正在处理任务，结束后即可继续使用研究助手。", 83, 663, 18, MUTED);
+            return;
+        }
+        String hint = !latest ? "历史版本仅供查阅。填写资料请打开最新版。"
+                : s.kind == Notebook.Kind.IMPORTED ? "导入 PDF 只读。可用表单单独保存资料，原件不变。"
+                : s.kind == Notebook.Kind.COMPLETED ? "已上架。可补充资料，原稿只读。"
+                : "点击左侧查看报告，右侧打开本机表单。";
+        c.text(hint, 83, 663, 18, MUTED);
+        if (current > 0) c.button("help_prev", "上一页", 572, 630, 122, 48, false, false);
+        if (current + 1 < PAGES) c.button("help_next", "下一页", 711, 630, 122, 48, false, false);
+    }
+}

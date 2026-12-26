@@ -1,0 +1,229 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains.Selection;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
+import java.io.IOException;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+
+/** Redacted, read-only snapshot of the current paper workspace. Never confers workflow credit. */
+final class StudioLean {
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    private static final int JSON_LIMIT = 1024 * 1024;
+
+    private StudioLean() { }
+
+    static String report(Notebook notebook, String paperId, Selection preference) throws IOException {
+        Path paper;
+        int latest;
+        try {
+            var snapshot = notebook.store().open(paperId);
+            paper = snapshot.directory();
+            latest = snapshot.versions().size();
+        } catch (IOException e) {
+            throw new IOException("请先在书架选择可读取的论文。");
+        }
+        var text = new StringBuilder("Lean 与 Palomar  ·  本篇当前工作区，只读盘点");
+        text.append("\n新论文偏好  ·  ");
+        if (preference.version().equals("stable")) {
+            text.append("stable 跟随最新正式版，排除 RC 和 nightly。本次盘点未联网核对发行版本。");
+        } else {
+            text.append(label(preference)).append("，手动指定。版本号仅表示选择，安装情况需另行确认。");
+        }
+        text.append("更改偏好不会改写本篇版本锁。");
+        environment(text, paper, preference);
+        draft(text, paper, latest);
+        materials(text, paper);
+        return text.append("\n本次未运行程序。Lean 证明未重放，Palomar 本机 Comparator 未执行。")
+                .append("\n全文覆盖、公理和同版证明仍需逐项核对。官方核验未执行。").toString();
+    }
+
+    private static String label(Selection choice) {
+        return choice.version() + (choice.prerelease() ? "（预发布版）" : "");
+    }
+
+    private static void environment(StringBuilder text, Path paper, Selection preference) {
+        Selection locked;
+        try {
+            locked = LeanToolchains.readLock(paper).map(LeanToolchains::choose).orElse(null);
+        } catch (IOException e) {
+            text.append("\n本篇版本锁  ·  无法确认。请对照本篇 Git 记录检查 lean-toolchain，恢复原有确切版本后再盘点。");
+            return;
+        }
+        if (locked == null) {
+            text.append("\n本篇版本锁  ·  待配置。请打开最新可编辑稿的「研究记录 → 固定 Lean」，填写确切版本。");
+            if (preference.version().equals("stable")) {
+                text.append("若选 stable，先在「研究设置」点「联网核对」。联网失败时可直接指定确切版本。");
+            }
+            return;
+        }
+        text.append("\n本篇已锁定  ·  ").append(label(locked)).append("。重放沿用本篇版本。");
+        if (!preference.version().equals("stable") && !preference.version().equals(locked.version())) {
+            text.append("新论文偏好与本篇版本锁不同，本次仅盘点锁定版本的工具。");
+        }
+        Selection selected = preference.version().equals(locked.version()) ? preference : locked;
+        String location = selected.localRoot().isEmpty() ? System.getenv("ELAN_HOME") : selected.localRoot();
+        if (location == null || location.isBlank()) location = System.getProperty("user.home", "");
+        if (location.startsWith("\\\\") || location.startsWith("//")) {
+            text.append("\n本机环境  ·  已跳过网络位置，请指定本机工具链。");
+            return;
+        }
+        try {
+            var env = LeanEnvironment.inspect(paper, selected);
+            text.append("\n本机工具  ·  Lean ").append(env.lean().isPresent() ? "已发现" : "未找到")
+                    .append("，Lake ").append(env.lake().isPresent() ? "已发现" : "未找到")
+                    .append("，leanexport ").append(env.leanExport().isPresent() ? "已发现" : "未找到")
+                    .append("。仅检查文件，版本和运行环境待核实。");
+            if (env.lean().isEmpty() || env.lake().isEmpty()) {
+                text.append("请补齐与本篇版本锁一致的 Lean 和 Lake，核对两者使用的编译器。");
+            }
+            if (env.leanExport().isEmpty()) text.append("比较前请补齐同版 leanexport。");
+            text.append("\nMathlib  ·  ");
+            if (env.mathlibToolchain().isEmpty()) text.append("若本篇需要 Mathlib，请核对依赖中的版本锁。");
+            else if (env.dependencyConflict()) {
+                text.append("版本冲突，要求 ").append(LeanToolchains.choose(env.mathlibToolchain().get()).version())
+                        .append("。先保留本篇锁，在副本中选择兼容的 Mathlib 修订并重放。");
+            } else text.append("版本锁相同，依赖待核实");
+            text.append("\n比较隔离  ·  ").append(switch (env.sandbox()) {
+                case NATIVE_UNSUPPORTED -> "请配置本机 Linux 隔离环境并单独自检";
+                case BUBBLEWRAP_MISSING -> "缺少可用的 bubblewrap";
+                case SELF_TEST_REQUIRED -> "已发现 bubblewrap，仍需自检隔离能力";
+            });
+        } catch (IOException | IllegalArgumentException e) {
+            text.append("\n本机环境  ·  未能读取，请复核本篇锁与本机工具链。");
+        }
+    }
+
+    // A scratch file lives next to proof modules, but never substitutes for Solution or replay evidence.
+    private static void draft(StringBuilder text, Path root, int edition) {
+        if (edition == 0) {
+            text.append("\nLean 草稿  ·  先保存英文稿，再到「研究助手」编辑本版草稿。");
+            return;
+        }
+        text.append("\n第 ").append(edition).append(" 版 Lean 草稿  ·  ");
+        Path path = root.resolve("lean").resolve(String.format(Locale.ROOT, "DraftV%03d.lean", edition));
+        try {
+            var attrs = RecoveryFiles.attributes(path);
+            RecoveryFiles.fileKey(path);
+            if (!attrs.isRegularFile() || attrs.size() == 0) throw new IOException();
+            text.append("已发现草稿文件，尚无重放结论。请在「研究助手 → Lean 草稿」核对保存时的版本锁、")
+                    .append("待补标记和公理依赖，再将证明与独立声明逐项对齐。");
+        } catch (NoSuchFileException missing) {
+            text.append("尚未发现。可在「研究助手」记录本版草稿，或直接核对下方已有证明模块。");
+        } catch (IOException invalid) {
+            text.append("文件异常，请保留原件并核对文件类型、内容和权限。");
+        }
+    }
+
+    private static void materials(StringBuilder text, Path root) {
+        var registered = new HashSet<String>();
+        text.append("\n结论清单  ·  ");
+        boolean known = false;
+        try {
+            var claims = json(root, "research/claims.json").path("claims");
+            if (!claims.isArray()) throw new IOException();
+            var ids = new HashSet<String>();
+            for (var claim : claims) {
+                addName(ids, claim.path("id"));
+                addName(registered, claim.path("target"));
+            }
+            known = !registered.isEmpty();
+            text.append(known ? "已登记 " + registered.size() + " 项，覆盖范围待核" : "清单为空");
+        } catch (IOException e) {
+            text.append("请补齐 claims.json，核对编号和目标是否唯一。逐条对照正文，检查有无漏登。");
+        }
+
+        String challenge = "Challenge";
+        String solution = "Solution";
+        text.append("\nComparator 配置  ·  ");
+        try {
+            var config = json(root, "lean/comparator.json");
+            String declaration = module(config.path("challenge_module"));
+            String proof = module(config.path("solution_module"));
+            if (declaration.equalsIgnoreCase(proof)) throw new IOException();
+            challenge = declaration;
+            solution = proof;
+            var targets = new HashSet<String>();
+            addNames(targets, config.path("theorem_names"));
+            if (config.has("definition_names")) addNames(targets, config.path("definition_names"));
+            text.append(targets.size()).append(" 项目标");
+            if (targets.isEmpty()) text.append("，请补齐映射");
+            else if (known) text.append(targets.equals(registered) ? "，目标名与清单一致" : "，目标名与清单不一致");
+            else text.append("，映射待核");
+        } catch (IOException e) {
+            text.append("请补齐或核对 comparator.json");
+        }
+        text.append("\n独立声明 Challenge  ·  ").append(source(root, challenge));
+        text.append("\n证明 Solution  ·  ").append(source(root, solution));
+        text.append("\n依赖清单  ·  ");
+        try {
+            var packages = json(root, "lean/lake-manifest.json").path("packages");
+            if (!packages.isArray()) throw new IOException();
+            var dependencies = new HashSet<String>();
+            for (var item : packages) addName(dependencies, item.path("name"));
+            if (dependencies.isEmpty()) text.append("清单为空，请确认本篇确实没有外部依赖。");
+            else text.append("已列 ").append(dependencies.size()).append(" 项，请逐项核对固定修订与本地副本。");
+        } catch (IOException e) {
+            text.append("请补齐或核对 lake-manifest.json，检查依赖名称缺失或重复，并恢复锁定的依赖版本。");
+        }
+    }
+
+    private static void addName(Set<String> names, JsonNode name) throws IOException {
+        if (!name.isTextual() || name.textValue().isBlank() || !names.add(name.textValue())) throw new IOException();
+    }
+
+    private static void addNames(Set<String> names, JsonNode entries) throws IOException {
+        if (!entries.isArray()) throw new IOException();
+        for (var entry : entries) addName(names, entry);
+    }
+
+    private static String module(JsonNode name) throws IOException {
+        if (!name.isTextual() || name.textValue().length() > 256
+                || !name.textValue().matches("[\\p{L}_][\\p{L}\\p{N}_']*(\\.[\\p{L}_][\\p{L}\\p{N}_']*)*")) {
+            throw new IOException();
+        }
+        return name.textValue();
+    }
+
+    private static String source(Path root, String module) {
+        try {
+            String relative = "lean/" + module.replace('.', '/') + ".lean";
+            Path file = root.resolve(relative);
+            var attrs = RecoveryFiles.attributes(file);
+            RecoveryFiles.fileKey(file);
+            if (!attrs.isRegularFile()) throw new IOException();
+            if (!exactSpelling(root, file, relative)) return "模块文件名或目录大小写不符，请对照比较器配置修正";
+            return attrs.size() > 0 ? "已发现源码，内容待核" : "源码为空";
+        } catch (NoSuchFileException absent) {
+            return "未找到可读源码，请核对模块文件名和目录大小写";
+        } catch (IOException e) {
+            return "未找到可读源码";
+        }
+    }
+
+    // On Windows Path.equals ignores case. Compare the actual spelling after rejecting
+    // links, just as the local proof verifier does before a Linux replay.
+    private static boolean exactSpelling(Path root, Path file, String relative) throws IOException {
+        return root.toRealPath().relativize(file.toRealPath()).toString().replace('\\', '/').equals(relative);
+    }
+
+    private static JsonNode json(Path root, String name) throws IOException {
+        Path file = root.resolve(name);
+        var node = JSON.readTree(RecoveryFiles.read(file, JSON_LIMIT));
+        if (node == null || !node.isObject() || !exactSpelling(root, file, name)) throw new IOException();
+        return node;
+    }
+}

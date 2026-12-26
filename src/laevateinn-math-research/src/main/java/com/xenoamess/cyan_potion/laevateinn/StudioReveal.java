@@ -12,10 +12,13 @@ import java.awt.Graphics2D;
 import java.awt.RadialGradientPaint;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
+import java.awt.image.BufferedImage;
 
 /** A time-based overlay of one saved draw. Painting never reads the pool or requests research. */
 final class StudioReveal {
     private static final long DURATION = 5_900_000_000L;
+    private static final long FADE = 250_000_000L;
+    private static final Material[] MATERIALS = Material.values();
     private static final Color INK = new Color(0x133C35), CREAM = new Color(0xFFF6DD);
     private static final Color GOLD = new Color(0xF5D38B), BRASS = new Color(0xAA8042);
     private static final Font STAMP = new Font(Font.SERIF, Font.BOLD, 37);
@@ -26,11 +29,38 @@ final class StudioReveal {
     private final Batch batch;
     private final long start;
     private final int groups;
+    private final Material best;
+    private final long openingNanos;
+    private final Material[] badges;
+    private final int[][] totals;
+    private final String[] summaries;
+    // A wipe needs the previous and current groups only. Nothing survives this particular reveal.
+    private final Face[] faces = new Face[20];
+    private record Face(int index, BufferedImage pixels) {}
 
     StudioReveal(Batch batch, long startNanos) {
         this.batch = batch;
         start = startNanos;
         groups = (batch.cards().size() + 9) / 10;
+        openingNanos = groups == 1 ? 1_550_000_000L : 1_050_000_000L;
+        badges = new Material[batch.cards().size()];
+        totals = new int[badges.length + 1][];
+        totals[0] = new int[MATERIALS.length];
+        Material highest = null;
+        for (int i = 0; i < badges.length; i++) {
+            Material badge = Material.valueOf(batch.cards().get(i).badge());
+            badges[i] = badge;
+            totals[i + 1] = totals[i].clone();
+            totals[i + 1][badge.ordinal()]++;
+            if (badge != Material.X && (highest == null || badge.compareTo(highest) < 0)) highest = badge;
+        }
+        best = highest;
+        summaries = new String[groups];
+        for (int i = 0; i < groups; i++) {
+            String progress = groups > 1 ? "第 " + (i + 1) + " / " + groups + " 组     ·     " : "";
+            summaries[i] = progress + "本批入池  " + badges.length + " / " + batch.target()
+                    + "  张     ·     缺额  " + batch.deficit() + "  张";
+        }
     }
 
     boolean active(long nowNanos) {
@@ -45,13 +75,16 @@ final class StudioReveal {
         Graphics2D g = (Graphics2D) base.create();
         c.g = g;
         try {
-            double seconds = (nowNanos - start) / 1e9;
-            double opening = groups == 1 ? 1.55 : 1.05;
-            double sequence = Math.max(0, (seconds - opening) / (5.65 - opening)) * groups;
-            int group = Math.min(groups - 1, (int) sequence);
+            long elapsed = nowNanos - start;
+            double seconds = elapsed / 1e9;
+            double opening = openingNanos / 1e9;
+            // Select a group directly from the clock, even if the last paint was several groups ago.
+            long interval = DURATION - FADE - openingNanos;
+            long offset = Math.max(0L, elapsed - openingNanos) * groups;
+            int group = Math.min(groups - 1, (int) (offset / interval));
             int first = group * 10;
             int count = Math.min(10, batch.cards().size() - first);
-            float alpha = (float) (ease(seconds / 0.19) * ease((5.9 - seconds) / 0.25));
+            float alpha = (float) (ease(seconds / 0.19) * ease((DURATION - elapsed) / (double) FADE));
             g.setComposite(AlphaComposite.SrcOver.derive(alpha));
             g.setPaint(BOARD);
             g.fillRect(0, 0, 1440, 900);
@@ -64,24 +97,40 @@ final class StudioReveal {
             divider(g, 440, 600, 89);
             divider(g, 840, 1000, 89);
             orbit(g, seconds, opening);
+            double phase = (offset - group * interval) / (double) interval;
+            double trace = groups == 1 ? ease((phase - 0.52) / 0.26) : ease((phase - 0.39) / 0.53);
+            int revealed = first;
             for (int i = 0; i < count; i++) {
-                double phase = sequence - group;
                 double delay = (groups == 1 ? 0.37 : 0.14) * i / Math.max(1, count - 1);
                 double turn = ease((phase - delay) / (groups == 1 ? 0.15 : 0.25));
+                if (turn == 1) revealed++;
                 double arrival = ease((seconds / opening - 0.44 - 0.01 * i) / 0.46);
                 double appear = ease((seconds / opening - 0.024 * i) / 0.24);
-                deal(c, batch.cards().get(first + i), i, count, seconds, arrival, appear,
-                        turn, group, alpha);
+                if (appear > 0 && alpha > 0) {
+                    deal(c, i, count, seconds, arrival, appear, turn, group, trace, alpha);
+                }
             }
-            String progress = groups > 1 ? "第 " + (group + 1) + " / " + groups + " 组     ·     " : "";
-            String summary = progress + "本批入池  " + batch.cards().size() + " / " + batch.target()
-                    + "  张     ·     缺额  " + batch.deficit() + "  张";
-            c.text(summary, 720 - g.getFontMetrics(summaryFont).stringWidth(summary) / 2, 825, 21, GOLD);
+            if (revealed > 0) distribution(c, revealed);
+            String summary = summaries[group];
+            c.text(summary, 720 - g.getFontMetrics(summaryFont).stringWidth(summary) / 2, 847, 21, GOLD);
             g.setComposite(AlphaComposite.SrcOver);
-            c.button("reveal_skip", "跳过揭牌", 1218, 62, 142, 49, true, false);
+            // A second click after dismissal must land in the gap below the pool's toolbar.
+            c.button("reveal_skip", "跳过揭牌", 1218, 90, 142, 49, true, false);
         } finally {
             c.g = base;
             g.dispose();
+        }
+    }
+
+    private void distribution(StudioCanvas c, int revealed) {
+        int[] counts = totals[revealed];
+        int slots = counts[Material.X.ordinal()] == 0 ? 4 : 5;
+        int left = 720 - (80 + slots * 148) / 2;
+        c.text("已揭晓", left, 803, 18, CREAM);
+        for (int i = 0; i < slots; i++) {
+            Material material = MATERIALS[i];
+            String label = material + "  " + material.label + " × " + counts[i];
+            c.text(label, left + 80 + 148 * i, 803, 18, material.paper);
         }
     }
 
@@ -117,8 +166,8 @@ final class StudioReveal {
         }
     }
 
-    private void deal(StudioCanvas c, Card card, int i, int count, double seconds, double arrived,
-                      double appear, double turn, int group, float alpha) {
+    private void deal(StudioCanvas c, int i, int count, double seconds, double arrived,
+                      double appear, double turn, int group, double trace, float alpha) {
         Graphics2D base = c.g;
         Graphics2D g = (Graphics2D) base.create();
         c.g = g;
@@ -128,34 +177,61 @@ final class StudioReveal {
             double y = count <= 5 ? 0 : i < 5 ? -152 : 152;
             double angle = Math.PI * 2 * i / count + seconds * 0.74;
             double radius = count == 1 ? 0 : 246 * appear;
-            double pulse = Math.sin(Math.PI * turn);
+            double pulse = group == 0 ? Math.sin(Math.PI * turn) : 0;
             double scale = (0.28 + 0.2 * appear) * (1 - arrived) + arrived * (count <= 4 ? 1.09 : 1.0);
             g.translate(720 + x * arrived + radius * Math.sin(angle) * (1 - arrived),
                     449 + y * arrived - radius * Math.cos(angle) * (1 - arrived) - 8 * pulse);
             g.rotate((1 - arrived) * Math.sin(angle) * 0.34);
             g.setComposite(AlphaComposite.SrcOver.derive((float) (alpha * appear)));
-            // Successive groups turn over the previous face instead of flashing ten blank backs.
-            boolean previous = group > 0 && turn < 0.5;
-            g.scale(scale * Math.max(0.035, Math.abs(Math.cos(Math.PI * turn))), scale);
+            // Only flip the first set. A hundred-card draw would otherwise collapse and
+            // re-illuminate most of the screen ten times in under five seconds.
+            double width = group == 0 ? Math.max(0.035, Math.abs(Math.cos(Math.PI * turn))) : 1;
+            g.scale(scale * width, scale);
             g.setColor(new Color(0x58050E0B, true));
             g.fillRoundRect(-106, -132, 224, 278, 20, 20);
-            if (previous) {
-                face(c, batch.cards().get((group - 1) * 10 + i));
+            int index = group * 10 + i;
+            if (group > 0 && turn < 1) {
+                // A short final group is re-centred. An old card moved to a new slot looks like
+                // a duplicate draw, so wipe from a neutral back in that layout.
+                if (count == 10) face(c, index - 10);
+                else back(g);
+                if (turn > 0) {
+                    g.clipRect(-112, -139, (int) (224 * turn), 278);
+                    face(c, index);
+                }
             } else if (turn >= 0.5) {
                 float fade = (float) (0.35 + 0.65 * ease((turn - 0.5) * 3));
                 g.setComposite(AlphaComposite.SrcOver.derive(alpha * fade));
-                face(c, card);
+                face(c, index);
             } else {
                 back(g);
             }
-            if (turn > 0.5 && turn < 1) {
-                g.setColor(GOLD);
+            Material material = badges[index];
+            if (trace > 0 && material == best) frame(g, material, trace);
+            if (group == 0 && turn > 0.5 && turn < 1) {
+                g.setColor(material == Material.A ? GOLD : material.paper);
                 star(g, 103, -128, 16 * pulse);
                 star(g, -103, 128, 11 * pulse);
             }
         } finally {
             c.g = base;
             g.dispose();
+        }
+    }
+
+    private static void frame(Graphics2D g, Material material, double trace) {
+        // Tied cards close their four corners together, then hold the line without pulsing.
+        boolean gold = material == Material.A;
+        g.setColor(gold ? GOLD : material.paper);
+        g.setStroke(new BasicStroke(gold ? 2.6f : 1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        for (int x = -1; x <= 1; x += 2) {
+            for (int y = -1; y <= 1; y += 2) {
+                int dx = (int) Math.round(116 * (1 - trace)) * x;
+                int dy = (int) Math.round(143 * (1 - trace)) * y;
+                g.drawLine(116 * x, 143 * y, dx, 143 * y);
+                g.drawLine(116 * x, 143 * y, 116 * x, dy);
+                if (gold) star(g, 116 * x, 143 * y, 4 + 6 * Math.sin(trace * Math.PI));
+            }
         }
     }
 
@@ -166,18 +242,43 @@ final class StudioReveal {
         g.setStroke(new BasicStroke(2));
         g.drawRoundRect(-106, -133, 212, 266, 17, 17);
         g.drawRoundRect(-99, -126, 198, 252, 14, 14);
+        var beforePetals = g.getTransform();
         for (int k = 0; k < 9; k++) {
             g.draw(new Ellipse2D.Double(-79, -33, 158, 66));
             g.rotate(Math.PI / 9);
         }
+        g.setTransform(beforePetals);
         star(g, 0, 0, 22);
         star(g, 0, -103, 9);
         star(g, 0, 103, 9);
     }
 
-    private static void face(StudioCanvas c, Card card) {
+    private void face(StudioCanvas c, int index) {
+        int slot = index % faces.length;
+        var saved = faces[slot];
+        if (saved == null || saved.index() != index) {
+            var image = saved == null ? new BufferedImage(224, 278, BufferedImage.TYPE_INT_ARGB_PRE) : saved.pixels();
+            var base = c.g;
+            var surface = image.createGraphics();
+            try {
+                surface.setRenderingHints(base.getRenderingHints());
+                surface.setComposite(AlphaComposite.Clear);
+                surface.fillRect(0, 0, image.getWidth(), image.getHeight());
+                surface.setComposite(AlphaComposite.SrcOver);
+                surface.translate(112, 139);
+                c.g = surface;
+                drawFace(c, batch.cards().get(index), badges[index]);
+                faces[slot] = saved = new Face(index, image);
+            } finally {
+                c.g = base;
+                surface.dispose();
+            }
+        }
+        c.g.drawImage(saved.pixels(), -112, -139, null);
+    }
+
+    private static void drawFace(StudioCanvas c, Card card, Material material) {
         var g = c.g;
-        Material material = Material.valueOf(card.badge());
         Color ink = material.ink;
         g.setPaint(new GradientPaint(-97, -137, ink.brighter(), 97, 61, ink));
         g.fillRoundRect(-112, -139, 224, 278, 20, 20);
@@ -214,20 +315,27 @@ final class StudioReveal {
         g.drawString(card.badge(), -62 - g.getFontMetrics().stringWidth(card.badge()) / 2, -85);
         c.title(material.label, -18, -89, 25, CREAM);
         divider(g, -81, 81, 77);
-        String note = card.manual() ? "复评  " + card.grade() : card.field();
-        c.lines(note, -85, 108, 176, 16, 1, ink);
+        boolean deferred = material == Material.D && !card.reason().isBlank();
+        c.lines(card.question(), -86, 27, 176, 16, deferred ? 1 : 2, ink);
+        if (deferred) c.lines("暂缓 · " + card.reason(), -86, 52, 176, 16, 1, ink);
+        String note = switch (material) {
+            case D -> card.condition().isBlank() ? card.field() : "再议 · " + card.condition();
+            case X -> "复评  " + card.grade();
+            default -> card.field();
+        };
+        c.lines(note, -86, 108, 176, 16, 1, ink);
         String title = card.title().strip();
         // Balance short Chinese titles so a single character is not stranded on the last line.
-        if (title.length() <= 32 && title.chars().allMatch(cp -> Character.isIdeographic(cp))) {
+        if (title.length() <= 16 && title.chars().allMatch(cp -> Character.isIdeographic(cp))) {
             int rows = Math.ceilDiv(title.length(), 8);
             int perLine = Math.ceilDiv(title.length(), Math.max(1, rows));
             var metrics = g.getFontMetrics(g.getFont().deriveFont(20f));
             for (int i = 0; i < rows; i++) {
                 String line = title.substring(i * perLine, Math.min(title.length(), (i + 1) * perLine));
-                c.text(line, -metrics.stringWidth(line) / 2, 16 + 14 * (2 * i - rows + 1), 20, INK);
+                c.text(line, -metrics.stringWidth(line) / 2, -17 + 14 * (2 * i - rows + 1), 20, INK);
             }
         } else {
-            c.lines(title, -86, -25, 176, 19, 4, INK);
+            c.lines(title, -86, -31, 176, 19, 2, INK);
         }
     }
 
