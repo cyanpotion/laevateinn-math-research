@@ -124,7 +124,7 @@ final class ZenodoApi implements AutoCloseable {
             }
         }
         if (body != null) {
-            builder.header("Content-Type", method.equals("PUT") ? "application/pdf" : "application/json");
+            builder.header("Content-Type", path.startsWith("/api/files/") ? "application/pdf" : "application/json");
         }
         HttpRequest request = builder.method(method, body == null
                 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body)).build();

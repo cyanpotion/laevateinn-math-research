@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Metadata;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -20,6 +21,7 @@ public final class PreprintDesk {
     private static final String SITE = "站点=";
     private static final String ACCOUNT = "本机账号=";
     private static final String REVIEW = "请重新核对本版正文、署名与公开字段后保存。";
+    private static final String BYLINE = "请重新核对本版正文署名。作者、顺序、已选机构和 ORCID 须与本版署名一致。";
     private static final String BLOCKED = "无法核对本版 PDF 或本机草稿，请检查所选存档、文件摘要和档案权限。";
     private static final String HEADING = "Zenodo 预印本 · 本次仅准备本机草稿，未上传或公开\n";
 
@@ -74,7 +76,7 @@ public final class PreprintDesk {
             String binding = digest(local + "\0" + id + "\0" + edition + "\0" + hash + "\0" + stamp + saved);
             String warning = saved.isEmpty() || saved.startsWith(stamp) ? "" : REVIEW;
             return new Draft(hash, saved, stamp, "# 第 " + edition + " 版 · 本地草稿。" + warning
-                    + "站点填沙盒或正式站。本机账号只查历史，可留空。\n"
+                    + "站点填沙盒或正式站。本机账号填本地标识，准备资料时可留空。请勿填写令牌。\n"
                     + "# 请保留本行和上一行。绑定 " + binding + "\n");
         }
 
@@ -87,6 +89,76 @@ public final class PreprintDesk {
         }
 
         @Override public String toString() { return "Draft[" + hash + "]"; }
+    }
+
+    /** Private account selection. No credential or permission to publish. */
+    public record Destination(Site site, String account) {
+        @Override public String toString() { return "Destination[" + site + "]"; }
+    }
+
+    /** The only public material on the native confirmation screen. Never include this in chat or MCP state. */
+    public record Publication(Destination destination, Metadata metadata, Path pdf, String sha256, int size,
+                              String binding) {
+        @Override public String toString() { return "Publication[" + destination.site() + "]"; }
+    }
+
+    /** Read the destination from the saved form, including while public metadata is incomplete. */
+    public static Destination destination(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        return destination(Draft.load(notebook, id, edition, profile).entry());
+    }
+
+    private static Destination destination(Entry entry) throws IOException {
+        if (entry.account.isBlank()) throw new IOException("请先在「填写信息」选择站点、填写本机账号标识并保存。");
+        return new Destination(entry.site, entry.account);
+    }
+
+    /** Bind the reviewed public fields to the PDF, source, byline and local form. No network operation. */
+    public static Publication publication(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        var publication = archived(notebook, id, edition, profile);
+        if (notebook.store().open(id).versions().size() != edition) {
+            throw new IOException("请打开本篇带有研究记录的最新归档稿件。");
+        }
+        return publication;
+    }
+
+    /** Reconstruct an existing record for read-only recovery. Never authorizes a new release. */
+    public static Publication archived(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        var draft = Draft.load(notebook, id, edition, profile);
+        if (draft.needsReview()) throw new IOException(REVIEW);
+        var entry = draft.entry();
+        var account = destination(entry);
+        var metadata = entry.fields.metadata().orElseThrow(() -> new IOException(entry.fields.summary()));
+        if (notebook.kind(id) == Notebook.Kind.IMPORTED) {
+            throw new IOException("请打开本篇带有研究记录的最新归档稿件。");
+        }
+        if (notebook.draft(id, edition).isPresent() && !notebook.articleBuildVerified(id, edition)) {
+            throw new IOException("笔记预览不能直接发布。请先归档正式编译的主稿与 PDF。");
+        }
+        checkAuthors(new IdentityBook(profile).snapshot(id, edition), metadata);
+        var pdf = inspectPdf(notebook, id, edition, draft, entry.fields);
+        if (!pdf.clear()) throw new IOException(pdf.summary());
+        Path file = notebook.store().pdf(id, edition).orElseThrow(() -> new IOException(BLOCKED));
+        if (!draft.equals(Draft.load(notebook, id, edition, profile))) throw new IOException(REVIEW);
+        return new Publication(account, metadata, file, pdf.sha256(), pdf.size(), digest(draft.header));
+    }
+
+    // Do not infer a byline from the active identity. Only the frozen choices constrain this edition.
+    private static void checkAuthors(IdentityBook.Snapshot byline, Metadata metadata) throws IOException {
+        if (byline.anonymous()) return;
+        if (byline.authors().size() != metadata.authors().size()) throw new IOException(BYLINE);
+        for (int i = 0; i < metadata.authors().size(); i++) {
+            var archived = byline.authors().get(i);
+            var author = metadata.authors().get(i);
+            var name = archived.get("英文署名");
+            String[] parts = author.name().split(",", 2);
+            String family = parts[0].strip(), given = parts[1].strip();
+            if (!name.equals(given + " " + family) && !name.equals(family + " " + given)
+                    && !name.replaceFirst(",\\s*", ", ").equals(family + ", " + given)
+                    || archived.containsKey("机构") && !archived.get("机构").equals(author.affiliation())
+                    || archived.containsKey("ORCID") && !archived.get("ORCID").equals("https://orcid.org/" + author.orcid())) {
+                throw new IOException(BYLINE);
+            }
+        }
     }
 
     /** Summarize local checks without returning the author's fields, local path or account. */
@@ -123,7 +195,8 @@ public final class PreprintDesk {
             if (fields.form().equals(ReleaseMetadata.blank())) return "";
             var pdf = inspectPdf(notebook, paperId, edition, draft, fields);
             return "预印本草稿 · 第 " + edition + " 版 · 仅本机预检，未核实公开状态。\n"
-                    + fields.summary() + "\n" + (notebook.draft(paperId, edition).isPresent() ? PREVIEW : "")
+                    + fields.summary() + "\n" + (notebook.draft(paperId, edition).isPresent()
+                    && !notebook.articleBuildVerified(paperId, edition) ? PREVIEW : "")
                     + pdf.summary();
         } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
             return "";
@@ -178,8 +251,10 @@ public final class PreprintDesk {
                                   Draft draft, Entry entry) throws IOException {
         var fields = entry.fields;
         var pdf = inspectPdf(notebook, id, edition, draft, fields);
-        String note = notebook.draft(id, edition)
-                .map(source -> PREVIEW + DraftComparison.report(source, fields)).orElse("");
+        var source = notebook.draft(id, edition);
+        String note = source.isEmpty() ? "" : (notebook.articleBuildVerified(id, edition)
+                ? "本版主稿与 PDF 已有匹配的本机构建记录。\n" : PREVIEW)
+                + DraftComparison.report(source.orElseThrow(), fields);
         return HEADING + "第 " + edition + " 版 · 仅主稿 main.pdf · " + pdf.size()
                 + " 字节\nSHA-256 " + pdf.sha256() + "\n" + pdf.summary() + "\n" + note
                 + fields.summary() + "\n"

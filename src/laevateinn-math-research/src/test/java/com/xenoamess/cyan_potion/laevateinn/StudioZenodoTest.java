@@ -1,0 +1,275 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoVersionTest.Sandbox;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.SANDBOX;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioZenodoTest {
+    private static final Path HOME = Files.isDirectory(Path.of("math_research_public")) ? Path.of(".")
+            : Path.of("src/laevateinn-math-research");
+    private static final String STATEMENT = "A tree on two vertices has one edge.";
+    @TempDir Path home;
+    private final Sandbox server = new Sandbox();
+    private String id;
+    private Notebook book;
+    private String sha;
+
+    private StudioZenodo.Selection setup(ZenodoCredentials credentials) throws Exception {
+        Path profile = home.resolve("player");
+        book = new Notebook(home, profile);
+        id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable").id();
+        book.store().saveDraft(id, "\\section{Trees}\n" + STATEMENT, PaperPdf.draft("Trees", STATEMENT));
+        String form = PreprintDesk.template(book, id, 1, HOME, profile)
+                .replace("本机账号=", "本机账号=local").replace("英文题名=", "英文题名=Trees")
+                .replace("摘要=", "摘要=Two vertices.").replace("AI 披露=", "AI 披露=Editing only.")
+                .replace("日期=", "日期=2026-03-01").replace("许可=", "许可=cc-by-4.0")
+                .replace("作者=", "作者=Test, Alice|Example Lab");
+        String saved = PreprintDesk.save(book, id, 1, HOME, profile, form);
+        assertTrue(saved.startsWith("已保存"), saved);
+        sha = PreprintDesk.publication(book, id, 1, profile).sha256();
+        // Test the transport and consent boundary without requiring a TeX installation.
+        // The production archive reader must reject this synthetic checkpoint (see below).
+        return new StudioZenodo.Selection(book, id, 1, HOME, profile, credentials, (notebook, paperId, event) -> {
+            assertEquals(id, paperId);
+            assertEquals(event, notebook.run(paperId).orElseThrow().history().getLast());
+        });
+    }
+
+    private void signIn(ZenodoCredentials credentials) throws IOException {
+        credentials.apply(SANDBOX, "local", credentials.revision(SANDBOX, "local"),
+                ZenodoCredentialDialog.Choice.SAVE, "mock-test".toCharArray());
+    }
+
+    private ResearchRun pass(String expectedPdf) throws Exception {
+        var run = book.run(id).orElseThrow();
+        while (run.step() < 6) {
+            for (int count = 0; count < run.limit(); count++) {
+                run = run.dispatch("draft", "rules");
+                run = run.finish(run.pending().id(), StepReport.unverified("draft", "待核"));
+            }
+            run = run.skip();
+        }
+        String revision = LessonBook.revision(book.store(), id);
+        String rules = new RuleLoader(HOME.resolve("math_research_public")).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+        var sent = run.dispatch(revision, rules);
+        var receipts = StepReport.required(6).stream().map(check -> check == StepReport.Check.FINAL_FILES
+                ? new StepReport.Receipt(check, revision, "reference-files", "sha256:" + expectedPdf)
+                : new StepReport.Receipt(check, revision, "synthetic-" + check, "location-" + check)).toList();
+        String done = "本轮核验通过。";
+        var passed = sent.finish(sent.pending().id(), new StepReport(revision, done, StepReport.Meaning.COMPLETE,
+                done, List.of(), receipts));
+        assertEquals(7, passed.step());
+        return passed;
+    }
+
+    private String confirm(StudioZenodo.Preview preview) {
+        return preview.form().replace("本版原句=", "本版原句=" + STATEMENT)
+                .replace("本人核查过程=", "本人核查过程=private-check: A single pair of distinct vertices must be adjacent.")
+                + "授权公开到沙盒 " + sha.substring(0, 12);
+    }
+
+    @Test void privatePreviewRequiresTheExactHumanConfirmationCurrentTokenAndMatchingAudit() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            assertThrows(IOException.class, selection::preview);
+            signIn(credentials);
+            assertThrows(IOException.class, selection::preview);
+            var wrong = pass("0".repeat(64));
+            String revision = LessonBook.revision(book.store(), id);
+            String rules = wrong.history().getLast().attempt().rulesVersion();
+            assertThrows(IOException.class, () -> StudioZenodo.reference(wrong, revision, sha, rules));
+            var passed = pass(sha);
+            book.saveRun(id, passed);
+            var productionChecks = new StudioZenodo.Selection(book, id, 1, HOME, home.resolve("player"), credentials);
+            assertTrue(assertThrows(IOException.class, productionChecks::preview).getMessage().contains("封存记录"));
+            assertThrows(IOException.class, () -> StudioZenodo.reference(passed, revision, sha, "new rules"));
+            var preview = selection.preview();
+            assertTrue(preview.form().contains("Test, Alice"));
+            assertTrue(preview.form().contains("已跳过步骤 [1, 2, 3, 4, 5]"));
+            assertTrue(preview.form().contains("已人工跳过，未核实本版覆盖范围"));
+            assertFalse(preview.form().contains("mock-test"));
+            assertThrows(IOException.class, () -> preview.execute(preview.form()));
+            var altered = selection.preview();
+            assertThrows(IOException.class, () -> altered.execute(confirm(altered).replace("Trees", "Other")));
+            var missing = selection.preview();
+            assertThrows(IOException.class, () -> missing.execute(confirm(missing).replace(STATEMENT, "Unrelated")));
+            var stale = selection.preview();
+            signIn(credentials);
+            assertThrows(IOException.class, () -> stale.execute(confirm(stale)));
+            assertTrue(server.requests.isEmpty());
+            assertFalse(Files.exists(home.resolve("player/zenodo-contributions")));
+            var finalPreview = selection.preview();
+            String result = finalPreview.execute(confirm(finalPreview));
+            assertTrue(result.contains("10.5072/zenodo.123") && result.contains("沙盒"), result);
+            assertFalse(result.contains("Test, Alice") || result.contains("private-check"));
+            int count = server.requests.size();
+            assertThrows(IOException.class, () -> finalPreview.execute(confirm(finalPreview)));
+            assertTrue(selection.preview().verified());
+            assertEquals(count, server.requests.size());
+            assertEquals(passed, book.run(id).orElseThrow());
+        }
+    }
+
+    @Test void lostPublicReplyCanOnlyLeadToAnonymousReadback() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            server.lost = true;
+            var first = selection.preview();
+            var lost = assertThrows(IOException.class, () -> first.execute(confirm(first)));
+            assertTrue(first.failure(lost).contains("发布结果待确认"));
+            assertTrue(first.failure(lost).contains("编号 123"));
+            book.store().saveDraft(id, "Later", PaperPdf.draft("Trees", "Later"));
+            int sent = server.requests.size();
+            var retry = selection.preview();
+            assertFalse(retry.fresh());
+            assertThrows(IOException.class, () -> retry.execute(confirm(retry)));
+            var recovery = selection.preview();
+            String result = recovery.execute(recovery.form() + "仅查询沙盒 " + sha.substring(0, 12));
+            assertTrue(result.contains("10.5072/zenodo.123"));
+            assertEquals(List.of("GET /api/records/123", "GET /api/records/123/files/main.pdf/content"),
+                    server.requests.subList(sent, server.requests.size()));
+            assertTrue(selection.preview().verified());
+        }
+    }
+
+    @Test void newEditionRevokesEarlierConsentAndAnOlderEditionIsAlwaysReadOnly() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            var old = selection.preview();
+            book.store().saveDraft(id, "Later", PaperPdf.draft("Trees", "Later"));
+            assertThrows(IOException.class, () -> old.execute(confirm(old)));
+            assertTrue(assertThrows(IOException.class, selection::preview).getMessage().contains("历史稿件仅可核对"));
+            assertTrue(server.requests.isEmpty());
+        }
+    }
+
+    @Test void lostDraftCreationReceiptListsCandidatesWithoutTakingOwnership() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            server.unknown = true;
+            var first = selection.preview();
+            assertThrows(IOException.class, () -> first.execute(confirm(first)));
+            var recovery = selection.preview();
+            String result = recovery.execute(recovery.form() + "仅查询沙盒 " + sha.substring(0, 12));
+            assertTrue(result.contains("候选草稿编号 [123]"), result);
+            assertFalse(selection.preview().fresh());
+            assertEquals(List.of("POST /api/deposit/depositions", "GET /api/deposit/depositions"), server.requests);
+        }
+    }
+
+    @Test void lostUploadAcknowledgementInspectsTheKnownDraftAndItsBytesWithoutPublishing() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            server.uploadLost = true;
+            server.pending = true;
+            var first = selection.preview();
+            assertThrows(IOException.class, () -> first.execute(confirm(first)));
+            var recovery = selection.preview();
+            String result = recovery.execute(recovery.form() + "仅查询沙盒 " + sha.substring(0, 12));
+            assertTrue(result.contains("已只读确认原草稿"), result);
+            assertEquals(List.of("POST /api/deposit/depositions", "PUT /api/files/123/main.pdf", "GET /api/records/123",
+                    "GET /api/deposit/depositions/123", "GET /api/files/123/main.pdf"), server.requests);
+        }
+    }
+
+    @Test void roomAutomationCannotEnterCredentialOrPublicationDialogs() throws Exception {
+        try (var s = new ResearchSession(home, home.resolve("player"), false)) {
+            press(s, "pool");
+            s.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
+            press(s, "start");
+            s.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", STATEMENT));
+            press(s, "research_record");
+            press(s, "assistants");
+            press(s, "help_next");
+            press(s, "help_next");
+            press(s, "helper_preprints");
+            long start = System.nanoTime();
+            while (s.state().path("busy").asBoolean() && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(30)) {
+                s.tick();
+                Thread.sleep(25);
+            }
+            assertEquals("REPORT", s.state().path("screen").asText());
+            for (String key : List.of("zenodo_credentials", "zenodo_publish")) {
+                var button = s.state().path("controls").valueStream()
+                        .filter(node -> node.path("id").asText().equals(key)).findFirst().orElseThrow();
+                assertTrue(button.path("nativeOnly").asBoolean());
+                assertThrows(IllegalArgumentException.class, () -> press(s, key));
+                assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", JSON.createObjectNode()
+                        .put("x", button.get("x").asInt()).put("y", button.get("y").asInt())));
+            }
+            assertFalse(Files.exists(home.resolve("player/publications")));
+        }
+    }
+
+    @Test void reviewedMetadataCannotSilentlyContradictTheFrozenByline() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            setup(credentials);
+            var profile = home.resolve("player");
+            var identities = new IdentityBook(profile);
+            identities.save("别名=甲\n英文署名=Alice Test\n机构=Example Lab");
+            identities.bind(id, 1, "作者=甲|机构");
+            String stale = PreprintDesk.template(book, id, 1, HOME, profile).replace("Example Lab", "Different Lab");
+            assertTrue(PreprintDesk.save(book, id, 1, HOME, profile, stale).startsWith("已保存"));
+            assertTrue(assertThrows(IOException.class, () -> PreprintDesk.publication(book, id, 1, profile))
+                    .getMessage().contains("已选机构"));
+            String restored = PreprintDesk.template(book, id, 1, HOME, profile).replace("Different Lab", "Example Lab");
+            assertTrue(PreprintDesk.save(book, id, 1, HOME, profile, restored).startsWith("已保存"));
+            assertEquals("Test, Alice", PreprintDesk.publication(book, id, 1, profile).metadata().authors().getFirst().name());
+            assertTrue(server.requests.isEmpty());
+        }
+    }
+
+    @Test void aCompiledArticleIsNotMistakenForTheNotebookTextPreview() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(TexCompiler.available());
+        var profile = home.resolve("player");
+        var notebook = new Notebook(home, profile);
+        var paper = notebook.start(notebook.topics().add("Trees", "How many edges?").id(), "stable").id();
+        notebook.saveDraft(paper, 0, "Trees", STATEMENT);
+        notebook.saveArticle(paper, 1, "Trees", "# Introduction\n" + STATEMENT);
+        for (int number = 1; number <= 2; number++) {
+            String form = PreprintDesk.template(notebook, paper, number, HOME, profile)
+                    .replace("本机账号=", "本机账号=local").replace("英文题名=", "英文题名=Trees")
+                    .replace("摘要=", "摘要=Two vertices.").replace("AI 披露=", "AI 披露=Editing only.")
+                    .replace("日期=", "日期=2026-03-01").replace("许可=", "许可=cc-by-4.0")
+                    .replace("作者=", "作者=Test, Alice|Example Lab");
+            String saved = PreprintDesk.save(notebook, paper, number, HOME, profile, form);
+            assertTrue(saved.startsWith("已保存"), saved);
+            assertEquals(number == 1, saved.contains("笔记生成的纯文本预览"), saved);
+        }
+        var publication = PreprintDesk.publication(notebook, paper, 2, profile);
+        assertEquals("Trees", publication.metadata().title());
+        assertEquals(SANDBOX, publication.destination().site());
+        assertThrows(IOException.class, () -> PreprintDesk.publication(notebook, paper, 1, profile));
+    }
+
+    private static void press(ResearchSession session, String key) {
+        assertTrue(session.execute("press", JSON.createObjectNode().put("id", key)).path("ok").asBoolean());
+    }
+}

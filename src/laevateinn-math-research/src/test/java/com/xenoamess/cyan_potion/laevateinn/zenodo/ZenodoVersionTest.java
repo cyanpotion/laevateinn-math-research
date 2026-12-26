@@ -1,0 +1,197 @@
+package com.xenoamess.cyan_potion.laevateinn.zenodo;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.Flow;
+import java.util.function.BiFunction;
+
+import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.JSON;
+import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+public final class ZenodoVersionTest {
+    /** Shared in-memory HTTP boundary for the desktop tests. No real HTTP client exists. */
+    public static final class Sandbox implements BiFunction<Site, char[], ZenodoClient> {
+        public final List<String> requests = new ArrayList<>();
+        public boolean pending;
+        public boolean lost;
+        public boolean unknown;
+        public boolean uploadLost;
+        private boolean unsafe;
+        private boolean extras;
+        private boolean switched;
+        private boolean edited;
+        private ObjectNode draft;
+        private byte[] pdf;
+        private int id = 123;
+
+        @Override public ZenodoClient apply(Site site, char[] token) {
+            assertEquals(Site.SANDBOX, site);
+            return new ZenodoClient(site, token, this::send);
+        }
+
+        private ZenodoApi.Reply send(HttpRequest request, int limit) throws IOException {
+            assertEquals("sandbox.zenodo.org", request.uri().getHost());
+            String path = request.uri().getPath();
+            boolean anonymous = path.startsWith("/api/records/");
+            assertEquals(anonymous, request.headers().firstValue("Authorization").isEmpty());
+            String action = request.method() + " " + path;
+            requests.add(action);
+            return switch (action) {
+                case "POST /api/deposit/depositions" -> {
+                    draft = (ObjectNode) JSON.readTree(body(request));
+                    assertFalse(draft.toString().contains("private-check"));
+                    draft.put("id", id).put("owner", 55).put("submitted", false).put("conceptrecid", "122");
+                    draft.putObject("links").put("bucket", bucket());
+                    draft.putArray("files");
+                    if (unknown) throw new IOException("Lost response");
+                    yield json(201, draft);
+                }
+                case "GET /api/deposit/depositions" -> {
+                    assertEquals("status=draft&size=100", request.uri().getQuery());
+                    yield new ZenodoApi.Reply(200, JSON.writeValueAsBytes(List.of(draft)));
+                }
+                case "GET /api/deposit/depositions/123", "GET /api/deposit/depositions/124" -> json(200, draft);
+                case "POST /api/deposit/depositions/123/actions/newversion" -> {
+                    var old = draft.deepCopy();
+                    ((ObjectNode) old.get("links")).put("latest_draft",
+                            "https://" + (unsafe ? "" : "sandbox.") + "zenodo.org/api/deposit/depositions/124");
+                    draft.remove("doi");
+                    draft.put("id", ++id).put("submitted", false);
+                    draft.putObject("links").put("bucket", bucket());
+                    if (extras) draft.withArray("files").addObject().put("filename", "extra.pdf");
+                    if (edited) ((ObjectNode) draft.get("metadata")).put("title", "Concurrent title");
+                    yield json(201, old);
+                }
+                case "PUT /api/deposit/depositions/124" -> {
+                    assertEquals("application/json", request.headers().firstValue("Content-Type").orElseThrow());
+                    draft.set("metadata", JSON.readTree(body(request)).path("metadata"));
+                    if (switched) draft.withArray("files").removeAll().addObject().put("filename", "other.pdf");
+                    yield json(200, draft);
+                }
+                case "PUT /api/files/123/main.pdf", "PUT /api/files/124/main.pdf" -> {
+                    assertEquals("application/pdf", request.headers().firstValue("Content-Type").orElseThrow());
+                    pdf = body(request);
+                    draft.putArray("files").addObject().put("filename", "main.pdf").put("filesize", pdf.length)
+                            .put("checksum", hash("MD5", pdf));
+                    if (uploadLost) throw new IOException("Upload acknowledgement lost");
+                    yield new ZenodoApi.Reply(201, new byte[0]);
+                }
+                case "GET /api/files/123/main.pdf", "GET /api/files/124/main.pdf",
+                     "GET /api/records/123/files/main.pdf/content", "GET /api/records/124/files/main.pdf/content" ->
+                        new ZenodoApi.Reply(200, pdf.clone());
+                case "POST /api/deposit/depositions/123/actions/publish",
+                     "POST /api/deposit/depositions/124/actions/publish" -> {
+                    draft.put("submitted", true).put("doi", "10.5072/zenodo." + id).put("conceptdoi", "10.5072/zenodo.122");
+                    if (lost) throw new IOException("Lost response");
+                    yield new ZenodoApi.Reply(202, new byte[0]);
+                }
+                case "GET /api/records/123", "GET /api/records/124" -> pending
+                        ? new ZenodoApi.Reply(404, new byte[0]) : json(200, draft);
+                default -> throw new AssertionError(action);
+            };
+        }
+
+        private String bucket() { return "https://sandbox.zenodo.org/api/files/" + id; }
+        private static ZenodoApi.Reply json(int status, ObjectNode object) throws IOException {
+            return new ZenodoApi.Reply(status, JSON.writeValueAsBytes(object));
+        }
+
+        private static byte[] body(HttpRequest request) {
+            var sink = HttpResponse.BodySubscribers.ofByteArray();
+            request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<>() {
+                public void onSubscribe(Flow.Subscription subscription) { sink.onSubscribe(subscription); }
+                public void onNext(ByteBuffer bytes) { sink.onNext(List.of(bytes)); }
+                public void onError(Throwable error) { sink.onError(error); }
+                public void onComplete() { sink.onComplete(); }
+            });
+            return sink.getBody().toCompletableFuture().join();
+        }
+    }
+
+    private static String hash(String algorithm, byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance(algorithm).digest(bytes));
+        } catch (NoSuchAlgorithmException error) {
+            throw new AssertionError(error);
+        }
+    }
+
+    private static Plan plan(ZenodoClient client, Path home, Receipt previous) throws IOException {
+        String version = previous == null ? "v1" : "v2";
+        var pdf = Files.write(home.resolve(version + ".pdf"), PaperPdf.draft("Trees", version));
+        var metadata = new Metadata("Trees", version, "Editing only.",
+                List.of(new Author("Test, A", "", "")), List.of(), LocalDate.of(2026, 1, 1), "cc-by-4.0");
+        return client.prepare("paper", version, pdf, metadata, previous, () -> {});
+    }
+
+    private static Receipt publish(ZenodoClient client, Plan plan) throws IOException {
+        return client.publish(plan, new Review(plan.sha256(), "human", "audit", true),
+                Confirmation.PUBLIC_RELEASE, ignored -> {});
+    }
+
+    @Test void versionsShareOnlyTheirSeriesAndNeverMutateTheOldBucket(@TempDir Path home) throws Exception {
+        var server = new Sandbox();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var old = publish(client, plan(client, home, null));
+            var next = publish(client, plan(client, home, old));
+            assertEquals("10.5072/zenodo.124", next.doi());
+            assertEquals(old.conceptDoi(), next.conceptDoi());
+            assertEquals(1, server.requests.stream().filter("POST /api/deposit/depositions"::equals).count());
+            assertEquals(1, server.requests.stream().filter("PUT /api/files/123/main.pdf"::equals).count());
+            assertEquals(1, server.requests.stream().filter("PUT /api/files/124/main.pdf"::equals).count());
+        }
+    }
+
+    @Test void mixedSiteAndUnexpectedInheritedFilesBlockAllChangesToTheNewDraft(@TempDir Path home) throws Exception {
+        for (String issue : List.of("site", "attachments", "metadata")) {
+            var server = new Sandbox();
+            server.unsafe = issue.equals("site");
+            server.extras = issue.equals("attachments");
+            server.edited = issue.equals("metadata");
+            try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+                var first = publish(client, plan(client, home, null));
+                assertThrows(IOException.class, () -> publish(client, plan(client, home, first)));
+                assertFalse(server.requests.contains("PUT /api/deposit/depositions/124"));
+                assertFalse(server.requests.contains("PUT /api/files/124/main.pdf"));
+                assertFalse(server.requests.contains("POST /api/deposit/depositions/124/actions/publish"));
+            }
+        }
+    }
+
+    @Test void existingDraftIsDetectedBeforeReservingAndConcurrentReplacementStopsTheUpload(@TempDir Path home)
+            throws Exception {
+        var server = new Sandbox();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var prior = publish(client, plan(client, home, null));
+            var next = plan(client, home, prior);
+            var links = (ObjectNode) server.draft.path("links");
+            links.put("latest_draft", "https://sandbox.zenodo.org/api/deposit/depositions/125");
+            List<Receipt> saved = new ArrayList<>();
+            assertThrows(IOException.class, () -> client.publish(next, new Review(next.sha256(), "a", "b", true),
+                    Confirmation.PUBLIC_RELEASE, saved::add));
+            assertTrue(saved.isEmpty());
+            assertFalse(server.requests.contains("POST /api/deposit/depositions/123/actions/newversion"));
+            links.remove("latest_draft");
+            server.switched = true;
+            assertThrows(IOException.class, () -> publish(client, next));
+            assertTrue(server.requests.contains("PUT /api/deposit/depositions/124"));
+            assertFalse(server.requests.contains("PUT /api/files/124/main.pdf"));
+        }
+    }
+}
