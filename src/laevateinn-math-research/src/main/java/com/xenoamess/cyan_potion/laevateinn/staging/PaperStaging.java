@@ -20,16 +20,19 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
  * required for tool execution. Retain the copy until conflicts have been resolved.
  */
 public final class PaperStaging {
-    private final Path paper;
-    private final Path directory;
+    private final StagingFiles.Root paper;
+    private final StagingFiles.Root copy;
+    private final Optional<StagingFiles.Draft> unselectedDraft;
     private final Map<String, String> original;
     private final byte[] manifestDigest;
 
-    private PaperStaging(Path paper, Path directory, Map<String, String> original, byte[] manifestDigest) {
+    private PaperStaging(StagingFiles.Root paper, StagingFiles.Root copy, Map<String, String> original,
+                         byte[] manifestDigest, Optional<StagingFiles.Draft> unselectedDraft) {
         this.manifestDigest = manifestDigest;
         this.paper = paper;
-        this.directory = directory;
+        this.copy = copy;
         this.original = original;
+        this.unselectedDraft = unselectedDraft;
     }
 
     /** A proposed addition or edit, without a reference to live file contents. */
@@ -74,50 +77,55 @@ public final class PaperStaging {
      */
     public static PaperStaging prepare(Path paperRoot, Path privateTempRoot, Map<String, String> approvedInputs)
             throws IOException {
-        Path paper = StagingFiles.directory(paperRoot);
-        Path parent = StagingFiles.directory(privateTempRoot);
-        if (paper.startsWith(parent) || parent.startsWith(paper)) {
+        var paper = StagingFiles.directory(paperRoot);
+        var parent = StagingFiles.directory(privateTempRoot);
+        if (paper.path().startsWith(parent.path()) || parent.path().startsWith(paper.path())) {
             throw new IOException("请将工作副本和论文放在互不包含的目录");
         }
         if (approvedInputs.isEmpty() || approvedInputs.size() > StagingFiles.MAX_FILES) {
             throw new IOException("请明确选择 1 至 32 个匿名源文件");
         }
-        byte[] digest = StagingFiles.manifestDigest(paper);
+        byte[] digest = StagingFiles.manifestDigest(paper.path());
         var inputs = Map.copyOf(approvedInputs);
+        Optional<StagingFiles.Draft> draft = inputs.containsKey(StagingFiles.MAIN)
+                ? Optional.empty() : StagingFiles.draftMetadata(paper.path());
         var reader = new StagingFiles();
         for (var entry : inputs.entrySet()) {
-            if (!reader.matches(StagingFiles.resolve(paper, entry.getKey()), entry.getValue())) {
+            if (!reader.matches(StagingFiles.resolve(paper.path(), entry.getKey()), entry.getValue())) {
                 throw new IOException("授权后的原稿已变更，请重新核对");
             }
         }
-        Path copy = Files.createTempDirectory(parent, "review-");
+        paper.verify();
+        parent.verify();
+        var copy = StagingFiles.directory(Files.createTempDirectory(parent.path(), "review-"));
         for (var entry : inputs.entrySet()) {
-            Path file = StagingFiles.resolve(copy, entry.getKey());
+            Path file = StagingFiles.resolve(copy.path(), entry.getKey());
             Files.createDirectories(file.getParent());
             StagingFiles.checkFolder(file.getParent());
             Files.writeString(file, entry.getValue(), CREATE_NEW, NOFOLLOW_LINKS);
         }
-        return new PaperStaging(paper, copy, inputs, digest);
+        copy.verify();
+        return new PaperStaging(paper, copy, inputs, digest, draft);
     }
 
     /** The private copy. Never grant a tool access to the source paper or the parent of this path. */
     public Path directory() {
-        return directory;
+        return copy.path();
     }
 
     /** Compare against the approved input. Reject unsafe outputs and deletion requests. */
     public Review review() throws IOException {
-        StagingFiles.directory(paper);
-        StagingFiles.directory(directory);
+        paper.verify();
+        copy.verify();
         var proposed = new TreeMap<String, String>();
         var reader = new StagingFiles();
-        try (var folders = Files.newDirectoryStream(directory)) {
+        try (var folders = Files.newDirectoryStream(copy.path())) {
             for (Path folder : folders) {
                 StagingFiles.checkFolder(folder);
                 try (var files = Files.newDirectoryStream(folder)) {
                     for (Path file : files) {
                         String path = folder.getFileName() + "/" + file.getFileName();
-                        proposed.put(path, reader.read(StagingFiles.resolve(directory, path)));
+                        proposed.put(path, reader.read(StagingFiles.resolve(copy.path(), path)));
                     }
                 }
             }
@@ -127,14 +135,11 @@ public final class PaperStaging {
         }
         var changes = new ArrayList<Change>();
         var conflicts = new ArrayList<String>();
-        if (!Arrays.equals(manifestDigest, StagingFiles.manifestDigest(paper))) {
-            conflicts.add("paper.json");
-        }
         var baseline = new StagingFiles();
         for (var entry : proposed.entrySet()) {
             String relative = entry.getKey();
             String previous = original.get(relative);
-            Path source = StagingFiles.resolve(paper, relative);
+            Path source = StagingFiles.resolve(paper.path(), relative);
             if (previous == null) {
                 if (!Files.notExists(source.getParent(), NOFOLLOW_LINKS)) {
                     StagingFiles.checkFolder(source.getParent());
@@ -149,12 +154,23 @@ public final class PaperStaging {
                 changes.add(new Change(relative, Optional.ofNullable(previous), entry.getValue()));
             }
         }
+        if (!original.containsKey(StagingFiles.MAIN) && !conflicts.contains(StagingFiles.MAIN)
+                && !unselectedDraft.equals(StagingFiles.draftMetadata(paper.path()))) {
+            conflicts.add(StagingFiles.MAIN);
+        }
+        if (!Arrays.equals(manifestDigest, StagingFiles.manifestDigest(paper.path()))) {
+            conflicts.addFirst("paper.json");
+        }
+        paper.verify();
+        copy.verify();
         return new Review(changes, conflicts);
     }
 
     /**
      * Revalidate both sides against a previously reviewed proposal. Returns immutable text only.
-     * A caller saving accepted changes must hold the paper writer lock and recheck its own write preconditions.
+     * For an unselected main manuscript only the file identity, size and modification time are checked.
+     * A caller saving accepted changes must hold the paper writer lock across revalidation and saving,
+     * and independently verify the current manuscript digest under that lock.
      */
     public List<Change> verifiedChanges(Review approved) throws IOException {
         if (!approved.belongsTo(this) || !approved.conflicts.isEmpty()) {

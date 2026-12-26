@@ -116,6 +116,75 @@ class PaperStagingTest {
     }
 
     @Test
+    void rejectsReplacedRootsEvenWhenSelectedContentsAndManifestAreIdentical() throws IOException {
+        Files.writeString(paper.resolve("paper.json"), "same");
+        var stage = prepare();
+        Files.writeString(stage.directory().resolve(MAIN), "edited");
+        var review = stage.review();
+        Files.move(paper, temp.resolve("old"));
+        Files.createDirectories(paper.resolve("manuscript"));
+        Files.writeString(paper.resolve("paper.json"), "same");
+        Files.writeString(paper.resolve(MAIN), ORIGINAL);
+        assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+
+        var other = prepare();
+        var approved = other.review();
+        Files.move(other.directory(), temp.resolve("old-copy"));
+        Files.createDirectories(other.directory().resolve("manuscript"));
+        Files.writeString(other.directory().resolve(MAIN), ORIGINAL);
+        assertThrows(IOException.class, () -> other.verifiedChanges(approved));
+    }
+
+    @Test
+    void proofOnlyCopyDetectsChangedDraftWithoutCopyingOrDecodingIt() throws IOException {
+        Files.write(paper.resolve(MAIN), new byte[]{(byte) 0xff});
+        Files.createDirectory(paper.resolve("lean"));
+        Files.writeString(paper.resolve(PROOF), "original");
+        var stage = PaperStaging.prepare(paper, copies, Map.of(PROOF, "original"));
+        assertFalse(Files.exists(stage.directory().resolve(MAIN)));
+        Files.writeString(stage.directory().resolve(PROOF), "proposal");
+        var review = stage.review();
+        assertEquals(review.changes(), stage.verifiedChanges(review));
+        var original = Files.move(paper.resolve(MAIN), temp.resolve("original"));
+        var replacement = Files.write(paper.resolve(MAIN), new byte[]{(byte) 0xfe});
+        Files.setLastModifiedTime(replacement, Files.getLastModifiedTime(original));
+        assertEquals(List.of(MAIN), stage.review().conflicts());
+        assertThrows(IOException.class, () -> stage.verifiedChanges(review));
+        var next = PaperStaging.prepare(paper, copies, Map.of(PROOF, "original"));
+        Files.writeString(replacement, "changed in place");
+        assertEquals(List.of(MAIN), next.review().conflicts());
+    }
+
+    @Test
+    void rechecksConflictsWhenTwoCopiesProposeTheSameNewProof() throws IOException {
+        var first = prepare();
+        var second = prepare();
+        for (var stage : List.of(first, second)) Files.createDirectory(stage.directory().resolve("lean"));
+        Files.writeString(first.directory().resolve(PROOF), "first");
+        Files.writeString(second.directory().resolve(PROOF), "second");
+        var a = first.review();
+        var b = second.review();
+        Files.createDirectory(paper.resolve("lean"));
+        Files.writeString(paper.resolve(PROOF), first.verifiedChanges(a).getFirst().proposed());
+        assertThrows(IOException.class, () -> second.verifiedChanges(b));
+        assertEquals("first", Files.readString(paper.resolve(PROOF)));
+        assertEquals("second", Files.readString(second.directory().resolve(PROOF)));
+    }
+
+    @Test
+    void refusesCommonAuthorAndInstitutionMacrosOnBothSides() throws IOException {
+        var stage = prepare();
+        for (String text : List.of("\\authors{Private Person}", "\\institution{Private University}",
+                "\\authorrunning{Private Person}", "\\IEEEauthorblockN{Private Person}")) {
+            Files.writeString(stage.directory().resolve(MAIN), text);
+            assertThrows(IOException.class, stage::review);
+            Files.writeString(paper.resolve(MAIN), text);
+            assertThrows(IOException.class, () -> PaperStaging.prepare(paper, copies, Map.of(MAIN, text)));
+            Files.writeString(paper.resolve(MAIN), ORIGINAL);
+        }
+    }
+
+    @Test
     void rejectsUnapprovedDataAndPathsBeforePublishingAnyCopy() throws IOException {
         for (String name : List.of("../manuscript/main.tex", "private/name", "paper.json", ".git/config",
                 "manuscript/../lean/Main.lean", "manuscript/main.tex:key", "manuscript\\main.tex",
