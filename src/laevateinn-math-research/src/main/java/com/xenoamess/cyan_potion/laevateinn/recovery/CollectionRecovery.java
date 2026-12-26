@@ -45,7 +45,11 @@ public final class CollectionRecovery {
         LINKED_GIT("本篇 .git 是文件，可能来自子模块或共享工作区。请核对独立的本地历史，未读取其指向位置"),
         REMOTE_GIT("本篇 Git 配置含远端段。请核对是否误用了外部仓库，研究室不会推送论文"),
         INCLUDED_GIT("本篇 Git 配置含外部配置引用。请核对独立仓库的来源，未加载被引用文件"),
-        GIT_CONFLICT("Git 分支、锁或操作状态异常，请先核对本地历史"),
+        GIT_CONFLICT("Git 分支、锁或操作状态异常。先确认写入已结束并核对本地历史，勿直接删除锁"),
+        READ_ONLY("当前目录或文件不可写。可先只读查阅已核对的存档，保存前请检查磁盘和权限"),
+        UNFINISHED_DRAFT("发现未完成的草稿保存。先备份整篇并核对本地 Git 历史，重开时只认提交前的可用版本"),
+        UNFINISHED_EVIDENCE("证据保存曾中断，即使锁已释放，仍可能无法写入。请保留原件和临时记录，核对本地 Git 历史后再继续研究"),
+        BAD_PRIOR("无法核对上次提交前的记录。请先保留现场，从本机历史或备份比对，勿采用中断时的候选内容"),
         NO_CHECKPOINT("缺少开题记录，请核对关联题卡或导入记录"),
         BAD_CHECKPOINT("研究进度损坏或编号不符，勿直接重置"),
         PENDING("上次请求的结果未确定，请先核对回执，勿重复派发"),
@@ -92,6 +96,7 @@ public final class CollectionRecovery {
     private record Manifest(int schema, @JsonProperty("paper_id") String id, String title, List<Edition> versions) {}
     private record Edition(int number, String created, String sourceSha256, String pdfSha256) {}
     private record Checkpoint(String id, boolean imported, Card origin, ResearchRun run) {}
+    private record PriorEvidence(String relative, String sha256) {}
 
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -138,6 +143,7 @@ public final class CollectionRecovery {
     private Report scan() {
         try {
             if (!attributes(root).isDirectory()) throw new IOException();
+            checkWritable(root);
             for (Path entry : children(root)) {
                 check(entry, () -> {
                     String name = entry.getFileName().toString().toLowerCase(Locale.ROOT);
@@ -198,6 +204,11 @@ public final class CollectionRecovery {
         }
     }
 
+    // Probe only paths already checked by RecoveryFiles. Opening a test file could damage a read-only backup.
+    private void checkWritable(Path path) {
+        if (!Files.isWritable(path)) add(path, Issue.READ_ONLY);
+    }
+
     private void inspectDirectory(Path dir) {
         if (dir.getFileName().toString().startsWith(".creating-")) {
             add(dir, Issue.PARTIAL_CREATE);
@@ -205,24 +216,86 @@ public final class CollectionRecovery {
         }
         Path meta = dir.resolve("paper.json");
         check(meta, () -> {
-            var manifest = metadata(meta);
+            var current = metadata(meta);
+            if (current == null) return;
+            checkWritable(dir);
+            checkWritable(meta);
+            Path git = dir.resolve(".git");
+            check(git, () -> git(git));
+            var manifest = visibleManifest(dir, current);
             if (manifest == null) return;
             recognized++;
             byId.computeIfAbsent(manifest.id, ignored -> new ArrayList<>()).add(dir);
-            Path git = dir.resolve(".git");
-            check(git, () -> git(git));
             Path state = dir.resolve("research/workflow/state.json");
-            check(state, () -> checkpoint(state, manifest));
+            check(state, () -> checkEvidence(dir, state, manifest));
             checkEditions(dir, manifest.versions);
 
             Path temp = dir.resolve(".local");
             check(temp, () -> {
-                if (present(temp)) for (var child : children(temp)) {
+                if (!present(temp)) return;
+                checkWritable(temp);
+                for (var child : children(temp)) {
                     String name = child.getFileName().toString();
-                    if (name.startsWith("edition-") || name.startsWith("save-")) add(child, Issue.STAGED);
+                    if (name.startsWith("edition-") || name.startsWith("save-") && !name.equals("save-pending.json")) {
+                        add(child, Issue.STAGED);
+                    }
                 }
             });
         });
+    }
+
+    // Mirror PaperStore's read barrier without opening another paper or starting Git. A candidate may
+    // already have replaced paper.json and main.tex while its commit could still have failed.
+    private Manifest visibleManifest(Path dir, Manifest current) throws IOException {
+        Path marker = dir.resolve(".local/save-pending.json");
+        if (!present(marker)) return current;
+        add(marker, Issue.UNFINISHED_DRAFT);
+        var previous = metadata(marker);
+        if (previous == null) return null;
+        int count = previous.versions.size();
+        if (!previous.id.equals(current.id) || !previous.title.equals(current.title)
+                || current.versions.size() < count || current.versions.size() > count + 1
+                || !previous.versions.equals(current.versions.subList(0, count))) {
+            add(marker, Issue.BAD_PRIOR);
+            return null;
+        }
+        return previous;
+    }
+
+    private void checkEvidence(Path dir, Path state, Manifest manifest) throws IOException {
+        Path marker = dir.resolve(".local/evidence-pending.json");
+        Path backup = dir.resolve(".local/evidence-prior");
+        if (!present(marker)) {
+            if (present(backup)) add(backup, Issue.STAGED);
+            checkpoint(state, manifest);
+            return;
+        }
+        add(marker, Issue.UNFINISHED_EVIDENCE);
+        // Do not resolve paths supplied by the marker. Only the fixed workflow checkpoint can be opened.
+        PriorEvidence prior;
+        byte[] data = read(marker, 8 * 1024 * 1024);
+        try {
+            prior = JSON.readValue(data, PriorEvidence.class);
+        } catch (IOException malformed) {
+            add(marker, Issue.BAD_PRIOR);
+            return;
+        }
+        if (prior == null || prior.relative == null || prior.relative.isBlank() || prior.sha256 == null
+                || !prior.sha256.matches("-|[0-9a-f]{64}")) {
+            add(marker, Issue.BAD_PRIOR);
+            return;
+        }
+        boolean absent = prior.sha256.equals("-");
+        if (!absent && (!present(backup) || !prior.sha256.equals(digest(backup)))) {
+            add(backup, Issue.BAD_PRIOR);
+            return;
+        }
+        if ("research/workflow/state.json".equalsIgnoreCase(prior.relative)) {
+            if (absent) add(state, Issue.NO_CHECKPOINT);
+            else checkpoint(backup, manifest);
+        } else {
+            checkpoint(state, manifest);
+        }
     }
 
     private Manifest metadata(Path path) throws IOException {
@@ -261,6 +334,7 @@ public final class CollectionRecovery {
             add(git, Issue.LINKED_GIT);
             return;
         }
+        checkWritable(git);
         for (String needed : List.of("HEAD", "index", "config", "objects")) {
             Path path = git.resolve(needed);
             try {
@@ -289,7 +363,8 @@ public final class CollectionRecovery {
             Path packed = git.resolve("packed-refs");
             check(packed, () -> inspectPackedMaster(packed, branch));
         }
-        for (String name : List.of("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+        for (String name : List.of("index.lock", "HEAD.lock", "refs/heads/master.lock", "packed-refs.lock",
+                "config.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                 "rebase-apply", "rebase-merge", "sequencer", "objects/info/alternates", "commondir")) {
             if (present(git.resolve(name))) add(git.resolve(name), Issue.GIT_CONFLICT);
         }
@@ -356,6 +431,9 @@ public final class CollectionRecovery {
             return;
         }
         Path current = dir.resolve("manuscript");
+        for (Path folder : List.of(current, editions)) {
+            check(folder, () -> { if (present(folder)) checkWritable(folder); });
+        }
         for (Edition e : versions) {
             String name = String.format(Locale.ROOT, "v%03d", e.number);
             registered.add(name);
@@ -384,7 +462,9 @@ public final class CollectionRecovery {
     }
 
     private void checkPair(Path archive, Path current, String name, String expected, boolean archived) {
-        boolean working = compare(current.resolve(name), expected, true);
+        Path workingFile = current.resolve(name);
+        boolean working = compare(workingFile, expected, true);
+        if (working) checkWritable(workingFile);
         if (archived && !working) add(archive.resolve(name), Issue.MATCHING_ARCHIVE);
         if (!archived && working) add(current.resolve(name), Issue.MATCHING_WORKING);
     }

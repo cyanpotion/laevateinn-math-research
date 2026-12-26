@@ -76,6 +76,10 @@ class PaperStoreTest {
         String latex = "四叶树";
         var saved = store.saveDraft("p", latex, PDF).versions().getFirst();
         store.saveDraft("p", "source only", null);
+        store.verifyArchivedPdf("p", 1);
+        store.verifyArchivedPdf("p", 2);
+        assertThrows(IOException.class, () -> store.verifyArchivedPdf("p", 0));
+        assertThrows(IOException.class, () -> store.verifyArchivedPdf("p", 3));
 
         int size = latex.getBytes(StandardCharsets.UTF_8).length;
         assertEquals(latex, store.readVersion("p", 1, size));
@@ -91,8 +95,11 @@ class PaperStoreTest {
         replacement[7] = '7';
         Files.write(original, replacement);
         assertArrayEquals(PDF, approved);
+        assertThrows(IOException.class, () -> store.verifyArchivedPdf("p", 1));
         assertThrows(IOException.class, () -> store.readPdf("p", 1, PDF.length));
         Files.delete(original);
+        assertThrows(IOException.class, () -> store.verifyArchivedPdf("p", 1));
+        store.verifyArchivedPdf("p", 2);
         assertThrows(IOException.class, () -> store.readPdf("p", 1, PDF.length));
     }
 

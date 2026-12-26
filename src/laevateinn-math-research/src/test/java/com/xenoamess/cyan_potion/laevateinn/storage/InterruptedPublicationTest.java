@@ -15,6 +15,105 @@ import static org.junit.jupiter.api.Assertions.*;
 final class InterruptedPublicationTest {
     @TempDir Path shelf;
 
+    @Test void retryAfterRestoringThePriorDraftRequiresAnIntactWorkingTree() throws IOException {
+        var store = new PaperStore(shelf);
+        Path root = store.create("p", "A path").directory();
+        byte[] pdf = "preview".getBytes(UTF_8);
+        store.saveDraft("p", "first", pdf);
+        store.saveDraft("p", "second", pdf);
+        // Crash between writing the reservation and installing the snapshot, or a manually
+        // restored previous checkout. Reading the intact text must not clear the reservation.
+        Path marker = Files.copy(root.resolve("paper.json"), root.resolve(".local/save-pending.json"));
+        var reader = new PaperStore(shelf);
+        assertEquals("second", reader.readDraft("p"));
+        assertTrue(Files.exists(marker));
+
+        Path orphan = Files.createDirectory(root.resolve("editions/v003"));
+        assertThrows(IOException.class, () -> reader.saveDraft("p", 2, "third", null));
+        assertTrue(Files.exists(marker));
+        Files.delete(orphan);
+        Path working = root.resolve("manuscript/main.tex");
+        Files.writeString(working, "CHANGE");
+        assertThrows(IOException.class, () -> reader.readDraft("p"));
+        assertThrows(IOException.class, () -> reader.saveDraft("p", 2, "third", null));
+        assertTrue(Files.exists(marker));
+        assertEquals("CHANGE", Files.readString(working));
+
+        Files.writeString(working, "second");
+        assertEquals(3, reader.saveDraft("p", 2, "third", null).versions().size());
+        assertFalse(Files.exists(marker));
+        assertEquals("second", reader.readVersion("p", 2));
+        assertEquals("third", reader.readVersion("p", 3));
+    }
+
+    @Test void retryOpeningTheSameCardAfterAnInterruptedFirstCheckpointReusesTheRepository() throws IOException {
+        Path profile = shelf.resolve("profile");
+        var desk = new Notebook(shelf, profile);
+        var card = desk.topics().add("Paths", "How many paths are there?");
+        String id = java.util.UUID.nameUUIDFromBytes(("paper:" + card.id()).getBytes(UTF_8)).toString();
+        Path root = desk.store().create(id, card.title()).directory();
+        Files.createDirectories(root.resolve(".local"));
+        Path marker = Files.writeString(root.resolve(".local/evidence-pending.json"),
+                "{\"relative\":\"research/workflow/state.json\",\"sha256\":\"-\"}");
+        var retry = new Notebook(shelf, profile);
+        assertTrue(retry.run(id).isEmpty());
+        assertTrue(Files.exists(marker));
+        assertEquals(root, retry.start(card.id(), "stable").directory());
+        assertTrue(retry.run(id).isPresent());
+        assertFalse(Files.exists(marker));
+        assertEquals(id, retry.start(card.id(), "stable").id());
+        assertEquals(1, retry.store().list().size());
+    }
+
+    @Test void interruptedEvidenceUpdateRequiresTheCorrectBackupAndACleanIndex() throws Exception {
+        var store = new PaperStore(shelf);
+        var root = store.create("p", "A path").directory();
+        String name = "research/notes.txt";
+        byte[] before = "prior".getBytes(UTF_8);
+        byte[] after = "new".getBytes(UTF_8);
+        store.saveEvidence("p", name, before);
+        String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(before));
+        Path backup = Files.writeString(root.resolve(".local/evidence-prior"), "bad");
+        Path marker = Files.writeString(root.resolve(".local/evidence-pending.json"),
+                "{\"relative\":\"" + name + "\",\"sha256\":\"" + hash + "\"}");
+        assertThrows(IOException.class, () -> store.saveEvidence("p", name, Optional.of(before), after));
+        assertArrayEquals(before, Files.readAllBytes(root.resolve(name)));
+        assertTrue(Files.exists(marker));
+
+        Files.write(backup, before);
+        Path lock = Files.createFile(root.resolve(".git/index.lock"));
+        assertThrows(IOException.class, () -> store.saveEvidence("p", name, Optional.of(before), after));
+        assertTrue(Files.exists(marker));
+        Files.delete(lock);
+        store.saveEvidence("p", name, Optional.of(before), after);
+        assertArrayEquals(after, store.readEvidence("p", name).orElseThrow());
+        assertFalse(Files.exists(marker));
+        assertFalse(Files.exists(backup));
+    }
+
+    @Test void linkedWorkflowOrRecoveryBackupCannotSupplyEvidence() throws Exception {
+        var store = new PaperStore(shelf);
+        var root = store.create("p", "A path").directory();
+        String name = "research/workflow/state.json";
+        byte[] known = "prior".getBytes(UTF_8);
+        store.saveEvidence("p", name, known);
+        Path link = Files.createLink(shelf.resolve("outside.txt"), root.resolve(name));
+        assertThrows(IOException.class, () -> store.readEvidence("p", name));
+        var item = store.readShelf(1).getFirst();
+        assertTrue(item.incomplete());
+        assertTrue(item.workflow().isEmpty());
+        Files.delete(link);
+        Path outside = Files.write(shelf.resolve("external.txt"), known);
+        Files.createLink(root.resolve(".local/evidence-prior"), outside);
+        String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(known));
+        Path marker = Files.writeString(root.resolve(".local/evidence-pending.json"),
+                "{\"relative\":\"" + name + "\",\"sha256\":\"" + hash + "\"}");
+        assertThrows(IOException.class, () -> store.readEvidence("p", name));
+        assertThrows(IOException.class, () -> store.saveEvidence("p", name, known));
+        assertTrue(Files.exists(marker));
+        assertArrayEquals(known, Files.readAllBytes(outside));
+    }
+
     @Test void failedGitCommitKeepsThePriorEditionVisibleAcrossReopens() throws IOException {
         var store = new PaperStore(shelf);
         Path root = store.create("paper", "A path").directory();

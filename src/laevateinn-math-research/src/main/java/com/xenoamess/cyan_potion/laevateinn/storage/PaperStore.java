@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.storage;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
@@ -224,7 +225,18 @@ public final class PaperStore {
         Paper paper = open(id);
         Path source = inside(paper.directory, TEX);
         String draft = paper.versions.isEmpty() && Files.notExists(source) ? "" : Files.readString(source);
-        requirePublished(paper.directory);
+        // A reservation can survive a rollback or a crash before the first rename. Let the
+        // editor reopen only the exact prior text. Reads never run Git or clear a marker.
+        Path marker = inside(paper.directory, PENDING);
+        if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
+            Manifest prior = readManifest(marker);
+            boolean sameText = prior.versions.isEmpty()
+                    ? draft.isEmpty() && Files.notExists(source, LinkOption.NOFOLLOW_LINKS)
+                    : digest(draft.getBytes(StandardCharsets.UTF_8)).equals(prior.versions.getLast().sourceSha256);
+            if (!sameText || !prior.id.equals(id) || !prior.equals(readManifest(inside(paper.directory, METADATA)))) {
+                throw new IOException("稿件保存曾中断，请先核对工作稿与本地 Git 历史");
+            }
+        }
         return draft;
     }
 
@@ -266,10 +278,24 @@ public final class PaperStore {
         return verified(readBounded(file, maxBytes), edition.pdfSha256);
     }
 
+    /** Verify the numbered edition's PDF on disk when one was registered. Source-only editions need no PDF. */
+    public void verifyArchivedPdf(String id, int version) throws IOException {
+        Path root = open(id).directory;
+        Edition edition = registered(metadata(root, id), version);
+        if (edition.pdfSha256 != null) {
+            verifyFile(inside(root, edition.folder() + "/main.pdf"), edition.pdfSha256);
+        }
+    }
+
     private static void verifyFile(Path path, String expected) throws IOException {
-        try (var stream = new DigestInputStream(Files.newInputStream(path), sha256())) {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("论文文件缺失或类型无效 " + path);
+        }
+        Object key = RecoveryFiles.fileKey(path);
+        try (var stream = new DigestInputStream(Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS), sha256())) {
             stream.transferTo(OutputStream.nullOutputStream());
-            if (!HexFormat.of().formatHex(stream.getMessageDigest().digest()).equals(expected)) {
+            if (!HexFormat.of().formatHex(stream.getMessageDigest().digest()).equals(expected)
+                    || !key.equals(RecoveryFiles.fileKey(path))) {
                 throw new IOException("文件已在外部变更 " + path);
             }
         }
@@ -341,7 +367,7 @@ public final class PaperStore {
         private int remaining = MAX_TOPIC_TOTAL;
 
         private byte[] load(Path file) throws IOException {
-            byte[] bytes = readBounded(file, Math.min(MAX_TOPIC_INPUT, remaining));
+            byte[] bytes = RecoveryFiles.read(file, Math.min(MAX_TOPIC_INPUT, remaining));
             remaining -= bytes.length;
             return bytes;
         }
@@ -401,7 +427,7 @@ public final class PaperStore {
             var paths = List.of(relativePath);
             git.checkClean(paths);
             int limit = expected == null ? Integer.MAX_VALUE - 8 : expected.map(bytes -> bytes.length).orElse(0);
-            byte[] current = Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : readBounded(file, limit);
+            byte[] current = Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : RecoveryFiles.read(file, limit);
             if (expected != null && !Arrays.equals(expected.orElse(null), current)) {
                 throw new IOException("研究记录已变化，请重新载入并核对修改");
             }
@@ -436,24 +462,28 @@ public final class PaperStore {
         for (int attempt = 0; attempt < 2; attempt++) {
             try {
                 if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
-                    var prior = JSON.readValue(readBounded(marker, MAX_METADATA_SIZE), PriorEvidence.class);
-                    if (prior == null || prior.sha256 == null) throw new IOException("待核对的证据记录缺失");
+                    var prior = priorEvidence(marker);
                     if (file.equals(evidence(root, prior.relative))) {
                         return prior.sha256.equals("-") ? Optional.empty()
-                                : Optional.of(verified(readBounded(inside(root, PRIOR_EVIDENCE), maxBytes), prior.sha256));
+                                : Optional.of(verified(RecoveryFiles.read(inside(root, PRIOR_EVIDENCE), maxBytes), prior.sha256));
                     }
                 }
                 var result = Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
-                        ? Optional.<byte[]>empty() : Optional.of(readBounded(file, maxBytes));
+                        ? Optional.<byte[]>empty() : Optional.of(RecoveryFiles.read(file, maxBytes));
                 // The reservation might have appeared after the first check.
                 if (Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) return result;
-                var prior = JSON.readValue(readBounded(marker, MAX_METADATA_SIZE), PriorEvidence.class);
-                if (prior != null && !file.equals(evidence(root, prior.relative))) return result;
+                if (!file.equals(evidence(root, priorEvidence(marker).relative))) return result;
             } catch (NoSuchFileException committed) {
                 // A concurrent commit can remove the marker and backup as we read them.
             }
         }
         throw new IOException("证据在读取时发生变化，请重新载入");
+    }
+
+    private static PriorEvidence priorEvidence(Path marker) throws IOException {
+        var prior = JSON.readValue(RecoveryFiles.read(marker, MAX_METADATA_SIZE), PriorEvidence.class);
+        if (prior == null || prior.sha256 == null) throw new IOException("待核对的证据记录缺失");
+        return prior;
     }
 
     @FunctionalInterface
@@ -470,13 +500,61 @@ public final class PaperStore {
             if (writer == null) {
                 throw new IOException("此论文正在写入");
             }
-            requirePublished(root);
-            if (!Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("证据提交曾中断，请核对本地 Git 历史和 .local/evidence-pending.json");
-            }
-            return change.apply(root, new PaperGit(root), metadata(root, id));
+            var git = new PaperGit(root);
+            Manifest manifest = metadata(root, id);
+            resumeRestored(root, git, manifest);
+            return change.apply(root, git, manifest);
         } catch (OverlappingFileLockException busy) {
             throw new IOException("此论文正在写入", busy);
+        }
+    }
+
+    // Only the writer can retire an obsolete reservation. Never adopt an uncommitted candidate,
+    // move an orphan, run a reset, or overwrite the player's changes to make a retry succeed.
+    private static void resumeRestored(Path root, PaperGit git, Manifest prior) throws IOException {
+        Path draft = inside(root, PENDING);
+        Path evidenceMarker = inside(root, PENDING_EVIDENCE);
+        if (!Files.notExists(draft, LinkOption.NOFOLLOW_LINKS)) {
+            String next = String.format(Locale.ROOT, "editions/v%03d", prior.versions.size() + 1);
+            if (!Files.notExists(evidenceMarker, LinkOption.NOFOLLOW_LINKS)
+                    || !prior.equals(readManifest(inside(root, METADATA)))
+                    || !Files.notExists(inside(root, next), LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("稿件保存曾中断，请核对版本清单和本地 Git 历史再处理 .local/save-pending.json");
+            }
+            Path source = inside(root, TEX);
+            Path preview = inside(root, PDF);
+            git.checkClean(List.of(METADATA, TEX, PDF));
+            if (prior.versions.isEmpty()) {
+                if (!Files.notExists(source, LinkOption.NOFOLLOW_LINKS)
+                        || !Files.notExists(preview, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("有未登记的工作稿，请先核对");
+                }
+            } else {
+                Edition latest = prior.versions.getLast();
+                verifyFile(source, latest.sourceSha256);
+                verifyFile(latest.source(root), latest.sourceSha256);
+                if (latest.pdfSha256 != null) {
+                    verifyFile(preview, latest.pdfSha256);
+                    verifyFile(inside(root, latest.folder() + "/main.pdf"), latest.pdfSha256);
+                }
+            }
+            Files.delete(draft);
+        } else if (!Files.notExists(evidenceMarker, LinkOption.NOFOLLOW_LINKS)) {
+            var record = priorEvidence(evidenceMarker);
+            Path file = evidence(root, record.relative);
+            git.checkClean(List.of(record.relative));
+            boolean absent = record.sha256.equals("-");
+            Path backup = inside(root, PRIOR_EVIDENCE);
+            if (absent) {
+                if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("有未核实的新证据，请先核对本地 Git 历史");
+                }
+            } else {
+                verifyFile(backup, record.sha256);
+                verifyFile(file, record.sha256);
+            }
+            Files.delete(evidenceMarker);
+            if (!absent) Files.delete(backup);
         }
     }
 

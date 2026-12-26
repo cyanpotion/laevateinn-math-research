@@ -111,6 +111,115 @@ class CollectionRecoveryTest {
         assertEquals(before, contents(root));
     }
 
+    @Test void interruptedDraftAndBranchLockLeaveOnlyThePublishedEditionReadable() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Paths", "Count edges.").id(), "");
+        Path root = paper.directory();
+        notebook.store().saveDraft(paper.id(), "Committed", null);
+        String prior = Files.readString(root.resolve("paper.json"));
+        notebook.store().saveDraft(paper.id(), "Private candidate", null);
+        // File layout after replacing the draft and manifest but before Git advances master.
+        Path marker = Files.writeString(root.resolve(".local/save-pending.json"), prior);
+        Path lock = Files.writeString(root.resolve(".git/refs/heads/master.lock"), "held");
+        Files.createFile(root.resolve(".git/refs/heads/master.lock.backup"));
+        var before = contents(root);
+        var report = CollectionRecovery.inspectPassive(shelf());
+        contains(report, Issue.UNFINISHED_DRAFT, Issue.GIT_CONFLICT, Issue.MATCHING_ARCHIVE);
+        assertEquals(1, report.intactEditions());
+        assertEquals(1, report.findings().stream().filter(f -> f.issue() == Issue.GIT_CONFLICT).count());
+        assertFalse(report.chinese().contains("Private candidate"));
+        var reader = new PaperStore(shelf());
+        assertEquals(1, reader.open(paper.id()).versions().size());
+        assertEquals("Committed", reader.readVersion(paper.id(), 1));
+        assertThrows(IOException.class, () -> reader.readVersion(paper.id(), 2));
+        assertEquals(before, contents(root));
+        Files.delete(lock);
+        Files.writeString(marker, prior.replace(paper.id(), "another"));
+        var mismatch = CollectionRecovery.inspect(shelf());
+        contains(mismatch, Issue.BAD_PRIOR);
+        assertEquals(0, mismatch.recognized());
+        assertTrue(reader.list().isEmpty());
+    }
+
+    @Test void releasedGitRefLockCannotHideAnInterruptedEvidenceReplacement() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Counting", "How many pairs?").id(), "");
+        Path root = paper.directory();
+        String file = "research/claims.json";
+        byte[] committed = "{\"claims\":[]}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] proposed = "{\"claims\":[{\"id\":\"SyntheticOnly\"}]}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        notebook.store().saveEvidence(paper.id(), file, committed);
+        Path lock = Files.createFile(root.resolve(".git/refs/heads/master.lock"));
+        try {
+            assertThrows(IOException.class, () -> notebook.store().saveEvidence(paper.id(), file, proposed));
+        } finally {
+            Files.delete(lock);
+        }
+        assertArrayEquals(proposed, Files.readAllBytes(root.resolve(file)));
+        assertArrayEquals(committed, Files.readAllBytes(root.resolve(".local/evidence-prior")));
+        var before = contents(root);
+        var report = CollectionRecovery.inspectPassive(shelf());
+        assertEquals(1, report.findings().size(), report::chinese);
+        var finding = report.findings().getFirst();
+        assertEquals(Issue.UNFINISHED_EVIDENCE, finding.issue());
+        assertTrue(finding.location().endsWith(".local/evidence-pending.json"));
+        assertFalse(report.chinese().contains("SyntheticOnly"));
+        assertArrayEquals(committed, new PaperStore(shelf()).readEvidence(paper.id(), file).orElseThrow());
+        assertEquals(before, contents(root));
+    }
+
+    @Test void interruptedEvidenceUsesOnlyTheVerifiedPriorCheckpoint() throws Exception {
+        var notebook = notes();
+        var book = notebook.start(notebook.topics().add("Notes", "How many?").id(), "");
+        var pending = notebook.run(book.id()).orElseThrow().dispatch("v1", "rules").pause();
+        notebook.saveRun(book.id(), pending);
+        Path root = book.directory();
+        Path state = root.resolve("research/workflow/state.json");
+        Path backup = Files.copy(state, root.resolve(".local/evidence-prior"));
+        Files.writeString(root.resolve(".local/evidence-pending.json"),
+                "{\"relative\":\"research/workflow/state.json\",\"sha256\":\"" + RecoveryFiles.digest(backup) + "\"}");
+        Files.writeString(state, "Incomplete replacement");
+        var before = contents(root);
+        var report = CollectionRecovery.inspect(shelf());
+        contains(report, Issue.UNFINISHED_EVIDENCE, Issue.PENDING);
+        assertFalse(report.findings().stream().anyMatch(f -> f.issue() == Issue.BAD_CHECKPOINT));
+        assertEquals(pending, notes().run(book.id()).orElseThrow());
+        assertEquals(before, contents(root));
+
+        Files.writeString(backup, "Damaged prior");
+        var invalid = CollectionRecovery.inspect(shelf());
+        contains(invalid, Issue.UNFINISHED_EVIDENCE, Issue.BAD_PRIOR);
+        assertFalse(invalid.findings().stream().anyMatch(f -> f.issue() == Issue.PENDING));
+        assertThrows(IOException.class, () -> notes().run(book.id()));
+    }
+
+    @Test void readOnlyWorkingFileDoesNotInvalidateAnIntactArchiveOrConcealAnotherDamagedPaper() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Trees", "Count leaves.").id(), "");
+        notebook.store().saveDraft(paper.id(), "Saved", null);
+        var second = notebook.start(notebook.topics().add("Cycles", "Count arcs.").id(), "");
+        notebook.store().saveDraft(second.id(), "Independent", null);
+        Files.writeString(second.directory().resolve("manuscript/main.tex"), "Changed outside");
+        Path current = paper.directory().resolve("manuscript/main.tex");
+        boolean dos = java.io.File.separatorChar == '\\';
+        var prior = dos ? null : Files.getPosixFilePermissions(current);
+        try {
+            if (dos) Files.setAttribute(current, "dos:readonly", true);
+            else Files.setPosixFilePermissions(current, java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--"));
+            org.junit.jupiter.api.Assumptions.assumeFalse(!dos && Files.isWritable(current), "privileged filesystem");
+            var before = contents(shelf());
+            var report = CollectionRecovery.inspectPassive(shelf());
+            contains(report, Issue.READ_ONLY, Issue.WORKING_COPY, Issue.MATCHING_ARCHIVE);
+            assertEquals(2, report.intactEditions());
+            assertEquals(2, report.recognized());
+            assertEquals("Saved", new PaperStore(shelf()).readVersion(paper.id(), 1));
+            assertEquals(before, contents(shelf()));
+        } finally {
+            if (dos) Files.setAttribute(current, "dos:readonly", false);
+            else Files.setPosixFilePermissions(current, prior);
+        }
+    }
+
     @Test void unsettledRequestRemainsPendingAndMismatchedCardsAreVisible() throws Exception {
         var notebook = notes();
         var book = notebook.start(notebook.topics().add("Test", "Unsent question").id(), "");
