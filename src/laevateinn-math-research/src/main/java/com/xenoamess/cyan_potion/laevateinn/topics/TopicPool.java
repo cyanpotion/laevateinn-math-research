@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -104,7 +107,41 @@ public final class TopicPool {
         }
     }
 
-    private record State(List<Card> cards, List<Batch> batches, Set<String> frozen) {
+    private static final class State {
+        @JsonProperty final List<Card> cards;
+        @JsonProperty final List<Batch> batches;
+        @JsonProperty final Set<String> frozen;
+
+        // Optional in existing profiles. These local lookup keys never change the card or the draw request.
+        @JsonProperty @JsonInclude(JsonInclude.Include.NON_EMPTY)
+        Map<String, Set<String>> aliases = new LinkedHashMap<>();
+
+        @JsonCreator
+        State(@JsonProperty("cards") List<Card> cards, @JsonProperty("batches") List<Batch> batches,
+              @JsonProperty("frozen") Set<String> frozen) {
+            this.cards = cards;
+            this.batches = batches;
+            this.frozen = frozen;
+        }
+
+        void rememberWording(Card card, TopicReview.Row row) {
+            String title = key(card.title());
+            String question = key(card.question());
+            for (String alias : List.of(key(row.title()), key(row.question()))) {
+                if (!alias.isBlank() && !alias.equals(title) && !alias.equals(question)) {
+                    aliases.computeIfAbsent(card.id(), _ -> new HashSet<>()).add(alias);
+                }
+            }
+        }
+
+        boolean validAliases() {
+            if (aliases == null) return false;
+            if (aliases.isEmpty()) return true;
+            Set<String> ids = new HashSet<>();
+            for (Card card : cards) ids.add(card.id());
+            return ids.containsAll(aliases.keySet()) && aliases.values().stream()
+                    .allMatch(names -> names != null && names.stream().allMatch(name -> name != null && !name.isBlank()));
+        }
     }
 
     /** Use the bundled public rules root, not a user-authored script directory. */
@@ -134,12 +171,12 @@ public final class TopicPool {
 
     /** All current cards, including trash and paper links. */
     public List<Card> cards() throws IOException {
-        return List.copyOf(locked(this::read).cards());
+        return List.copyOf(locked(this::read).cards);
     }
 
     /** All recorded draws in chronological order. */
     public List<Batch> batches() throws IOException {
-        return List.copyOf(locked(this::read).batches());
+        return List.copyOf(locked(this::read).batches);
     }
 
     /** Store a handwritten question, preserving the player's wording. */
@@ -153,7 +190,7 @@ public final class TopicPool {
             throw new IllegalArgumentException("请填写题名和问题");
         }
         return change(state -> {
-            if (state.frozen().contains(key(title)) || state.frozen().contains(key(question))) {
+            if (state.frozen.contains(key(title)) || state.frozen.contains(key(question))) {
                 throw new IllegalStateException("此题已冻结，请补证复评");
             }
             if (new History(state).conflict(title, question, null) != null) {
@@ -161,7 +198,7 @@ public final class TopicPool {
             }
             Card card = new Card(UUID.randomUUID().toString(), title, question, "", source, "待评",
                     true, false, "", "", "", "", "");
-            state.cards().add(card);
+            state.cards.add(card);
             return card;
         });
     }
@@ -196,7 +233,7 @@ public final class TopicPool {
 
     private Card update(String id, Function<Card, Card> edit) throws IOException {
         return change(state -> {
-            List<Card> cards = state.cards();
+            List<Card> cards = state.cards;
             for (int i = 0; i < cards.size(); i++) {
                 if (cards.get(i).id().equals(id)) {
                     Card changed = edit.apply(cards.get(i));
@@ -332,33 +369,37 @@ public final class TopicPool {
                 // Rewording both fields can hide a veto. Only follow an explicit, still-current revision.
                 Integer linked = history.ids.get(row.previousId());
                 if (linked != null) {
-                    Card current = state.cards().get(linked);
+                    Card current = state.cards.get(linked);
                     if (current.batchId().equals(row.previousBatchId()) && current.equals(originals.get(current.id()))) {
                         affected.add(linked);
+                        if (!current.started() && !current.trashed()
+                                && history.conflict(row.title(), row.question(), linked) == null) {
+                            state.rememberWording(current, row);
+                        }
                     }
                 }
                 for (int i : affected) {
-                    Card card = state.cards().get(i);
+                    Card card = state.cards.get(i);
                     if (card.started()) continue;
                     freezes.add(key(card.title()));
                     freezes.add(key(card.question()));
-                    state.cards().set(i, new Card(card.id(), card.title(), card.question(), card.field(), card.source(),
+                    state.cards.set(i, new Card(card.id(), card.title(), card.question(), card.field(), card.source(),
                             "冻结", card.manual(), card.trashed(), "", row.evidence(),
                             row.rationale(assessment, card.source()), row.condition(), id));
                 }
             }
-            state.frozen().addAll(freezes);
+            state.frozen.addAll(freezes);
             for (var row : rows) {
                 var assessment = grades.get(row.key());
                 if (assessment == null) continue; // A conflicting decision was rejected and logged before review.
                 String grade = assessment.grade();
-                String exclusion = exclusion(row, grade, papers, seen, freezes, state.frozen());
+                String exclusion = exclusion(row, grade, papers, seen, freezes, state.frozen);
                 Integer index = history.ids.get(row.previousId());
-                Card previous = index == null ? null : state.cards().get(index);
+                Card previous = index == null ? null : state.cards.get(index);
                 if (exclusion == null) {
                     Integer conflict = history.conflict(row.title(), row.question(), index);
                     if (conflict != null) {
-                        Card matched = state.cards().get(conflict);
+                        Card matched = state.cards.get(conflict);
                         exclusion = matched.started() ? "重复题目已开题" : matched.trashed()
                                 ? "重复题目在垃圾桶中" : "思维池已有此题，请关联原卡复评";
                     } else if (previous == null && !row.previousId().isEmpty()) {
@@ -393,21 +434,23 @@ public final class TopicPool {
                         row.evidence(), previous == null ? rationale : "旧题复评 " + row.change() + " " + rationale,
                         row.condition(), id);
                 if (previous == null) {
-                    state.cards().add(card);
+                    state.cards.add(card);
                 } else {
-                    state.cards().set(index, card);
+                    state.cards.set(index, card);
+                    // Manual cards retain their original words even in the immutable batch snapshot.
+                    if (manual) state.rememberWording(card, row);
                 }
                 accepted.add(card);
                 remaining.computeIfPresent(row.field(), (k, n) -> n - 1);
-                state.frozen().remove(key(row.title()));
-                state.frozen().remove(key(row.question()));
+                state.frozen.remove(key(row.title()));
+                state.frozen.remove(key(row.question()));
             }
             issues.sort(Comparator.comparingInt(TopicPool::issueNumber));
             Batch batch = new Batch(id, count, focus, cutoff, candidates.size(), accepted, issues, report,
                     weightSnapshot, targets);
             if (!batchKey.equals(RecoveryFiles.fileKey(directory))) throw new IOException("选题审核目录已更换");
             Files.writeString(directory.resolve("selection.txt"), batch.selectionSummary(), StandardOpenOption.CREATE_NEW);
-            state.batches().add(batch);
+            state.batches.add(batch);
             return batch;
         });
     }
@@ -461,12 +504,15 @@ public final class TopicPool {
         private final Map<String, Set<Integer>> names = new HashMap<>();
 
         History(State state) {
-            for (int i = 0; i < state.cards().size(); i++) {
-                Card card = state.cards().get(i);
+            for (int i = 0; i < state.cards.size(); i++) {
+                Card card = state.cards.get(i);
                 ids.put(card.id(), i);
                 remember(card, i);
+                for (String alias : state.aliases.getOrDefault(card.id(), Set.of())) {
+                    names.computeIfAbsent(alias, _ -> new HashSet<>()).add(i);
+                }
             }
-            for (Batch batch : state.batches()) {
+            for (Batch batch : state.batches) {
                 for (Card card : batch.cards()) {
                     Integer current = ids.get(card.id());
                     if (current != null) remember(card, current);
@@ -511,8 +557,8 @@ public final class TopicPool {
                             DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
                             DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
                     .readValue(stream);
-            if (state == null || state.cards().contains(null) || state.batches().contains(null)
-                    || state.frozen().contains(null)) throw new IOException();
+            if (state == null || state.cards.contains(null) || state.batches.contains(null)
+                    || state.frozen.contains(null) || !state.validAliases()) throw new IOException();
         } catch (IOException unreadable) {
             // Jackson may quote private questions in both syntax and mapping errors, including nested causes.
             throw new IOException("思维池档案无法读取，原文件已保留。请检查 pool.json 或从备份恢复。");

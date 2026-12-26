@@ -331,6 +331,71 @@ class TopicPoolTest {
         assertEquals("第 2 节", rated.evidence());
     }
 
+    @Test
+    void deferredManualCardKeepsTheReviewedWordingForReuseAndLaterExclusion() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var manual = pool.add("树的叶子", "最长路怎样结束？");
+        var proposal = row("最长路端点", "22222222").put("question", "任意最长路的两端都是叶子吗？")
+                .put("previousId", manual.id()).put("previousBatchId", "").put("change", "明确量词");
+        var first = pool.accept(10, "", List.of(), response(proposal));
+        var deferred = first.cards().getFirst();
+        assertEquals("D", deferred.grade());
+        assertEquals("X", deferred.badge());
+        assertEquals(manual.title(), deferred.title());
+        assertEquals(manual.question(), deferred.question());
+
+        var reopened = new TopicPool(profile, RULES);
+        reopened.trash(manual.id());
+        assertThrows(IllegalStateException.class, () -> reopened.add("最长路端点！", "新描述"));
+        reopened.restore(manual.id());
+        assertThrows(IllegalStateException.class, () -> reopened.add("另一个名称", "任意最长路的两端都是叶子吗"));
+        assertFalse(reopened.request(10, "", List.of()).contains("最长路端点"));
+
+        var next = reopened.accept(10, "", List.of(), response(proposal
+                .put("previousBatchId", first.id()).put("change", "核对端点相邻条件")));
+        assertEquals(manual.id(), next.cards().getFirst().id());
+        assertEquals(1, reopened.cards().size());
+        var started = reopened.markStarted(manual.id(), "p1");
+        assertEquals(started, reopened.markStarted(manual.id(), "p1"));
+        var later = pool.accept(10, "", List.of(), response(
+                row("最长路端点", "22222222"), row("新名称", "44444444").put("question", "任意最长路的两端都是叶子吗")));
+        assertEquals(List.of("T1 重复题目已开题", "T2 重复题目已开题"), later.issues());
+        assertEquals(10, later.deficit());
+    }
+
+    @Test
+    void writtenAliasAndExplicitVetoCannotBeBypassedByRewordingOrChangingTheBadge() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var manual = pool.add("手录题", "原始问题");
+        var frozen = pool.accept(10, "", List.of(), response(
+                row("重述甲", "55555550").put("freeze", "形式化缺口")
+                        .put("previousId", manual.id()).put("previousBatchId", "").put("change", "限定对象")));
+        var reopened = new TopicPool(profile, RULES);
+        var bypass = reopened.accept(10, "", List.of(), response(row("重述甲", "22222222").put("change", "另有进展")));
+        assertEquals(10, bypass.deficit());
+        var blocked = reopened.accept(10, "", List.of("重述甲"), response(
+                row("重述乙", "22222222").put("previousId", manual.id()).put("previousBatchId", frozen.id())
+                        .put("change", "改换表述")));
+        assertEquals(List.of("T1 原卡与已知论文重复"), blocked.issues());
+        assertEquals(1, reopened.cards().size());
+        assertEquals("冻结", reopened.cards().getFirst().grade());
+    }
+
+    @Test
+    void profilesWithoutAliasesRemainReadableAndOrphanedAliasesDoNotSilentlyDisappear() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var card = pool.add("题名", "问题");
+        var file = profile.resolve("topics/pool.json");
+        ObjectNode legacy = (ObjectNode) JSON.readTree(Files.readString(file));
+        legacy.remove("aliases");
+        Files.writeString(file, legacy.toString());
+        assertEquals(List.of(card), new TopicPool(profile, RULES).cards());
+        legacy.putObject("aliases").putArray("missing-card").add("原题");
+        Files.writeString(file, legacy.toString());
+        assertThrows(IOException.class, () -> pool.add("另一题", "另一问题"));
+        assertEquals(legacy.toString(), Files.readString(file));
+    }
+
     private static String response(ObjectNode... candidates) {
         ObjectNode root = JSON.createObjectNode().put("cutoff", "2025-01-01");
         root.putArray("candidates").addAll(List.of(candidates));
