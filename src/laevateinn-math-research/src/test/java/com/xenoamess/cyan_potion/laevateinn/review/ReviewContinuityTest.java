@@ -49,6 +49,38 @@ class ReviewContinuityTest {
     }
 
     @Test
+    void zeroIsAScoreButAnUnassessedEvidenceBasisCannotMakeTwoRoundsComparable() throws IOException {
+        foundation.replaceAll((key, value) -> BigDecimal.ZERO);
+        var verified = Map.of("novelty", BigDecimal.ZERO, "depth", BigDecimal.ZERO);
+        for (String basis : List.of("未核定", "不适用", "Ｎ／Ａ", "外部对照-0")) {
+            var first = scorer.evaluate(new ReviewScorer.Input("paper", "v1", "one", basis,
+                    foundation, verified, null), null);
+            var second = scorer.evaluate(new ReviewScorer.Input("paper", "v2", "two", basis,
+                    foundation, verified, null), first);
+            assertTrue(second.scores().stream().allMatch(row -> row.exact().signum() == 0));
+            boolean supplied = basis.equals("外部对照-0");
+            assertEquals(supplied, second.sameScores(), basis);
+            assertEquals(!supplied, second.missing().contains("共同证据基准"), basis);
+        }
+    }
+
+    @Test
+    void restoredSecondRoundCannotClaimStabilityAfterLosingOrDuplicatingARawScore() throws IOException {
+        var first = scorer.evaluate(input("one"), null);
+        var second = scorer.evaluate(input("two"), first);
+        var saved = JSON.readTree(JSON.writeValueAsBytes(second));
+        assertTrue(JSON.treeToValue(saved, ReviewScorer.Result.class).sameScores());
+        var rows = (ArrayNode) saved.get("scores");
+        var removed = rows.remove(0);
+        assertFalse(JSON.treeToValue(saved, ReviewScorer.Result.class).sameScores());
+        rows.add(rows.get(0));
+        assertFalse(JSON.treeToValue(saved, ReviewScorer.Result.class).sameScores());
+        ((ObjectNode) removed).put("exact", 0);
+        rows.set(rows.size() - 1, removed);
+        assertFalse(JSON.treeToValue(saved, ReviewScorer.Result.class).sameScores());
+    }
+
+    @Test
     void savedEqualityFlagCannotOverrideAMissingApplicableScore() throws IOException {
         foundation.remove("efficiency");
         var first = scorer.evaluate(input("one"), null);

@@ -76,6 +76,13 @@ class ClaimMappingTest {
         assertFalse(report.contains("Private"));
     }
 
+    @Test void absentManifestCanBeReportedEvenBeforeThePublicRulesAreInstalled() throws Exception {
+        Files.delete(registered);
+        var report = ClaimMapping.report(notebook, "A", 1, directory, List.of(entry("C1", "Private.A")));
+        assertTrue(report.contains("尚无可用的同版登记"), report);
+        assertFalse(Files.exists(registered));
+    }
+
     @Test void avoidsStaleEditionsAndHandlesMissingRulesOrStaleIndex() throws Exception {
         assertTrue(ClaimMapping.report(notebook, "A", 2, GAME, List.of()).contains("仅登记最新版"));
         assertTrue(ClaimMapping.report(notebook, "A", 1, directory, List.of()).contains("公共研究规范"));

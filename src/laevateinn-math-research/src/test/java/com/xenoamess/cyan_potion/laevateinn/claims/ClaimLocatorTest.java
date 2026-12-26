@@ -56,6 +56,25 @@ class ClaimLocatorTest {
         assertTrue(ClaimLocator.find("").isEmpty());
     }
 
+    @Test void fileExamplesCannotAddClaimsOrDeclareNewTheoremKindsInTheMainText() {
+        for (String environment : List.of("filecontents", "filecontents*", "VerbatimOut", "SaveVerbatim",
+                "BVerbatim", "LVerbatim")) {
+            String body = """
+                    \\newtheorem{actual}{Lemma}
+                    \\begin{%s}{example.tex}
+                    \\newtheorem{sample}{Lemma}
+                    \\begin{theorem}Only an example.\\end{theorem}
+                    Theorem. Another example.
+                    \\end{%s}
+                    \\begin{sample}
+                    \\begin{actual}
+                    \\begin{theorem}Real claim.\\end{theorem}
+                    """.formatted(environment, environment);
+            assertEquals(List.of(8, 9), ClaimLocator.find(body).stream().map(Candidate::line).toList(), environment);
+        }
+        assertTrue(ClaimLocator.find("\\begin{filecontents*}{sample.tex}\nClaim. An incomplete file.").isEmpty());
+    }
+
     @Test void preparesSafeSingleFieldHintsFromNumberedSectionTitles() {
         String body = """
                 ## 1.3. Main Theorem for trees

@@ -8,7 +8,10 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -55,26 +58,23 @@ public final class ReviewDesk {
         if (latest && !currentWork) out.append("工作副本与归档不一致或无法核对，请保存并重新审阅。\n");
         if (!reviewed) out.append("选中稿尚无匹配的审稿。下列记录不能用于判定本版已收敛。\n");
         if (!currentRules) out.append("现行第 5 步规范有变或无法读取。请先核对规范并重新评审。\n");
+        int first = 0;
+        while (first < history.size() && history.get(first).edition() < edition) first++;
         out.append("最近登记 · 第 ").append(last.edition()).append(" 版\n")
-                .append(issues.summary()).append('\n');
-        boolean pair = history.size() >= 2 && result.sameScores() && result.missing().isEmpty();
+                .append(issues.summary()).append('\n').append(issues.followUp(first + 1)).append('\n');
+        String gap = comparisonGap(notebook, paperId, edition, revision, history);
+        boolean pair = gap.isEmpty();
+        if (!pair) out.append(gap).append('\n');
         var currentSheet = Sheet.read(last.comments());
         int missing = missingReasons(out, "末轮", currentSheet);
         boolean fresh = false;
         if (history.size() >= 2) {
             var before = history.get(history.size() - 2);
-            pair &= before.result().missing().isEmpty() && before.result().rulesDigest().equals(result.rulesDigest());
             var priorSheet = Sheet.read(before.comments());
             missing += missingReasons(out, "上轮", priorSheet);
             if (pair && reviewed) {
-                String earlier = before.edition() == edition ? revision
-                        : ReviewRevision.revision(notebook, paperId, before.edition());
-                if (!earlier.equals(before.result().input().revision())) {
-                    out.append("上轮冻结稿与当前归档不符，请先核对两版材料并重新审阅。\n");
-                } else {
-                    fresh = freshReview(before, edition, priorSheet, currentSheet);
-                    if (!fresh) out.append(recheckHint(before, edition)).append('\n');
-                }
+                fresh = freshReview(before, edition, priorSheet, currentSheet);
+                if (!fresh) out.append(recheckHint(before, edition)).append('\n');
             }
         }
         if (missing > 0) out.append("近两轮缺少 ").append(missing).append(" 处评分理由或定位。\n");
@@ -86,7 +86,11 @@ public final class ReviewDesk {
         out.append("本机登记不证明独立审阅或改动补验，不推进研究阶段。\n");
         if (history.size() >= 2 || last.edition() != edition) {
             int previous = last.edition() != edition ? last.edition() : history.get(history.size() - 2).edition();
-            out.append(ReviewRevision.compare(notebook, paperId, previous, edition)).append('\n');
+            try {
+                out.append(ReviewRevision.compare(notebook, paperId, previous, edition)).append('\n');
+            } catch (IOException unavailable) {
+                out.append("无法核对两版归档材料，请先检查保存稿。\n");
+            }
         }
         out.append("\n第 ").append(last.edition()).append(" 版评分\n").append(result.summary());
         if (history.size() > 1) {
@@ -94,7 +98,7 @@ public final class ReviewDesk {
             for (int i = history.size() - 1; i >= Math.max(0, history.size() - 10); i--) {
                 var entry = history.get(i);
                 out.append("\n第 ").append(i + 1).append(" 轮 · 第 ").append(entry.edition()).append(" 版");
-                if (!entry.result().rulesDigest().equals(result.rulesDigest())) out.append(" · 与末轮规范不同");
+                if (!Objects.equals(entry.result().rulesDigest(), result.rulesDigest())) out.append(" · 与末轮规范不同");
                 for (var score : entry.result().scores()) {
                     if ("composite".equals(score.source())) {
                         out.append("  ").append(score.label()).append(" ")
@@ -124,15 +128,71 @@ public final class ReviewDesk {
             var last = history.get(end - 1);
             var sheet = Sheet.read(last.comments());
             if (!sheet.id().equals(last.result().input().reviewId())) return "";
-            long pending = ReviewIssues.pendingSince(comments(history.subList(0, end)), first + 1);
+            var selected = history.subList(0, end);
+            var issues = ReviewIssues.evaluate(comments(selected));
+            String gap = comparisonGap(notebook, paperId, edition, revision, selected);
+            String prior = "";
+            if (end > 1) {
+                var before = selected.get(end - 2);
+                var priorSheet = Sheet.read(before.comments());
+                int missing = ScoreForm.missingReasons(priorSheet.scores());
+                if (missing > 0) prior = "上轮已评分项缺理由或定位 " + missing + " 处。\n";
+                if (gap.isEmpty() && !freshReview(before, edition, priorSheet, sheet)) {
+                    gap = recheckHint(before, edition);
+                }
+            }
             return "第 " + edition + " 版手录审稿共 " + (end - first) + " 轮。\n"
-                    + "截至本版末轮，本版新增意见中待修 " + pending + " 条。\n"
+                    + issues.summary() + "\n" + issues.followUp(first + 1) + "\n"
+                    + (gap.isEmpty() ? "" : gap + "\n") + prior
                     + "末轮评分待补 " + last.result().missing().size() + " 项，已评分项缺理由或定位 "
                     + ScoreForm.missingReasons(sheet.scores()) + " 处。\n"
-                    + "仅统计本版登记情况，未核实审阅独立性或修订效果。";
+                    + "仅供协调者核对，未核实审阅独立性或修订效果。";
         } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
             return "";
         }
+    }
+
+    // Fixed messages only. The stored score differences may include comments from a local rubric.
+    private static String comparisonGap(Notebook notebook, String paperId, int edition, String revision,
+                                        List<Entry> history) {
+        int end = history.size();
+        if (history.getLast().edition() != edition) return "本版缺审稿，无法与旧版比较。";
+        if (end < 2) return "仅有一轮，尚无相邻两轮可比较。";
+        var before = history.get(end - 2);
+        var previous = before.result();
+        var last = history.getLast().result();
+        String rounds = "第 " + (end - 1) + "、" + end + " 轮";
+        try {
+            String earlier = before.edition() == edition ? revision
+                    : ReviewRevision.revision(notebook, paperId, before.edition());
+            if (!earlier.equals(previous.input().revision()) || !revision.equals(last.input().revision())) {
+                return rounds + "无法比较，冻结稿与归档不符，请重新审阅。";
+            }
+        } catch (IOException unavailable) {
+            return rounds + "无法比较，请核对上轮冻结稿。";
+        }
+        if (last.rulesDigest() == null || last.policyDigest() == null || last.toolDigest() == null
+                || !last.rulesDigest().equals(previous.rulesDigest())
+                || !last.policyDigest().equals(previous.policyDigest())
+                || !last.toolDigest().equals(previous.toolDigest())) {
+            return rounds + "无法比较，评分规范或工具已变，请按同一口径复评。";
+        }
+        if (!previous.missing().isEmpty() || !last.missing().isEmpty()) {
+            return rounds + "无法比较，请补齐两轮缺少的评分或证据基准。";
+        }
+        if (!Objects.equals(last.input().evidenceBasis(), previous.input().evidenceBasis())) {
+            return rounds + "无法比较，请先统一证据基准。";
+        }
+        if (!dimensions(previous).equals(dimensions(last))) {
+            return rounds + "无法比较，请核对两轮适用维度。";
+        }
+        return last.sameScores() ? "" : rounds + "未确认逐项同分，请核对原表并重新审阅。";
+    }
+
+    private static Set<String> dimensions(ReviewScorer.Result result) {
+        var dimensions = new HashSet<String>();
+        for (var score : result.scores()) dimensions.add(score.source() + "/" + score.key());
+        return dimensions;
     }
 
     /** Prepare a blank scorecard without copying prior scores into the new review. */

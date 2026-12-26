@@ -2,9 +2,11 @@ package com.xenoamess.cyan_potion.laevateinn.claims;
 
 import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -13,19 +15,27 @@ import java.util.Set;
 
 /** Literal comparison within one edition. Textual agreement cannot establish mathematical equivalence. */
 final class ClaimMapping {
+    private static final String UNAVAILABLE = "尚无可用的同版登记，请核对本篇 research/claims.json 与稿件版本。";
+
     private ClaimMapping() {}
 
     static String report(Notebook notebook, String paperId, int edition, Path gameHome, List<ClaimForm.Entry> entries) {
         try {
             var store = notebook.store();
-            if (edition < 1 || edition != store.open(paperId).versions().size()) {
+            var paper = store.open(paperId);
+            if (edition < 1 || edition != paper.versions().size()) {
                 return "知识索引仅登记最新版，未将当前版本与其他版本混合比对。";
+            }
+            // Annotations alone create no manifest. Skip loading the research rules in this common
+            // case. Only KnowledgeIndex can validate an existing manifest and bind it to this edition.
+            try {
+                RecoveryFiles.attributes(paper.directory().resolve("research/claims.json"));
+            } catch (NoSuchFileException absent) {
+                return UNAVAILABLE;
             }
             var rules = new RuleLoader(gameHome.resolve("math_research_public"));
             var index = KnowledgeIndex.rebuild(store, rules, Set.of(paperId));
-            if (index.unavailable().containsKey(paperId)) {
-                return "尚无可用的同版登记，请核对本篇 research/claims.json 与稿件版本。";
-            }
+            if (index.unavailable().containsKey(paperId)) return UNAVAILABLE;
             var targets = new HashMap<String, KnowledgeIndex.Claim>();
             for (var hit : index.search(new KnowledgeIndex.Query("", paperId, "", Set.of(), ""))) {
                 if (hit.entry().pin().edition() != edition) return "稿件已换版，请重新打开后比对。";

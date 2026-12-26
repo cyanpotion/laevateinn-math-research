@@ -151,7 +151,39 @@ class ClaimDeskTest {
         String longText = ClaimDesk.excerpt(book, id, 2, GAME, root);
         assertTrue(longText.length() <= 2000 && longText.contains("摘录不完整"));
         assertTrue(longText.startsWith("第 2 版结论清单，共 100 项"));
+        assertTrue(longText.contains("上一版清单无法核对。"));
         assertFalse(longText.contains("corrupt"));
+    }
+
+    @Test void excerptTracksSameSizeDependencyReplacementAndDeletionAfterReordering() throws IOException {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add("Trees", "A finite example.").id(), "stable").id();
+        String path = "Lemma. A finite path is a tree.";
+        String star = "Lemma. A finite star is a tree.";
+        String edge = "Claim. The example has one fewer edge than vertices.";
+        String mean = "Claim. The mean degree is less than two.";
+        book.saveDraft(id, "Trees", String.join("\n", path, star, edge, mean));
+        String first = ClaimDesk.template(book, id, 1, GAME, root).lines().findFirst().orElseThrow();
+        ClaimDesk.save(book, id, 1, GAME, root, first + "\n" + """
+                PrivatePath｜1｜Path｜finite｜｜Proof｜Hidden.path
+                PrivateStar｜2｜Star｜finite｜｜Proof｜Hidden.star
+                PrivateEdge｜3｜Edge｜finite｜PrivatePath｜Proof｜Hidden.edge
+                PrivateMean｜4｜Mean｜finite｜PrivateEdge｜Proof｜Hidden.mean
+                """);
+        book.saveDraft(id, "Trees", String.join("\n", mean, edge, star));
+        String second = ClaimDesk.template(book, id, 2, GAME, root).lines().findFirst().orElseThrow();
+        ClaimDesk.save(book, id, 2, GAME, root, second + "\n" + """
+                PrivateMean｜1｜Mean｜finite｜PrivateEdge｜Proof｜Hidden.mean
+                PrivateEdge｜2｜Edge｜finite｜PrivateStar｜Proof｜Hidden.edge
+                PrivateStar｜3｜Star｜finite｜｜Proof｜Hidden.star
+                """);
+        String excerpt = ClaimDesk.excerpt(book, id, 2, GAME, root);
+        assertTrue(excerpt.contains("请按本版重新核对证明覆盖"), excerpt);
+        assertTrue(excerpt.contains("新增 0 项，移除 1 项，改动 1 项。另有 1 项受依赖变化影响。"), excerpt);
+        assertTrue(excerpt.lines().anyMatch(s -> s.startsWith("第 1 行") && s.endsWith("受依赖变化影响，待复核")));
+        assertTrue(excerpt.lines().anyMatch(s -> s.startsWith("第 2 行") && s.endsWith("依赖有变，待复核")));
+        assertTrue(excerpt.lines().anyMatch(s -> s.startsWith("第 3 行") && !s.contains("待复核")));
+        assertFalse(excerpt.matches("(?is).*(private|hidden|path|star|edge|mean|finite|proof).*"));
     }
 
     @Test void restatementsShareOneMappingAndMovementKeepsTheOriginalIdentity() throws IOException {

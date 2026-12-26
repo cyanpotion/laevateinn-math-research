@@ -12,7 +12,16 @@ final class ReviewIssues {
     private static final String NO_GAIN = "无实质改进空间";
     private static final String RESOLVE = "处理.";
 
-    record Status(String summary, boolean clear, boolean improvementsExhausted) { }
+    record Status(String summary, boolean clear, boolean improvementsExhausted, List<String> pending) {
+        String followUp(int firstRound) {
+            long inherited = pending.stream()
+                    .filter(id -> Integer.parseInt(id.substring(0, id.indexOf('.'))) < firstRound)
+                    .count();
+            String counts = "本版新增意见中待修 " + (pending.size() - inherited) + " 条，旧版仍待修 " + inherited + " 条。";
+            return pending.isEmpty() ? counts : counts
+                    + "\n下轮请逐项核对未关闭的建设性意见，登记修改说明和复核依据。";
+        }
+    }
 
     private final Map<String, String> pending = new LinkedHashMap<>();
     private boolean noAdvice, noGain;
@@ -43,7 +52,7 @@ final class ReviewIssues {
 
     static Status evaluate(List<String> archived) {
         var state = new ReviewIssues(archived);
-        if (archived.isEmpty()) return new Status("尚未登记审稿意见。", false, false);
+        if (archived.isEmpty()) return new Status("尚未登记审稿意见。", false, false, List.of());
         int count = state.pending.size();
         String summary = "已登记处理 " + state.closed + " 条，待修 " + count + " 条。";
         if (count > 0) {
@@ -52,15 +61,8 @@ final class ReviewIssues {
         }
         if (!state.noAdvice) summary += "\n本轮尚未声明无建设性意见。";
         if (!state.noGain) summary += "\n本轮尚未声明无实质改进空间。";
-        return new Status(summary, count == 0 && state.noAdvice, count == 0 && state.noGain);
-    }
-
-    // Replay earlier rounds to validate dispositions, then exclude inherited issues from this count.
-    static long pendingSince(List<String> archived, int firstRound) {
-        var state = new ReviewIssues(archived);
-        return state.pending.keySet().stream()
-                .filter(id -> Integer.parseInt(id.substring(0, id.indexOf('.'))) >= firstRound)
-                .count();
+        return new Status(summary, count == 0 && state.noAdvice, count == 0 && state.noGain,
+                List.copyOf(state.pending.keySet()));
     }
 
     /** Call after replay has checked every disposition against the outstanding issues. */

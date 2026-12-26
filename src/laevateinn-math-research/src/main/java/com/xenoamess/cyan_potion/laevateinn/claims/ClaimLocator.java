@@ -25,7 +25,8 @@ final class ClaimLocator {
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern FENCE = Pattern.compile("`{3,}|~{3,}");
     private static final Pattern LITERAL = Pattern.compile(
-            "\\\\begin\\h*\\{([vV]erbatim\\*?|comment|lstlisting|minted)}");
+            "\\\\begin\\h*\\{([vV]erbatim\\*?|BVerbatim|LVerbatim|SaveVerbatim|VerbatimOut|filecontents\\*?"
+                    + "|comment|lstlisting|minted)}");
 
     private ClaimLocator() {}
 

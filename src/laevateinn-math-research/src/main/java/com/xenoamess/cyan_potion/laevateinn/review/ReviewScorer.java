@@ -7,6 +7,7 @@ import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -70,7 +71,7 @@ public final class ReviewScorer {
                     && missing.isEmpty() && differences.isEmpty()
                     && rulesDigest != null && !rulesDigest.isBlank()
                     && policyDigest != null && !policyDigest.isBlank() && toolDigest != null && !toolDigest.isBlank()
-                    && !scores.isEmpty() && scores.stream().noneMatch(score -> score.exact == null);
+                    && completeTable(input, scores);
         }
 
         /** Human-readable score report. It cannot stand in for a StepReport receipt. */
@@ -143,11 +144,36 @@ public final class ReviewScorer {
 
     private static boolean hasBasis(String value) {
         if (value == null) return false;
-        String id = value.replaceAll("[\\p{Z}\\p{Cf}\\s]", "");
+        String id = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+                .replaceAll("[\\p{Z}\\p{Cf}\\s]", "").toLowerCase(java.util.Locale.ROOT);
         return switch (id) {
-            case "无", "同上", "待补", "待查", "未核对", "未核实" -> false;
+            case "无", "同上", "待补", "待查", "未核对", "未核实", "未核定", "未评分",
+                    "不适用", "证据不足", "未提供", "n/a", "unknown", "none", "null" -> false;
             default -> id.codePoints().anyMatch(Character::isLetterOrDigit);
         };
+    }
+
+    // Reports can be opened offline. A stored equality flag cannot replace missing rows, or
+    // override raw inputs. Only the public scorer computes the three v2 composite values.
+    private static boolean completeTable(Input input, List<Score> scores) {
+        var foundation = new LinkedHashMap<>(input.foundation);
+        var verified = new LinkedHashMap<>(input.verifiedContribution);
+        var composites = new HashSet<>(Set.of("quality", "credibility", "contribution"));
+        if (input.applicable != null && !input.applicable.equals(foundation.keySet())) return false;
+        for (var row : scores) {
+            if (row.exact == null || row.display == null || row.source == null || row.key == null) return false;
+            if (row.source.equals("composite")) {
+                if (!composites.remove(row.key)) return false;
+                continue;
+            }
+            BigDecimal raw = switch (row.source) {
+                case "foundation" -> foundation.remove(row.key);
+                case "verified_contribution" -> verified.remove(row.key);
+                default -> null;
+            };
+            if (!equalScore(row.exact, raw) || !equalScore(row.display, raw)) return false;
+        }
+        return foundation.isEmpty() && verified.isEmpty() && composites.isEmpty();
     }
 
     private static boolean equalScore(BigDecimal a, BigDecimal b) {

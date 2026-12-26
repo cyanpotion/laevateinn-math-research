@@ -17,19 +17,37 @@ final class ReferenceChanges {
     private ReferenceChanges() {}
 
     private record Group(String key, String category) {}
-    private record Site(Location at, String kind) {}
+    private record Site(Location at, String kind, int groupSize, int context) {}
     private static final Comparator<Site> POSITION = Comparator.comparing((Site s) -> s.at.file())
             .thenComparingInt(s -> s.at.line()).thenComparingInt(s -> s.at.column()).thenComparing(Site::kind);
 
-    private static Map<Group, List<Site>> index(Report report) {
+    private static Map<Group, List<Site>> index(Report report, String source, Map<String, Integer> contexts) {
+        Map<Location, Integer> groupSizes = new HashMap<>();
+        Map<Integer, Integer> lines = new HashMap<>();
+        for (var citation : report.citations()) {
+            if (citation.bibliographyOnly()) continue;
+            groupSizes.merge(citation.commandAt(), 1, Integer::sum);
+            lines.put(citation.commandAt().line(), 0);
+        }
+        // Compare the literal command line once, even when many citations share it.
+        // The identifiers are local to this pair of archives and convey no semantic equivalence.
+        if (source != null && !lines.isEmpty()) {
+            var text = source.lines().iterator();
+            for (int n = 1; text.hasNext(); n++) {
+                String line = text.next();
+                if (lines.containsKey(n)) lines.put(n, contexts.computeIfAbsent(line, k -> contexts.size() + 1));
+            }
+        }
         Map<Group, List<Site>> groups = new LinkedHashMap<>();
         for (var citation : report.citations()) {
             var group = new Group(citation.key(), citation.bibliographyOnly() ? "仅列入书目" : "正文引用");
-            groups.computeIfAbsent(group, k -> new ArrayList<>()).add(new Site(citation.keyAt(), citation.command()));
+            var at = citation.commandAt();
+            groups.computeIfAbsent(group, k -> new ArrayList<>()).add(new Site(citation.keyAt(), citation.command(),
+                    groupSizes.getOrDefault(at, 0), citation.bibliographyOnly() ? 0 : lines.get(at.line())));
         }
         for (var entry : report.entries()) {
             var group = new Group(entry.key(), "书目定义");
-            groups.computeIfAbsent(group, k -> new ArrayList<>()).add(new Site(entry.location(), entry.type()));
+            groups.computeIfAbsent(group, k -> new ArrayList<>()).add(new Site(entry.location(), entry.type(), 0, 0));
         }
         // File selection order may differ across editions.
         for (var sites : groups.values()) sites.sort(POSITION);
@@ -37,6 +55,10 @@ final class ReferenceChanges {
     }
 
     static String report(Report previous, Report current) {
+        return report(previous, current, null, null);
+    }
+
+    static String report(Report previous, Report current, String oldSource, String newSource) {
         if (current == null) return "版本对照  ·  缺少本版索引，无法比较。";
         if (previous == null) return "版本对照  ·  没有可供比较的前版索引。";
         var out = new StringBuilder("版本对照  ·  前版 → 本版");
@@ -50,8 +72,9 @@ final class ReferenceChanges {
         if (!previous.sha256().equals(current.sha256())) out.append("\n所选文件或文件内容有变。");
         out.append("\n索引无法判断论断、书目信息或证据是否仍然相符。");
 
-        var before = index(previous);
-        var after = index(current);
+        Map<String, Integer> contexts = new HashMap<>();
+        var before = index(previous, oldSource, contexts);
+        var after = index(current, newSource, contexts);
         // Compare only recurring keys with unchanged multiplicity. A new or removed
         // occurrence alone does not establish a change in the relative order.
         if (!order(before, after).equals(order(after, before))) {
@@ -73,8 +96,15 @@ final class ReferenceChanges {
             out.append("\n键 ").append(id).append(" · ").append(group.category).append(" ")
                     .append(old.size()).append(" → ").append(now.size()).append(" 次　")
                     .append(position(old, i, files)).append(" → ").append(position(now, i, files));
-            if (i < Math.min(old.size(), now.size()) && !old.get(i).kind.equals(now.get(i).kind)) {
-                out.append("（命令或条目类型不同）");
+            if (i >= Math.min(old.size(), now.size())) continue;
+            var prior = old.get(i);
+            var latest = now.get(i);
+            if (!prior.kind.equals(latest.kind)) out.append("（命令或条目类型不同）");
+            if (prior.groupSize != latest.groupSize) {
+                out.append("（同一命令内的引文数 ").append(prior.groupSize).append(" → ").append(latest.groupSize)
+                        .append("，请分条重核）");
+            } else if (prior.context != latest.context) {
+                out.append("（引用命令所在行有变，请按主张重核）");
             }
         }
         if (changes == 0) out.append("\n已识别的键、次数、位置及类型未见变化。");

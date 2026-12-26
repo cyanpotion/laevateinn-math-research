@@ -128,7 +128,7 @@ public final class ReferenceDesk {
         return "已保存本机证据，未提交核验结论。\n" + preview;
     }
 
-    private record Snapshot(Report index, String digest, boolean notes) {}
+    private record Snapshot(Report index, String digest, boolean notes, String source) {}
 
     private static Snapshot selected(Notebook notebook, String paperId, int edition) throws IOException {
         if (edition < 1) throw new IOException("请先保存稿件。");
@@ -140,8 +140,8 @@ public final class ReferenceDesk {
         String archive = notebook.store().readVersion(paperId, edition);
         // Notes escape TeX commands. The original archived text can still suggest candidate citations.
         var draft = notebook.draft(paperId, edition);
-        var index = BibliographyIndex.scanText(draft.map(Notebook.Draft::body).orElse(archive));
-        return new Snapshot(index, hash(archive), draft.isPresent());
+        String source = draft.map(Notebook.Draft::body).orElse(archive);
+        return new Snapshot(BibliographyIndex.scanText(source), hash(archive), draft.isPresent(), source);
     }
 
     private static String rules(Path home) {
@@ -190,7 +190,7 @@ public final class ReferenceDesk {
             try {
                 var prior = scan(notebook, paperId, edition - 1);
                 if (prior.notes != snapshot.notes) out.append("稿件格式已变化，行列可能无法直接比较。\n");
-                out.append(ReferenceChanges.report(prior.index, index));
+                out.append(ReferenceChanges.report(prior.index, index, prior.source, snapshot.source));
                 try {
                     String old = ReferenceLedger.read(profile, paperId, edition - 1, prior.digest);
                     if (!old.isBlank()) out.append('\n').append(SourceEvidence.recheck(prior.index, old, index));

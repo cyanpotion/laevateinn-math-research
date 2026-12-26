@@ -112,6 +112,12 @@ final class SourceEvidence {
         var out = new StringBuilder("前版登记 ").append(records.size()).append(" 项，手录 ")
                 .append(records.keySet().stream().filter(Site::manual).count())
                 .append(" 项。旧证据不自动沿用，须逐处复核主张和出处。");
+        var additional = records.keySet().stream().filter(site -> !site.location().equals(site.anchor()))
+                .map(Site::location).toList();
+        if (!additional.isEmpty()) {
+            out.append("\n前版同处追加的主张 ").append(positions(additional))
+                    .append("。请逐条确认本版的对应位置，编号仅在前版有效。");
+        }
         if (before.isEmpty()) return out.toString();
         out.append("\n前版有记录的位置 → 本版同键候选位置。多处同键时请逐条对照上下文，勿按顺序套用。");
         int shown = 0;

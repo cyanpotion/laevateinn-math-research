@@ -40,8 +40,8 @@ public final class ClaimDesk {
     }
 
     /**
-     * Discussion preview for one archived edition. Only validated line numbers and counts leave
-     * the inventory, never statements, author-entered IDs, proof locations or Lean names.
+     * Discussion preview for one archived edition. Only validated line numbers, counts and fixed
+     * change labels leave the inventory, never statements, IDs, proof locations or Lean names.
      */
     public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
@@ -49,10 +49,16 @@ public final class ClaimDesk {
         var store = new ClaimStore(profile);
         String record = store.read(paperId, edition);
         if (record.isEmpty() || notebook.kind(paperId) == Notebook.Kind.IMPORTED) return "";
-        Page page = load(notebook, paperId, edition, store, record, false);
+        Page page = load(notebook, paperId, edition, store, record);
         if (page.entries.isEmpty()) return "";
         var text = new StringBuilder("第 ").append(edition).append(" 版结论清单，共 ")
                 .append(page.entries.size()).append(" 项。仅列登记状态，未核验命题和证明。");
+        var changes = page.previous.isEmpty() ? null : ClaimChanges.compare(page.previous, page.entries);
+        if (edition > 1) {
+            text.append("请按本版重新核对证明覆盖。\n");
+            if (changes != null) text.append(changes.summary());
+            else text.append(page.priorUnavailable ? "上一版清单无法核对。" : "上一版未保存清单，无法对照。");
+        }
         var missed = page.unmarked();
         if (!missed.isEmpty()) {
             text.append("\n待核对的未标注候选行共 ").append(missed.size()).append(" 行，包括 ").append(list(missed)).append("。");
@@ -68,9 +74,11 @@ public final class ClaimDesk {
             if (entry.premises().isBlank()) gaps.add("前提");
             if (entry.evidence().isBlank()) gaps.add("证据位置");
             if (entry.lean().isBlank()) gaps.add("Lean 声明名");
+            String change = changes == null ? "" : changes.prompt(entry);
             String line = "\n第 " + entry.displayLines() + " 行 · 直接依赖 " + entry.dependencies().size()
                     + " 项，被 " + users.getOrDefault(entry.id(), 0) + " 项直接依赖 · "
-                    + (gaps.isEmpty() ? "各栏已填" : "待补 " + String.join("、", gaps));
+                    + (gaps.isEmpty() ? "各栏已填" : "待补 " + String.join("、", gaps))
+                    + (change.isEmpty() ? "" : " · " + change);
             if (text.length() + line.length() > 1960) {
                 text.append("\n摘录不完整，还有 ").append(page.entries.size() - shown).append(" 项未列出。");
                 break;
@@ -137,11 +145,11 @@ public final class ClaimDesk {
     }
 
     private static Page load(Notebook notebook, String id, int edition, ClaimStore store) throws IOException {
-        return load(notebook, id, edition, store, store.read(id, edition), true);
+        return load(notebook, id, edition, store, store.read(id, edition));
     }
 
-    private static Page load(Notebook notebook, String id, int edition, ClaimStore store, String record,
-                             boolean comparePrevious) throws IOException {
+    private static Page load(Notebook notebook, String id, int edition, ClaimStore store, String record)
+            throws IOException {
         String source = source(notebook, id, edition);
         String body = notebook.draft(id, edition).map(Notebook.Draft::body).orElse(source);
         int lineCount = (int) body.lines().count();
@@ -149,7 +157,7 @@ public final class ClaimDesk {
         var entries = decode(key, record, lineCount);
         List<Entry> previous = List.of();
         boolean unavailable = false;
-        if (comparePrevious && edition > 1) {
+        if (edition > 1) {
             // The comparison is optional. Never let a bad prior edition replace or hide a valid current list.
             try {
                 String older = store.read(id, edition - 1);

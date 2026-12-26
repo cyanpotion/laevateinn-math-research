@@ -143,6 +143,36 @@ final class ReferenceDeskTest {
         assertThrows(IOException.class, () -> ReferenceDesk.save(book, id, 1, home, profile, ROW));
     }
 
+    @Test void aSplitCitationRequiresFreshEvidenceEvenForTheUnmovedKey() throws IOException {
+        book.store().create("split", "Trees");
+        book.store().saveDraft("split", "\\cite{KeyOne,KeyTwo}", null);
+        String form = ReferenceDesk.template(book, "split", 1, home, profile)
+                .replace(" |  |  |", " | 10.1234/example | p. 7 | previous-note")
+                + "L1:7#2 | KeyOne | 10.1234/hidden | p. 8 | another-note";
+        ReferenceDesk.save(book, "split", 1, home, profile, form);
+        book.store().saveDraft("split", "\\cite{KeyOne} \\cite{KeyTwo}", null);
+        String report = ReferenceDesk.report(book, "split", 2, home, profile);
+        assertTrue(report.contains("第1行第7列 → 文件1 第1行第7列（同一命令内的引文数 2 → 1"), report);
+        assertTrue(report.contains("追加的主张 L1:7#2"), report);
+        assertFalse(report.contains("KeyOne") || report.contains("another-note") || report.contains("hidden"));
+        assertEquals("", ReferenceDesk.excerpt(book, "split", 2, home, profile));
+        assertThrows(IOException.class, () -> ReferenceDesk.save(book, "split", 2, home, profile, form));
+    }
+
+    @Test void swappedClaimsWithIdenticalKeysAndCoordinatesAreFlaggedWithoutDisclosingText() throws IOException {
+        book.store().create("swap", "Trees");
+        book.store().saveDraft("swap", "First \\cite{Same}\nOther \\cite{Same}", null);
+        String form = ReferenceDesk.template(book, "swap", 1, home, profile)
+                .replace("L1:13 | Same |  |  |", "L1:13 | Same | 10.1234/example | p. 7 | prior-note");
+        ReferenceDesk.save(book, "swap", 1, home, profile, form);
+        book.store().saveDraft("swap", "Other \\cite{Same}\nFirst \\cite{Same}", null);
+        String report = ReferenceDesk.report(book, "swap", 2, home, profile);
+        assertTrue(report.contains("引用命令所在行有变，请按主张重核"), report);
+        assertFalse(report.contains("未见变化") || report.contains("First") || report.contains("Other"));
+        assertTrue(report.contains("L1:13 → L1:13、L2:13"), report);
+        assertFalse(ReferenceDesk.template(book, "swap", 2, home, profile).contains("prior-note"));
+    }
+
     @Test void reorderedOccurrencesPointToCandidatesWithoutTransferringOldEvidence() throws IOException {
         book.store().create("rev", "Trees");
         book.store().saveDraft("rev", "\\cite{Alpha,Beta,Alpha}\n\\cite{Gamma}", null);

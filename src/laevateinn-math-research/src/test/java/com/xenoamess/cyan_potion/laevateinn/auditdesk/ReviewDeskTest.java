@@ -63,6 +63,8 @@ class ReviewDeskTest {
         book.saveDraft(id, "Tree paths", "Let T be a finite tree with two leaves.");
         String stale = ReviewDesk.report(book, id, 2, HOME, profile);
         assertTrue(stale.contains("尚无匹配的审稿"));
+        assertTrue(stale.contains("旧版仍待修 1 条"));
+        assertTrue(stale.contains("本版缺审稿"));
         assertTrue(stale.contains("源码已变"));
         assertThrows(IOException.class, () -> ReviewDesk.template(book, id, 1, HOME, profile));
         String third = clear(fill(ReviewDesk.template(book, id, 2, HOME, profile), "round-3"))
@@ -71,6 +73,8 @@ class ReviewDeskTest {
         var restored = new Notebook(root, profile);
         String after = ReviewDesk.report(restored, id, 2, HOME, profile);
         assertTrue(after.contains("满足初筛"), after);
+        assertTrue(after.contains("旧版仍待修 0 条"));
+        assertFalse(ReviewDesk.excerpt(restored, id, 2, HOME, profile).contains("待修编号"));
         assertTrue(after.contains("不推进研究阶段"));
         assertTrue(after.contains("第 3 轮 · 第 2 版"));
         assertTrue(after.contains("第 2 轮 · 第 1 版"));
@@ -107,6 +111,7 @@ class ReviewDeskTest {
         assertTrue(ReviewDesk.save(book, id, 2, HOME, root, stale).contains("跨版评分依据沿用上轮"));
         String changed = ReviewDesk.report(book, id, 2, HOME, root);
         assertTrue(changed.contains("跨版评分依据沿用上轮"));
+        assertTrue(ReviewDesk.excerpt(book, id, 2, HOME, root).contains("跨版评分依据沿用上轮"));
         assertFalse(changed.contains("满足初筛"));
     }
 
@@ -129,7 +134,7 @@ class ReviewDeskTest {
     }
 
     @Test
-    void discussionPreviewUsesOnlyCountsFromTheSelectedFrozenEdition() throws IOException {
+    void discussionPreviewUsesAnonymousIssueNumbersAndCountsThroughTheSelectedEdition() throws IOException {
         var profile = root.resolve("local");
         var book = new Notebook(root, profile);
         var id = paper(book, "Unshared title");
@@ -142,23 +147,46 @@ class ReviewDeskTest {
         ReviewDesk.save(book, id, 1, HOME, profile, first);
         String expected = """
                 第 1 版手录审稿共 1 轮。
-                截至本版末轮，本版新增意见中待修 2 条。
+                已登记处理 0 条，待修 2 条。
+                待修编号  1.1、1.2，请在本机表单查看原文。
+                本轮尚未声明无建设性意见。
+                本轮尚未声明无实质改进空间。
+                本版新增意见中待修 2 条，旧版仍待修 0 条。
+                下轮请逐项核对未关闭的建设性意见，登记修改说明和复核依据。
+                仅有一轮，尚无相邻两轮可比较。
                 末轮评分待补 0 项，已评分项缺理由或定位 1 处。
-                仅统计本版登记情况，未核实审阅独立性或修订效果。""";
+                仅供协调者核对，未核实审阅独立性或修订效果。""";
         assertEquals(expected, ReviewDesk.excerpt(book, id, 1, noTools, profile));
         assertEquals("", ReviewDesk.excerpt(book, id, 1, noTools, root.resolve("another-profile")));
         book.saveDraft(id, "Next revision", "A second example.");
         assertEquals("", ReviewDesk.excerpt(book, id, 2, noTools, profile));
         String second = fill(ReviewDesk.template(book, id, 2, HOME, profile), "second-private-id")
-                .replace("处理.1.1=", "处理.1.1=已修改例题甲 | 复核见第 2 页");
+                .replace("处理.1.1=", "处理.1.1=已修改例题甲 | 复核见第 2 页")
+                .replace("references-1", "changed-basis");
         ReviewDesk.save(book, id, 2, HOME, profile, second);
         var before = new ReviewHistory(profile, id).read();
         assertEquals(expected, ReviewDesk.excerpt(book, id, 1, noTools, profile));
-        assertEquals(expected.replace("第 1 版", "第 2 版").replace("待修 2 条", "待修 0 条")
-                .replace("定位 1 处", "定位 0 处"), ReviewDesk.excerpt(book, id, 2, noTools, profile));
+        assertEquals("""
+                第 2 版手录审稿共 1 轮。
+                已登记处理 1 条，待修 1 条。
+                待修编号  1.2，请在本机表单查看原文。
+                本轮尚未声明无建设性意见。
+                本轮尚未声明无实质改进空间。
+                本版新增意见中待修 0 条，旧版仍待修 1 条。
+                下轮请逐项核对未关闭的建设性意见，登记修改说明和复核依据。
+                第 1、2 轮无法比较，请先统一证据基准。
+                上轮已评分项缺理由或定位 1 处。
+                末轮评分待补 0 项，已评分项缺理由或定位 0 处。
+                仅供协调者核对，未核实审阅独立性或修订效果。""", ReviewDesk.excerpt(book, id, 2, noTools, profile));
+        var report = ReviewDesk.report(book, id, 2, HOME, profile);
+        assertTrue(report.contains("旧版仍待修 1 条"));
+        assertTrue(report.contains("第 1、2 轮无法比较"));
+        assertFalse(report.contains("满足初筛"));
         assertEquals(before, new ReviewHistory(profile, id).read());
         Files.writeString(book.store().open(id).versions().getFirst().source(), "unregistered replacement");
         assertEquals("", ReviewDesk.excerpt(book, id, 1, noTools, profile));
+        assertTrue(ReviewDesk.excerpt(book, id, 2, noTools, profile).contains("请核对上轮冻结稿"));
+        assertTrue(ReviewDesk.report(book, id, 2, HOME, profile).contains("请核对上轮冻结稿"));
     }
 
     @Test
