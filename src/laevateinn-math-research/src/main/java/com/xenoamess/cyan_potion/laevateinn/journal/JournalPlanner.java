@@ -14,6 +14,7 @@ import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -52,7 +54,8 @@ public final class JournalPlanner {
     /** Checked source or negative search record, including the relevant clause and its scope. */
     public record Source(URI link, String finding, LocalDate checked, LocalDate validThrough) {
         public Source {
-            if (link.getHost() == null || link.getUserInfo() != null
+            if (link == null || !link.isAbsolute() || checked == null || validThrough == null
+                    || link.getHost() == null || link.getUserInfo() != null
                     || !Set.of("https", "http").contains(link.getScheme())
                     || validThrough.isBefore(checked)) throw new IllegalArgumentException("无效的选刊来源");
             requireText(finding);
@@ -84,7 +87,7 @@ public final class JournalPlanner {
         }
 
         boolean matches(Journal other) {
-            return !java.util.Collections.disjoint(keys(), other.keys());
+            return !Collections.disjoint(keys(), other.keys());
         }
     }
 
@@ -205,7 +208,7 @@ public final class JournalPlanner {
         }
     }
 
-    /** One record per paper. A confirmed in-review record supersedes the local plan. */
+    /** One record per paper. Evidence identifies the specific reservation or manual attempt. */
     public record Slot(String paperId, String revision, Target target, boolean submitted, String evidence) {
         public Slot {
             requireText(paperId, revision, evidence);
@@ -264,7 +267,9 @@ public final class JournalPlanner {
     public void release(Slot expected) throws IOException {
         ledger.update(true, state -> {
             Map<String, Timeline> history = new HashMap<>();
-            var live = occupied(state, history);
+            var live = occupied(state, history, submissions.timelines());
+            var manual = history.get(expected.paperId());
+            if (manual != null && manual.occupiesSlot()) throw new IllegalStateException("请在投稿档案中处理这次计划或投稿");
             if (!expected.equals(live.get(expected.paperId())) || !state.slots().remove(expected.paperId(), expected)) {
                 throw new IllegalStateException("原名额已变动");
             }
@@ -275,8 +280,9 @@ public final class JournalPlanner {
 
     // Plans become obsolete when a newer manual attempt supersedes them, including a submission
     // opened and closed between two planner calls. Unconfirmed withdrawals still occupy a slot.
-    private Map<String, Slot> occupied(JournalLedger.State state, Map<String, Timeline> history) throws IOException {
-        for (Timeline t : submissions.timelines()) history.put(t.registration().paperId(), t);
+    private static Map<String, Slot> occupied(JournalLedger.State state, Map<String, Timeline> history,
+                                               List<Timeline> timelines) {
+        for (Timeline t : timelines) history.put(t.registration().paperId(), t);
         var live = new HashMap<>(state.slots());
         history.forEach((id, t) -> {
             var entry = t.registration();
@@ -304,12 +310,13 @@ public final class JournalPlanner {
             LocalDate date = LocalDate.now(clock);
             String id = req.paperId();
             Map<String, Timeline> history = new HashMap<>();
-            var live = occupied(state, history);
+            var timelines = submissions.timelines();
+            var live = occupied(state, history, timelines);
             if (automatic) state.choices().remove(id);
             if (choice != null) state.choices().put(id, choice);
             Target desired = state.choices().get(id);
             var reviews = req.options().stream().map(candidate ->
-                    assess(req, candidate, date, limit, live, history.get(id))).toList();
+                    assess(req, candidate, date, limit, live, history.get(id), timelines)).toList();
             boolean preferFree = req.budget().preference() == Preference.PREFER_FREE;
             // Preserve the expert's input ordering among equally available, equally priced classes.
             var priority = Comparator.comparing((Assessment a) -> preferFree && !a.candidate().price().free())
@@ -321,23 +328,29 @@ public final class JournalPlanner {
                 Candidate target = recommendation.get().candidate();
                 reason = (desired != null ? "采用玩家指定路线。" : "按费用偏好、空刊和学术适配排序。") + target.rationale();
                 if (write) {
-                    var slot = new Slot(id, req.revision(), target.target(), false, snapshot.digest());
+                    var slot = state.slots().get(id);
+                    // Retrying a reservation is idempotent. Recreating a released one invalidates old release requests.
+                    if (slot == null || !slot.revision().equals(req.revision()) || !slot.target().equals(target.target())
+                            || !(slot.evidence().equals(snapshot.digest()) || slot.evidence().startsWith(snapshot.digest() + "#"))) {
+                        slot = new Slot(id, req.revision(), target.target(), false, snapshot.digest() + "#" + UUID.randomUUID());
+                    }
                     state.slots().put(id, slot);
                     live.put(id, slot);
                 }
             }
+            if (write && !timelines.equals(submissions.timelines())) throw new IOException("投稿档案已更新，请重新核对名额及冷却期");
             return new Decision(snapshot.digest(), limit, date, reviews, Optional.ofNullable(desired),
                     recommendation, Optional.ofNullable(live.get(id)), reason);
         });
     }
 
     private static Assessment assess(Request request, Candidate candidate, LocalDate today, int limit,
-                                     Map<String, Slot> slots, Timeline timeline) {
+                                     Map<String, Slot> slots, Timeline timeline, List<Timeline> timelines) {
         var gaps = new ArrayList<String>();
         var risks = new ArrayList<String>();
-        var journal = candidate.target().journal();
+        var keys = journalKeys(candidate.target().journal(), slots, request.options());
         var occupied = slots.values().stream().filter(slot -> !slot.paperId().equals(request.paperId())
-                && journal.matches(slot.target().journal())).sorted(Comparator.comparing(Slot::paperId)).toList();
+                && !Collections.disjoint(keys, slot.target().journal().keys())).sorted(Comparator.comparing(Slot::paperId)).toList();
         if (timeline != null) {
             if (timeline.occupiesSlot()) gaps.add("请先核对投稿档案中的在投或计划记录");
             if (timeline.status() == Type.ACCEPTED || timeline.status() == Type.PUBLISHED) gaps.add("本篇已录用");
@@ -372,7 +385,9 @@ public final class JournalPlanner {
         } else if (policy.applies() == Applicability.APPLIES && policy.cooldownDays() > 0) {
             if (policy.event() == null) gaps.add("缺少冷却期起算日期");
             else {
-                next = policy.event().plusDays(policy.cooldownDays());
+                var event = latestTrigger(policy, keys, timelines);
+                if (event.isAfter(policy.event())) risks.add("已按同刊投稿档案中较晚的" + policy.trigger() + " " + event + " 重新计算");
+                next = event.plusDays(policy.cooldownDays());
                 if (next.isAfter(today)) gaps.add("冷却期至 " + next + " 方可再投");
             }
         }
@@ -395,6 +410,45 @@ public final class JournalPlanner {
         if (!supported) risks.add("本稿录用概率无法估计");
         return new Assessment(candidate, occupied, List.copyOf(gaps), List.copyOf(risks),
                 supported ? Optional.of(prediction) : Optional.empty(), Optional.ofNullable(next));
+    }
+
+    // One route can link an abbreviation to a second route known only by its ISSN.
+    private static Set<String> journalKeys(Journal journal, Map<String, Slot> slots, List<Candidate> options) {
+        var groups = new ArrayList<Set<String>>();
+        slots.values().forEach(slot -> groups.add(slot.target().journal().keys()));
+        options.forEach(option -> groups.add(option.target().journal().keys()));
+        var keys = journal.keys();
+        boolean changed;
+        do {
+            changed = false;
+            for (var group : groups) {
+                if (!Collections.disjoint(keys, group)) changed |= keys.addAll(group);
+            }
+        } while (changed);
+        return keys;
+    }
+
+    // Only an exact, applicable trigger with confirmed evidence can extend the reviewed delay.
+    // Use effective events so a corrected date supersedes its earlier audit entry.
+    private static LocalDate latestTrigger(Limits policy, Set<String> keys, List<Timeline> timelines) {
+        Type type = switch (policy.trigger().strip()) {
+            case "投稿日" -> Type.SUBMITTED;
+            case "拒稿日" -> Type.REJECTED;
+            case "撤回日", "撤稿日" -> Type.WITHDRAWN;
+            case "录用日" -> Type.ACCEPTED;
+            case "发表日" -> Type.PUBLISHED;
+            default -> null;
+        };
+        if (type == null) return policy.event();
+        LocalDate latest = policy.event();
+        for (var timeline : timelines) {
+            if (!keys.contains("name/" + normalize(timeline.registration().journal()))) continue;
+            for (var event : timeline.events()) {
+                if (event.type() == type && event.confirmed() && event.at() != null
+                        && event.at().toLocalDate().isAfter(latest)) latest = event.at().toLocalDate();
+            }
+        }
+        return latest;
     }
 
     private static boolean sameRoute(Target left, Target right) {
