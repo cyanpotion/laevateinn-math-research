@@ -56,7 +56,8 @@ class ChatGptAuthTest {
     private volatile String scope = "openid resource.invoke chatgpt.tokens.use.direct";
     private volatile int revokeStatus = 200;
     private volatile int lifetime = 3600;
-    private volatile boolean invalidGrant;
+    private volatile int tokenStatus = 200;
+    private volatile Map<String, ?> tokenFailure;
     private String callback = "code=abc%2B123&client_id=" + CLIENT;
 
     @BeforeAll
@@ -120,8 +121,8 @@ class ChatGptAuthTest {
     private void token(HttpExchange e) throws IOException {
         var form = parse(new String(e.getRequestBody().readAllBytes(), UTF_8));
         grants.add(form);
-        if (invalidGrant) {
-            reply(e, 400, Map.of("error", "invalid_grant"));
+        if (tokenFailure != null) {
+            reply(e, tokenStatus, tokenFailure);
         } else if (form.containsKey("refresh_token")) {
             reply(e, 200, Map.of("token_type", "Bearer", "expires_in", 3600,
                     "access_token", "new-access", "refresh_token", "new-refresh"));
@@ -215,12 +216,71 @@ class ChatGptAuthTest {
     }
 
     @Test
-    void invalidRefreshEndsTheSession() throws Exception {
+    void unusableRefreshTokensAreNeverSubmittedTwice() throws Exception {
         lifetime = 10;
-        auth.login();
-        invalidGrant = true;
+        for (String code : List.of("invalid_grant", "invalid_refresh_token", "token_expired",
+                "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused")) {
+            tokenFailure = null;
+            auth.login();
+            if (grants.size() > 1) {
+                assertEquals(CLIENT, params.get("client_id"));
+            }
+            tokenStatus = code.equals("invalid_grant") ? 400 : 401;
+            tokenFailure = switch (code) {
+                case "refresh_token_reused", "refresh_token_expired" -> Map.of("error", Map.of("code", code));
+                case "refresh_token_invalidated" -> Map.of("code", code, "error", "Unauthorized");
+                default -> Map.of("error", code);
+            };
+            int before = grants.size();
+            assertThrows(OpenAiOidc.InvalidGrant.class, auth::accessToken, code);
+            assertTrue(auth.account().isEmpty(), code);
+            assertThrows(IOException.class, auth::accessToken);
+            assertEquals(before + 1, grants.size(), code);
+        }
+    }
+
+    @Test
+    void temporaryFailureAndUnrelatedErrorsKeepTheSession() throws Exception {
+        lifetime = 10;
+        var identity = auth.login();
+        tokenStatus = 503;
+        tokenFailure = Map.of("error", "refresh_token_reused");
         assertThrows(IOException.class, auth::accessToken);
-        assertTrue(auth.account().isEmpty());
+        tokenStatus = 401;
+        tokenFailure = Map.of("detail", "token_expired");
+        assertThrows(IOException.class, auth::accessToken);
+        tokenFailure = Map.of("error", "invalid_client");
+        assertTrue(assertThrows(IOException.class, auth::accessToken).getMessage().contains("配置"));
+        assertEquals(identity, auth.account().orElseThrow());
+        tokenFailure = null;
+        assertEquals("new-access", auth.accessToken());
+        assertEquals("first-refresh", grants.getLast().get("refresh_token"));
+    }
+
+    @Test
+    void disconnectedRefreshKeepsCredentialsForRecovery() throws Exception {
+        lifetime = 10;
+        var identity = auth.login();
+        server.removeContext("/api/accounts/oauth/token");
+        server.createContext("/api/accounts/oauth/token", HttpExchange::close);
+        assertThrows(IOException.class, auth::accessToken);
+        assertEquals(identity, auth.account().orElseThrow());
+        server.removeContext("/api/accounts/oauth/token");
+        server.createContext("/api/accounts/oauth/token", this::token);
+        assertEquals("new-access", auth.accessToken());
+    }
+
+    @Test
+    void onlyInvalidGrantRestartsTheAuthorizationCodeFlow() {
+        tokenStatus = 400;
+        tokenFailure = Map.of("error", "refresh_token_reused");
+        assertThrows(IOException.class, auth::login);
+        assertEquals(1, grants.size());
+        tokenFailure = Map.of("error", "invalid_grant");
+        assertThrows(OpenAiOidc.InvalidGrant.class, auth::login);
+        assertEquals(3, grants.size());
+        assertEquals(CLIENT, params.get("client_id"));
+        assertNotEquals(grants.get(1).get("code_verifier"), grants.get(2).get("code_verifier"));
     }
 
     @Test

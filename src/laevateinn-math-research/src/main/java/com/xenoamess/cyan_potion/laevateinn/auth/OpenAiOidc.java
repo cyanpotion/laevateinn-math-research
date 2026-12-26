@@ -18,11 +18,15 @@ import java.security.spec.RSAPublicKeySpec;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
+import java.util.Set;
 
 /** Fixed issuer and signing algorithm. Never fetch URLs supplied by a token. */
 final class OpenAiOidc {
     static final String ISSUER = "https://auth.openai.com";
     static final String RESOURCE = "https://api.openai.com/v1";
+    private static final Set<String> TERMINAL_REFRESH_ERRORS = Set.of(
+            "invalid_grant", "invalid_refresh_token", "token_expired",
+            "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused");
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
@@ -61,8 +65,17 @@ final class OpenAiOidc {
             // Parser diagnostics can contain credentials.
             throw new IOException("无法读取 ChatGPT 登录响应。");
         }
-        if (response.statusCode() == 400 && "invalid_grant".equals(body.path("error").textValue())) {
-            throw new InvalidGrant();
+        if (response.statusCode() >= 400 && response.statusCode() < 500 && form.containsKey("grant_type")) {
+            // OAuth may use a string error or a structured code. Never infer revocation from message text.
+            JsonNode error = body.path("error");
+            String code = error.path("code").asText(body.path("code").asText(error.asText("")));
+            if ("invalid_client".equals(code)) {
+                throw new IOException("请检查 ChatGPT 客户端的注册配置。");
+            }
+            boolean refresh = "refresh_token".equals(form.get("grant_type"));
+            if (refresh ? TERMINAL_REFRESH_ERRORS.contains(code) : "invalid_grant".equals(code)) {
+                throw new InvalidGrant();
+            }
         }
         if (response.statusCode() != 200 || !body.isObject()) {
             throw new IOException("ChatGPT 登录服务返回 HTTP " + response.statusCode());
