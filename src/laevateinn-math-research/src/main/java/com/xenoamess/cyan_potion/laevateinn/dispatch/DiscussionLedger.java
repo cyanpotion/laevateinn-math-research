@@ -40,6 +40,11 @@ public final class DiscussionLedger {
 
     private enum Status { PENDING, RESOLVED }
     private record Receipt(UUID owner, String paperId, UUID requestId, Status status) {}
+    private record Snapshot(Receipt primary, Receipt pending) {
+        Receipt current() {
+            return pending != null ? pending : primary;
+        }
+    }
 
     /** Uses the private desktop profile. Construction does not write any files. */
     public DiscussionLedger(Path profile) {
@@ -48,7 +53,7 @@ public final class DiscussionLedger {
 
     /** Returns the request awaiting reconciliation for this registration and paper, if any. */
     public Optional<UUID> pending(UUID owner, String paperId) throws IOException {
-        Receipt receipt = read(path(owner, paperId), owner, paperId);
+        Receipt receipt = snapshot(path(owner, paperId), owner, paperId).current();
         return receipt != null && receipt.status == Status.PENDING
                 ? Optional.of(receipt.requestId) : Optional.empty();
     }
@@ -71,6 +76,22 @@ public final class DiscussionLedger {
             throw new IOException("请核对讨论所属账号和论文编号。");
         }
         return root.resolve(owner.toString()).resolve("paper-" + paperId + ".json");
+    }
+
+    // A partial restore of the latest JSON must not turn a still-unconfirmed delivery into a
+    // fresh send. Keep a second claim only while pending. Old, single-file profiles remain valid.
+    private static Path claim(Path file) {
+        return file.resolveSibling(file.getFileName() + ".pending");
+    }
+
+    private static Snapshot snapshot(Path file, UUID owner, String paperId) throws IOException {
+        Receipt primary = read(file, owner, paperId);
+        Receipt pending = read(claim(file), owner, paperId);
+        if (pending != null && (pending.status != Status.PENDING
+                || primary != null && primary.status == Status.PENDING && !primary.equals(pending))) {
+            throw new IOException("同一篇的讨论记录不一致，请核对各次请求编号。");
+        }
+        return new Snapshot(primary, pending);
     }
 
     private static Receipt read(Path file, UUID owner, String paperId) throws IOException {
@@ -195,36 +216,54 @@ public final class DiscussionLedger {
              var _ = acquire(shared.channel, slot(next.owner, next.paperId))) {
             checkKey(lock, lockKey);
             checkKey(directory, directoryKey);
-            Receipt current = read(file, next.owner, next.paperId);
+            Snapshot before = snapshot(file, next.owner, next.paperId);
+            Receipt current = before.current();
             if (next.status == Status.PENDING) {
                 if (current != null && current.status == Status.PENDING) {
                     throw new IOException("此账号在本篇还有待核对的讨论，未重复发送。");
                 }
+                // A crash between these two writes leaves the request ID available for review.
+                replace(claim(file), null, next, directoryKey, lock, lockKey);
             } else if (current == null || !current.requestId.equals(next.requestId)) {
                 throw new IOException("讨论请求编号不匹配，未更改当前记录。");
             } else if (current.status == Status.RESOLVED) {
                 return;
             }
-            checkKey(directory, directoryKey);
-            Path temp = Files.createTempFile(directory, "receipt-", ".tmp");
-            boolean moved = false;
-            try {
-                Object tempKey = RecoveryFiles.fileKey(temp);
-                Files.write(temp, JSON.writeValueAsBytes(next), LinkOption.NOFOLLOW_LINKS,
-                        StandardOpenOption.WRITE, StandardOpenOption.SYNC);
-                if (!Objects.equals(current, read(file, next.owner, next.paperId))) {
-                    throw new IOException("讨论记录已在外部改变，请重新核对。");
-                }
+            replace(file, before.primary, next, directoryKey, lock, lockKey);
+            if (next.status == Status.RESOLVED && before.pending != null) {
+                // Retain the claim until the confirmed outcome is durable. Never clear a later ID.
                 checkKey(directory, directoryKey);
                 checkKey(lock, lockKey);
-                checkKey(temp, tempKey);
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                moved = true;
-            } finally {
-                if (!moved) {
-                    checkKey(directory, directoryKey);
-                    Files.deleteIfExists(temp);
+                if (!new Snapshot(next, before.pending).equals(snapshot(file, next.owner, next.paperId))) {
+                    throw new IOException("讨论记录已在外部改变，请重新核对。");
                 }
+                Files.delete(claim(file));
+            }
+        }
+    }
+
+    private static void replace(Path file, Receipt current, Receipt next, Object directoryKey,
+                                Path lock, Object lockKey) throws IOException {
+        Path directory = file.getParent();
+        checkKey(directory, directoryKey);
+        Path temp = Files.createTempFile(directory, "receipt-", ".tmp");
+        boolean moved = false;
+        try {
+            Object tempKey = RecoveryFiles.fileKey(temp);
+            Files.write(temp, JSON.writeValueAsBytes(next), LinkOption.NOFOLLOW_LINKS,
+                    StandardOpenOption.WRITE, StandardOpenOption.SYNC);
+            if (!Objects.equals(current, read(file, next.owner, next.paperId))) {
+                throw new IOException("讨论记录已在外部改变，请重新核对。");
+            }
+            checkKey(directory, directoryKey);
+            checkKey(lock, lockKey);
+            checkKey(temp, tempKey);
+            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            moved = true;
+        } finally {
+            if (!moved) {
+                checkKey(directory, directoryKey);
+                Files.deleteIfExists(temp);
             }
         }
     }

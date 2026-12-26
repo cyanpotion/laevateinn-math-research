@@ -103,7 +103,7 @@ class ApprovalSessionTest {
     @Test
     void callbacksWithoutItemOutcomesRemainSeparateFromToolReportedRefusals() {
         var network = request("commandExecution", 5);
-        network.withObject("/params").putObject("networkApprovalContext").put("host", "private-host");
+        network.withObject("/params").putObject("networkApprovalContext").put("host", "private-host").put("protocol", "https");
         reply(network);
         session.observe(resolved(5));
         reply(request("fileChange", 6));
@@ -335,6 +335,129 @@ class ApprovalSessionTest {
         assertTrue(session.report().findings().contains(Finding.AFTER_CLOSE));
         assertFalse(session.isCurrent(clean));
         assertFalse(session.isCurrent(session.report()));
+    }
+
+    private static ObjectNode terminal(String status) {
+        var end = event("turn/completed");
+        end.withObject("/params").remove("turnId");
+        end.withObject("/params").putObject("turn").put("id", TURN).put("status", status)
+                .put("itemsView", "notLoaded").putArray("items");
+        return end;
+    }
+
+    @Test
+    void terminationPreventsLateResolutionsAndToolDenialsFromSettlingAnAttempt() {
+        var error = event("error");
+        error.withObject("/params").put("willRetry", false).putObject("error").put("message", "private-error");
+        var threadClosed = event("thread/closed");
+        threadClosed.withObject("/params").remove("turnId");
+        var contradictory = terminal("completed");
+        contradictory.withObject("/params/turn").putObject("error").put("message", "private-error");
+        for (var end : java.util.List.of(threadClosed, error, terminal("interrupted"), terminal("failed"),
+                terminal("inProgress"), contradictory)) {
+            var attempt = new ApprovalSession(scope, THREAD, TURN);
+            attempt.decline(request("commandExecution", 1));
+            attempt.observe(end);
+            assertTrue(attempt.report().closed());
+            attempt.observe(resolved(1));
+            attempt.observe(completed("commandExecution", "declined"));
+            var report = attempt.report();
+            assertFalse(report.entries().getFirst().resolved());
+            assertEquals(Outcome.PENDING, report.entries().getFirst().outcome());
+            assertFalse(attempt.isCurrent(report));
+            assertTrue(report.chinese().contains("中止"));
+            assertFalse(report.toString().contains("private-"));
+            JsonNode refusal = JSON.valueToTree(attempt.decline(request("fileChange", 2)));
+            assertEquals("decline", refusal.at("/result/decision").asText());
+            assertTrue(attempt.report().findings().contains(Finding.AFTER_CLOSE));
+        }
+    }
+
+    @Test
+    void abortedTurnCanNeverBeCurrentEvenAfterAllCallbacksWereResolved() {
+        var checkpoint = request("commandExecution", 11);
+        checkpoint.withObject("/params").put("kind", "humanCommand");
+        reply(checkpoint);
+        session.observe(resolved(11));
+        session.observe(terminal("interrupted"));
+        assertFalse(session.isCurrent(session.report()));
+        assertFalse(session.report().chinese().contains("均已拒绝"));
+    }
+
+    @Test
+    void retryAndOtherThreadsDoNotCloseTheSessionOrInvalidateNormalThreadCleanup() {
+        var retry = event("error");
+        retry.withObject("/params").put("willRetry", true);
+        session.observe(retry);
+        var closed = event("thread/closed");
+        closed.withObject("/params").put("threadId", "unrelated").remove("turnId");
+        session.observe(closed);
+        assertFalse(session.report().closed());
+        session.observe(terminal("completed"));
+        var clean = session.report();
+        closed.withObject("/params").put("threadId", THREAD);
+        session.observe(closed);
+        assertTrue(session.isCurrent(clean));
+    }
+
+    @Test
+    void networkAndStdinCallbacksRequireTheNativeRoutingFieldsEvenWhenResolved() {
+        var stdin = request("commandExecution", 7);
+        stdin.withObject("/params").put("kind", "writeStdin");
+        var network = request("commandExecution", 7);
+        network.withObject("/params").putObject("networkApprovalContext").put("host", "private-host");
+        var badProtocol = network.deepCopy();
+        badProtocol.withObject("/params/networkApprovalContext").put("protocol", "unknown");
+        var unknownKind = network.deepCopy();
+        unknownKind.withObject("/params").put("kind", "unknown");
+        unknownKind.withObject("/params/networkApprovalContext").put("protocol", "https");
+        for (var request : java.util.List.of(stdin, network, badProtocol, unknownKind)) {
+            var attempt = new ApprovalSession(scope, THREAD, TURN);
+            JsonNode refusal = JSON.valueToTree(attempt.decline(request));
+            assertEquals("decline", refusal.at("/result/decision").asText());
+            attempt.observe(resolved(7));
+            attempt.observe(terminal("completed"));
+            assertFalse(attempt.isCurrent(attempt.report()));
+            assertTrue(attempt.report().entries().isEmpty());
+            assertFalse(attempt.report().toString().contains("private-"));
+        }
+    }
+
+    @Test
+    void lateStartedToolOrCommandOutputInvalidatesAnOtherwiseCleanReceipt() {
+        var activity = event("item/started");
+        activity.withObject("/params").put("startedAtMs", 1234567890123L)
+                .putObject("item").put("type", "collabAgentToolCall").put("id", ITEM).put("status", "inProgress");
+        var delta = event("item/commandExecution/outputDelta");
+        delta.withObject("/params").put("itemId", ITEM).put("delta", "private-output");
+        for (var late : java.util.List.of(activity, delta)) {
+            var attempt = new ApprovalSession(scope, THREAD, TURN);
+            attempt.observe(terminal("completed"));
+            var clean = attempt.report();
+            assertTrue(attempt.isCurrent(clean));
+            attempt.observe(late);
+            assertFalse(attempt.isCurrent(clean));
+            assertTrue(attempt.report().findings().contains(Finding.AFTER_CLOSE));
+            assertTrue(attempt.report().findings().contains(Finding.UNEXPECTED_TOOL));
+            assertFalse(attempt.report().toString().contains("private-"));
+        }
+    }
+
+    @Test
+    void aDeclinedLabelCannotHideALateSuccessfulExitCode() {
+        reply(request("commandExecution", 3));
+        session.observe(resolved(3));
+        session.observe(completed("commandExecution", "declined"));
+        session.observe(terminal("completed"));
+        var clean = session.report();
+        assertTrue(session.isCurrent(clean));
+        var late = completed("commandExecution", "declined");
+        late.withObject("/params/item").put("exitCode", 0).put("aggregatedOutput", "private-output");
+        session.observe(late);
+        assertFalse(session.isCurrent(clean));
+        assertEquals(Outcome.CONFLICT, session.report().entries().getFirst().outcome());
+        assertTrue(session.report().findings().contains(Finding.AFTER_CLOSE));
+        assertFalse(session.report().toString().contains("private-"));
     }
 
     @Test

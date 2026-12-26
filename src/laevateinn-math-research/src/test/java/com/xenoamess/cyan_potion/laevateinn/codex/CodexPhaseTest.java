@@ -87,12 +87,71 @@ class CodexPhaseTest {
     }
 
     @Test
+    void lostNewerAnswerCannotPromoteAnEarlierAnswerEvenWithASuccessfulTurn() throws Exception {
+        String first = message("final_answer", "旧结论");
+        String start = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"next","text":"","phase":"final_answer"}}}
+                """;
+        String delta = """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"next","delta":"更正"}}
+                """;
+        for (String partial : new String[]{start, delta, start + delta}) {
+            var result = run(first + partial + COMPLETE);
+            assertEquals(FailureKind.NO_FINAL_ANSWER, result.failureKind());
+            assertEquals("", result.text());
+        }
+        String revised = """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"next","text":"更正后的结论","phase":"final_answer"}}}
+                """;
+        assertEquals("更正后的结论", run(first + start + delta + revised + COMPLETE).text());
+    }
+
+    @Test
+    void textOnlyTurnRejectsToolActivityEvenWhenOneSourceOfEventsWasLost() throws Exception {
+        String finalText = message("final_answer", "private");
+        String event = """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":%s}}
+                """;
+        for (String type : new String[]{"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"}) {
+            String item = "{\"type\":\"" + type + "\",\"id\":\"tool\",\"status\":\"completed\"}";
+            String snapshot = COMPLETE.replace("\"status\"", "\"items\":[" + item + "],\"status\"");
+            for (String events : new String[]{event.formatted(item) + finalText + COMPLETE, finalText + snapshot}) {
+                Completion result = run(events);
+                assertEquals(FailureKind.RESTRICTED, result.failureKind());
+                assertEquals("", result.text());
+            }
+            assertTrue(run(event.formatted(item).replace("\"A\"", "\"previous\"") + finalText + COMPLETE).successful());
+        }
+        String declined = event.formatted("{\"type\":\"commandExecution\",\"id\":\"tool\",\"status\":\"declined\"}");
+        assertTrue(run(declined + finalText + COMPLETE).successful());
+    }
+
+    @Test
+    void approvalAndOutputAreEvidenceEvenWithoutAnItemBoundary() throws Exception {
+        String review = """
+                {"method":"item/autoApprovalReview/completed","params":{"threadId":"T","turnId":"A","review":{"status":"approved"}}}
+                """;
+        String output = """
+                {"method":"item/commandExecution/outputDelta","params":{"threadId":"T","turnId":"A","itemId":"cmd","delta":"private"}}
+                """;
+        String answer = message("final_answer", "答复") + COMPLETE;
+        assertTrue(run(review.replace("approved", "denied") + answer).successful());
+        for (String event : new String[]{review, output}) {
+            var result = run(event + PREVIEW + answer);
+            assertEquals(FailureKind.RESTRICTED, result.failureKind());
+            assertEquals("", result.text());
+            assertTrue(preview.isEmpty());
+        }
+    }
+
+    @Test
     void errorsKeepStructuredCategoriesWithoutServerMessages() throws Exception {
         Completion usage = run(PREVIEW + FAILED.formatted("\"usageLimitExceeded\""));
         assertEquals(FailureKind.USAGE_LIMIT, usage.failureKind());
         assertEquals("", usage.text());
         assertFalse(usage.toString().contains("private"));
         assertEquals(FailureKind.AUTHORIZATION, run(FAILED.formatted("\"unauthorized\"")).failureKind());
+        assertEquals(FailureKind.RESTRICTED, run(FAILED.formatted("\"inferenceHookDenied\"")).failureKind());
         assertEquals(FailureKind.FAILED, run(FAILED.formatted("\"unknown\"")).failureKind());
         assertEquals(FailureKind.RATE_LIMIT, run(FAILED.formatted("\"rateLimitExceeded\"")).failureKind());
         Completion unavailable = run(FAILED.formatted("{\"httpConnectionFailed\":{\"httpStatusCode\":503}}"));

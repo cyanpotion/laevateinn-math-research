@@ -434,6 +434,46 @@ class CodexAppServerTest {
     }
 
     @Test
+    void ambiguousTurnAcknowledgementStopsTheServerWithoutWaitingForACompletion(@TempDir Path root)
+            throws IOException {
+        var wire = new FakeProcess();
+        try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+            wire.thread(root, "readOnly");
+            server.startThread("chosen");
+            wire.send("""
+                    {"id":2,"result":{"turn":{"status":"inProgress","items":[]}}}
+                    """);
+            var failure = assertThrows(CodexExchangeException.class, () -> server.startTurn("Read", "high"));
+            assertEquals(Stage.REPLY, failure.stage());
+            assertEquals(Reason.MALFORMED, failure.reason());
+            assertFalse(wire.isAlive());
+            assertThrows(IllegalStateException.class, () -> server.awaitCompletion(Duration.ZERO, ignored -> {}));
+        }
+    }
+
+    @Test
+    void timedOutOrRejectedPreviewCannotResumeFromAlreadyQueuedFrames(@TempDir Path root) throws IOException {
+        for (boolean timedOut : List.of(true, false)) {
+            var wire = new FakeProcess();
+            try (var server = wire.openTurn(root)) {
+                wire.send("""
+                        {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":"private"}}
+                        """ + FINAL + DONE);
+                if (timedOut) {
+                    var failure = assertThrows(CodexExchangeException.class,
+                            () -> server.awaitCompletion(Duration.ZERO, ignored -> {}));
+                    assertEquals(Reason.DEADLINE, failure.reason());
+                } else {
+                    assertThrows(IllegalArgumentException.class, () -> server.awaitCompletion(Duration.ofSeconds(2),
+                            ignored -> { throw new IllegalArgumentException("Preview refused"); }));
+                }
+                assertThrows(IllegalStateException.class, () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+                assertFalse(wire.isAlive());
+            }
+        }
+    }
+
+    @Test
     void terminalDeadlineAndLocalClosureAreDistinct(@TempDir Path root) throws IOException {
         var wire = new FakeProcess();
         try (var server = wire.openTurn(root)) {

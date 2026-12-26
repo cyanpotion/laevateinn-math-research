@@ -43,7 +43,7 @@ public final class ApprovalSession implements AutoCloseable {
     /** Conditions the game must investigate before accepting any result from the attempt. */
     public enum Finding {
         MALFORMED, UNSUPPORTED, WRONG_SCOPE, REUSED_ID, AFTER_CLOSE, UNEXPECTED_TOOL,
-        UNEXPECTED_APPROVAL, UNMATCHED_RESOLUTION, CONFLICT, CAPACITY_EXCEEDED
+        UNEXPECTED_APPROVAL, UNMATCHED_RESOLUTION, CONFLICT, CAPACITY_EXCEEDED, TERMINATED
     }
 
     /** Binds the review to a single local session, RPC ID, item and exact proposal. */
@@ -81,6 +81,8 @@ public final class ApprovalSession implements AutoCloseable {
             if (conflicts > 0 || findings.contains(Finding.CONFLICT)
                     || findings.contains(Finding.UNEXPECTED_TOOL) || findings.contains(Finding.UNEXPECTED_APPROVAL)) {
                 status = "证据冲突。请暂停使用本轮结果，核对工具活动。";
+            } else if (findings.contains(Finding.TERMINATED)) {
+                status = "本轮已中止，审批记录仅供复核。";
             } else if (needsReview()) {
                 status = "拒绝未确认。请核对请求与回执，暂勿重试。";
             } else if (!closed) {
@@ -166,9 +168,10 @@ public final class ApprovalSession implements AutoCloseable {
         // discriminator must never make an ordinary command eligible for this exception.
         if (!nonblank(item) || !integer(started)
                 || (params.hasNonNull("approvalId") && !nonblank(callback))
-                || (action == Action.NETWORK && !nonblank(params.path("networkApprovalContext").path("host")))
+                || ("writeStdin".equals(params.path("kind").textValue()) && !nonblank(callback))
+                || (action == Action.NETWORK && !validNetwork(params.path("networkApprovalContext")))
                 || (action == Action.PERMISSIONS && (!params.path("permissions").isObject()
-                || !params.path("cwd").isTextual()))) {
+                || !nonblank(params.path("cwd"))))) {
             findings.add(Finding.MALFORMED);
             return reply;
         }
@@ -195,17 +198,27 @@ public final class ApprovalSession implements AutoCloseable {
         return node.isTextual() && !node.textValue().isBlank();
     }
 
+    private static boolean validNetwork(JsonNode context) {
+        return nonblank(context.path("host")) && switch (context.path("protocol").asText("")) {
+            case "http", "https", "socks5Tcp", "socks5Udp" -> true;
+            default -> false;
+        };
+    }
+
     private static Action classify(String method, JsonNode params) {
         return switch (method) {
             case FILE -> Action.FILE_CHANGE;
             case PERMISSIONS -> Action.PERMISSIONS;
-            case COMMAND -> params.hasNonNull("networkApprovalContext") ? Action.NETWORK
-                    : switch (params.path("kind").asText("command")) {
-                        case "command" -> Action.COMMAND;
-                        case "writeStdin" -> Action.WRITE_STDIN;
-                        case "humanCommand" -> Action.HUMAN_COMMAND;
-                        default -> Action.UNKNOWN;
-                    };
+            case COMMAND -> {
+                // Only an absent kind defaults to command. A network context cannot mask an unknown kind.
+                Action kind = switch (params.has("kind") ? params.path("kind").asText("") : "command") {
+                    case "command" -> Action.COMMAND;
+                    case "writeStdin" -> Action.WRITE_STDIN;
+                    case "humanCommand" -> Action.HUMAN_COMMAND;
+                    default -> Action.UNKNOWN;
+                };
+                yield kind != Action.UNKNOWN && params.hasNonNull("networkApprovalContext") ? Action.NETWORK : kind;
+            }
             default -> Action.UNKNOWN;
         };
     }
@@ -244,6 +257,24 @@ public final class ApprovalSession implements AutoCloseable {
             return;
         }
         switch (notification.path("method").asText("")) {
+            case "thread/closed" -> {
+                // Normal cleanup after turn/completed must not invalidate an already finished turn.
+                if (!closed) terminate();
+            }
+            case "error" -> {
+                if (matchesTurn(params) && !params.path("willRetry").booleanValue()) terminate();
+            }
+            case "item/started" -> {
+                if (matchesTurn(params)) {
+                    String type = params.path("item").path("type").asText("");
+                    // A command or patch can start before its approval request. Never count it as a denial.
+                    if (forbiddenTool(type) || (closed && ("commandExecution".equals(type)
+                            || "fileChange".equals(type)))) unexpectedTool();
+                }
+            }
+            case "item/commandExecution/outputDelta", "item/fileChange/outputDelta" -> {
+                if (matchesTurn(params) && !params.path("delta").asText("").isEmpty()) unexpectedTool();
+            }
             case "serverRequest/resolved" -> {
                 if (!closed && (!params.has("turnId") || matchesTurn(params))) {
                     resolve(params.path("requestId"));
@@ -263,6 +294,9 @@ public final class ApprovalSession implements AutoCloseable {
             case "turn/completed" -> {
                 JsonNode turn = params.path("turn");
                 if (turnId.equals(turn.path("id").textValue())) {
+                    if (!"completed".equals(turn.path("status").textValue()) || turn.hasNonNull("error")) {
+                        findings.add(Finding.TERMINATED);
+                    }
                     // The final summary may repeat a streamed item or disclose a previously unseen tool.
                     if (turn.path("items").isArray()) {
                         turn.path("items").forEach(item -> completed(item, null));
@@ -274,6 +308,24 @@ public final class ApprovalSession implements AutoCloseable {
             }
             default -> { /* Other notifications have no bearing on approvals. */ }
         }
+    }
+
+    private void terminate() {
+        findings.add(Finding.TERMINATED);
+        close();
+    }
+
+    private void unexpectedTool() {
+        findings.add(Finding.UNEXPECTED_TOOL);
+        if (closed) findings.add(Finding.AFTER_CLOSE);
+    }
+
+    private static boolean forbiddenTool(String type) {
+        return switch (type) {
+            case "mcpToolCall", "dynamicToolCall", "webSearch", "collabAgentToolCall", "subAgentActivity",
+                    "imageView", "imageGeneration" -> true;
+            default -> false;
+        };
     }
 
     private void resolve(JsonNode id) {
@@ -292,16 +344,14 @@ public final class ApprovalSession implements AutoCloseable {
     }
 
     private void completed(JsonNode item, JsonNode completedAt) {
-        Action action = switch (item.path("type").asText("")) {
+        String type = item.path("type").asText("");
+        Action action = switch (type) {
             case "commandExecution" -> Action.COMMAND;
             case "fileChange" -> Action.FILE_CHANGE;
-            case "mcpToolCall", "dynamicToolCall", "webSearch" -> {
-                findings.add(Finding.UNEXPECTED_TOOL);
-                yield Action.UNKNOWN;
-            }
             default -> Action.UNKNOWN;
         };
         if (action == Action.UNKNOWN) {
+            if (forbiddenTool(type)) unexpectedTool();
             return;
         }
         if (!item.path("id").isTextual()) {
@@ -317,7 +367,9 @@ public final class ApprovalSession implements AutoCloseable {
                 continue;
             }
             matched = true;
-            boolean declined = "declined".equals(item.path("status").textValue());
+            // A reported process exit contradicts refusal even if the repeated item still says declined.
+            boolean declined = "declined".equals(item.path("status").textValue())
+                    && !(action == Action.COMMAND && item.hasNonNull("exitCode"));
             if (declined && closed) continue;
             if (completedAt != null && (!integer(completedAt) || completedAt.longValue() < entry.startedAtMs())) {
                 findings.add(Finding.MALFORMED);
@@ -331,9 +383,7 @@ public final class ApprovalSession implements AutoCloseable {
             row.setValue(new Entry(entry.target(), action, entry.startedAtMs(), entry.callbackHash(),
                     entry.resolved(), result));
         }
-        if (!matched) {
-            findings.add(Finding.UNEXPECTED_TOOL);
-        }
+        if (!matched) unexpectedTool();
     }
 
     private boolean matchesTurn(JsonNode params) {

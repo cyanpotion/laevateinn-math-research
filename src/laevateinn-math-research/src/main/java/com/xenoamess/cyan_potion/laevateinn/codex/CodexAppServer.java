@@ -124,9 +124,14 @@ public final class CodexAppServer implements AutoCloseable {
         JsonNode result = rpc.request("turn/start", Map.of("threadId", threadId, "input", input(text),
                 "effort", effort, "approvalPolicy", "never",
                 "sandboxPolicy", Map.of("type", "readOnly", "networkAccess", false)));
-        lastSteer = 0;
-        turnId = required(result.path("turn"), "id");
-        return turnId;
+        try {
+            lastSteer = 0;
+            turnId = required(result.path("turn"), "id");
+            return turnId;
+        } finally {
+            // The server may have begun work. Do not issue another turn on an ambiguous acknowledgement.
+            if (turnId == null) close();
+        }
     }
 
     /** Append text to the current turn. Safe to call while another thread is waiting. */
@@ -230,6 +235,8 @@ public final class CodexAppServer implements AutoCloseable {
             case "usageLimitExceeded" -> FailureKind.USAGE_LIMIT;
             case "rateLimitExceeded" -> FailureKind.RATE_LIMIT;
             case "unauthorized" -> FailureKind.AUTHORIZATION;
+            case "inferenceHookDenied", "cyberPolicy", "bioPolicy", "misalignmentPolicyViolation",
+                    "tooManyDenials" -> FailureKind.RESTRICTED;
             case "modelNotFound" -> FailureKind.MODEL;
             case "serverOverloaded", "internalServerError", "flexUnavailable" -> FailureKind.TEMPORARY;
             default -> switch (httpStatus) {
@@ -242,12 +249,38 @@ public final class CodexAppServer implements AutoCloseable {
         return new Completion("failed", "", kind, httpStatus);
     }
 
+    // Check both the stream and the final snapshot. Neither is guaranteed to include all items.
+    private static boolean textOnly(JsonNode item) {
+        return switch (item.path("type").asText("")) {
+            case "userMessage", "agentMessage", "plan", "reasoning", "contextCompaction" -> true;
+            case "commandExecution", "fileChange" -> "declined".equals(item.path("status").textValue());
+            default -> false;
+        };
+    }
+
+    private Completion stopRestricted() {
+        close();
+        turnId = null;
+        return new Completion("failed", "", FailureKind.RESTRICTED, 0);
+    }
+
     /**
      * Wait on a single consumer thread. Only completed agent messages can supply the answer.
      * Deltas are previews. Timing out terminates this app-server process.
      */
     public Completion awaitCompletion(Duration timeout, Consumer<String> onDelta) throws IOException {
         String active = activeTurn();
+        try {
+            return collect(active, timeout, onDelta);
+        } catch (IOException | RuntimeException aborted) {
+            // A queued terminal cannot revive an expired turn or one whose preview consumer failed.
+            close();
+            turnId = null;
+            throw aborted;
+        }
+    }
+
+    private Completion collect(String active, Duration timeout, Consumer<String> onDelta) throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
@@ -269,9 +302,11 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!active.equals(turn.path("id").textValue())) {
                     continue;
                 }
+                for (JsonNode item : turn.path("items")) {
+                    if (!textOnly(item)) return stopRestricted();
+                }
                 String status = turn.path("status").textValue();
                 if (!"completed".equals(status) && !"failed".equals(status) && !"interrupted".equals(status)) {
-                    close();
                     throw new CodexExchangeException(Stage.COMPLETION, Reason.MALFORMED);
                 }
                 synchronized (this) {
@@ -283,6 +318,11 @@ public final class CodexAppServer implements AutoCloseable {
                     if (answerStarted <= Math.max(lastSteer, lastRetry)) {
                         finalMessage = null;
                     }
+                }
+                // A later answer may have started and lost its item/completed. The preceding
+                // answer (even one marked final) cannot stand in for that missing message.
+                for (long pending : starts.values()) {
+                    if (pending > answerStarted) finalMessage = null;
                 }
                 if ("interrupted".equals(status)) {
                     return new Completion(status, "");
@@ -311,6 +351,7 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             } else if ("item/started".equals(method) || "item/completed".equals(method)) {
                 JsonNode item = params.path("item");
+                if (!textOnly(item)) return stopRestricted();
                 if ("agentMessage".equals(item.path("type").textValue())) {
                     String id = item.path("id").textValue();
                     if ("item/started".equals(method)) {
@@ -329,6 +370,11 @@ public final class CodexAppServer implements AutoCloseable {
                         answerStarted = firstFrame;
                     }
                 }
+            } else if ("item/autoApprovalReview/completed".equals(method)) {
+                if ("approved".equals(params.path("review").path("status").textValue())) return stopRestricted();
+            } else {
+                // The remaining subscribed notifications carry command, patch or MCP activity.
+                return stopRestricted();
             }
         }
     }

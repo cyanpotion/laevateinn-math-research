@@ -40,6 +40,61 @@ class DiscussionLedgerTest {
     }
 
     @Test
+    void interleavedDiscussionsKeepTheLatestPendingIdAfterPartialRestore() throws IOException {
+        var first = new DiscussionLedger(profile);
+        var second = new DiscussionLedger(profile);
+        var finished = first.begin(owner, PAPER);
+        first.resolve(owner, PAPER, finished);
+        Path records = profile.resolve("dispatch").resolve(owner.toString());
+        Path primary = records.resolve("paper-" + PAPER + ".json");
+        byte[] oldSnapshot = Files.readAllBytes(primary);
+        var outstanding = first.begin(owner, PAPER);
+        var other = second.begin(owner, "paper_002");
+
+        // A partial restore can leave an older but well-formed receipt or omit the latest file.
+        Files.write(primary, oldSnapshot);
+        Files.delete(records.resolve("paper-paper_002.json"));
+        var restarted = new DiscussionLedger(profile);
+        assertEquals(outstanding, restarted.pending(owner, PAPER).orElseThrow());
+        assertEquals(other, restarted.pending(owner, "paper_002").orElseThrow());
+        assertThrows(IOException.class, () -> restarted.resolve(owner, PAPER, finished));
+        assertThrows(IOException.class, () -> restarted.resolve(owner, PAPER, other));
+        assertThrows(IOException.class, () -> restarted.begin(owner, "paper_002"));
+        assertThrows(IOException.class, () -> restarted.begin(owner, PAPER));
+        restarted.resolve(owner, "paper_002", other);
+        assertTrue(second.pending(owner, "paper_002").isEmpty());
+        assertEquals(outstanding, first.pending(owner, PAPER).orElseThrow());
+        restarted.resolve(owner, PAPER, outstanding);
+        assertTrue(first.pending(owner, PAPER).isEmpty());
+        assertNotEquals(outstanding, first.begin(owner, PAPER));
+    }
+
+    @Test
+    void pendingClaimsCannotBeTransferredAndSingleFileReceiptsRemainReadable() throws IOException {
+        var ledger = new DiscussionLedger(profile);
+        UUID a = ledger.begin(owner, PAPER);
+        UUID b = ledger.begin(owner, "paper_002");
+        Path folder = profile.resolve("dispatch").resolve(owner.toString());
+        Path marker = folder.resolve("paper-" + PAPER + ".json.pending");
+        Path other = folder.resolve("paper-paper_002.json.pending");
+        String original = Files.readString(marker);
+        for (String wrong : List.of(Files.readString(other), original.replace(a.toString(), b.toString()),
+                original.replace("PENDING", "RESOLVED"))) {
+            Files.writeString(marker, wrong);
+            assertThrows(IOException.class, () -> ledger.pending(owner, PAPER));
+            assertThrows(IOException.class, () -> ledger.resolve(owner, PAPER, a));
+            assertThrows(IOException.class, () -> ledger.begin(owner, PAPER));
+            assertEquals(b, ledger.pending(owner, "paper_002").orElseThrow());
+        }
+        Files.delete(marker);
+        var restarted = new DiscussionLedger(profile);
+        assertEquals(a, restarted.pending(owner, PAPER).orElseThrow());
+        restarted.resolve(owner, PAPER, a);
+        restarted.resolve(owner, "paper_002", b);
+        assertTrue(Files.notExists(other));
+    }
+
+    @Test
     void onlyTheExactRegistrationAndPaperCanReconcileTheReceipt() throws IOException {
         var ledger = new DiscussionLedger(profile);
         UUID other = UUID.randomUUID();
