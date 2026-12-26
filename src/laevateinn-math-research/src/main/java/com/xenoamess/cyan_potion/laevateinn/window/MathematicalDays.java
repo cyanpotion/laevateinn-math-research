@@ -19,14 +19,18 @@ public final class MathematicalDays {
      * Starts the research room on the calling thread. Only an explicit session path enables automation.
      *
      * @param args optional --home, --profile, --session paths and --headless flag.
+     *             A session requires separate home and profile folders inside its parent directory.
      *             Windows launchers may append -base64 to each path option and pass Base64 of UTF-8.
      * @throws Exception if startup, saving or session publication fails
      */
     public static void main(String[] args) throws Exception {
         Options options = Options.parse(args);
+        Path home = options.home().toAbsolutePath().normalize();
+        Path profile = options.profile().toAbsolutePath().normalize();
         if (options.session() != null) AutomationBridge.validateSessionFile(options.session());
         OffscreenJava2D.configureWindowsPipeline();
-        try (var session = new ResearchSession(options.home(), options.profile(), !options.headless())) {
+        try (var _ = DesktopPaths.open(home, profile, options.session());
+             var session = new ResearchSession(home, profile, !options.headless())) {
             if (options.headless()) {
                 try (var bridge = new AutomationBridge(session, options.session(), 0)) {
                     while (!session.quitting() && !Thread.currentThread().isInterrupted()) {
@@ -57,7 +61,7 @@ public final class MathematicalDays {
 
     record Options(Path home, Path profile, Path session, boolean headless) {
         static Options parse(String... args) {
-            Path home = Path.of("src/laevateinn-math-research");
+            Path home = null;
             Path profile = null;
             Path session = null;
             boolean headless = false;
@@ -83,10 +87,14 @@ public final class MathematicalDays {
                 }
             }
             if (headless && session == null) throw new IllegalArgumentException("--headless requires --session");
-            if (profile == null) profile = Path.of(System.getProperty("user.home"), ".laevateinn");
-            if (session != null && session.toAbsolutePath().normalize().equals(profile.toAbsolutePath().normalize())) {
-                throw new IllegalArgumentException("--session must be distinct from the profile directory");
+            if (session != null) {
+                if (home == null || profile == null) {
+                    throw new IllegalArgumentException("--session requires isolated --home and --profile paths");
+                }
+                DesktopPaths.checkOptions(home, profile, session);
             }
+            if (home == null) home = DesktopPaths.DEFAULT_HOME;
+            if (profile == null) profile = DesktopPaths.defaultProfile();
             return new Options(home, profile, session, headless);
         }
 

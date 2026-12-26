@@ -19,23 +19,23 @@ final class MathematicalDaysTest {
     }
 
     @Test void headlessLaunchPreservesUnicodeAndRejectsAmbiguousPaths() {
-        var options = MathematicalDays.Options.parse("--headless", "--profile", "个人 档案", "--home", "Lævateinn",
+        var options = MathematicalDays.Options.parse("--headless", "--profile", "测试 目录/个人 档案", "--home", "测试 目录/Lævateinn",
                 "--session", "测试 目录/session.json");
         assertTrue(options.headless());
-        assertEquals(Path.of("个人 档案"), options.profile());
-        assertEquals(Path.of("Lævateinn"), options.home());
+        assertEquals(Path.of("测试 目录/个人 档案"), options.profile());
+        assertEquals(Path.of("测试 目录/Lævateinn"), options.home());
         assertEquals(Path.of("测试 目录/session.json"), options.session());
         assertThrows(IllegalArgumentException.class, () -> MathematicalDays.Options.parse("--headless"));
         assertThrows(IllegalArgumentException.class, () -> MathematicalDays.Options.parse("--profile", "--headless"));
         assertThrows(IllegalArgumentException.class, () -> MathematicalDays.Options.parse("--session", " "));
         assertThrows(IllegalArgumentException.class,
-                () -> MathematicalDays.Options.parse("--profile", "test", "--session", "dir/../test"));
+                () -> MathematicalDays.Options.parse("--home", "game", "--profile", "test", "--session", "dir/../test"));
         assertThrows(IllegalArgumentException.class, () -> MathematicalDays.Options.parse("--unknown"));
     }
 
     @Test void encodedPathsRoundTripWithoutOptingIntoAutomationImplicitly() {
-        String home = "博士 Lævateinn [A]";
-        String profile = "试验档案/𝑥";
+        String home = "中文 æ/博士 Lævateinn [A]";
+        String profile = "中文 æ/试验档案/𝑥";
         String session = "中文 æ/会话.json";
         var desktop = MathematicalDays.Options.parse("--home-base64", encoded(home),
                 "--profile-base64", encoded(profile));
@@ -51,10 +51,10 @@ final class MathematicalDaysTest {
     @Test void badBase64AndMalformedUtf8NeverBecomePaths() {
         for (String invalid : new String[]{"%", "/w==", "wyg=", encoded("  "), encoded("bad\0path")}) {
             assertThrows(IllegalArgumentException.class,
-                    () -> MathematicalDays.Options.parse("--session-base64", invalid));
+                    () -> MathematicalDays.Options.parse("--home", "game", "--profile", "profile", "--session-base64", invalid));
         }
         assertThrows(IllegalArgumentException.class,
-                () -> MathematicalDays.Options.parse("--profile", "profile", "--session-base64", encoded("profile")));
+                () -> MathematicalDays.Options.parse("--home", "game", "--profile", "profile", "--session-base64", encoded("profile")));
         assertThrows(IllegalArgumentException.class, () -> MathematicalDays.Options.parse("--home-base64"));
         assertThrows(IllegalArgumentException.class, () -> MathematicalDays.Options.parse("--headless-base64"));
     }
