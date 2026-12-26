@@ -34,6 +34,120 @@ class ResearchInstructionsTest {
         return pending.finish(pending.pending().id(), StepReport.unverified("rev-1", "全部通过。"));
     }
 
+    private static ResearchRun verified(ResearchRun ready, boolean derivative) {
+        var reserved = ready.dispatch("rev-1", "v");
+        var checks = java.util.EnumSet.copyOf(StepReport.required(ready.step()));
+        if (derivative) checks.add(StepReport.Check.DERIVATIVE);
+        var receipts = checks.stream().map(check -> new StepReport.Receipt(check, "rev-1", "local", "item-" + check))
+                .toList();
+        return reserved.finish(reserved.pending().id(), new StepReport("rev-1", "本次已完成。",
+                StepReport.Meaning.COMPLETE, "本次已完成。", List.of(), receipts));
+    }
+
+    @Test
+    void completedDrawRequiresPlayerSelectionAndOpeningCarriesIntoJournalAndOptimization() throws Exception {
+        var batch = new Batch("batch", "draw-v1", 10, 0, "仅选题");
+        var drawing = ResearchRun.start("batch", 0).instruct("1", "本批备注");
+        assertTrue(assembly.prepare(drawing, batch).coordinator().instructions().contains("不自动开题"));
+        var pool = verified(drawing, false);
+        assertEquals(ResearchRun.Status.POOL, pool.status());
+        assertThrows(IllegalStateException.class, () -> assembly.prepare(pool, batch));
+
+        var opening = ResearchRun.start("p", 1).instruct("1", "保留这个边界条件");
+        var main = assembly.prepare(opening, PAPER).coordinator();
+        assertFalse(main.input().contains("本批备注"));
+        assertTrue(main.input().contains(PAPER.question()));
+        assertTrue(main.instructions().contains("可编辑完整英文初稿、书目、可读 PDF 和构建记录"));
+        assertTrue(main.instructions().contains("标题、摘要、正文与补编均用英文"));
+
+        var journal = verified(opening, false).instruct("2", "首投另有指定");
+        var recommendation = assembly.prepare(journal, PAPER).coordinator().instructions();
+        assertTrue(recommendation.contains("自动确定首投期刊"));
+        assertTrue(recommendation.contains("玩家指定优先"));
+        var choice = new Paper("p", "rev-2", "新稿", "原问题", "首投依据", "", 81);
+        var optimization = assembly.prepare(verified(journal, false), choice).coordinator();
+        var data = new ObjectMapper().readTree(optimization.input());
+        assertEquals("p", data.path("论文编号").textValue());
+        assertEquals("rev-2", data.path("本轮获准版本").textValue());
+        assertEquals(81, data.path("目标录用概率百分比").intValue());
+        assertEquals("保留这个边界条件", data.path("玩家补充指令").get(0).textValue());
+        assertEquals("首投另有指定", data.path("玩家补充指令").get(1).textValue());
+        assertTrue(optimization.instructions().contains("本篇设置优先"));
+    }
+
+    @Test
+    void collisionRequiresChoiceAndNeverRestartsTheCoveredProblem() throws Exception {
+        var journal = early(ResearchRun.start("p", 1, 1).instruct("a", "只适用于旧题")).skip();
+        var pending = journal.dispatch("rev-1", "older");
+        var overlap = new StepReport.Receipt(StepReport.Check.OVERLAP, "rev-1", "check", "paper §5");
+        var collision = pending.finish(pending.pending().id(), new StepReport("rev-1", "前作已覆盖。",
+                StepReport.Meaning.COLLISION, "前作已覆盖。", List.of(), List.of(overlap)));
+        assertThrows(IllegalStateException.class, () -> assembly.prepare(collision, PAPER));
+        assertThrows(IllegalStateException.class, () -> assembly.prepare(collision.abandon(), PAPER));
+        var derive = collision.derive().instruct("b", "新目标加边界条件");
+        var main = assembly.prepare(derive, PAPER).coordinator();
+        assertTrue(main.instructions().contains("保留原稿"));
+        assertTrue(main.instructions().contains("另存候选目标并重新查重"));
+        assertFalse(main.instructions().contains("开始执行题卡上的研究"));
+        assertFalse(main.input().contains("只适用于旧题"));
+        assertTrue(main.input().contains("新目标加边界条件"));
+        var data = new ObjectMapper().readTree(main.input());
+        assertTrue(data.path("人工跳过步骤与缺口").isEmpty());
+        assertFalse(data.has("上轮判定"));
+        var next = assembly.prepare(verified(derive, true), PAPER).coordinator();
+        assertFalse(next.instructions().contains("另存候选目标并重新查重"));
+        assertFalse(next.input().contains("另存衍生目标，重新查重"));
+    }
+
+    @Test
+    void continuationsCarryCurrentDecisionAndVersionWithoutRawReportOrReviewerLeaks() throws Exception {
+        var pending = ResearchRun.start("p", 6, 1).dispatch("rev-0", "old-rules");
+        var incomplete = new StepReport("rev-0", "隐私原句", StepReport.Meaning.INCOMPLETE, "隐私原句",
+                List.of("C7 缺原文"), List.of());
+        var next = pending.finish(pending.pending().id(), incomplete).extend();
+        var round = assembly.prepare(next, PAPER);
+        var data = new ObjectMapper().readTree(round.coordinator().input());
+        assertEquals("未完成", data.path("上轮判定").path("答复判读").textValue());
+        assertFalse(data.path("上轮判定").path("与本轮同版").asBoolean(true));
+        assertEquals("C7 缺原文", data.path("本步待处理项").get(0).textValue());
+        assertFalse(round.coordinator().input().contains("隐私原句"));
+        assertEquals(PAPER.frozen(), round.independent().orElseThrow().input());
+
+        var changed = pending.instruct("urgent", "新指令").finish(pending.pending().id(), incomplete).extend();
+        var changedInput = assembly.prepare(changed, PAPER).coordinator().input();
+        assertTrue(changedInput.contains("旧提案已隔离"));
+        assertFalse(changedInput.contains("答复判读"));
+        assertFalse(changedInput.contains("C7 缺原文"));
+    }
+
+    private static void copyAuditRules(Path root) throws IOException {
+        var source = new RuleLoader(PUBLIC).snapshot(6, RuleLoader.Role.COORDINATOR);
+        for (String file : source.paths()) {
+            Files.createDirectories(root.resolve(file).getParent());
+            Files.copy(PUBLIC.resolve(file), root.resolve(file));
+        }
+    }
+
+    @Test
+    void longAuditPromptAndManuscriptKeepEveryCharacterInTheCorrectRole(@TempDir Path root) throws Exception {
+        copyAuditRules(root);
+        Path path = root.resolve("docs/research/REFERENCE_AUDIT_PROMPT.md");
+        String prompt = Files.readString(path).replace("\r\n", "\n");
+        String extension = "第一份表的每个编号复核至末项。\n".repeat(6000) + "协调者末尾校验。";
+        String rewritten = prompt.replace("## 仅核验", extension + "\n\n## 仅核验");
+        Files.writeString(path, rewritten);
+        String approved = "说明\n\"待复核\"\n".repeat(12_000) + "资料末尾";
+        var material = new Paper("p", "revision", "题名", "问题", approved, "blind-only source");
+        var round = new ResearchInstructions(new RuleLoader(root)).prepare(ResearchRun.start("p", 6), material);
+        assertTrue(round.coordinator().instructions().contains(rewritten.substring(
+                rewritten.indexOf("## 自动修订并复核至通过"), rewritten.indexOf("## 仅核验")).strip()));
+        assertEquals(approved, new ObjectMapper().readTree(round.coordinator().input()).path("本篇获准资料").textValue());
+        var blind = round.independent().orElseThrow();
+        assertTrue(blind.instructions().contains(rewritten.substring(rewritten.indexOf("## 仅核验")).strip()));
+        assertFalse(blind.instructions().contains("协调者末尾校验"));
+        assertEquals(material.frozen(), blind.input());
+    }
+
     @Test
     void everyIntentIncludesTheActualSelectedRulesAndApprovedMaterial() throws Exception {
         var expected = List.of("二区、三区、四区", "公开论文、预印本", "冷却期起算点", "70% 录用目标",
@@ -115,11 +229,7 @@ class ResearchInstructionsTest {
 
     @Test
     void plannerRefreshesBothRolesAndNeverFallsBackWhenRequiredRulesDisappear(@TempDir Path root) throws Exception {
-        var source = new RuleLoader(PUBLIC).snapshot(6, RuleLoader.Role.COORDINATOR);
-        for (String file : source.paths()) {
-            Files.createDirectories(root.resolve(file).getParent());
-            Files.copy(PUBLIC.resolve(file), root.resolve(file));
-        }
+        copyAuditRules(root);
         var selections = new AtomicInteger();
         var sends = new AtomicInteger();
         var planner = new ResearchInstructions(new RuleLoader(root)).planner(ready -> {
