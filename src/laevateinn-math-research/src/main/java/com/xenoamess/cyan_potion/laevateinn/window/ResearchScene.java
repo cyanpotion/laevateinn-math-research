@@ -47,7 +47,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         glfwSetWindowAspectRatio(window.getWindow(), WIDTH, HEIGHT);
         var game = (MathematicalDays.Desktop) getGameManager();
         session = game.session;
-        tray = new RoomTray(window, inputs::add);
+        tray = new RoomTray(window, inputs::add, editor::editing);
         texture = getResourceManager().fetchResource(Texture.class, Texture.STRING_PURE_COLOR,
                 "laevateinn-room", "1,1,1,1");
         picture.setBindable(texture);
@@ -140,7 +140,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         if (!super.update()) return false;
         GameWindow window = getGameWindow();
         Runnable input;
-        while (!session.quitting() && (input = inputs.poll()) != null) {
+        while (getGameManager().isAlive() && !session.quitting() && (input = inputs.poll()) != null) {
             try {
                 input.run();
             } catch (IllegalArgumentException | IllegalStateException | UncheckedIOException failure) {
@@ -148,11 +148,12 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                 System.err.println("研究室未能执行本次操作。");
             }
         }
+        if (!getGameManager().isAlive()) return true;
         if (session.quitting()) {
             getGameManager().shutdown();
             return true;
         }
-        if (!editor.editing()) tray.update();
+        tray.update();
         if (window.isFramebufferDrawable()) {
             if (!editor.editing()) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());
         } else {

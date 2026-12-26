@@ -11,57 +11,103 @@ import java.awt.TrayIcon;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
+import java.beans.PropertyChangeListener;
+import java.util.Arrays;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import static org.lwjgl.glfw.GLFW.GLFW_FALSE;
+import static org.lwjgl.glfw.GLFW.GLFW_FOCUS_ON_SHOW;
 import static org.lwjgl.glfw.GLFW.glfwHideWindow;
 import static org.lwjgl.glfw.GLFW.glfwRestoreWindow;
+import static org.lwjgl.glfw.GLFW.glfwSetWindowAttrib;
 
 /** Keeps normal minimization available until the desktop successfully accepts the restore icon. */
 final class RoomTray implements AutoCloseable {
     private final GameWindow window;
     private final Consumer<Runnable> gameQueue;
+    private final BooleanSupplier editing;
     private boolean attempted;
-    private volatile TrayIcon icon;
+    private volatile boolean closed;
+    private volatile boolean available;
 
-    RoomTray(GameWindow window, Consumer<Runnable> gameQueue) {
+    // AWT owns the icon and its subscriptions. Never query or mutate GLFW state on that thread.
+    private SystemTray owner;
+    private TrayIcon icon;
+    private final PropertyChangeListener watch = event ->
+            EventQueue.invokeLater(() -> checkAvailability(event.getNewValue()));
+
+    private void checkAvailability(Object value) {
+        if (owner == null || closed) return;
+        if (value == null || !Arrays.asList(owner.getTrayIcons()).contains(icon)) {
+            uninstall();
+            gameQueue.accept(() -> {
+                // Restore the taskbar entry without taking focus from another application.
+                if (!closed && !window.isShowing()) window.showWindow();
+            });
+        }
+    }
+
+    RoomTray(GameWindow window, Consumer<Runnable> gameQueue, BooleanSupplier editing) {
         this.window = window;
         this.gameQueue = gameQueue;
+        this.editing = editing;
     }
 
     void update() {
-        if (!window.isShowing() || !window.isIconified()) return;
+        if (closed || editing.getAsBoolean() || !window.isShowing() || !window.isIconified()) return;
         if (!attempted) {
             attempted = true;
             EventQueue.invokeLater(this::install);
-        } else if (icon != null) {
+        } else if (available) {
+            // Only an explicit open request should focus this window.
+            glfwSetWindowAttrib(window.getWindow(), GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
             glfwHideWindow(window.getWindow());
             window.setShowing(false);
         }
     }
 
+    private void uninstall() {
+        available = false;
+        if (owner == null) return;
+        owner.removePropertyChangeListener("trayIcons", watch);
+        owner.removePropertyChangeListener("systemTray", watch);
+        owner.remove(icon);
+        icon = null;
+        owner = null;
+    }
+
     private void install() {
+        if (closed) return;
         try {
+            owner = SystemTray.getSystemTray();
             var menu = new PopupMenu();
             var open = new MenuItem("打开研究室");
             open.addActionListener(event -> gameQueue.accept(this::restore));
             menu.add(open);
             var quit = new MenuItem("保存并退出");
-            quit.addActionListener(event -> gameQueue.accept(() -> window.getGameManager().shutdown()));
+            quit.addActionListener(event -> gameQueue.accept(() -> {
+                if (!closed && available) window.getGameManager().shutdown();
+            }));
             menu.add(quit);
-            var trayIcon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn", menu);
-            trayIcon.setImageAutoSize(true);
-            trayIcon.addMouseListener(new MouseAdapter() {
+            icon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn", menu);
+            icon.setImageAutoSize(true);
+            icon.addMouseListener(new MouseAdapter() {
                 @Override public void mouseClicked(MouseEvent event) {
                     if (event.getButton() == MouseEvent.BUTTON1) gameQueue.accept(RoomTray.this::restore);
                 }
             });
-            SystemTray.getSystemTray().add(trayIcon);
-            icon = trayIcon;
+            owner.addPropertyChangeListener("trayIcons", watch);
+            owner.addPropertyChangeListener("systemTray", watch);
+            owner.add(icon);
+            available = true;
         } catch (AWTException | UnsupportedOperationException | SecurityException unavailable) {
+            uninstall();
             System.err.println("系统托盘不可用，已保留普通最小化窗口。");
         }
     }
 
     private void restore() {
+        if (closed || !available || editing.getAsBoolean()) return;
         if (!window.isShowing()) window.showWindow();
         if (window.isIconified()) glfwRestoreWindow(window.getWindow());
         window.focusWindow();
@@ -84,8 +130,8 @@ final class RoomTray implements AutoCloseable {
     }
 
     @Override public void close() {
-        if (attempted) EventQueue.invokeLater(() -> {
-            if (icon != null) SystemTray.getSystemTray().remove(icon);
-        });
+        if (closed) return;
+        closed = true;
+        if (attempted) EventQueue.invokeLater(this::uninstall);
     }
 }
