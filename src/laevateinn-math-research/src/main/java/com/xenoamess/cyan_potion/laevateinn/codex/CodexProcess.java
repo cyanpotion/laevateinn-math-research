@@ -3,8 +3,11 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +83,39 @@ final class CodexProcess {
             env.put(key, tmp);
         }
         return builder;
+    }
+
+    /** Probe the CLI in the same isolated directories before exposing the app token to any process. */
+    static void checkVersion(ProcessBuilder server) throws IOException {
+        Process probe = diagnosticCommand(server, "--version").start();
+        try {
+            if (!probe.waitFor(Duration.ofSeconds(10)) || probe.exitValue() != 0) {
+                throw new IOException("Unable to verify Codex CLI version");
+            }
+            String output = new String(probe.getInputStream().readNBytes(128), StandardCharsets.UTF_8);
+            verifyVersion(output);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Codex version check interrupted");
+        } finally {
+            probe.destroyForcibly();
+        }
+    }
+
+    static ProcessBuilder diagnosticCommand(ProcessBuilder server, String... arguments) {
+        var probe = new ProcessBuilder(server.command().getFirst())
+                .directory(server.directory()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        probe.command().addAll(List.of(arguments));
+        probe.environment().clear();
+        probe.environment().putAll(server.environment());
+        probe.environment().remove("ACCESS_TOKEN");
+        return probe;
+    }
+
+    static void verifyVersion(String output) throws IOException {
+        if (!("codex-cli " + CodexAppServer.REQUIRED_VERSION).equals(output.stripTrailing())) {
+            throw new IOException("Expected Codex CLI " + CodexAppServer.REQUIRED_VERSION);
+        }
     }
 
     private static Path directory(Path root, String name) throws IOException {

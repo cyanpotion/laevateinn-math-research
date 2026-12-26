@@ -22,6 +22,12 @@
 
 ## 当前验证和启用条件
 
-按[协议](https://learn.chatgpt.com/docs/app-server)使用本机标准输入输出 JSONL，不开放监听端口。遵守[订阅工具限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。Windows 上使用 Codex CLI 0.179.0、隔离状态与占位令牌完成初始化和配置回读。此结果不证明真实账号推理或安全执行已通过。
+当前只接受 [Codex CLI 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。[CodexAppServer.REQUIRED_VERSION](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 统一指定版本。启动前先在隔离环境中不带令牌运行原生程序的 `--version`，握手时再校验 `initialize` 返回的应用名和版本。任一项不符即停止，预览版也不会放行。按[协议](https://learn.chatgpt.com/docs/app-server)使用本机标准输入输出 JSONL，不开放监听端口。遵守[订阅工具限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
+
+2026 年 12 月 27 日在 Windows x64 进行无账号验收。
+
+- 从上述官方发行页下载 `codex-package-x86_64-pc-windows-msvc.tar.gz`，核对压缩包与解包后 `bin/codex.exe` 的 SHA-256，均与发行记录一致。主程序摘要为 `1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2`。验证使用隔离副本，未替换系统安装。
+- Java 适配器用独立的 `CODEX_HOME`、空工作目录和占位令牌完成 `initialize`、`initialized` 和 `config/read`。回读确认只读沙箱，禁用 Shell、网络搜索和外部工具接入，工具环境不继承令牌。未登录真实账号，未发送推理请求。
+- 用该版本的 `app-server generate-json-schema` 生成完整协议和 v2 两份快照，核对线程、轮次、流式事件和审批的字段。[原生验收测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerProbeTest.java)校验两份快照的摘要。运行本模块测试时加 `-Dlaevateinn.codex.executable=<已校验的原生程序绝对路径>` 即可复验。默认测试只使用模拟消息，覆盖版本拒绝、插话、中断、恢复、拒绝审批和未完成回复处理。升级前先审核协议差异，再更新版本常量与测试快照。
 
 开放 Shell 前用隔离样稿和测试账号验证完整推理、审批拒绝后无写入、断线恢复、令牌更新、日志及子进程无测试凭据、不同论文相互不可见。测试并行写同名文件时取消甲篇不影响乙篇，重启后不重复执行。权限不满足时明确阻塞，不能静默改用其他路径。

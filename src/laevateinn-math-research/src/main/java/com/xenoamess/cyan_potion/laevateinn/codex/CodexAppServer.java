@@ -17,6 +17,8 @@ import java.util.function.Consumer;
  * a token. Thread history persists under the state root to permit resumption.
  */
 public final class CodexAppServer implements AutoCloseable {
+    /** Exact stable Codex release validated against the app-server protocol and sandbox settings. */
+    public static final String REQUIRED_VERSION = "0.180.0";
     private static final String NAME = "Mathematical Days with Dr. Lævateinn";
     private final CodexStdio rpc;
     private final Path work;
@@ -39,6 +41,7 @@ public final class CodexAppServer implements AutoCloseable {
     /** Start with an app-authorized ChatGPT plan token. No Codex account or API key fallback. */
     public static CodexAppServer open(Path executable, Path stateRoot, String accessToken) throws IOException {
         var builder = CodexProcess.prepare(executable, stateRoot, accessToken);
+        CodexProcess.checkVersion(builder);
         var rpc = new CodexStdio(builder.start());
         try {
             var server = new CodexAppServer(rpc, builder.directory().toPath());
@@ -47,6 +50,7 @@ public final class CodexAppServer implements AutoCloseable {
             JsonNode result = rpc.request("initialize", Map.of("clientInfo",
                     Map.of("name", NAME, "title", NAME, "version", version)));
             server.userAgent = required(result, "userAgent");
+            verifyUserAgent(server.userAgent);
             if (!Path.of(required(result, "codexHome")).equals(Path.of(builder.environment().get("CODEX_HOME")))) {
                 throw new IOException("Codex used a different home");
             }
@@ -56,6 +60,12 @@ public final class CodexAppServer implements AutoCloseable {
         } catch (IOException | RuntimeException failure) {
             rpc.close();
             throw failure;
+        }
+    }
+
+    static void verifyUserAgent(String userAgent) throws IOException {
+        if (!userAgent.startsWith(NAME + "/" + REQUIRED_VERSION + " ")) {
+            throw new IOException("Expected Codex app-server " + REQUIRED_VERSION);
         }
     }
 

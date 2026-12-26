@@ -60,9 +60,9 @@
 
 **窗口显示示例。** 如果某个窗口返回 `usedPercent=75`、`windowDurationMins=300`，显示“该 5 小时窗口剩余约 25%”。`resetsAt` 按 Unix 秒转本地时间。主、副窗口分别列出，保留实际服务端分类 `rateLimitReachedType`。只在服务明确标识时显示该窗口已到限。数值舍入、过期快照、空字段、缺少通知或其他计量项显示 0% 都不能证明本应用已到限。重置时重新读取，避免把时间到点直接视为可用。
 
-**适用条件。** [开源应用的 App Server 接法](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)通过 `env_key` 将本应用的 OAuth 令牌用于 Responses 推理。这条配置本身不建立 Codex 账号认证。参照[0.179.0 查询实现](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server/src/request_processors/account_processor.rs#L1215-L1265)，没有单独配置用量来源时，读取限额还会检查账号认证。不得取用玩家现有 Codex 登录文件，不能用任意账号的额度代替游戏的额度。
+**适用条件。** [开源应用的 App Server 接法](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)通过 `env_key` 将本应用的 OAuth 令牌用于 Responses 推理。这条配置本身不建立 Codex 账号认证。参照[0.180.0 查询实现](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server/src/request_processors/account_processor.rs#L1142-L1187)，没有单独配置用量来源时，读取限额还会检查账号认证。不得取用玩家现有 Codex 登录文件，不能用任意账号的额度代替游戏的额度。
 
-设计验证使用本机 Codex 0.179.0、独立空目录、占位令牌与官方提供方配置，只发初始化和读取限额请求。初始化成功，查询返回 `-32600`，提示需要 Codex 账号认证。该实验仅验证认证前置条件，未用真实令牌查询任何账号。未来接入时，用独立的应用专用登录验证账号和工作区匹配，再验证计量项是否明确适用于本应用的授权与实际推理路径。仅匹配邮箱或看到 `codex` 字样都不够。
+设计验证使用本机 Codex 0.180.0、独立空目录、占位令牌与官方提供方配置，只发初始化和读取限额请求。初始化成功，查询返回 `-32600`，提示需要 Codex 账号认证。该实验仅验证认证前置条件，未用真实令牌查询任何账号。未来接入时，用独立的应用专用登录验证账号和工作区匹配，再验证计量项是否明确适用于本应用的授权与实际推理路径。仅匹配邮箱或看到 `codex` 字样都不够。
 
 **可选接入验收。** 仅在玩家启用并完成上述授权后，登录、切换、手动刷新和窗口重置时主动读取，运行中合并通知。过期、断连、未认证或对应关系不明时标注来源及未知项。仅将明确适用于当前任务的恢复信号交给调度器。用甲账号的延迟通知、乙账号的同名工作区、短周期已满而长周期仍有余量、应用单独到限等情况验收。查到余额不会扩大用量权限。
 

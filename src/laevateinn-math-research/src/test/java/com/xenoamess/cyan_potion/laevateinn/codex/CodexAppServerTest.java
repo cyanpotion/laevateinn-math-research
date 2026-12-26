@@ -28,10 +28,29 @@ class CodexAppServerTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     @Test
+    void requiresTheExactValidatedReleaseInBothCliAndServer() throws IOException {
+        String version = CodexAppServer.REQUIRED_VERSION;
+        String prefix = "Mathematical Days with Dr. Lævateinn/";
+        CodexProcess.verifyVersion("codex-cli " + version + "\r\n");
+        CodexAppServer.verifyUserAgent(prefix + version + " (Windows; x86_64)");
+        for (String other : List.of("0.1.0", "1.0.0", version + "-alpha.1", version + "1", "")) {
+            assertThrows(IOException.class, () -> CodexProcess.verifyVersion("codex-cli " + other));
+            assertThrows(IOException.class, () -> CodexAppServer.verifyUserAgent(prefix + other + " (Windows)"));
+        }
+        assertThrows(IOException.class, () -> CodexAppServer.verifyUserAgent("another/" + version + " (Windows)"));
+    }
+
+    @Test
     void launchesWithDedicatedDirectoriesAndNoShellSecrets(@TempDir Path root) throws IOException {
         Path exe = Files.createFile(root.resolve("codex.exe"));
         assertTrue(exe.toFile().setExecutable(true));
         var builder = CodexProcess.prepare(exe, root, "sample-token");
+        var probe = CodexProcess.diagnosticCommand(builder, "--version");
+        assertEquals(List.of(exe.toString(), "--version"), probe.command());
+        assertEquals(builder.directory(), probe.directory());
+        assertFalse(probe.environment().containsKey("ACCESS_TOKEN"));
+        assertFalse(probe.environment().containsKey("OPENAI_API_KEY"));
+        assertEquals(builder.environment().get("CODEX_HOME"), probe.environment().get("CODEX_HOME"));
         assertFalse(builder.command().toString().contains("sample-token"));
         assertTrue(builder.command().containsAll(List.of("stdio://", "shell_environment_policy.inherit='none'",
                 "features.shell_tool=false", "features.code_mode=false", "sandbox_mode='read-only'")));
