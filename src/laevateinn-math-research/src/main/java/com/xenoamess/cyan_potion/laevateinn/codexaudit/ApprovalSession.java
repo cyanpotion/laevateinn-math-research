@@ -65,9 +65,45 @@ public final class ApprovalSession implements AutoCloseable {
             findings = Set.copyOf(findings);
         }
 
+        /**
+         * Player-facing summary of this snapshot. Only fixed labels and counts are displayed.
+         * @return Chinese approval evidence, without local identifiers or native payloads
+         */
+        public String chinese() {
+            int declined = 0, pending = 0, conflicts = 0, callbacks = 0;
+            for (var entry : entries) {
+                if (entry.outcome() == Outcome.CONFLICT) conflicts++;
+                else if (!entry.resolved() || entry.outcome() == Outcome.PENDING) pending++;
+                else if (entry.outcome() == Outcome.DECLINED) declined++;
+                else callbacks++;
+            }
+            String status;
+            if (conflicts > 0 || findings.contains(Finding.CONFLICT)
+                    || findings.contains(Finding.UNEXPECTED_TOOL) || findings.contains(Finding.UNEXPECTED_APPROVAL)) {
+                status = "证据冲突。请暂停使用本轮结果，核对工具活动。";
+            } else if (needsReview()) {
+                status = "拒绝未确认。请核对请求与回执，暂勿重试。";
+            } else if (!closed) {
+                status = "本轮尚未结束，等待最终核对。";
+            } else if (entries.isEmpty()) {
+                status = "本轮未记录审批请求。";
+            } else {
+                status = "已记录的请求均已拒绝，所需回执已收齐。";
+            }
+            var text = new StringBuilder("Codex 审批核对  ·  ").append(closed ? "已结束" : "进行中")
+                    .append('\n').append(status)
+                    .append("\n已登记 ").append(entries.size()).append(" 项，工具报告拒绝 ").append(declined)
+                    .append(" 项，仅需回调且已确认 ").append(callbacks)
+                    .append(" 项，未确认 ").append(pending).append(" 项，冲突 ").append(conflicts).append(" 项。");
+            if (!findings.isEmpty()) text.append("\n另有 ").append(findings.size()).append(" 类协议异常需复核。");
+            if (!reviews.isEmpty()) text.append("\n玩家选择仅供复核，没有授予执行权限。");
+            return text.append("\n以上仅反映通信记录，仍须独立核对本机隔离和文件变动。").toString();
+        }
+
         /** True for a protocol anomaly or missing denial evidence, including after disconnection. */
         public boolean needsReview() {
-            return !findings.isEmpty() || entries.stream().anyMatch(e -> !e.resolved() || e.outcome() == Outcome.PENDING);
+            return !findings.isEmpty() || entries.stream().anyMatch(e -> !e.resolved()
+                    || e.outcome() == Outcome.PENDING || e.outcome() == Outcome.CONFLICT);
         }
     }
 
@@ -126,8 +162,11 @@ public final class ApprovalSession implements AutoCloseable {
         JsonNode item = params.path("itemId");
         JsonNode started = params.path("startedAtMs");
         JsonNode callback = params.path("approvalId");
-        if (!item.isTextual() || item.textValue().isBlank() || !integer(started)
-                || (params.hasNonNull("approvalId") && !callback.isTextual())
+        // Callback-only requests do not require a separate tool outcome. A malformed
+        // discriminator must never make an ordinary command eligible for this exception.
+        if (!nonblank(item) || !integer(started)
+                || (params.hasNonNull("approvalId") && !nonblank(callback))
+                || (action == Action.NETWORK && !nonblank(params.path("networkApprovalContext").path("host")))
                 || (action == Action.PERMISSIONS && (!params.path("permissions").isObject()
                 || !params.path("cwd").isTextual()))) {
             findings.add(Finding.MALFORMED);
@@ -152,6 +191,10 @@ public final class ApprovalSession implements AutoCloseable {
         return reply;
     }
 
+    private static boolean nonblank(JsonNode node) {
+        return node.isTextual() && !node.textValue().isBlank();
+    }
+
     private static Action classify(String method, JsonNode params) {
         return switch (method) {
             case FILE -> Action.FILE_CHANGE;
@@ -170,16 +213,30 @@ public final class ApprovalSession implements AutoCloseable {
     /** Record a local choice once. This cannot amend a wire decision or create a reusable grant. */
     public synchronized void recordIntent(Target target, Intent intent) {
         Entry entry = entries.get(target.requestHash());
-        if (closed || !findings.isEmpty() || entry == null || !target.equals(entry.target())
+        if (closed || !findings.isEmpty() || entry == null || entry.resolved()
+                || entry.outcome() == Outcome.DECLINED || !target.equals(entry.target())
                 || reviews.containsKey(target)) {
             throw new IllegalStateException("Inactive, mismatched or previously reviewed approval");
         }
         reviews.put(target, new Review(target, Objects.requireNonNull(intent), System.currentTimeMillis()));
     }
 
-    /** Observe native evidence only. Notifications never create authorizations. */
-    public synchronized void observe(JsonNode notification) {
-        if (closed || notification.has("id")) {
+    /** Observe notifications from the dedicated process already bound to this session. */
+    public void observe(JsonNode notification) {
+        observe(scope, notification);
+    }
+
+    /**
+     * When dispatching from a queue, supply the original process's immutable scope.
+     * The wire resolution itself carries only the thread and the process-local RPC identifier.
+     * Late evidence can flag a conflict but cannot complete or revive a closed attempt.
+     */
+    public synchronized void observe(Scope origin, JsonNode notification) {
+        if (!scope.equals(origin)) {
+            findings.add(Finding.WRONG_SCOPE);
+            return;
+        }
+        if (notification.has("id")) {
             return;
         }
         JsonNode params = notification.path("params");
@@ -187,15 +244,20 @@ public final class ApprovalSession implements AutoCloseable {
             return;
         }
         switch (notification.path("method").asText("")) {
-            case "serverRequest/resolved" -> resolve(params.path("requestId"));
+            case "serverRequest/resolved" -> {
+                if (!closed && (!params.has("turnId") || matchesTurn(params))) {
+                    resolve(params.path("requestId"));
+                }
+            }
             case "item/completed" -> {
                 if (matchesTurn(params)) {
-                    completed(params.path("item"));
+                    completed(params.path("item"), params.path("completedAtMs"));
                 }
             }
             case "item/autoApprovalReview/completed" -> {
                 if (matchesTurn(params) && "approved".equals(params.path("review").path("status").textValue())) {
                     findings.add(Finding.UNEXPECTED_APPROVAL);
+                    if (closed) findings.add(Finding.AFTER_CLOSE);
                 }
             }
             case "turn/completed" -> {
@@ -203,7 +265,7 @@ public final class ApprovalSession implements AutoCloseable {
                 if (turnId.equals(turn.path("id").textValue())) {
                     // The final summary may repeat a streamed item or disclose a previously unseen tool.
                     if (turn.path("items").isArray()) {
-                        turn.path("items").forEach(this::completed);
+                        turn.path("items").forEach(item -> completed(item, null));
                     } else {
                         findings.add(Finding.MALFORMED);
                     }
@@ -229,7 +291,7 @@ public final class ApprovalSession implements AutoCloseable {
         }
     }
 
-    private void completed(JsonNode item) {
+    private void completed(JsonNode item, JsonNode completedAt) {
         Action action = switch (item.path("type").asText("")) {
             case "commandExecution" -> Action.COMMAND;
             case "fileChange" -> Action.FILE_CHANGE;
@@ -256,8 +318,14 @@ public final class ApprovalSession implements AutoCloseable {
             }
             matched = true;
             boolean declined = "declined".equals(item.path("status").textValue());
+            if (declined && closed) continue;
+            if (completedAt != null && (!integer(completedAt) || completedAt.longValue() < entry.startedAtMs())) {
+                findings.add(Finding.MALFORMED);
+                if (declined) continue;
+            }
             if (!declined) {
                 findings.add(Finding.CONFLICT);
+                if (closed) findings.add(Finding.AFTER_CLOSE);
             }
             Outcome result = declined && entry.outcome() != Outcome.CONFLICT ? Outcome.DECLINED : Outcome.CONFLICT;
             row.setValue(new Entry(entry.target(), action, entry.startedAtMs(), entry.callbackHash(),
@@ -294,6 +362,11 @@ public final class ApprovalSession implements AutoCloseable {
     public synchronized Report report() {
         return new Report(scope, hash(threadId), hash(turnId), closed, new ArrayList<>(entries.values()),
                 new ArrayList<>(reviews.values()), findings);
+    }
+
+    /** Check a final audit snapshot against this attempt, including any contradictions observed since capture. */
+    public synchronized boolean isCurrent(Report receipt) {
+        return closed && receipt != null && !receipt.needsReview() && report().equals(receipt);
     }
 
     /** Revoke the local session irreversibly. Late requests continue to receive refusals. */

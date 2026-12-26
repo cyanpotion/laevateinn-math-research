@@ -61,6 +61,98 @@ class ApprovalSessionTest {
     }
 
     @Test
+    void chineseSummaryDistinguishesOpenClosedAndUnconfirmedEvidenceWithoutIdentifiers() {
+        var command = request("commandExecution", 15);
+        command.withObject("/params").put("command", "private-command").put("reason", "private-reason");
+        reply(command);
+        session.recordIntent(session.report().entries().getFirst().target(), Intent.ALLOW_ONCE);
+        session.observe(resolved(15));
+        assertTrue(session.report().chinese().contains("拒绝未确认"));
+        session.observe(completed("commandExecution", "declined"));
+        assertTrue(session.report().chinese().contains("尚未结束"));
+        session.close();
+        var report = session.report();
+        String text = report.chinese();
+        assertTrue(text.contains("均已拒绝"));
+        assertTrue(text.contains("工具报告拒绝 1 项"));
+        assertTrue(text.contains("没有授予执行权限"));
+        assertFalse(text.contains("private-"));
+        assertFalse(text.contains("1234567890123"));
+        assertFalse(text.contains(report.threadHash()));
+        assertFalse(text.contains(report.entries().getFirst().target().requestHash()));
+        assertFalse(text.contains(scope.registrationId().toString()));
+        session.observe(completed("commandExecution", "completed"));
+        assertTrue(session.report().chinese().contains("证据冲突"));
+        assertFalse(session.report().chinese().contains("均已拒绝"));
+        assertEquals(text, report.chinese());
+    }
+
+    @Test
+    void protocolSummaryDoesNotTreatAnEmptySessionOrUnmatchedApprovalAsRefusal() {
+        session.close();
+        assertTrue(session.report().chinese().contains("未记录审批请求"));
+        var approval = event("item/autoApprovalReview/completed");
+        approval.withObject("/params").putObject("review").put("status", "approved");
+        session.observe(approval);
+        String text = session.report().chinese();
+        assertTrue(text.contains("证据冲突"));
+        assertTrue(text.contains("协议异常"));
+        assertFalse(text.contains("均已拒绝"));
+    }
+
+    @Test
+    void callbacksWithoutItemOutcomesRemainSeparateFromToolReportedRefusals() {
+        var network = request("commandExecution", 5);
+        network.withObject("/params").putObject("networkApprovalContext").put("host", "private-host");
+        reply(network);
+        session.observe(resolved(5));
+        reply(request("fileChange", 6));
+        session.observe(completed("fileChange", "declined"));
+        session.close();
+        String text = session.report().chinese();
+        assertTrue(text.contains("仅需回调且已确认 1 项"));
+        assertTrue(text.contains("未确认 1 项"));
+        assertTrue(text.contains("工具报告拒绝 0 项"));
+        assertFalse(text.contains("private-host"));
+    }
+
+    @Test
+    void malformedCallbackMetadataCannotTurnMissingToolEvidenceIntoConfirmedRefusal() {
+        var blankId = request("commandExecution", 18);
+        blankId.withObject("/params").put("approvalId", "  ");
+        var invalidContext = request("commandExecution", 18);
+        invalidContext.withObject("/params").put("networkApprovalContext", "private-host");
+        var missingHost = request("commandExecution", 18);
+        missingHost.withObject("/params").putObject("networkApprovalContext").put("host", false);
+        for (var frame : java.util.List.of(blankId, invalidContext, missingHost)) {
+            var attempt = new ApprovalSession(scope, THREAD, TURN);
+            JsonNode declined = JSON.valueToTree(attempt.decline(frame));
+            assertEquals("decline", declined.at("/result/decision").asText());
+            attempt.observe(resolved(18));
+            var end = event("turn/completed");
+            end.withObject("/params").putObject("turn").put("id", TURN).put("status", "completed").putArray("items");
+            attempt.observe(end);
+            var report = attempt.report();
+            assertTrue(report.findings().contains(Finding.MALFORMED));
+            assertFalse(attempt.isCurrent(report));
+            assertFalse(report.chinese().contains("均已拒绝"));
+            assertFalse(report.toString().contains("private-"));
+        }
+    }
+
+    @Test
+    void nullOptionalFieldsStillRequireToolDenialForAnOrdinaryCommand() {
+        var frame = request("commandExecution", 19);
+        frame.withObject("/params").putNull("approvalId").putNull("networkApprovalContext");
+        reply(frame);
+        session.observe(resolved(19));
+        assertTrue(session.report().needsReview());
+        session.observe(completed("commandExecution", "declined"));
+        session.close();
+        assertTrue(session.isCurrent(session.report()));
+    }
+
+    @Test
     void commandRefusalIsSeparateFromCallbackResolutionAndDeclinedOutcome() throws Exception {
         var command = request("commandExecution", 4);
         command.withObject("/params").put("command", "private-command").put("reason", "private-reason");
@@ -168,6 +260,81 @@ class ApprovalSessionTest {
                 Finding.REUSED_ID, Finding.MALFORMED, Finding.WRONG_SCOPE, Finding.UNSUPPORTED)));
         assertThrows(IllegalArgumentException.class, () -> reply(original.put("id", 0.5)));
         assertTrue(session.report().closed());
+    }
+
+    @Test
+    void queuedAcknowledgementCannotSettleAnotherPapersIdenticallyNumberedRequest() {
+        var command = request("commandExecution", 1);
+        reply(command);
+        session.observe(resolved(1));
+        session.observe(completed("commandExecution", "declined"));
+        session.close();
+        var receipt = session.report();
+        assertTrue(session.isCurrent(receipt));
+        var anotherPaper = new ApprovalSession.Scope(UUID.randomUUID(), scope.registrationId(), scope.attemptId());
+        try (var other = new ApprovalSession(anotherPaper, THREAD, TURN)) {
+            other.decline(command);
+            other.observe(scope, resolved(1));
+            other.observe(anotherPaper, completed("commandExecution", "declined"));
+            assertFalse(other.report().entries().getFirst().resolved());
+            assertTrue(other.report().findings().contains(Finding.WRONG_SCOPE));
+            assertThrows(IllegalStateException.class,
+                    () -> other.recordIntent(receipt.entries().getFirst().target(), Intent.ALLOW_ONCE));
+            assertFalse(other.isCurrent(receipt));
+        }
+        var fresh = new ApprovalSession(scope, THREAD, TURN);
+        fresh.decline(command);
+        fresh.observe(resolved(1));
+        fresh.observe(completed("commandExecution", "declined"));
+        fresh.close();
+        assertFalse(fresh.isCurrent(receipt));
+    }
+
+    @Test
+    void earlierOutcomeAndExplicitOldTurnAcknowledgementCannotClearTheCurrentRequest() {
+        reply(request("fileChange", 13));
+        var oldResolution = resolved(13);
+        oldResolution.withObject("/params").put("turnId", "old-turn");
+        session.observe(oldResolution);
+        assertFalse(session.report().entries().getFirst().resolved());
+        var early = completed("fileChange", "declined");
+        early.withObject("/params").put("completedAtMs", 1234567890122L);
+        session.observe(early);
+        session.observe(resolved(13));
+        assertTrue(session.report().findings().contains(Finding.MALFORMED));
+        assertEquals(Outcome.PENDING, session.report().entries().getFirst().outcome());
+        session.close();
+        session.observe(completed("fileChange", "declined"));
+        assertEquals(Outcome.PENDING, session.report().entries().getFirst().outcome());
+    }
+
+    @Test
+    void lateContradictionInvalidatesCleanReceiptWithoutReopeningSession() {
+        reply(request("commandExecution", 4));
+        session.observe(resolved(4));
+        var target = session.report().entries().getFirst().target();
+        assertThrows(IllegalStateException.class, () -> session.recordIntent(target, Intent.ALLOW_FOR_SESSION));
+        session.observe(completed("commandExecution", "declined"));
+        var terminal = event("turn/completed");
+        var items = terminal.withObject("/params").putObject("turn").put("id", TURN)
+                .put("status", "completed").putArray("items");
+        session.observe(terminal);
+        var clean = session.report();
+        assertTrue(session.isCurrent(clean));
+        session.observe(completed("commandExecution", "declined"));
+        var wrongTurn = completed("commandExecution", "completed");
+        wrongTurn.withObject("/params").put("turnId", "unrelated");
+        session.observe(wrongTurn);
+        assertTrue(session.isCurrent(clean));
+        items.add(completed("commandExecution", "completed").at("/params/item"));
+        session.observe(terminal);
+        session.observe(completed("commandExecution", "declined"));
+        assertTrue(session.report().closed());
+        assertEquals(Outcome.CONFLICT, session.report().entries().getFirst().outcome());
+        assertTrue(session.report().findings().contains(Finding.CONFLICT));
+        assertTrue(session.report().findings().contains(Finding.AFTER_CLOSE));
+        assertFalse(session.isCurrent(clean));
+        assertFalse(session.isCurrent(session.report()));
     }
 
     @Test

@@ -112,6 +112,64 @@ class ResearchBudgetTest {
     }
 
     @Test
+    void resizingBelowOccupancyAndBackPreservesPermitsAndOtherCeilings() throws Exception {
+        budget.bind("paper", A);
+        budget.limit(PAPER, limits(3, 4, 10));
+        var first = budget.begin(request(A, "paper", 1));
+        var second = budget.begin(request(A, "paper", 2));
+        var third = budget.begin(request(A, "paper", 3));
+        clock.minute = 4;
+        budget.limitConcurrency(PAPER, 1);
+        assertEquals(3, budget.summary(PAPER).concurrent());
+        assertEquals(Duration.ofMinutes(6), first.remaining());
+        var next = request(A, "paper", 4);
+        denied(budget, next, Reason.CONCURRENCY, PAPER);
+        concurrently(30, i -> () -> {
+            if (i % 3 == 0) first.close();
+            else if (i % 3 == 1) first.finish(DONE);
+            else denied(budget, next, Reason.CONCURRENCY, PAPER);
+            return null;
+        });
+        assertEquals(2, budget.summary(PAPER).concurrent());
+        assertEquals(100, budget.summary(PAPER).inputTokens());
+        budget.limitConcurrency(PAPER, 2);
+        denied(budget, next, Reason.CONCURRENCY, PAPER);
+        assertThrows(IllegalArgumentException.class, () -> budget.limitConcurrency(PAPER, -1));
+        budget.limitConcurrency(PAPER, 3);
+        var fourth = budget.begin(next);
+        first.close();
+        assertFalse(first.finish(DONE));
+        assertEquals(3, budget.summary(PAPER).concurrent());
+        clock.minute = 6;
+        assertEquals(Duration.ofMinutes(4), fourth.remaining());
+        second.close();
+        denied(budget, request(A, "paper", 5), Reason.REQUESTS, PAPER);
+        third.close();
+        fourth.close();
+        assertEquals(0, budget.summary(PAPER).concurrent());
+        assertEquals(Duration.ofMinutes(6), budget.summary(PAPER).activeTime());
+    }
+
+    @Test
+    void attachingWorkspaceCeilingCountsActiveRegistrationsAndDoesNotPinRoomTime() throws Exception {
+        budget.bind("paper", A);
+        budget.bind("another", B);
+        var lab = Scope.workspace("lab");
+        var first = budget.begin(request(A, "paper", 1));
+        var second = budget.begin(request(B, "another", 2));
+        budget.limitConcurrency(lab, 1);
+        var next = request(A, "paper", 3);
+        denied(budget, next, Reason.CONCURRENCY, lab);
+        first.close();
+        denied(budget, next, Reason.CONCURRENCY, lab);
+        budget.limit(Scope.ROOM, limits(4, 100, 90));
+        assertEquals(Duration.ofMinutes(90), second.remaining());
+        second.close();
+        assertTrue(budget.begin(next).finish(DONE));
+        assertEquals(3, budget.summary(lab).requests());
+    }
+
+    @Test
     void overlappingAccountsShareWorkspaceLimitsAcrossRestart() throws Exception {
         var lab = Scope.workspace("lab");
         budget.limit(lab, limits(2, 3, 20));
@@ -180,6 +238,36 @@ class ResearchBudgetTest {
         assertEquals(0, restored.summary(PAPER).unresolved());
         assertEquals(100, restored.summary(PAPER).inputTokens());
         assertEquals(1, restored.summary(PAPER).requests());
+    }
+
+    @Test
+    void aClockResetAcrossRestartDoesNotGiveTheActiveWorkerFreeTime() throws Exception {
+        budget.bind("paper", A);
+        clock.minute = 60;
+        var first = budget.begin(request(A, "paper", 1));
+        clock.minute = 64;
+        first.finish(DONE);
+        var checkpoint = budget.checkpoint();
+        clock.minute = 0; // Clock corrected while the application was closed.
+        var restored = new ResearchBudget(ROOM, checkpoint, clock);
+        restored.bind("paper", A);
+        restored.limit(PAPER, limits(3, 10, 8));
+        clock.minute = 10; // Idle time before work resumes.
+        var second = restored.begin(request(A, "paper", 2));
+        assertEquals(Duration.ofMinutes(4), second.remaining());
+        clock.minute = 12;
+        assertEquals(Duration.ofMinutes(2), second.remaining());
+        var third = restored.begin(request(A, "paper", 3));
+        clock.minute = 13;
+        second.close();
+        clock.minute = 14;
+        assertEquals(Duration.ZERO, third.remaining());
+        third.finish(DONE);
+        var summary = restored.summary(PAPER);
+        assertEquals(Duration.ofMinutes(8), summary.activeTime());
+        assertEquals(1, summary.unresolved());
+        denied(restored, request(A, "paper", 4), Reason.TIME, PAPER);
+        assertEquals(summary, new ResearchBudget(ROOM, restored.checkpoint(), clock).summary(PAPER));
     }
 
     @Test

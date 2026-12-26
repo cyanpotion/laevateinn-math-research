@@ -170,6 +170,7 @@ public final class ResearchBudget {
     private static final Usage UNKNOWN = new Usage(Outcome.UNKNOWN, -1, -1);
     private final Clock clock;
     private Instant last = Instant.MIN;
+    private Instant sampled = Instant.MIN;
     private final Map<String, Owner> bindings = new HashMap<>();
     private final Map<Scope, Limits> limits = new HashMap<>();
     private final Map<Scope, Meter> meters = new HashMap<>();
@@ -235,6 +236,18 @@ public final class ResearchBudget {
     /** Update a ceiling without resetting history or killing running operations. */
     public synchronized void limit(Scope scope, Limits value) {
         limits.put(Objects.requireNonNull(scope), Objects.requireNonNull(value));
+    }
+
+    /**
+     * Change just the concurrency ceiling, even while workers are running. A reduction
+     * below current occupancy blocks new sends until enough existing permits settle.
+     * Unconfigured scopes still use the room's request and duration ceilings.
+     */
+    public synchronized void limitConcurrency(Scope scope, int concurrent) {
+        Limits current = limits.get(Objects.requireNonNull(scope));
+        limit(scope, current == null
+                ? new Limits(concurrent, Integer.MAX_VALUE, Duration.ofSeconds(Long.MAX_VALUE))
+                : new Limits(concurrent, current.requests, current.time));
     }
 
     /** Atomically admit a single send across all four scopes or fail without a reservation. */
@@ -395,9 +408,14 @@ public final class ResearchBudget {
 
     private Instant now() {
         Instant current = clock.instant();
-        if (current.isAfter(last)) {
-            last = current;
+        // Restored receipts may end after a corrected system clock. Keep the recorded
+        // intervals ordered, but charge new work immediately, even before the clock catches up.
+        if (running.isEmpty()) {
+            if (current.isAfter(last)) last = current;
+        } else if (current.isAfter(sampled)) {
+            last = last.plus(Duration.between(sampled, current));
         }
+        sampled = current;
         return last;
     }
 
