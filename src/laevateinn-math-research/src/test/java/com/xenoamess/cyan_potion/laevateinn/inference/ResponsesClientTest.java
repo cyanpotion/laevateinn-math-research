@@ -37,7 +37,7 @@ class ResponsesClientTest {
             {"type":"function_call","namespace":"research","name":"read_document",
              "call_id":"call_1","arguments":"{\\"id\\":\\"lemma\\"}","status":"completed"}""";
     private static final String MESSAGE = """
-            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"已完成"}]}""";
+            {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"已完成"}]}""";
     private static final String SEARCH = """
             {"type":"web_search_call","status":"completed","action":{"type":"search","query":"question"}}""";
     private static final String TOKEN = "fake-oauth";
@@ -81,7 +81,7 @@ class ResponsesClientTest {
     }
 
     private static String completed(String output) {
-        return "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fake\",\"output\":["
+        return "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fake\",\"status\":\"completed\",\"output\":["
                 + output.replace("\n", "") + "],\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n";
     }
 

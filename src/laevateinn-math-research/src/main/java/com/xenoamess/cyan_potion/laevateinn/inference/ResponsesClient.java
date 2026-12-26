@@ -244,8 +244,9 @@ public final class ResponsesClient implements AutoCloseable {
                         pending.add(read);
                     }
                     case "message" -> {
-                        if (!"completed".equals(item.path("status").asText("completed"))
-                                || !"assistant".equals(item.path("role").asText("assistant"))) {
+                        if (!"completed".equals(item.path("status").textValue()) || item.hasNonNull("error")
+                                || !"assistant".equals(item.path("role").textValue())
+                                || !item.path("content").isArray()) {
                             throw new Failure(Kind.INCOMPLETE, "invalid_message");
                         }
                         for (JsonNode part : item.path("content")) {
@@ -262,13 +263,16 @@ public final class ResponsesClient implements AutoCloseable {
                         if (search == Search.DISABLED) {
                             throw new Failure(Kind.TOOL, "web_search_disabled");
                         }
-                        if (search == Search.REQUIRED && (!"completed".equals(item.path("status").asText())
-                                || item.hasNonNull("error"))) {
+                        if (!"completed".equals(item.path("status").textValue()) || item.hasNonNull("error")) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
                         searched = true;
                     }
-                    case "reasoning" -> { /* Preserve the encrypted item for stateless continuations. */ }
+                    case "reasoning" -> {
+                        if (item.has("status") && !"completed".equals(item.path("status").textValue())) {
+                            throw new Failure(Kind.INCOMPLETE, "incomplete_reasoning");
+                        }
+                    }
                     default -> throw new Failure(Kind.UNSUPPORTED, "unknown_output_item");
                 }
             }
@@ -279,16 +283,16 @@ public final class ResponsesClient implements AutoCloseable {
                 if (text.toString().isBlank()) {
                     throw new Failure(Kind.INCOMPLETE, "no_answer");
                 }
-                return new Result(text.toString(), response.path("id").asText(""), round, in, out, reads);
+                Result result = new Result(text.toString(), response.path("id").asText(""), round, in, out, reads);
+                transport.checkActive();
+                return result;
             }
             if (round >= maxRequests) {
                 throw new Failure(Kind.BUDGET, "request_budget");
             }
             response.path("output").forEach(input::add);
             for (Read read : pending) {
-                if (Thread.interrupted()) {
-                    throw new InterruptedException();
-                }
+                transport.checkActive();
                 onDocumentRead.accept(read.id());
                 reads.add(read.id());
                 input.addObject().put("type", "function_call_output").put("call_id", read.callId())
@@ -320,7 +324,7 @@ public final class ResponsesClient implements AutoCloseable {
         String callId = item.path("call_id").textValue();
         if (!"research".equals(item.path("namespace").asText())
                 || !"read_document".equals(item.path("name").asText())
-                || !"completed".equals(item.path("status").asText("completed"))
+                || item.has("status") && !"completed".equals(item.path("status").textValue())
                 || callId == null || callId.isBlank() || !calls.add(callId)) {
             throw new Failure(Kind.TOOL, "invalid_call");
         }

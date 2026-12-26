@@ -27,6 +27,7 @@ final class ResponseTransport implements AutoCloseable {
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20))
             .followRedirects(HttpClient.Redirect.NEVER).build();
     private final URI base;
+    private volatile boolean closed;
 
     ResponseTransport(URI base) {
         this.base = base;
@@ -57,10 +58,17 @@ final class ResponseTransport implements AutoCloseable {
         JsonNode read(InputStream stream, Receipt receipt) throws IOException, InterruptedException;
     }
 
-    private JsonNode exchange(HttpRequest request, Decoder decoder) throws IOException, InterruptedException {
+    void checkActive() throws InterruptedException, Failure {
         if (Thread.interrupted()) {
             throw new InterruptedException();
         }
+        if (closed) {
+            throw new Failure(Kind.INTERRUPTED, "client_closed");
+        }
+    }
+
+    private JsonNode exchange(HttpRequest request, Decoder decoder) throws IOException, InterruptedException {
+        checkActive();
         var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), 64L << 20);
         HttpResponse<InputStream> response = client.send(request, handler);
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
@@ -76,7 +84,9 @@ final class ResponseTransport implements AutoCloseable {
                 String shape = error.has("detail") ? "detail" : error.has("error") ? "error" : "other";
                 throw receipt.serviceFailure(error, shape);
             }
-            return decoder.read(body, receipt);
+            JsonNode result = decoder.read(body, receipt);
+            checkActive();
+            return result;
         } catch (Failure ex) {
             throw ex;
         } catch (JsonProcessingException ex) {
@@ -89,51 +99,87 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
-    private static JsonNode readStream(InputStream body, Receipt receipt, Consumer<String> delta)
+    private JsonNode readStream(InputStream body, Receipt receipt, Consumer<String> delta)
             throws IOException, InterruptedException {
         BufferedReader lines = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder()));
         StringBuilder data = new StringBuilder();
         String eventType = "";
+        // Deltas are previews. Hold the candidate answer and tool calls until a clean EOF.
+        JsonNode completed = null;
+        boolean done = false;
+        long sequence = -1;
         for (String line; (line = lines.readLine()) != null; ) {
-            if (Thread.interrupted()) {
-                throw new InterruptedException();
-            }
+            checkActive();
             if (line.startsWith("event:")) {
                 eventType = line.substring(6).strip();
             } else if (line.startsWith("data:")) {
                 data.append(line.substring(5)).append('\n');
             } else if (line.isEmpty()) {
-                if (!data.isEmpty()) {
-                    String payload = data.toString();
-                    if ("[DONE]".equals(payload.strip())) {
-                        break;
-                    }
-                    JsonNode event = JSON.readTree(payload);
-                    String type = event.path("type").asText(eventType);
-                    JsonNode response = event.path("response");
-                    if (response.hasNonNull("error") || event.hasNonNull("error")) {
-                        throw receipt.serviceFailure(response.hasNonNull("error") ? response : event, type);
-                    }
-                    switch (type) {
-                        case "response.output_text.delta" -> delta.accept(event.path("delta").asText(""));
-                        case "error", "response.failed" -> throw receipt.serviceFailure(event, type);
-                        case "response.incomplete" -> throw receipt.failure(Kind.INCOMPLETE,
-                                response.path("incomplete_details").path("reason").asText("incomplete"));
-                        case "response.completed" -> {
-                            if (!"completed".equals(response.path("status").asText("completed"))
-                                    || !response.path("output").isArray()) {
-                                throw receipt.failure(Kind.INCOMPLETE, "invalid_completion");
-                            }
-                            return response;
-                        }
-                        default -> { /* Intermediate items, including tool proposals, have no side effects. */ }
-                    }
-                }
+                String declared = eventType;
                 eventType = "";
+                if (data.isEmpty()) {
+                    if (!declared.isEmpty()) {
+                        throw receipt.failure(Kind.INTERRUPTED, "missing_event_data");
+                    }
+                    continue;
+                }
+                String payload = data.toString();
                 data.setLength(0);
+                if ("[DONE]".equals(payload.strip()) && !done) {
+                    done = true;
+                    continue;
+                }
+                JsonNode event = JSON.readTree(payload);
+                String type = event.path("type").asText(declared);
+                JsonNode response = event.path("response");
+                if (response.hasNonNull("error") || event.hasNonNull("error")) {
+                    throw receipt.serviceFailure(response.hasNonNull("error") ? response : event, type);
+                }
+                if ("error".equals(type) || "response.error".equals(type) || "response.failed".equals(type)) {
+                    throw receipt.serviceFailure(event, type);
+                }
+                if (done || completed != null || !event.isObject() || type.isBlank()
+                        || !declared.isEmpty() && !declared.equals(type)) {
+                    throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
+                }
+                JsonNode number = event.path("sequence_number");
+                if (sequence >= 0 || !number.isMissingNode()) {
+                    if (!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue() < 0
+                            || sequence >= 0 && number.longValue() != sequence + 1) {
+                        throw receipt.failure(Kind.INTERRUPTED, "sequence_gap");
+                    }
+                    sequence = number.longValue();
+                }
+                switch (type) {
+                    case "response.output_text.delta" -> delta.accept(event.path("delta").asText(""));
+                    case "response.incomplete", "response.cancelled", "response.canceled" ->
+                            throw receipt.failure(Kind.INCOMPLETE,
+                                    response.path("incomplete_details").path("reason").asText("incomplete"));
+                    case "response.web_search_call.failed", "response.web_search_call.incomplete",
+                            "response.web_search_call.cancelled", "response.web_search_call.canceled" ->
+                            throw receipt.failure(Kind.INCOMPLETE, "web_search_unverified");
+                    case "response.output_item.done" -> {
+                        JsonNode item = event.path("item");
+                        if (item.hasNonNull("error") || item.has("status")
+                                && !"completed".equals(item.path("status").textValue())) {
+                            throw receipt.failure(Kind.INCOMPLETE, "incomplete_output_item");
+                        }
+                    }
+                    case "response.completed" -> {
+                        if (!"completed".equals(response.path("status").textValue())
+                                || response.hasNonNull("incomplete_details") || !response.path("output").isArray()) {
+                            throw receipt.failure(Kind.INCOMPLETE, "invalid_completion");
+                        }
+                        completed = response;
+                    }
+                    default -> { /* Intermediate items, including tool proposals, have no side effects. */ }
+                }
             }
         }
-        throw receipt.failure(Kind.INTERRUPTED, "missing_completion");
+        if (completed == null || !data.isEmpty() || !eventType.isEmpty()) {
+            throw receipt.failure(Kind.INTERRUPTED, "missing_completion");
+        }
+        return completed;
     }
 
     private record Receipt(int status, String requestId, String retryAfter) {
@@ -168,6 +214,7 @@ final class ResponseTransport implements AutoCloseable {
 
     @Override
     public void close() {
+        closed = true;
         client.shutdownNow();
     }
 }
