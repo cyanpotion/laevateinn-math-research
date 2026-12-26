@@ -1,0 +1,192 @@
+package com.xenoamess.cyan_potion.laevateinn.codex;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class CodexAppServerTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void launchesWithDedicatedDirectoriesAndNoShellSecrets(@TempDir Path root) throws IOException {
+        Path exe = Files.createFile(root.resolve("codex.exe"));
+        assertTrue(exe.toFile().setExecutable(true));
+        var builder = CodexProcess.prepare(exe, root, "sample-token");
+        assertFalse(builder.command().toString().contains("sample-token"));
+        assertTrue(builder.command().containsAll(List.of("stdio://", "shell_environment_policy.inherit='none'",
+                "features.shell_tool=false", "features.code_mode=false", "sandbox_mode='read-only'")));
+        var env = builder.environment();
+        assertFalse(env.containsKey("PATH"));
+        assertFalse(env.containsKey("OPENAI_API_KEY"));
+        assertEquals("sample-token", env.get("ACCESS_TOKEN"));
+        assertEquals(root.toRealPath().resolve("codex-home"), Path.of(env.get("CODEX_HOME")));
+        assertEquals(root.toRealPath().resolve("work"), builder.directory().toPath());
+        Files.createFile(builder.directory().toPath().resolve("untrusted.txt"));
+        assertThrows(IOException.class, () -> CodexProcess.prepare(exe, root, "sample-token"));
+        Files.delete(builder.directory().toPath().resolve("untrusted.txt"));
+        Files.createFile(Path.of(env.get("CODEX_HOME"), "config.toml"));
+        assertThrows(IOException.class, () -> CodexProcess.prepare(exe, root, "sample-token"));
+        assertThrows(IOException.class, () -> CodexProcess.verify(JSON.createObjectNode()));
+    }
+
+    @Test
+    void steersFiltersOtherTurnsAndDeniesRequestsDuringStreaming(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+            wire.thread(root, "readOnly");
+            assertEquals("T", server.startThread("chosen"));
+            assertEquals("thread/start", wire.sent(0).path("method").asText());
+            wire.send("""
+                    {"method":"item/commandExecution/requestApproval","id":"cmd"}
+                    {"method":"item/fileChange/requestApproval","id":8}
+                    {"method":"item/permissions/requestApproval","id":9}
+                    {"method":"unknown/action","id":10}
+                    {"id":2,"result":{"turn":{"id":"A"}}}
+                    """);
+            assertEquals("A", server.startTurn("Read this", "xhigh"));
+            assertEquals("decline", wire.reply("cmd").at("/result/decision").asText());
+            assertEquals("decline", wire.reply("8").at("/result/decision").asText());
+            assertEquals("{}", wire.reply("9").at("/result/permissions").toString());
+            assertEquals(-32601, wire.reply("10").at("/error/code").asInt());
+            wire.send("""
+                    {"method":"item/agentMessage/delta","params":{"threadId":"other","turnId":"A","delta":"private"}}
+                    {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"old","status":"completed"}}}
+                    {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"草稿"}}
+                    {"id":3,"result":{"turnId":"A"}}
+                    {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","text":"终稿"}}}
+                    {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed"}}}
+                    """);
+            server.steer("Follow up");
+            assertEquals("A", wire.sent(6).at("/params/expectedTurnId").asText());
+            var preview = new StringBuilder();
+            var result = server.awaitCompletion(Duration.ofSeconds(2), preview::append);
+            assertTrue(result.successful());
+            assertEquals("草稿", preview.toString());
+            assertEquals("终稿", result.text());
+            assertThrows(IllegalStateException.class, server::interrupt);
+        }
+    }
+
+    @Test
+    void resumesAndNeverPromotesInterruptedOrFailedText(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+            wire.thread(root, "readOnly");
+            assertEquals("T", server.resumeThread("T", "chosen"));
+            assertEquals("thread/resume", wire.sent(0).get("method").asText());
+            wire.send("""
+                    {"id":2,"result":{"turn":{"id":"A"}}}
+                    {"id":3,"result":{}}
+                    {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"unfinished"}}
+                    {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"interrupted"}}}
+                    """);
+            server.startTurn("Task", "high");
+            server.interrupt();
+            assertEquals("turn/interrupt", wire.sent(2).get("method").asText());
+            assertEquals("A", wire.sent(2).at("/params/turnId").asText());
+            var interrupted = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+            assertFalse(interrupted.successful());
+            assertEquals("", interrupted.text());
+            wire.send("""
+                    {"id":4,"result":{"turn":{"id":"B"}}}
+                    {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"B","delta":"half"}}
+                    {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"B","status":"failed"}}}
+                    """);
+            server.startTurn("Retry", "medium");
+            var failed = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+            assertFalse(failed.successful());
+            assertEquals("", failed.text());
+        }
+    }
+
+    @Test
+    void rejectsWeakerSandboxAndNeverPrintsServerErrors(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+            wire.send("""
+                    {"id":1,"error":{"code":-32600,"message":"sensitive detail"}}
+                    """);
+            var error = assertThrows(IOException.class, () -> server.startThread("chosen"));
+            assertFalse(error.getMessage().contains("sensitive detail"));
+        }
+        var unsafe = new FakeProcess();
+        try (var server = new CodexAppServer(new CodexStdio(unsafe), root)) {
+            unsafe.thread(root, "workspaceWrite");
+            assertThrows(IOException.class, () -> server.startThread("chosen"));
+            assertFalse(unsafe.isAlive());
+        }
+    }
+
+    private static final class FakeProcess extends Process {
+        private final PipedInputStream input = new PipedInputStream(16384);
+        private final PipedOutputStream messages = new PipedOutputStream(input);
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        private final AtomicBoolean alive = new AtomicBoolean(true);
+
+        FakeProcess() throws IOException {
+        }
+
+        void send(String frames) throws IOException {
+            messages.write(frames.getBytes(StandardCharsets.UTF_8));
+            messages.flush();
+        }
+
+        void thread(Path root, String mode) throws IOException {
+            send(JSON.writeValueAsString(Map.of("id", 1, "result", Map.of(
+                    "thread", Map.of("id", "T"), "model", "chosen", "modelProvider", CodexProcess.PROVIDER,
+                    "cwd", root.toString(), "approvalPolicy", "never", "sandbox", Map.of("type", mode)))) + "\n");
+        }
+
+        JsonNode sent(int index) throws IOException {
+            return JSON.readTree(output.toString(StandardCharsets.UTF_8).lines().toList().get(index));
+        }
+
+        JsonNode reply(String id) throws IOException {
+            for (String line : output.toString(StandardCharsets.UTF_8).lines().toList()) {
+                JsonNode frame = JSON.readTree(line);
+                if (!frame.has("method") && id.equals(frame.path("id").asText())) {
+                    return frame;
+                }
+            }
+            throw new AssertionError("Missing reply " + id);
+        }
+
+        @Override public InputStream getInputStream() { return input; }
+        @Override public OutputStream getOutputStream() { return output; }
+        @Override public InputStream getErrorStream() { return InputStream.nullInputStream(); }
+        @Override public boolean isAlive() { return alive.get(); }
+        @Override public int waitFor() { return 0; }
+        @Override public int exitValue() { return 0; }
+
+        @Override
+        public void destroy() {
+            if (alive.getAndSet(false)) {
+                try {
+                    messages.close();
+                } catch (IOException error) {
+                    throw new AssertionError(error);
+                }
+            }
+        }
+    }
+}

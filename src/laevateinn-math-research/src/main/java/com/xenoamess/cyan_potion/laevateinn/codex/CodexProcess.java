@@ -1,0 +1,119 @@
+package com.xenoamess.cyan_potion.laevateinn.codex;
+
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/** Launches the native app-server directly. Never source a login shell or a user's Codex profile. */
+final class CodexProcess {
+    static final String PROVIDER = "openai_chatgpt_plan";
+    private static final String API = "https://api.openai.com/v1";
+    private static final List<String> DISABLED = List.of(
+            "shell_tool", "unified_exec", "shell_snapshot", "shell_snapshot_v2", "code_mode",
+            "js_repl", "apply_patch_freeform", "view_image", "web_search", "apps", "plugins", "hooks",
+            "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "memories", "image_generation",
+            "remote_control", "remote_plugin", "skill_mcp_dependency_install");
+
+    private CodexProcess() {
+    }
+
+    static ProcessBuilder prepare(Path executable, Path root, String token) throws IOException {
+        if (!executable.isAbsolute() || !Files.isRegularFile(executable) || !Files.isExecutable(executable)
+                || !executable.getFileName().toString().matches("(?i)codex(\\.exe)?")) {
+            throw new IOException("An absolute path to the native Codex executable is required");
+        }
+        if (token == null || token.isBlank() || token.chars().anyMatch(c -> c <= 32 || c >= 127)) {
+            throw new IllegalArgumentException("Invalid Codex access token");
+        }
+        Path state = Files.createDirectories(root).toRealPath();
+        Path home = directory(state, "codex-home");
+        for (String entry : List.of("config.toml", "auth.json", "AGENTS.md", "AGENTS.override.md", "hooks.json")) {
+            if (Files.exists(home.resolve(entry), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("Refusing a preconfigured Codex home");
+            }
+        }
+        Path work = directory(state, "work");
+        try (var files = Files.list(work)) {
+            if (files.findAny().isPresent()) {
+                throw new IOException("Codex working directory must be empty");
+            }
+        }
+        var command = new ArrayList<>(List.of(executable.toString(), "app-server", "--listen", "stdio://",
+                "--strict-config"));
+        String provider = "model_providers." + PROVIDER + ".";
+        // Single-quoted TOML strings survive ProcessBuilder's Windows argument quoting.
+        for (String setting : List.of("model_provider='" + PROVIDER + "'",
+                provider + "name='ChatGPT plan'", provider + "base_url='" + API + "'",
+                provider + "env_key='ACCESS_TOKEN'", provider + "wire_api='responses'",
+                provider + "requires_openai_auth=false", provider + "supports_websockets=false",
+                "cli_auth_credentials_store='ephemeral'", "mcp_oauth_credentials_store='file'",
+                "shell_environment_policy.inherit='none'", "shell_environment_policy.exclude=['*']",
+                "sandbox_mode='read-only'", "approval_policy='never'", "web_search='disabled'",
+                "allow_login_shell=false", "include_environment_context=false", "project_doc_max_bytes=0",
+                "check_for_update_on_startup=false", "feedback.enabled=false", "analytics.enabled=false",
+                "mcp_servers={}")) {
+            command.addAll(List.of("-c", setting));
+        }
+        for (String feature : DISABLED) {
+            command.addAll(List.of("-c", "features." + feature + "=false"));
+        }
+        var builder = new ProcessBuilder(command).directory(work.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        Map<String, String> env = builder.environment();
+        String systemRoot = env.get("SystemRoot");
+        env.clear();
+        if (systemRoot != null) {
+            env.put("SystemRoot", systemRoot);
+        }
+        env.put("CODEX_HOME", home.toString());
+        env.put("ACCESS_TOKEN", token);
+        String profile = directory(state, "profile").toString();
+        String tmp = directory(state, "tmp").toString();
+        for (String key : List.of("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")) {
+            env.put(key, profile);
+        }
+        for (String key : List.of("TEMP", "TMP", "TMPDIR")) {
+            env.put(key, tmp);
+        }
+        return builder;
+    }
+
+    private static Path directory(Path root, String name) throws IOException {
+        Path path = Files.createDirectories(root.resolve(name));
+        if (!path.toRealPath().equals(path)) {
+            throw new IOException("Refusing redirected Codex directory");
+        }
+        return path;
+    }
+
+    /** Check the effective configuration before permitting a thread, including after a CLI upgrade. */
+    static void verify(JsonNode config) throws IOException {
+        JsonNode provider = config.path("model_providers").path(PROVIDER);
+        JsonNode shell = config.path("shell_environment_policy");
+        if (!PROVIDER.equals(config.path("model_provider").textValue())
+                || !API.equals(provider.path("base_url").textValue())
+                || !"ACCESS_TOKEN".equals(provider.path("env_key").textValue())
+                || !"responses".equals(provider.path("wire_api").textValue())
+                || !isFalse(provider.path("requires_openai_auth")) || !isFalse(provider.path("supports_websockets"))
+                || !"ephemeral".equals(config.path("cli_auth_credentials_store").textValue())
+                || !"none".equals(shell.path("inherit").textValue()) || !shell.path("set").isEmpty()
+                || !"*".equals(shell.path("exclude").path(0).textValue())
+                || !"read-only".equals(config.path("sandbox_mode").textValue())
+                || !"never".equals(config.path("approval_policy").textValue())
+                || !"disabled".equals(config.path("web_search").textValue())
+                || !isFalse(config.path("allow_login_shell")) || !config.path("mcp_servers").isObject()
+                || !config.path("mcp_servers").isEmpty() || !config.path("plugins").isEmpty()
+                || !config.path("hooks").isEmpty() || !config.path("notify").isEmpty()
+                || DISABLED.stream().anyMatch(key -> !isFalse(config.path("features").path(key)))) {
+            throw new IOException("Codex did not confirm the required isolated configuration");
+        }
+    }
+
+    private static boolean isFalse(JsonNode node) {
+        return node.isBoolean() && !node.booleanValue();
+    }
+}
