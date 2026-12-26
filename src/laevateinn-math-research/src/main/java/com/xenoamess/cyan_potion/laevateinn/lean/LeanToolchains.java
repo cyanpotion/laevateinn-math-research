@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -22,10 +23,11 @@ import java.util.Optional;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
-/** Resolves Lean preferences and pins individual papers without changing Elan or running tools. */
+/** Resolves Lean preferences and pins individual papers without changing Elan or running Lean. */
 public final class LeanToolchains {
     private static final String ORIGIN = "leanprover/lean4:";
     private static final String VERSION = "v4\\.(?:0|[1-9]\\d{0,7})\\.(?:0|[1-9]\\d{0,7})";
@@ -41,8 +43,9 @@ public final class LeanToolchains {
     public record Selection(String version, String localRoot) {
         public Selection {
             version = normalize(version);
-            if (!localRoot.isEmpty() && (!Path.of(localRoot).isAbsolute() || version.equals("stable"))) {
-                throw new IllegalArgumentException("本机工具链需指定绝对路径和确切版本");
+            if (localRoot == null || !localRoot.isEmpty() && (version.equals("stable")
+                    || !Path.of(localRoot).isAbsolute() || localRoot.startsWith("\\\\") || localRoot.startsWith("//"))) {
+                throw new IllegalArgumentException("本机工具链需指定本地绝对路径和确切版本");
             }
         }
 
@@ -64,10 +67,12 @@ public final class LeanToolchains {
 
     /** The directory containing bin is private machine configuration, separate from the paper lock. */
     public static Selection local(String version, Path root) {
-        return new Selection(version, root.toAbsolutePath().normalize().toString());
+        if (root == null || !root.isAbsolute()) throw new IllegalArgumentException("请指定本机工具链绝对路径");
+        return new Selection(version, root.normalize().toString());
     }
 
     private static String normalize(String input) {
+        if (input == null) throw new IllegalArgumentException("请指定 Lean 版本");
         String tag = input.strip();
         if (tag.startsWith(ORIGIN)) {
             tag = tag.substring(ORIGIN.length());
@@ -190,9 +195,32 @@ public final class LeanToolchains {
         return readLock(paperRoot).or(() -> resolve(paperOverride == null ? global : paperOverride, catalog));
     }
 
+    /**
+     * Fix a previously unresolved choice in the paper's Git history. Return the existing pin when
+     * present, irrespective of the current global default. A concurrent creation must not be replaced.
+     */
+    public static String pinPending(PaperStore store, String paperId, Selection choice, Catalog catalog)
+            throws IOException {
+        var existing = readLock(store.open(paperId).directory());
+        if (existing.isPresent()) return existing.get();
+        String pin = resolve(choice, catalog).orElseThrow(() ->
+                new IOException("请先联网核对最新正式版，或为本篇选择确切的 Lean 版本"));
+        store.saveEvidence(paperId, "lean/lean-toolchain", Optional.empty(), (pin + "\n").getBytes(UTF_8));
+        return pin;
+    }
+
     /** Reads the paper's exact pin. Floating channels and unsafe imports require manual review. */
     public static Optional<String> readLock(Path paperRoot) throws IOException {
-        return readPin(paperRoot.resolve("lean"));
+        Path root = paperRoot.toAbsolutePath().normalize();
+        // An unopened paper can be missing, but its existing parent must not redirect its first pin.
+        Path existing = root;
+        while (existing.getParent() != null && Files.notExists(existing, NOFOLLOW_LINKS)) {
+            existing = existing.getParent();
+        }
+        if (!Files.isDirectory(existing, NOFOLLOW_LINKS) || !existing.toRealPath().equals(existing)) {
+            throw new IOException("无法安全读取论文目录中的 Lean 版本");
+        }
+        return readPin(root.resolve("lean"));
     }
 
     static Optional<String> readPin(Path directory) throws IOException {
@@ -208,11 +236,13 @@ public final class LeanToolchains {
         if (Files.notExists(file, NOFOLLOW_LINKS)) {
             return Optional.empty();
         }
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 256) {
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) {
             throw new IOException("无效的 lean-toolchain 文件");
         }
-        try {
-            return Optional.of(exact(Files.readString(file)));
+        try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
+            byte[] bytes = input.readNBytes(257);
+            if (bytes.length > 256) throw new IOException("无效的 lean-toolchain 文件");
+            return Optional.of(exact(new String(bytes, UTF_8)));
         } catch (IllegalArgumentException e) {
             throw new IOException("请先核实 lean-toolchain 中的确切版本", e);
         }
@@ -228,7 +258,7 @@ public final class LeanToolchains {
             }
             throw new FileAlreadyExistsException("本篇已有版本锁，请在副本中核验升级");
         }
-        Path directory = Files.createDirectories(paperRoot.resolve("lean"));
+        Path directory = Files.createDirectories(paperRoot.toAbsolutePath().normalize().resolve("lean"));
         Files.writeString(directory.resolve("lean-toolchain"), pin + "\n", CREATE_NEW);
     }
 
