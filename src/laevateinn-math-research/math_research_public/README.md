@@ -8,6 +8,8 @@
 | 研究、审阅 | [研究协议](docs/research/ITERATION_PROTOCOL.md) · [评分说明](docs/research/REVIEW_RUBRIC.md) · [量表](docs/research/RESEARCH_REVIEW_V2.json) |
 | 验证、引用 | [本机形式化](docs/research/PALOMAR_RELEASE_GUIDE.md) · [自动修订和只读复核](docs/research/REFERENCE_AUDIT_PROMPT.md) · [空白核验表](docs/research/REFERENCE_AUDIT_TEMPLATE.md) |
 
+生成复现包时按 `optional.reproduction` 读取[目录、资源与复现要求](docs/research/Research_Storage.md)和相关检查表。按实际受检版本记录结果。
+
 启用发表后追踪时按 `optional.publication_watch` 读取[文献跟踪要求](docs/research/LITERATURE_MONITORING.md)，另行记录范围和周期。
 
 投稿和修回按需加载 `optional.journal_delivery`，读取目标期刊的当期指南和作者提供的实际记录。返修按改动范围复用第 3 至 6 步的检查，交付前对本版全文及附件执行[全量核验](docs/research/REFERENCE_AUDIT.md)。仅作者决定并实际递交。

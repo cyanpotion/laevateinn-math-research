@@ -57,6 +57,13 @@
     ]
   },
   "optional": {
+    "reproduction": [
+      "docs/research/Research_Storage.md",
+      "docs/research/ITERATION_PROTOCOL.md",
+      "docs/research/PALOMAR_RELEASE_GUIDE.md",
+      "docs/research/REFERENCE_AUDIT.md",
+      "docs/paper_lessons_learned/paper_checklist.md"
+    ],
     "publication_watch": [
       "docs/research/LITERATURE_MONITORING.md",
       "docs/research/REFERENCE_AUDIT.md",
