@@ -1,0 +1,428 @@
+package com.xenoamess.cyan_potion.laevateinn.journal;
+
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Timeline;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Type;
+
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.nio.file.Path;
+import java.text.Normalizer;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Step two, using reviewed local evidence. Supply routes in descending scholarly fit order.
+ * The caller verifies what the linked pages say and when the checks expire. This class never
+ * fetches a page, submits a manuscript, authorizes a payment or attests a model's assertions.
+ */
+public final class JournalPlanner {
+    /** The three editorial positions in the comparison. */
+    public enum Tier { STRETCH, MAIN, BACKUP }
+    /** Policies must be looked up independently even for activities the game never performs. */
+    public enum Use {
+        RESEARCH("AI 辅助研究"), WRITING("AI 辅助写作"), DISCLOSURE("AI 披露"),
+        AUTHORSHIP("AI 署名"), AUTOMATIC_SUBMISSION("自动代投");
+
+        private final String label;
+
+        Use(String label) { this.label = label; }
+    }
+    /** UNKNOWN indicates a documented but inconclusive search. */
+    public enum Rule { PERMITTED, PROHIBITED, REQUIRED, UNKNOWN }
+    /** A known zero is distinct from an unreported limit or wait. */
+    public enum Applicability { APPLIES, DOES_NOT_APPLY, UNKNOWN }
+    /** No preference grants permission to pay. */
+    public enum Preference { FREE_ONLY, PREFER_FREE, CAP, UNRESTRICTED }
+
+    /** Checked source or negative search record, including the relevant clause and its scope. */
+    public record Source(URI link, String finding, LocalDate checked, LocalDate validThrough) {
+        public Source {
+            if (link.getHost() == null || link.getUserInfo() != null
+                    || !Set.of("https", "http").contains(link.getScheme())
+                    || validThrough.isBefore(checked)) throw new IllegalArgumentException("无效的选刊来源");
+            requireText(finding);
+        }
+
+        boolean current(LocalDate today) {
+            return !checked.isAfter(today) && !validThrough.isBefore(today);
+        }
+    }
+
+    /** Include both print and electronic ISSN when known. */
+    public record Journal(String name, Set<String> aliases, Set<String> issns) {
+        public Journal {
+            normalize(name);
+            aliases = Set.copyOf(aliases);
+            aliases.forEach(JournalPlanner::normalize);
+            issns = Set.copyOf(issns);
+            for (String issn : issns) {
+                if (!normalize(issn).matches("[0-9]{7}[0-9x]")) throw new IllegalArgumentException("ISSN 格式错误");
+            }
+        }
+
+        Set<String> keys() {
+            var keys = new HashSet<String>();
+            keys.add("name/" + normalize(name));
+            aliases.forEach(alias -> keys.add("name/" + normalize(alias)));
+            issns.forEach(issn -> keys.add("issn/" + normalize(issn)));
+            return keys;
+        }
+
+        boolean matches(Journal other) {
+            return !java.util.Collections.disjoint(keys(), other.keys());
+        }
+    }
+
+    /** Stable route ID, for example conventional and open routes at one journal have distinct IDs. */
+    public record Target(Journal journal, String routeId) {
+        public Target {
+            Objects.requireNonNull(journal);
+            requireText(routeId);
+        }
+    }
+
+    /** Division system, subject and version must describe the actual comparison being made. */
+    public record Ranking(String system, String subject, String edition, String division, Source source) {
+        public Ranking {
+            requireText(system, subject, edition, division);
+            Objects.requireNonNull(source);
+        }
+    }
+
+    /** One policy clause as it applies to this particular manuscript. */
+    public record Clause(Rule rule, Source source) {
+        public Clause {
+            Objects.requireNonNull(rule);
+            Objects.requireNonNull(source);
+        }
+    }
+
+    /**
+     * Null waiting limit or cooldown means the search did not establish a number.
+     * The event is the publication's actual trigger, not the date of the recommendation.
+     */
+    public record Limits(Integer waiting, Source waitingSource, Integer cooldownDays, String trigger,
+                         Applicability applies, LocalDate event, Source cooldownSource) {
+        public Limits {
+            if (waiting != null && waiting < 0 || cooldownDays != null && cooldownDays < 0)
+                throw new IllegalArgumentException("名额和冷却期不能为负");
+            requireText(trigger);
+            Objects.requireNonNull(applies);
+            Objects.requireNonNull(waitingSource);
+            Objects.requireNonNull(cooldownSource);
+        }
+    }
+
+    /** Upper bound of mandatory new author charges after confirmed waivers. Null means unknown. */
+    public record Price(boolean openAccess, BigDecimal maximum, String currency, Source source) {
+        public Price {
+            if (maximum != null && maximum.signum() < 0) throw new IllegalArgumentException("费用不能为负");
+            if (maximum != null) requireText(currency);
+            Objects.requireNonNull(source);
+        }
+
+        boolean free() {
+            return maximum != null && maximum.signum() == 0;
+        }
+    }
+
+    /** Prior nonrefundable charges use the same currency as the cap. */
+    public record Budget(Preference preference, boolean needOpen, BigDecimal paid, BigDecimal cap, String currency) {
+        public Budget {
+            Objects.requireNonNull(preference);
+            if (paid.signum() < 0 || cap != null && cap.signum() < 0) throw new IllegalArgumentException("预算不能为负");
+            if (preference == Preference.CAP) {
+                Objects.requireNonNull(cap);
+                requireText(currency);
+            }
+        }
+
+        /** Default ordering when the author has no additional requirements. */
+        public static Budget standard() {
+            return new Budget(Preference.PREFER_FREE, false, BigDecimal.ZERO, null, null);
+        }
+    }
+
+    /** Only a supported, manuscript-specific range is eligible. Journal-wide rates stay separate. */
+    public record Forecast(String paperId, String revision, Target target, int low, int high,
+                           Source basis, String uncertainty) {
+        public Forecast {
+            requireText(paperId, revision, uncertainty);
+            Objects.requireNonNull(target);
+            Objects.requireNonNull(basis);
+            if (low < 0 || low > high || high > 100) throw new IllegalArgumentException("录用率区间无效");
+        }
+    }
+
+    /** One manuscript-specific, evidence-backed route. Omit the forecast when no basis exists. */
+    public record Candidate(Target target, Tier tier, Ranking ranking, Source comparableWork, String rationale,
+                            boolean fits, Map<Use, Clause> policies, Limits limits, Price price, Forecast forecast) {
+        public Candidate {
+            Objects.requireNonNull(target);
+            Objects.requireNonNull(tier);
+            Objects.requireNonNull(ranking);
+            Objects.requireNonNull(comparableWork);
+            requireText(rationale);
+            policies = Map.copyOf(policies);
+            Objects.requireNonNull(limits);
+            Objects.requireNonNull(price);
+        }
+    }
+
+    /** Re-evaluate all inputs upon any substantial change. Only research and writing can be requested. */
+    public record Request(String paperId, String revision, List<Candidate> options,
+                          Set<Use> actualAssistance, Budget budget) {
+        public Request {
+            requireText(paperId, revision);
+            if (!paperId.matches("[A-Za-z0-9_-]{1,96}")) throw new IllegalArgumentException("稿件编号无效");
+            options = List.copyOf(options);
+            var keys = new HashSet<String>();
+            for (Candidate candidate : options) {
+                Target target = candidate.target();
+                for (String identity : target.journal().keys()) {
+                    if (!keys.add(target.routeId() + "/" + identity)) throw new IllegalArgumentException("同一发表路线重复");
+                }
+            }
+            actualAssistance = Set.copyOf(actualAssistance);
+            if (!Set.of(Use.RESEARCH, Use.WRITING).containsAll(actualAssistance))
+                throw new IllegalArgumentException("请分别标记实际研究与写作辅助");
+            Objects.requireNonNull(budget);
+        }
+    }
+
+    /** One record per paper. A confirmed in-review record supersedes the local plan. */
+    public record Slot(String paperId, String revision, Target target, boolean submitted, String evidence) {
+        public Slot {
+            requireText(paperId, revision, evidence);
+            Objects.requireNonNull(target);
+        }
+    }
+
+    /** The candidate, local occupancy excluding this paper, risks and hard conflicts. */
+    public record Assessment(Candidate candidate, List<Slot> occupied, List<String> conflicts,
+                             List<String> risks, Optional<Forecast> estimate, Optional<LocalDate> eligibleFrom) {
+        /** A feasible plan is not an invitation to submit. */
+        public boolean feasible() {
+            return conflicts.isEmpty();
+        }
+    }
+
+    /** Recommendation can be absent while a previously registered plan remains in force. */
+    public record Decision(String rulesDigest, int projectLimit, LocalDate date, List<Assessment> comparison,
+                           Optional<Target> playerChoice, Optional<Assessment> recommendation,
+                           Optional<Slot> registered, String reason) { }
+
+    private final RuleLoader rules;
+    private final Clock clock;
+    private final JournalLedger ledger;
+    private final SubmissionLedger submissions;
+
+    /** All planner instances in a collection share one private profile directory. */
+    public JournalPlanner(Path profile, RuleLoader rules, Clock clock) throws IOException {
+        this.rules = Objects.requireNonNull(rules);
+        this.clock = Objects.requireNonNull(clock);
+        ledger = new JournalLedger(profile);
+        submissions = new SubmissionLedger(profile);
+    }
+
+    /** Preview the current choice without consuming capacity. */
+    public Decision compare(Request request) throws IOException {
+        return decide(request, false, null, false);
+    }
+
+    /** Automatically choose among feasible routes, respecting any existing player instruction. */
+    public Decision select(Request request) throws IOException {
+        return decide(request, true, null, false);
+    }
+
+    /** Save a player instruction even if blocked. Keep the old slot until the switch succeeds. */
+    public Decision override(Request request, Target choice) throws IOException {
+        return decide(request, true, Objects.requireNonNull(choice), false);
+    }
+
+    /** Withdraw a player instruction and re-evaluate the automatic choice. */
+    public Decision resumeAutomatic(Request request) throws IOException {
+        return decide(request, true, null, true);
+    }
+
+    /** Cancel a local plan only. The submission ledger owns all manual events and closures. */
+    public void release(Slot expected) throws IOException {
+        ledger.update(true, state -> {
+            Map<String, Timeline> history = new HashMap<>();
+            var live = occupied(state, history);
+            if (!expected.equals(live.get(expected.paperId())) || !state.slots().remove(expected.paperId(), expected)) {
+                throw new IllegalStateException("原名额已变动");
+            }
+            state.choices().remove(expected.paperId());
+            return null;
+        });
+    }
+
+    // Plans become obsolete when a newer manual attempt supersedes them, including a submission
+    // opened and closed between two planner calls. Unconfirmed withdrawals still occupy a slot.
+    private Map<String, Slot> occupied(JournalLedger.State state, Map<String, Timeline> history) throws IOException {
+        for (Timeline t : submissions.timelines()) history.put(t.registration().paperId(), t);
+        var live = new HashMap<>(state.slots());
+        history.forEach((id, t) -> {
+            var entry = t.registration();
+            var old = live.get(id);
+            if (!t.occupiesSlot() && !entry.id().equals(state.preceding().put(id, entry.id()))) {
+                live.remove(id);
+                state.slots().remove(id);
+                state.choices().remove(id);
+            }
+            if (t.occupiesSlot()) {
+                var source = new Journal(entry.journal(), Set.of(), Set.of());
+                Target target = old != null && old.target().journal().matches(source)
+                        ? old.target() : new Target(source, entry.articleType());
+                live.put(id, new Slot(id, Integer.toString(t.delivery().edition()), target,
+                        t.status() != Type.PLANNED, entry.id().toString()));
+            }
+        });
+        return live;
+    }
+
+    private Decision decide(Request req, boolean write, Target choice, boolean automatic) throws IOException {
+        return ledger.update(write, state -> {
+            var snapshot = rules.snapshot(2, RuleLoader.Role.COORDINATOR);
+            int limit = projectLimit(snapshot.text());
+            LocalDate date = LocalDate.now(clock);
+            String id = req.paperId();
+            Map<String, Timeline> history = new HashMap<>();
+            var live = occupied(state, history);
+            if (automatic) state.choices().remove(id);
+            if (choice != null) state.choices().put(id, choice);
+            Target desired = state.choices().get(id);
+            var reviews = req.options().stream().map(candidate ->
+                    assess(req, candidate, date, limit, live, history.get(id))).toList();
+            boolean preferFree = req.budget().preference() == Preference.PREFER_FREE;
+            // Preserve the expert's input ordering among equally available, equally priced classes.
+            var priority = Comparator.comparing((Assessment a) -> preferFree && !a.candidate().price().free())
+                    .thenComparing(a -> !a.occupied().isEmpty());
+            Optional<Assessment> recommendation = reviews.stream().filter(Assessment::feasible)
+                    .filter(a -> desired == null || sameRoute(desired, a.candidate().target())).min(priority);
+            String reason = desired == null ? "没有符合条件的路线，请核对冲突或调整偏好" : "指定路线不可用，保留原计划并等待选择";
+            if (recommendation.isPresent()) {
+                Candidate target = recommendation.get().candidate();
+                reason = (desired != null ? "采用玩家指定路线。" : "按费用偏好、空刊和学术适配排序。") + target.rationale();
+                if (write) {
+                    var slot = new Slot(id, req.revision(), target.target(), false, snapshot.digest());
+                    state.slots().put(id, slot);
+                    live.put(id, slot);
+                }
+            }
+            return new Decision(snapshot.digest(), limit, date, reviews, Optional.ofNullable(desired),
+                    recommendation, Optional.ofNullable(live.get(id)), reason);
+        });
+    }
+
+    private static Assessment assess(Request request, Candidate candidate, LocalDate today, int limit,
+                                     Map<String, Slot> slots, Timeline timeline) {
+        var gaps = new ArrayList<String>();
+        var risks = new ArrayList<String>();
+        var journal = candidate.target().journal();
+        var occupied = slots.values().stream().filter(slot -> !slot.paperId().equals(request.paperId())
+                && journal.matches(slot.target().journal())).sorted(Comparator.comparing(Slot::paperId)).toList();
+        if (timeline != null) {
+            if (timeline.occupiesSlot()) gaps.add("请先核对投稿档案中的在投或计划记录");
+            if (timeline.status() == Type.ACCEPTED || timeline.status() == Type.PUBLISHED) gaps.add("本篇已录用");
+        }
+        if (!candidate.fits()) gaps.add("稿型或学科不符");
+        if (!candidate.ranking().source().current(today) || !candidate.comparableWork().current(today))
+            gaps.add("分区或近期工作来源需复核");
+        for (Use use : Use.values()) {
+            Clause policy = candidate.policies().get(use);
+            if (policy == null || !policy.source().current(today)) {
+                gaps.add("政策缺失或需复核 · " + use.label);
+            } else if (request.actualAssistance().contains(use) && policy.rule() == Rule.PROHIBITED) {
+                gaps.add("实际 AI 辅助方式受限 · " + use.label);
+            } else if (policy.rule() == Rule.REQUIRED && (use == Use.AUTHORSHIP || use == Use.AUTOMATIC_SUBMISSION)) {
+                gaps.add("无法满足强制要求 · " + use.label);
+            } else if (policy.rule() == Rule.UNKNOWN) {
+                risks.add("政策未查明 · " + use.label);
+            } else if (policy.rule() == Rule.REQUIRED) {
+                risks.add("需满足期刊要求 · " + use.label);
+            }
+        }
+
+        Limits policy = candidate.limits();
+        if (!policy.waitingSource().current(today) || !policy.cooldownSource().current(today))
+            gaps.add("名额或冷却期来源需复核");
+        if (occupied.size() >= limit) gaps.add("项目同刊名额已满");
+        if (policy.waiting() == null) risks.add("期刊同时等待上限未查明");
+        else if (occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
+        LocalDate next = null;
+        if (policy.cooldownDays() == null || policy.applies() == Applicability.UNKNOWN) {
+            risks.add("期刊冷却期或适用情形未查明");
+        } else if (policy.applies() == Applicability.APPLIES && policy.cooldownDays() > 0) {
+            if (policy.event() == null) gaps.add("缺少冷却期起算日期");
+            else {
+                next = policy.event().plusDays(policy.cooldownDays());
+                if (next.isAfter(today)) gaps.add("冷却期至 " + next + " 方可再投");
+            }
+        }
+
+        Price price = candidate.price();
+        Budget budget = request.budget();
+        if (!price.source().current(today)) gaps.add("收费依据需复核");
+        if (budget.needOpen() && !price.openAccess()) gaps.add("不满足开放获取要求");
+        if (price.maximum() == null) gaps.add("必付费用未查明");
+        else if (budget.preference() == Preference.FREE_ONLY && !price.free()) gaps.add("仅接受免费路线");
+        else if (budget.preference() == Preference.CAP) {
+            if (!price.free() && !budget.currency().equalsIgnoreCase(price.currency())) gaps.add("缺少同币种可靠换算");
+            else if (budget.paid().add(price.maximum()).compareTo(budget.cap()) > 0) gaps.add("计入已付费用后超出上限");
+        }
+
+        Forecast prediction = candidate.forecast();
+        boolean supported = prediction != null && prediction.paperId().equals(request.paperId())
+                && prediction.revision().equals(request.revision()) && sameRoute(prediction.target(), candidate.target())
+                && prediction.basis().current(today);
+        if (!supported) risks.add("本稿录用概率无法估计");
+        return new Assessment(candidate, occupied, List.copyOf(gaps), List.copyOf(risks),
+                supported ? Optional.of(prediction) : Optional.empty(), Optional.ofNullable(next));
+    }
+
+    private static boolean sameRoute(Target left, Target right) {
+        return left.routeId().equals(right.routeId()) && left.journal().matches(right.journal());
+    }
+
+    private static final Pattern LIMIT = Pattern.compile(
+            "项目内同刊在投与已明确的投稿计划合计最多([1-9][0-9]{0,5}|[一二两三四五六七八九十])篇，优先空刊");
+
+    // Fail closed on unfamiliar or ambiguous wording rather than silently reusing a previous cap.
+    private static int projectLimit(String text) throws IOException {
+        var matcher = LIMIT.matcher(text);
+        if (!matcher.find()) throw new IOException("请复核第 2 步单刊并行上限");
+        String value = matcher.group(1);
+        if (matcher.find()) throw new IOException("单刊并行上限不唯一");
+        int chinese = "零一二三四五六七八九十".indexOf(value.replace('两', '二'));
+        return chinese > 0 ? chinese : Integer.parseInt(value);
+    }
+
+    private static String normalize(String name) {
+        String key = Normalizer.normalize(name, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}]", "");
+        requireText(key);
+        return key;
+    }
+
+    private static void requireText(String... fields) {
+        for (String field : fields)
+            if (field == null || field.isBlank()) throw new IllegalArgumentException("缺少选刊依据或标识");
+    }
+}
