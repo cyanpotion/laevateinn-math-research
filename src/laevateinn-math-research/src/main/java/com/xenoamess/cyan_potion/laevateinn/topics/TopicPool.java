@@ -7,9 +7,11 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -115,6 +117,8 @@ public final class TopicPool {
         // Optional in existing profiles. These local lookup keys never change the card or the draw request.
         @JsonProperty @JsonInclude(JsonInclude.Include.NON_EMPTY)
         Map<String, Set<String>> aliases = new LinkedHashMap<>();
+        @JsonProperty @JsonInclude(JsonInclude.Include.NON_EMPTY)
+        Map<String, TopicDraw.Checkpoint> draws = new LinkedHashMap<>();
 
         @JsonCreator
         State(@JsonProperty("cards") List<Card> cards, @JsonProperty("batches") List<Batch> batches,
@@ -277,8 +281,17 @@ public final class TopicPool {
     public String request(int count, String focus, Collection<String> paperTitles,
                           Map<String, Integer> weights) throws IOException {
         validate(count, focus, paperTitles);
-        var context = Map.of("focus", focus, "papers", paperTitles, "history", cards(),
-                "targets", allocate(count, weights));
+        return requestFor(count, focus, paperTitles, cards(), allocate(count, weights), List.of());
+    }
+
+    static String requestFor(int count, String focus, Collection<String> paperTitles, List<Card> approved,
+                             Map<String, Integer> targets, List<String> taken) throws IOException {
+        var context = new LinkedHashMap<String, Object>();
+        context.put("focus", focus);
+        context.put("papers", paperTitles);
+        context.put("history", approved);
+        context.put("targets", targets);
+        if (!taken.isEmpty()) context.put("taken", taken);
         return """
                 在中科院数学大类二区至四区做真实选题检索，目标 %d 张，按本轮第 0 步规范登记和审核全部候选。
                 十张通常先查 40–60 题。尊重方向和排除条件，按核心问题分主领域。核查前作、预印本、别名和更强结果。
@@ -305,8 +318,12 @@ public final class TopicPool {
                         String json) throws IOException {
         validate(count, focus, paperTitles);
         var weightSnapshot = new LinkedHashMap<>(weights);
+        return acceptPart(count, focus, paperTitles, weightSnapshot, allocate(count, weightSnapshot), json, null);
+    }
+
+    Batch acceptPart(int count, String focus, Collection<String> paperTitles, Map<String, Integer> weightSnapshot,
+                     Map<String, Integer> targets, String json, TopicDraw.Reservation reservation) throws IOException {
         var paperSnapshot = List.copyOf(paperTitles);
-        var targets = allocate(count, weightSnapshot);
         var remaining = new LinkedHashMap<>(targets);
         JsonNode result = JSON.readTree(json);
         String cutoff = TopicReview.text(result, "cutoff");
@@ -338,16 +355,23 @@ public final class TopicPool {
         }
         // Snapshot reappraisals before starting Python. The review holds no profile lock.
         Map<String, Card> originals = new HashMap<>();
-        if (rows.stream().anyMatch(row -> !row.previousId().isEmpty())) {
+        if (reservation != null) {
+            originals.putAll(reservation.approved());
+        } else if (rows.stream().anyMatch(row -> !row.previousId().isEmpty())) {
             for (Card card : cards()) originals.put(card.id(), card);
         }
         Map<String, TopicReview.Assessment> grades = rows.isEmpty() ? Map.of()
                 : new TopicReview(publicRules, directory).review(rows, issues);
         String report = grades.isEmpty() ? "" : directory.resolve("topic-review.md").toString();
 
+        if (reservation != null && !reservation.rules().equals(drawRules())) {
+            throw new IOException("本轮规范已更新，请重新预览选题。");
+        }
+
         // A paper may have started while the search or the local review was running.
         return change(state -> {
             List<Card> accepted = new ArrayList<>();
+            if (reservation != null) reservation.requireCurrent(state.draws);
             Set<String> papers = new HashSet<>();
             paperSnapshot.forEach(title -> papers.add(key(title)));
             Map<String, String> seen = new HashMap<>();
@@ -396,6 +420,9 @@ public final class TopicPool {
                 String exclusion = exclusion(row, grade, papers, seen, freezes, state.frozen);
                 Integer index = history.ids.get(row.previousId());
                 Card previous = index == null ? null : state.cards.get(index);
+                if (exclusion == null && reservation != null && reservation.taken().contains(row.previousId())) {
+                    exclusion = "已在本批收录，不能重复占位";
+                }
                 if (exclusion == null) {
                     Integer conflict = history.conflict(row.title(), row.question(), index);
                     if (conflict != null) {
@@ -451,6 +478,10 @@ public final class TopicPool {
             if (!batchKey.equals(RecoveryFiles.fileKey(directory))) throw new IOException("选题审核目录已更换");
             Files.writeString(directory.resolve("selection.txt"), batch.selectionSummary(), StandardOpenOption.CREATE_NEW);
             state.batches.add(batch);
+            if (reservation != null) {
+                reservation.requireCurrent(state.draws);
+                state.draws.put(reservation.key(), reservation.confirmed(id));
+            }
             return batch;
         });
     }
@@ -557,7 +588,9 @@ public final class TopicPool {
                             DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
                             DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
                     .readValue(stream);
-            if (state == null || state.cards.contains(null) || state.batches.contains(null)
+            if (state == null || state.draws == null || state.draws.entrySet().stream().anyMatch(e ->
+                    !e.getKey().matches("[0-9a-f]{64}") || e.getValue() == null || e.getValue().turns().isEmpty())
+                    || state.cards.contains(null) || state.batches.contains(null)
                     || state.frozen.contains(null) || !state.validAliases()) throw new IOException();
         } catch (IOException unreadable) {
             // Jackson may quote private questions in both syntax and mapping errors, including nested causes.
@@ -565,6 +598,39 @@ public final class TopicPool {
         }
         if (!key.equals(RecoveryFiles.fileKey(stateFile))) throw new IOException("读取时思维池档案已更换");
         return state;
+    }
+
+    String drawRules() throws IOException {
+        return new RuleLoader(publicRules).snapshot(0, RuleLoader.Role.COORDINATOR).digest();
+    }
+
+    TopicDraw.Snapshot drawSnapshot(String key) throws IOException {
+        var state = locked(this::read);
+        return new TopicDraw.Snapshot(state.draws.get(key), List.copyOf(state.cards), List.copyOf(state.batches));
+    }
+
+    void reserve(String key, TopicDraw.Checkpoint expected, TopicDraw.Checkpoint next) throws IOException {
+        change(state -> {
+            if (!java.util.Objects.equals(state.draws.get(key), expected)) throw new IOException("选题进度已变化");
+            state.draws.put(key, next);
+            return null;
+        });
+    }
+
+    // Do not hold the profile lock during network or Python work. Only a second worker
+    // for this same approved draw is excluded. A process exit releases this lock.
+    TopicDraw.Result withDrawLock(String key, TopicDraw.Work work) throws IOException {
+        checkFolder();
+        Path lock = folder.resolve("draw-" + key + ".lock");
+        try (var channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                LinkOption.NOFOLLOW_LINKS); var lease = channel.tryLock()) {
+            if (lease == null) throw new IOException("这一批正在抽取中");
+            checkFolder();
+            RecoveryFiles.fileKey(lock);
+            return work.run();
+        } catch (OverlappingFileLockException busy) {
+            throw new IOException("这一批正在抽取中");
+        }
     }
 
     @FunctionalInterface

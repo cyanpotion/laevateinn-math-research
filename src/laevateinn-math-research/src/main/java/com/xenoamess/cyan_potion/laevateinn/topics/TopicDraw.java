@@ -1,0 +1,259 @@
+package com.xenoamess.cyan_potion.laevateinn.topics;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** A single consent covers the visible inputs and one group of step-zero searches for the missing places. */
+public final class TopicDraw {
+    private static final int LIMIT = 10;
+
+    /** Search via the authorized advisor. The caller must require an actual completed search. */
+    @FunctionalInterface public interface Search {
+        String draw(String request) throws IOException, InterruptedException;
+    }
+
+    /** Current local exclusions. Changes after preview are never added to the outgoing payload. */
+    @FunctionalInterface public interface Shelf {
+        List<String> titles() throws IOException;
+    }
+
+    /** Aggregate of the persisted reviews, including partial progress on cancellation or failure. */
+    public record Result(Batch batch, String message) {
+        @Override public String toString() { return message; }
+    }
+
+    @FunctionalInterface interface Work { Result run() throws IOException; }
+    record Snapshot(Checkpoint checkpoint, List<Card> cards, List<Batch> batches) { }
+
+    // An empty batch ID means a request was reserved without a durable review. Never resend on launch.
+    record Turn(String rules, String batch) {
+        Turn {
+            if (!rules.matches("[0-9a-f]{64}") || !batch.isEmpty() && !UUID.fromString(batch).toString().equals(batch)) {
+                throw new IllegalArgumentException();
+            }
+        }
+    }
+
+    record Checkpoint(String id, List<Turn> turns) {
+        Checkpoint {
+            if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException();
+            turns = List.copyOf(turns);
+        }
+
+        Checkpoint reserve(String rules) {
+            var next = new ArrayList<>(turns);
+            next.add(new Turn(rules, ""));
+            return new Checkpoint(id, next);
+        }
+    }
+
+    record Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
+                       BooleanSupplier authorized) {
+        String rules() { return reserved.turns.getLast().rules; }
+
+        void requireCurrent(Map<String, Checkpoint> draws) throws IOException {
+            if (Thread.currentThread().isInterrupted() || !authorized.getAsBoolean() || !reserved.equals(draws.get(key))) {
+                throw new IOException("选题已中断、授权或进度已变化。");
+            }
+        }
+
+        Checkpoint confirmed(String batchId) {
+            var finished = new ArrayList<>(reserved.turns);
+            finished.set(finished.size() - 1, new Turn(rules(), batchId));
+            return new Checkpoint(reserved.id, finished);
+        }
+    }
+
+    private final TopicPool pool;
+    private final String key;
+    private final Search search;
+    private final Shelf shelf;
+    private final BooleanSupplier authorized;
+    private final List<String> titles;
+    private final List<Card> history;
+    private final Checkpoint expected;
+    private final Checkpoint initial;
+    private final Batch saved;
+    private final String preview;
+    private final AtomicBoolean consumed = new AtomicBoolean();
+
+    /** Take a disclosure snapshot. No reservation or network request occurs before confirmation. */
+    public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
+                     Shelf shelf, BooleanSupplier authorized, Search search) throws IOException {
+        this.pool = Objects.requireNonNull(pool);
+        this.shelf = Objects.requireNonNull(shelf);
+        this.authorized = Objects.requireNonNull(authorized);
+        this.search = Objects.requireNonNull(search);
+        var distribution = Collections.unmodifiableMap(new LinkedHashMap<>(weights));
+        var targets = TopicPool.allocate(target, distribution);
+        try {
+            // Preserve the field order, including ties. Neither the path nor the account ID is sent.
+            byte[] bytes = JsonMapper.builder().build().writeValueAsBytes(List.of(owner.toString(),
+                    collection.toAbsolutePath().normalize().toString(), target, focus, distribution));
+            key = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        titles = List.copyOf(shelf.titles());
+        Snapshot snapshot = pool.drawSnapshot(key);
+        history = snapshot.cards;
+        expected = snapshot.checkpoint;
+        var fresh = new Checkpoint(UUID.randomUUID().toString(), List.of());
+        var checkpoint = expected == null ? fresh : expected;
+        Batch summary = empty(checkpoint.id, target, focus, distribution, targets);
+        if (expected != null) {
+            Map<String, Batch> archived = new HashMap<>();
+            snapshot.batches.forEach(batch -> archived.put(batch.id(), batch));
+            Set<String> seen = new HashSet<>();
+            for (Turn turn : expected.turns) {
+                if (turn.batch.isEmpty()) continue;
+                var part = archived.get(turn.batch);
+                if (part == null || !seen.add(part.id())) throw new IOException("选题断点与审核批次不符。");
+                summary = merge(summary, part);
+            }
+            if (summary.deficit() == 0) {
+                checkpoint = fresh;
+                summary = empty(fresh.id, target, focus, distribution, targets);
+            }
+        }
+        initial = checkpoint;
+        saved = summary;
+        preview = request(initial, saved);
+    }
+
+    /** Exact first request, including the scope and limit of deficit-only follow-ups. */
+    public String preview() { return preview; }
+
+    private String request(Checkpoint checkpoint, Batch progress) throws IOException {
+        int used = checkpoint.turns.size();
+        String state = used == 0 ? "新批次" : used % LIMIT == 0 ? "上一组已到限，确认后再续一组" : "从本机断点补抽";
+        String warning = used > 0 && checkpoint.turns.getLast().batch.isEmpty()
+                ? "上次请求未取得完整审核记录，可能已送达。请先核对，确认后将新发检索请求。\n" : "";
+        var fields = new StringBuilder();
+        progress.remaining().forEach((name, missing) -> fields.append(name).append(" · 已收录 ")
+                .append(progress.targets().get(name) - missing).append(" / ").append(progress.targets().get(name))
+                .append("，缺额 ").append(missing).append(" 张。\n"));
+        return state + " · 目标 " + progress.target() + " 张，已收录 " + progress.cards().size()
+                + " 张，缺额 " + progress.deficit() + " 张。\n" + warning
+                + "第 " + (used / LIMIT + 1) + " 组，第 " + (used % LIMIT + 1) + " 次。含本次最多再检索 "
+                + (LIMIT - used % LIMIT) + " 次，补齐即停。只沿用下列资料及每轮公共规范，后续仅更新缺额和本批已收录题名。"
+                + "taken 中的题目已占本批名额，不再复评或重复提交。\n" + fields
+                + TopicPool.requestFor(progress.deficit(), progress.focus(), titles, history, progress.remaining(),
+                progress.cards().stream().map(Card::title).toList());
+    }
+
+    /** Run on a cancellable worker. Every request, including a lost reply, consumes one reserved slot. */
+    public Result run(String approved, Consumer<String> progress) throws IOException {
+        if (!consumed.compareAndSet(false, true) || !preview.equals(approved)) {
+            throw new IOException("确认内容已变化或已使用，请重新预览。");
+        }
+        if (Thread.currentThread().isInterrupted()) return result(saved, "已取消。");
+        return pool.withDrawLock(key, () -> {
+            if (!Objects.equals(expected, pool.drawSnapshot(key).checkpoint())) {
+                throw new IOException("选题进度已变化，请重新预览。");
+            }
+            return execute(Objects.requireNonNull(progress));
+        });
+    }
+
+    private Result execute(Consumer<String> progress) {
+        Batch summary = saved;
+        Checkpoint current = initial;
+        Checkpoint prior = expected;
+        Map<String, Card> approved = new HashMap<>();
+        history.forEach(card -> approved.put(card.id(), card));
+        int left = LIMIT - initial.turns.size() % LIMIT;
+        try {
+            while (summary.deficit() > 0 && left-- > 0) {
+                checkGrant();
+                progress.accept("已收录 " + summary.cards().size() + " / " + summary.target()
+                        + " 张，检索缺额 " + summary.deficit() + " 张 · 本组第 " + (current.turns.size() % LIMIT + 1) + " 次");
+                String input = current == initial ? preview : request(current, summary);
+                var reservation = new Reservation(key, current.reserve(pool.drawRules()), approved,
+                        summary.cards().stream().map(Card::id).collect(java.util.stream.Collectors.toUnmodifiableSet()),
+                        authorized);
+                checkGrant();
+                pool.reserve(key, prior, reservation.reserved);
+                checkGrant();
+                String reply = search.draw(input);
+                checkGrant();
+                var exclusions = new HashSet<>(titles);
+                exclusions.addAll(shelf.titles());
+                for (Card card : summary.cards()) {
+                    exclusions.add(card.title());
+                    exclusions.add(card.question());
+                }
+                var part = pool.acceptPart(summary.deficit(), summary.focus(), exclusions, summary.weights(),
+                        summary.remaining(), reply, reservation);
+                summary = merge(summary, part);
+                current = reservation.confirmed(part.id());
+                prior = current;
+            }
+            return result(summary, summary.deficit() == 0 ? "" : "本组已达 10 次，按原条件再抽可确认续组。");
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return result(summary, "已取消。");
+        } catch (IOException | IllegalArgumentException failed) {
+            if (Thread.currentThread().isInterrupted()) return result(summary, "已取消。");
+            return result(summary, !authorized.getAsBoolean() ? "账号或授权已变化，已停止。"
+                    : "本轮未确认，已停止。请核对网络、规范和审核记录后按原条件续抽。");
+        }
+    }
+
+    private void checkGrant() throws InterruptedException, IOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (!authorized.getAsBoolean()) throw new IOException("账号授权已改变。");
+    }
+
+    private static Result result(Batch batch, String status) {
+        return new Result(batch, "收录 " + batch.cards().size() + " 张，缺额 " + batch.deficit() + " 张。" + status);
+    }
+
+    private static Batch empty(String id, int target, String focus, Map<String, Integer> weights,
+                               Map<String, Integer> targets) {
+        return new Batch(id, target, focus, "", 0, List.of(), List.of(), "", weights, targets);
+    }
+
+    private static Batch merge(Batch previous, Batch part) throws IOException {
+        if (part.target() != previous.deficit() || !part.focus().equals(previous.focus())
+                || !part.targets().equals(previous.remaining()) || !part.weights().equals(previous.weights())
+                || part.cards().size() > part.target() || part.registered() < part.cards().size()) {
+            throw new IOException("选题断点与领域配比不符。");
+        }
+        var cards = new ArrayList<>(previous.cards());
+        Set<String> ids = new HashSet<>();
+        cards.forEach(card -> ids.add(card.id()));
+        for (var card : part.cards()) {
+            if (!part.id().equals(card.batchId()) || !ids.add(card.id())) throw new IOException("选题断点含重复卡片。");
+            cards.add(card);
+        }
+        var issues = new ArrayList<>(previous.issues());
+        for (String issue : part.issues()) {
+            int split = issue.indexOf(' ');
+            if (split < 2 || !issue.substring(0, split).matches("T[0-9]{1,4}")) throw new IOException("选题编号无效。");
+            issues.add("T" + (previous.registered() + Integer.parseInt(issue, 1, split, 10)) + issue.substring(split));
+        }
+        return new Batch(previous.id(), previous.target(), previous.focus(), part.cutoff(),
+                previous.registered() + part.registered(), cards, issues, "", previous.weights(), previous.targets());
+    }
+}
