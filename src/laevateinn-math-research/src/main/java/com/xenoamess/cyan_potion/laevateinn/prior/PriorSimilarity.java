@@ -1,0 +1,89 @@
+package com.xenoamess.cyan_potion.laevateinn.prior;
+
+import java.text.Normalizer;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/** Local retrieval hint only. Equal wording cannot establish equal mathematical scope. */
+final class PriorSimilarity {
+    private static final Pattern WORD = Pattern.compile("\\p{IsHan}+|[\\p{L}&&[^\\p{IsHan}]]+|\\p{Nd}+");
+    private static final Set<String> STOP = Set.of(
+            "the", "an", "on", "at", "in", "to", "of", "for", "with", "by", "and", "or", "from", "under",
+            "is", "are", "can", "how", "what", "when", "does", "that", "this", "some", "new", "using",
+            "problem", "problems", "question", "study", "analysis", "research", "method", "approach", "results",
+            "mathematical", "theorem", "proof", "prove", "show", "paper", "note", "notes");
+    // Common modifiers count once to keep e.g. "upper bounds" from drowning out the subject.
+    private static final Set<String> MODIFIERS = Set.of("upper", "lower", "bound", "number", "sharp", "estimate",
+            "estimates", "general", "generalized", "finite", "combinatorial", "counting", "optimal");
+    private static final Pattern FILLER = Pattern.compile("关于|研究|分析|问题|一种|方法|数学|证明|定理|是否|如何|一个|[的与和]");
+    // A small search vocabulary. Unknown Han words still contribute adjacent character pairs.
+    private static final Map<String, String> TERMS = Map.ofEntries(
+            Map.entry("特征值", "eigenvalue"), Map.entry("本征值", "eigenvalue"), Map.entry("矩阵", "matrix"),
+            Map.entry("随机游走", "random walk"), Map.entry("随机漫步", "random walk"), Map.entry("随机图", "random graph"),
+            Map.entry("图染色", "graph coloring"), Map.entry("图着色", "graph coloring"), Map.entry("平面图", "planar graph"),
+            Map.entry("顶点", "vertex"), Map.entry("着色", "coloring"), Map.entry("染色", "coloring"),
+            Map.entry("集券", "coupon collector"), Map.entry("集齐优惠券", "coupon collector"),
+            Map.entry("概率", "probability"), Map.entry("机率", "probability"), Map.entry("反转", "reversal"),
+            Map.entry("上界", "upper bound"), Map.entry("下界", "lower bound"), Map.entry("不等式", "inequality"));
+    private static final Pattern TERM = Pattern.compile(TERMS.keySet().stream()
+            .sorted((a, b) -> Integer.compare(b.length(), a.length())).collect(Collectors.joining("|")));
+
+    private PriorSimilarity() { }
+
+    /** Sørensen–Dice score in [0,100]. A score of 45 prompts inspection, never automatic exclusion. */
+    static int score(String left, String right) {
+        return overlap(features(left), features(right));
+    }
+
+    // The query is reused for every row. Do not modify either set while scoring a pair.
+    static int overlap(Set<String> a, Set<String> b) {
+        if (a.isEmpty() || b.isEmpty()) return 0;
+        if (a.size() > b.size()) return overlap(b, a);
+        int common = 0;
+        for (String key : a) if (b.contains(key)) common++;
+        return (int) Math.round(200.0 * common / (a.size() + b.size()));
+    }
+
+    static Set<String> features(String input) {
+        Set<String> keys = new HashSet<>();
+        if (input == null) return keys;
+        String text = Normalizer.normalize(input, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        text = TERM.matcher(text).replaceAll(match -> " " + TERMS.get(match.group()) + " ");
+        var tokens = WORD.matcher(FILLER.matcher(text).replaceAll(" "));
+        while (tokens.find()) {
+            String word = tokens.group();
+            if (Character.isDigit(word.codePointAt(0))) continue;
+            if (word.codePointCount(0, word.length()) < 2 || STOP.contains(word)) continue;
+            if (Character.UnicodeScript.of(word.codePointAt(0)) == Character.UnicodeScript.HAN) {
+                int[] letters = word.codePoints().toArray();
+                for (int i = 1; i < letters.length; i++) keys.add(new String(letters, i - 1, 2));
+            } else {
+                String term = switch (word) {
+                    case "colour", "colouring", "colorings", "colourings", "color" -> "coloring";
+                    case "optimisation" -> "optimization";
+                    case "vertices" -> "vertex";
+                    case "matrices" -> "matrix";
+                    case "inequalities" -> "inequality";
+                    case "graphs", "bounds", "walks", "trees", "eigenvalues", "coupons", "paths", "edges" ->
+                            word.substring(0, word.length() - 1);
+                    default -> word;
+                };
+                keys.add(term);
+                if (MODIFIERS.contains(term)) continue;
+                // Keep grams distinct from words. Pairs tolerate transposition in shorter words.
+                int[] chars = term.codePoints().toArray();
+                if (chars.length >= 4) {
+                    for (int i = 1; i < chars.length; i++) {
+                        keys.add("#" + new String(chars, i - 1, 2));
+                        if (i > 1) keys.add("#" + new String(chars, i - 2, 3));
+                    }
+                }
+            }
+        }
+        return keys;
+    }
+}
