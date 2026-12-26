@@ -3,11 +3,13 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Objects;
@@ -30,6 +32,8 @@ public final class ResearchAgent implements AutoCloseable {
     private final Consumer<ResearchAgent> release;
     private final Object controls = new Object();
     private volatile Stage stage = Stage.NEW;
+    private volatile boolean cancelRequested;
+    private boolean sendingInstruction;
     private ResearchSession session;
     private Thread worker;
 
@@ -61,7 +65,7 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** True only while a steerable turn is awaiting its terminal event. */
     public boolean running() {
-        return stage == Stage.RUNNING;
+        return stage == Stage.RUNNING && !cancelRequested;
     }
 
     /**
@@ -82,37 +86,57 @@ public final class ResearchAgent implements AutoCloseable {
             worker = Thread.currentThread();
             stage = Stage.STARTING;
         }
+        String proposal;
+        ResearchSession completed;
         try {
             checkOpen();
-            var prompt = ResearchPrompt.prepare(rules, step, false);
+            var round = ResearchPrompt.prepareRound(rules, step, false);
+            var prompt = round.prompt();
             String text = prompt.instructions() + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n"
                     + questionAndApprovedDraft;
             var result = execute(claimDirectory(), text, timeout, delta);
             synchronized (controls) {
                 synchronized (this) {
                     checkOpen();
+                    completed = session;
                     stage = Stage.FINISHED;
                 }
                 if (result.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT) {
                     throw new IOException("此账号已达 ChatGPT 用量上限，请在「管理用量」核对。");
                 }
+                if (result.failureKind() == CodexAppServer.FailureKind.AUTHORIZATION) {
+                    throw new IOException("本次研究的 ChatGPT 授权已失效，未采用回复。");
+                }
                 if (!result.successful() || result.text() == null || result.text().isBlank()) {
                     throw new IOException("Codex 未返回完整答复，未采用预览文字。");
                 }
-                return "Codex 只读讨论 · 本轮未联网检索\n" + prompt.header() + result.text();
+                proposal = "Codex 只读讨论 · 本轮未联网检索\n" + prompt.header() + result.text();
             }
+            proposal = round.revisionNotice(rules) + proposal;
         } finally {
             close();
         }
+        // Closing the process and releasing the advisor may race with logout or cancellation.
+        requireGrant(completed);
+        if (cancelRequested || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("本轮研究已停止。");
+        }
+        return proposal;
     }
 
     // A new private server home also serves as the durable claim, even if turn/start loses its reply.
     private Path claimDirectory() throws IOException {
         try {
-            if (!Files.createDirectories(stateRoot).toRealPath().equals(stateRoot)) {
-                throw new IOException();
+            // Validate existing ancestors before creating anything below a restored player profile.
+            try {
+                RecoveryFiles.attributes(stateRoot);
+            } catch (NoSuchFileException missing) {
+                Files.createDirectories(stateRoot);
             }
-            return Files.createDirectory(stateRoot.resolve(requestId.toString()));
+            if (!RecoveryFiles.attributes(stateRoot).isDirectory()) throw new IOException();
+            Path claim = Files.createDirectory(stateRoot.resolve(requestId.toString()));
+            if (!RecoveryFiles.attributes(claim).isDirectory()) throw new IOException();
+            return claim;
         } catch (FileAlreadyExistsException duplicate) {
             throw new IOException("此请求编号已有记录，可能已经送达。请核对记录，未重复提交。");
         } catch (IOException | RuntimeException error) {
@@ -134,8 +158,10 @@ public final class ResearchAgent implements AutoCloseable {
                 session = opened;
             }
             checkOpen();
+            requireGrant(opened);
             opened.startThread(model);
             checkOpen();
+            requireGrant(opened);
             attempted = true;
             opened.startTurn(text, effort);
             synchronized (this) {
@@ -143,7 +169,8 @@ public final class ResearchAgent implements AutoCloseable {
                 stage = Stage.RUNNING;
             }
             return opened.awaitCompletion(timeout, part -> {
-                if (running()) {
+                if (running() && !Thread.currentThread().isInterrupted()) {
+                    if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
                     delta.accept(part);
                 }
             });
@@ -167,25 +194,46 @@ public final class ResearchAgent implements AutoCloseable {
                     throw new IOException("当前没有可补充说明的研究请求。");
                 }
                 target = session;
+                sendingInstruction = true;
             }
             try {
+                requireGrant(target);
+                if (!running()) throw new IOException();
                 target.steer(approvedText);
+                if (!running()) throw new IOException();
+                requireGrant(target);
             } catch (IOException | RuntimeException error) {
                 close();
                 throw new IOException("补充说明送达情况不明，本轮已停止，未自动重投。");
+            } finally {
+                synchronized (this) {
+                    sendingInstruction = false;
+                }
             }
         }
     }
 
     /** Request interruption of a running turn, then stop its isolated process. Idempotent. */
     public void cancel() throws IOException {
+        boolean blocked;
+        synchronized (this) {
+            if (cancelRequested) return;
+            cancelRequested = true;
+            blocked = stage == Stage.RUNNING && sendingInstruction;
+        }
+        // The transport serializes RPC replies. An interrupt behind an unacknowledged steer
+        // would wait for its full timeout. Closing instead wakes both pending receivers.
+        if (blocked) {
+            close();
+            throw new IOException("已停止本机进程，未确认服务端中断。");
+        }
         synchronized (controls) {
             ResearchSession target;
             synchronized (this) {
                 if (stage == Stage.CLOSED || stage == Stage.FINISHED) {
                     return;
                 }
-                target = running() ? session : null;
+                target = stage == Stage.RUNNING ? session : null;
                 stage = Stage.CANCELLING;
             }
             try {
@@ -200,8 +248,15 @@ public final class ResearchAgent implements AutoCloseable {
         }
     }
 
+    private static void requireGrant(ResearchSession target) throws IOException {
+        if (!target.authorized()) {
+            throw new IOException("本轮授权或所选账号已改变，未采用回复。");
+        }
+    }
+
     private void checkOpen() throws InterruptedException {
-        if (stage == Stage.CLOSED || stage == Stage.CANCELLING || Thread.currentThread().isInterrupted()) {
+        if (cancelRequested || stage == Stage.CLOSED || stage == Stage.CANCELLING
+                || Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("本轮研究已停止。");
         }
     }

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,11 +14,13 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,6 +65,28 @@ class ResearchAgentTest {
         assertFalse(Files.exists(profile));
     }
 
+    @Test void redirectedProfileCannotEvenCreateAnEmptyStateDirectoryOutsideTheProfile() throws Exception {
+        Path elsewhere = Files.createDirectory(home.resolve("unrelated"));
+        Path link = home.resolve("renamed-profile");
+        if (java.io.File.separatorChar == '\\') {
+            var create = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                    link.toString(), elsewhere.toString()).start();
+            assertEquals(0, create.waitFor());
+        } else {
+            Files.createSymbolicLink(link, elsewhere);
+        }
+        state = link.resolve("codex/private");
+        try (var agent = bind(request, session)) {
+            IOException failure = assertThrows(IOException.class, () -> agent.run(1, "private draft", LIMIT, IGNORE));
+            assertFalse(failure.getMessage().contains(home.toString()));
+            assertFalse(Files.exists(elsewhere.resolve("codex")));
+            assertEquals(0, session.opens);
+            assertEquals(1, session.released);
+        } finally {
+            Files.delete(link);
+        }
+    }
+
     @Test void onlyApprovedTextAndCurrentRulesEnterEachNewThread() throws Exception {
         try (var first = bind(request, session)) {
             assertThrows(IllegalArgumentException.class, () -> first.run(0, "question", LIMIT, IGNORE));
@@ -87,6 +112,92 @@ class ResearchAgentTest {
             assertTrue(other.input.contains("UPDATED_RULE") && other.input.contains("STEP_SEVEN"));
             assertFalse(other.input.contains("STEP_ONE") || other.input.contains("DRAFT_A"));
             assertNotEquals(other.directory, session.directory);
+        }
+    }
+
+    @Test void sameLabelAfterReloginDoesNotRestoreTheOriginalGrant() throws Exception {
+        var identity = new AtomicReference<>(Optional.of(new Account("test", true)));
+        var valid = ResearchSession.grant(identity::get);
+        assertTrue(valid.getAsBoolean());
+        identity.set(Optional.of(new Account("test", true)));
+        assertFalse(valid.getAsBoolean());
+        identity.set(Optional.empty());
+        assertThrows(IOException.class, () -> ResearchSession.grant(identity::get));
+        identity.set(Optional.of(new Account("test", false)));
+        assertThrows(IOException.class, () -> ResearchSession.grant(identity::get));
+    }
+
+    @Test void ruleChangesDuringDiscussionWarnWithoutReplacingOrResendingTheProposal() throws Exception {
+        var loader = new RuleLoader(rules);
+        String initial = loader.snapshot(1, RuleLoader.Role.COORDINATOR).digest();
+        try (var agent = bind(request, session)) {
+            String answer = agent.run(1, "approved", LIMIT, part ->
+                    assertDoesNotThrow(() -> Files.writeString(rules.resolve("paper.md"), "NEW_RULE")));
+            assertTrue(answer.contains("有新版待使用"));
+            assertTrue(answer.contains(initial));
+            assertFalse(answer.contains(loader.snapshot(1, RuleLoader.Role.COORDINATOR).digest()));
+            assertTrue(answer.endsWith("final"));
+            assertTrue(session.input.contains("STEP_ONE"));
+            assertFalse(session.input.contains("NEW_RULE") || answer.contains("NEW_RULE"));
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "closed"), session.events);
+        }
+    }
+
+    @Test void onlyChangesAffectingThisStepRequireRechecking() throws Exception {
+        try (var agent = bind(request, session)) {
+            String answer = agent.run(1, "approved", LIMIT, part ->
+                    assertDoesNotThrow(() -> Files.writeString(rules.resolve("lessons.md"), "NEW_LESSON")));
+            assertTrue(answer.startsWith("Codex 只读讨论"));
+        }
+        try (var agent = bind(UUID.randomUUID(), new Stub())) {
+            String answer = agent.run(1, "approved", LIMIT, part ->
+                    assertDoesNotThrow(() -> Files.delete(rules.resolve("common.md"))));
+            assertTrue(answer.contains("无法核对公共规范"));
+            assertFalse(answer.contains(home.toString()));
+            assertTrue(answer.endsWith("final"));
+        }
+    }
+
+    @Test void lostGrantBeforeSendingDoesNotExposeTheDraft() {
+        session.allowed = false;
+        try (var agent = bind(request, session)) {
+            assertThrows(IOException.class, () -> agent.run(1, "draft", LIMIT, IGNORE));
+            assertNull(session.input);
+            assertEquals(List.of("closed"), session.events);
+        }
+    }
+
+    @Test void lateSuccessAfterAuthorizationChangeCannotBeAdopted() {
+        try (var agent = bind(request, session)) {
+            var failure = assertThrows(IOException.class, () ->
+                    agent.run(1, "draft", LIMIT, part -> session.allowed = false));
+            assertTrue(failure.getMessage().contains("授权"));
+            assertFalse(failure.getMessage().contains("final"));
+            assertEquals(1, session.released);
+        }
+    }
+
+    @Test void interventionAfterAuthorizationLossNeverReachesTheServer() throws Exception {
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.run(7, "excerpt", LIMIT, IGNORE));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            session.allowed = false;
+            assertThrows(IOException.class, () -> agent.steer("do not send"));
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "closed"), session.events);
+        }
+    }
+
+    @Test void interruptionDuringReleaseDiscardsEvenACompletedProposal() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+             var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "high",
+                     unused -> session, unused -> Thread.currentThread().interrupt())) {
+            var pending = pool.submit(() -> agent.run(1, "draft", LIMIT, IGNORE));
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals(List.of("thread:chosen", "turn:high", "await", "closed"), session.events);
         }
     }
 
@@ -119,6 +230,26 @@ class ResearchAgentTest {
             assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "interrupt", "closed"), session.events);
         }
         assertEquals(1, session.released);
+    }
+
+    @Test void cancellationDoesNotQueueBehindAnUnacknowledgedInstruction() throws Exception {
+        session.waiting = true;
+        session.fail = "blocked-steer";
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.run(1, "excerpt", LIMIT, IGNORE));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            var instruction = pool.submit(() -> { agent.steer("approved"); return null; });
+            assertTrue(session.steering.await(5, TimeUnit.SECONDS));
+            var cancellation = pool.submit(() -> assertThrows(IOException.class, agent::cancel));
+            assertTrue(cancellation.get(2, TimeUnit.SECONDS).getMessage().contains("未确认服务端中断"));
+            agent.cancel();
+            var stopped = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, stopped.getCause());
+            var rejected = assertThrows(ExecutionException.class, () -> instruction.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(IOException.class, rejected.getCause());
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "steer:approved", "closed"), session.events);
+            assertEquals(1, session.released);
+        }
     }
 
     @Test void cancelWhileOpeningNeverStartsATurnEvenIfLaunchReturnsLate() throws Exception {
@@ -200,22 +331,34 @@ class ResearchAgentTest {
         final List<String> events = new ArrayList<>();
         final CountDownLatch entered = new CountDownLatch(1);
         final CountDownLatch finish = new CountDownLatch(1);
+        final CountDownLatch steering = new CountDownLatch(1);
+        final CountDownLatch closed = new CountDownLatch(1);
         int opens, released;
         Path directory;
         String input;
         String fail = "";
         boolean waiting;
+        volatile boolean allowed = true;
         Completion result = new Completion("completed", "final");
 
+        @Override public boolean authorized() { return allowed; }
         @Override public void startThread(String model) { events.add("thread:" + model); }
         @Override public void steer(String text) throws IOException {
             events.add("steer:" + text);
+            if (fail.equals("blocked-steer")) {
+                steering.countDown();
+                try {
+                    assertTrue(closed.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    throw new IOException(interrupted);
+                }
+            }
             if (fail.equals("steer")) {
                 throw new IOException("SENSITIVE");
             }
         }
         @Override public void interrupt() { events.add("interrupt"); }
-        @Override public void close() { events.add("closed"); }
+        @Override public void close() { events.add("closed"); closed.countDown(); }
 
         @Override public void startTurn(String text, String effort) throws IOException {
             events.add("turn:" + effort);

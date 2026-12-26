@@ -43,6 +43,22 @@ public record ResearchPrompt(String instructions, String header) {
 
     /** Resolves the current coordinator snapshot. A search requirement needs a verifying transport. */
     public static ResearchPrompt prepare(RuleLoader rules, int step, boolean search) throws IOException {
+        return prepareRound(rules, step, search).prompt();
+    }
+
+    /** Keep the original evidence and instructions even if the local library changes during a turn. */
+    record Round(ResearchPrompt prompt, int step, String digest) {
+        String revisionNotice(RuleLoader rules) {
+            try {
+                String current = rules.snapshot(step, RuleLoader.Role.COORDINATOR).digest();
+                return digest.equals(current) ? "" : "公共规范有新版待使用。本轮保留原提案，推进前请按新版复核受影响的条件。\n";
+            } catch (IOException error) {
+                return "当前无法核对公共规范。本轮保留原提案，推进前请恢复规范并重新核对。\n";
+            }
+        }
+    }
+
+    static Round prepareRound(RuleLoader rules, int step, boolean search) throws IOException {
         if (step < 0 || step >= TASKS.size() || step == 0 && !search || step > 1 && search) {
             throw new IllegalArgumentException("本步骤与检索方式不匹配。");
         }
@@ -57,7 +73,7 @@ public record ResearchPrompt(String instructions, String header) {
                 + TASKS.get(step) + "\n" + (step == 1 || step == 3 ? DRAFT : "")
                 + "规范来源 " + source + "\n" + snapshot.text();
         String header = step == 0 ? "" : "待复核提案 · " + source + "\n\n";
-        return new ResearchPrompt(instructions, header);
+        return new Round(new ResearchPrompt(instructions, header), step, snapshot.digest());
     }
 
     @Override public String toString() {

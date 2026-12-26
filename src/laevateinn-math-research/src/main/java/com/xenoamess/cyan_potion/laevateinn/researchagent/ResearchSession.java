@@ -7,8 +7,11 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** A fresh server and thread for exactly one authorized proposal. No resume or retry path. */
 interface ResearchSession extends AutoCloseable {
@@ -17,6 +20,8 @@ interface ResearchSession extends AutoCloseable {
         ResearchSession open(Path directory) throws IOException, InterruptedException;
     }
 
+    /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
+    boolean authorized();
     void startThread(String model) throws IOException;
     void startTurn(String text, String effort) throws IOException;
     CodexAppServer.Completion awaitCompletion(Duration timeout, Consumer<String> delta) throws IOException;
@@ -25,12 +30,29 @@ interface ResearchSession extends AutoCloseable {
     @Override void close();
 
     static Launcher authorized(ChatGptAuth auth, Path executable) {
-        return directory -> new Native(CodexAppServer.open(executable, directory, auth.accessToken()), () -> {});
+        return directory -> {
+            String token = auth.accessToken();
+            var grant = grant(auth::account);
+            return new Native(CodexAppServer.open(executable, directory, token), () -> {}, grant);
+        };
     }
 
     static Launcher authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
-        return directory -> new Native(CodexAppServer.open(executable, directory, accounts.accessToken(owner)),
-                () -> accounts.markUsageLimited(owner));
+        return directory -> {
+            String token = accounts.accessToken(owner);
+            var grant = grant(() -> accounts.profiles().stream()
+                    .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
+                    .findFirst().flatMap(ChatGptAccounts.Profile::identity));
+            return new Native(CodexAppServer.open(executable, directory, token),
+                    () -> accounts.markUsageLimited(owner), grant);
+        };
+    }
+
+    static BooleanSupplier grant(Supplier<Optional<ChatGptAuth.Account>> current) throws IOException {
+        var original = current.get().filter(ChatGptAuth.Account::planEnabled)
+                .orElseThrow(() -> new IOException("本次研究的 ChatGPT 授权已失效。"));
+        // Login and token replacement each create a new account object, even for the same label.
+        return () -> current.get().orElse(null) == original;
     }
 
     @FunctionalInterface
@@ -38,7 +60,11 @@ interface ResearchSession extends AutoCloseable {
         void mark() throws IOException;
     }
 
-    record Native(CodexAppServer server, UsageStop usageStop) implements ResearchSession {
+    record Native(CodexAppServer server, UsageStop usageStop, BooleanSupplier grant) implements ResearchSession {
+        @Override public boolean authorized() {
+            return grant.getAsBoolean();
+        }
+
         @Override public void startThread(String model) throws IOException {
             server.startThread(model);
         }

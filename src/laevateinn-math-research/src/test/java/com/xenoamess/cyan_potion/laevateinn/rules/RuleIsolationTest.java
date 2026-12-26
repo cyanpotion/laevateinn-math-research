@@ -49,6 +49,37 @@ class RuleIsolationTest {
         assertFalse(edit.text().contains("blind-only"));
     }
 
+    @Test void roleSpecificDependenciesShareOneRevisionWithoutSharingTheirText() throws IOException {
+        Path library = audit("自动修订并复核至通过", "仅核验");
+        Files.writeString(library.resolve("REFERENCE_AUDIT_PROMPT.md"), """
+                ## 自动修订并复核至通过
+                [revision](edit.md)
+                ## 仅核验
+                [evidence](check.md#evidence)
+                """);
+        Files.writeString(library.resolve("edit.md"), "edit-only directions");
+        Files.writeString(library.resolve("check.md"), "## Evidence\nblind-only checks\n## Other\nignored");
+        var loader = new RuleLoader(library);
+        var edit = loader.snapshot(6, COORDINATOR);
+        var blind = loader.snapshot(6, INDEPENDENT);
+        assertEquals(edit.digest(), blind.digest());
+        assertEquals(edit.paths(), blind.paths());
+        assertTrue(edit.paths().containsAll(List.of("edit.md", "check.md")));
+        assertTrue(edit.text().contains("edit-only directions"));
+        assertFalse(edit.text().contains("blind-only checks"));
+        assertTrue(blind.text().contains("blind-only checks"));
+        assertFalse(blind.text().contains("edit-only directions"));
+        assertFalse(blind.text().contains("ignored"));
+
+        Files.writeString(library.resolve("check.md"), "## Evidence\nupdated checks");
+        var changed = loader.snapshot(6, COORDINATOR);
+        assertEquals(edit.text(), changed.text());
+        assertNotEquals(edit.digest(), changed.digest());
+        assertEquals(changed.digest(), loader.snapshot(6, INDEPENDENT).digest());
+        Files.delete(library.resolve("check.md"));
+        assertThrows(IOException.class, () -> loader.snapshot(6, COORDINATOR));
+    }
+
     @Test void rejectReversedStandardRoles() throws IOException {
         var loader = new RuleLoader(audit("仅核验", "自动修订并复核至通过"));
         assertThrows(IOException.class, () -> loader.snapshot(6, INDEPENDENT));

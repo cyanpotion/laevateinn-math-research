@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.rules;
 
 import java.io.IOException;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -13,13 +14,15 @@ final class RuleMarkdown {
     private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})[ \\t]+(.+?)\\s*$");
     private static final Pattern FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$");
     private static final Pattern LINK = Pattern.compile("\\]\\(([^)\\n]+)\\)");
+    private static final Pattern FORMAT = Pattern.compile("\\p{Cf}");
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)@|[a-z]:[/\\\\]|\\\\\\\\|/(?:home|users|root|mnt|var|tmp)/|~/|"
                     + "身份|姓名|署名|致谢|账号|帐号|口令|密钥|凭据|密码|长期授权|投稿记录|投稿号|通讯作者|"
-                    + "(?:作者|人员|机构|地址|授权|昵称|邮箱|用户|用户名|姓名)\\s*[:：]|"
-                    + "author[_ -]?profile|acknowledg|author\\s*[:：]|affiliation|orcid|e-?mail|"
+                    + "(?:作者|人员|机构|地址|授权|昵称|邮箱|用户|用户名|姓名)[\"']?\\s*[:=]|"
+                    + "\\\\(?:author|address|affil|institute|thanks|homepage|phone)\\b|"
+                    + "author[_ -]?profile|acknowledg|author[\"']?\\s*:|affiliation|orcid|e-?mail|"
                     + "password|token|api[_ -]?key|secret|bearer|private[_ -]?key|submission[_ -]?id|"
-                    + "(?:user(?:name)?|account|name|address)\\s*[:=]|sk-[a-z0-9_-]{12,}");
+                    + "(?:user(?:name)?|account|name|address)[\"']?\\s*[:=]|sk-[a-z0-9_-]{12,}");
 
     private record Heading(int level, String title, int start) { }
 
@@ -77,14 +80,15 @@ final class RuleMarkdown {
             boolean match = secondLevel ? heading.level() == 2 && heading.title().equals(title)
                     : heading.title().toLowerCase(Locale.ROOT).replace(' ', '-').equals(title.toLowerCase(Locale.ROOT));
             if (match) {
-                require(start < 0, file + " 章节重复 " + title);
+                require(start < 0, file + " 章节重复，请核对必读标题是否唯一。");
                 start = heading.start();
                 level = heading.level();
             }
         }
-        require(start >= 0, file + " 缺少章节 " + title);
+        // The title can come from an untrusted link, including a private local path.
+        require(start >= 0, file + " 缺少章节，请核对" + (secondLevel ? " rules.json 的角色与二级标题。" : "文档链接及标题。"));
         String section = source.substring(start, end).strip();
-        require(section.contains("\n"), file + " 章节为空 " + title);
+        require(section.contains("\n"), file + " 章节为空，请补全必读内容。");
         return section;
     }
 
@@ -97,7 +101,10 @@ final class RuleMarkdown {
         for (String excerpt : excerpts) {
             String block = excerpt.replace("\r\n", "\n").strip();
             String lines = "\n" + block + "\n";
-            require(!block.isEmpty() && !SENSITIVE.matcher(block).find() && remaining.contains(lines), problem);
+            // Screen pasted full-width punctuation and invisible separators without normalizing
+            // either the consent comparison or the mathematical notation sent to the model.
+            String visible = FORMAT.matcher(Normalizer.normalize(block, Normalizer.Form.NFKC)).replaceAll("");
+            require(!visible.isBlank() && !SENSITIVE.matcher(visible).find() && remaining.contains(lines), problem);
             remaining = remaining.replace(lines, "\n");
             selected.add(block);
         }

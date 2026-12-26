@@ -93,33 +93,127 @@ public final class RuleLoader {
 
     private Snapshot load(String task, Role role) throws IOException {
         Objects.requireNonNull(role);
+        return stable(() -> new Read().snapshot(task, role));
+    }
+
+    @FunctionalInterface
+    interface Scan {
+        Snapshot read() throws IOException;
+    }
+
+    // A replacement of the selected directory requires a fresh choice of source, even
+    // if the replacement happens to carry byte-identical copies of the active files.
+    Snapshot stable(Scan scan) throws IOException {
+        Object selected = directoryKey();
+        Snapshot first = scan.read();
+        Snapshot next = recheck(scan, selected);
+        if (first.equals(next)) return next;
+        Snapshot last = recheck(scan, selected);
+        if (!next.equals(last)) {
+            throw new IOException("规范正在变化，本轮已停止以免混用不同版本。请待保存完成后重试。"
+                    + changedSource(next, last));
+        }
+        return last;
+    }
+
+    private Snapshot recheck(Scan scan, Object selected) throws IOException {
+        Snapshot current;
+        try {
+            current = scan.read();
+        } catch (IOException invalid) {
+            throw new IOException("再次读取时规范来源已失效，请核对文件并在保存完成后重试。"
+                    + (approvals == null ? invalid.getMessage() : "请重新核准私人目录的摘录。"));
+        }
+        require(selected.equals(directoryKey()), "规范目录发生变化，请核对所选目录并重新加载。");
+        return current;
+    }
+
+    private Object directoryKey() throws IOException {
         try {
             require(RecoveryFiles.attributes(root).isDirectory(), "研究规范目录不可用");
+            return RecoveryFiles.fileKey(root);
         } catch (IOException unavailable) {
-            throw new IOException("研究规范目录不可用或发生重定向");
+            throw new IOException("研究规范目录不可用或发生重定向，请核对所选目录及读取权限。");
         }
-        // Reject a torn revision, including changes to the manifest or overrides during discovery.
-        Snapshot first = new Read().snapshot(task, role);
-        Snapshot next = new Read().snapshot(task, role);
-        if (first.equals(next)) {
-            return first;
+    }
+
+    private String changedSource(Snapshot before, Snapshot after) {
+        if (approvals != null) return "请重新核准私人目录的摘录。";
+        for (var source : before.hashes.entrySet()) {
+            if (!source.getValue().equals(after.hashes.get(source.getKey()))) {
+                return "请先检查 " + source.getKey() + " 的内容和引用。";
+            }
         }
-        require(next.equals(new Read().snapshot(task, role)), "规范正在变化，请待保存完成后重试");
-        return next;
+        for (String added : after.hashes.keySet()) {
+            if (!before.hashes.containsKey(added)) return "请先检查新增来源 " + added + "。";
+        }
+        return "请核对 rules.json 的读取顺序。";
     }
 
     private final class Read {
         private final Map<String, String> hashes = new LinkedHashMap<>();
-        private final Map<String, String> sources = new LinkedHashMap<>();
-        private final Map<String, String> documents = new LinkedHashMap<>();
-        private final Set<String> visitedDirectories = new HashSet<>();
-        private final ArrayDeque<String> pending = new ArrayDeque<>();
+        private final Map<String, String> contents = new LinkedHashMap<>();
         private int bytes;
 
         Snapshot snapshot(String task, Role role) throws IOException {
             boolean bundled = approvals == null;
+            String text;
+            if (bundled && task.equals("6")) {
+                // Both roles must pin the same public dependencies, including links unique to
+                // one prompt. Each traversal owns its own documents and instruction hierarchy.
+                String coordinator = new View(this).text(task, Role.COORDINATOR);
+                String independent = new View(this).text(task, Role.INDEPENDENT);
+                text = role == Role.COORDINATOR ? coordinator : independent;
+            } else {
+                // Never read a second role's private excerpts on behalf of the selected role.
+                text = new View(this).text(task, role);
+            }
+            var version = new StringBuilder(bundled ? "public/" : "private/").append(task);
+            hashes.forEach((file, hash) -> version.append('\n').append(file).append('=').append(hash));
+            if (!bundled) {
+                for (String file : hashes.keySet()) {
+                    for (String excerpt : approvals.getOrDefault(file, List.of())) {
+                        // Moving an approval to a different document changes the scope of consent.
+                        version.append('\n').append(file).append("#excerpt=")
+                                .append(sha256(excerpt.getBytes(StandardCharsets.UTF_8)));
+                    }
+                }
+            }
+            return new Snapshot(text, sha256(version.toString().getBytes(StandardCharsets.UTF_8)), hashes);
+        }
+
+        private String read(String path) throws IOException {
+            String cached = contents.get(path);
+            if (cached != null) return cached;
+            try {
+                byte[] data = RecoveryFiles.read(root.resolve(path), MAX_BYTES - bytes);
+                bytes += data.length;
+                hashes.put(path, sha256(data));
+                String content = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString()
+                        .replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
+                contents.put(path, content);
+                return content;
+            } catch (IOException failed) {
+                throw new IOException("规范文件缺失、越界、过大或编码无效 " + path);
+            }
+        }
+    }
+
+    private final class View {
+        private final Map<String, String> sources = new LinkedHashMap<>();
+        private final Map<String, String> documents = new LinkedHashMap<>();
+        private final Set<String> visitedDirectories = new HashSet<>();
+        private final ArrayDeque<String> pending = new ArrayDeque<>();
+        private final Read library;
+
+        View(Read library) {
+            this.library = library;
+        }
+
+        String text(String task, Role role) throws IOException {
+            boolean bundled = approvals == null;
             RuleManifest manifest = !bundled && Files.notExists(root.resolve(MANIFEST), NOFOLLOW_LINKS)
-                    ? RuleManifest.legacy(task) : RuleManifest.parse(read(MANIFEST), task, bundled);
+                    ? RuleManifest.legacy(task) : RuleManifest.parse(library.read(MANIFEST), task, bundled);
             pending.addAll(manifest.files());
             var text = new StringBuilder(role == Role.INDEPENDENT
                     ? "本次为独立只读复核。只返回报告，不改文件、不派发任务、不查阅历史判断。\n"
@@ -138,7 +232,7 @@ public final class RuleLoader {
                     continue;
                 }
                 if (!sources.containsKey(path)) {
-                    String source = read(path);
+                    String source = library.read(path);
                     if (TOOLS.contains(path)) {
                         require(anchor.isEmpty() && !source.isBlank(), path + " 工具入口无效");
                         documents.put(path, "");
@@ -176,25 +270,14 @@ public final class RuleLoader {
                 }
                 add(reference, path, body);
             }
-            var version = new StringBuilder(bundled ? "public/" : "private/").append(task);
-            hashes.forEach((file, hash) -> version.append('\n').append(file).append('=').append(hash));
             for (var entry : documents.entrySet()) {
                 if (!entry.getValue().isEmpty()) {
                     text.append("\n--- ").append(bundled ? entry.getKey() : "已核准摘录")
                             .append(" ---\n").append(entry.getValue()).append('\n');
                 }
             }
-            if (!bundled) {
-                for (String file : hashes.keySet()) {
-                    for (String excerpt : approvals.getOrDefault(file, List.of())) {
-                        // Moving an approval to a different document changes the scope of consent.
-                        version.append('\n').append(file).append("#excerpt=")
-                                .append(sha256(excerpt.getBytes(StandardCharsets.UTF_8)));
-                    }
-                }
-            }
             require(documents.values().stream().anyMatch(body -> !body.isBlank()), "研究规范中没有正文");
-            return new Snapshot(text.toString(), sha256(version.toString().getBytes(StandardCharsets.UTF_8)), hashes);
+            return text.toString();
         }
 
         private void add(String reference, String path, String body) throws IOException {
@@ -228,10 +311,10 @@ public final class RuleLoader {
                     String override = prefix + "AGENTS.override.md";
                     String regular = prefix + "AGENTS.md";
                     String selected = override;
-                    String source = Files.notExists(root.resolve(override), NOFOLLOW_LINKS) ? "" : read(override);
+                    String source = Files.notExists(root.resolve(override), NOFOLLOW_LINKS) ? "" : library.read(override);
                     if (source.isBlank() && !Files.notExists(root.resolve(regular), NOFOLLOW_LINKS)) {
                         selected = regular;
-                        source = read(regular);
+                        source = library.read(regular);
                     }
                     if (!source.isBlank()) {
                         String body = approvals == null ? source : RuleMarkdown.approved(selected, source, approvals.get(selected));
@@ -240,18 +323,6 @@ public final class RuleLoader {
                     }
                 }
                 prefix += part + "/";
-            }
-        }
-
-        private String read(String path) throws IOException {
-            try {
-                byte[] data = RecoveryFiles.read(root.resolve(path), MAX_BYTES - bytes);
-                bytes += data.length;
-                hashes.put(path, sha256(data));
-                return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString()
-                        .replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
-            } catch (IOException failed) {
-                throw new IOException("规范文件缺失、越界、过大或编码无效 " + path);
             }
         }
     }
