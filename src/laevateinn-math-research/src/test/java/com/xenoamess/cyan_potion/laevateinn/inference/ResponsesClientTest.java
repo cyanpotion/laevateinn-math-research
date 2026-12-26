@@ -1,0 +1,282 @@
+package com.xenoamess.cyan_potion.laevateinn.inference;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ResponsesClientTest {
+    private static final String DELTA = """
+            : keep-alive
+
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta",
+            data: "delta":"预览"}
+
+            """;
+    private static final String CALL = """
+            {"type":"function_call","namespace":"research","name":"read_document",
+             "call_id":"call_1","arguments":"{\\"id\\":\\"lemma\\"}","status":"completed"}""";
+    private static final String MESSAGE = """
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"已完成"}]}""";
+    private static final String SEARCH = """
+            {"type":"web_search_call","status":"completed","action":{"type":"search","query":"question"}}""";
+    private static final String TOKEN = "fake-oauth";
+    private record Reply(int status, String data) { }
+    private record Request(String route, String auth, JsonNode body) { }
+    private final Queue<Reply> replies = new ConcurrentLinkedQueue<>();
+    private final Queue<Request> requests = new ConcurrentLinkedQueue<>();
+    private final List<String> reads = new ArrayList<>();
+    private final List<String> preview = new ArrayList<>();
+    private HttpServer server;
+    private ResponsesClient client;
+
+    @BeforeEach
+    void open() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            try (exchange) {
+                requests.add(new Request(exchange.getRequestMethod() + " " + exchange.getRequestURI(),
+                        exchange.getRequestHeaders().getFirst("Authorization"),
+                        ResponseTransport.JSON.readTree(exchange.getRequestBody().readAllBytes())));
+                Reply reply = replies.poll();
+                if (reply == null) {
+                    exchange.sendResponseHeaders(500, -1);
+                    return;
+                }
+                exchange.getResponseHeaders().set("x-request-id", "req_test");
+                exchange.getResponseHeaders().set("Retry-After", "30");
+                byte[] bytes = reply.data().getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(reply.status(), bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        client = new ResponsesClient(URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/"));
+    }
+
+    @AfterEach
+    void close() {
+        client.close();
+        server.stop(0);
+    }
+
+    private static String completed(String output) {
+        return "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fake\",\"output\":["
+                + output.replace("\n", "") + "],\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n";
+    }
+
+    private ResponsesClient.Result ask(int budget) throws IOException, InterruptedException {
+        return client.respond(TOKEN, "gpt-6.10-astra", "xhigh", "rules", "question", true,
+                Map.of("lemma", "approved text"), budget, preview::add, reads::add);
+    }
+
+    @Test
+    void catalogIsAccountScopedOrderedAndUsesNumericVersions() throws Exception {
+        replies.add(new Reply(200, """
+                {"models":[
+                  {"slug":"gpt-6.9-astra","display_name":"Nine","visibility":"list"},
+                  {"slug":"gpt-8-astra","display_name":"Hidden","visibility":"hide"},
+                  {"slug":"gpt-6.10-astra","display_name":"Ten","visibility":"list",
+                   "supported_reasoning_levels":[{"effort":"high"},{"effort":"xhigh"}]},
+                  {"slug":"gpt-7-astra-preview","display_name":"Preview","visibility":"list"}
+                ]}"""));
+        List<Model> models = client.models(TOKEN);
+        assertEquals(List.of("Nine", "Ten", "Preview"), models.stream().map(Model::displayName).toList());
+        assertEquals(new Model("gpt-6.10-astra", "Ten", List.of("high", "xhigh")),
+                ResponsesClient.latestAstra(models));
+        replies.add(new Reply(200, "{\"models\":[]}"));
+        assertTrue(client.models("another").isEmpty());
+        Request first = requests.remove();
+        assertEquals("GET /v1/models", first.route());
+        assertEquals("Bearer " + TOKEN, first.auth());
+        assertEquals("Bearer another", requests.remove().auth());
+    }
+
+    @Test
+    void latestCannotSilentlyFallBackToAnAliasOrWeakerModel() {
+        var older = new Model("gpt-6.3-astra", "Astra", List.of("xhigh"));
+        var latest = new Model("gpt-7-astra", "New", List.of("high"));
+        assertEquals("xhigh_unavailable", assertThrows(Failure.class,
+                () -> ResponsesClient.latestAstra(List.of(older, latest))).code());
+        assertEquals(Kind.MODEL, assertThrows(Failure.class, () -> ResponsesClient.latestAstra(
+                List.of(new Model("astra-latest", "Latest", List.of())))).kind());
+    }
+
+    @Test
+    void onlyCompletedCallsMayReadAndReplayStatelessHistory() throws Exception {
+        replies.add(new Reply(200, DELTA + completed("{\"type\":\"reasoning\",\"encrypted_content\":\"abc\"}," + CALL)));
+        replies.add(new Reply(200, completed(MESSAGE)));
+        var result = ask(2);
+        assertEquals(List.of("预览"), preview);
+        assertEquals(List.of("lemma"), reads);
+        assertEquals(new ResponsesClient.Result("已完成", "resp_fake", 2, 10, 6, reads), result);
+        Request initial = requests.remove();
+        assertEquals("POST /v1/responses", initial.route());
+        assertEquals("Bearer " + TOKEN, initial.auth());
+        JsonNode request = initial.body();
+        assertFalse(request.toString().contains(TOKEN));
+        assertFalse(request.toString().contains("approved text"));
+        assertEquals("gpt-6.10-astra", request.path("model").asText());
+        assertEquals("xhigh", request.at("/reasoning/effort").asText());
+        assertEquals("question", request.at("/input/0/content").asText());
+        assertEquals("web_search", request.at("/tools/0/type").asText());
+        assertEquals("namespace", request.at("/tools/1/type").asText());
+        assertEquals("research", request.at("/tools/1/name").asText());
+        assertEquals("lemma", request.at("/tools/1/tools/0/parameters/properties/id/enum/0").asText());
+        JsonNode next = requests.remove().body();
+        assertTrue(next.path("stream").asBoolean());
+        assertFalse(next.path("store").asBoolean(true));
+        assertFalse(next.has("previous_response_id"));
+        assertEquals("abc", next.at("/input/1/encrypted_content").asText());
+        assertEquals("function_call", next.at("/input/2/type").asText());
+        assertEquals("function_call_output", next.at("/input/3/type").asText());
+        assertEquals("call_1", next.at("/input/3/call_id").asText());
+        assertEquals("approved text", next.at("/input/3/output").asText());
+    }
+
+    @Test
+    void usageLimitAfterPartialTextAndToolProposalStopsTheTurn() {
+        replies.add(new Reply(200, DELTA + "data: {\"type\":\"response.output_item.done\",\"item\":"
+                + CALL.replace("\n", "") + "}\n\n" + """
+                data: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}
+
+                """));
+        Failure failure = assertThrows(Failure.class, () -> ask(4));
+        assertEquals(Kind.USAGE_LIMIT, failure.kind());
+        assertEquals(200, failure.status());
+        assertEquals("req_test", failure.requestId());
+        assertEquals("30", failure.retryAfter());
+        assertEquals(List.of("预览"), preview);
+        assertTrue(reads.isEmpty());
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    void statusAndStructuredErrorsAreDistinctAndRawMessagesStayPrivate() {
+        replies.add(new Reply(403, "{\"detail\":\"fake-oauth\"}"));
+        Failure rejected = assertThrows(Failure.class, () -> client.models(TOKEN));
+        assertEquals(Kind.RESTRICTED, rejected.kind());
+        assertEquals("detail", rejected.shape());
+        assertFalse(rejected.toString().contains(TOKEN));
+        replies.add(new Reply(429, "rate limited"));
+        assertEquals(Kind.RATE_LIMIT, assertThrows(Failure.class, () -> ask(1)).kind());
+        replies.add(new Reply(400, """
+                {"error":{"code":"subscription_sharing_unsupported_capability","param":"reasoning.effort"}}"""));
+        Failure unsupported = assertThrows(Failure.class, () -> ask(1));
+        assertEquals(Kind.UNSUPPORTED, unsupported.kind());
+        assertEquals("reasoning.effort", unsupported.param());
+        replies.add(new Reply(200, """
+                data: {"type":"error","code":"subscription_sharing_usage_unavailable"}
+
+                """));
+        assertEquals(Kind.TEMPORARY, assertThrows(Failure.class, () -> ask(1)).kind());
+    }
+
+    @Test
+    void noToolAccessOutsideTheApprovedSetOrBudget() {
+        for (String invalid : List.of(CALL.replace("lemma", "../secret"),
+                CALL.replace("research", "shell"), CALL.replace("read_document", "write_document"),
+                CALL.replace("completed", "incomplete"), CALL + "," + CALL,
+                CALL + "," + CALL.replace("call_1", "call_2"))) {
+            replies.add(new Reply(200, completed(invalid)));
+            assertEquals(Kind.TOOL, assertThrows(Failure.class, () -> ask(2)).kind());
+        }
+        replies.add(new Reply(200, completed(CALL)));
+        assertEquals(Kind.BUDGET, assertThrows(Failure.class, () -> ask(1)).kind());
+        assertEquals(Kind.BUDGET, assertThrows(Failure.class, () -> ask(0)).kind());
+        assertTrue(reads.isEmpty());
+        assertEquals(7, requests.size());
+    }
+
+    @Test
+    void truncatedAndIncompleteStreamsNeverProduceAnAnswer() {
+        for (String partial : List.of(DELTA, DELTA + "data: [DONE]\n\n", DELTA + "data: bad JSON\n\n")) {
+            replies.add(new Reply(200, partial));
+            assertEquals(Kind.INTERRUPTED, assertThrows(Failure.class, () -> ask(2)).kind());
+        }
+        replies.add(new Reply(200, DELTA + "data: {\"type\":\"response.incomplete\"}\n\n"));
+        assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, () -> ask(2)).kind());
+    }
+
+    @Test
+    void noToolsMeansNoWebOrLocalAccess() throws Exception {
+        replies.add(new Reply(200, completed(MESSAGE)));
+        client.respond(TOKEN, "chosen", "low", "", "question", false, Map.of(), 1, preview::add);
+        assertFalse(requests.remove().body().has("tools"));
+    }
+
+    @Test
+    void mandatoryWebSearchIsTheOnlyToolAndUsesOneRequest() throws Exception {
+        replies.add(new Reply(200, DELTA + completed(SEARCH + "," + MESSAGE)));
+        var result = client.respondWithSearch(TOKEN, "chosen", "high", "rules", "question", preview::add);
+        assertEquals("已完成", result.text());
+        assertEquals(1, result.requests());
+        assertEquals(1, requests.size());
+        JsonNode body = requests.remove().body();
+        assertEquals("required", body.path("tool_choice").asText());
+        assertEquals(1, body.path("tools").size());
+        assertEquals("web_search", body.at("/tools/0/type").asText());
+    }
+
+    @Test
+    void mandatorySearchRequiresFinalEvidenceAndRejectsPartialFailure() {
+        String proposal = "data: {\"type\":\"response.output_item.done\",\"item\":" + SEARCH + "}\n\n";
+        for (String output : List.of(MESSAGE, "{\"type\":\"web_search_call\"}," + MESSAGE,
+                SEARCH.replace("completed", "in_progress") + "," + MESSAGE,
+                SEARCH + "," + SEARCH.replace("completed", "failed") + "," + MESSAGE)) {
+            replies.add(new Reply(200, proposal + completed(output)));
+            Failure failure = assertThrows(Failure.class, () -> client.respondWithSearch(
+                    TOKEN, "chosen", "high", "rules", "question", preview::add));
+            assertEquals(Kind.INCOMPLETE, failure.kind());
+            assertEquals("web_search_unverified", failure.code());
+        }
+        assertEquals(4, requests.size());
+    }
+
+    @Test
+    void invalidCredentialsAndMissingCallbacksFailBeforeSending() {
+        assertEquals(Kind.AUTHORIZATION, assertThrows(Failure.class, () -> client.models("token\r\n")).kind());
+        assertThrows(NullPointerException.class,
+                () -> client.respond(TOKEN, "chosen", "low", "", "question", false, Map.of(), 1, null));
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void cancellingAfterPreviewPreventsToolExecutionAndContinuation() {
+        replies.add(new Reply(200, DELTA + completed(CALL)));
+        assertThrows(InterruptedException.class, () -> client.respond(TOKEN, "chosen", "low", "", "question",
+                false, Map.of("lemma", "approved text"), 2, part -> Thread.currentThread().interrupt(), reads::add));
+        assertTrue(reads.isEmpty());
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    void malformedOrRefusedFinalOutputDoesNotBecomeAnAnswer() {
+        replies.add(new Reply(200, completed(MESSAGE.replace("assistant", "system"))));
+        assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, () -> ask(2)).kind());
+        replies.add(new Reply(200, completed(MESSAGE.replace("output_text", "refusal"))));
+        assertEquals(Kind.RESTRICTED, assertThrows(Failure.class, () -> ask(2)).kind());
+        replies.add(new Reply(200, completed(MESSAGE).replace("response.completed", "response.output_item.done")));
+        assertEquals(Kind.INTERRUPTED, assertThrows(Failure.class, () -> ask(2)).kind());
+    }
+}

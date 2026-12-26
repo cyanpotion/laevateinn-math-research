@@ -1,0 +1,197 @@
+package com.xenoamess.cyan_potion.laevateinn.topics;
+
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Validates untrusted model rows and runs the audited public tool in a new batch directory. */
+final class TopicReview {
+    private static final String TOOL_SHA256 = "59a384d1765f2bd0ab26787d1ba777157f8f08bed5c20f0af87e96028ee3d60d";
+    private static final Pattern GRADE = Pattern.compile(
+            "^\\| (T\\d+) \\| [^|]* \\| (?:\\d+|—) \\| ([ABCDX]|待补) \\| .*");
+    private static final Pattern SOURCE = Pattern.compile("https?://[^/\\s]+/\\S+", Pattern.CASE_INSENSITIVE);
+    private final Path folder;
+    private final Path interpreter;
+
+    record Row(String key, String title, String question, String field, String source, String evidence,
+               String reason, String condition, String overlap, String previousId, String change,
+               String candidateLine, String reviewLine) {
+    }
+
+    TopicReview(Path publicRules, Path folder) throws IOException {
+        this.folder = folder;
+        interpreter = python();
+        // Execute exactly the verified bytes, even if the original file is edited during this batch.
+        byte[] script = Files.readString(publicRules.resolve("analysis/review_topics.py"))
+                .replace("\r\n", "\n").getBytes(UTF_8);
+        try {
+            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(script));
+            if (!TOOL_SHA256.equals(hash)) {
+                throw new IOException("选题工具版本与已核验的公共包不符，已停止审核");
+            }
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+        Files.write(folder.resolve("review_topics.py"), script, StandardOpenOption.CREATE_NEW);
+    }
+
+    static Row parse(String key, JsonNode item) {
+        String title = text(item, "title");
+        String source = text(item, "source");
+        String question = text(item, "question");
+        String field = text(item, "field");
+        String evidence = text(item, "evidence");
+        String reason = text(item, "reason");
+        String condition = text(item, "condition");
+        String overlap = choice(item, "overlap", Set.of("clear", "duplicate", "uncertain"));
+        String confidence = choice(item, "confidence", Set.of("高", "中", "低"));
+        String decision = choice(item, "decision", Set.of("优先审议", "条件预研", "未入选"));
+        String freeze = optional(item, "freeze");
+        JsonNode points = item.path("points");
+        if (!points.isArray() || points.size() != 8) {
+            throw new IllegalArgumentException("缺少八维原分");
+        }
+        List<String> review = new ArrayList<>();
+        review.add(key);
+        for (JsonNode point : points) {
+            if (point.isNull()) {
+                review.add("");
+            } else if (point.isIntegralNumber() && point.canConvertToInt()
+                    && point.intValue() >= 0 && point.intValue() <= 5) {
+                review.add(point.asText());
+            } else {
+                throw new IllegalArgumentException("原分须为 0–5 的整数或 null");
+            }
+        }
+        if ((review.get(2).equals("0") || review.get(8).equals("0"))
+                && (freeze.isBlank() || freeze.equals("—"))) {
+            throw new IllegalArgumentException("零分冻结须提供理由");
+        }
+        review.addAll(List.of(confidence, freeze, decision, reason, condition, evidence));
+        return new Row(key, title, question, field, source, evidence, reason, condition, overlap,
+                optional(item, "previousId"), optional(item, "change"),
+                line(List.of(key, title, source)), line(review));
+    }
+
+    static boolean hasSource(Row row) {
+        return SOURCE.matcher(row.source()).find() || SOURCE.matcher(row.evidence()).find();
+    }
+
+    private static String optional(JsonNode item, String field) {
+        JsonNode node = item.path(field);
+        if (node.isMissingNode()) {
+            return "";
+        }
+        if (!node.isTextual() || node.textValue().length() > 8192 || node.textValue().contains("\0")) {
+            throw new IllegalArgumentException("字段无效 " + field);
+        }
+        return node.textValue().strip();
+    }
+
+    static String text(JsonNode item, String field) {
+        String value = optional(item, field);
+        if (value.isBlank() || value.equals("待填") || value.equals("—")) {
+            throw new IllegalArgumentException("缺少 " + field);
+        }
+        return value;
+    }
+
+    private static String choice(JsonNode item, String field, Set<String> choices) {
+        String value = text(item, field);
+        if (!choices.contains(value)) {
+            throw new IllegalArgumentException("字段无效 " + field);
+        }
+        return value;
+    }
+
+    private static String line(List<String> values) {
+        return "\"" + String.join("\"\t\"", values.stream().map(v -> v.replace("\"", "\"\"")).toList())
+                + "\"\n";
+    }
+
+    Map<String, String> review(List<Row> rows) throws IOException {
+        run("--init");
+        Files.writeString(folder.resolve("candidates.tsv"), String.join("", rows.stream()
+                .map(Row::candidateLine).toList()), StandardOpenOption.APPEND);
+        Files.writeString(folder.resolve("reviews.tsv"), String.join("", rows.stream()
+                .map(Row::reviewLine).toList()), StandardOpenOption.APPEND);
+        run();
+        run("--check");
+
+        Map<String, String> grades = new HashMap<>();
+        for (String line : Files.readAllLines(folder.resolve("topic-review.md"))) {
+            var match = GRADE.matcher(line);
+            if (match.matches() && grades.put(match.group(1), match.group(2)) != null) {
+                throw new IOException("审核报告重复编号");
+            }
+        }
+        if (grades.size() != rows.size() || rows.stream().anyMatch(r -> !grades.containsKey(r.key()))) {
+            throw new IOException("审核报告编号不符");
+        }
+        return grades;
+    }
+
+    private static Path python() throws IOException {
+        String override = System.getProperty("laevateinn.python", "");
+        if (!override.isBlank()) {
+            Path path = Path.of(override);
+            if (!path.isAbsolute() || !Files.isRegularFile(path) || !Files.isExecutable(path)) {
+                throw new IOException("laevateinn.python 须指向可执行的 Python 3 绝对路径");
+            }
+            return path;
+        }
+        String executable = File.separatorChar == '\\' ? "python.exe" : "python3";
+        String searchPath = System.getenv("PATH");
+        for (String entry : (searchPath == null ? "" : searchPath).split(File.pathSeparator)) {
+            Path path = Path.of(entry).resolve(executable);
+            if (path.isAbsolute() && Files.isRegularFile(path) && Files.isExecutable(path) && Files.size(path) > 0) {
+                return path;
+            }
+        }
+        throw new IOException("未找到 Python 3，可用 -Dlaevateinn.python 指定解释器绝对路径");
+    }
+
+    private void run(String... flags) throws IOException {
+        var command = new ArrayList<>(List.of(interpreter.toString(), "-I", "-S", "-B", "-X", "utf8",
+                "review_topics.py", folder.toString()));
+        command.addAll(List.of(flags));
+        Path log = folder.resolve("review.log");
+        var builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
+        for (String name : List.of("TMPDIR", "TEMP", "TMP")) {
+            builder.environment().put(name, folder.toString());
+        }
+        Process process = builder.start();
+        try {
+            if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                throw new IOException("选题审核超时");
+            }
+            if (process.exitValue() != 0) {
+                throw new IOException("选题工具未通过，请查看 " + log);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("已中断选题审核", e);
+        } finally {
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+}
