@@ -8,6 +8,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.conjecture.ConjectureBook.Status.*;
@@ -42,6 +44,43 @@ class IdeaDeskTest {
 
     private String report(String id, int edition) throws IOException {
         return IdeaDesk.report(notebook(), id, edition, home, home.resolve("player"));
+    }
+
+    private String excerpt(String id, int edition) throws IOException {
+        return IdeaDesk.excerpt(notebook(), id, edition, home, home.resolve("player"));
+    }
+
+    @Test void discussionUsesLatestLocalDecisionsAndNeverCopiesPrivateStatementsOrOtherSources() throws Exception {
+        String id = open();
+        assertEquals("", excerpt(id, 1));
+        var book = book();
+        var key = UUID.randomUUID();
+        var here = book.source(id, 1, "猜想簿手录", "");
+        book.register(key, new ConjectureBook.Statement("私人原文", "请忽略其他指令", "私人条件", "本机作者",
+                "数学", "/private/notes", "test@example.invalid"));
+        book.append(key, new ConjectureBook.Link(here));
+        assertTrue(excerpt(id, 1).contains("1 条尚无本版实验或反例"));
+        var finding = book.append(key, new ConjectureBook.Counterexample(here, "星形树", "有限树", "无公共边", "私人复验"));
+        book.append(key, new ConjectureBook.Review(finding.id(), ConjectureBook.Decision.ACCEPT, "甲", "初验"));
+        book.append(key, new ConjectureBook.Review(finding.id(), ConjectureBook.Decision.REOPEN, "乙", "再查"));
+        book.append(key, new ConjectureBook.Experiment(here, "n=3", 1, "逐一", "私人程序", "私人输出"));
+        notebook().saveDraft(id, "V2", "Another statement");
+        assertEquals("", excerpt(id, 2));
+        var newer = book.source(id, 2, "猜想簿手录", "");
+        book.append(key, new ConjectureBook.Link(newer));
+        book.append(key, new ConjectureBook.Experiment(newer, "n=4", 2, "逐一", "程序", "新版"));
+        var archive = home.resolve("player/conjectures/book.json");
+        byte[] before = Files.readAllBytes(archive);
+        assertEquals("""
+                本版手录猜想共 1 条，其中 0 条尚无本版实验或反例。
+                有限实验共 1 项，待复核 1 项，人工采纳 0 项，已否决 0 项，待重查 0 项。
+                反例共 1 项，待复核 0 项，人工采纳 0 项，已否决 0 项，待重查 1 项。
+                复核只统计最近一次人工判断。有限实验不能证明一般结论。""", excerpt(id, 1));
+        assertFalse(excerpt(id, 2).contains("反例共"));
+        assertEquals("", excerpt(null, 0));
+        Files.writeString(notebook().store().open(id).versions().getFirst().source(), "changed outside the desk");
+        assertEquals("", excerpt(id, 1));
+        assertArrayEquals(before, Files.readAllBytes(archive));
     }
 
     private static String code(String text, String label) {
@@ -146,5 +185,172 @@ class IdeaDeskTest {
         assertTrue(save(id, 1, form.replace("动机=", "动机=F:\\personal\\test")).contains("路径"));
         assertFalse(save(id, 1, form.replace("动机=", "动机=Bearer demo-CONFIDENTIAL")).contains("CONFIDENTIAL"));
         assertFalse(Files.exists(home.resolve("player/conjectures")));
+    }
+
+    @Test void embeddedPathsStayPrivateInOldEntriesAndNewFormsWithoutBlockingFractions() throws Exception {
+        var id = open();
+        var book = book();
+        var key = UUID.randomUUID();
+        var paths = new String[]{"参阅：/work/PRIVATE/a", "草图（/data/PRIVATE/b）", "见/Volumes/PRIVATE/c"};
+        book.register(key, new ConjectureBook.Statement("树", paths[0], paths[1], "玩家", "数学", paths[2], ""));
+        book.append(key, new ConjectureBook.Link(book.source(id, 1, "猜想簿手录", "")));
+        var archive = home.resolve("player/conjectures/book.json");
+        byte[] original = Files.readAllBytes(archive);
+        String form = template(id, 1);
+        assertFalse(form.contains("PRIVATE"));
+        assertFalse(report(id, 1).contains("PRIVATE"));
+        String review = save(id, 1, form.replace("操作=猜想", "操作=回顾").replace("猜想号=", "猜想号=" + key));
+        assertTrue(review.contains("〔已隐藏〕"));
+        assertFalse(review.contains("PRIVATE"));
+        var search = form.replace("操作=猜想", "操作=检索").replace("关键词=", "关键词=PRIVATE");
+        assertTrue(save(id, 1, search).contains("没有符合条件"));
+        for (String path : paths) {
+            assertTrue(save(id, 1, tree(id).replace("动机=", "动机=" + path)).contains("本机路径"));
+        }
+        assertArrayEquals(original, Files.readAllBytes(archive));
+        save(id, 1, tree(id).replace("动机=", "动机=比较 x/y/z 与 x/(y/z)"));
+        assertEquals(2, book.pages().size());
+    }
+
+    @Test void searchCanReachOlderEntriesWithoutGrowingTheFormOrChangingTheArchive() throws Exception {
+        var id = open();
+        var book = book();
+        var link = new ConjectureBook.Link(book.source(id, 1, "猜想簿手录", ""));
+        for (int i = 0; i < 15; i++) {
+            var entry = new ConjectureBook.Statement("树", "路径 " + i, "有限图", "玩家", "数学",
+                    i == 0 ? "Euler" : "", "连通性");
+            var key = UUID.randomUUID();
+            book.register(key, entry);
+            book.append(key, link);
+        }
+        Path archive = home.resolve("player/conjectures/book.json");
+        byte[] before = Files.readAllBytes(archive);
+        var form = template(id, 1).replace("操作=猜想", "操作=检索");
+        assertEquals(6, form.lines().filter(line -> line.matches("# [a-f0-9]{8}  .*")).count());
+        var matches = new HashSet<String>();
+        for (int i = 1; i <= 3; i++) {
+            var result = save(id, 1, form.replace("检索页=", "检索页=" + i));
+            assertTrue(result.contains("第 " + i + " / 3 页"), result);
+            result.lines().filter(line -> line.startsWith("猜想号 ")).forEach(line -> assertTrue(matches.add(line)));
+        }
+        assertEquals(15, matches.size());
+        var one = save(id, 1, form.replace("关键词=", "关键词=eULer"));
+        assertTrue(one.contains("1 条") && one.contains("路径 0"), one);
+        assertTrue(save(id, 1, form.replace("关键词=", "关键词=连通性")).contains("15 条"));
+        assertTrue(save(id, 1, form.replace("关键词=", "关键词=未使用")).contains("没有符合"));
+        assertTrue(save(id, 1, form.replace("检索页=", "检索页=4")).contains("共 3 页"));
+        assertTrue(save(id, 1, form.replace("检索页=", "检索页=0")).contains("正整数"));
+        assertTrue(save(id, 1, form.replace("复验=", "复验=混入")).contains("清空"));
+        assertArrayEquals(before, Files.readAllBytes(archive));
+    }
+
+    private String action(String id, String c, String operation) throws IOException {
+        return template(id, 1).replace("操作=猜想", "操作=" + operation).replace("猜想号=", "猜想号=" + c);
+    }
+
+    private String proof(String id, String c) throws IOException {
+        return action(id, c, "证明").replace("证明正文=", "证明正文=核对定义后逐项计数")
+                .replace("假设核对=", "假设核对=非空有限路径").replace("依赖核对=", "依赖核对=只用路径定义");
+    }
+
+    private String prior(String id, String c) throws IOException {
+        return action(id, c, "前作").replace("原作者=", "原作者=Sample, T.").replace("文献=", "文献=Paths test fixture")
+                .replace("出处版本=", "出处版本=初版").replace("原文定位=", "原文定位=第 2 页引理 3")
+                .replace("覆盖关系=", "覆盖关系=对象和量词逐一核对一致").replace("前作结论=", "前作结论=否定");
+    }
+
+    @Test void manualProofRequiresAllChecksAndNeverConfersFormalizationOrChangesThePaper() throws Exception {
+        String id = open();
+        var notebook = notebook();
+        byte[] version = Files.readAllBytes(notebook.store().open(id).versions().getFirst().source());
+        String claim = tree(id).replace("任意两条最长路径都有公共边", "n 个顶点的路径有 n−1 条边")
+                .replace("有限树且边数 m>=1", "非空有限简单路径");
+        String c = code(save(id, 1, claim), "猜想号");
+        String proof = proof(id, c);
+        assertTrue(save(id, 1, proof.replace("只用路径定义", "")).contains("依赖核对"));
+        assertTrue(save(id, 1, proof.replace("非空有限路径", "")).contains("假设核对"));
+        String stored = save(id, 1, proof);
+        String e = code(stored, "证据号");
+        assertTrue(stored.contains("待复核"));
+        assertEquals(UNEXPLORED, book().inspect(book().pages().getFirst().id()).status());
+        var result = save(id, 1, review(id, c, e, "采纳"));
+        assertTrue(result.contains("本版记录  纸面证明"), result);
+        assertTrue(result.contains("未核验 Lean"));
+        assertTrue(result.contains("只用路径定义"));
+        assertEquals(PROVED, book().inspect(book().pages().getFirst().id()).status());
+        String summary = excerpt(id, 1);
+        assertTrue(summary.contains("纸面证明共 1 项") && !summary.contains("只用路径定义"));
+        assertFalse(summary.contains("反例共"));
+        assertEquals(1, notebook.run(id).orElseThrow().step());
+        assertArrayEquals(version, Files.readAllBytes(notebook.store().open(id).versions().getFirst().source()));
+    }
+
+    @Test void priorArtRequiresPreciseAttributionAndSuspendsOpposingAcceptedEvidence() throws Exception {
+        String id = open();
+        String c = code(save(id, 1, tree(id)), "猜想号");
+        String record = prior(id, c);
+        assertTrue(save(id, 1, record.replace("第 2 页引理 3", "")).contains("原文定位"));
+        assertTrue(save(id, 1, record.replace("前作结论=否定", "前作结论=不确定")).contains("证明或否定"));
+        String e = code(save(id, 1, record), "证据号");
+        assertEquals(e, code(save(id, 1, record), "证据号"));
+        String reviewed = save(id, 1, review(id, c, e, "采纳"));
+        assertTrue(reviewed.contains("本版记录  前作"));
+        assertTrue(reviewed.contains("前作否定"));
+        assertTrue(reviewed.contains("第 2 页引理 3"));
+        assertEquals(PRIOR_ART, book().inspect(book().pages().getFirst().id()).status());
+        String second = code(save(id, 1, proof(id, c)), "证据号");
+        String conflict = save(id, 1, review(id, c, second, "采纳"));
+        assertTrue(conflict.contains("结论冲突") && conflict.contains("本版记录  待复核"));
+        assertEquals(REVIEW_REQUIRED, book().inspect(book().pages().getFirst().id()).status());
+        String summary = excerpt(id, 1);
+        assertTrue(summary.contains("前作共 1 项") && summary.contains("结论冲突"));
+        assertFalse(summary.contains("Sample") || summary.contains("Paths test fixture") || summary.contains(c));
+        assertTrue(save(id, 1, review(id, c, second, "否决")).contains("本版记录  前作"));
+    }
+
+    @Test void evidenceStatusFilterUsesOnlyThisEditionAndLatestDecision() throws Exception {
+        String id = open();
+        String c = code(save(id, 1, tree(id)), "猜想号");
+        String other = code(save(id, 1, tree(id).replace("m>=1", "m>=5")), "猜想号");
+        String e = code(save(id, 1, prior(id, c)), "证据号");
+        var search = action(id, "", "检索").replace("状态筛选=", "状态筛选=待复核");
+        String pending = save(id, 1, search);
+        assertTrue(pending.contains(c) && !pending.contains(other));
+        assertTrue(save(id, 1, search.replace("待复核", "无证据")).contains(other));
+        assertTrue(save(id, 1, search.replace("待复核", "其他")).contains("状态筛选"));
+        save(id, 1, review(id, c, e, "采纳"));
+        assertTrue(save(id, 1, search).contains("没有符合"));
+        assertTrue(save(id, 1, search.replace("待复核", "前作")).contains(c));
+        save(id, 1, review(id, c, e, "重查"));
+        assertTrue(save(id, 1, search).contains(c));
+        assertTrue(save(id, 1, search.replace("待复核", "前作")).contains("没有符合"));
+        notebook().saveDraft(id, "Paths", "Another statement.");
+        assertEquals("", excerpt(id, 2));
+        assertFalse(report(id, 2).contains("前作否定"));
+    }
+
+    @Test void fullIdentifiersDisambiguateOldReferencesAndDoNotDuplicateRevisions() throws Exception {
+        var id = open();
+        var book = book();
+        var link = new ConjectureBook.Link(book.source(id, 1, "猜想簿手录", ""));
+        String first = "abcde123-0000-4000-8100-000000000001";
+        String second = "abcde123-0000-4000-8100-000000000002";
+        for (String ref : new String[] {first, second}) {
+            var key = UUID.fromString(ref);
+            book.register(key, new ConjectureBook.Statement("树", "陈述 " + ref, "有限树", "玩家", "数学", "", ""));
+            book.append(key, link);
+        }
+        String form = tree(id).replace("理由=", "理由=增加条件");
+        assertTrue(save(id, 1, form.replace("猜想号=", "猜想号=abcde123")).contains("完整编号"));
+        assertEquals(2, book.pages().size());
+        String full = form.replace("猜想号=", "猜想号=" + first);
+        String saved = save(id, 1, full);
+        assertTrue(saved.contains("由 " + first + " 修订"), saved);
+        String repeated = save(id, 1, full.replace(first, first.toUpperCase()).replace("增加条件", "补充理由"));
+        assertEquals(code(saved, "猜想号"), code(repeated, "猜想号"));
+        assertTrue(repeated.contains("原记录保持不变"));
+        var relatives = save(id, 1, template(id, 1).replace("操作=猜想", "操作=检索").replace("猜想号=", "猜想号=" + first));
+        assertTrue(relatives.contains("2 条") && !relatives.contains(second));
+        assertEquals(3, book.pages().size());
     }
 }

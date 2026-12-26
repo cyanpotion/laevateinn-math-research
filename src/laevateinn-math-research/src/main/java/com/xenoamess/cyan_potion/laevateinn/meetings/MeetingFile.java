@@ -7,11 +7,9 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.roundtable.Roundtable.Revision;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -37,17 +35,15 @@ record MeetingFile(Path path, Revision revision, String binding, List<MeetingDes
 
     static MeetingFile read(Notebook notebook, String paperId, int edition, Path profile) throws IOException {
         try {
-            String source = notebook.store().readVersion(paperId, edition);
+            var store = notebook.store();
+            String source = store.readVersion(paperId, edition, 4 * 1024 * 1024);
             var digest = sha256();
             digest.update((paperId + "\0" + edition + "\0").getBytes(UTF_8));
             digest.update(sha256().digest(source.getBytes(UTF_8)));
-            var pdf = notebook.store().pdf(paperId, edition);
-            if (pdf.isPresent()) {
-                try (var stream = new DigestInputStream(Files.newInputStream(pdf.get(), NOFOLLOW_LINKS), digest)) {
-                    stream.transferTo(OutputStream.nullOutputStream());
-                }
-            } else if (source.startsWith("% Read-only PDF import.")) {
-                throw new IOException();
+            // Source-only notes are valid. Imported papers must still have their original PDF.
+            var version = store.open(paperId).versions().get(edition - 1);
+            if (version.pdf().isPresent() || source.startsWith("% Read-only PDF import.")) {
+                digest.update(store.readPdf(paperId, edition, 32 * 1024 * 1024));
             }
             var revision = new Revision(paperId, HexFormat.of().formatHex(digest.digest()));
             Path root = profile.toRealPath().resolve("meetings");
@@ -59,9 +55,13 @@ record MeetingFile(Path path, Revision revision, String binding, List<MeetingDes
                 var minutes = JSON.readValue(data, Minutes.class);
                 if (!revision.equals(minutes.revision())) throw new IOException();
                 topics = List.copyOf(minutes.topics());
-                for (var topic : topics) topic.validate();
+                for (int i = 0; i < topics.size(); i++) {
+                    var topic = topics.get(i);
+                    if (i < topics.size() - 1 && !topic.closed()) throw new IOException();
+                    topic.validate();
+                }
             }
-            return new MeetingFile(path, revision, binding(revision, data), topics);
+            return new MeetingFile(path, revision, binding(path, revision, data), topics);
         } catch (IOException | RuntimeException invalid) {
             throw new IOException("圆桌记录或稿件无法核对，请检查选中版本、文件和本机档案。");
         }
@@ -88,8 +88,11 @@ record MeetingFile(Path path, Revision revision, String binding, List<MeetingDes
         }
     }
 
-    private static String binding(Revision revision, byte[] data) {
+    // Only the transient form belongs to this profile. A restored archive must remain readable elsewhere.
+    private static String binding(Path path, Revision revision, byte[] data) {
         var digest = sha256();
+        digest.update(path.toString().getBytes(UTF_8));
+        digest.update((byte) 0);
         digest.update(revision.revision().getBytes(UTF_8));
         return HexFormat.of().formatHex(digest.digest(data), 0, 12);
     }
@@ -101,7 +104,7 @@ record MeetingFile(Path path, Revision revision, String binding, List<MeetingDes
             if (!root.toRealPath().equals(root)) throw new IOException();
             try (var channel = FileChannel.open(root.resolve("write.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
                  var lock = channel.tryLock()) {
-                if (lock == null || !binding.equals(binding(revision, readBytes(path)))) throw new IOException();
+                if (lock == null || !binding.equals(binding(path, revision, readBytes(path)))) throw new IOException();
                 byte[] data = JSON.writeValueAsBytes(new Minutes(revision, next));
                 if (data.length > LIMIT) throw new IOException();
                 Path temp = Files.createTempFile(root, "minutes-", ".tmp");

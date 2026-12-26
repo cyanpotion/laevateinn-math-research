@@ -8,6 +8,9 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -18,6 +21,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class IdeaDesk {
     private static final String MISSING = "请先打开论文并保存一版稿件，再打开猜想簿。";
     private static final String UNAVAILABLE = "暂时读不到所选版本或猜想簿，请核对本机存档后再试。";
+    private static final int PAGE_SIZE = 6;
     private static final String FORM = """
             # 本次只填一组。每项一行，保留版签。
             版签=%s
@@ -27,11 +31,15 @@ public final class IdeaDesk {
             条件=
             动机=
             卡点=
-            # 也可把操作改为反例、实验、复核或回顾，填写下列对应项。
+            # 也可把操作改为证明、反例、实验、前作、复核或回顾，填写下列对应项。
             猜想号=
+            # 证明和反例均需核对假设。手录证明不代表形式化通过。
+            假设核对=
+            # 证明
+            证明正文=
+            依赖核对=
             # 反例
             对象=
-            假设核对=
             违反结论=
             复验=
             # 实验
@@ -40,15 +48,29 @@ public final class IdeaDesk {
             枚举或种子=
             程序=
             输出=
+            # 前作仅记录实际核对过的原文。请用题名或 DOI，勿粘贴网址。前作结论填证明或否定。
+            原作者=
+            文献=
+            出处版本=
+            原文定位=
+            覆盖关系=
+            前作结论=
             # 复核时填证据号、决定和理由。决定可填采纳、否决或重查。
             证据号=
             决定=
             理由=
             # 回顾按新到旧列出证据，回顾页留空看第一页。
             回顾页=
+            # 操作改为检索可翻看本版全部记录。可选填关键词或猜想号，后者会列出原条目及其直接修订。
+            关键词=
+            # 状态筛选可填无证据、待复核、已否决、有限实验、纸面证明、反例或前作。只看本版手录。
+            状态筛选=
+            检索页=
+            # 猜想号与证据号可填完整编号或唯一的前八位。最近的记录如下。
             """;
     static final Pattern PRIVATE = Pattern.compile(
-            "(?i)([a-z]:[/\\\\]|\\\\\\\\|/(?:home|users|tmp|var|mnt)/|(?:^|\\s)/[^/\\s]+/|(?:file|https?)://|@|sk[-_]"
+            "(?i)([a-z]:[/\\\\]|\\\\\\\\|/(?:home|users|tmp|var|mnt|root|opt|srv|media|volumes)/"
+            + "|(?:^|[\\s\\p{Z}\\p{Ps}\\p{Pi}=:：\"'])/[^/\\s]+/|(?:file|https?)://|@|sk[-_]"
             + "|bearer\\s+|token\\s*[:=]|api[-_ ]?key|password|github_pat_|gh[pousr]_|密码|令牌|密钥|\\p{Cf}|\\p{Cc})");
     private final ConjectureBook book;
     private final Source source;
@@ -75,6 +97,70 @@ public final class IdeaDesk {
         }
     }
 
+    /** A discussion candidate with counts only. Free text and local identifiers stay in the book. */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (paperId == null || paperId.isBlank() || edition < 1) return "";
+        try {
+            var desk = new IdeaDesk(notebook, paperId, edition, profile);
+            var entries = desk.pages();
+            if (entries.isEmpty()) return "";
+            var experiments = new ReviewCounts();
+            var examples = new ReviewCounts();
+            var proofs = new ReviewCounts();
+            var prior = new ReviewCounts();
+            int empty = 0, conflicts = 0;
+            for (Page entry : entries) {
+                var findings = desk.evidence(entry);
+                if (findings.isEmpty()) {
+                    empty++;
+                    continue;
+                }
+                var reviews = latestReviews(entry);
+                for (var item : findings) {
+                    var counts = switch ((Evidence) item.change()) {
+                        case Experiment ignored -> experiments;
+                        case Counterexample ignored -> examples;
+                        case PaperProof ignored -> proofs;
+                        case PriorArt ignored -> prior;
+                    };
+                    counts.add(reviews.get(item.id()));
+                }
+                if (summary(findings, reviews).conflict()) conflicts++;
+            }
+            String other = proofs.line("纸面证明") + prior.line("前作");
+            return "本版手录猜想共 " + entries.size() + " 条，其中 " + empty
+                    + (other.isEmpty() ? " 条尚无本版实验或反例。\n" : " 条尚无本版证据。\n")
+                    + experiments.line("有限实验") + examples.line("反例") + other
+                    + (conflicts == 0 ? "" : conflicts + " 条猜想有结论冲突，须重新复核。\n")
+                    + "复核只统计最近一次人工判断。有限实验不能证明一般结论。";
+        } catch (IOException unavailable) {
+            return "";
+        }
+    }
+
+    private static final class ReviewCounts {
+        private int pending, accepted, rejected, reopened;
+
+        void add(Review review) {
+            if (review == null) {
+                pending++;
+                return;
+            }
+            switch (review.decision()) {
+                case ACCEPT -> accepted++;
+                case REJECT -> rejected++;
+                case REOPEN -> reopened++;
+            }
+        }
+
+        String line(String kind) {
+            int count = pending + accepted + rejected + reopened;
+            return count == 0 ? "" : kind + "共 " + count + " 项，待复核 " + pending + " 项，人工采纳 " + accepted
+                    + " 项，已否决 " + rejected + " 项，待重查 " + reopened + " 项。\n";
+        }
+    }
+
     /** Build the player-editable form stamped with the selected paper and the verified source bytes. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
@@ -82,7 +168,7 @@ public final class IdeaDesk {
         try {
             var desk = new IdeaDesk(notebook, paperId, edition, profile);
             var text = new StringBuilder(FORM.formatted(desk.ticket));
-            for (Page page : desk.pages()) {
+            for (Page page : desk.pages().stream().limit(PAGE_SIZE).toList()) {
                 text.append("# ").append(code(page.id())).append("  ").append(brief(page.statement().precise(), 24)).append('\n');
             }
             return text.toString();
@@ -98,7 +184,8 @@ public final class IdeaDesk {
         try {
             var desk = new IdeaDesk(notebook, paperId, edition, profile);
             var request = IdeaForm.parse(form, desk.ticket);
-            if (!request.get("操作").equals("回顾") && notebook.store().open(paperId).versions().size() != edition) {
+            if (!request.get("操作").equals("回顾") && !request.get("操作").equals("检索")
+                    && notebook.store().open(paperId).versions().size() != edition) {
                 return "历史版本仅供回顾，请切换到最新版后再记录。";
             }
             return desk.apply(request);
@@ -113,6 +200,10 @@ public final class IdeaDesk {
         return id.toString().substring(0, 8);
     }
 
+    private static boolean matches(UUID id, String ref) {
+        return code(id).equalsIgnoreCase(ref) || id.toString().equalsIgnoreCase(ref);
+    }
+
     private static String brief(String text, int limit) {
         if (PRIVATE.matcher(text).find()) return "〔已隐藏〕";
         return text.codePointCount(0, text.length()) <= limit ? text
@@ -122,7 +213,8 @@ public final class IdeaDesk {
     private List<Page> pages() throws IOException {
         var link = new Link(source);
         return book.pages().stream().filter(p -> p.history().stream().anyMatch(i -> link.equals(i.change())))
-                .sorted(Comparator.comparingLong((Page p) -> p.history().getLast().recordedAt()).reversed()).toList();
+                .sorted(Comparator.comparingLong((Page p) -> p.history().getLast().recordedAt()).reversed()
+                        .thenComparing(Page::id)).toList();
     }
 
     private String summary() throws IOException {
@@ -130,25 +222,94 @@ public final class IdeaDesk {
         var out = new StringBuilder("猜想簿  ·  第 " + source.edition() + " 版  ·  " + entries.size() + " 条\n");
         if (entries.isEmpty()) return out + "先写一句能判断真假的陈述，列出适用条件。记录只留在本机。";
         out.append("仅列本版手录。有限实验不能证明一般结论。填猜想号可回顾更多记录。\n");
-        for (Page entry : entries.stream().limit(6).toList()) out.append(describe(entry, 0));
+        if (entries.size() > PAGE_SIZE) out.append("先列最近六条。把记录表单的操作改为检索，可按关键词查找或翻页。\n");
+        for (Page entry : entries.stream().limit(PAGE_SIZE).toList()) out.append(describe(entry, 0));
+        return out.toString();
+    }
+
+    private static boolean contains(Page page, String keyword) {
+        if (keyword.isEmpty()) return true;
+        var s = page.statement();
+        for (var text : List.of(page.id().toString(), s.precise(), s.conditions(), s.motivation(),
+                s.openQuestion(), page.relationship())) {
+            if (!PRIVATE.matcher(text).find() && text.toLowerCase(Locale.ROOT).contains(keyword)) return true;
+        }
+        return false;
+    }
+
+    private String search(List<Page> entries, Page original, IdeaForm form) {
+        String keyword = form.get("关键词").toLowerCase(Locale.ROOT);
+        int section = form.get("检索页").isEmpty() ? 1 : Integer.parseInt(form.get("检索页"));
+        String filter = form.get("状态筛选");
+        var found = entries.stream().filter(p -> original == null || original.id().equals(p.id())
+                        || original.id().equals(p.parent())).filter(p -> contains(p, keyword))
+                .filter(p -> filter.isEmpty() || filter.equals(summary(evidence(p), latestReviews(p)).label()))
+                .toList();
+        if (found.isEmpty()) return "本版没有符合条件的猜想。";
+        int sections = Math.ceilDiv(found.size(), PAGE_SIZE);
+        if (section > sections) return "本次检索共 " + sections + " 页，请调整检索页。";
+        var out = new StringBuilder("本版检索  ·  " + found.size() + " 条  ·  第 " + section + " / " + sections + " 页\n");
+        out.append("按最近记录排序。填完整猜想号可回顾证据。有限实验不能证明一般结论。\n");
+        for (Page entry : found.stream().skip((long) (section - 1) * PAGE_SIZE).limit(PAGE_SIZE).toList()) {
+            out.append(describe(entry, 0));
+        }
         return out.toString();
     }
 
     private List<Item> evidence(Page page) {
         return page.history().reversed().stream()
-                .filter(i -> i.change() instanceof Evidence e && source.equals(e.source())
-                        && (e instanceof Counterexample || e instanceof Experiment)).toList();
+                .filter(i -> i.change() instanceof Evidence e && source.equals(e.source())).toList();
     }
 
-    private String describe(Page entry, int section) {
-        boolean detail = section > 0;
+    private static Map<UUID, Review> latestReviews(Page entry) {
         var status = new HashMap<UUID, Review>();
         for (var item : entry.history()) {
             if (item.change() instanceof Review review) status.put(review.evidenceId(), review);
         }
+        return status;
+    }
+
+    // Only summarize decisions linked to this exact edition. A global book inspection would
+    // reopen other manuscripts and could turn their evidence into a claim about this draft.
+    private record Summary(String label, boolean conflict) {}
+
+    private static Summary summary(List<Item> findings, Map<UUID, Review> reviews) {
+        if (findings.isEmpty()) return new Summary("无证据", false);
+        boolean positive = false, negative = false, prior = false, finite = false;
+        boolean pending = false, suspended = false;
+        for (var item : findings) {
+            var review = reviews.get(item.id());
+            if (review == null || review.decision() == Decision.REOPEN) {
+                pending = true;
+                if (review != null && !(item.change() instanceof Experiment)) suspended = true;
+                continue;
+            }
+            if (review.decision() == Decision.REJECT) continue;
+            switch ((Evidence) item.change()) {
+                case Experiment ignored -> finite = true;
+                case PaperProof ignored -> positive = true;
+                case Counterexample ignored -> negative = true;
+                case PriorArt work -> {
+                    prior = true;
+                    if (work.outcome() == Outcome.PROVED) positive = true;
+                    else negative = true;
+                }
+            }
+        }
+        if (suspended || positive && negative) return new Summary("待复核", positive && negative);
+        if (prior) return new Summary("前作", false);
+        if (positive) return new Summary("纸面证明", false);
+        if (negative) return new Summary("反例", false);
+        if (pending) return new Summary("待复核", false);
+        return new Summary(finite ? "有限实验" : "已否决", false);
+    }
+
+    private String describe(Page entry, int section) {
+        boolean detail = section > 0;
+        var status = latestReviews(entry);
         var s = entry.statement();
-        var out = new StringBuilder("\n猜想号 " + code(entry.id()));
-        if (entry.parent() != null) out.append("  ·  由 ").append(code(entry.parent())).append(" 修订");
+        var out = new StringBuilder("\n猜想号 " + entry.id());
+        if (entry.parent() != null) out.append("\n由 ").append(entry.parent()).append(" 修订");
         out.append("\n").append(brief(s.precise(), detail ? 200 : 64))
                 .append("\n条件  ").append(brief(s.conditions(), detail ? 120 : 48)).append('\n');
         if (detail) {
@@ -158,6 +319,10 @@ public final class IdeaDesk {
         }
         var findings = evidence(entry);
         int count = detail ? 12 : 2;
+        var state = summary(findings, status);
+        out.append("本版记录  ").append(state.label());
+        if (state.conflict()) out.append("  ·  已采纳证据的结论冲突，请回顾并重查。");
+        out.append('\n');
         if (findings.isEmpty()) out.append("尚无实验或反例。\n");
         int sections = Math.max(1, Math.ceilDiv(findings.size(), count));
         if (section > sections) return "这条猜想的回顾共 " + sections + " 页，请调整回顾页。";
@@ -169,13 +334,25 @@ public final class IdeaDesk {
                 case REJECT -> "已否决";
                 case REOPEN -> "待重查";
             };
-            out.append("证据号 ").append(code(item.id())).append("  ·  ").append(label).append("  ·  ");
+            out.append("证据号 ").append(detail ? item.id() : code(item.id())).append("  ·  ").append(label).append("  ·  ");
             if (item.change() instanceof Experiment experiment) {
                 out.append("有限实验  ").append(brief(experiment.range(), 40)).append("，检查 ")
                         .append(experiment.tested()).append(" 个对象\n");
                 if (detail) out.append("方法  ").append(brief(experiment.enumerationOrSeed(), 60))
                         .append("\n程序  ").append(brief(experiment.program(), 60))
                         .append("\n输出  ").append(brief(experiment.output(), 80)).append('\n');
+            } else if (item.change() instanceof PaperProof proof) {
+                out.append("纸面证明  ·  未核验 Lean 或 Comparator。\n");
+                if (detail) out.append("证明正文  ").append(brief(proof.proof(), 1000))
+                        .append("\n假设核对  ").append(brief(proof.hypothesesChecked(), 1000))
+                        .append("\n依赖核对  ").append(brief(proof.dependencyAudit(), 1000)).append('\n');
+            } else if (item.change() instanceof PriorArt work) {
+                out.append(work.outcome() == Outcome.PROVED ? "前作证明  " : "前作否定  ")
+                        .append(brief(work.publication(), detail ? 1000 : 46)).append('\n');
+                if (detail) out.append("原作者  ").append(brief(work.authors(), 1000))
+                        .append("\n出处版本  ").append(brief(work.version(), 1000))
+                        .append("\n原文定位  ").append(brief(work.location(), 1000))
+                        .append("\n覆盖关系  ").append(brief(work.coverage(), 1000)).append('\n');
             } else if (item.change() instanceof Counterexample example) {
                 out.append("反例  ").append(brief(example.object(), 52)).append('\n');
                 if (detail) out.append("假设核对  ").append(brief(example.hypothesesChecked(), 80))
@@ -191,12 +368,14 @@ public final class IdeaDesk {
 
     private String apply(IdeaForm form) throws IOException {
         String operation = form.get("操作");
+        var entries = pages();
         Page page = null;
         if (!form.get("猜想号").isEmpty()) {
-            var matches = pages().stream().filter(p -> code(p.id()).equals(form.get("猜想号"))).toList();
-            if (matches.size() != 1) return "请核对本版唯一的猜想号。";
+            var matches = entries.stream().filter(p -> matches(p.id(), form.get("猜想号"))).toList();
+            if (matches.size() != 1) return "请核对本版唯一的猜想号。前八位重复时，请检索并填写完整编号。";
             page = matches.getFirst();
         }
+        if (operation.equals("检索")) return search(entries, page, form);
         if (operation.equals("猜想")) {
             String precise = form.get("陈述");
             var statement = new Statement(precise, precise, form.get("条件"), "玩家", "数学",
@@ -206,7 +385,14 @@ public final class IdeaDesk {
                     && page.statement().conditions().equals(statement.conditions())) {
                 return "修订时请改写陈述或条件。旧命题与证据会保留。";
             }
-            UUID id = UUID.nameUUIDFromBytes(String.join("\0", ticket, form.get("猜想号"),
+            // Legacy entries used eight-digit parent references. Resolve these before generating a canonical ID.
+            for (var existing : entries) {
+                if (Objects.equals(existing.parent(), parent) && existing.statement().precise().equals(precise)
+                        && existing.statement().conditions().equals(statement.conditions())) {
+                    return "相同陈述与条件已登记，原记录保持不变。\n" + describe(existing, 1);
+                }
+            }
+            UUID id = UUID.nameUUIDFromBytes(String.join("\0", ticket, parent == null ? "" : parent.toString(),
                     precise, statement.conditions()).getBytes(UTF_8));
             var entry = book.register(id, statement, parent, form.get("理由"));
             book.append(id, new Link(source));
@@ -218,14 +404,20 @@ public final class IdeaDesk {
             return "本版回顾  ·  有限实验不能证明一般结论。\n" + describe(page, section);
         }
         Change change;
-        if (operation.equals("反例")) {
+        if (operation.equals("证明")) {
+            change = new PaperProof(source, form.get("证明正文"), form.get("假设核对"), form.get("依赖核对"));
+        } else if (operation.equals("前作")) {
+            change = new PriorArt(source, form.get("原作者"), form.get("出处版本"), form.get("文献"),
+                    form.get("原文定位"), form.get("覆盖关系"),
+                    form.get("前作结论").equals("证明") ? Outcome.PROVED : Outcome.REFUTED);
+        } else if (operation.equals("反例")) {
             change = new Counterexample(source, form.get("对象"), form.get("假设核对"),
                     form.get("违反结论"), form.get("复验"));
         } else if (operation.equals("实验")) {
             change = new Experiment(source, form.get("范围"), Long.parseLong(form.get("检查数")),
                     form.get("枚举或种子"), form.get("程序"), form.get("输出"));
         } else {
-            var candidates = evidence(page).stream().filter(i -> code(i.id()).equals(form.get("证据号"))).toList();
+            var candidates = evidence(page).stream().filter(i -> matches(i.id(), form.get("证据号"))).toList();
             if (candidates.size() != 1) return "请核对本版这条猜想的证据号。";
             Decision decision = switch (form.get("决定")) {
                 case "采纳" -> Decision.ACCEPT;

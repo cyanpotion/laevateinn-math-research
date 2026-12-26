@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -59,6 +60,11 @@ public final class MeetingDesk {
             return pending().isEmpty() && current().stream().allMatch(n -> n.stance == Stance.SUPPORT);
         }
 
+        // Index the target by issue and round. Neither a repeated claim nor an old seat name identifies it.
+        String target(int issue) {
+            return issue + "/" + (notes.size() / seats.size() + (aligned() ? 0 : 1));
+        }
+
         void validate() throws IOException {
             if (step < 0 || step > 7 || seats.size() < 2 || !ROLES.keySet().containsAll(seats)
                     || Set.copyOf(seats).size() != seats.size()) {
@@ -69,21 +75,43 @@ public final class MeetingDesk {
             if (!conditions.isEmpty()) checked(conditions);
             if (closed()) checked(summary);
             var remaining = new ArrayList<>(seats);
+            boolean unanimous = true;
             for (Note note : notes) {
-                if (remaining.isEmpty()) remaining.addAll(seats);
+                if (remaining.isEmpty()) {
+                    if (unanimous) throw new IOException("一致意见后不能追加新一轮批注。");
+                    remaining.addAll(seats);
+                    unanimous = true;
+                }
                 if (!remaining.remove(note.role) || note.stance == null) throw new IOException("本轮席位不符或重复。");
+                unanimous &= note.stance == Stance.SUPPORT;
                 checked(note.comment);
                 checked(note.check);
             }
         }
 
-        // Replay the existing dispute rules. Individual sessions and model verdicts are never
-        // inferred from manual notes. The sole shared reference is the player's issue locator.
-        void replay(Path home, Revision revision, int number) throws IOException {
+        Roundtable table(Path home, Revision revision, int number) throws IOException {
             var source = new Excerpt(revision, location, claim);
             var question = new Question(revision, step, "Q" + number, claim, conditions, "人工记录");
-            var table = new Roundtable(new RuleLoader(home.resolve("math_research_public")), question,
+            return new Roundtable(new RuleLoader(home.resolve("math_research_public")), question,
                     Set.copyOf(seats), List.of(new Grant(source, Set.copyOf(seats))), Integer.MAX_VALUE);
+        }
+
+        // Bind the form to the same rule snapshots used for replay, including the seats' supplements.
+        // No packet leaves this process and neither rule text nor local paths enter the form.
+        String rules(Roundtable table, Revision revision) {
+            var stamps = new LinkedHashMap<Integer, String>();
+            for (Role seat : seats) {
+                var packet = table.claim(seat, revision);
+                packet.rules().forEach(rule -> stamps.put(rule.step(), rule.digest()));
+                table.abandon(packet, revision);
+            }
+            return stamps.entrySet().stream().map(e -> e.getKey() + "/" + e.getValue())
+                    .collect(Collectors.joining(" "));
+        }
+
+        // Replay the existing dispute rules. Individual sessions and model verdicts are never
+        // inferred from manual notes. The sole shared reference is the player's issue locator.
+        void replay(Roundtable table, Revision revision) {
             for (Note note : notes) {
                 if (table.missing().isEmpty()) table.cross(revision);
                 var packet = table.claim(note.role, revision);
@@ -99,6 +127,40 @@ public final class MeetingDesk {
         return describe(edition, MeetingFile.read(notebook, paperId, edition, profile).topics());
     }
 
+    /**
+     * Review candidate only. Issue text, seat names, evidence locators, comments and checks are
+     * private. Even a stance is counted only after all seats in its round have replied.
+     */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (edition < 1 || paperId == null || paperId.isBlank()) return "";
+        var topics = MeetingFile.read(notebook, paperId, edition, profile).topics();
+        if (topics.isEmpty()) return "";
+        var text = new StringBuilder("第 ").append(edition).append(" 版 · 圆桌手录共 ").append(topics.size())
+                .append(" 个议题。仅列状态，不能据此认定证明或独立审核通过。");
+        for (int i = topics.size() - 1; i >= 0; i--) {
+            var topic = topics.get(i);
+            var round = latestRound(topic);
+            var line = new StringBuilder("\n议题 ").append(i + 1).append(topic.closed() ? " · 已归档" : " · 讨论中")
+                    .append("，共 ").append(topic.seats.size()).append(" 席");
+            if (round.number > 0) {
+                line.append("。第 ").append(round.number).append(" 轮").append(round.status(false));
+                long counterexamples = round.notes.stream().filter(n -> n.stance == Stance.COUNTEREXAMPLE).count();
+                if (counterexamples > 0) line.append("，反例意见 ").append(counterexamples).append(" 条");
+                if (round.earlierCounterexample.isPresent()) line.append("，早期反例待核");
+            }
+            int pending = topic.pending().size();
+            if (pending > 0) line.append("。第 ").append(round.number + 1).append(" 轮尚缺 ").append(pending).append(" 席");
+            line.append("。");
+            if (text.length() + line.length() > 1960) {
+                text.append("\n摘录不完整，另有 ").append(i + 1).append(" 个较早议题未列出。");
+                break;
+            }
+            text.append(line);
+        }
+        return text.toString();
+    }
+
     /** One local action per form. The binding changes on every save and across editions. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
@@ -107,7 +169,11 @@ public final class MeetingDesk {
         MeetingFile file = MeetingFile.read(notebook, paperId, edition, profile);
         var topics = file.topics();
         String header = "# 第 " + edition + " 版 · 仅供本机手录。请勿填写私人资料、凭据或路径。\n绑定=" + file.binding() + "\n";
-        if (!topics.isEmpty()) header += "# 回看已收齐的批注，填写议题号/轮次，例如 1/2。回看时不保存。\n回看=\n";
+        if (!topics.isEmpty()) header += """
+                # 回看时不保存。填议题号看完整条件与归档复核项，填议题号/轮次看已收齐的批注，例如 1/2。
+                # 填「反例」查阅各议题已收齐的反例意见，填「反例/2」看第二页。
+                回看=
+                """;
         if (topics.isEmpty() || topics.getLast().closed()) {
             return header + """
                     # 写下一个具体断言和它在本版中的位置。条件可留空。
@@ -121,9 +187,16 @@ public final class MeetingDesk {
         }
         Topic topic = topics.getLast();
         header += "# 议题 " + topics.size() + "　" + topic.claim + "\n# " + topic.location
-                + (topic.conditions.isEmpty() ? "" : "　" + topic.conditions) + "\n";
+                + (topic.conditions.isEmpty() ? "" : "　" + topic.conditions)
+                + "\n# 同名议题按编号区分，请保留下面的议题号和轮次。\n议题与轮次=" + topic.target(topics.size()) + "\n";
         if (topic.aligned()) return header + "# 同意不代表已证明。请填写下一步复核计划。\n操作=归档\n复核=\n";
         var available = topic.pending().isEmpty() ? topic.seats : topic.pending();
+        try {
+            var rules = topic.rules(topic.table(gameHome, file.revision(), topics.size()), file.revision());
+            header += "# 公共规范按步骤号和摘要列出。保存批注时会重新核对，请保留版本行。\n规范版本=" + rules + "\n";
+        } catch (IOException | RuntimeException unavailable) {
+            header += "# 暂时无法核对公共规范。可以回看或归档，补齐规范后请重新打开表单录入批注。\n";
+        }
         return header + """
                 # 第 %d 轮，可填席位为%s。收齐本轮批注后才展示。
                 # 立场可填支持、反对、反例或待核。复核栏请写仍需检查的具体步骤。
@@ -151,6 +224,7 @@ public final class MeetingDesk {
         var topics = new ArrayList<>(file.topics());
         Topic active = topics.isEmpty() ? null : topics.getLast();
         String action = fields.remove("操作");
+        String expectedRules = fields.remove("规范版本");
         if (active == null || active.closed()) {
             if (!"新建".equals(action)) throw new IOException("请新建议题。");
             var seats = new ArrayList<Role>();
@@ -163,6 +237,9 @@ public final class MeetingDesk {
                     fields.remove("位置"), List.copyOf(seats), List.of(), ""));
             fields.remove("条件");
         } else {
+            if (!active.target(topics.size()).equals(fields.remove("议题与轮次"))) {
+                throw new IOException("批注所指的议题或轮次已变化，请按当前表单重新核对。");
+            }
             var notes = new ArrayList<>(active.notes);
             String summary = "";
             String check = checked(fields.remove("复核"));
@@ -182,9 +259,13 @@ public final class MeetingDesk {
         changed.validate();
         if (!changed.closed()) {
             try {
-                changed.replay(gameHome, file.revision(), topics.size());
+                var table = changed.table(gameHome, file.revision(), topics.size());
+                if (!changed.notes.isEmpty() && !changed.rules(table, file.revision()).equals(expectedRules)) {
+                    throw new IOException("规范版本不符");
+                }
+                changed.replay(table, file.revision());
             } catch (RuntimeException | IOException invalid) {
-                throw new IOException("请核对本轮发言席位和公共研究规范。");
+                throw new IOException("席位或公共研究规范无法核对，请重新打开表单，确认最新规范后再填写。");
             }
         }
         requireCurrent(notebook, paperId, edition);
@@ -197,12 +278,25 @@ public final class MeetingDesk {
     }
 
     private static String recall(List<Topic> topics, String lookup) throws IOException {
-        if (!lookup.matches("[1-9][0-9]{0,5}/[1-9][0-9]{0,5}")) throw new IOException("回看请填写议题号/轮次。");
+        if (lookup.matches("反例(?:/[1-9][0-9]{0,5})?")) {
+            return counterexamples(topics, lookup.equals("反例") ? 1 : Integer.parseInt(lookup.substring(3)));
+        }
+        if (!lookup.matches("[1-9][0-9]{0,5}(?:/[1-9][0-9]{0,5})?")) {
+            throw new IOException("回看请填写议题号、议题号/轮次或反例。");
+        }
         String[] pair = lookup.split("/");
         int issue = Integer.parseInt(pair[0]);
-        int round = Integer.parseInt(pair[1]);
         if (issue > topics.size()) throw new IOException("找不到该议题。");
         var topic = topics.get(issue - 1);
+        if (pair.length == 1) {
+            return "议题 " + issue + (topic.closed() ? " · 已归档" : " · 讨论中")
+                    + "\n原句　" + topic.claim + "\n条件　" + (topic.conditions.isBlank() ? "未填写" : topic.conditions)
+                    + "\n定位　" + topic.location + "\n席位　" + labels(topic.seats)
+                    + "\n已收齐 " + topic.notes.size() / topic.seats.size() + " 轮。"
+                    + (topic.pending().isEmpty() ? "" : "本轮尚缺" + labels(topic.pending()) + "的意见。")
+                    + (topic.closed() ? "\n归档复核项　" + topic.summary : "");
+        }
+        int round = Integer.parseInt(pair[1]);
         int end = round * topic.seats.size();
         if (end > topic.notes.size()) throw new IOException("该轮尚未收齐，暂时无法回看。");
         var text = new StringBuilder("回看议题 " + issue + " · 第 " + round + " 轮 · 人工批注，未修改记录\n");
@@ -213,6 +307,31 @@ public final class MeetingDesk {
                     .append(note.comment).append("\n  复核　").append(note.check).append('\n');
         }
         return text.toString();
+    }
+
+    // Include archived issues and earlier objections even after a later unanimous round.
+    private static String counterexamples(List<Topic> topics, int page) throws IOException {
+        final int size = 10;
+        int count = 0;
+        var rows = new StringBuilder();
+        for (int i = 0; i < topics.size(); i++) {
+            Topic topic = topics.get(i);
+            int seats = topic.seats.size();
+            int revealed = topic.notes.size() / seats * seats;
+            for (int j = 0; j < revealed; j++) {
+                Note note = topic.notes.get(j);
+                if (note.stance != Stance.COUNTEREXAMPLE) continue;
+                if (count++ / size != page - 1) continue;
+                rows.append("\n\n").append(i + 1).append('/').append(j / seats + 1).append(" · ")
+                        .append(ROLES.get(note.role)).append(" · ").append(brief(topic.location))
+                        .append("\n反例　").append(brief(note.comment)).append("\n复核　").append(brief(note.check));
+            }
+        }
+        if (count == 0) return "已收齐的轮次中暂无反例意见，仍须核对命题和证明。";
+        int pages = Math.ceilDiv(count, size);
+        if (page > pages) throw new IOException("反例意见共 " + pages + " 页，请核对页码。");
+        return "已收齐的反例意见共 " + count + " 条 · 第 " + page + " / " + pages + " 页"
+                + "\n仅为手录线索，未判定真假。用议题号/轮次回看整轮内容。" + rows;
     }
 
     private static Map<String, String> parse(String form) throws IOException {
@@ -249,6 +368,26 @@ public final class MeetingDesk {
         return text.codePointCount(0, text.length()) <= 88 ? text : text.substring(0, text.offsetByCodePoints(0, 87)) + "…";
     }
 
+    private record Round(int number, List<Note> notes, Optional<Note> earlierCounterexample) {
+        String status(boolean local) {
+            if (notes.stream().anyMatch(n -> n.stance == Stance.OBJECT || n.stance == Stance.COUNTEREXAMPLE)) {
+                return local ? "仍有异议，请对照原文复核" : "仍有异议";
+            }
+            if (notes.stream().anyMatch(n -> n.stance == Stance.UNCERTAIN)) return "仍缺依据";
+            return local ? "意见一致，仍需核对证明" : "意见一致";
+        }
+    }
+
+    // Both the local report and the review candidate use only fully collected rounds.
+    private static Round latestRound(Topic topic) {
+        int size = topic.seats.size();
+        int number = topic.notes.size() / size;
+        int end = number * size;
+        int start = Math.max(0, end - size);
+        return new Round(number, topic.notes.subList(start, end), topic.notes.subList(0, start).stream()
+                .filter(n -> n.stance == Stance.COUNTEREXAMPLE).findFirst());
+    }
+
     private static String describe(int edition, List<Topic> topics) {
         var text = new StringBuilder("第 " + edition + " 版 · 圆桌讨论记录\n");
         text.append("本机人工批注，未请求模型或独立盲核，不判定证明通过。\n");
@@ -261,29 +400,19 @@ public final class MeetingDesk {
                     .append(brief(topic.claim)).append("\n定位　").append(brief(topic.location));
             if (!topic.conditions.isEmpty()) text.append("　条件　").append(brief(topic.conditions));
             text.append('\n');
-            int count = topic.seats.size();
-            int complete = topic.notes.size() / count;
+            var round = latestRound(topic);
             if (!topic.pending().isEmpty()) {
-                text.append("第 ").append(complete + 1).append(" 轮缺少").append(labels(topic.pending()))
+                text.append("第 ").append(round.number + 1).append(" 轮缺少").append(labels(topic.pending()))
                         .append("的意见，本轮尚未汇齐。\n");
             }
-            // Only a completed round may be displayed. Earlier counterexamples stay visible
-            // even if everyone later voiced support.
-            List<Note> shared = topic.notes.subList(0, complete * count);
-            if (!shared.isEmpty()) {
-                var latest = shared.subList(shared.size() - count, shared.size());
-                text.append("第 ").append(complete).append(" 轮");
-                if (latest.stream().anyMatch(n -> n.stance == Stance.OBJECT || n.stance == Stance.COUNTEREXAMPLE)) {
-                    text.append(" · 仍有异议，请对照原文复核。\n");
-                } else if (latest.stream().anyMatch(n -> n.stance == Stance.UNCERTAIN)) {
-                    text.append(" · 仍缺依据。\n");
-                } else text.append(" · 意见一致，仍需核对证明。\n");
-                for (Note note : latest) {
+            if (round.number > 0) {
+                text.append("第 ").append(round.number).append(" 轮 · ").append(round.status(true)).append("。\n");
+                for (Note note : round.notes) {
                     text.append(ROLES.get(note.role)).append(" · ").append(STANCES.get(note.stance)).append("　")
                             .append(brief(note.comment)).append("\n  复核　").append(brief(note.check)).append('\n');
                 }
-                shared.subList(0, shared.size() - count).stream().filter(n -> n.stance == Stance.COUNTEREXAMPLE)
-                        .findFirst().ifPresent(note -> text.append("早期反例待核　").append(brief(note.comment)).append('\n'));
+                round.earlierCounterexample.ifPresent(note -> text.append("早期反例待核　")
+                        .append(brief(note.comment)).append('\n'));
             }
             if (topic.closed()) text.append("归档复核项　").append(brief(topic.summary)).append('\n');
         }

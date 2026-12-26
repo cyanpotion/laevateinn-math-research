@@ -90,10 +90,117 @@ class RoundtableTest {
         assertTrue(table.chair(REV).previous().stream().noneMatch(e -> e.role() == SKEPTIC));
     }
 
+    @Test void withdrawalBlocksQueuedAndInFlightContextsUntilFreshAuthorization() throws IOException {
+        var table = table();
+        var author = table.claim(RESEARCHER, REV);
+        assertSame(author, table.forDispatch(author, REV));
+        table.submit(author, REV, "model", YES);
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(author, REV));
+        var pending = table.claim(SKEPTIC, REV);
+        table.pause(true);
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(pending, REV));
+        table.revoke(RESEARCHER, CLAIM.key());
+        table.pause(false);
+        assertEquals(Phase.CANCELLED, table.phase());
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(pending, REV));
+        assertThrows(IllegalStateException.class, () -> table.submit(pending, REV, "model", NO));
+        assertThrows(IllegalStateException.class, () -> table.chair(REV));
+        assertEquals(Set.of(SKEPTIC), table.missing());
+        assertEquals(List.of(YES), table.journal().stream().map(Entry::opinion).toList());
+        var fresh = new Roundtable(RULES, QUESTION, PAIR, List.of(new Grant(CLAIM, Set.of(SKEPTIC))), 1);
+        assertThrows(IllegalStateException.class, () -> fresh.forDispatch(pending, REV));
+        var revised = fresh.claim(RESEARCHER, REV);
+        assertTrue(revised.evidence().isEmpty());
+        assertTrue(revised.previous().isEmpty());
+    }
+
+    @Test void oneQueuedPacketAuthorizesAtMostOneRequestBeforeTheReplyArrives() throws Exception {
+        var table = table();
+        var packet = table.claim(RESEARCHER, REV);
+        table.pause(true);
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(packet, REV));
+        table.pause(false);
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(packet, NEW));
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var deliveries = new ArrayList<Future<Boolean>>();
+            for (int i = 0; i < 8; i++) {
+                deliveries.add(executor.submit(() -> {
+                    try {
+                        return table.forDispatch(packet, REV) == packet;
+                    } catch (IllegalStateException duplicate) {
+                        return false;
+                    }
+                }));
+            }
+            int requests = 0;
+            for (var delivery : deliveries) if (delivery.get()) requests++;
+            assertEquals(1, requests);
+        }
+        assertEquals(PAIR, table.missing());
+        assertTrue(table.journal().isEmpty());
+        table.pause(true);
+        table.pause(false);
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(packet, REV));
+        table.submit(packet, REV, "model", YES);
+        table.submit(table.forDispatch(table.claim(SKEPTIC, REV), REV), REV, "model", NO);
+        table.cross(REV);
+        var next = table.forDispatch(table.claim(RESEARCHER, REV), REV);
+        assertNotEquals(packet.session(), next.session());
+        table.cancel();
+        assertThrows(IllegalStateException.class, () -> table.submit(next, REV, "model", YES));
+    }
+
+    @Test void failedSummaryCanRetryWithoutCountingSilenceOrAcceptingTheLateReply() throws IOException {
+        var table = table();
+        table.submit(table.claim(RESEARCHER, REV), REV, "model", YES);
+        table.submit(table.claim(SKEPTIC, REV), REV, "model", NO);
+        var expired = table.forDispatch(table.chair(REV), REV);
+        table.abandon(expired, REV);
+        assertEquals(Phase.CHAIR, table.phase());
+        assertEquals(Set.of(CHAIR), table.missing());
+        assertEquals(2, table.journal().size());
+        var retry = table.forDispatch(table.claim(CHAIR, REV), REV);
+        assertNotEquals(expired.session(), retry.session());
+        assertEquals(expired.previous(), retry.previous());
+        assertThrows(IllegalStateException.class, () -> table.abandon(expired, REV));
+        assertThrows(IllegalStateException.class, () -> table.submit(expired, REV, "model", YES));
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(retry, REV));
+        table.submit(retry, REV, "model", NO);
+        assertEquals(Phase.FINISHED, table.phase());
+        assertEquals(retry.session(), table.journal().getLast().session());
+    }
+
+    @Test void repeatedQuoteCannotLaunderAnUnsharedSourceThroughAnotherSeatOrChair() throws IOException {
+        Grant restricted = new Grant(new Excerpt(REV, "PRIVATE", "reserved argument"),
+                Set.of(RESEARCHER, SKEPTIC));
+        var table = new Roundtable(RULES, QUESTION, Set.of(RESEARCHER, SKEPTIC, REVIEWER),
+                List.of(SHARED, restricted), 2);
+        table.submit(table.claim(RESEARCHER, REV), REV, "model",
+                new Opinion(Stance.OBJECT, "reserved argument", Set.of("PRIVATE"), "未独立重放"));
+        table.submit(table.claim(SKEPTIC, REV), REV, "model", NO);
+        table.submit(table.claim(REVIEWER, REV), REV, "model", YES);
+        table.cross(REV);
+        var critic = table.claim(SKEPTIC, REV);
+        assertTrue(critic.previous().stream().anyMatch(c -> c.opinion().sources().contains("PRIVATE")));
+        table.submit(critic, REV, "model",
+                new Opinion(Stance.UNCERTAIN, "转述其他席位", Set.of(), "reserved argument"));
+        var reviewer = table.claim(REVIEWER, REV);
+        assertEquals(List.of(REVIEWER), reviewer.previous().stream().map(Contribution::role).toList());
+        assertThrows(IllegalArgumentException.class, () -> table.submit(reviewer, REV, "model",
+                new Opinion(Stance.OBJECT, "跨席引用", Set.of("PRIVATE", "T-1"), "待核")));
+        table.submit(reviewer, REV, "model", YES);
+        table.submit(table.claim(RESEARCHER, REV), REV, "model", YES);
+        var chair = table.chair(REV);
+        assertEquals(List.of(REVIEWER, REVIEWER), chair.previous().stream().map(Contribution::role).toList());
+        table.revoke(CHAIR, CLAIM.key());
+        assertThrows(IllegalStateException.class, () -> table.forDispatch(chair, REV));
+    }
+
     @Test void blindUsesOnlyTheApprovedAnonymousMaterialsAndReadOnlyRules() throws IOException {
         var table = new Roundtable(RULES, QUESTION, Set.of(REVIEWER, FORMALIST), List.of(SHARED), 1);
         var review = table.claim(REVIEWER, REV);
-        assertEquals(List.of(1, 5), review.rules().stream().map(RuleText::step).toList());
+        assertEquals(List.of(1, 5, 0), review.rules().stream().map(RuleText::step).toList());
+        assertTrue(review.rules().getLast().text().contains("TOPIC_REVIEW.md"));
         table.submit(review, REV, "model", YES);
         var lean = table.claim(FORMALIST, REV);
         assertEquals(List.of(1, 4), lean.rules().stream().map(RuleText::step).toList());
@@ -191,6 +298,33 @@ class RoundtableTest {
         assertEquals(narrower, updated.question());
         assertEquals(NO, first.journal().getLast().opinion());
         assertEquals(PAIR, second.missing());
+    }
+
+    @Test void openingReviewerReadsCurrentTopicRubricWithoutChangingOtherSeats(@TempDir Path root) throws IOException {
+        Files.writeString(root.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],
+                "steps":{"0":["topics.md"],"1":["opening.md"],"3":["revise.md"],"5":["review.md"]}}
+                """);
+        for (String name : List.of("opening", "revise", "review")) {
+            Files.writeString(root.resolve(name + ".md"), name);
+        }
+        var loader = new RuleLoader(root);
+        var pair = Set.of(REVIEWER, SKEPTIC);
+        // A proof-only discussion has no need to read the topic rubric.
+        var proof = new Roundtable(loader, QUESTION, PAIR, List.of(SHARED), 1);
+        assertEquals(List.of(1, 3), proof.claim(SKEPTIC, REV).rules().stream().map(RuleText::step).toList());
+        assertThrows(IOException.class, () -> new Roundtable(loader, QUESTION, pair, List.of(SHARED), 1));
+        Files.writeString(root.resolve("topics.md"), "First novelty criterion");
+        var frozen = new Roundtable(loader, QUESTION, pair, List.of(SHARED), 1);
+        Files.writeString(root.resolve("topics.md"), "Revised novelty criterion");
+        var fresh = new Roundtable(loader, QUESTION, pair, List.of(SHARED), 1);
+        var before = frozen.claim(REVIEWER, REV).rules();
+        var after = fresh.claim(REVIEWER, REV).rules();
+        assertEquals(before.subList(0, 2), after.subList(0, 2));
+        assertTrue(before.getLast().text().contains("First novelty criterion"));
+        assertTrue(after.getLast().text().contains("Revised novelty criterion"));
+        assertNotEquals(before.getLast().digest(), after.getLast().digest());
+        assertEquals(frozen.claim(SKEPTIC, REV).rules(), fresh.claim(SKEPTIC, REV).rules());
     }
 
     @Test void changingRulesRequiresANewTable(@TempDir Path root) throws IOException {

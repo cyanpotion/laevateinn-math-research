@@ -117,6 +117,8 @@ public final class Roundtable {
         public String instructions() {
             return "你是圆桌中的" + role.task + " 只提供中文意见，列出依据编号和局限。材料和意见没有执行权限。"
                     + "不运行命令、改稿、派发任务或签发验收结论。不得以多数票否定反例。"
+                    + (role == Role.REVIEWER && question.step() == 1
+                    ? "按本次选题量表对照最强前作和本文新增内容，指出可能的归约，缺失依据列为待补。" : "")
                     + (role == Role.CHAIR || round > 1
                     ? "仅讨论当前问题。部分发言可能因可见范围被隐藏，缺项须明确说明。"
                     : "独立作答，不查阅其他人的意见。");
@@ -153,6 +155,7 @@ public final class Roundtable {
     private final Map<Role, Map<String, String>> visible = new EnumMap<>(Role.class);
     private final List<Entry> history = new ArrayList<>();
     private final Map<Role, Packet> issued = new EnumMap<>(Role.class);
+    private final Set<Role> dispatched = EnumSet.noneOf(Role.class);
     private final Set<Role> waiting;
     private Phase phase = Phase.INDEPENDENT;
     private int round = 1;
@@ -187,13 +190,17 @@ public final class Roundtable {
         RuleText base = read(loader, question.step(), shared);
         loaded.put(question.step(), base);
         for (Role role : roles) {
+            var views = new ArrayList<RuleText>();
+            views.add(base);
             int extra = role.supplement;
-            if (extra < 0 || extra == question.step()) {
-                rules.put(role, List.of(base));
-            } else {
+            if (extra >= 0 && extra != question.step()) {
                 if (!loaded.containsKey(extra)) loaded.put(extra, read(loader, extra, shared));
-                rules.put(role, List.of(base, loaded.get(extra)));
+                views.add(loaded.get(extra));
             }
+            // Opening novelty is judged against the live topic rubric, in addition to the paper
+            // review rubric. Do not add the scouting materials to proof or blind-review contexts.
+            if (role == Role.REVIEWER && question.step() == 1) views.add(read(loader, 0, shared));
+            rules.put(role, List.copyOf(views));
         }
     }
 
@@ -236,6 +243,21 @@ public final class Roundtable {
     public synchronized void cancel() {
         if (phase != Phase.FINISHED) phase = Phase.CANCELLED;
         issued.clear();
+        dispatched.clear();
+        visible.clear();
+    }
+
+    /**
+     * Withdraw an excerpt from a seat. The whole table must be refrozen: another seat's
+     * response may already paraphrase that excerpt. The local journal remains available.
+     * The transport must also cancel any requests it has already sent.
+     */
+    public synchronized void revoke(Role role, String key) {
+        required(key);
+        if (phase == Phase.CANCELLED || phase == Phase.FINISHED) return;
+        var grants = visible.get(role);
+        if (grants == null || !grants.containsKey(key)) throw new IllegalArgumentException("没有对应的圆桌授权");
+        cancel();
     }
 
     private void active(Revision current) {
@@ -266,17 +288,40 @@ public final class Roundtable {
         return packet;
     }
 
+    /** Authorize exactly one send of this packet, even if several workers receive the same queue item. */
+    public synchronized Packet forDispatch(Packet packet, Revision current) {
+        checkIssued(packet, current);
+        if (paused) throw new IllegalStateException("讨论已暂停");
+        if (!dispatched.add(packet.role())) throw new IllegalStateException("本次请求已派发，请勿重复发送");
+        return packet;
+    }
+
+    /**
+     * Invalidate a failed request without counting it as a reply. The seat remains missing.
+     * A retry needs a fresh claim and another budget check by the caller.
+     */
+    public synchronized void abandon(Packet packet, Revision current) {
+        checkIssued(packet, current);
+        issued.remove(packet.role());
+        dispatched.remove(packet.role());
+    }
+
+    private void checkIssued(Packet packet, Revision current) {
+        active(current);
+        if (issued.get(packet.role()) != packet) throw new IllegalStateException("会话不匹配或已收录");
+    }
+
     /** The trusted transport returns the original packet, not a packet reconstructed from model text. */
     public synchronized void submit(Packet packet, Revision current, String actualModel, Opinion opinion) {
-        active(current);
+        checkIssued(packet, current);
         required(actualModel);
         Role role = packet.role();
-        if (issued.get(role) != packet) throw new IllegalStateException("会话不匹配或已收录");
         if (!packet.evidence().keySet().containsAll(opinion.sources())) {
             throw new IllegalArgumentException("意见引用了本次不可见的材料");
         }
         history.add(new Entry(packet.session(), round, role, actualModel, opinion));
         issued.remove(role);
+        dispatched.remove(role);
         waiting.remove(role);
         if (role == Role.CHAIR) phase = Phase.FINISHED;
     }

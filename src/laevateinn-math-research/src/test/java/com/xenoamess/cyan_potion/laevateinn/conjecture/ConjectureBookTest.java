@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.conjecture;
 
+import com.xenoamess.cyan_potion.laevateinn.ideas.IdeaDesk;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -137,6 +140,38 @@ class ConjectureBookTest {
         assertEquals(3, book().inspect(id).page().history().size());
     }
 
+    @Test void staleFiniteSearchDoesNotSuspendAnIndependentRefutation() throws Exception {
+        var book = book();
+        book.register(id, TREE);
+        var search = bind("A");
+        var refutation = bind("B");
+        var test = book.append(id, new Experiment(search, "n=2..3", 2, "枚举", "程序甲", "通过"));
+        book.append(id, accept(test));
+        var object = book.append(id, star(refutation));
+        book.append(id, accept(object));
+        new PaperStore(root.resolve("papers")).saveEvidence("A", "research/claims.json",
+                CLAIM.replace("Diameter", "Center").getBytes(UTF_8));
+
+        var current = book().inspect(id);
+        assertEquals(Status.REFUTED, current.status());
+        assertEquals(List.of(object), current.accepted());
+        assertEquals(java.util.Set.of(search), current.unavailable());
+        assertEquals(java.util.Set.of(search), current.needsReview());
+
+        book.append(id, new Review(object.id(), Decision.REOPEN, "乙", "重新核对边集"));
+        assertEquals(Status.REVIEW_REQUIRED, book.inspect(id).status());
+        book.append(id, new Review(object.id(), Decision.REJECT, "乙", "对象记录错误"));
+        assertEquals(Status.REVIEW_REQUIRED, book.inspect(id).status());
+        assertTrue(book.inspect(id).accepted().isEmpty());
+        var corrected = book.append(id, new Counterexample(refutation, "K1,4", "树，四边",
+                "任意两条最长路径未必共边", "取四个不同的叶节点，两两配对"));
+        book.append(id, accept(corrected));
+        var updated = book().inspect(id);
+        assertEquals(Status.REFUTED, updated.status());
+        assertEquals(List.of(corrected), updated.accepted());
+        assertTrue(updated.page().history().contains(object));
+    }
+
     @Test void changedArchivedBytesInvalidateManuscriptOnlyReference() throws Exception {
         var book = book();
         book.register(id, TREE);
@@ -147,6 +182,106 @@ class ConjectureBookTest {
         Files.writeString(root.resolve("papers/paper-A/editions/v001/main.tex"), "wrong");
         assertThrows(IOException.class, () -> book.append(id, accept(example)));
         assertTrue(book.inspect(id).unavailable().contains(anchor));
+    }
+
+    @Test void retryAfterDuplicateClaimIdsCannotConfirmAnOldDecisionUntilRepair() throws Exception {
+        var book = book();
+        book.register(id, TREE);
+        var anchor = bind("A");
+        var example = book.append(id, star(anchor));
+        var accepted = book.append(id, accept(example));
+        var file = root.resolve("profile/conjectures/book.json");
+        byte[] original = Files.readAllBytes(file);
+        var store = new PaperStore(root.resolve("papers"));
+        String broken = CLAIM.replace("]}", ",{\"id\":\"T1\",\"target\":\"Tree.Center\"}]}");
+        store.saveEvidence("A", "research/claims.json", broken.getBytes(UTF_8));
+
+        var reopened = book();
+        assertEquals(Status.REVIEW_REQUIRED, reopened.inspect(id).status());
+        assertThrows(IOException.class, () -> reopened.append(id, accept(example)));
+        assertThrows(IOException.class, () -> reopened.append(id, star(anchor)));
+        assertThrows(IOException.class, () -> reopened.append(id, new Link(anchor)));
+        assertArrayEquals(original, Files.readAllBytes(file));
+
+        store.saveEvidence("A", "research/claims.json", CLAIM.getBytes(UTF_8));
+        assertEquals(example, reopened.append(id, star(anchor)));
+        assertEquals(accepted, reopened.append(id, accept(example)));
+        assertEquals(Status.REFUTED, reopened.inspect(id).status());
+        assertArrayEquals(original, Files.readAllBytes(file));
+    }
+
+    @Test void importedPaperNotesFollowTheVerifiedPdfAcrossCollectionsRatherThanItsPlaceholder() throws Exception {
+        Path player = root.resolve("player");
+        var first = new Notebook(root, player, root.resolve("first"));
+        var second = new Notebook(root, player, root.resolve("second"));
+        Path pdf = Files.write(root.resolve("A.pdf"), PaperPdf.draft("Tree A", "Paths in a star."));
+        String paper = first.importPdf(pdf).id();
+        String form = IdeaDesk.template(first, paper, 1, root, player)
+                .replace("陈述=", "陈述=两条最长路径有公共边")
+                .replace("条件=", "条件=有限树");
+        assertTrue(IdeaDesk.save(first, paper, 1, root, player, form).contains("已保存"));
+        var initial = new ConjectureBook(player, first.store());
+        UUID page = initial.pages().getFirst().id();
+        var source = initial.source(paper, 1, "猜想簿手录", "");
+        var evidence = initial.append(page, star(source));
+        initial.append(page, accept(evidence));
+        assertEquals(Status.REFUTED, initial.inspect(page).status());
+
+        // Recovered copy has the same permanent ID, edition and dummy TeX file, but a different PDF.
+        second.store().create(paper, "B");
+        second.store().saveEvidence(paper, "research/workflow/state.json",
+                first.store().readEvidence(paper, "research/workflow/state.json").orElseThrow());
+        second.store().saveDraft(paper, first.store().readVersion(paper, 1),
+                PaperPdf.draft("Tree B", "Paths with odd diameter."));
+        assertEquals(Notebook.Kind.IMPORTED, second.kind(paper));
+        String old = "两条最长路径有公共边";
+        assertFalse(IdeaDesk.report(second, paper, 1, root, player).contains(old));
+        assertEquals("", IdeaDesk.excerpt(second, paper, 1, root, player));
+        assertTrue(IdeaDesk.save(second, paper, 1, root, player, form).contains("版签"));
+        var other = new ConjectureBook(player, second.store());
+        assertEquals(Status.REVIEW_REQUIRED, other.inspect(page).status());
+        assertThrows(IOException.class, () -> other.append(page, accept(evidence)));
+        assertTrue(IdeaDesk.report(first, paper, 1, root, player).contains(old));
+        assertEquals(Status.REFUTED, initial.inspect(page).status());
+
+        Files.delete(first.store().pdf(paper, 1).orElseThrow());
+        assertEquals(Status.REVIEW_REQUIRED, initial.inspect(page).status());
+        assertEquals(1, initial.pages().size());
+    }
+
+    @Test void identicalClaimRowsCannotMigrateAcrossExplicitlyBoundManifests() throws Exception {
+        var book = book();
+        book.register(id, TREE);
+        var source = bind("A");
+        var evidence = book.append(id, star(source));
+        book.append(id, accept(evidence));
+        var manifest = root.resolve("papers/paper-A/research/claims.json");
+        var correct = "{\"paperId\":\"A\",\"edition\":1,\"sourceSha256\":\""
+                + source.manuscriptDigest() + "\"," + CLAIM.substring(1);
+        for (var mismatch : List.of(correct.replace("\"A\"", "\"B\""),
+                correct.replace(":1,", ":2,"), correct.replace(source.manuscriptDigest(), "0".repeat(64)),
+                correct.replace(":1,", ":\"1\","))) {
+            Files.writeString(manifest, mismatch);
+            assertThrows(IOException.class, () -> book.source("A", 1, "Theorem 1", "T1"));
+            assertEquals(Status.REVIEW_REQUIRED, book.inspect(id).status());
+        }
+        Files.writeString(manifest, correct);
+        assertEquals(Status.REFUTED, book.inspect(id).status());
+    }
+
+    @Test void restoredBooksCannotSilentlyReuseAnotherPlayersHardLinkedEntries() throws Exception {
+        var book = book();
+        book.register(id, TREE);
+        Path original = root.resolve("profile/conjectures/book.json");
+        Path second = Files.createDirectories(root.resolve("another/conjectures")).resolve("book.json");
+        Files.createLink(second, original);
+        var other = new ConjectureBook(root.resolve("another"), new PaperStore(root.resolve("papers")));
+        assertThrows(IOException.class, other::pages);
+        assertThrows(IOException.class, () -> other.append(id, star(null)));
+        assertTrue(Files.isSameFile(original, second));
+        Files.delete(second);
+        assertEquals(TREE, book.inspect(id).page().statement());
+        assertTrue(other.pages().isEmpty());
     }
 
     @Test void staleWriterAndCorruptedJournalDoNotOverwriteGoodData() throws Exception {

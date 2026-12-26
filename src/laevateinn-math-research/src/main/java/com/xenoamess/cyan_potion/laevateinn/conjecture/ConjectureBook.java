@@ -6,12 +6,14 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
@@ -172,6 +174,8 @@ public final class ConjectureBook {
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS, MapperFeature.ALLOW_FINAL_FIELDS_AS_MUTATORS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT).build();
     private static final int MAX_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_PDF_BYTES = 32 * 1024 * 1024;
+    private static final int MAX_CLAIM_BYTES = 2 * 1024 * 1024;
     private final Path directory;
     private final Path file;
     private final PaperStore papers;
@@ -199,13 +203,26 @@ public final class ConjectureBook {
 
     /** Capture the verified archived source and optionally the current matching claims.json row. */
     public Source source(String paperId, int edition, String locator, String claimId) throws IOException {
-        String text = papers.readVersion(paperId, edition);
+        String text = papers.readVersion(paperId, edition, MAX_BYTES);
+        String sourceHash = digest(text.getBytes(UTF_8));
+        // Every imported PDF has the same TeX stub. A restored shelf can reuse both ID and edition.
+        String manuscriptHash = text.startsWith("% Read-only PDF import.")
+                ? digest(papers.readPdf(paperId, edition, MAX_PDF_BYTES)) : sourceHash;
         String claim = "";
         if (!claimId.isEmpty()) {
             required(claimId);
-            byte[] data = papers.readEvidence(paperId, "research/claims.json")
-                    .orElseThrow(() -> new IOException("缺少结论清单"));
-            var rows = JSON.readTree(data).path("claims");
+            Path manifest = papers.open(paperId).directory().resolve("research/claims.json");
+            var record = JSON.readTree(RecoveryFiles.read(manifest, MAX_CLAIM_BYTES));
+            // Older local ledgers only contained the claims array. Newer manifests bind all three fields.
+            if (record.has("paperId") || record.has("edition") || record.has("sourceSha256")) {
+                var number = record.path("edition");
+                if (!paperId.equals(record.path("paperId").textValue()) || !number.isIntegralNumber()
+                        || !number.canConvertToInt() || number.intValue() != edition
+                        || !sourceHash.equals(record.path("sourceSha256").textValue())) {
+                    throw new IOException("结论清单与所选稿件版本不一致");
+                }
+            }
+            var rows = record.path("claims");
             if (!rows.isArray()) throw new IOException("结论清单格式错误");
             for (var row : rows) {
                 if (!claimId.equals(row.path("id").textValue())) continue;
@@ -214,7 +231,7 @@ public final class ConjectureBook {
             }
             if (claim.isEmpty()) throw new IOException("未登记该结论");
         }
-        return new Source(paperId, edition, locator, digest(text.getBytes(UTF_8)), claimId, claim);
+        return new Source(paperId, edition, locator, manuscriptHash, claimId, claim);
     }
 
     private boolean current(Source anchor) {
@@ -249,12 +266,7 @@ public final class ConjectureBook {
             Page page = requirePage(shelf, id);
             var log = page.history;
             var index = new Index(page);
-            if (change instanceof Link || change instanceof Evidence) {
-                for (var item : log) if (item.change.equals(change)) return item;
-            }
-            if (change instanceof Review review && review.equals(index.reviews.get(review.evidenceId))) {
-                return log.stream().filter(item -> item.change.equals(change)).reduce((a, b) -> b).orElseThrow();
-            }
+            boolean repeatedReview = change instanceof Review review && review.equals(index.reviews.get(review.evidenceId));
             var item = new Item(UUID.randomUUID(), System.currentTimeMillis(), change);
             index.apply(item);
             Source source = switch (change) {
@@ -265,6 +277,13 @@ public final class ConjectureBook {
                 default -> null;
             };
             if (source != null && !current(source)) throw new IOException("来源缺失或已变更，请先核对版本");
+            // A retry must not confirm stale evidence just because a previous submission succeeded.
+            if (change instanceof Link || change instanceof Evidence) {
+                for (var previous : log) if (previous.change.equals(change)) return previous;
+            }
+            if (repeatedReview) {
+                for (var previous : log.reversed()) if (previous.change.equals(change)) return previous;
+            }
             var history = new ArrayList<>(log);
             history.add(item);
             shelf.put(id, new Page(id, page.parent, page.relationship, page.statement, page.createdAt, history));
@@ -286,13 +305,19 @@ public final class ConjectureBook {
         var accepted = new ArrayList<Item>();
         var affected = new LinkedHashSet<Source>();
         var outcomes = new LinkedHashSet<Outcome>();
-        boolean prior = false, experiment = false, suspended = false;
+        boolean prior = false, experiment = false, suspended = false, pendingExperiment = false;
         for (var item : page.history) {
             if (!(item.change instanceof Evidence evidence)) continue;
             Review review = index.reviews.get(item.id);
             if (review == null || review.decision == Decision.REJECT) continue;
             if (review.decision == Decision.REOPEN || unavailable.contains(evidence.source())) {
-                suspended = true;
+                // A withdrawn finite search cannot invalidate an independent proof or counterexample.
+                if (evidence instanceof Experiment test) {
+                    pendingExperiment = true;
+                    if (test.source != null) affected.add(test.source);
+                } else {
+                    suspended = true;
+                }
                 continue;
             }
             accepted.add(item);
@@ -310,7 +335,7 @@ public final class ConjectureBook {
             }
         }
         Status status;
-        if (suspended || outcomes.size() > 1) {
+        if (suspended || outcomes.size() > 1 || (pendingExperiment && outcomes.isEmpty())) {
             status = Status.REVIEW_REQUIRED;
             affected.addAll(index.links);
         } else if (prior) status = Status.PRIOR_ART;
@@ -359,8 +384,13 @@ public final class ConjectureBook {
         return page;
     }
 
-    private void checkDirectory() throws IOException {
-        if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || !directory.equals(directory.toRealPath())) {
+    private void prepareDirectory() throws IOException {
+        try {
+            RecoveryFiles.attributes(directory);
+        } catch (NoSuchFileException absent) {
+            Files.createDirectories(directory);
+        }
+        if (!RecoveryFiles.attributes(directory).isDirectory()) {
             throw new IOException("请核对本地猜想簿目录");
         }
     }
@@ -369,22 +399,18 @@ public final class ConjectureBook {
 
     private Map<UUID, Page> read() throws IOException {
         var shelf = new LinkedHashMap<UUID, Page>();
-        if (Files.notExists(directory, NOFOLLOW_LINKS)) return shelf;
-        checkDirectory();
-        if (Files.notExists(file, NOFOLLOW_LINKS)) return shelf;
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || !file.equals(file.toRealPath())) {
-            throw new IOException("请核对猜想簿文件");
+        byte[] bytes;
+        try {
+            bytes = RecoveryFiles.read(file, MAX_BYTES);
+        } catch (NoSuchFileException absent) {
+            return shelf;
         }
-        try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-            var bytes = input.readNBytes(MAX_BYTES + 1);
-            if (bytes.length > MAX_BYTES) throw new IOException("猜想簿过大");
-            var archive = JSON.readValue(bytes, Archive.class);
-            if (archive == null || archive.schema != 1 || archive.pages == null) throw new IOException("无效的猜想簿");
-            for (var page : archive.pages) {
-                if (page == null || page.parent != null && !shelf.containsKey(page.parent)
-                        || shelf.putIfAbsent(page.id, page) != null) throw new IOException("猜想版本关系损坏");
-                new Index(page);
-            }
+        var archive = JSON.readValue(bytes, Archive.class);
+        if (archive == null || archive.schema != 1 || archive.pages == null) throw new IOException("无效的猜想簿");
+        for (var page : archive.pages) {
+            if (page == null || page.parent != null && !shelf.containsKey(page.parent)
+                    || shelf.putIfAbsent(page.id, page) != null) throw new IOException("猜想版本关系损坏");
+            new Index(page);
         }
         return shelf;
     }
@@ -393,8 +419,7 @@ public final class ConjectureBook {
     private interface Edit<T> { T apply(Map<UUID, Page> shelf) throws IOException; }
 
     private <T> T write(Edit<T> edit) throws IOException {
-        Files.createDirectories(directory);
-        checkDirectory();
+        prepareDirectory();
         try (var channel = FileChannel.open(directory.resolve("book.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
              var lock = channel.tryLock()) {
             if (lock == null) throw new IOException("猜想簿正由其他会话编辑");

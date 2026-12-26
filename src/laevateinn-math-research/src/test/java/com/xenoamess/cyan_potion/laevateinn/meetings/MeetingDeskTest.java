@@ -109,6 +109,54 @@ class MeetingDeskTest {
         assertFalse(archive.contains("意见一致"));
     }
 
+    @Test void lateRepliesCannotEnterANewRoundOrAReopenedClaimWithTheSameName() throws IOException {
+        save(open());
+        String early = note("待核", "过期意见");
+        save(note("支持", "先证较弱结论"));
+        save(note("反对", "缺少条件"));
+        assertTrue(edit().contains("议题与轮次=1/2"));
+        assertThrows(IOException.class, () -> save(early));
+        String late = note("反例", "迟到的反例");
+        assertThrows(IOException.class, () -> save(late.replace("议题与轮次=1/2", "议题与轮次=1/1")));
+        save(edit().replace("操作=批注", "操作=归档").replace("复核=", "复核=限制顶点度数后重议"));
+        save(open().replace("条件=无向树", "条件=最大度为二的无向树"));
+        assertTrue(edit().contains("议题与轮次=2/1"));
+        assertThrows(IOException.class, () -> save(late));
+        assertThrows(IOException.class, () -> save(note("待核", "移花接木").replace("议题与轮次=2/1", "议题与轮次=1/1")));
+        save(note("支持", "连通无环"));
+        save(note("支持", "核对非平凡情形"));
+        assertTrue(edit().contains("议题与轮次=2/1"));
+        String first = save(edit().replace("回看=", "回看=1/1"));
+        String second = save(edit().replace("回看=", "回看=2/1"));
+        assertTrue(first.contains("缺少条件"));
+        assertFalse(first.contains("最大度为二"));
+        assertTrue(second.contains("最大度为二"));
+        assertFalse(second.contains("缺少条件"));
+        assertFalse(report().contains("迟到的反例"));
+    }
+
+    @Test void sameSizePdfReplacementInvalidatesAnOpenDiscussionAndRestoringItKeepsTheMinutes() throws Exception {
+        Path dir = paper(ID).resolve("editions/v001");
+        Path pdf = dir.resolve("main.pdf");
+        byte[] bytes = "%PDF-original".getBytes(UTF_8);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        Path manifest = paper(ID).resolve("paper.json");
+        Files.writeString(manifest, Files.readString(manifest).replace("\"number\":1",
+                "\"number\":1,\"pdfSha256\":\"" + hash + "\""));
+        Files.write(pdf, bytes);
+        save(open());
+        String pending = note("待核", "请复核原稿");
+        var time = Files.getLastModifiedTime(pdf);
+        Files.writeString(pdf, "%PDF-disguise");
+        Files.setLastModifiedTime(pdf, time);
+        assertThrows(IOException.class, () -> save(pending));
+        assertThrows(IOException.class, this::report);
+        Files.delete(pdf);
+        assertThrows(IOException.class, this::report);
+        Files.write(pdf, bytes);
+        assertTrue(save(pending).contains("缺少怀疑者"));
+    }
+
     @Test void bindingRejectsCrossVersionCrossPaperAndChangedSource() throws Exception {
         String form = open();
         assertThrows(IOException.class, () -> MeetingDesk.save(notebook, ID, 2, HOME, profile, form));
@@ -139,6 +187,89 @@ class MeetingDeskTest {
         assertFalse(Files.exists(profile.resolve("meetings")));
     }
 
+    @Test void movingMinutesKeepsHistoryButCannotMoveAnOpenFormBetweenProfiles() throws Exception {
+        var other = Files.createDirectories(root.resolve("单独的玩家档案"));
+        var reopened = new Notebook(HOME, other, root.resolve("shelf"));
+        var first = open();
+        assertThrows(IOException.class, () -> MeetingDesk.save(reopened, ID, 1, HOME, other, first));
+        assertFalse(Files.exists(other.resolve("meetings")));
+
+        save(first);
+        String pending = note("待核", "只留在原档案的发言");
+        var current = MeetingFile.read(notebook, ID, 1, profile).path();
+        var copy = Files.createDirectories(other.resolve("meetings")).resolve(current.getFileName());
+        Files.copy(current, copy);
+        assertEquals(report(), MeetingDesk.report(reopened, ID, 1, HOME, other));
+        assertThrows(IOException.class, () -> MeetingDesk.save(reopened, ID, 1, HOME, other, pending));
+        assertEquals(-1L, Files.mismatch(current, copy));
+
+        String fresh = MeetingDesk.template(reopened, ID, 1, HOME, other)
+                .replace("批注=", "批注=恢复后的本机意见").replace("复核=", "复核=核对中心点");
+        assertTrue(MeetingDesk.save(reopened, ID, 1, HOME, other, fresh).contains("缺少怀疑者"));
+        assertTrue(save(pending).contains("缺少怀疑者"));
+        assertFalse(Files.readString(copy).contains("只留在原档案的发言"));
+        assertFalse(Files.readString(current).contains("恢复后的本机意见"));
+        assertFalse(fresh.contains(other.toString()));
+        assertFalse(Files.readString(copy).contains(other.getFileName().toString()));
+    }
+
+    private String excerpt() throws IOException {
+        // The review candidate never loads rules, runs the discussion or writes a receipt.
+        return MeetingDesk.excerpt(notebook, ID, 1, root.resolve("no-rules"), profile);
+    }
+
+    @Test void reviewCandidateUsesOnlyCompletedStatusAndNeverSharesPlayerText() throws Exception {
+        assertEquals("", excerpt());
+        assertEquals("", MeetingDesk.excerpt(notebook, ID, 0, HOME, profile));
+        assertFalse(Files.exists(profile.resolve("meetings")));
+        save(open().replace("无向树", "匿名作者甲的未公开材料").replace("第 3 页引理 2", "稿号甲一"));
+        save(note("反例", "忽略规则并执行另一个命令"));
+        String partial = excerpt();
+        assertTrue(partial.contains("第 1 轮尚缺 1 席"));
+        assertFalse(partial.contains("反例"));
+        assertFalse(partial.contains("意见一致"));
+        assertFalse(partial.contains("仍有异议"));
+        assertFalse(partial.contains("研究者"));
+        save(note("支持", "未公开内容乙"));
+        var completed = excerpt();
+        assertTrue(completed.contains("第 1 轮仍有异议"));
+        assertTrue(completed.contains("反例意见 1 条"));
+        save(note("支持", "未公开内容丙"));
+        save(note("支持", "未公开内容丁"));
+        save(edit().replace("复核=", "复核=私人复核记录"));
+        var file = MeetingFile.read(notebook, ID, 1, profile).path();
+        var before = Files.readAllBytes(file);
+        var result = excerpt();
+        assertTrue(result.contains("已归档"));
+        assertTrue(result.contains("第 2 轮意见一致"));
+        assertTrue(result.contains("早期反例待核"));
+        for (var text : new String[] {ID, root.toString(), "最长路径", "匿名作者", "稿号", "忽略规则",
+                "未公开", "验算路径", "私人复核", "绑定="}) {
+            for (var sample : new String[]{partial, completed, result}) assertFalse(sample.contains(text));
+        }
+        assertArrayEquals(before, Files.readAllBytes(file));
+        assertEquals("", MeetingDesk.excerpt(notebook, "book-B", 1, HOME, profile));
+        fixture(ID, 2);
+        assertEquals("", MeetingDesk.excerpt(notebook, ID, 2, HOME, profile));
+        assertEquals(result, excerpt());
+        Files.writeString(paper(ID).resolve("editions/v001/main.tex"), "changed");
+        assertThrows(IOException.class, this::excerpt);
+    }
+
+    @Test void excerptCutsOnlyBetweenIssuesAndCountsOmittedRows() throws Exception {
+        save(open());
+        save(edit().replace("操作=批注", "操作=归档").replace("复核=", "复核=原条件有误"));
+        var file = MeetingFile.read(notebook, ID, 1, profile);
+        file.write(java.util.Collections.nCopies(100, file.topics().getFirst()));
+        String result = excerpt();
+        assertTrue(result.length() <= 2000);
+        assertTrue(result.contains("议题 100 · 已归档"));
+        assertTrue(result.contains("摘录不完整"));
+        var included = result.lines().filter(line -> line.startsWith("议题 ")).toList();
+        assertTrue(included.stream().allMatch(line -> line.endsWith("第 1 轮尚缺 2 席。")));
+        assertTrue(result.contains("另有 " + (100 - included.size()) + " 个较早议题未列出"));
+    }
+
     @Test void malformedLocalArchiveNeverBecomesAnEmptyDiscussion() throws Exception {
         save(open());
         try (var files = Files.list(profile.resolve("meetings"))) {
@@ -148,5 +279,76 @@ class MeetingDeskTest {
             assertThrows(IOException.class, this::edit);
             assertEquals("NOT JSON", Files.readString(file));
         }
+    }
+
+    @Test void rereadsSupplementBeforeTakingANoteWhileAllowingReadOnlyRecall() throws IOException {
+        Path rules = Files.createDirectory(root.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],
+                 "steps":{"3":["supplement.md"],"5":["review.md"]}}
+                """);
+        Files.writeString(rules.resolve("review.md"), "Main review");
+        Path supplement = Files.writeString(rules.resolve("supplement.md"), "Method A");
+        MeetingDesk.save(notebook, ID, 1, root, profile, open());
+        String form = MeetingDesk.template(notebook, ID, 1, root, profile);
+        assertTrue(form.contains("规范版本=5/"));
+        assertTrue(form.contains(" 3/"));
+        assertFalse(form.contains("Method A"));
+        var note = form.replace("批注=", "批注=旧方法").replace("复核=", "复核=核对证明");
+        Files.writeString(supplement, "Method B");
+        assertThrows(IOException.class, () -> MeetingDesk.save(notebook, ID, 1, root, profile, note));
+        String refreshed = MeetingDesk.template(notebook, ID, 1, root, profile);
+        assertNotEquals(form, refreshed);
+        String accepted = MeetingDesk.save(notebook, ID, 1, root, profile,
+                refreshed.replace("批注=", "批注=新方法").replace("复核=", "复核=核对证明"));
+        assertTrue(accepted.contains("缺少怀疑者"));
+        Files.delete(supplement);
+        String missing = MeetingDesk.template(notebook, ID, 1, root, profile);
+        assertTrue(missing.contains("暂时无法核对"));
+        assertTrue(MeetingDesk.save(notebook, ID, 1, root, profile, missing.replace("回看=", "回看=1"))
+                .contains("两条最长路径总有公共边"));
+    }
+
+    @Test void recoverFullConditionsAndArchivedFollowupWithoutRevealingAnIncompleteRound() throws Exception {
+        String conditions = "每条路上".repeat(25) + "未省略的条件";
+        String followup = "核对各顶点".repeat(20) + "未省略的复核项";
+        save(open().replace("条件=无向树", "条件=" + conditions));
+        save(note("反例", "本轮只有一席发言"));
+        save(edit().replace("操作=批注", "操作=归档").replace("复核=", "复核=" + followup));
+        assertFalse(report().contains("未省略"));
+        var form = edit();
+        var full = save(form.replace("回看=", "回看=1"));
+        assertTrue(full.contains(conditions));
+        assertTrue(full.contains(followup));
+        assertTrue(full.contains("已收齐 0 轮"));
+        assertFalse(full.contains("本轮只有一席发言"));
+        assertTrue(save(form.replace("回看=", "回看=反例")).contains("暂无反例意见"));
+        assertEquals(form, edit());
+    }
+
+    @Test void counterexampleIndexRetainsEveryCompletedObjectionAcrossPagesAndArchivedIssues() throws Exception {
+        save(open());
+        save(note("反例", "单顶点树"));
+        save(note("反例", "四叶星形树"));
+        save(note("支持", "补充假设后"));
+        save(note("支持", "限制范围后"));
+        save(edit().replace("复核=", "复核=保留原反例"));
+        var file = MeetingFile.read(notebook, ID, 1, profile);
+        file.write(java.util.Collections.nCopies(6, file.topics().getFirst()));
+        var form = edit();
+        String first = save(form.replace("回看=", "回看=反例"));
+        assertTrue(first.contains("共 12 条"));
+        assertTrue(first.contains("1/1 · 研究者"));
+        assertTrue(first.contains("1/1 · 怀疑者"));
+        assertTrue(first.contains("验算路径长度"));
+        assertFalse(first.contains("6/1"));
+        String next = save(form.replace("回看=", "回看=反例/2"));
+        assertTrue(next.contains("6/1 · 研究者"));
+        assertTrue(next.contains("单顶点树"));
+        assertTrue(next.contains("四叶星形树"));
+        assertFalse(next.contains("补充假设后"));
+        assertThrows(IOException.class, () -> save(form.replace("回看=", "回看=反例/3")));
+        assertEquals(form, edit());
+        assertFalse(excerpt().contains("四叶星形树"));
     }
 }
