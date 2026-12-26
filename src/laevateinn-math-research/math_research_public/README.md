@@ -8,6 +8,8 @@
 | 研究、审阅 | [研究协议](docs/research/ITERATION_PROTOCOL.md) · [评分说明](docs/research/REVIEW_RUBRIC.md) · [量表](docs/research/RESEARCH_REVIEW_V2.json) |
 | 验证、引用 | [本机形式化](docs/research/PALOMAR_RELEASE_GUIDE.md) · [自动修订和只读复核](docs/research/REFERENCE_AUDIT_PROMPT.md) · [空白核验表](docs/research/REFERENCE_AUDIT_TEMPLATE.md) |
 
+[Zenodo 预印本核对清单](docs/research/ZENODO_RELEASE_GUIDE.md)属于 `optional.zenodo_preprint`，仅在玩家主动准备发布时按需读取，不加入常规研究步骤。
+
 ## 数据来自调用方
 
 论文、索引、调研批次、审阅材料、投稿记录和个人经验均由调用方在本包外提供。初次使用允许空白档案。`papers/INDEX.md` 和调研索引仅说明格式，不能充当查重结果。第 7 步将经验写入调用方指定的经验目录。独立审稿者只读冻结材料与空表，不能看到历史判断、身份卡或其他任务。

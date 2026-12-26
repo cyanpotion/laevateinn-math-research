@@ -56,6 +56,12 @@
       "docs/research/ITERATION_PROTOCOL.md"
     ]
   },
+  "optional": {
+    "zenodo_preprint": [
+      "docs/research/ZENODO_RELEASE_GUIDE.md",
+      "docs/research/REFERENCE_AUDIT.md"
+    ]
+  },
   "sections": {
     "6": {
       "use": "自动修订并复核至通过",
