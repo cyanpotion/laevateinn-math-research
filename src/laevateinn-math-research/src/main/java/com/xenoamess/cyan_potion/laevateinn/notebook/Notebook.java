@@ -272,8 +272,12 @@ public final class Notebook {
             throw new IOException("研究任务不符或记录已更新，请重新读取");
         }
         var updated = new State(paperId, false, state.origin(), next);
-        if (next.phase() == ResearchRun.Status.SHELVED || next.step() == 7
-                && next.history().getLast().action() == ResearchRun.Action.PASS) {
+        // The transition from the reference audit enters step 7 with a step 6 PASS.
+        // Only a successful lesson report (including one held for resume) belongs to the final edition.
+        boolean lessonsPassed = next.step() == 7 && !next.history().isEmpty()
+                && next.history().getLast().step() == 7
+                && next.history().getLast().action() == ResearchRun.Action.PASS;
+        if (next.phase() == ResearchRun.Status.SHELVED || lessonsPassed) {
             withEditionLock(paperId, () -> {
                 if (next.history().getLast().action() != ResearchRun.Action.SKIP) {
                     var report = State.finalReport(next);
