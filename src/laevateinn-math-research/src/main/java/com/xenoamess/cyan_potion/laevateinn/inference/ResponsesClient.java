@@ -9,6 +9,8 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -109,23 +111,28 @@ public final class ResponsesClient implements AutoCloseable {
         if (!catalog.isArray()) {
             throw new Failure(Kind.MODEL, "missing_catalog");
         }
-        List<Model> visible = new ArrayList<>();
+        // The desktop cycles by slug and effort. Repeated options would trap that cursor.
+        var visible = new LinkedHashMap<String, Model>();
         for (JsonNode entry : catalog) {
             String slug = entry.path("slug").asText("");
             String displayName = entry.path("display_name").asText("");
             if (!"list".equals(entry.path("visibility").asText()) || slug.isBlank() || displayName.isBlank()) {
                 continue;
             }
-            List<String> efforts = new ArrayList<>();
+            var efforts = new LinkedHashSet<String>();
             for (JsonNode option : entry.path("supported_reasoning_levels")) {
                 String effort = option.isTextual() ? option.textValue() : option.path("effort").asText("");
                 if (!effort.isBlank()) {
                     efforts.add(effort);
                 }
             }
-            visible.add(new Model(slug, displayName, efforts));
+            var model = new Model(slug, displayName, List.copyOf(efforts));
+            Model prior = visible.putIfAbsent(slug, model);
+            if (prior != null && (prior.efforts().size() != efforts.size() || !efforts.containsAll(prior.efforts()))) {
+                throw new Failure(Kind.MODEL, "conflicting_model_efforts");
+            }
         }
-        return List.copyOf(visible);
+        return List.copyOf(visible.values());
     }
 
     /** Selects the newest numbered, stable Astra. Never downgrades to satisfy xhigh. */
@@ -199,7 +206,11 @@ public final class ResponsesClient implements AutoCloseable {
         if (slug.isBlank() || effort.isBlank() || prompt.isBlank()) {
             throw new IllegalArgumentException("Model, reasoning effort and prompt are required");
         }
+        if ((long) instructions.length() + prompt.length() > ResponseBounds.REQUEST_BYTES) {
+            throw new Failure(Kind.INCOMPLETE, "input_too_long");
+        }
         Map<String, String> approved = Map.copyOf(documents);
+        var previews = new ResponseBounds(delta);
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
         request.putObject("reasoning").put("effort", effort);
@@ -223,7 +234,7 @@ public final class ResponsesClient implements AutoCloseable {
         long in = 0;
         long out = 0;
         for (int round = 1; ; round++) {
-            JsonNode response = transport.respond(accessToken, request, delta);
+            JsonNode response = transport.respond(accessToken, request, previews);
             JsonNode usage = response.path("usage");
             in = addTokens(in, usage.path("input_tokens"));
             out = addTokens(out, usage.path("output_tokens"));
@@ -244,6 +255,10 @@ public final class ResponsesClient implements AutoCloseable {
                         pending.add(read);
                     }
                     case "message" -> {
+                        if (item.hasNonNull("incomplete_details")) {
+                            throw new Failure(Kind.INCOMPLETE, item.path("incomplete_details").path("reason")
+                                    .asText("invalid_message"));
+                        }
                         if (!"completed".equals(item.path("status").textValue()) || item.hasNonNull("error")
                                 || !"assistant".equals(item.path("role").textValue())
                                 || !item.path("content").isArray()) {
@@ -253,23 +268,29 @@ public final class ResponsesClient implements AutoCloseable {
                             if ("refusal".equals(part.path("type").asText())) {
                                 throw new Failure(Kind.RESTRICTED, "refusal");
                             }
-                            if ((!phased || "final_answer".equals(item.path("phase").textValue()))
-                                    && "output_text".equals(part.path("type").asText()) && part.path("text").isTextual()) {
-                                text.append(part.path("text").asText(""));
+                            if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
+                            if (!"output_text".equals(part.path("type").asText()) || !part.path("text").isTextual()
+                                    || ResponseTransport.invalidItem(part)) {
+                                throw new Failure(Kind.INCOMPLETE, "invalid_text_part");
                             }
+                            String value = part.path("text").textValue();
+                            if (value.length() > ResponseBounds.TEXT_CHARS - text.length()) {
+                                throw new Failure(Kind.INCOMPLETE, "output_too_long");
+                            }
+                            text.append(value);
                         }
                     }
                     case "web_search_call" -> {
                         if (search == Search.DISABLED) {
                             throw new Failure(Kind.TOOL, "web_search_disabled");
                         }
-                        if (!"completed".equals(item.path("status").textValue()) || item.hasNonNull("error")) {
+                        if (!item.has("status") || ResponseTransport.invalidItem(item)) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
                         searched = true;
                     }
                     case "reasoning" -> {
-                        if (item.has("status") && !"completed".equals(item.path("status").textValue())) {
+                        if (ResponseTransport.invalidItem(item)) {
                             throw new Failure(Kind.INCOMPLETE, "incomplete_reasoning");
                         }
                     }
@@ -280,10 +301,11 @@ public final class ResponsesClient implements AutoCloseable {
                 throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
             }
             if (pending.isEmpty()) {
-                if (text.toString().isBlank()) {
+                String answer = text.toString();
+                if (answer.isBlank()) {
                     throw new Failure(Kind.INCOMPLETE, "no_answer");
                 }
-                Result result = new Result(text.toString(), response.path("id").asText(""), round, in, out, reads);
+                Result result = new Result(answer, response.path("id").asText(""), round, in, out, reads);
                 transport.checkActive();
                 return result;
             }
@@ -324,7 +346,7 @@ public final class ResponsesClient implements AutoCloseable {
         String callId = item.path("call_id").textValue();
         if (!"research".equals(item.path("namespace").asText())
                 || !"read_document".equals(item.path("name").asText())
-                || item.has("status") && !"completed".equals(item.path("status").textValue())
+                || ResponseTransport.invalidItem(item)
                 || callId == null || callId.isBlank() || !calls.add(callId)) {
             throw new Failure(Kind.TOOL, "invalid_call");
         }

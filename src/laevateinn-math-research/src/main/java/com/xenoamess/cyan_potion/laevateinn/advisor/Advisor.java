@@ -62,10 +62,17 @@ public final class Advisor implements AutoCloseable {
     private final Function<UUID, AdvisorService> service;
     private volatile UUID selectedId;
     private Thread switching;
-    private final Map<Thread, UUID> active = new HashMap<>();
+    // Object identity distinguishes successive turns even when a worker and registration are reused.
+    private record Request(UUID owner) {}
+    private final Map<Thread, Request> active = new HashMap<>();
+    private Request fetching;
     private final Set<ResearchAgent> agents = new HashSet<>();
-    private volatile Catalog catalog = Catalog.EMPTY;
-    private volatile Choice choice = LATEST;
+    private Catalog catalog = Catalog.EMPTY;
+    // An advertised model may still reject a turn. Keep alternatives visible until a fresh catalog arrives.
+    private final Set<Choice> rejected = new HashSet<>();
+    // Session-local preferences only. A registration never inherits another's choice or model list.
+    // The legacy single-account adapter uses the null key until logout.
+    private final Map<UUID, Choice> pins = new HashMap<>();
     private volatile boolean closed;
 
     /** gameHome contains math_research_public. profile is private registration storage. */
@@ -166,18 +173,18 @@ public final class Advisor implements AutoCloseable {
     }
 
     /** Selected slug, or the preference label before a compatible default is available. */
-    public String model() {
-        Choice selected = choice;
+    public synchronized String model() {
+        Choice selected = pins.getOrDefault(selectedId, LATEST);
         if (!selected.slug().isEmpty()) {
             return selected.slug();
         }
-        String latest = catalog.latest();
+        String latest = visibleCatalog().latest();
         return latest.isEmpty() ? "最新 Astra" : latest;
     }
 
     /** Preferred reasoning effort for the next turn. */
-    public String effort() {
-        return choice.effort();
+    public synchronized String effort() {
+        return pins.getOrDefault(selectedId, LATEST).effort();
     }
 
     /** Single-registration login, also usable when a roster has only one account. */
@@ -211,8 +218,11 @@ public final class Advisor implements AutoCloseable {
 
     private void signIn(UUID id) throws IOException, InterruptedException {
         run(id, false, "ChatGPT 登录未完成，请检查浏览器授权和网络后重试。", () -> {
-            if (Objects.equals(id, selectedId)) {
-                catalog = Catalog.EMPTY;
+            synchronized (this) {
+                checkActive();
+                if (Objects.equals(id, selectedId)) {
+                    catalog = Catalog.EMPTY;
+                }
             }
             service.apply(id).login();
             return null;
@@ -240,9 +250,6 @@ public final class Advisor implements AutoCloseable {
                     list.select(id);
                 }
                 catalog = Catalog.EMPTY;
-                if (!id.equals(selectedId)) {
-                    choice = LATEST;
-                }
                 selectedId = id;
             }
             if (!usageLimited()) {
@@ -261,7 +268,8 @@ public final class Advisor implements AutoCloseable {
     // A pending login may belong to a registration other than the one currently selected.
     private void cancelRequests(UUID owner) {
         active.entrySet().removeIf(request -> {
-            if (owner != null && !owner.equals(request.getValue())) return false;
+            if (owner != null && !owner.equals(request.getValue().owner())) return false;
+            if (request.getValue() == fetching) fetching = null;
             Thread thread = request.getKey();
             thread.interrupt();
             if (switching == thread) switching = null;
@@ -273,7 +281,8 @@ public final class Advisor implements AutoCloseable {
         UUID previous = selectedId;
         List.copyOf(agents).forEach(ResearchAgent::close);
         catalog = Catalog.EMPTY;
-        choice = LATEST;
+        rejected.clear();
+        if (accounts == null) pins.clear();
         selectedId = null;
         return service.apply(previous).logout();
     }
@@ -300,35 +309,48 @@ public final class Advisor implements AutoCloseable {
     }
 
     private List<Model> fetchModels(UUID owner) throws IOException, InterruptedException {
+        Request request;
         synchronized (this) {
-            checkActive();
+            request = checkActive();
+            fetching = request;
             catalog = Catalog.EMPTY;
         }
         List<Model> fresh = List.copyOf(service.apply(owner).models());
         synchronized (this) {
             checkActive();
+            if (request != fetching || !Objects.equals(owner, selectedId) || !planEnabled() || usageLimited()) {
+                throw new Notice("账号状态或目录刷新请求已变化，本次模型目录未采用。");
+            }
             catalog = Catalog.of(fresh);
+            rejected.clear();
         }
         return fresh;
     }
 
+    // Codex can pause this same registration independently of a Responses request.
+    private synchronized Catalog visibleCatalog() {
+        if (catalog != Catalog.EMPTY && (!planEnabled() || usageLimited())) catalog = Catalog.EMPTY;
+        return catalog;
+    }
+
     /** Current immutable catalog, without a network request. */
     public List<Model> listModels() {
-        return catalog.entries();
+        return visibleCatalog().entries();
     }
 
     /** Pins a visible model and effort. Empty slug with xhigh follows the latest Astra again. */
     public synchronized void select(String slug, String effort) {
         Choice next = new Choice(slug, effort);
-        if (!LATEST.equals(next) && !catalog.allows(next)) {
+        if (!LATEST.equals(next) && !visibleCatalog().allows(next)) {
             throw new IllegalArgumentException("请从当前目录选择可用的模型和推理强度。");
         }
-        choice = next;
+        if (LATEST.equals(next)) pins.remove(selectedId);
+        else pins.put(selectedId, next);
     }
 
     private Choice resolveChoice() throws Notice {
-        Choice selected = choice;
-        Catalog visible = catalog;
+        Choice selected = pins.getOrDefault(selectedId, LATEST);
+        Catalog visible = visibleCatalog();
         String slug = selected.slug();
         if (visible.entries().isEmpty()) {
             throw new Notice("模型目录为空，请刷新后选择模型。");
@@ -341,7 +363,11 @@ public final class Advisor implements AutoCloseable {
         } else if (!visible.allows(selected)) {
             throw new Notice("所选模型或推理强度已不可用，请重新选择。");
         }
-        return new Choice(slug, selected.effort());
+        var resolved = new Choice(slug, selected.effort());
+        if (rejected.contains(resolved)) {
+            throw new Notice("本次目录中的该模型与推理强度已被拒绝，请另选或刷新目录。");
+        }
+        return resolved;
     }
 
     /**
@@ -416,7 +442,12 @@ public final class Advisor implements AutoCloseable {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
         return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () -> {
-            Choice selected = resolveChoice();
+            Choice selected;
+            Catalog snapshot;
+            synchronized (this) {
+                selected = resolveChoice();
+                snapshot = catalog;
+            }
             String instructions = CHAT;
             String header = "";
             boolean search = step == 0 || step == 1;
@@ -429,12 +460,19 @@ public final class Advisor implements AutoCloseable {
                     throw new Notice(error.getMessage());
                 }
             }
-            checkActive();
-            return header + service.apply(owner).reply(selected.slug(), selected.effort(), instructions, input, search, text -> {
-                if (stillActive()) {
-                    delta.accept(text);
+            Request request = checkActive();
+            try {
+                return header + service.apply(owner).reply(selected.slug(), selected.effort(), instructions, input, search, text -> {
+                    if (currentRequest() == request) delta.accept(text);
+                });
+            } catch (Failure failure) {
+                if (failure.kind() == ResponsesClient.Kind.MODEL) {
+                    synchronized (this) {
+                        if (catalog == snapshot && currentRequest() == request) rejected.add(selected);
+                    }
                 }
-            });
+                throw failure;
+            }
         });
     }
 
@@ -443,14 +481,14 @@ public final class Advisor implements AutoCloseable {
         T execute() throws IOException, InterruptedException;
     }
 
-    private synchronized boolean stillActive() {
-        return !Thread.currentThread().isInterrupted() && active.containsKey(Thread.currentThread());
+    private synchronized Request currentRequest() {
+        return Thread.currentThread().isInterrupted() ? null : active.get(Thread.currentThread());
     }
 
-    private void checkActive() throws InterruptedException {
-        if (!stillActive()) {
-            throw new InterruptedException();
-        }
+    private Request checkActive() throws InterruptedException {
+        Request request = currentRequest();
+        if (request == null) throw new InterruptedException();
+        return request;
     }
 
     private void requirePlan(UUID owner) throws Notice {
@@ -484,7 +522,7 @@ public final class Advisor implements AutoCloseable {
             if (active.containsKey(Thread.currentThread())) {
                 throw new IOException("请等待当前请求结束。");
             }
-            active.put(Thread.currentThread(), owner);
+            active.put(Thread.currentThread(), new Request(owner));
         }
         try {
             checkActive();
@@ -493,13 +531,22 @@ public final class Advisor implements AutoCloseable {
             return result;
         } catch (Notice safe) {
             throw safe;
-        } catch (Failure failure) {
+        } catch (ChatGptAuth.LoginFailure failure) {
             checkActive();
-            if (accounts != null && failure.kind() == ResponsesClient.Kind.USAGE_LIMIT) {
-                try {
-                    accounts.markUsageLimited(owner);
-                } catch (IOException error) {
-                    throw new Notice("此账号已达用量上限，已暂停请求。暂停状态未写入本机档案。");
+            throw new Notice(failure.getMessage());
+        } catch (Failure failure) {
+            synchronized (this) {
+                checkActive();
+                if (failure.kind() == ResponsesClient.Kind.USAGE_LIMIT || failure.kind() == ResponsesClient.Kind.AUTHORIZATION) {
+                    fetching = null;
+                    catalog = Catalog.EMPTY;
+                }
+                if (accounts != null && failure.kind() == ResponsesClient.Kind.USAGE_LIMIT) {
+                    try {
+                        accounts.markUsageLimited(owner);
+                    } catch (IOException error) {
+                        throw new Notice("此账号已达用量上限，已暂停请求。暂停状态未写入本机档案。");
+                    }
                 }
             }
             throw new Notice(diagnostic(failure));
@@ -508,7 +555,7 @@ public final class Advisor implements AutoCloseable {
             throw new Notice(fallback);
         } finally {
             synchronized (this) {
-                active.remove(Thread.currentThread());
+                if (active.remove(Thread.currentThread()) == fetching) fetching = null;
                 if (switching == Thread.currentThread()) {
                     switching = null;
                 }
@@ -531,8 +578,12 @@ public final class Advisor implements AutoCloseable {
             case RESTRICTED -> "当前请求受限，请检查账号权限和请求内容。";
             case UNSUPPORTED, TOOL -> "当前方案或模型不支持本次请求所需的功能。";
             case MODEL -> "模型或推理强度不可用，请刷新目录并手动选择。";
-            case INCOMPLETE -> "web_search_unverified".equals(failure.code())
-                    ? "未确认联网检索完成，本次结果未采用。" : "回复不完整，本次结果未采用。";
+            case INCOMPLETE -> switch (Objects.toString(failure.code(), "")) {
+                case "web_search_unverified" -> "未确认联网检索完成，本次结果未采用。";
+                case "input_too_long", "context_length_exceeded" -> "提交内容过长，请按章节精简后再发送。";
+                case "output_too_long", "max_output_tokens" -> "回复过长或已截断，本次未采用。请分节请求。";
+                default -> "回复不完整，本次结果未采用。";
+            };
             case INTERRUPTED -> "传输中断，本次结果未采用。";
             case BUDGET -> "已达到本次请求次数上限。";
             case FAILED -> "服务未完成请求，请核对设置后重试。";
@@ -554,6 +605,7 @@ public final class Advisor implements AutoCloseable {
                     }
                 }
             } finally {
+                pins.clear();
                 service.apply(null).close();
             }
         }

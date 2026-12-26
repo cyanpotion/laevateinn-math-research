@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.advisor;
 
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
@@ -75,6 +76,57 @@ class AdvisorTest {
             advisor.select("gpt-7-astra", "high");
             advisor.chat("hello", IGNORE);
             assertEquals("gpt-7-astra", service.slug);
+        }
+    }
+
+    @Test void serverRefusalStopsResendingTheSameChoiceButKeepsAlternativesAvailable() throws Exception {
+        try (var advisor = new Advisor(home, service)) {
+            advisor.login();
+            service.rejectModel = true;
+            assertThrows(Advisor.Notice.class, () -> advisor.chat("approved", IGNORE));
+            assertEquals(SECOND.slug(), advisor.model());
+            assertEquals(List.of(FIRST, SECOND), advisor.listModels());
+            service.rejectModel = false;
+            assertThrows(Advisor.Notice.class, () -> advisor.chat("do not resend", IGNORE));
+            advisor.select(SECOND.slug(), "xhigh");
+            assertThrows(Advisor.Notice.class, () -> advisor.chat("still the same choice", IGNORE));
+            assertEquals(1, service.calls);
+            advisor.select(FIRST.slug(), "high");
+            assertEquals(service.answer, advisor.chat("alternate", IGNORE));
+            advisor.refreshModels();
+            advisor.select("", "xhigh");
+            assertEquals(service.answer, advisor.chat("refreshed", IGNORE));
+            assertEquals(SECOND.slug(), service.slug);
+            assertEquals(3, service.calls);
+        }
+    }
+
+    @Test void delayedRefusalCannotDisableARefreshedCatalogWithTheSameNames() throws Exception {
+        try (var advisor = new Advisor(home, service);
+             var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            advisor.login();
+            service.rejectModel = true;
+            var ready = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var prior = workers.submit(() -> advisor.chat("old", text -> {
+                ready.countDown();
+                try {
+                    assertTrue(resume.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException error) {
+                    throw new AssertionError(error);
+                }
+            }));
+            try {
+                assertTrue(ready.await(5, TimeUnit.SECONDS));
+                advisor.refreshModels();
+            } finally {
+                resume.countDown();
+            }
+            assertInstanceOf(Advisor.Notice.class, assertThrows(ExecutionException.class,
+                    () -> prior.get(5, TimeUnit.SECONDS)).getCause());
+            service.rejectModel = false;
+            assertEquals(service.answer, advisor.chat("new", IGNORE));
+            assertEquals(SECOND.slug(), service.slug);
         }
     }
 
@@ -171,7 +223,7 @@ class AdvisorTest {
 
     private static final class Offline implements AdvisorService {
         List<Model> catalog = List.of(FIRST, SECOND);
-        boolean enabled = true, fail, search;
+        boolean enabled = true, fail, search, rejectModel;
         int fetches, calls;
         Account account;
         String slug, effort, input, instructions, answer = "完成";
@@ -200,6 +252,10 @@ class AdvisorTest {
             this.search = search;
             assertFalse(instructions.contains("PRIVATE_ACCOUNT") || instructions.contains("NEVER_READ"));
             delta.accept("预览");
+            if (rejectModel) {
+                // Produce the actual MODEL failure type without starting a transport.
+                ResponsesClient.latestAstra(List.of());
+            }
             if (fail) {
                 throw new IOException("PRIVATE_PAYLOAD");
             }

@@ -30,6 +30,9 @@ class AdvisorAccountsTest {
     private ChatGptAccounts accounts;
     private int requests;
     private boolean offline;
+    private boolean delayModels;
+    private UUID replacedCatalog;
+    private Consumer<String> buffered;
     private UUID delayedLogin;
     private final CompletableFuture<Void> startLogin = new CompletableFuture<>();
     private final CountDownLatch preview = new CountDownLatch(1);
@@ -130,6 +133,42 @@ class AdvisorAccountsTest {
         }
     }
 
+    @Test void returningToARegistrationRestoresItsPinWithoutBorrowingAnotherCatalog() throws Exception {
+        try (var advisor = open()) {
+            UUID first = advisor.addAccount("A");
+            UUID second = advisor.addAccount("B");
+            advisor.login(first);
+            advisor.login(second);
+            advisor.selectAccount(first);
+            advisor.select(first.toString(), "high");
+            advisor.selectAccount(second);
+            assertEquals("xhigh", advisor.effort());
+            advisor.select(second.toString(), "high");
+            advisor.moveAccount(second, 0);
+            advisor.renameAccount(first, "Lab");
+
+            // Even when a newer Astra is now available, never silently change an ongoing paper's model.
+            replacedCatalog = first;
+            advisor.selectAccount(first);
+            assertEquals("gpt-7-astra", advisor.listModels().getFirst().slug());
+            assertEquals(first.toString(), advisor.model());
+            assertEquals("high", advisor.effort());
+            assertThrows(Advisor.Notice.class, () -> advisor.chat(first, "unapproved model", IGNORE));
+            assertThrows(Advisor.Notice.class, () -> advisor.codex(first, home, home, UUID.randomUUID()));
+            assertEquals(0, requests);
+            advisor.select("", "xhigh");
+            assertEquals(first.toString(), advisor.chat(first, "approved", IGNORE));
+
+            advisor.selectAccount(second);
+            assertEquals(second.toString(), advisor.model());
+            assertEquals("high", advisor.effort());
+            assertEquals(second.toString(), advisor.chat(second, "approved", IGNORE));
+            advisor.selectAccount(first);
+            assertEquals("gpt-7-astra", advisor.model());
+            assertEquals("xhigh", advisor.effort());
+        }
+    }
+
     @Test void logoutOfSelectedAccountLeavesOtherLoginAlone() throws Exception {
         try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
             UUID a = advisor.addAccount("A");
@@ -185,6 +224,8 @@ class AdvisorAccountsTest {
             accounts.markUsageLimited(a);
             assertTrue(advisor.usageLimited());
             assertTrue(advisor.usageHint().contains("暂停"));
+            assertTrue(advisor.listModels().isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> advisor.select(a.toString(), "high"));
             assertThrows(Advisor.Notice.class, () -> advisor.chat(a, "blocked", IGNORE));
             assertThrows(Advisor.Notice.class, () -> advisor.codex(a, home, home, UUID.randomUUID()));
             assertThrows(Advisor.Notice.class, () -> advisor.resumeAfterUsageCheck(b));
@@ -200,6 +241,65 @@ class AdvisorAccountsTest {
             assertEquals("剩余比例未知", advisor.usageHint());
             assertFalse(advisor.listModels().isEmpty());
             assertFalse(advisor.usageLimited());
+        }
+    }
+
+    @Test void lateDeltaCannotBorrowTheNextTurnOnTheSameThread() throws Exception {
+        try (var advisor = open()) {
+            UUID a = advisor.addAccount("A");
+            UUID b = advisor.addAccount("B");
+            advisor.login(a);
+            advisor.login(b);
+            advisor.selectAccount(a);
+            advisor.select(a.toString(), "high");
+            var preview = new StringBuilder();
+            assertEquals(a.toString(), advisor.chat(a, "buffer", preview::append));
+            advisor.selectAccount(b);
+            advisor.select(b.toString(), "high");
+            var current = new StringBuilder();
+            assertEquals(b.toString(), advisor.chat(b, "flush", current::append));
+            assertEquals("A", preview.toString());
+            assertEquals("B", current.toString());
+        }
+    }
+
+    @Test void lateCatalogCannotOverwriteANewerRefresh() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+            UUID owner = advisor.addAccount("A");
+            advisor.login(owner);
+            advisor.selectAccount(owner);
+            delayModels = true;
+            var prior = pool.submit(advisor::refreshModels);
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                assertEquals(owner.toString(), advisor.refreshModels().getFirst().slug());
+            } finally {
+                release.countDown();
+            }
+            var failure = assertThrows(ExecutionException.class, () -> prior.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(Advisor.Notice.class, failure.getCause());
+            assertEquals(owner.toString(), advisor.listModels().getFirst().slug());
+        }
+    }
+
+    @Test void usageStopDuringRefreshDiscardsTheDelayedDirectoryUntilExplicitResume() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+            UUID owner = advisor.addAccount("A");
+            advisor.login(owner);
+            advisor.selectAccount(owner);
+            delayModels = true;
+            var prior = pool.submit(advisor::refreshModels);
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                accounts.markUsageLimited(owner);
+            } finally {
+                release.countDown();
+            }
+            var failure = assertThrows(ExecutionException.class, () -> prior.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(Advisor.Notice.class, failure.getCause());
+            assertTrue(advisor.listModels().isEmpty());
+            advisor.resumeAfterUsageCheck(owner);
+            assertEquals(owner.toString(), advisor.listModels().getFirst().slug());
         }
     }
 
@@ -228,6 +328,13 @@ class AdvisorAccountsTest {
                 throw new IOException("SENSITIVE");
             }
             assertEquals("synthetic-" + owner, accounts.accessToken(owner));
+            if (owner.equals(replacedCatalog)) return List.of(new Model("gpt-7-astra", "Astra", List.of("xhigh")));
+            if (delayModels) {
+                delayModels = false;
+                preview.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return List.of(new Model("stale", "Stale", List.of("high")));
+            }
             return List.of(new Model(owner.toString(), "Offline", List.of("high")));
         }
 
@@ -236,6 +343,13 @@ class AdvisorAccountsTest {
             requests++;
             assertEquals("synthetic-" + owner, accounts.accessToken(owner));
             assertFalse(instructions.contains("same@example.test"));
+            if ("buffer".equals(input)) {
+                buffered = delta;
+                delta.accept("A");
+            } else if ("flush".equals(input)) {
+                buffered.accept("late");
+                delta.accept("B");
+            }
             if ("pause".equals(input)) {
                 preview.countDown();
                 assertTrue(release.await(5, TimeUnit.SECONDS));

@@ -10,14 +10,11 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.function.Consumer;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
 final class ResponseTransport implements AutoCloseable {
@@ -38,10 +35,10 @@ final class ResponseTransport implements AutoCloseable {
         return exchange(request, (body, receipt) -> JSON.readTree(body));
     }
 
-    JsonNode respond(String token, JsonNode body, Consumer<String> delta) throws IOException, InterruptedException {
+    JsonNode respond(String token, JsonNode body, ResponseBounds delta) throws IOException, InterruptedException {
         HttpRequest request = request(token, "responses").header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body))).build();
+                .POST(HttpRequest.BodyPublishers.ofByteArray(ResponseBounds.encode(body))).build();
         return exchange(request, (stream, receipt) -> readStream(stream, receipt, delta));
     }
 
@@ -99,21 +96,31 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
-    private JsonNode readStream(InputStream body, Receipt receipt, Consumer<String> delta)
+    // Optional status fields vary by output type. Explicit failure markers always take precedence.
+    static boolean invalidItem(JsonNode item) {
+        return item.hasNonNull("error") || item.hasNonNull("incomplete_details")
+                || item.has("status") && !"completed".equals(item.path("status").textValue());
+    }
+
+    private JsonNode readStream(InputStream body, Receipt receipt, ResponseBounds delta)
             throws IOException, InterruptedException {
-        BufferedReader lines = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder()));
+        BufferedReader lines = ResponseBounds.lines(body);
         StringBuilder data = new StringBuilder();
         String eventType = "";
         // Deltas are previews. Hold the candidate answer and tool calls until a clean EOF.
         JsonNode completed = null;
         boolean done = false;
         long sequence = -1;
+        String responseId = null;
         for (String line; (line = lines.readLine()) != null; ) {
             checkActive();
             if (line.startsWith("event:")) {
                 eventType = line.substring(6).strip();
             } else if (line.startsWith("data:")) {
-                data.append(line.substring(5)).append('\n');
+                if (line.length() - 5 + 1 > ResponseBounds.EVENT_CHARS - data.length()) {
+                    throw receipt.failure(Kind.INCOMPLETE, "output_too_long");
+                }
+                data.append(line, 5, line.length()).append('\n');
             } else if (line.isEmpty()) {
                 String declared = eventType;
                 eventType = "";
@@ -142,6 +149,10 @@ final class ResponseTransport implements AutoCloseable {
                         || !declared.isEmpty() && !declared.equals(type)) {
                     throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
                 }
+                // A completed turn can authorize a document read or a manuscript draft. Reject
+                // contradictory response IDs before displaying a delta or accepting any output.
+                responseId = receipt.bind(responseId, event.path("response_id"));
+                responseId = receipt.bind(responseId, response.path("id"));
                 JsonNode number = event.path("sequence_number");
                 if (sequence >= 0 || !number.isMissingNode()) {
                     if (!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue() < 0
@@ -151,7 +162,10 @@ final class ResponseTransport implements AutoCloseable {
                     sequence = number.longValue();
                 }
                 switch (type) {
-                    case "response.output_text.delta" -> delta.accept(event.path("delta").asText(""));
+                    case "response.output_text.delta" -> {
+                        if (!event.path("delta").isTextual()) throw receipt.failure(Kind.INCOMPLETE, "invalid_delta");
+                        delta.accept(event.path("delta").textValue());
+                    }
                     case "response.incomplete", "response.cancelled", "response.canceled" ->
                             throw receipt.failure(Kind.INCOMPLETE,
                                     response.path("incomplete_details").path("reason").asText("incomplete"));
@@ -160,15 +174,16 @@ final class ResponseTransport implements AutoCloseable {
                             throw receipt.failure(Kind.INCOMPLETE, "web_search_unverified");
                     case "response.output_item.done" -> {
                         JsonNode item = event.path("item");
-                        if (item.hasNonNull("error") || item.has("status")
-                                && !"completed".equals(item.path("status").textValue())) {
-                            throw receipt.failure(Kind.INCOMPLETE, "incomplete_output_item");
+                        if (invalidItem(item)) {
+                            throw receipt.failure(Kind.INCOMPLETE, item.path("incomplete_details")
+                                    .path("reason").asText("incomplete_output_item"));
                         }
                     }
                     case "response.completed" -> {
                         if (!"completed".equals(response.path("status").textValue())
                                 || response.hasNonNull("incomplete_details") || !response.path("output").isArray()) {
-                            throw receipt.failure(Kind.INCOMPLETE, "invalid_completion");
+                            throw receipt.failure(Kind.INCOMPLETE, response.path("incomplete_details")
+                                    .path("reason").asText("invalid_completion"));
                         }
                         completed = response;
                     }
@@ -183,6 +198,15 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     private record Receipt(int status, String requestId, String retryAfter) {
+        String bind(String expected, JsonNode id) throws Failure {
+            if (id.isMissingNode() || id.isNull()) return expected;
+            String actual = id.textValue();
+            if (actual == null || actual.isBlank() || expected != null && !expected.equals(actual)) {
+                throw failure(Kind.INTERRUPTED, "conflicting_response");
+            }
+            return actual;
+        }
+
         Failure failure(Kind kind, String code) {
             return new Failure(kind, code, "", status, requestId, "stream", retryAfter);
         }
@@ -190,6 +214,7 @@ final class ResponseTransport implements AutoCloseable {
         Failure serviceFailure(JsonNode envelope, String shape) {
             JsonNode error = envelope.hasNonNull("error") ? envelope.path("error") : envelope;
             String code = error.path("code").asText("");
+            if (status == 413) return failure(Kind.INCOMPLETE, "input_too_long");
             Kind kind = switch (code) {
                 case "subscription_sharing_usage_limit_exceeded" -> Kind.USAGE_LIMIT;
                 case "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable",
@@ -200,6 +225,7 @@ final class ResponseTransport implements AutoCloseable {
                         "chatpass_v2_scope_not_authorized" -> Kind.AUTHORIZATION;
                 case "subscription_sharing_user_not_eligible" -> Kind.RESTRICTED;
                 case "rate_limit_exceeded" -> Kind.RATE_LIMIT;
+                case "context_length_exceeded", "max_output_tokens" -> Kind.INCOMPLETE;
                 case "model_not_found" -> Kind.MODEL;
                 default -> switch (status) {
                     case 401 -> Kind.AUTHORIZATION;
@@ -208,7 +234,16 @@ final class ResponseTransport implements AutoCloseable {
                     default -> status >= 500 ? Kind.TEMPORARY : Kind.FAILED;
                 };
             };
-            return new Failure(kind, code, error.path("param").asText(""), status, requestId, shape, retryAfter);
+            String param = error.path("param").asText("");
+            // An explicit rejection of this choice must pause it in Advisor. Unrelated request
+            // errors, account limits and unsupported tools must leave the model choice intact.
+            if (kind == Kind.FAILED && (status == 200 || status == 400 || status == 422)
+                    && ("model".equals(param) || "reasoning.effort".equals(param))
+                    && ("unsupported_value".equals(code) || "invalid_value".equals(code)
+                    || "unsupported_parameter".equals(code))) {
+                kind = Kind.MODEL;
+            }
+            return new Failure(kind, code, param, status, requestId, shape, retryAfter);
         }
     }
 

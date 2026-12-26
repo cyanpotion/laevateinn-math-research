@@ -113,6 +113,24 @@ class ResponsesClientTest {
     }
 
     @Test
+    void repeatedCatalogEntriesDoNotTrapThePlayerOnTheFirstModelOrEffort() throws Exception {
+        String first = """
+                {"slug":"gpt-7-astra","display_name":"Astra","visibility":"list",
+                 "supported_reasoning_levels":["high",{"effort":"high"},"xhigh"]}""";
+        String next = """
+                {"slug":"chosen","display_name":"Another","visibility":"list"}""";
+        replies.add(new Reply(200, "{\"models\":[" + first + "," + first + "," + next + "]}"));
+        List<Model> catalog = client.models(TOKEN);
+        assertEquals(List.of(new Model("gpt-7-astra", "Astra", List.of("high", "xhigh")),
+                new Model("chosen", "Another", List.of())), catalog);
+        assertEquals(catalog.getFirst(), ResponsesClient.latestAstra(catalog));
+
+        // A contradictory record must not silently grant an effort which one entry denies.
+        replies.add(new Reply(200, "{\"models\":[" + first + "," + first.replace("xhigh", "low") + "]}"));
+        assertEquals(Kind.MODEL, assertThrows(Failure.class, () -> client.models(TOKEN)).kind());
+    }
+
+    @Test
     void latestCannotSilentlyFallBackToAnAliasOrWeakerModel() {
         var older = new Model("gpt-6.3-astra", "Astra", List.of("xhigh"));
         var latest = new Model("gpt-7-astra", "New", List.of("high"));
@@ -190,6 +208,71 @@ class ResponsesClientTest {
 
                 """));
         assertEquals(Kind.TEMPORARY, assertThrows(Failure.class, () -> ask(1)).kind());
+    }
+
+    @Test
+    void explicitModelAndEffortErrorsBlockOnlyTheRejectedChoice() {
+        replies.add(new Reply(400, """
+                {"error":{"code":"unsupported_value","param":"reasoning.effort","message":"private detail"}}"""));
+        replies.add(new Reply(200, DELTA + """
+                data: {"type":"response.failed","response":{"error":{"code":"invalid_value","param":"model"}}}
+
+                """));
+        for (String param : List.of("reasoning.effort", "model")) {
+            Failure rejection = assertThrows(Failure.class, () -> ask(2));
+            assertEquals(Kind.MODEL, rejection.kind());
+            assertEquals(param, rejection.param());
+            assertFalse(rejection.toString().contains("private detail"));
+        }
+        replies.add(new Reply(400, """
+                {"error":{"code":"unsupported_value","param":"tools"}}"""));
+        assertEquals(Kind.FAILED, assertThrows(Failure.class, () -> ask(1)).kind());
+        assertEquals(3, requests.size());
+        assertTrue(reads.isEmpty());
+    }
+
+    @Test
+    void mismatchedStreamCannotFinishAPaperOrAuthorizeARead() throws Exception {
+        String opened = """
+                data: {"type":"response.created","response":{"id":"resp_fake","status":"in_progress"}}
+
+                """;
+        replies.add(new Reply(200, opened + DELTA + completed(MESSAGE)));
+        assertEquals("已完成", ask(1).text());
+        for (String finalItem : List.of(MESSAGE, CALL)) {
+            replies.add(new Reply(200, opened + DELTA + completed(finalItem).replace("resp_fake", "another_paper")));
+            Failure interrupted = assertThrows(Failure.class, () -> ask(2));
+            assertEquals(Kind.INTERRUPTED, interrupted.kind());
+            assertFalse(interrupted.toString().contains("another_paper"));
+        }
+        replies.add(new Reply(200, opened + DELTA.replace("\"delta\":", "\"response_id\":\"other\",\"delta\":")
+                + completed(MESSAGE)));
+        assertEquals(Kind.INTERRUPTED, assertThrows(Failure.class, () -> ask(2)).kind());
+        assertEquals(3, preview.size());
+        assertEquals(4, requests.size());
+        assertTrue(reads.isEmpty());
+    }
+
+    @Test
+    void contradictoryToolEvidenceCannotReadDocumentsOrAuthorizeAContinuation() {
+        String unfinished = "\"incomplete_details\":{\"reason\":\"private detail\"},";
+        String damagedCall = CALL.replace("\"call_id\"", unfinished + "\"call_id\"");
+        String damagedItem = "data: {\"type\":\"response.output_item.done\",\"item\":"
+                + damagedCall.replace("\n", "") + "}\n\n";
+        for (String stream : List.of(completed(damagedCall),
+                completed(CALL.replace("\"call_id\"", "\"error\":{\"message\":\"private detail\"},\"call_id\"")),
+                damagedItem + completed(CALL),
+                completed(CALL + "," + SEARCH.replace("\"action\"", unfinished + "\"action\"")),
+                completed(CALL + ",{\"type\":\"reasoning\"," + unfinished + "\"status\":\"completed\"}"))) {
+            replies.add(new Reply(200, stream));
+            replies.add(new Reply(200, completed(MESSAGE)));
+            Failure failure = assertThrows(Failure.class, () -> ask(2));
+            assertFalse(failure.toString().contains("private detail"));
+            assertTrue(reads.isEmpty());
+            assertEquals(1, requests.size());
+            assertFalse(requests.remove().body().toString().contains("approved text"));
+            replies.clear();
+        }
     }
 
     @Test
@@ -295,6 +378,86 @@ class ResponsesClientTest {
                 false, Map.of("lemma", "approved text"), 2, part -> Thread.currentThread().interrupt(), reads::add));
         assertTrue(reads.isEmpty());
         assertEquals(1, requests.size());
+    }
+
+    @Test
+    void requestByteBudgetCountsEscapingAndStopsBeforeSending() {
+        String question = "private-body" + "\n".repeat(ResponseBounds.REQUEST_BYTES / 2);
+        Failure failure = assertThrows(Failure.class, () -> client.respond(
+                TOKEN, "chosen", "low", "rules", question, false, Map.of(), 1, preview::add));
+        assertEquals(Kind.INCOMPLETE, failure.kind());
+        assertEquals("input_too_long", failure.code());
+        assertFalse(failure.toString().contains("private-body"));
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test
+    void continuationsIncludeDocumentBytesWithoutSendingTruncatedInput() {
+        replies.add(new Reply(200, completed(CALL)));
+        var failure = assertThrows(Failure.class, () -> client.respond(TOKEN, "chosen", "low", "rules", "question",
+                false, Map.of("lemma", "草".repeat(ResponseBounds.REQUEST_BYTES / 3)), 2, preview::add, reads::add));
+        assertEquals("input_too_long", failure.code());
+        assertEquals(1, requests.size());
+        assertEquals(List.of("lemma"), reads);
+    }
+
+    @Test
+    void longManuscriptsAreIntactAtTheBoundaryAndOverlongPartsAreRejected() throws Exception {
+        String longDraft = "A".repeat(ResponseBounds.TEXT_CHARS);
+        replies.add(new Reply(200, completed(MESSAGE.replace("已完成", longDraft))));
+        assertEquals(longDraft, ask(1).text());
+        replies.add(new Reply(200, completed(MESSAGE.replace("已完成", longDraft) + "," + MESSAGE)));
+        Failure failure = assertThrows(Failure.class, () -> ask(1));
+        assertEquals(Kind.INCOMPLETE, failure.kind());
+        assertEquals("output_too_long", failure.code());
+        assertEquals(2, requests.size());
+    }
+
+    @Test
+    void previewBudgetSurvivesToolContinuationsAndResetsForANewTurn() throws Exception {
+        replies.add(new Reply(200, DELTA.replace("预览", "p".repeat(ResponseBounds.TEXT_CHARS)) + completed(CALL)));
+        replies.add(new Reply(200, DELTA + completed(MESSAGE)));
+        assertEquals("output_too_long", assertThrows(Failure.class, () -> ask(2)).code());
+        assertEquals(1, preview.size());
+        replies.add(new Reply(200, DELTA + completed(MESSAGE)));
+        assertEquals("已完成", ask(1).text());
+        assertEquals("预览", preview.getLast());
+    }
+
+    @Test
+    void splitEventsAndUnterminatedLinesAreBoundedEvenWithoutACompletion() {
+        String piece = " ".repeat(ResponseBounds.EVENT_CHARS / 2);
+        for (String event : List.of("data:" + piece + "\ndata:" + piece + "\n\n", ":" + piece + piece)) {
+            replies.add(new Reply(200, event));
+            assertEquals("output_too_long", assertThrows(Failure.class, () -> ask(1)).code());
+        }
+        assertTrue(preview.isEmpty());
+    }
+
+    @Test
+    void distinguishesContextAndGenerationLimitsFromSubscriptionExhaustion() {
+        replies.add(new Reply(413, "too big"));
+        replies.add(new Reply(400, "{\"error\":{\"code\":\"context_length_exceeded\"}}"));
+        replies.add(new Reply(200, DELTA + """
+                data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}
+
+                """));
+        replies.add(new Reply(200, completed(MESSAGE).replace("\"output\":[",
+                "\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[")));
+        for (String expected : List.of("input_too_long", "context_length_exceeded", "max_output_tokens", "max_output_tokens")) {
+            Failure failure = assertThrows(Failure.class, () -> ask(1));
+            assertEquals(Kind.INCOMPLETE, failure.kind());
+            assertEquals(expected, failure.code());
+        }
+    }
+
+    @Test
+    void aValidFirstParagraphCannotHideAnIncompleteSecondPart() {
+        for (String invalid : List.of("{\"type\":\"output_text\"}", "{\"type\":\"output_text\",\"text\":null}",
+                "{\"type\":\"output_text\",\"text\":\"end\",\"status\":\"incomplete\"}")) {
+            replies.add(new Reply(200, completed(MESSAGE.replace("]}", "," + invalid + "]}"))));
+            assertEquals("invalid_text_part", assertThrows(Failure.class, () -> ask(1)).code());
+        }
     }
 
     @Test
