@@ -3,15 +3,26 @@ package com.xenoamess.cyan_potion.laevateinn.dispatch;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -21,10 +32,10 @@ import java.util.regex.Pattern;
 public final class DiscussionLedger {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS);
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private static final Pattern PAPER_ID = Pattern.compile("[A-Za-z0-9_-]{1,96}");
-    private static final Object WRITERS = new Object();
+    private static final int MAX_RECEIPT_BYTES = 4096;
+    private static final long LOCK_WAIT_NANOS = TimeUnit.SECONDS.toNanos(2);
     private final Path root;
 
     private enum Status { PENDING, RESOLVED }
@@ -63,38 +74,155 @@ public final class DiscussionLedger {
     }
 
     private static Receipt read(Path file, UUID owner, String paperId) throws IOException {
-        if (Files.notExists(file)) return null;
-        Receipt current = JSON.readValue(Files.readAllBytes(file), Receipt.class);
-        if (current == null || !owner.equals(current.owner) || !paperId.equals(current.paperId)
-                || current.requestId == null || current.status == null) {
-            throw new IOException("讨论记录不完整或归属不匹配，请核对原始记录。");
+        try {
+            // Only an initially absent record permits a new dispatch. A failed read must block it.
+            try {
+                RecoveryFiles.attributes(file);
+            } catch (NoSuchFileException absent) {
+                return null;
+            }
+            var node = JSON.readTree(RecoveryFiles.read(file, MAX_RECEIPT_BYTES));
+            if (node != null && node.isObject() && node.size() == 4 && owner.toString().equals(node.path("owner").textValue())
+                    && paperId.equals(node.path("paperId").textValue())) {
+                String raw = node.path("requestId").asText("");
+                UUID id = UUID.fromString(raw);
+                if (id.toString().equals(raw)) {
+                    return new Receipt(owner, paperId, id, Status.valueOf(node.path("status").asText("")));
+                }
+            }
+        } catch (IOException | IllegalArgumentException invalid) {
+            // A parser diagnostic can contain private text from a damaged or substituted file.
         }
-        return current;
+        throw new IOException("讨论记录损坏、不可读取或归属不匹配，请核对原始记录。");
+    }
+
+    private static Object folder(Path directory) throws IOException {
+        try {
+            if (!RecoveryFiles.attributes(directory).isDirectory()) throw new IOException("讨论目录无效。");
+        } catch (NoSuchFileException absent) {
+            // attributes checked all existing ancestors before any directories are created.
+            Files.createDirectories(directory);
+        }
+        return RecoveryFiles.fileKey(directory);
+    }
+
+    private static void checkKey(Path path, Object expected) throws IOException {
+        if (!expected.equals(RecoveryFiles.fileKey(path))) throw new IOException("讨论记录位置已变化，操作中止。");
+    }
+
+    private static IOException busy() {
+        return new IOException("讨论记录正被其他窗口使用，请稍后核对。");
+    }
+
+    // All versions use discussions.lock. An older whole-file lock still excludes every
+    // writer. Collisions between slots only serialize unrelated writers. Use a common
+    // slot for paper IDs differing in case on Windows.
+    static long slot(UUID owner, String paperId) {
+        return Integer.toUnsignedLong((owner + "/" + paperId.toLowerCase(Locale.ROOT)).hashCode());
+    }
+
+    // On some platforms closing *any* channel on the same file releases the process's
+    // other range locks. Share one channel until the last active or waiting writer exits.
+    private static final class LockFile implements AutoCloseable {
+        private static final Map<Object, LockFile> ACTIVE = new HashMap<>();
+        private final Object key;
+        private final FileChannel channel;
+        private int writers;
+
+        private LockFile(Path file, Object key) throws IOException {
+            this.key = key;
+            channel = FileChannel.open(file, LinkOption.NOFOLLOW_LINKS, StandardOpenOption.WRITE);
+        }
+
+        static synchronized LockFile open(Path file, Object key) throws IOException {
+            LockFile shared = ACTIVE.get(key);
+            if (shared == null) {
+                shared = new LockFile(file, key);
+                ACTIVE.put(key, shared);
+            }
+            shared.writers++;
+            return shared;
+        }
+
+        @Override public void close() throws IOException {
+            synchronized (LockFile.class) {
+                if (--writers == 0) {
+                    ACTIVE.remove(key);
+                    channel.close();
+                }
+            }
+        }
+    }
+
+    private static InterruptedIOException cancelled() {
+        Thread.currentThread().interrupt();
+        return new InterruptedIOException("已取消等待讨论记录。");
+    }
+
+    // Reconciliation runs on the game thread. A suspended peer can hold its file lock indefinitely.
+    private static FileLock acquire(FileChannel channel, long position) throws IOException {
+        long start = System.nanoTime();
+        try {
+            do {
+                if (Thread.currentThread().isInterrupted()) throw cancelled();
+                try {
+                    FileLock lock = channel.tryLock(position, 1, false);
+                    if (lock != null) return lock;
+                } catch (OverlappingFileLockException overlap) {
+                    // A writer in this JVM holds this slot. Use the same bounded wait.
+                }
+                Thread.sleep(20);
+            } while (System.nanoTime() - start < LOCK_WAIT_NANOS);
+        } catch (InterruptedException interrupted) {
+            throw cancelled();
+        }
+        throw busy();
     }
 
     private void update(Receipt next) throws IOException {
         Path file = path(next.owner, next.paperId);
-        // File locks exclude other processes, but overlapping locks in the same JVM would throw.
-        synchronized (WRITERS) {
-            Files.createDirectories(file.getParent());
-            try (var channel = FileChannel.open(root.resolve("discussions.lock"),
-                    StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                 var _ = channel.lock()) {
-                Receipt current = read(file, next.owner, next.paperId);
-                if (next.status == Status.PENDING) {
-                    if (current != null && current.status == Status.PENDING) {
-                        throw new IOException("此账号在本篇还有待核对的讨论，未重复发送。");
-                    }
-                } else if (current == null || !current.requestId.equals(next.requestId)) {
-                    throw new IOException("讨论请求编号不匹配，未更改当前记录。");
-                } else if (current.status == Status.RESOLVED) {
-                    return;
+        if (Thread.currentThread().isInterrupted()) throw cancelled();
+        Path directory = file.getParent();
+        Object directoryKey = folder(directory);
+        Path lock = root.resolve("discussions.lock");
+        try {
+            Files.createFile(lock);
+        } catch (java.nio.file.FileAlreadyExistsException existing) {
+            // Other processes use this persistent lock. Validate its identity before opening.
+        }
+        Object lockKey = RecoveryFiles.fileKey(lock);
+        try (var shared = LockFile.open(lock, lockKey);
+             var _ = acquire(shared.channel, slot(next.owner, next.paperId))) {
+            checkKey(lock, lockKey);
+            checkKey(directory, directoryKey);
+            Receipt current = read(file, next.owner, next.paperId);
+            if (next.status == Status.PENDING) {
+                if (current != null && current.status == Status.PENDING) {
+                    throw new IOException("此账号在本篇还有待核对的讨论，未重复发送。");
                 }
-                Path temp = Files.createTempFile(file.getParent(), "receipt-", ".tmp");
-                try {
-                    Files.write(temp, JSON.writeValueAsBytes(next), StandardOpenOption.WRITE, StandardOpenOption.SYNC);
-                    Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } finally {
+            } else if (current == null || !current.requestId.equals(next.requestId)) {
+                throw new IOException("讨论请求编号不匹配，未更改当前记录。");
+            } else if (current.status == Status.RESOLVED) {
+                return;
+            }
+            checkKey(directory, directoryKey);
+            Path temp = Files.createTempFile(directory, "receipt-", ".tmp");
+            boolean moved = false;
+            try {
+                Object tempKey = RecoveryFiles.fileKey(temp);
+                Files.write(temp, JSON.writeValueAsBytes(next), LinkOption.NOFOLLOW_LINKS,
+                        StandardOpenOption.WRITE, StandardOpenOption.SYNC);
+                if (!Objects.equals(current, read(file, next.owner, next.paperId))) {
+                    throw new IOException("讨论记录已在外部改变，请重新核对。");
+                }
+                checkKey(directory, directoryKey);
+                checkKey(lock, lockKey);
+                checkKey(temp, tempKey);
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                moved = true;
+            } finally {
+                if (!moved) {
+                    checkKey(directory, directoryKey);
                     Files.deleteIfExists(temp);
                 }
             }

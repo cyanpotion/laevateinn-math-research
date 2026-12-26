@@ -101,6 +101,22 @@ class CodexPhaseTest {
     }
 
     @Test
+    void onlyABooleanRetrySignalCanSupersedeAnErrorNotification() throws Exception {
+        for (String value : new String[]{"\"true\"", "1", "null"}) {
+            Completion result = run(ERROR.formatted(value) + message("final_answer", "不应展示") + COMPLETE);
+            assertEquals(FailureKind.USAGE_LIMIT, result.failureKind());
+            assertEquals("", result.text());
+        }
+    }
+
+    @Test
+    void aRetryRequiresItsOwnAnswerEvenIfThePreviousStreamHadFinalText() throws Exception {
+        String old = message("final_answer", "旧回复") + ERROR.formatted(true);
+        assertEquals(FailureKind.NO_FINAL_ANSWER, run(old + PREVIEW + COMPLETE).failureKind());
+        assertEquals("新回复", run(old + message("final_answer", "新回复") + COMPLETE).text());
+    }
+
+    @Test
     void notificationsAreScopedToTurnAndRetryableErrorsDoNotOverrideCompletion() throws Exception {
         assertEquals(FailureKind.USAGE_LIMIT, run(ERROR.formatted(false) + FAILED.formatted("null")).failureKind());
         assertEquals(FailureKind.AUTHORIZATION,

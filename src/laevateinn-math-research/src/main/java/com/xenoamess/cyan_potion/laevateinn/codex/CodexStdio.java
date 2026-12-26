@@ -1,7 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.codex;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -19,12 +24,17 @@ import java.util.concurrent.TimeoutException;
 
 /** Serial requests, with an independent event stream so cancellation works while awaiting completion. */
 final class CodexStdio implements AutoCloseable {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     // Replies and notifications are consumed on separate threads. Retain their original wire order.
-    record Frame(long sequence, JsonNode body) {}
+    record Frame(long sequence, JsonNode body) {
+        @Override public String toString() { return "Codex frame " + sequence; }
+    }
 
     private static final Frame EOF = new Frame(0, null);
-    private static final Set<String> EVENTS = Set.of("item/agentMessage/delta", "item/completed", "turn/completed", "error");
+    private static final Set<String> EVENTS = Set.of("item/started", "item/agentMessage/delta", "item/completed",
+            "turn/completed", "error");
 
     private final LinkedBlockingQueue<Frame> replies = new LinkedBlockingQueue<>(2);
     private final LinkedBlockingQueue<Frame> events = new LinkedBlockingQueue<>(8192);
@@ -32,7 +42,7 @@ final class CodexStdio implements AutoCloseable {
     private final Process process;
     private final long requestTimeout;
     private final Object shutdown = new Object();
-    private volatile boolean disconnected;
+    private volatile Reason disconnected;
     private int nextId;
 
     CodexStdio(Process process) {
@@ -47,26 +57,39 @@ final class CodexStdio implements AutoCloseable {
     }
 
     private void read(BufferedReader input) {
+        Reason reason = Reason.DISCONNECTED;
         try (input) {
             String line;
             long sequence = 0;
             while ((line = input.readLine()) != null) {
                 JsonNode message = JSON.readTree(line);
+                if (!message.isObject() || (!message.has("id") && !message.path("method").isTextual())) {
+                    reason = Reason.MALFORMED;
+                    break;
+                }
                 String method = message.path("method").asText();
                 if (message.has("id")) {
                     if (message.has("method")) {
                         decline(message.get("id"), method);
                     } else {
-                        replies.add(new Frame(++sequence, message));
+                        if (!replies.offer(new Frame(++sequence, message))) {
+                            reason = Reason.OVERFLOW;
+                            break;
+                        }
                     }
                 } else if (EVENTS.contains(method)) {
-                    events.add(new Frame(++sequence, message));
+                    if (!events.offer(new Frame(++sequence, message))) {
+                        reason = Reason.OVERFLOW;
+                        break;
+                    }
                 }
             }
+        } catch (JsonProcessingException invalid) {
+            reason = Reason.MALFORMED;
         } catch (IOException | RuntimeException ignored) {
             // Do not propagate untrusted frames, server diagnostics, or credentials to client logs.
         } finally {
-            close();
+            close(reason);
         }
     }
 
@@ -98,8 +121,9 @@ final class CodexStdio implements AutoCloseable {
             close();
             throw new InterruptedIOException("Codex send interrupted");
         } catch (ExecutionException | TimeoutException failure) {
-            close();
-            throw new IOException("Codex write failed or timed out");
+            Reason reason = failure instanceof TimeoutException ? Reason.DEADLINE : Reason.WRITE_FAILED;
+            close(reason);
+            throw new CodexExchangeException(Stage.WRITE, reason);
         }
     }
 
@@ -111,26 +135,36 @@ final class CodexStdio implements AutoCloseable {
         int id = ++nextId;
         long deadline = System.nanoTime() + requestTimeout;
         send(Map.of("id", id, "method", method, "params", params));
-        Frame frame = receive(replies, deadline - System.nanoTime());
+        Frame frame = receive(replies, deadline - System.nanoTime(), Stage.REPLY);
         JsonNode reply = frame.body();
-        if (!reply.path("id").isIntegralNumber() || reply.path("id").asLong() != id
-                || reply.has("error") || !reply.path("result").isObject()) {
-            throw new IOException("Codex rejected " + method + " (" + reply.path("error").path("code").asInt() + ")");
+        JsonNode received = reply.path("id");
+        if (!received.isIntegralNumber() || !received.canConvertToInt() || received.asInt() != id) {
+            close(Reason.MISMATCH);
+            throw new CodexExchangeException(Stage.REPLY, Reason.MISMATCH);
+        }
+        JsonNode error = reply.path("error");
+        if (!reply.has("result") && error.path("code").isIntegralNumber() && error.path("message").isTextual()) {
+            throw new CodexExchangeException(Stage.REPLY, Reason.REJECTED);
+        }
+        if (reply.has("error") || !reply.path("result").isObject()) {
+            close(Reason.MALFORMED);
+            throw new CodexExchangeException(Stage.REPLY, Reason.MALFORMED);
         }
         return new Frame(frame.sequence(), reply.get("result"));
     }
 
     Frame event(long nanos) throws IOException {
-        return receive(events, nanos);
+        return receive(events, nanos, Stage.COMPLETION);
     }
 
-    private Frame receive(LinkedBlockingQueue<Frame> queue, long nanos) throws IOException {
+    private Frame receive(LinkedBlockingQueue<Frame> queue, long nanos, Stage stage) throws IOException {
         try {
-            if (disconnected && queue.isEmpty()) throw new IOException("Codex disconnected");
+            if (disconnected != null && queue.isEmpty()) throw new CodexExchangeException(stage, disconnected);
             Frame frame = nanos > 0 ? queue.poll(nanos, TimeUnit.NANOSECONDS) : null;
-            if (frame == null || frame == EOF) {
-                close();
-                throw new IOException(frame == null ? "Codex timed out" : "Codex disconnected");
+            if (frame == EOF) throw new CodexExchangeException(stage, disconnected);
+            if (frame == null) {
+                close(Reason.DEADLINE);
+                throw new CodexExchangeException(stage, Reason.DEADLINE);
             }
             return frame;
         } catch (InterruptedException interrupted) {
@@ -142,10 +176,14 @@ final class CodexStdio implements AutoCloseable {
 
     @Override
     public void close() {
+        close(Reason.CLOSED);
+    }
+
+    private void close(Reason reason) {
         // request() can be blocked on the reply queue. Never wait for its monitor to cancel.
         synchronized (shutdown) {
-            if (disconnected) return;
-            disconnected = true;
+            if (disconnected != null) return;
+            disconnected = reason;
             replies.offer(EOF);
             events.offer(EOF);
             CodexProcess.stop(process, () -> {

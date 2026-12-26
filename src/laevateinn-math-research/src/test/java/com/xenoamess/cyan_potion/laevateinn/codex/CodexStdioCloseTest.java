@@ -182,9 +182,11 @@ class CodexStdioCloseTest {
 
     private static Process launch(Path directory, String mode) throws Exception {
         String classes = Path.of(Child.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        // Windows may retain a terminated grandchild's CWD handle briefly. Keep all fixture
+        // data under @TempDir without pinning the directory JUnit must delete immediately.
         var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-Djava.io.tmpdir=" + directory, "-Duser.home=" + directory,
-                "-cp", classes, Child.class.getName(), mode).directory(directory.toFile());
+                "-cp", classes, Child.class.getName(), mode).directory(directory.getParent().toFile());
         if (mode.equals("holder") || mode.equals("leaf")) builder.inheritIO();
         var env = builder.environment();
         String windowsRoot = env.get("SystemRoot");

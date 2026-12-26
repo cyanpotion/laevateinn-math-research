@@ -1,8 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 
 import java.io.IOException;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
@@ -53,7 +56,7 @@ public final class CodexAppServer implements AutoCloseable {
                     Map.of("name", NAME, "title", NAME, "version", version)));
             server.userAgent = required(result, "userAgent");
             verifyUserAgent(server.userAgent);
-            if (!Path.of(required(result, "codexHome")).equals(Path.of(builder.environment().get("CODEX_HOME")))) {
+            if (!responsePath(result, "codexHome").equals(Path.of(builder.environment().get("CODEX_HOME")))) {
                 throw new IOException("Codex used a different home");
             }
             rpc.send(Map.of("method", "initialized"));
@@ -92,17 +95,24 @@ public final class CodexAppServer implements AutoCloseable {
             params.put("excludeTurns", true);
         }
         JsonNode result = rpc.request(resumeId == null ? "thread/start" : "thread/resume", params);
-        String id = required(result.path("thread"), "id");
-        JsonNode sandbox = result.path("sandbox");
-        if ((resumeId != null && !resumeId.equals(id)) || !model.equals(required(result, "model"))
-                || !CodexProcess.PROVIDER.equals(required(result, "modelProvider"))
-                || !work.equals(Path.of(required(result, "cwd"))) || !"never".equals(required(result, "approvalPolicy"))
-                || !"readOnly".equals(required(sandbox, "type")) || sandbox.path("networkAccess").asBoolean(false)) {
-            close();
-            throw new IOException("Codex changed the requested thread, model, or sandbox");
+        try {
+            String id = required(result.path("thread"), "id");
+            JsonNode sandbox = result.path("sandbox");
+            // The read-only policy defaults to false only when this field is omitted.
+            JsonNode network = sandbox.path("networkAccess");
+            if ((resumeId != null && !resumeId.equals(id)) || !model.equals(required(result, "model"))
+                    || !CodexProcess.PROVIDER.equals(required(result, "modelProvider"))
+                    || !work.equals(responsePath(result, "cwd")) || !"never".equals(required(result, "approvalPolicy"))
+                    || !"readOnly".equals(required(sandbox, "type"))
+                    || (!network.isMissingNode() && (!network.isBoolean() || network.booleanValue()))) {
+                throw new IOException("Codex changed the requested thread, model, or sandbox");
+            }
+            threadId = id;
+            return id;
+        } finally {
+            // A thread may already exist upstream even when a required field is malformed.
+            if (threadId == null) close();
         }
-        threadId = id;
-        return id;
     }
 
     /** Send text with an explicit reasoning effort. The return value identifies the pending turn. */
@@ -135,7 +145,7 @@ public final class CodexAppServer implements AutoCloseable {
                 "input", message));
         synchronized (this) {
             if (interruptRequested || !active.equals(turnId) || !active.equals(required(reply.body(), "turnId"))) {
-                throw new IOException("Codex did not confirm input for the active turn");
+                throw new CodexExchangeException(Stage.REPLY, Reason.MISMATCH);
             }
             lastSteer = reply.sequence();
         }
@@ -198,6 +208,10 @@ public final class CodexAppServer implements AutoCloseable {
         public boolean successful() {
             return failureKind == FailureKind.NONE;
         }
+
+        @Override public String toString() {
+            return "Completion[" + failureKind + ", httpStatus=" + httpStatus + "]";
+        }
     }
 
     private static Completion failed(JsonNode info) {
@@ -236,7 +250,10 @@ public final class CodexAppServer implements AutoCloseable {
         String active = activeTurn();
         long deadline = System.nanoTime() + timeout.toNanos();
         String finalMessage = null;
-        long answerSequence = 0;
+        // A streamed answer can finish after a steer or retry even though it began before it.
+        var starts = new HashMap<String, Long>();
+        long answerStarted = 0;
+        long lastRetry = 0;
         boolean phased = false;
         Completion notification = null;
         while (true) {
@@ -252,14 +269,18 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!active.equals(turn.path("id").textValue())) {
                     continue;
                 }
-                String status = required(turn, "status");
+                String status = turn.path("status").textValue();
+                if (!"completed".equals(status) && !"failed".equals(status) && !"interrupted".equals(status)) {
+                    close();
+                    throw new CodexExchangeException(Stage.COMPLETION, Reason.MALFORMED);
+                }
                 synchronized (this) {
                     turnId = null;
                     if ("completed".equals(status) && interruptRequested) {
                         // Preserve the native status without committing a locally cancelled proposal.
                         return new Completion(status, "", FailureKind.INTERRUPTED, 0);
                     }
-                    if (answerSequence <= lastSteer) {
+                    if (answerStarted <= Math.max(lastSteer, lastRetry)) {
                         finalMessage = null;
                     }
                 }
@@ -271,42 +292,59 @@ public final class CodexAppServer implements AutoCloseable {
                     return notification != null && failure.failureKind() == FailureKind.FAILED
                             && failure.httpStatus() == 0 ? notification : failure;
                 }
-                if (!"completed".equals(status)) {
-                    throw new IOException("Invalid Codex terminal status");
-                }
                 return notification == null ? new Completion(status, finalMessage) : notification;
             }
             if (!active.equals(params.path("turnId").textValue())) {
                 continue;
             }
             if ("error".equals(method)) {
-                if (!params.path("willRetry").asBoolean()) {
+                if (params.path("willRetry").booleanValue()) {
+                    lastRetry = frame.sequence();
+                } else {
                     notification = failed(params.path("error").path("codexErrorInfo"));
                 }
             } else if ("item/agentMessage/delta".equals(method)) {
+                String id = params.path("itemId").textValue();
+                if (id != null) starts.putIfAbsent(id, frame.sequence());
                 if (!interruptRequested) {
                     onDelta.accept(params.path("delta").asText());
                 }
-            } else if ("item/completed".equals(method)) {
+            } else if ("item/started".equals(method) || "item/completed".equals(method)) {
                 JsonNode item = params.path("item");
                 if ("agentMessage".equals(item.path("type").textValue())) {
+                    String id = item.path("id").textValue();
+                    if ("item/started".equals(method)) {
+                        if (id != null) starts.putIfAbsent(id, frame.sequence());
+                        continue;
+                    }
+                    Long started = starts.remove(id);
+                    long firstFrame = started == null ? frame.sequence() : started;
                     if (!phased && item.hasNonNull("phase")) {
                         phased = true;
                         finalMessage = null;
+                        answerStarted = 0;
                     }
-                    if (!phased || "final_answer".equals(item.path("phase").textValue())) {
+                    if (firstFrame > answerStarted && (!phased || "final_answer".equals(item.path("phase").textValue()))) {
                         finalMessage = item.path("text").textValue();
-                        answerSequence = frame.sequence();
+                        answerStarted = firstFrame;
                     }
                 }
             }
         }
     }
 
+    private static Path responsePath(JsonNode node, String key) throws IOException {
+        try {
+            return Path.of(required(node, key));
+        } catch (InvalidPathException invalid) {
+            throw new CodexExchangeException(Stage.REPLY, Reason.MALFORMED);
+        }
+    }
+
     private static String required(JsonNode node, String key) throws IOException {
         String value = node.path(key).textValue();
         if (value == null || value.isBlank()) {
-            throw new IOException("Missing Codex response field " + key);
+            throw new CodexExchangeException(Stage.REPLY, Reason.MALFORMED);
         }
         return value;
     }

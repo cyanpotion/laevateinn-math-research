@@ -81,6 +81,33 @@ class DiscussionLedgerTest {
     }
 
     @Test
+    void parallelPapersSurviveConcurrentBeginsAndIndependentRecovery() throws Exception {
+        var start = new CountDownLatch(1);
+        var fresh = new DiscussionLedger(profile);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var jobs = new ArrayList<Future<UUID>>();
+            for (int i = 0; i < 60; i++) {
+                int n = i;
+                jobs.add(workers.submit(() -> {
+                    start.await();
+                    var ledger = new DiscussionLedger(profile);
+                    String paper = "draft-" + n;
+                    UUID request = ledger.begin(owner, paper);
+                    if (n % 2 == 0) ledger.resolve(owner, paper, request);
+                    return request;
+                }));
+            }
+            start.countDown();
+            for (int i = 0; i < jobs.size(); i++) {
+                UUID issued = jobs.get(i).get();
+                var pending = fresh.pending(owner, "draft-" + i);
+                if (i % 2 == 0) assertTrue(pending.isEmpty());
+                else assertEquals(issued, pending.orElseThrow());
+            }
+        }
+    }
+
+    @Test
     void corruptedOrMisplacedReceiptsNeverAuthorizeANewDispatch() throws IOException {
         var ledger = new DiscussionLedger(profile);
         UUID request = ledger.begin(owner, PAPER);
@@ -105,6 +132,84 @@ class DiscussionLedgerTest {
             assertThrows(IOException.class, () -> ledger.resolve(owner, PAPER, request));
             assertEquals(damaged, Files.readString(receipt));
         }
+    }
+
+    @Test
+    void invalidResolvedRecordsCannotSilentlyUnlockAPaper() throws IOException {
+        var ledger = new DiscussionLedger(profile);
+        UUID id = ledger.begin(owner, "123");
+        ledger.resolve(owner, "123", id);
+        Path receipt = profile.resolve("dispatch").resolve(owner.toString()).resolve("paper-123.json");
+        String valid = Files.readString(receipt);
+        for (String damaged : List.of("", " ".repeat(4096) + valid, valid + "{}", valid.replace("\"123\"", "123"),
+                valid.replace("\"RESOLVED\"", "1"), valid.replace(id.toString(), "1-1-1-1-1"),
+                valid.replace("{", "{\"status\":\"PENDING\","), valid.replace("{", "{\"note\":\"private-text\","))) {
+            Files.writeString(receipt, damaged);
+            var error = assertThrows(IOException.class, () -> ledger.pending(owner, "123"));
+            assertFalse(error.getMessage().contains("private-text"));
+            assertThrows(IOException.class, () -> ledger.begin(owner, "123"));
+            assertThrows(IOException.class, () -> ledger.resolve(owner, "123", id));
+            assertEquals(damaged, Files.readString(receipt));
+        }
+    }
+
+    @Test
+    void rejectsHardLinkedReceiptsAndLocks() throws IOException {
+        var ledger = new DiscussionLedger(profile);
+        UUID id = ledger.begin(owner, PAPER);
+        Path root = profile.resolve("dispatch");
+        Path receipt = root.resolve(owner.toString()).resolve("paper-" + PAPER + ".json");
+        Path alias = Files.createLink(profile.resolve("outside-record"), receipt);
+        assertThrows(IOException.class, () -> ledger.pending(owner, PAPER));
+        assertThrows(IOException.class, () -> ledger.resolve(owner, PAPER, id));
+        assertTrue(Files.isSameFile(alias, receipt));
+        Files.delete(alias);
+        Files.createLink(profile.resolve("outside-lock"), root.resolve("discussions.lock"));
+        assertThrows(IOException.class, () -> ledger.resolve(owner, PAPER, id));
+        assertEquals(id, ledger.pending(owner, PAPER).orElseThrow());
+    }
+
+    @Test
+    void refusesRedirectedProfileDispatchOrAccountBeforeCreatingChildren() throws Exception {
+        Path outside = Files.createDirectory(profile.resolve("outside"));
+        Path home = profile.resolve("player");
+        var ledger = new DiscussionLedger(home);
+        for (Path link : List.of(home, home.resolve("dispatch"), home.resolve("dispatch").resolve(owner.toString()))) {
+            Files.createDirectories(link.getParent());
+            if (java.io.File.separatorChar == '\\') {
+                assertEquals(0, new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                        link.toString(), outside.toString()).redirectErrorStream(true).start().waitFor());
+            } else {
+                Files.createSymbolicLink(link, outside);
+            }
+            try {
+                assertThrows(IOException.class, () -> ledger.pending(owner, PAPER));
+                assertThrows(IOException.class, () -> ledger.begin(owner, PAPER));
+                assertThrows(IOException.class, () -> ledger.resolve(owner, PAPER, UUID.randomUUID()));
+                try (var children = Files.list(outside)) {
+                    assertTrue(children.findAny().isEmpty());
+                }
+            } finally {
+                Files.delete(link);
+            }
+        }
+    }
+
+    @Test
+    void alreadyCancelledAttemptCannotStartOrReconcileAnExistingDiscussion() throws IOException {
+        var ledger = new DiscussionLedger(profile);
+        var pending = ledger.begin(owner, PAPER);
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(java.io.InterruptedIOException.class, () -> ledger.begin(owner, "other"));
+            assertThrows(java.io.InterruptedIOException.class, () -> ledger.resolve(owner, PAPER, pending));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        var restarted = new DiscussionLedger(profile);
+        assertEquals(pending, restarted.pending(owner, PAPER).orElseThrow());
+        assertTrue(restarted.pending(owner, "other").isEmpty());
     }
 
     @Test

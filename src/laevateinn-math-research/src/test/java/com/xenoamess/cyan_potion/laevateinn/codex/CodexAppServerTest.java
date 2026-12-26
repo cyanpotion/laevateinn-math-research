@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -184,6 +186,58 @@ class CodexAppServerTest {
     }
 
     @Test
+    void malformedReadOnlyAcknowledgmentsCloseNewAndResumedThreads(@TempDir Path root) throws IOException {
+        for (boolean resume : List.of(false, true)) {
+            for (String policy : List.of("{}", "{\"type\":\"readOnly\",\"networkAccess\":\"unrestricted\"}",
+                    "{\"type\":\"readOnly\",\"networkAccess\":0}", "{\"type\":\"readOnly\",\"networkAccess\":null}",
+                    "{\"type\":\"readOnly\",\"networkAccess\":true}")) {
+                var wire = new FakeProcess();
+                try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+                    wire.send(JSON.writeValueAsString(Map.of("id", 1, "result", Map.of(
+                            "thread", Map.of("id", "T"), "model", "chosen", "modelProvider", CodexProcess.PROVIDER,
+                            "cwd", root.toString(), "approvalPolicy", "never", "sandbox", JSON.readTree(policy)))) + "\n");
+                    assertThrows(IOException.class, () -> {
+                        if (resume) server.resumeThread("T", "chosen");
+                        else server.startThread("chosen");
+                    });
+                    assertFalse(wire.isAlive());
+                }
+            }
+        }
+    }
+
+    @Test
+    void finishingAnAnswerStartedBeforeASteerDoesNotFulfillTheNewInstruction(@TempDir Path root) throws Exception {
+        String start = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","text":""}}}
+                """;
+        String delta = """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":"旧条件下的结论"}}
+                """;
+        for (String first : List.of(start, delta)) {
+            var wire = new FakeProcess();
+            try (var server = wire.openTurn(root)) {
+                wire.send(first + """
+                        {"id":4,"result":{"turnId":"A"}}
+                        """ + delta + FINAL + DONE);
+                server.steer("请改用非严格不等式并核对等号成立的情形");
+                var answer = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+                assertEquals(CodexAppServer.FailureKind.NO_FINAL_ANSWER, answer.failureKind());
+                assertEquals("", answer.text());
+            }
+        }
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(start + """
+                    {"id":4,"result":{"turnId":"A"}}
+                    """ + start.replace("\"m\"", "\"n\"")
+                    + FINAL.replace("\"m\"", "\"n\"").replace("old answer", "等号情形") + FINAL + DONE);
+            server.steer("请补充等号情形");
+            assertEquals("等号情形", server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}).text());
+        }
+    }
+
+    @Test
     void repeatedSteerRequiresANewFinalAfterTheLastAcknowledgement(@TempDir Path root) throws IOException {
         var wire = new FakeProcess();
         try (var server = wire.openTurn(root)) {
@@ -318,19 +372,100 @@ class CodexAppServerTest {
                     {"id":"file","method":"item/fileChange/requestApproval","params":{"threadId":"T","turnId":"A","itemId":"x","startedAtMs":1}}
                     """ + FINAL);
             wire.destroy();
-            assertThrows(IOException.class, () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+            var lost = assertThrows(CodexExchangeException.class,
+                    () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+            assertEquals(Stage.COMPLETION, lost.stage());
+            assertEquals(Reason.DISCONNECTED, lost.reason());
             assertEquals("decline", wire.reply("file").at("/result/decision").textValue());
         }
+    }
+
+    @Test
+    void rejectsOnlyMatchingErrorsAndNeverEchoesUnknownFrames() throws Exception {
+        var cases = Map.of(
+                "{\"id\":1,\"error\":{\"code\":-1,\"message\":\"private\"}}", Reason.REJECTED,
+                "{\"id\":2,\"error\":{\"code\":-1,\"message\":\"private\"}}", Reason.MISMATCH,
+                "{\"id\":18446744073709551617,\"result\":{}}", Reason.MISMATCH,
+                "{\"id\":1,\"error\":{\"message\":\"private\"}}", Reason.MALFORMED,
+                "{\"id\":1,\"result\":{},\"error\":{\"code\":-1,\"message\":\"private\"}}", Reason.MALFORMED,
+                "{\"id\":1,\"id\":1,\"result\":{}}", Reason.MALFORMED,
+                "{\"id\":1,\"result\":{}} {}", Reason.MALFORMED,
+                "{\"id\":1,\"result\":\"private\"}", Reason.MALFORMED,
+                "{private", Reason.MALFORMED);
+        for (var frame : cases.entrySet()) {
+            var wire = new FakeProcess();
+            try (var rpc = new CodexStdio(wire)) {
+                var error = replyFailure(wire, rpc, frame.getKey() + "\n");
+                assertEquals(Stage.REPLY, error.stage());
+                assertEquals(frame.getValue(), error.reason());
+                assertFalse(error.toString().contains("private"));
+                assertEquals(null, error.getCause());
+            }
+        }
+    }
+
+    @Test
+    void missingAcknowledgementAndUnknownTerminalAreNeverARejection(@TempDir Path root) throws Exception {
+        var beforeReply = new FakeProcess();
+        try (var rpc = new CodexStdio(beforeReply)) {
+            var lost = replyFailure(beforeReply, rpc, null);
+            assertEquals(Stage.REPLY, lost.stage());
+            assertEquals(Reason.DISCONNECTED, lost.reason());
+        }
+        var unknown = new FakeProcess();
+        try (var server = unknown.openTurn(root)) {
+            unknown.send(FINAL + DONE.replace("\"completed\"", "\"private\""));
+            var failure = assertThrows(CodexExchangeException.class,
+                    () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+            assertEquals(Stage.COMPLETION, failure.stage());
+            assertEquals(Reason.MALFORMED, failure.reason());
+            assertFalse(failure.toString().contains("private"));
+        }
+    }
+
+    private static CodexExchangeException replyFailure(FakeProcess wire, CodexStdio rpc, String reply) throws Exception {
+        var pending = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                () -> rpc.request("turn/start", Map.of("secret", "private"))));
+        Thread.startVirtualThread(pending);
+        wire.requestSent.get(2, TimeUnit.SECONDS);
+        if (reply == null) wire.destroy();
+        else wire.send(reply);
+        return pending.get(2, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void terminalDeadlineAndLocalClosureAreDistinct(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            var failure = assertThrows(CodexExchangeException.class,
+                    () -> server.awaitCompletion(Duration.ZERO, ignored -> {}));
+            assertEquals(Stage.COMPLETION, failure.stage());
+            assertEquals(Reason.DEADLINE, failure.reason());
+        }
+        var local = new CodexStdio(new FakeProcess());
+        local.close();
+        assertEquals(Reason.CLOSED, assertThrows(CodexExchangeException.class, () -> local.event(1)).reason());
+    }
+
+    @Test
+    void successfulAndPartialAnswersAreRedactedInDiagnostics() {
+        var answer = new CodexAppServer.Completion("completed", "private");
+        assertEquals("private", answer.text());
+        assertFalse(answer.toString().contains("private"));
+        var frame = new CodexStdio.Frame(4, JSON.createObjectNode().put("delta", "private"));
+        assertFalse(frame.toString().contains("private"));
     }
 
     private static final class FakeProcess extends Process {
         private final PipedInputStream input = new PipedInputStream(16384);
         private final PipedOutputStream messages = new PipedOutputStream(input);
+        private final CompletableFuture<Void> requestSent = new CompletableFuture<>();
         private final CompletableFuture<Void> interruptSent = new CompletableFuture<>();
         private final CompletableFuture<Void> steerSent = new CompletableFuture<>();
         private final ByteArrayOutputStream output = new ByteArrayOutputStream() {
             @Override
             public void flush() {
+                requestSent.complete(null);
                 if (toString(StandardCharsets.UTF_8).contains("turn/interrupt")) {
                     interruptSent.complete(null);
                 }
