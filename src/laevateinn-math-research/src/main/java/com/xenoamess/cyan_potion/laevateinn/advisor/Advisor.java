@@ -12,8 +12,10 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -60,7 +62,7 @@ public final class Advisor implements AutoCloseable {
     private final Function<UUID, AdvisorService> service;
     private volatile UUID selectedId;
     private Thread switching;
-    private final Set<Thread> active = new HashSet<>();
+    private final Map<Thread, UUID> active = new HashMap<>();
     private final Set<ResearchAgent> agents = new HashSet<>();
     private volatile Catalog catalog = Catalog.EMPTY;
     private volatile Choice choice = LATEST;
@@ -252,10 +254,23 @@ public final class Advisor implements AutoCloseable {
 
     /** Cancels outstanding turns. False means remote revocation was not confirmed. */
     public synchronized boolean logout() {
+        cancelRequests(null);
+        return disconnectSelected();
+    }
+
+    // A pending login may belong to a registration other than the one currently selected.
+    private void cancelRequests(UUID owner) {
+        active.entrySet().removeIf(request -> {
+            if (owner != null && !owner.equals(request.getValue())) return false;
+            Thread thread = request.getKey();
+            thread.interrupt();
+            if (switching == thread) switching = null;
+            return true;
+        });
+    }
+
+    private boolean disconnectSelected() {
         UUID previous = selectedId;
-        active.forEach(Thread::interrupt);
-        active.clear();
-        switching = null;
         List.copyOf(agents).forEach(ResearchAgent::close);
         catalog = Catalog.EMPTY;
         choice = LATEST;
@@ -266,8 +281,10 @@ public final class Advisor implements AutoCloseable {
     /** Signs out only this registration. Other registrations and their tasks stay untouched. */
     public synchronized boolean logout(UUID id) throws IOException {
         ChatGptAccounts list = roster();
-        if (id != null && id.equals(selectedId)) {
-            return logout();
+        if (id == null) throw new Notice("请先选择要退出的账号。");
+        cancelRequests(id);
+        if (id.equals(selectedId)) {
+            return disconnectSelected();
         }
         try {
             return list.logout(id);
@@ -427,7 +444,7 @@ public final class Advisor implements AutoCloseable {
     }
 
     private synchronized boolean stillActive() {
-        return !Thread.currentThread().isInterrupted() && active.contains(Thread.currentThread());
+        return !Thread.currentThread().isInterrupted() && active.containsKey(Thread.currentThread());
     }
 
     private void checkActive() throws InterruptedException {
@@ -464,9 +481,10 @@ public final class Advisor implements AutoCloseable {
             } else {
                 switching = Thread.currentThread();
             }
-            if (!active.add(Thread.currentThread())) {
+            if (active.containsKey(Thread.currentThread())) {
                 throw new IOException("请等待当前请求结束。");
             }
+            active.put(Thread.currentThread(), owner);
         }
         try {
             checkActive();
@@ -476,6 +494,7 @@ public final class Advisor implements AutoCloseable {
         } catch (Notice safe) {
             throw safe;
         } catch (Failure failure) {
+            checkActive();
             if (accounts != null && failure.kind() == ResponsesClient.Kind.USAGE_LIMIT) {
                 try {
                     accounts.markUsageLimited(owner);

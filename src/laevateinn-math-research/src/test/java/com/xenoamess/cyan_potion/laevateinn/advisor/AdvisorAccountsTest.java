@@ -14,7 +14,9 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -28,6 +30,8 @@ class AdvisorAccountsTest {
     private ChatGptAccounts accounts;
     private int requests;
     private boolean offline;
+    private UUID delayedLogin;
+    private final CompletableFuture<Void> startLogin = new CompletableFuture<>();
     private final CountDownLatch preview = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
 
@@ -126,6 +130,50 @@ class AdvisorAccountsTest {
         }
     }
 
+    @Test void logoutOfSelectedAccountLeavesOtherLoginAlone() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+            UUID a = advisor.addAccount("A");
+            UUID b = advisor.addAccount("B");
+            advisor.login(a);
+            advisor.selectAccount(a);
+            delayedLogin = b;
+            var login = pool.submit(() -> { advisor.login(b); return null; });
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                assertTrue(advisor.logout(a));
+            } finally {
+                startLogin.complete(null);
+            }
+            login.get(5, TimeUnit.SECONDS);
+            assertTrue(advisor.selectedAccount().isEmpty());
+            assertTrue(advisor.profiles().getFirst().identity().isEmpty());
+            advisor.selectAccount(b);
+            assertEquals(b, advisor.selectedAccount().orElseThrow());
+        }
+    }
+
+    @Test void logoutRejectsAQueuedLoginForThatRegistrationOnly() throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var advisor = open()) {
+            UUID a = advisor.addAccount("A");
+            UUID b = advisor.addAccount("B");
+            advisor.login(a);
+            advisor.selectAccount(a);
+            delayedLogin = b;
+            var login = pool.submit(() -> { advisor.login(b); return null; });
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                assertTrue(advisor.logout(b));
+            } finally {
+                startLogin.complete(null);
+            }
+            var failure = assertThrows(ExecutionException.class, () -> login.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertTrue(advisor.profiles().getLast().identity().isEmpty());
+            assertEquals(a, advisor.selectedAccount().orElseThrow());
+            assertEquals(a.toString(), advisor.listModels().getFirst().slug());
+        }
+    }
+
     @Test void stoppedPlanStaysBoundUntilExplicitResumeEvenAfterReopening() throws Exception {
         UUID a;
         try (var advisor = open()) {
@@ -164,7 +212,14 @@ class AdvisorAccountsTest {
                     .flatMap(ChatGptAccounts.Profile::identity);
         }
 
-        @Override public void login() throws IOException, InterruptedException { accounts.login(owner); }
+        @Override public void login() throws IOException, InterruptedException {
+            if (owner.equals(delayedLogin)) {
+                preview.countDown();
+                // A pause just before entering the roster. join preserves cancellation on the thread.
+                startLogin.join();
+            }
+            accounts.login(owner);
+        }
         @Override public boolean logout() { return owner == null || accounts.logout(owner); }
         @Override public void close() { }
 

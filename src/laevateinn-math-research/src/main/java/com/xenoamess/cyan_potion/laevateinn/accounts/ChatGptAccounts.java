@@ -135,6 +135,7 @@ public final class ChatGptAccounts {
     public Account login(UUID id) throws IOException, InterruptedException {
         Slot slot;
         synchronized (this) {
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             slot = slot(id);
             if (slot.signingIn || slot.signingOut) {
                 throw new IOException("此账号正在登录或退出。");
