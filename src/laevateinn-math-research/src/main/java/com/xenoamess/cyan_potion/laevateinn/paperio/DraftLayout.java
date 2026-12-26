@@ -7,10 +7,15 @@ import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.PDResources;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.common.PDStream;
 import org.apache.pdfbox.pdmodel.font.PDType0Font;
 import org.apache.pdfbox.pdmodel.font.PDType3Font;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDDocumentOutline;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineNode;
 
 import java.awt.Color;
 import java.io.ByteArrayInputStream;
@@ -19,6 +24,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -32,6 +38,7 @@ final class DraftLayout {
     private static final float RIGHT = PDRectangle.A4.getWidth() - MARGIN;
     private static final float TOP = PDRectangle.A4.getHeight() - 112;
     private static final Pattern ACCENTED_LETTER = Pattern.compile("\\p{L}\\p{M}+");
+    private static final Pattern HEADING = Pattern.compile("(#{1,3})\\h+(.+)|\\\\((?:sub){0,2})section\\*?\\{([^{}]+)}");
 
     private final PDType0Font font;
     private final MathFont math;
@@ -52,19 +59,40 @@ final class DraftLayout {
             }
             boolean symbols = title.codePoints().anyMatch(MathFont::supports)
                     || text.codePoints().anyMatch(MathFont::supports);
-            DraftLayout layout = new DraftLayout(PDType0Font.load(document, input),
-                    symbols ? new MathFont(document) : null);
-            layout.wrap(title.strip().replaceAll("\\R", " "), 23, 29);
+            var font = PDType0Font.load(document, input);
+            DraftLayout layout = new DraftLayout(font, symbols ? new MathFont(document, font) : null);
+            layout.wrap(title.strip().replaceAll("\\R", " "), 23, 29, null);
             layout.y -= 11;
             var lines = text.stripTrailing().lines().iterator();
+            String fence = null;
             while (lines.hasNext()) {
-                layout.wrap(lines.next(), 12, 18);
+                String line = lines.next();
+                String stripped = line.strip();
+                if (fence != null && stripped.equals(fence)) fence = null;
+                else if (fence == null && (stripped.startsWith("```") || stripped.startsWith("~~~"))) {
+                    fence = stripped.substring(0, 3);
+                }
+                Heading heading = fence == null ? heading(line) : null;
+                if (heading == null) layout.wrap(line, 12, 18, null);
+                else layout.wrap(line, 16 - heading.level(), 23, heading);
             }
             layout.draw(document);
         }
     }
 
-    private void wrap(String source, float size, float leading) throws IOException {
+    // Recognize only stand-alone heading lines. The draft still shows all original markup verbatim.
+    private static Heading heading(String line) {
+        if (line.length() > 256 || line.startsWith("    ") || line.startsWith("\t")) return null;
+        Matcher match = HEADING.matcher(line.strip());
+        if (!match.matches()) return null;
+        String caption = (match.group(1) == null ? match.group(4) : match.group(2)).strip();
+        int level = match.group(1) == null ? 1 + match.group(3).length() / 3 : match.group(1).length();
+        if (caption.isBlank() || caption.codePoints().anyMatch(cp -> Character.isISOControl(cp)
+                || Character.getType(cp) == Character.FORMAT)) return null;
+        return new Heading(level, caption);
+    }
+
+    private void wrap(String source, float size, float leading, Heading heading) throws IOException {
         if (source.isBlank()) {
             y -= leading;
             return;
@@ -76,6 +104,7 @@ final class DraftLayout {
         while (start < text.length()) {
             int end = start;
             int wordBreak = start;
+            int base = start;
             float width = 0;
             while (end < text.length()) {
                 int cp = text.codePointAt(end);
@@ -84,29 +113,42 @@ final class DraftLayout {
                     // Keep each code-point escape and each quoted section sign on a single line.
                     next = text.charAt(next) == '§' ? next + 1 : text.indexOf(']', next) + 1;
                 }
-                width += MathFont.supports(cp) ? MathFont.WIDTH : font.getStringWidth(text.substring(end, next));
+                width += MathFont.supports(cp) ? MathFont.width(cp) : font.getStringWidth(text.substring(end, next));
                 if (width > limit) {
+                    // Move the base with its indices unless the cluster itself is wider than a line.
+                    if (isIndex(cp) && base > start) end = base;
                     break;
                 }
+                if (!isIndex(cp)) base = end;
                 end = next;
-                if (cp == ' ') {
+                if (" +=≤≥≠⇒⇐⇔∧∨".indexOf(cp) >= 0) {
                     wordBreak = end;
                 }
             }
-            if (end < text.length() && wordBreak > start) {
+            if (end < text.length() && wordBreak > start && wordBreak <= end) {
                 end = wordBreak;
             }
-            if (y < 78) {
+            String line = text.substring(start, end).stripTrailing();
+            start = end;
+            // Wrapped spacing is a separator, not an extra line of indentation.
+            while (start < text.length() && text.charAt(start) == ' ') start++;
+            if (line.isEmpty()) continue;
+            // Reserve room for a following paragraph, including one blank line.
+            if (y < 78 + (heading == null ? 0 : leading + 18)) {
                 if (pages.size() == PaperPdf.MAX_PAGES) {
                     throw new IOException("PDF draft exceeds " + PaperPdf.MAX_PAGES + " pages.");
                 }
                 pages.add(new ArrayList<>());
                 y = TOP;
             }
-            pages.getLast().add(new Line(text.substring(start, end), size, y));
+            pages.getLast().add(new Line(line, size, y, heading));
+            heading = null;
             y -= leading;
-            start = end;
         }
+    }
+
+    private static boolean isIndex(int cp) {
+        return cp >= 0x2070 && cp <= 0x209f || "¹²³ᵢⱼᵣᵤᵥ".indexOf(cp) >= 0;
     }
 
     private String printable(String source) {
@@ -126,21 +168,15 @@ final class DraftLayout {
                 text.appendCodePoint(cp);
             } else {
                 String hex = Integer.toHexString(cp).toUpperCase(Locale.ROOT);
-                text.append("§[U+").append("0".repeat(Math.max(0, 4 - hex.length()))).append(hex);
-                text.append(switch (cp) {
-                    case 'ℕ' -> " \\mathbb{N}";
-                    case 'ℤ' -> " \\mathbb{Z}";
-                    case 'ℚ' -> " \\mathbb{Q}";
-                    case 'ℝ' -> " \\mathbb{R}";
-                    case 'ℂ' -> " \\mathbb{C}";
-                    default -> "";
-                }).append(']');
+                text.append("§[U+").append("0".repeat(Math.max(0, 4 - hex.length()))).append(hex).append(']');
             }
         }
         return text.toString();
     }
 
     private void draw(PDDocument document) throws IOException {
+        var outline = new PDDocumentOutline();
+        PDOutlineNode[] parents = {outline, null, null, null};
         for (int index = 0; index < pages.size(); index++) {
             PDPage page = new PDPage(PDRectangle.A4);
             document.addPage(page);
@@ -151,6 +187,20 @@ final class DraftLayout {
                 out.fill();
                 out.setNonStrokingColor(INK);
                 for (Line line : pages.get(index)) {
+                    if (line.heading() != null) {
+                        Heading heading = line.heading();
+                        var item = new PDOutlineItem();
+                        item.setTitle(heading.caption());
+                        var location = new PDPageXYZDestination();
+                        location.setPage(page);
+                        location.setTop(Math.round(line.y() + line.size() + 12));
+                        item.setDestination(location);
+                        int parent = heading.level() - 1;
+                        while (parents[parent] == null) parent--;
+                        parents[parent].addLast(item);
+                        parents[heading.level()] = item;
+                        for (int i = heading.level() + 1; i < parents.length; i++) parents[i] = null;
+                    }
                     label(out, line.text(), line.size(), line.y());
                 }
                 out.setNonStrokingColor(ACCENT);
@@ -160,6 +210,7 @@ final class DraftLayout {
                 label(out, "Page " + (index + 1) + " of " + pages.size(), 9, 44);
             }
         }
+        if (outline.hasChildren()) document.getDocumentCatalog().setDocumentOutline(outline);
     }
 
     private void label(PDPageContentStream out, String text, float size, float baseline) throws IOException {
@@ -180,13 +231,23 @@ final class DraftLayout {
 
     /** Small vector supplement for signs missing from the bundled font, with explicit search mappings. */
     private static final class MathFont extends PDType3Font {
-        private static final String SIGNS = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦";
+        private static final String SCRIPTS = "⁰⁺⁻⁼⁽⁾ⁱ₊₋₌₍₎ₕₖₗₘₙₚₛₜⱼ";
+        private static final String NUMBER_SETS = "ℕℤℚℝℂ";
+        private static final String SIGNS = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦⇐⇔" + NUMBER_SETS + SCRIPTS;
         private static final int FIRST = 33;
         private static final int WIDTH = 700;
         private static final String ELEMENT = "600 625 m 370 625 l 0 625 0 55 370 55 c 600 55 l 90 340 m 595 340 l";
 
-        MathFont(PDDocument document) throws IOException {
-            super(dictionary(document));
+        MathFont(PDDocument document, PDType0Font baseFont) throws IOException {
+            super(dictionary(document, baseFont));
+        }
+
+        static int width(int cp) {
+            return switch (cp) {
+                case 'ₘ' -> 540;
+                case 'ⁱ', 'ₗ', 'ⱼ' -> 220;
+                default -> SCRIPTS.indexOf(cp) >= 0 ? 390 : WIDTH;
+            };
         }
 
         static boolean supports(int cp) {
@@ -202,11 +263,14 @@ final class DraftLayout {
             return new byte[]{(byte) (FIRST + offset)};
         }
 
-        private static COSDictionary dictionary(PDDocument document) throws IOException {
+        private static COSDictionary dictionary(PDDocument document, PDType0Font baseFont) throws IOException {
             COSDictionary dict = new COSDictionary();
             dict.setItem(COSName.TYPE, COSName.FONT);
             dict.setItem(COSName.SUBTYPE, COSName.TYPE3);
-            dict.setItem(COSName.FONT_BBOX, COSArray.ofCOSIntegers(List.of(0, -100, WIDTH, 780)));
+            dict.setItem(COSName.FONT_BBOX, COSArray.ofCOSIntegers(List.of(-40, -320, WIDTH, 900)));
+            PDResources resources = new PDResources();
+            resources.put(COSName.F, baseFont);
+            dict.setItem(COSName.RESOURCES, resources);
             COSArray matrix = new COSArray();
             matrix.setFloatArray(new float[]{.001f, 0, 0, .001f, 0, 0});
             dict.setItem(COSName.FONT_MATRIX, matrix);
@@ -227,8 +291,8 @@ final class DraftLayout {
                 String hex = Integer.toHexString(sign);
                 COSName name = COSName.getPDFName("uni" + hex);
                 differences.add(name);
-                widths.add(COSInteger.get(WIDTH));
-                glyphs.setItem(name, stream(document, WIDTH + " 0 0 -100 700 780 d1 70 w 1 J 1 j " + path(sign) + " S"));
+                widths.add(COSInteger.get(width(sign)));
+                glyphs.setItem(name, stream(document, glyph(sign, baseFont)));
                 cmap.append('<').append(Integer.toHexString(FIRST + i)).append("> <").append(hex).append(">\n");
             }
             cmap.append("endbfchar endcmap CMapName currentdict /CMap defineresource pop end end");
@@ -239,6 +303,19 @@ final class DraftLayout {
             dict.setItem(COSName.CHAR_PROCS, glyphs);
             dict.setItem(COSName.TO_UNICODE, stream(document, cmap.toString()));
             return dict;
+        }
+
+        private static String glyph(char sign, PDType0Font baseFont) throws IOException {
+            if (SCRIPTS.indexOf(sign) < 0) {
+                int stroke = NUMBER_SETS.indexOf(sign) >= 0 ? 46 : 70;
+                return WIDTH + " 0 0 -100 700 780 d1 " + stroke + " w 1 J 1 j " + path(sign) + " S";
+            }
+            // Scale only the drawn glyph. The ToUnicode mapping preserves the actual index character.
+            String base = Normalizer.normalize(String.valueOf(sign), Normalizer.Form.NFKC);
+            baseFont.addToSubset(base.codePointAt(0));
+            int rise = sign < 0x2080 ? 390 : -150;
+            return width(sign) + " 0 -40 -320 540 900 d1 BT /F 600 Tf 20 " + rise + " Td <"
+                    + HexFormat.of().formatHex(baseFont.encode(base)) + "> Tj ET";
         }
 
         private static PDStream stream(PDDocument document, String content) throws IOException {
@@ -253,6 +330,18 @@ final class DraftLayout {
                 case '∉' -> ELEMENT + " 170 -25 m 505 705 l";
                 case '∅' -> "350 625 m 725 625 725 55 350 55 c -25 55 -25 625 350 625 c 110 0 m 590 680 l";
                 case '⇒' -> "75 435 m 430 435 l 375 570 l 635 340 l 375 110 l 430 245 l 75 245 l";
+                case '⇐' -> "625 435 m 270 435 l 325 570 l 65 340 l 325 110 l 270 245 l 625 245 l";
+                case '⇔' -> "60 340 m 245 550 l 205 425 l 495 425 l 455 550 l 640 340 l "
+                        + "455 130 l 495 255 l 205 255 l 245 130 l h";
+                case 'ℕ' -> "82 0 m 82 680 l 207 680 l 618 0 l 493 0 l 82 680 l 618 0 m 618 680 l";
+                case 'ℤ' -> "92 550 m 92 680 l 612 680 l 213 0 l 608 0 l 608 130 l "
+                        + "213 0 m 88 0 l 487 680 l";
+                case 'ℚ' -> "350 680 m 725 680 725 0 350 0 c -25 0 -25 680 350 680 c "
+                        + "350 680 m 118 650 118 30 350 0 c 360 175 m 610 -70 l";
+                case 'ℝ' -> "50 0 m 280 0 l 108 0 m 108 680 l 216 680 m 216 0 l "
+                        + "50 680 m 366 680 l 650 680 650 340 366 340 c 216 340 l 366 340 m 618 0 l";
+                case 'ℂ' -> "604 548 m 415 818 72 651 72 340 c 72 26 415 -138 604 132 c "
+                        + "390 672 m 115 624 115 56 390 8 c";
                 case '∇' -> "65 680 m 350 0 l 635 680 l h";
                 case '⊂' -> "600 625 m 370 625 l 0 625 0 55 370 55 c 600 55 l";
                 case '⊆' -> "600 650 m 350 650 l 0 650 0 190 350 190 c 600 190 l 80 0 m 600 0 l";
@@ -266,6 +355,8 @@ final class DraftLayout {
         }
     }
 
-    private record Line(String text, float size, float y) {
+    private record Heading(int level, String caption) {}
+
+    private record Line(String text, float size, float y, Heading heading) {
     }
 }

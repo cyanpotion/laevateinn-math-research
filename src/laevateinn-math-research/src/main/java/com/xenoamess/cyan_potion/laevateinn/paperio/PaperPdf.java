@@ -39,7 +39,8 @@ public final class PaperPdf {
 
     /**
      * Creates a searchable plain-text draft for English notes, including literal Markdown
-     * and formula source. The embedded fonts cover common math signs. Accented letter
+     * and formula source. Simple Markdown and TeX section headings provide in-document
+     * bookmarks. The embedded fonts cover common math signs and number sets. Accented letter
      * sequences use composed forms where available. Missing or invisible characters
      * use marked Unicode code points, with a legend on the affected pages.
      *

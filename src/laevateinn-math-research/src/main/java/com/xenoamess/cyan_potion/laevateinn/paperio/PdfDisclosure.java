@@ -37,6 +37,7 @@ public final class PdfDisclosure {
         }
     }
 
+    private static final COSName TEX_FILE = COSName.getPDFName("PTEX.FileName");
     private static final Set<String> ACTIONS = Set.of("JavaScript", "Launch", "URI", "GoToR", "GoToE",
             "SubmitForm", "ImportData", "Rendition", "RichMediaExecute", "Sound", "Movie");
 
@@ -131,6 +132,15 @@ public final class PdfDisclosure {
         }
         if (dict.containsKey(COSName.METADATA) || COSName.METADATA.equals(type)) risks.add(Risk.XMP);
         if (dict.containsKey(COSName.PIECE_INFO)) risks.add(Risk.PROPERTIES);
+        // An included diagram can retain a local source path outside the document Info dictionary.
+        // Treat this only as metadata. Never resolve or display the path.
+        if (dict.containsKey(TEX_FILE)) {
+            String file = dict.getString(TEX_FILE);
+            if (file == null || file.startsWith("/") || file.startsWith("\\") || file.startsWith("~")
+                    || file.contains("../") || file.contains("..\\") || file.contains(":") || file.contains("@")) {
+                risks.add(Risk.PROPERTIES);
+            }
+        }
         if (dict.containsKey(COSName.AF) || dict.containsKey(COSName.EF) || dict.containsKey(COSName.EMBEDDED_FILES)
                 || COSName.EMBEDDED_FILE.equals(type) || COSName.FILESPEC.equals(type)
                 || "FileAttachment".equals(dict.getNameAsString(COSName.SUBTYPE))) {

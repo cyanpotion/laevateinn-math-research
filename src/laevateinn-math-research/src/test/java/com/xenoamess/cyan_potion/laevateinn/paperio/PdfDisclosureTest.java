@@ -6,6 +6,8 @@ import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDResources;
+import org.apache.pdfbox.pdmodel.graphics.form.PDFormXObject;
 import org.apache.pdfbox.pdmodel.common.PDMetadata;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDComplexFileSpecification;
 import org.apache.pdfbox.pdmodel.common.filespecification.PDEmbeddedFile;
@@ -69,6 +71,27 @@ class PdfDisclosureTest {
             files.add(file);
             page.getCOSObject().setItem(COSName.AF, files);
             assertEquals(Set.of(Risk.ATTACHMENT, Risk.XMP), inspect(save(doc)));
+        }
+    }
+
+    @Test void detectsLocalSourcePathsInIncludedTexDiagramsWithoutReadingOrDisplayingThem() throws IOException {
+        for (String path : List.of("D:\\Users\\PrivateAuthor\\diagram.pdf", "/home/PrivateAuthor/diagram.pdf",
+                "figures/plot.pdf", "../PrivateAuthor/diagram.pdf")) {
+            try (var doc = new PDDocument()) {
+                var page = new PDPage();
+                doc.addPage(page);
+                var resources = new PDResources();
+                page.setResources(resources);
+                var figure = new PDFormXObject(doc);
+                figure.setBBox(page.getMediaBox());
+                figure.getCOSObject().setString(COSName.getPDFName("PTEX.FileName"), path);
+                resources.add(figure);
+                byte[] pdf = save(doc);
+                PaperPdf.validate(pdf);
+                var risks = inspect(pdf);
+                assertEquals(!path.equals("figures/plot.pdf"), risks.contains(Risk.PROPERTIES));
+                assertFalse(risks.toString().contains("PrivateAuthor"));
+            }
         }
     }
 

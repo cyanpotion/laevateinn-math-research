@@ -7,7 +7,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.EnumMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -60,11 +59,13 @@ public final class ReproductionBundle {
     private final PaperStore store;
     private final Path collection;
     private final SnapshotZip snapshot;
+    private final String disclosure;
 
-    private ReproductionBundle(PaperStore store, Path collection, SnapshotZip snapshot) {
+    private ReproductionBundle(PaperStore store, Path collection, SnapshotZip snapshot, String disclosure) {
         this.store = store;
         this.collection = collection;
         this.snapshot = snapshot;
+        this.disclosure = disclosure;
     }
 
     /**
@@ -91,17 +92,29 @@ public final class ReproductionBundle {
                 case PDF -> store.readPdf(id, version, item.limit);
             });
         }
+        String disclosure = ExportChecks.disclosure(materials);
         var current = store.open(id);
         if (!paper.directory().equals(current.directory()) || current.versions().size() < version
                 || !edition.equals(current.versions().get(version - 1))) {
             throw new IOException("存档材料已变化，请重新核对");
         }
-        return new ReproductionBundle(store, paper.directory().getParent(), new SnapshotZip(id, version, materials));
+        return new ReproductionBundle(store, paper.directory().getParent(), new SnapshotZip(id, version, materials), disclosure);
     }
 
     /** The exact archive digest and file inventory to present for approval. */
     public Receipt receipt() {
         return snapshot.receipt;
+    }
+
+    /**
+     * Show these selection-specific findings before approval. The check covers common source patterns,
+     * selected TeX dependencies and a bounded PDF text and structure check. The warnings use only
+     * categories and locations within the document. Images and unrecognized content still require review.
+     *
+     * @return a warning without excerpts, dependency names or local paths
+     */
+    public String disclosure() {
+        return disclosure;
     }
 
     /** Inspect a defensive copy, including PDF properties and LaTeX comments, before approving. */
@@ -127,16 +140,17 @@ public final class ReproductionBundle {
                 || !receipt().archiveSha256().equals(approval.archiveSha256())) {
             throw new IOException("尚未授权导出本次核对的完整内容");
         }
-        Path file = destination.toAbsolutePath().normalize();
+        Path file = destination.toAbsolutePath();
         Path parent = file.getParent();
-        if (parent == null || !parent.toRealPath().equals(parent) || parent.startsWith(collection)
-                || !file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")
+        if (parent == null || !file.equals(file.normalize()) || !ExportChecks.portableName(file.getFileName().toString())
+                || !parent.toRealPath().equals(parent) || parent.startsWith(collection)
                 || !Files.notExists(file, NOFOLLOW_LINKS)) {
             throw new IOException("请选择论文集合外尚不存在的 ZIP 文件");
         }
         Manifest manifest = receipt().manifest();
         var current = preview(store, manifest.paperId(), manifest.version(), snapshot.materials.keySet());
-        if (!current.receipt().equals(receipt()) || !current.collection.equals(collection)) {
+        if (!current.receipt().equals(receipt()) || !current.collection.equals(collection)
+                || !disclosure.equals(current.disclosure)) {
             throw new IOException("论文内容已变化，请重新核对导出授权");
         }
         Path temp = Files.createTempFile(parent, ".reproduction-", ".tmp");

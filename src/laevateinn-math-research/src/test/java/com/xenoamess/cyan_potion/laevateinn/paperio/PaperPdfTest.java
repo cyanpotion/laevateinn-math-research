@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.paperio;
 
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -7,6 +8,7 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
+import org.apache.pdfbox.pdmodel.interactive.documentnavigation.destination.PDPageXYZDestination;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.text.TextPosition;
 import org.junit.jupiter.api.Test;
@@ -20,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -50,7 +53,7 @@ class PaperPdfTest {
             assertTrue(text.contains(title));
             assertTrue(text.contains(formula));
             assertTrue(text.contains(source));
-            assertTrue(text.contains("\\mathbb{R}"));
+            assertTrue(text.contains("∀ x ∈ ℝ"));
             assertTrue(text.contains("[U+1F332]"));
             assertTrue(text.contains("Page 1 of 1"));
         }
@@ -58,7 +61,7 @@ class PaperPdfTest {
 
     @Test
     void embedsSearchableSignsAndAccentsWithVisibleInkAtTheirTextPositions() throws IOException {
-        String signs = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦≤≠∑α→";
+        String signs = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦≤≠∑α→⁰⁺⁻⁼⁽⁾ⁱ₊₋₌₍₎ₕₖₗₘₙₚₛₜⱼℕℤℚℝℂ⇐⇔";
         String accents = "Lævateinn’s résumé, naïve façade, Brontë, Łódź";
         byte[] draft = PaperPdf.draft("∀ and ∃", signs + "\n" + accents + "\ncafe\u0301 Go\u0308del");
         BufferedImage image = PaperPdf.preview(draft, 0, 1190).image();
@@ -101,14 +104,60 @@ class PaperPdfTest {
     @Test
     void marksFallbacksWithoutConfusingLiteralTexOrSplittingCodePoints() throws IOException {
         String text = "∀ \\forall  ∃ \\exists  [U+1F332]  §[U+1F332]  🌲\n"
-                + "x\u200By\u200D\u0007\n" + "X".repeat(56) + "ℝ".repeat(12);
+                + "x\u200By\u200D\u0007\n" + "X".repeat(56) + "𝒳".repeat(12);
         try (PDDocument doc = Loader.loadPDF(PaperPdf.draft("Fallbacks", text))) {
             String extracted = new PDFTextStripper().getText(doc);
             assertTrue(extracted.contains("∀ \\forall  ∃ \\exists"));
             assertTrue(extracted.contains("[U+1F332]  §§[U+1F332]  §[U+1F332]"));
             assertTrue(extracted.contains("x§[U+200B]y§[U+200D]§[U+0007]"));
-            assertEquals(12, extracted.split(java.util.regex.Pattern.quote("§[U+211D \\mathbb{R}]"), -1).length - 1);
+            assertEquals(12, extracted.split(java.util.regex.Pattern.quote("§[U+1D4B3]"), -1).length - 1);
             assertTrue(extracted.contains("marks an unavailable or invisible character"));
+        }
+    }
+
+    @Test
+    void archivedDraftHasPageAccurateLocalBookmarksWithoutExecutingMarkup() throws Exception {
+        var notes = new Notebook(folder, folder.resolve("profile"));
+        String id = notes.start(notes.topics().add("Sets", "What is the domain?").id(), "stable").id();
+        String title = "Number sets";
+        String body = "A short example.\n".repeat(30) + """
+                # Domains
+
+                ℕ ⊂ ℤ ⊂ ℚ ⊂ ℝ ⊂ ℂ
+                ## Necessity
+                x ∈ ℝ ⇔ x ∈ ℝ
+                \\subsubsection*{Converse}
+                ~~~tex
+                \\section{Example only}
+                ~~~
+                \\section{Consequences}
+                \\input{never-executed}
+                ### Last remark
+                """;
+        notes.saveDraft(id, 0, title, body);
+        byte[] bytes = PaperPdf.readValidated(notes.store().pdf(id, 1).orElseThrow());
+        assertEquals(body, notes.draft(id).orElseThrow().body());
+        assertTrue(PdfDisclosure.inspect(bytes, List.of(), title, "", List.of()).isEmpty());
+        try (var document = Loader.loadPDF(bytes)) {
+            var domains = document.getDocumentCatalog().getDocumentOutline().getFirstChild();
+            assertEquals("Domains", domains.getTitle());
+            assertNull(domains.getAction());
+            var location = (PDPageXYZDestination) domains.getDestination();
+            assertEquals(1, location.retrievePageNumber());
+            assertTrue(location.getTop() > 700);
+            var child = domains.getFirstChild();
+            assertEquals("Necessity", child.getTitle());
+            assertEquals("Converse", child.getFirstChild().getTitle());
+            assertEquals("Consequences", domains.getNextSibling().getTitle());
+            assertEquals("Last remark", domains.getNextSibling().getFirstChild().getTitle());
+            assertNull(domains.getNextSibling().getNextSibling());
+            var reader = new PDFTextStripper();
+            reader.setStartPage(2);
+            String page = reader.getText(document);
+            assertTrue(page.contains("# Domains"));
+            assertTrue(page.contains("ℕ ⊂ ℤ ⊂ ℚ ⊂ ℝ ⊂ ℂ"));
+            assertTrue(page.contains("x ∈ ℝ ⇔ x ∈ ℝ"));
+            assertTrue(page.contains("\\input{never-executed}"));
         }
     }
 
@@ -135,6 +184,34 @@ class PaperPdfTest {
         assertThrows(IOException.class, () -> PaperPdf.preview(new byte[10], 0, 320));
         assertThrows(IOException.class, () -> PaperPdf.validate(null));
         assertThrows(IOException.class, () -> PaperPdf.validate(new byte[0]));
+    }
+
+    @Test
+    void wrapsLongFormulasWithoutDetachingScriptsOrPrintingBlankContinuationLines() throws IOException {
+        String term = "x₂ⁿ+";
+        String formula = "W".repeat(40) + term.repeat(90) + "x₂ⁿ";
+        String word = "interdisciplinary".repeat(24);
+        String body = formula + "\nA" + " ".repeat(16000) + "B\nTwo    words. " + word;
+        try (PDDocument doc = Loader.loadPDF(PaperPdf.draft("Layout", body))) {
+            assertEquals(1, doc.getNumberOfPages());
+            String text = new PDFTextStripper().getText(doc);
+            assertTrue(text.replaceAll("\\s", "").contains(formula));
+            assertTrue(text.contains("Two    words."));
+            assertTrue(text.replaceAll("\\s", "").contains(word));
+            assertFalse(text.lines().anyMatch(line -> line.startsWith("₂") || line.startsWith("ⁿ")));
+        }
+    }
+
+    @Test
+    void preservesSearchableSuperscriptsAndSubscriptsInLongEquations() throws IOException {
+        String equation = "xₙ₊₁ = xₙ + y⁽ⁱ⁺¹⁾ + a⁰ + b⁻² + c₍ₘ₋₁₎";
+        byte[] draft = PaperPdf.draft("Sequences", equation + "\n" + "xₙ⁺¹".repeat(140));
+        try (PDDocument doc = Loader.loadPDF(draft)) {
+            String text = new PDFTextStripper().getText(doc);
+            assertTrue(text.contains(equation), text);
+            assertTrue(text.replaceAll("\\s", "").contains("xₙ⁺¹".repeat(140)));
+            assertFalse(text.contains("§[U+"));
+        }
     }
 
     @Test
