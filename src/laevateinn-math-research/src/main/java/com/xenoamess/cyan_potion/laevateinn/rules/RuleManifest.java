@@ -15,6 +15,8 @@ import java.util.Set;
 /** Resolves one requested entry. Never substitutes defaults for a malformed manifest. */
 record RuleManifest(List<String> files, String coordinator, String independent) {
     static final String PROMPT = "REFERENCE_AUDIT_PROMPT.md";
+    private static final String EDIT_SECTION = "自动修订并复核至通过";
+    private static final String READ_ONLY_SECTION = "仅核验";
     private static final String CHECKLIST = "docs/paper_lessons_learned/paper_checklist.md";
     private static final String ITERATION = "ITERATION_PROTOCOL.md";
     private static final String LITERATURE = "LITERATURE_MONITORING.md";
@@ -50,7 +52,7 @@ record RuleManifest(List<String> files, String coordinator, String independent) 
         for (String file : LEGACY.get(task)) {
             files.add(file.contains("/") ? file : "docs/research/" + file);
         }
-        return new RuleManifest(files, "自动修订并复核至通过", "仅核验");
+        return new RuleManifest(files, EDIT_SECTION, READ_ONLY_SECTION);
     }
 
     static RuleManifest parse(String content, String task, boolean bundled) throws IOException {
@@ -79,6 +81,8 @@ record RuleManifest(List<String> files, String coordinator, String independent) 
         String independent = sections.path("independent").textValue();
         require(coordinator != null && !coordinator.isBlank() && independent != null && !independent.isBlank()
                 && !coordinator.equals(independent), "rules.json 第 6 步必须指定两个不同章节");
+        require(!READ_ONLY_SECTION.equals(coordinator.strip()) && !EDIT_SECTION.equals(independent.strip()),
+                "rules.json 第 6 步修订与只读章节的角色不符");
         return new RuleManifest(files, coordinator, independent);
     }
 

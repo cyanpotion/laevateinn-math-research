@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.rules;
 
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -91,7 +93,11 @@ public final class RuleLoader {
 
     private Snapshot load(String task, Role role) throws IOException {
         Objects.requireNonNull(role);
-        require(Files.isDirectory(root), "研究规范目录不可用");
+        try {
+            require(RecoveryFiles.attributes(root).isDirectory(), "研究规范目录不可用");
+        } catch (IOException unavailable) {
+            throw new IOException("研究规范目录不可用或发生重定向");
+        }
         // Reject a torn revision, including changes to the manifest or overrides during discovery.
         Snapshot first = new Read().snapshot(task, role);
         Snapshot next = new Read().snapshot(task, role);
@@ -156,10 +162,6 @@ public final class RuleLoader {
                         body = bundled ? section : RuleMarkdown.approved(path, source, List.of(section));
                     } else {
                         body = bundled ? source : RuleMarkdown.approved(path, source, approvals.get(path));
-                        if (path.endsWith(".md")) {
-                            // Do not pass the alternative prompt selector to either role.
-                            body = body.replaceAll("(?im)^.*\\]\\([^\\n)]*REFERENCE_AUDIT_PROMPT\\.md#.*$", "");
-                        }
                     }
                     sources.put(path, body);
                 }
@@ -185,7 +187,9 @@ public final class RuleLoader {
             if (!bundled) {
                 for (String file : hashes.keySet()) {
                     for (String excerpt : approvals.getOrDefault(file, List.of())) {
-                        version.append('\n').append(sha256(excerpt.getBytes(StandardCharsets.UTF_8)));
+                        // Moving an approval to a different document changes the scope of consent.
+                        version.append('\n').append(file).append("#excerpt=")
+                                .append(sha256(excerpt.getBytes(StandardCharsets.UTF_8)));
                     }
                 }
             }
@@ -194,6 +198,10 @@ public final class RuleLoader {
         }
 
         private void add(String reference, String path, String body) throws IOException {
+            // Discovered AGENTS files enter here too. Keep each role's prompt section intact.
+            if (path.endsWith(".md") && !isPrompt(path)) {
+                body = body.replaceAll("(?im)^.*\\]\\([^\\n)]*REFERENCE_AUDIT_PROMPT\\.md#.*$", "");
+            }
             require(!body.isBlank(), path + " 缺少有效内容");
             documents.put(reference, body);
             // The package index links to every task, optional releases and an identity template.
@@ -237,17 +245,11 @@ public final class RuleLoader {
 
         private String read(String path) throws IOException {
             try {
-                Path file = root.resolve(path);
-                require(Files.isRegularFile(file, NOFOLLOW_LINKS) && file.toRealPath().startsWith(root.toRealPath()),
-                        "非法文件");
-                try (var stream = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-                    byte[] data = stream.readNBytes(MAX_BYTES - bytes + 1);
-                    bytes += data.length;
-                    require(bytes <= MAX_BYTES, "文件超出限制");
-                    hashes.put(path, sha256(data));
-                    return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString()
-                            .replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
-                }
+                byte[] data = RecoveryFiles.read(root.resolve(path), MAX_BYTES - bytes);
+                bytes += data.length;
+                hashes.put(path, sha256(data));
+                return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString()
+                        .replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
             } catch (IOException failed) {
                 throw new IOException("规范文件缺失、越界、过大或编码无效 " + path);
             }
