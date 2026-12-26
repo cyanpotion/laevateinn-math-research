@@ -213,6 +213,7 @@ final class StudioConsentTest {
         var consent = new StudioConsent(profile);
         String pool = StudioConsent.scopeKey(ResearchSession.Screen.POOL, "topics");
         String paper = StudioConsent.scopeKey(ResearchSession.Screen.DESK, "topics");
+        assertEquals(paper, StudioConsent.scopeKey(ResearchSession.Screen.RESEARCH, "topics"));
         preview(consent, pool).confirm();
         active = B;
         preview(consent, paper).action().accept("edited paper");

@@ -43,7 +43,8 @@ final class StudioConsent {
 
     // "topics" is a valid PaperStore ID. A colon cannot occur in any real paper ID.
     static String scopeKey(ResearchSession.Screen screen, String scope) {
-        return screen == ResearchSession.Screen.DESK && "topics".equals(scope) ? "paper:topics" : scope;
+        boolean paper = screen == ResearchSession.Screen.DESK || screen == ResearchSession.Screen.RESEARCH;
+        return paper && "topics".equals(scope) ? "paper:topics" : scope;
     }
 
     @FunctionalInterface
