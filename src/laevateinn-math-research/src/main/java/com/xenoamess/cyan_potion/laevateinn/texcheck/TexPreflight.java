@@ -22,7 +22,8 @@ public final class TexPreflight {
             "eqnarray", "eqnarray*", "align", "align*", "alignat", "alignat*", "flalign", "flalign*",
             "gather", "gather*", "multline", "multline*");
     private static final Set<String> LISTINGS = Set.of("Verbatim", "Verbatim*", "lstlisting");
-    private static final Set<String> EXTERNAL_BLOCKS = Set.of("minted", "luacode", "luacode*", "filecontents", "filecontents*");
+    private static final Set<String> EXTERNAL_BLOCKS = Set.of("minted", "luacode", "luacode*", "filecontents",
+            "filecontents*", "VerbatimOut");
     private static final String NOTICE = "仅检查已提供的源码与附件清单。未展开宏、运行 TeX 或核验书目，不能证明编译成功或执行安全。";
 
     /** Stable editor categories, including limits that left some source unchecked. */

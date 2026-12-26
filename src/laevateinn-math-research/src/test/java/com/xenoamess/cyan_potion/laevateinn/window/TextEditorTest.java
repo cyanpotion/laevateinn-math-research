@@ -8,12 +8,42 @@ import java.awt.event.KeyEvent;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
+import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.KeyStroke;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class TextEditorTest {
+    @Test void longAccountAndConsentNoticeWrapSeparatelyFromTheOnlyTextBeingSent() throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            String title = "仅本次 · 账号「" + "数学研究".repeat(22)
+                    + "」 · 发送框内内容和本步公共规范至 ChatGPT  ·  开题会联网检索，确认前可删改";
+            var text = new JTextArea("原稿", 12, 44);
+            var prompt = TextEditor.prompt(title, text);
+            assertTrue(prompt.getPreferredSize().width < 1024);
+            Object[] rows = (Object[]) prompt.getMessage();
+            var scroll = (JScrollPane) rows[0];
+            var caption = (JTextArea) scroll.getViewport().getView();
+            assertEquals(title, caption.getText());
+            assertFalse(caption.isEditable());
+            assertTrue(caption.getLineWrap());
+            assertEquals(0, caption.getCaretPosition());
+            assertNotSame(text.getDocument(), caption.getDocument());
+            scroll.setSize(scroll.getPreferredSize());
+            scroll.doLayout();
+            scroll.getViewport().doLayout();
+            assertTrue(caption.getHeight() > caption.getFontMetrics(caption.getFont()).getHeight());
+            assertFalse(scroll.getHorizontalScrollBar().isVisible());
+            assertFalse(scroll.getVerticalScrollBar().isVisible());
+            assertNull(TextEditor.acceptedText(prompt, text));
+            text.setText("  仅发送这一行。  ");
+            shortcut(text, InputEvent.CTRL_DOWN_MASK);
+            assertEquals("  仅发送这一行。  ", TextEditor.acceptedText(prompt, text));
+            assertEquals(title, caption.getText());
+        });
+    }
+
     @Test void closingOrEscapingAnEditedFormKeepsTextAndSelectionUntilExplicitDiscard() throws Exception {
         EventQueue.invokeAndWait(() -> {
             var text = new JTextArea("旧稿");

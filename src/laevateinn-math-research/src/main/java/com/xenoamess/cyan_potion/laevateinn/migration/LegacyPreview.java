@@ -405,8 +405,12 @@ public final class LegacyPreview {
             try {
                 var node = JSON.readTree(text);
                 if (!node.isObject()) throw new IOException();
+                // Absent fields are optional. Never match an index entry using a coerced number or boolean.
+                for (String field : List.of("paper_id", "title", "stage")) {
+                    if (node.has(field) && !node.get(field).isTextual()) throw new IOException();
+                }
                 String rawId = node.path("paper_id").asText("");
-                if (!rawId.isBlank() && !LegacyRegistry.safe(rawId)) throw new IOException();
+                if (!rawId.isEmpty() && !LegacyRegistry.safe(rawId)) throw new IOException();
                 String rawTitle = node.path("title").asText("");
                 String rawStage = node.path("stage").asText("");
                 if (rawTitle.length() > 512 || rawStage.length() > 128

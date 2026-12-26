@@ -71,7 +71,7 @@ public final class TextEditor implements AutoCloseable {
 
     private String edit(String title, String initialText) {
         var text = new JTextArea(initialText, 12, 44);
-        var pane = prompt(text);
+        var pane = prompt(title, text);
         dialog = pane.createDialog(null, title);
         try {
             // The pane decides whether a window-close request may discard the current buffer.
@@ -82,14 +82,44 @@ public final class TextEditor implements AutoCloseable {
             dialog.setLocationRelativeTo(null);
             dialog.getRootPane().setDefaultButton(null);
             dialog.setVisible(true);
-            return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue()) ? text.getText() : null;
+            return acceptedText(pane, text);
         } finally {
             dialog.dispose();
             dialog = null;
         }
     }
 
+    static String acceptedText(JOptionPane pane, JTextArea text) {
+        return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue()) ? text.getText() : null;
+    }
+
+    // The platform can truncate its title bar before the destination and search notice.
+    // Keep the full caption in its own plain, read-only view, outside the outgoing document.
+    private static JScrollPane notice(String title, JTextArea editor) {
+        var caption = new JTextArea(title);
+        caption.setEditable(false);
+        caption.setFont(editor.getFont().deriveFont(15f));
+        caption.setLineWrap(true);
+        caption.setWrapStyleWord(true);
+        caption.setCaretPosition(0);
+        caption.setOpaque(false);
+        var view = new JScrollPane(caption, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+                JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        view.setBorder(null);
+        view.setOpaque(false);
+        view.getViewport().setOpaque(false);
+        int width = Math.max(360, editor.getPreferredScrollableViewportSize().width);
+        caption.setSize(width, Short.MAX_VALUE);
+        int height = Math.min(caption.getPreferredSize().height, 5 * caption.getFontMetrics(caption.getFont()).getHeight());
+        view.setPreferredSize(new java.awt.Dimension(width, height));
+        return view;
+    }
+
     static JOptionPane prompt(JTextArea text) {
+        return prompt("", text);
+    }
+
+    static JOptionPane prompt(String title, JTextArea text) {
         // Start at the binding and instructions even when the initial sheet spans many screens.
         text.setRows(Math.clamp(text.getLineCount() + 1, 12, 22));
         text.setCaretPosition(0);
@@ -110,7 +140,11 @@ public final class TextEditor implements AutoCloseable {
         var confirm = new JButton("确认");
         var cancel = new JButton("取消");
         String initial = text.getText();
-        var pane = new JOptionPane(new Object[]{new JScrollPane(text), hint, position, controls}, JOptionPane.PLAIN_MESSAGE,
+        var editor = new JScrollPane(text);
+        Object[] rows = title == null || title.isBlank()
+                ? new Object[]{editor, hint, position, controls}
+                : new Object[]{notice(title, text), editor, hint, position, controls};
+        var pane = new JOptionPane(rows, JOptionPane.PLAIN_MESSAGE,
                 JOptionPane.OK_CANCEL_OPTION, null, new Object[]{confirm, cancel}, null) {
             @Override public void selectInitialValue() {
                 // JOptionPane otherwise takes focus back for its first button on window activation.

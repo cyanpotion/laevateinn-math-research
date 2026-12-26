@@ -13,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -241,7 +242,28 @@ public final class LeanToolchains {
         if (!Files.isDirectory(existing, NOFOLLOW_LINKS) || !existing.toRealPath().equals(existing)) {
             throw new IOException("无法安全读取论文目录中的 Lean 版本");
         }
-        return readPin(root.resolve("lean"));
+        Path project = root.resolve("lean");
+        if (existing.equals(root)) {
+            checkSpelling(root, "lean");
+            if (Files.isDirectory(project, NOFOLLOW_LINKS)) checkSpelling(project, "lean-toolchain");
+        }
+        return readPin(project);
+    }
+
+    // Windows Path.equals ignores case. A Linux workspace can even contain both spellings.
+    // Reject either ambiguity before treating the lock as missing or creating a second pin.
+    private static void checkSpelling(Path parent, String expected) throws IOException {
+        RecoveryFiles.attributes(parent);
+        try (var entries = Files.newDirectoryStream(parent)) {
+            for (Path entry : entries) {
+                String name = entry.getFileName().toString();
+                if (name.equalsIgnoreCase(expected) && !name.equals(expected)) {
+                    throw new IOException("请核对本篇 lean 目录及 lean-toolchain 文件名的大小写，保留原有版本锁。");
+                }
+            }
+        } catch (DirectoryIteratorException unreadable) {
+            throw unreadable.getCause();
+        }
     }
 
     static Optional<String> readPin(Path directory) throws IOException {

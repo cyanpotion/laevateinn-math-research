@@ -22,6 +22,30 @@ class LegacyMixedInputTest {
         return Files.writeString(path, text);
     }
 
+    @Test void malformedStateDoesNotMatchAnIndexOrHideTheReadableManuscript() throws IOException {
+        put("papers/INDEX.md", "| paper_id | title |\n| --- | --- |\n| true | Listed |");
+        put("papers/Example/main.tex", "Synthetic source");
+        for (String invalid : new String[]{
+                "{\"paper_id\":true,\"title\":[]}", "{\"paper_id\":true}", "{\"paper_id\":2}",
+                "{\"paper_id\":\" \"}", "{\"paper_id\":\"true\",\"title\":[]}",
+                "{\"title\":null}", "{\"stage\":{}}", "{\"stage\":false}"}) {
+            put("papers/Example/research/state.json", invalid);
+            var papers = LegacyPreview.scan(home).papers().stream()
+                    .collect(Collectors.toMap(LegacyPreview.Candidate::directory, c -> c));
+            var paper = papers.get("Example");
+            assertTrue(paper.issues().contains(BAD_METADATA), invalid);
+            assertFalse(paper.indexed());
+            assertTrue(paper.paperId().isEmpty() && paper.title().isEmpty() && paper.stage().isEmpty());
+            assertEquals(LegacyPreview.Kind.MAIN, paper.items().getFirst().kind());
+            assertTrue(papers.get("true").issues().contains(MISSING));
+        }
+        put("papers/Example/research/state.json", "{\"paper_id\":\"true\",\"attempts\":1}");
+        var valid = LegacyPreview.scan(home).papers();
+        assertEquals(1, valid.size());
+        assertTrue(valid.getFirst().indexed());
+        assertFalse(valid.getFirst().issues().contains(BAD_METADATA));
+    }
+
     @Test void windowsCasingAndBomDoNotHideTheOriginOrAbsoluteTexReferences() throws IOException {
         put(".gitmodules", "\ufeffpath = PAPERS/Example");
         put("papers/INDEX.md", "\ufeff| paper_id | file |\n| --- | --- |\n| demo | [main](Papers/Example/SRC/MAIN.TEX) |");

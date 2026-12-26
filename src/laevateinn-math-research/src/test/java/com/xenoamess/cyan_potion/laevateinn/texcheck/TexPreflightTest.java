@@ -207,6 +207,23 @@ class TexPreflightTest {
     }
 
     @Test
+    void reportsFancyvrbFileOutputWithoutInterpretingWrittenExamplesAsPartOfTheManuscript() {
+        var report = TexPreflight.inspect("""
+                \\documentclass{article}
+                \\usepackage{fancyvrb}
+                \\begin{document}
+                \\begin{VerbatimOut}{PRIVATE-example.tex}
+                \\input{PRIVATE-example}\\label{example}
+                \\end{VerbatimOut}
+                \\ref{example}
+                \\end{document}
+                """);
+        assertEquals(List.of(EXTERNAL_ACTION, UNKNOWN_LABEL), report.issues().stream().map(Issue::kind).toList());
+        assertEquals(List.of(4, 7), report.issues().stream().map(Issue::line).toList());
+        assertFalse(report.summary().contains("PRIVATE"));
+    }
+
+    @Test
     void literalTextCommentsAndEscapesDoNotBecomeCommands() {
         var report = TexPreflight.inspect(article("""
                 \\textbackslash{}input\\{missing\\} cost \\$4 and 10\\% \\& \\#

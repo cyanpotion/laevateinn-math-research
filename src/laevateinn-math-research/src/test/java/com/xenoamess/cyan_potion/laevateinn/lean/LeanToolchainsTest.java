@@ -134,6 +134,26 @@ class LeanToolchainsTest {
     }
 
     @Test
+    void caseOnlyLockRenamesNeverHideAnExistingPinOrCreateASecondOne() throws IOException {
+        int index = 0;
+        for (String spelling : List.of("Lean/lean-toolchain", "lean/LEAN-TOOLCHAIN", "Lean/Lean-Toolchain")) {
+            Path paper = root.resolve("paper-" + ++index);
+            Path original = paper.resolve(spelling);
+            Files.createDirectories(original.getParent());
+            String version = "leanprover/lean4:v4.9.0\n";
+            Files.writeString(original, version);
+            var failure = assertThrows(IOException.class, () -> readLock(paper));
+            assertTrue(failure.getMessage().contains("大小写"));
+            assertThrows(IOException.class, () -> resolveForPaper(paper, choose("4.10.0"), null, offline()));
+            assertThrows(IOException.class, () -> lock(paper, "4.9.0"));
+            assertEquals(version, Files.readString(original));
+            try (var tree = Files.walk(paper)) {
+                assertEquals(3, tree.count());
+            }
+        }
+    }
+
+    @Test
     void importedFloatingLockRequiresReviewAndIsNeverReplaced() throws IOException {
         Path pin = Files.createDirectories(root.resolve("lean")).resolve("lean-toolchain");
         Files.writeString(pin, "leanprover/lean4:stable\n");
