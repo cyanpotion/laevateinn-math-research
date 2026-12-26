@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -39,6 +40,12 @@ public final class ResearchAgent implements AutoCloseable {
     public ResearchAgent(ChatGptAuth auth, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
         this(stateRoot, requestId, rules, model, effort, ResearchSession.authorized(auth, executable), release);
+    }
+
+    /** Resolve authorization for the approved registration only, right before launching this process. */
+    public ResearchAgent(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID requestId,
+                         RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
+        this(stateRoot, requestId, rules, model, effort, ResearchSession.authorized(accounts, owner, executable), release);
     }
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
@@ -85,6 +92,9 @@ public final class ResearchAgent implements AutoCloseable {
                 synchronized (this) {
                     checkOpen();
                     stage = Stage.FINISHED;
+                }
+                if (result.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT) {
+                    throw new IOException("此账号已达 ChatGPT 用量上限，请在「管理用量」核对。");
                 }
                 if (!result.successful() || result.text() == null || result.text().isBlank()) {
                     throw new IOException("Codex 未返回完整答复，未采用预览文字。");

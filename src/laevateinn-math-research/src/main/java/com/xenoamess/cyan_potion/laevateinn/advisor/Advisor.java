@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.advisor;
 
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
@@ -12,9 +14,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Blocking, stateless turns. Call login, refresh, inference, logout and close on workers.
@@ -51,7 +56,10 @@ public final class Advisor implements AutoCloseable {
     }
 
     private final RuleLoader rules;
-    private final AdvisorService service;
+    private final ChatGptAccounts accounts;
+    private final Function<UUID, AdvisorService> service;
+    private volatile UUID selectedId;
+    private Thread switching;
     private final Set<Thread> active = new HashSet<>();
     private final Set<ResearchAgent> agents = new HashSet<>();
     private volatile Catalog catalog = Catalog.EMPTY;
@@ -64,18 +72,95 @@ public final class Advisor implements AutoCloseable {
     }
 
     Advisor(Path gameHome, AdvisorService service) {
+        this(gameHome, null, ignored -> service);
+    }
+
+    /** Opens the account picker in the former single-registration directory, importing it once. */
+    public static Advisor withAccounts(Path gameHome, Path profile) throws IOException {
+        ChatGptAccounts accounts;
+        try {
+            accounts = new ChatGptAccounts(profile);
+        } catch (IOException | RuntimeException error) {
+            throw new Notice("无法读取 ChatGPT 注册列表，请检查本机账号档案。");
+        }
+        var responses = new ResponsesClient();
+        return new Advisor(gameHome, accounts, id -> new AdvisorService.Registered(accounts, id, responses));
+    }
+
+    Advisor(Path gameHome, ChatGptAccounts accounts, Function<UUID, AdvisorService> service) {
         this.rules = new RuleLoader(gameHome.resolve("math_research_public"));
+        this.accounts = accounts;
         this.service = service;
+    }
+
+    /** Local settings only. Profile data may contain email addresses. */
+    public List<Profile> profiles() {
+        return accounts == null || closed ? List.of() : accounts.profiles();
+    }
+
+    /** Capture this ID when the player approves a request. */
+    public Optional<UUID> selectedAccount() {
+        return Optional.ofNullable(selectedId);
+    }
+
+    private Optional<Profile> selectedProfile() {
+        return profiles().stream().filter(Profile::selected).findFirst();
+    }
+
+    /** No remaining percentage is inferred from a plan or rate-limit error. */
+    public String usageHint() {
+        return selectedProfile().map(Profile::usageHint).orElse("剩余比例未知");
+    }
+
+    /** True only when this registration has received an explicit plan limit. */
+    public boolean usageLimited() {
+        return selectedProfile().map(Profile::usageLimited).orElse(false);
+    }
+
+    private ChatGptAccounts roster() throws Notice {
+        if (accounts == null || closed) {
+            throw new Notice("请先打开 ChatGPT 账号管理。");
+        }
+        return accounts;
+    }
+
+    /** Creates a new registration, without opening a browser or selecting it. */
+    public synchronized UUID addAccount(String alias) throws IOException {
+        return edit(list -> list.add(alias));
+    }
+
+    /** Changes only the local alias, leaving task ownership intact. */
+    public synchronized void renameAccount(UUID id, String alias) throws IOException {
+        edit(list -> { list.rename(id, alias); return null; });
+    }
+
+    /** Changes priority without switching the active account. Positions start at zero. */
+    public synchronized void moveAccount(UUID id, int position) throws IOException {
+        edit(list -> { list.move(id, position); return null; });
+    }
+
+    @FunctionalInterface
+    private interface Edit<T> {
+        T apply(ChatGptAccounts list) throws IOException;
+    }
+
+    private <T> T edit(Edit<T> change) throws IOException {
+        ChatGptAccounts list = roster();
+        try {
+            return change.apply(list);
+        } catch (IOException | RuntimeException error) {
+            throw new Notice("未保存账号列表，请核对账号、位置和唯一的单行别名。");
+        }
     }
 
     /** Whether an identity has been verified for the current session. */
     public boolean signedIn() {
-        return !closed && service.account().isPresent();
+        return !closed && service.apply(selectedId).account().isPresent();
     }
 
     /** Whether this session has separately authorized plan usage. */
     public boolean planEnabled() {
-        return !closed && service.account().map(ChatGptAuth.Account::planEnabled).orElse(false);
+        return !closed && service.apply(selectedId).account().map(ChatGptAuth.Account::planEnabled).orElse(false);
     }
 
     /** Selected slug, or the preference label before a compatible default is available. */
@@ -93,39 +178,121 @@ public final class Advisor implements AutoCloseable {
         return choice.effort();
     }
 
-    /** Opens the official login flow, fetching a catalog only if the plan is enabled. */
+    /** Single-registration login, also usable when a roster has only one account. */
     public void login() throws IOException, InterruptedException {
-        run(false, "ChatGPT 登录未完成，请检查浏览器授权和网络后重试。", () -> {
-            catalog = Catalog.EMPTY;
-            service.login();
-            return null;
-        });
+        if (accounts != null) {
+            List<Profile> profiles = profiles();
+            UUID id = selectedId;
+            if (id == null) {
+                if (profiles.size() > 1) {
+                    throw new Notice("请选择要登录的账号。");
+                }
+                id = profiles.isEmpty() ? addAccount("本机 ChatGPT 账号") : profiles.getFirst().id();
+            }
+            login(id);
+            if (service.apply(id).account().map(ChatGptAuth.Account::planEnabled).orElse(false)) {
+                selectAccount(id);
+            }
+            return;
+        }
+        signIn(null);
         if (planEnabled()) {
             refreshModels();
         }
     }
 
+    /** Opens the browser for this registration only. Call selectAccount separately to activate it. */
+    public void login(UUID id) throws IOException, InterruptedException {
+        roster();
+        signIn(Objects.requireNonNull(id));
+    }
+
+    private void signIn(UUID id) throws IOException, InterruptedException {
+        run(id, false, "ChatGPT 登录未完成，请检查浏览器授权和网络后重试。", () -> {
+            if (Objects.equals(id, selectedId)) {
+                catalog = Catalog.EMPTY;
+            }
+            service.apply(id).login();
+            return null;
+        });
+    }
+
+    /** Explicitly activate a verified plan. A stopped plan stays stopped until the user checks usage. */
+    public void selectAccount(UUID id) throws IOException, InterruptedException {
+        activate(id, false);
+    }
+
+    /** Call only after the player confirms that this selected account's usage is available again. */
+    public void resumeAfterUsageCheck(UUID id) throws IOException, InterruptedException {
+        activate(id, true);
+    }
+
+    private void activate(UUID id, boolean resume) throws IOException, InterruptedException {
+        ChatGptAccounts list = roster();
+        run(id, false, "请确认原账号已登录并启用方案，再检查网络与模型目录。", () -> {
+            synchronized (this) {
+                checkActive();
+                if (resume) {
+                    list.resumeAfterUsageCheck(id);
+                } else {
+                    list.select(id);
+                }
+                catalog = Catalog.EMPTY;
+                if (!id.equals(selectedId)) {
+                    choice = LATEST;
+                }
+                selectedId = id;
+            }
+            if (!usageLimited()) {
+                fetchModels(id);
+            }
+            return null;
+        });
+    }
+
     /** Cancels outstanding turns. False means remote revocation was not confirmed. */
     public synchronized boolean logout() {
+        UUID previous = selectedId;
         active.forEach(Thread::interrupt);
         active.clear();
+        switching = null;
         List.copyOf(agents).forEach(ResearchAgent::close);
         catalog = Catalog.EMPTY;
         choice = LATEST;
-        return service.logout();
+        selectedId = null;
+        return service.apply(previous).logout();
+    }
+
+    /** Signs out only this registration. Other registrations and their tasks stay untouched. */
+    public synchronized boolean logout(UUID id) throws IOException {
+        ChatGptAccounts list = roster();
+        if (id != null && id.equals(selectedId)) {
+            return logout();
+        }
+        try {
+            return list.logout(id);
+        } catch (RuntimeException error) {
+            throw new Notice("暂时无法退出此账号，请检查登录状态。");
+        }
     }
 
     /** Fetches visible models in server order. A failed refresh leaves no usable cache. */
     public List<Model> refreshModels() throws IOException, InterruptedException {
-        return run(true, "未取得模型目录，请检查网络和方案授权后刷新。", () -> {
+        UUID owner = selectedId;
+        return run(owner, true, "未取得模型目录，请检查网络和方案授权后刷新。", () -> fetchModels(owner));
+    }
+
+    private List<Model> fetchModels(UUID owner) throws IOException, InterruptedException {
+        synchronized (this) {
+            checkActive();
             catalog = Catalog.EMPTY;
-            List<Model> fresh = List.copyOf(service.models());
-            synchronized (this) {
-                checkActive();
-                catalog = Catalog.of(fresh);
-            }
-            return fresh;
-        });
+        }
+        List<Model> fresh = List.copyOf(service.apply(owner).models());
+        synchronized (this) {
+            checkActive();
+            catalog = Catalog.of(fresh);
+        }
+        return fresh;
     }
 
     /** Current immutable catalog, without a network request. */
@@ -165,13 +332,25 @@ public final class Advisor implements AutoCloseable {
      * and an app-owned state directory private to this registration. Persist the request ID before
      * dispatch and reuse that ID for duplicate checks. Close the handle when the task ends.
      */
-    public synchronized ResearchAgent codex(Path executable, Path stateRoot, UUID requestId) throws IOException {
-        if (!planEnabled() || !(service instanceof AdvisorService.Direct direct)) {
-            throw new IOException("请先登录并授权使用 ChatGPT 方案。");
-        }
+    public ResearchAgent codex(Path executable, Path stateRoot, UUID requestId) throws IOException {
+        return codex(selectedId, executable, stateRoot, requestId);
+    }
+
+    /** Binds the approved task to its registration, including a dedicated Codex home. */
+    public synchronized ResearchAgent codex(UUID owner, Path executable, Path stateRoot, UUID requestId)
+            throws IOException {
+        requirePlan(owner);
         Choice selected = resolveChoice();
-        var agent = new ResearchAgent(direct.auth(), executable, stateRoot, requestId, rules, selected.slug(),
-                selected.effort(), this::release);
+        ResearchAgent agent;
+        if (accounts != null) {
+            agent = new ResearchAgent(accounts, owner, executable, stateRoot.resolve(owner.toString()), requestId,
+                    rules, selected.slug(), selected.effort(), this::release);
+        } else if (service.apply(null) instanceof AdvisorService.Direct direct) {
+            agent = new ResearchAgent(direct.auth(), executable, stateRoot, requestId, rules, selected.slug(),
+                    selected.effort(), this::release);
+        } else {
+            throw new Notice("此连接不支持 Codex。");
+        }
         agents.add(agent);
         return agent;
     }
@@ -182,28 +361,44 @@ public final class Advisor implements AutoCloseable {
 
     /** One isolated conversation turn, with no tools, rules, history or local document access. */
     public String chat(String playerText, Consumer<String> delta) throws IOException, InterruptedException {
-        return turn(-1, playerText, delta);
+        return chat(selectedId, playerText, delta);
+    }
+
+    /** Sends only if the originally approved registration is still selected. */
+    public String chat(UUID owner, String playerText, Consumer<String> delta) throws IOException, InterruptedException {
+        return turn(owner, -1, playerText, delta);
     }
 
     /** Returns only the topic-pool response body after a completed search, for local validation. */
     public String draw(String topicPoolRequest, Consumer<String> delta) throws IOException, InterruptedException {
-        return turn(0, topicPoolRequest, delta);
+        return draw(selectedId, topicPoolRequest, delta);
+    }
+
+    /** Draws only under the account that the player selected for this batch. */
+    public String draw(UUID owner, String topicPoolRequest, Consumer<String> delta) throws IOException, InterruptedException {
+        return turn(owner, 0, topicPoolRequest, delta);
     }
 
     /** One coordinator proposal for steps 1–7, with a local provenance header. Only step 1 searches. */
     public String research(int step, String questionAndApprovedDraft, Consumer<String> delta)
             throws IOException, InterruptedException {
+        return research(selectedId, step, questionAndApprovedDraft, delta);
+    }
+
+    /** Rechecks the approved owner before transmitting any manuscript text. */
+    public String research(UUID owner, int step, String questionAndApprovedDraft, Consumer<String> delta)
+            throws IOException, InterruptedException {
         if (step < 1 || step > 7) {
             throw new IllegalArgumentException("论文研究步骤应为 1 至 7。");
         }
-        return turn(step, questionAndApprovedDraft, delta);
+        return turn(owner, step, questionAndApprovedDraft, delta);
     }
 
-    private String turn(int step, String input, Consumer<String> delta) throws IOException, InterruptedException {
+    private String turn(UUID owner, int step, String input, Consumer<String> delta) throws IOException, InterruptedException {
         if (input == null || input.isBlank() || delta == null) {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
-        return run(true, "请求未完成，请检查网络和方案授权后重试。", () -> {
+        return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () -> {
             Choice selected = resolveChoice();
             String instructions = CHAT;
             String header = "";
@@ -218,7 +413,7 @@ public final class Advisor implements AutoCloseable {
                 }
             }
             checkActive();
-            return header + service.reply(selected.slug(), selected.effort(), instructions, input, search, text -> {
+            return header + service.apply(owner).reply(selected.slug(), selected.effort(), instructions, input, search, text -> {
                 if (stillActive()) {
                     delta.accept(text);
                 }
@@ -241,13 +436,33 @@ public final class Advisor implements AutoCloseable {
         }
     }
 
-    private <T> T run(boolean needsPlan, String fallback, Work<T> work) throws IOException, InterruptedException {
+    private void requirePlan(UUID owner) throws Notice {
+        if (switching != null) {
+            throw new Notice("请等待账号操作结束。");
+        }
+        if (!Objects.equals(owner, selectedId)) {
+            throw new Notice("任务绑定的账号与当前选择不一致，未发送资料。");
+        }
+        if (!planEnabled()) {
+            throw new Notice("请先登录并授权使用 ChatGPT 方案。");
+        }
+        if (usageLimited()) {
+            throw new Notice(usageHint());
+        }
+    }
+
+    private <T> T run(UUID owner, boolean needsPlan, String fallback, Work<T> work)
+            throws IOException, InterruptedException {
         synchronized (this) {
             if (closed) {
-                throw new IOException("研究室连接已关闭。");
+                throw new Notice("研究室连接已关闭。");
             }
-            if (needsPlan && !planEnabled()) {
-                throw new IOException("请先登录并授权使用 ChatGPT 方案。");
+            if (needsPlan) {
+                requirePlan(owner);
+            } else if (!active.isEmpty() || !agents.isEmpty()) {
+                throw new Notice("请先结束当前请求和 Codex 研究，再操作账号。");
+            } else {
+                switching = Thread.currentThread();
             }
             if (!active.add(Thread.currentThread())) {
                 throw new IOException("请等待当前请求结束。");
@@ -261,18 +476,29 @@ public final class Advisor implements AutoCloseable {
         } catch (Notice safe) {
             throw safe;
         } catch (Failure failure) {
-            throw new IOException(diagnostic(failure));
+            if (accounts != null && failure.kind() == ResponsesClient.Kind.USAGE_LIMIT) {
+                try {
+                    accounts.markUsageLimited(owner);
+                } catch (IOException error) {
+                    throw new Notice("此账号已达用量上限，已暂停请求。暂停状态未写入本机档案。");
+                }
+            }
+            throw new Notice(diagnostic(failure));
         } catch (IOException | RuntimeException error) {
             checkActive();
-            throw new IOException(fallback);
+            throw new Notice(fallback);
         } finally {
             synchronized (this) {
                 active.remove(Thread.currentThread());
+                if (switching == Thread.currentThread()) {
+                    switching = null;
+                }
             }
         }
     }
 
-    private static final class Notice extends IOException {
+    /** A vetted diagnostic suitable for the in-game status line. */
+    public static final class Notice extends IOException {
         private static final long serialVersionUID = 1L;
         Notice(String text) { super(text); }
     }
@@ -298,8 +524,19 @@ public final class Advisor implements AutoCloseable {
     @Override public synchronized void close() {
         if (!closed) {
             closed = true;
-            logout();
-            service.close();
+            UUID previous = selectedId;
+            try {
+                logout();
+                if (accounts != null) {
+                    for (Profile profile : accounts.profiles()) {
+                        if (!profile.id().equals(previous)) {
+                            accounts.logout(profile.id());
+                        }
+                    }
+                }
+            } finally {
+                service.apply(null).close();
+            }
         }
     }
 }
