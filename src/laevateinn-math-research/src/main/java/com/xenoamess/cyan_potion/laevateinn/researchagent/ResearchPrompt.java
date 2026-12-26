@@ -21,10 +21,21 @@ public record ResearchPrompt(String instructions, String header) {
             根据第 0 步量表和本批约束提出可追查的候选题。按证据评分，缺证据保留缺项，切勿凑数。
             将资料和依据填入请求指定的字段。只输出请求约定的一个 JSON 对象，不加代码围栏、前言或后记。
             """;
+    private static final String DRAFT = """
+            只有能交付完整英文草稿时，才附上供玩家逐字审阅、手动采纳的纯文本全文，最多一组。
+            若核心问题已被前作解决、没有结果或只有提纲、局部改动，请如实说明并省略整组标记，不编造内容。
+            起止标记各独占一行。起始标记的下一行只写英文标题，再下一行开始写完整英文正文，可分多段。
+            将下列两行英文提示替换为实际稿件，保留公式与文献原题。不要添加代码围栏、占位符或修改指令。
+            <<<DRAFT>>>
+            English title
+            Complete English manuscript
+            <<<END_DRAFT>>>
+            中文研究报告、修订说明、风险和待核事项均写在标记之外。不得冒充工具操作或声称草稿已保存、采纳或通过验收。
+            """;
     private static final List<String> TASKS = List.of(DRAW,
-            "开题写稿。先核查最强前作，发现核心问题已解决就停下并列出对照。否则给出可检查的论证和英文拟稿。",
+            "开题写稿。先核查最强前作，发现核心问题已解决就停下并列出对照。否则给出可检查的论证，依据充分时附英文初稿。",
             "选刊。比较冲刺、主投和备选的适配度、费用、AI 政策、名额及冷却期，缺少可靠依据就不估算录用率。",
-            "迭代优化。围绕主线找最重要的缺口，提出可核对的修订和停止条件。",
+            "迭代优化。围绕主线找最重要的缺口，提出可核对的修订和停止条件。能完整修订时附英文修订全文。",
             "本机形式化。对齐命题和依赖，给出 Lean 方案及待重放、待审计的项目。",
             "反复审计。逐条按量表提出审阅意见、证据位置与复验方法，仅作自查。",
             "引用核验。只做协调者的初核与修订建议，逐处核对来源、定位及前提，列出待独立盲核项。",
@@ -43,7 +54,8 @@ public record ResearchPrompt(String instructions, String header) {
         }
         String source = "math_research_public · 第 " + step + " 步 · SHA-256 " + snapshot.digest();
         String instructions = READ_ONLY + (search ? SEARCH : "本轮不能联网，未能核对的来源和时效性标为待核。\n")
-                + TASKS.get(step) + "\n规范来源 " + source + "\n" + snapshot.text();
+                + TASKS.get(step) + "\n" + (step == 1 || step == 3 ? DRAFT : "")
+                + "规范来源 " + source + "\n" + snapshot.text();
         String header = step == 0 ? "" : "待复核提案 · " + source + "\n\n";
         return new ResearchPrompt(instructions, header);
     }
