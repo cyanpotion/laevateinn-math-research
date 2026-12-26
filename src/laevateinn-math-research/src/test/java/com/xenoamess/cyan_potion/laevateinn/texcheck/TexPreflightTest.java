@@ -1,0 +1,169 @@
+package com.xenoamess.cyan_potion.laevateinn.texcheck;
+
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Issue;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Report;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+import static com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Kind.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TexPreflightTest {
+    private static String article(String body) {
+        return "\\documentclass[11pt]{article}\r\n\\begin{document}\r\n" + body + "\r\n\\end{document}\r\n";
+    }
+
+    @Test
+    void readsTheApprovedSnapshotOnlyAndResolvesForwardCrossFileReferences() {
+        var files = Map.of(
+                "manuscript/main.tex", article("""
+                        \\Cref{thm:main, eq:first}, \\eqref{eq:first}, \\ref*{thm:main}
+                        \\input{sections/introduction}
+                        \\includegraphics[width=0.9\\linewidth]{fig/counts}
+                        \\include{appendix}
+                        \\cite{separatelyAudited}
+                        """),
+                "manuscript/sections/introduction.tex", "\\begin{theorem}\\label{thm:main}Claim.\\end{theorem}\\input proof",
+                "manuscript/proof.tex", "\\begin{equation}\\label{eq:first}a=b\\end{equation}",
+                "manuscript/appendix.tex", "\\Crefrange{thm:main}{eq:first}",
+                "private.tex", "\\openout");
+        Report report = TexPreflight.inspect("manuscript/main.tex", files, Set.of("manuscript/fig/counts.pdf"));
+        assertTrue(report.issues().isEmpty(), report::summary);
+        assertEquals(List.of("manuscript/main.tex", "manuscript/sections/introduction.tex",
+                "manuscript/proof.tex", "manuscript/appendix.tex"), report.inspected());
+        assertTrue(report.summary().contains("不能证明"));
+        assertThrows(UnsupportedOperationException.class, () -> report.inspected().clear());
+        assertThrows(UnsupportedOperationException.class, () -> report.issues().clear());
+    }
+
+    @Test
+    void noInspectionOfFilesMissingFromExplicitMap() {
+        var report = TexPreflight.inspect(article("\\input{main-missing}\n\\includegraphics{absent.pdf}"));
+        assertEquals(List.of(MISSING_FILE, MISSING_FILE), report.issues().stream().map(Issue::kind).toList());
+        assertEquals(List.of(3, 4), report.issues().stream().map(Issue::line).toList());
+        assertEquals(List.of("main.tex"), report.inspected());
+        assertEquals(MISSING_FILE, TexPreflight.inspect("main.tex", Map.of(), Set.of()).issues().getFirst().kind());
+    }
+
+    @Test
+    void rejectsTraversalAndAbsolutePathsEvenWhenAnEntryIsSupplied() {
+        for (String name : List.of("../secret", "/secret", "C:/test", "asset/../test", ".git/secret",
+                "tex/.. /test", "tex//test", "~/secret", "paper.tex:other", "//server/secret")) {
+            var file = "main.tex";
+            var report = TexPreflight.inspect(file, Map.of(file, article("\\input{" + name + "}"),
+                    name + ".tex", "\\openout"), Set.of());
+            assertEquals(List.of(file), report.inspected());
+            assertEquals(INVALID_PATH, report.issues().getFirst().kind(), name);
+            assertFalse(report.summary().contains(name));
+        }
+        assertEquals(INVALID_PATH, TexPreflight.inspect("C:\\test.tex", Map.of(), Set.of()).issues().getFirst().kind());
+        assertEquals(UNSUPPORTED, TexPreflight.inspect(article("\\include{\\generated}")).issues().getFirst().kind());
+    }
+
+    @Test
+    void reportsLiteralExternalActionsWithoutExposingArguments() {
+        var report = TexPreflight.inspect(article("""
+                \\immediate\\write18{PRIVATE-TEXT}
+                \\directlua{PRIVATE-TEXT}
+                \\input "|PRIVATE-TEXT"
+                \\begin{filecontents}{PRIVATE-TEXT}
+                \\end{filecontents}
+                \\ShellEscape{PRIVATE-TEXT}
+                \\openout1=PRIVATE-TEXT
+                \\newcommand{\\example}{\\special{PRIVATE-TEXT}}
+                """));
+        assertEquals(List.of(3, 4, 5, 6, 8, 9, 10), report.issues().stream().map(Issue::line).toList());
+        assertTrue(report.issues().stream().allMatch(i -> i.kind() == EXTERNAL_ACTION));
+        assertFalse(report.toString().contains("PRIVATE-TEXT"));
+        assertFalse(report.summary().contains("PRIVATE-TEXT"));
+    }
+
+    @Test
+    void literalTextCommentsAndEscapesDoNotBecomeCommands() {
+        var report = TexPreflight.inspect(article("""
+                \\textbackslash{}input\\{missing\\} cost \\$4 and 10\\% \\& \\#
+                \\\\% \\ShellEscape{never}
+                \\verb+\\write18{never}+ \\verb*|\\label{unused}|
+                \\begin{verbatim}
+                % Anything here, even unmatched { and \\input{private}.
+                \\end{verbatim}
+                \\(x \\in \\{0, 1\\}\\) and $x = 1$.
+                \\[x^2=1\\]
+                """));
+        assertTrue(report.issues().isEmpty(), report::summary);
+    }
+
+    @Test
+    void duplicateAndMissingLabelsReportTheRightFileAndLine() {
+        var report = TexPreflight.inspect("main.tex", Map.of(
+                "main.tex", article("10\\%\\label{eq:x}\n\\input% read next\n{part}\n\\ref{ok}"),
+                "part.tex", "% comment\r\\label{ok}\r\n\\label{eq:x}\n\\Cref{eq:x,eq:no}"), Set.of());
+        assertEquals(List.of(DUPLICATE_LABEL, UNKNOWN_LABEL), report.issues().stream().map(Issue::kind).toList());
+        assertTrue(report.issues().stream().allMatch(i -> i.file().equals("part.tex")));
+        assertEquals(List.of(3, 4), report.issues().stream().map(Issue::line).toList());
+        assertTrue(report.summary().contains("main.tex 第 3 行"));
+        assertTrue(report.summary().contains("part.tex 第 4 行"));
+    }
+
+    @Test
+    void nestedIncludeCyclesDoNotHideTheNextProblem() {
+        var report = TexPreflight.inspect("main.tex", Map.of(
+                "main.tex", article("\\input{x}\n\\ref{missing}"),
+                "x.tex", "\\input{./main.tex}"), Set.of());
+        assertEquals(List.of(INCLUDE_CYCLE, UNKNOWN_LABEL), report.issues().stream().map(Issue::kind).toList());
+        assertEquals("x.tex", report.issues().getFirst().file());
+        assertEquals(4, report.issues().getLast().line());
+    }
+
+    @Test
+    void multipleInclusionsReallyRepeatTheSameLabel() {
+        var report = TexPreflight.inspect("main.tex", Map.of(
+                "main.tex", article("\\input{x}\\input{x}"),
+                "x.tex", "\\label{repeated}"), Set.of());
+        assertEquals(List.of(DUPLICATE_LABEL), report.issues().stream().map(Issue::kind).toList());
+    }
+
+    @Test
+    void unsupportedOrMalformedArgumentsCannotHideNestedCommands() {
+        var report = TexPreflight.inspect(article("\\label{\\write18{hidden}}\\includegraphics[\\directlua{}]{test}"));
+        assertEquals(List.of(UNSUPPORTED, EXTERNAL_ACTION, UNSUPPORTED, EXTERNAL_ACTION),
+                report.issues().stream().map(Issue::kind).toList());
+    }
+
+    @Test
+    void detectsUnbalancedStructureWithSourcePositions() {
+        for (String bad : List.of("\\begin{proof}", "\\end{figure}", "\\section{Open", "}", "$open",
+                "\\[x\\)", "\\verb!broken", "\\begin{verbatim}", "\\documentclass{book}")) {
+            var report = TexPreflight.inspect(article(bad));
+            assertTrue(report.issues().stream().anyMatch(i -> i.kind() == STRUCTURE && i.line() == 3), report::summary);
+        }
+        var fragment = TexPreflight.inspect("not a document");
+        assertTrue(fragment.issues().stream().allMatch(i -> i.kind() == STRUCTURE));
+        assertEquals(2, fragment.issues().size());
+    }
+
+    @Test
+    void missingEndPointsToTheBeginningOfTheEnvironment() {
+        var report = TexPreflight.inspect("\\documentclass{article}\n\n\\begin{document}\nBody.");
+        assertEquals(1, report.issues().size());
+        assertEquals(3, report.issues().getFirst().line());
+    }
+
+    @Test
+    void overlongUnbracedFileNameDoesNotTriggerAResourceLookup() {
+        var report = TexPreflight.inspect(article("\\input " + "./".repeat(50_000) + "section"));
+        assertEquals(INVALID_PATH, report.issues().getFirst().kind());
+        assertEquals(List.of("main.tex"), report.inspected());
+    }
+
+    @Test
+    void inspectionIsBoundedAndAlwaysReportsTruncation() {
+        for (String source : List.of("{".repeat(2000), "\\write18".repeat(2000), "x".repeat(4 * 1024 * 1024 + 1))) {
+            var report = TexPreflight.inspect(source);
+            assertEquals(LIMIT, report.issues().getLast().kind());
+            assertTrue(report.issues().size() <= 201);
+        }
+    }
+}
