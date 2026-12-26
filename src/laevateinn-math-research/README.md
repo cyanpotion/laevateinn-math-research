@@ -14,8 +14,8 @@
 | 预先填写自己的 Zenodo API Key，选好论文版本后一键公开预印本 | [Zenodo 发布](docs/zenodo.md) |
 | 玩家自己的英文署名、Title、机构、通信地址、ORCID 与匿名稿 | [身份卡与署名](docs/identity.md) |
 | 博士的 Live2D 互动、主动陪伴、本地语音、长期记忆与成就陈设 | [博士和研究室](docs/companion.md) |
-| 订阅、分阶段模型与推理强度、并行研究和托盘 | [订阅接入与智能体](docs/client.md) |
-| 十连、三十连、一百连，手录琉璃卡和旧题复用 | [选题抽卡与思维池](docs/thought-pool.md) |
+| 订阅、多账号拖拽排序、用量恢复、分阶段模型与推理强度、并行研究和托盘 | [订阅接入与智能体](docs/client.md) |
+| 十连、三十连、一百连，手录琉璃卡、旧题复用与批量开题队列 | [选题抽卡与思维池](docs/thought-pool.md) |
 | 每步做什么、何时继续、何时由玩家决定 | [从抽到题目到论文上架](docs/workflow.md) |
 | 怎样随本机 `math_research` 更新规则、量表和工具 | [动态读取研究规范](docs/rules.md) |
 | 论文结论、引用和证明如何追溯与复核 | [研究能力与证据](docs/research.md) |
