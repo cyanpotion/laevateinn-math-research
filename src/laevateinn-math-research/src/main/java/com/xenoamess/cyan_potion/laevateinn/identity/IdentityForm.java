@@ -6,7 +6,6 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.regex.Pattern;
 
 final class IdentityForm {
@@ -49,22 +48,24 @@ final class IdentityForm {
             }
         }
         String mail = values.getOrDefault("邮箱", "");
-        if (!mail.isEmpty()) {
-            if (mail.length() > 254 || !MAILBOX.matcher(mail).matches()
-                    || mail.startsWith(".") || mail.contains(".@") || mail.contains("..")) {
-                throw new IOException("请核对邮箱格式");
-            }
-            for (String label : mail.substring(mail.indexOf('@') + 1).split("\\.")) {
-                if (label.length() > 63 || label.startsWith("-") || label.endsWith("-")) {
-                    throw new IOException("请核对邮箱域名");
-                }
-            }
-        }
+        if (!mail.isEmpty()) checkMailbox(mail);
         if (!values.getOrDefault("ORCID", "").isEmpty()) {
             values.put("ORCID", orcid(values.get("ORCID")));
         }
         FIELDS.forEach(key -> values.putIfAbsent(key, ""));
         return values;
+    }
+
+    private static void checkMailbox(String mail) throws IOException {
+        if (mail.length() > 254 || !MAILBOX.matcher(mail).matches()
+                || mail.startsWith(".") || mail.contains(".@") || mail.contains("..")) {
+            throw new IOException("请核对邮箱格式");
+        }
+        for (String label : mail.substring(mail.indexOf('@') + 1).split("\\.")) {
+            if (label.length() > 63 || label.startsWith("-") || label.endsWith("-")) {
+                throw new IOException("请核对邮箱域名");
+            }
+        }
     }
 
     // ISO 7064 MOD 11-2. Only the syntax and check digit are verified locally.
@@ -158,16 +159,29 @@ final class IdentityForm {
 
     static void verifySelection(List<Map<String, String>> authors, Map<String, String> declarations) {
         if (!DECLARATIONS.containsAll(declarations.keySet()) || authors.isEmpty() && !declarations.isEmpty()
-                || declarations.values().stream().anyMatch(Objects::isNull)) {
+                || declarations.values().stream().anyMatch(IdentityForm::invalidValue)) {
             throw new IllegalArgumentException("请核对本篇声明");
         }
         for (var author : authors) {
-            if (author.values().stream().anyMatch(Objects::isNull) || author.getOrDefault("英文署名", "").isBlank()
+            if (author.values().stream().anyMatch(IdentityForm::invalidValue) || author.getOrDefault("英文署名", "").isBlank()
                     || !author.keySet().iterator().next().equals("英文署名")
                     || author.keySet().stream().skip(1).anyMatch(key -> !DISCLOSABLE.contains(key))) {
                 throw new IllegalArgumentException("请核对本篇署名");
             }
+            try {
+                if (author.containsKey("ORCID") && !orcid(author.get("ORCID")).equals(author.get("ORCID"))) {
+                    throw new IllegalArgumentException("署名标识格式有误");
+                }
+                if (author.containsKey("邮箱")) checkMailbox(author.get("邮箱"));
+            } catch (IOException invalid) {
+                throw new IllegalArgumentException("请核对本篇署名");
+            }
         }
+    }
+
+    private static boolean invalidValue(String value) {
+        return value == null || value.isBlank() || value.length() > 4096 || value.codePoints()
+                .anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE);
     }
 
     static String heading(String key) {

@@ -2,15 +2,20 @@ package com.xenoamess.cyan_potion.laevateinn.identity;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.type.LogicalType;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.UUID;
 
 import static java.util.stream.Collectors.joining;
 
@@ -20,7 +25,12 @@ public final class IdentityBook {
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+            .withCoercionConfig(LogicalType.Textual, c -> c
+                    .setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                    .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
+                    .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail))
             .build();
+    private static final String REVISION = "# 请保留卡片版本 ";
     private static final Snapshot ANONYMOUS = new Snapshot(List.of(), Map.of());
     private final PrivateFile file;
 
@@ -40,14 +50,23 @@ public final class IdentityBook {
         Book book = decode(file.read());
         String hint = book.cards.size() < 2 ? "" : "# 已存别名　" + String.join("、", book.cards.keySet())
                 + "\n# 切换卡片请清空表单，只填 切换=别名 并确认，然后重新打开。\n";
-        return hint + IdentityForm.template(book.cards.getOrDefault(book.current, Map.of()));
+        return hint + editable(book.cards.getOrDefault(book.current, Map.of()));
     }
 
     /** Retrieve another saved card by local alias. */
     public String template(String alias) throws IOException {
         var card = decode(file.read()).cards.get(alias);
         if (card == null) throw new IOException("找不到所选身份卡");
-        return IdentityForm.template(card);
+        return editable(card);
+    }
+
+    private static String editable(Map<String, String> card) {
+        String form = IdentityForm.template(card);
+        return form + revision(form) + "\n";
+    }
+
+    private static String revision(String form) {
+        return REVISION + UUID.nameUUIDFromBytes(form.getBytes(StandardCharsets.UTF_8));
     }
 
     /** Saved local display names, in creation order. */
@@ -66,9 +85,15 @@ public final class IdentityBook {
             if (select) {
                 if (!book.cards.containsKey(alias)) throw new IOException("找不到要切换的身份卡");
             } else {
-                if (!alias.equals(book.current) && book.cards.containsKey(alias)
-                        && !book.cards.get(alias).equals(values)) {
-                    throw new IOException("别名已使用，请先切换到这张卡再编辑");
+                var previous = book.cards.get(alias);
+                if (previous != null && !previous.equals(values)) {
+                    if (!alias.equals(book.current)) throw new IOException("别名已使用，请先切换到这张卡再编辑");
+                    // A concurrently added, different alias must still be saved.
+                    String expected = revision(IdentityForm.template(previous));
+                    if (input.lines().map(String::strip).filter(row -> row.startsWith(REVISION))
+                            .anyMatch(row -> !row.equals(expected))) {
+                        throw new IOException("这张身份卡已变更，请重新打开后核对");
+                    }
                 }
                 book.cards.put(alias, values);
             }

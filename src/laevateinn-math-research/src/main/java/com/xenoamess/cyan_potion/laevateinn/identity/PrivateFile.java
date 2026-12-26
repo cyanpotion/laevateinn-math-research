@@ -59,12 +59,13 @@ final class PrivateFile {
             if (!directory.getParent().toRealPath().equals(directory.getParent())) {
                 throw new IOException("请使用本地个人档案目录");
             }
-            if (Files.notExists(directory, NOFOLLOW_LINKS)) {
-                restrict(Files.createDirectory(directory), true);
-            }
-            checkDirectory();
-            try (var channel = FileChannel.open(directory.resolve("book.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
-                 var ignored = channel.lock()) {
+            // The first two writers may both see an empty profile. Lock before creating the private directory.
+            try (var channel = FileChannel.open(directory.resolveSibling("identity.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+                 var _ = channel.lock()) {
+                if (Files.notExists(directory, NOFOLLOW_LINKS)) {
+                    restrict(Files.createDirectory(directory), true);
+                }
+                checkDirectory();
                 byte[] bytes = edit.apply(read());
                 checkSize(bytes);
                 Path temp = Files.createTempFile(directory, "save-", ".tmp");
