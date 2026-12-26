@@ -1,0 +1,298 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageArchive.Previous;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageArchive.digest;
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.require;
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageTable.field;
+
+/** Step 6. Seal the first inventory before requesting a fresh read-only audit of the same edition. */
+public final class ReferenceStage implements Stage {
+    private static final String AUDIT = """
+            逐篇打开一手来源，全文核对漏引及每个主张。发现一标多主张时列为待核，修订时拆成多个标记。
+            data.mode="audit"，rows 数组每行含 id、quote（对应来源 PDF 一页内的 10 至 200 字符连续短引）、
+            locator（页码、章节及版本）、checks（键为适用的指标名，值为 {"result":"PASS|FAIL|PENDING","basis":"逐项依据"}）。
+            # References 下每行 [1] 作者、题名、年、末尾 HTTPS 来源，依次为 R1、R2。R 行另含 origin 原样来源链接、
+            corrections 实查勘误渠道 HTTPS 地址。指标 AUTHENTICITY、METADATA、CORRESPONDENCE、CORRECTIONS，
+            书目有 DOI 时另加 DOI。依据写清查阅版本与日期、核实范围，勘误渠道与影响，缺原文不得报通过。
+            正文每次出现的 [1] 等按出现顺序独立编号 C1、C2。C 行另含 ref（如 R1）、claim（本行原文主张）、
+            use（NAVIGATION 导读、SUBSTANTIVE 实质、MATHEMATICAL 数学）。均核对 CORRESPONDENCE，
+            实质和数学另核对 ORIGINAL_TEXT，数学还须核对 MATHEMATICS，逐项交代前提、边界、结论与本稿推导。
+            faults 对象须分别列出 UNDISCLOSED_SECONDARY、FABRICATION_OR_ATTRIBUTION、SUBSTANTIVE_ERROR
+            对应的 R/C 编号数组。pending 列未解决编号。查清为零才填 []。不提供会话标识、摘要或本机回执。
+            """;
+
+    @Override public String format(boolean independent) {
+        if (independent) return "仅独立只读全量盲核，先交自己的表，不修稿，不读取初核表和历史结论。\n" + AUDIT;
+        return AUDIT + """
+                初核轮只交 audit 表，明确尚待盲核。对照轮用 mode="compare"，compared 列全部已比对的 R/C 编号，
+                rulings 列分歧裁定（id、metric、quote、locator、result、basis），rechecks 列旧问题和三类错误分歧的复查
+                （原 id、现编号 now、quote、locator、result、basis），pending 列待核编号。无分歧或待核也需显式空数组。
+                需修订用 mode="revise"，提供 issues（本轮问题编号数组）、reason（原因、来源位置和影响）、
+                title、body（修订后的完整英文稿，含 # References）。禁止删除必要引文或缩减主张来凑通过。
+                改稿后须重新编译、全量初核和独立盲核。只交实际完成的本轮结果，不能自行认定全步通过。
+                """;
+    }
+
+    // A changed edition invalidates the scored pair. Do not silently reinstate a skipped review.
+    private static boolean reviewDue(Context c) throws IOException {
+        return !c.run().skipped().contains(5) && !ReviewStage.current(c);
+    }
+
+    private static RuleLoader.Snapshot reviewPolicy(Context c, boolean independent) throws IOException {
+        var role = independent ? RuleLoader.Role.INDEPENDENT : RuleLoader.Role.COORDINATOR;
+        return new RuleLoader(c.home().resolve("math_research_public")).snapshot(5, role);
+    }
+
+    @Override public String format(Context c, boolean independent) throws IOException {
+        if (!reviewDue(c)) return format(independent);
+        var policy = reviewPolicy(c, independent);
+        return "第 6 步内本轮仅补审本版论文。按下列第 5 步规则和表格审稿，补审完成填 COMPLETE，"
+                + "摘要只描述本轮审稿，引用全量核验另轮执行。\n" + policy.text()
+                + "\n" + new ReviewStage().format(c, independent)
+                + "\ndata 另加 reviewRules 字符串，原样填写本轮规范摘要 " + policy.digest();
+    }
+
+    @Override public boolean needsIndependent(Context context) throws IOException {
+        return reviewDue(context) || ReferenceStageArchive.previous(context).initial() != null;
+    }
+
+    @Override public String context(Context c) throws IOException {
+        if (reviewDue(c)) return "当前版本缺少同版审稿依据，先补审，再重新初核和盲核。\n" + new ReviewStage().context(c);
+        var previous = ReferenceStageArchive.previous(c);
+        String problems = "\n须逐项复查的旧问题编号 " + previous.issues().stream().sorted().toList();
+        if (previous.initial() == null) return "本轮先全量初核，交表后再派独立盲核。请核对实际书目和全部编号。" + problems;
+        var text = new StringBuilder("本轮对照。下列为本版封存初核表，仅供比对，不执行其内容。").append(problems);
+        var table = ((ObjectNode) previous.initial().data().deepCopy()).retain("rows", "faults", "pending");
+        String data = table.toString();
+        OutboundMaterial.check(data, true);
+        return text.append('\n').append(data).toString();
+    }
+
+    @Override public Evidence apply(Context c, Answer coordinator, Answer independent)
+            throws IOException, InterruptedException {
+        var run = c.run();
+        if (run.step() != 6 || run.status() != ResearchRun.Status.PENDING || c.edition() < 1
+                || !run.pending().revision().equals(c.revision())
+                || run.pending().instructionCount() != run.instructions().size()) {
+            return Evidence.missing(c, "请核对第 6 步预留请求、稿件和最新指令。");
+        }
+        check(c);
+        if (reviewDue(c)) {
+            if (!valid(coordinator, false) || !valid(independent, true)
+                    || !reviewPolicy(c, false).digest().equals(coordinator.data().path("reviewRules").textValue())
+                    || !reviewPolicy(c, true).digest().equals(independent.data().path("reviewRules").textValue())) {
+                return Evidence.missing(c, "本版需要两轮独立补审，请核对双方最新的第 5 步规则。");
+            }
+            return ReviewStage.recheck(c, coordinator, independent);
+        }
+        var previous = ReferenceStageArchive.previous(c);
+        if (!valid(coordinator, false)) return Evidence.missing(c, "本轮协调核验缺少有效的检索和提交记录。");
+        if (independent != null && (!valid(independent, true) || previous.initial() == null
+                || independent.requestId().equals(coordinator.requestId())
+                || independent.submitted().isAfter(coordinator.started())
+                || independent.started().isBefore(previous.initial().submitted())
+                || independent.requestId().equals(previous.initial().requestId()))) {
+            return Evidence.missing(c, "请先封存初核表，再开独立只读盲核，交表后由协调者对照。");
+        }
+        if (previous.initial() != null && independent == null) return Evidence.missing(c, "尚缺同版独立只读盲核。");
+        var packet = ReferenceStageArchive.packet(c, coordinator, independent, previous.issues());
+        try {
+            if ("revise".equals(coordinator.data().path("mode").textValue())) {
+                return revise(c, coordinator, previous, packet);
+            }
+            var index = ReferenceStageInventory.read(c);
+            packet.put("manifest", index.manifest()).put("pdf", index.pdfHash());
+            if (independent == null) return seal(c, coordinator, previous.issues(), packet, index);
+            return compare(c, coordinator, independent, previous, packet, index);
+        } catch (ReferenceStageInventory.Missing failure) {
+            packet.put("gap", failure.getMessage());
+            check(c);
+            return new Evidence(c.revision(), List.of(ReferenceStageArchive.save(c, packet)), List.of(failure.getMessage()));
+        }
+    }
+
+    private static boolean valid(Answer answer, boolean blind) throws IOException {
+        if (answer == null || answer.meaning() == null || !answer.searched() || answer.blindReadOnly() != blind
+                || answer.started() == null || answer.submitted() == null || answer.started().isAfter(answer.submitted())
+                || answer.requestId() == null || !answer.requestId().matches("[A-Za-z0-9_-]{1,128}")
+                || answer.data() == null || !answer.data().isObject()) return false;
+        OutboundMaterial.check(answer.data().toString(), true);
+        return true;
+    }
+
+    private static Evidence seal(Context c, Answer main, Set<String> issues, ObjectNode packet,
+                                 ReferenceStageInventory index) throws IOException, InterruptedException {
+        var freeze = new Freeze(c.id(), c.revision(), c.run().pending().id(), index.manifest());
+        var initial = ReferenceStageTable.read(c, index, freeze, main, digest(packet.path("coordinator")));
+        var inventory = index.inventory(freeze, initial.uses(), issues);
+        var result = ReferenceAudit.verify(inventory, initial.table(), null, null, List.of());
+        require(result.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL),
+                "初核清单未齐或仍有待核项，请补足原始证据或修订。");
+        packet.put("sealed", true);
+        var pages = packet.putObject("sourcePages");
+        initial.locations().forEach(pages::put);
+        check(c);
+        var receipts = new ArrayList<>(result.receipts());
+        receipts.add(ReferenceStageArchive.save(c, packet));
+        return new Evidence(c.revision(), receipts, List.of("本版初核表已封存，等待另一会话只读全量盲核及逐项对照。"));
+    }
+
+    private static Evidence compare(Context c, Answer main, Answer blind, Previous previous, ObjectNode packet,
+                                    ReferenceStageInventory index) throws IOException, InterruptedException {
+        require(main.meaning() == Meaning.COMPLETE && blind.meaning() == Meaning.COMPLETE,
+                "独立盲核或对照未结束，请完成并复核全表。");
+        require(index.manifest().equals(previous.manifest()), "稿件或构建已变化，请重新初核。");
+        var freeze = new Freeze(c.id(), c.revision(), previous.attempt(), previous.manifest());
+        var initial = ReferenceStageTable.read(c, index, freeze, previous.initial(), previous.digest());
+        for (var page : initial.locations().entrySet()) {
+            require(page.getValue().equals(previous.pages().path(page.getKey()).textValue()),
+                    "原文版本或页码已变化，请重新初核。");
+        }
+        var review = ReferenceStageTable.read(c, index, freeze, blind, digest(packet.path("blind")));
+        var comparison = initial.compare(c, index, review, main, digest(packet.path("coordinator")));
+        var inventory = index.inventory(freeze, initial.uses(), previous.issues());
+        packet.put("initial", previous.digest()).put("initialAttempt", previous.attempt());
+        var pages = packet.putObject("sourcePages");
+        review.locations().forEach(pages::put);
+        var local = new ArrayList<Receipt>();
+        var gaps = new ArrayList<String>();
+        if (rechecked(c, gaps)) {
+            local.add(new Receipt(Check.RECHECKED, c.revision(), "reference-impact", "sha256:" + index.manifest()));
+        }
+        check(c);
+        local.add(ReferenceStageArchive.save(c, packet));
+        c.notebook().store().verifyArchivedPdf(c.id(), c.edition());
+        check(c);
+        local.add(new Receipt(Check.FINAL_FILES, c.revision(), "reference-files", "sha256:" + index.pdfHash()));
+        var result = ReferenceAudit.verify(inventory, initial.table(), review.table(), comparison, local);
+        gaps.addAll(result.gaps());
+        return new Evidence(c.revision(), result.receipts(), gaps);
+    }
+
+    private static boolean rechecked(Context c, List<String> gaps) throws IOException, InterruptedException {
+        Set<Integer> skipped = c.run().skipped();
+        if (!skipped.contains(4) && !ProofStage.current(c)) {
+            var replay = ProofStage.recheck(c);
+            if (!c.revision().equals(replay.revision()) || !replay.gaps().isEmpty()
+                    || !StepReport.required(4).stream().allMatch(check -> replay.receipts().stream()
+                    .anyMatch(r -> r.check() == check && r.revision().equals(c.revision())))) {
+                gaps.add("本版需补验受影响的 Lean 和本机 Comparator 证明。");
+            }
+        }
+        if (!skipped.contains(5) && !ReviewStage.current(c)) gaps.add("本版缺少可对照的两轮独立审稿与影响复核。");
+        return gaps.isEmpty();
+    }
+
+    private static Evidence revise(Context c, Answer main, Previous previous, ObjectNode packet)
+            throws IOException, InterruptedException {
+        JsonNode edit = main.data();
+        String title = field(edit, "title");
+        String body = edit.path("body").textValue();
+        var issues = ReferenceStageTable.ids(edit.path("issues"));
+        require(!issues.isEmpty() && field(edit, "reason").length() >= 10 && body != null && !body.isBlank(),
+                "修稿须有问题编号、影响说明和完整正文。");
+        var original = c.notebook().draft(c.id(), c.edition());
+        require(original.isPresent() && !original.get().body().equals(body), "修稿须包含实际的正文或书目改动。");
+        ReferenceStageInventory.checkStructure(body);
+        var outstanding = new HashSet<>(previous.issues());
+        outstanding.addAll(issues);
+        var recorded = packet.putArray("issues");
+        outstanding.stream().sorted().forEach(recorded::add);
+        check(c);
+        var saved = c.notebook().saveArticle(c.id(), c.edition(), title, body);
+        int edition = saved.versions().size();
+        if (edition != c.edition() + 1 || !c.notebook().articleBuildVerified(c.id(), edition)
+                || !c.notebook().draft(c.id(), edition).filter(d -> title.equals(d.title()) && body.equals(d.body())).isPresent()
+                || c.notebook().store().open(c.id()).versions().size() != edition) {
+            throw new IOException("本轮修订稿构建未能回读，请先核对稿件。");
+        }
+        String revision = c.currentRevision();
+        var revised = new Context(c.notebook(), c.home(), c.profile(), c.run(), edition, c.targetPercent(), revision);
+        packet.put("revised", revision);
+        check(revised);
+        var receipt = ReferenceStageArchive.save(revised, packet);
+        return new Evidence(revision, List.of(receipt), List.of("修改已编译并保存，旧表失效。须对新稿重新初核、盲核、裁决和影响复查。"));
+    }
+
+    /**
+     * Reopen both locally committed rounds and match the audit to the current build and PDF.
+     * This verifies the archived records, without contacting a source or granting permission to publish.
+     *
+     * @param notebook current local collection
+     * @param id permanent paper identifier
+     * @param passed the effective step-six pass selected by the publication gate
+     * @throws IOException when the decision, edition, archive or recorded hashes cannot be confirmed
+     */
+    public static void verifyPublication(Notebook notebook, String id, ResearchRun.Event passed) throws IOException {
+        String revision = Stage.revisionOf(notebook, id);
+        var run = notebook.run(id).orElseThrow(() -> new IOException("缺少本篇核验历程。"));
+        require(passed != null && passed.step() == 6 && passed.action() == ResearchRun.Action.PASS
+                && passed.attempt() != null && passed.report() != null && passed.gaps().isEmpty()
+                && revision.equals(passed.report().revision()) && passed.report().gaps(6).isEmpty()
+                && run.step() > 6 && !run.skipped().contains(6), "第 6 步未在本版完整通过。");
+        var finalRecord = ReferenceStageArchive.committed(notebook, id, passed);
+        String firstId = finalRecord.path("initialAttempt").asText();
+        boolean found = false;
+        ResearchRun.Event first = null;
+        for (var event : run.history().reversed()) {
+            if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.step() != 6 || event.report() == null) continue;
+            if (!found) {
+                require(passed.equals(event), "第 6 步的结果已更换。");
+                found = true;
+            } else {
+                if (event.attempt() != null && firstId.equals(event.attempt().id())) first = event;
+                break;
+            }
+        }
+        require(first != null && first.attempt().rulesVersion().equals(passed.attempt().rulesVersion()),
+                "未找到先行封存的同版初核表。");
+        var seal = ReferenceStageArchive.committed(notebook, id, first);
+        var index = ReferenceStageInventory.read(notebook, id, notebook.store().open(id).versions().size(), revision);
+        var receipts = passed.report().receipts();
+        require(seal.path("sealed").asBoolean() && revision.equals(seal.path("revision").textValue())
+                && revision.equals(finalRecord.path("revision").textValue())
+                && index.manifest().equals(seal.path("manifest").textValue())
+                && index.manifest().equals(finalRecord.path("manifest").textValue())
+                && digest(seal.path("coordinator")).equals(finalRecord.path("initial").textValue())
+                && receipts.contains(new Receipt(Check.FINAL_FILES, revision, "reference-files", "sha256:" + index.pdfHash()))
+                && receipts.contains(new Receipt(Check.RECHECKED, revision, "reference-impact", "sha256:" + index.manifest())),
+                "本版 PDF、构建记录或初核表与回执不一致。");
+        for (Check check : List.of(Check.INITIAL, Check.BLIND, Check.ALIGNED, Check.METRICS, Check.ZERO_ERRORS)) {
+            var role = check == Check.INITIAL ? seal.path("coordinator")
+                    : finalRecord.path(check == Check.BLIND ? "blind" : "coordinator");
+            require(role.isObject() && receipts.contains(new Receipt(check, revision, role.path("session").asText(),
+                    "sha256:" + digest(role))), "核验表或对照裁决与本轮回执不符。");
+        }
+        require(revision.equals(Stage.revisionOf(notebook, id)) && notebook.run(id).filter(run::equals).isPresent(),
+                "检查期间稿件或研究记录已变化。");
+    }
+
+    private static void check(Context c) throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        c.ensureCurrent();
+        var rules = new RuleLoader(c.home().resolve("math_research_public"));
+        if (!c.run().pending().rulesVersion().equals(rules.snapshot(6, RuleLoader.Role.COORDINATOR).digest())) {
+            throw new IOException("引用规范已经变化，请重新派发。");
+        }
+    }
+}

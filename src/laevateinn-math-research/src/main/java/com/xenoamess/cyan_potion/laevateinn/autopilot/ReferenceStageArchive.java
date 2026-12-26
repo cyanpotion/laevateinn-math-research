@@ -1,0 +1,121 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
+
+import java.io.IOException;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Optional;
+import java.util.Set;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.require;
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.sha;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** One immutable, locally committed evidence packet per dispatch. Reload only receipt-bound records. */
+final class ReferenceStageArchive {
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final int LIMIT = 4 * 1024 * 1024;
+    private static final String LOCAL = "reference-audit-git";
+
+    private ReferenceStageArchive() {}
+
+    record Previous(Answer initial, String attempt, String manifest, String digest, JsonNode pages, Set<String> issues) {
+        static Previous empty(Set<String> issues) { return new Previous(null, "", "", "", JSON.createObjectNode(), issues); }
+    }
+
+    static ObjectNode packet(Context c, Answer main, Answer blind, Set<String> issues) {
+        var record = JSON.createObjectNode().put("revision", c.revision()).put("rules", c.run().pending().rulesVersion())
+                .put("attempt", c.run().pending().id());
+        record.set("issues", JSON.valueToTree(issues.stream().sorted().toList()));
+        record.set("coordinator", answer(main));
+        if (blind != null) record.set("blind", answer(blind));
+        return record;
+    }
+
+    private static ObjectNode answer(Answer value) {
+        var record = JSON.createObjectNode().put("session", value.requestId()).put("searched", value.searched())
+                .put("started", value.started().toString()).put("submitted", value.submitted().toString())
+                .put("blindReadOnly", value.blindReadOnly()).put("meaning", value.meaning().name());
+        return record.set("data", value.data().deepCopy());
+    }
+
+    static String digest(JsonNode item) throws IOException {
+        return sha(JSON.writeValueAsBytes(item));
+    }
+
+    private static String path(String attempt) {
+        return "references/audit-" + sha(attempt.getBytes(UTF_8)) + ".json";
+    }
+
+    static Receipt save(Context c, ObjectNode record) throws IOException {
+        byte[] saved = JSON.writeValueAsBytes(record);
+        require(saved.length <= LIMIT, "核验记录过大，尚未提交，请分项简明记录。");
+        String file = path(c.run().pending().id());
+        var store = c.notebook().store();
+        c.ensureCurrent();
+        store.saveEvidence(c.id(), file, Optional.empty(), saved);
+        require(Arrays.equals(saved, store.readEvidence(c.id(), file, LIMIT).orElse(null)), "核验记录回读不符。");
+        c.ensureCurrent();
+        return new Receipt(Check.COMMIT, c.revision(), LOCAL, "sha256:" + sha(saved));
+    }
+
+    static JsonNode committed(Notebook notebook, String id, ResearchRun.Event event) throws IOException {
+        var receipts = event.report().receipts().stream()
+                .filter(r -> r.check() == Check.COMMIT && LOCAL.equals(r.source())).toList();
+        require(event.attempt() != null && receipts.size() == 1, "缺少唯一的本轮本地提交回执。");
+        String attempt = event.attempt().id();
+        var bytes = notebook.store().readEvidence(id, path(attempt), LIMIT).orElseThrow(() ->
+                new IOException("缺少上一轮本机核验记录，请先恢复。"));
+        require(receipts.getFirst().location().equals("sha256:" + sha(bytes)), "本机核验记录发生变化，请核对备份。");
+        var record = JSON.readTree(bytes);
+        require(record != null && attempt.equals(record.path("attempt").textValue())
+                && event.attempt().rulesVersion().equals(record.path("rules").textValue()), "本轮记录与申请不符。");
+        return record;
+    }
+
+    static Previous previous(Context c) throws IOException {
+        boolean fresh = true;
+        for (var event : c.run().history().reversed()) {
+            if (event.step() != 6 || event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.action() == ResearchRun.Action.INSTRUCT || event.action() == ResearchRun.Action.QUARANTINE) {
+                fresh = false;
+            }
+            if (event.report() == null || event.attempt() == null) continue;
+            var receipts = event.report().receipts();
+            var commit = receipts.stream().filter(r -> r.check() == Check.COMMIT && LOCAL.equals(r.source())).findFirst();
+            if (commit.isEmpty()) {
+                fresh = false;
+                continue;
+            }
+            String attempt = event.attempt().id();
+            JsonNode packet = committed(c.notebook(), c.id(), event);
+            var issues = ReferenceStageTable.ids(packet.path("issues"));
+            String policy = c.run().pending() == null ? new RuleLoader(c.home().resolve("math_research_public"))
+                    .snapshot(6, RuleLoader.Role.COORDINATOR).digest() : c.run().pending().rulesVersion();
+            if (!fresh || !packet.path("sealed").asBoolean() || !c.revision().equals(packet.path("revision").textValue())
+                    || !policy.equals(packet.path("rules").textValue())) {
+                return Previous.empty(issues);
+            }
+            var main = packet.path("coordinator");
+            var answer = new Answer(main.path("data"), main.path("session").asText(), main.path("searched").asBoolean(),
+                    Instant.parse(main.path("started").asText()), Instant.parse(main.path("submitted").asText()),
+                    main.path("blindReadOnly").asBoolean(), Meaning.valueOf(main.path("meaning").asText()));
+            String digest = digest(main);
+            var receipt = new Receipt(Check.INITIAL, c.revision(), answer.requestId(), "sha256:" + digest);
+            if (!receipts.contains(receipt)) return Previous.empty(issues);
+            return new Previous(answer, attempt, packet.path("manifest").asText(), digest, packet.path("sourcePages"), issues);
+        }
+        return Previous.empty(Set.of());
+    }
+}

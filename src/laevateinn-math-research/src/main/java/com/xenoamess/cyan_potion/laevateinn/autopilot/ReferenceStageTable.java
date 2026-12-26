@@ -1,0 +1,165 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Cell;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Comparison;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Fault;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Finding;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Metric;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Table;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Use;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
+
+import java.io.IOException;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.require;
+
+/** Rebuild a table from actual source matches. No path, digest or session comes from a proposed row. */
+record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, String> locations) {
+    static String field(JsonNode node, String key) throws IOException {
+        String value = node.path(key).textValue();
+        require(value != null && !value.isBlank() && value.length() <= 2000
+                && value.codePoints().noneMatch(Character::isISOControl), "核验表缺少有效字段 " + key + "。");
+        return value.strip();
+    }
+
+    static Set<String> ids(JsonNode array) throws IOException {
+        require(array.isArray() && array.size() <= 1000, "请按编号逐项列出清单，确认无问题时使用空数组。");
+        var ids = new HashSet<String>();
+        for (var id : array) {
+            require(id.isTextual() && id.textValue().matches("[RC][1-9][0-9]{0,3}") && ids.add(id.textValue()),
+                    "清单编号无效或重复。");
+        }
+        return Set.copyOf(ids);
+    }
+
+    private static <T extends Enum<T>> T member(Class<T> type, String name) throws IOException {
+        for (T item : type.getEnumConstants()) if (item.name().equals(name)) return item;
+        throw new IOException("引用类型、核验指标或结论不明确。");
+    }
+
+    private static String source(Context c, String origin, JsonNode item, String id) throws IOException {
+        String quote = field(item, "quote");
+        var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(), origin, quote);
+        require(page.isPresent(), id + " 缺原文");
+        return page.orElseThrow();
+    }
+
+    static ReferenceStageTable read(Context c, ReferenceStageInventory index, Freeze freeze,
+                                    Answer answer, String digest) throws IOException {
+        var data = answer.data();
+        require(field(data, "mode").equals("audit") && data.path("rows").isArray()
+                && data.path("rows").size() == index.works().size() + index.uses().size(),
+                "核验表须逐行覆盖所有书目和引文。");
+        var rows = new HashMap<String, JsonNode>();
+        for (var item : data.path("rows")) {
+            require(rows.put(field(item, "id"), item) == null, "核验编号重复。");
+        }
+        var locations = new HashMap<String, String>();
+        var findings = new HashMap<Cell, Finding>();
+        var uses = new HashMap<String, Use>();
+        for (int i = 0; i < index.works().size(); i++) {
+            var work = index.works().get(i);
+            var row = rows.get(work.id());
+            require(row != null, work.id() + " 待核");
+            String origin = index.origins().get(i);
+            require(origin.equals(field(row, "origin")), work.id() + " 书目与核验来源不符。");
+            String channel = field(row, "corrections");
+            require(ReferenceStageInventory.https(channel), "请记录实际核对的撤稿和勘误渠道。");
+            locations.put(work.id(), source(c, origin, row, work.id()));
+            addCells(work.id(), row, locations, findings, work.dois().isEmpty()
+                    ? List.of(Metric.AUTHENTICITY, Metric.METADATA, Metric.CORRESPONDENCE, Metric.CORRECTIONS)
+                    : List.of(Metric.AUTHENTICITY, Metric.METADATA, Metric.CORRESPONDENCE, Metric.CORRECTIONS, Metric.DOI));
+        }
+        for (var site : index.uses()) {
+            var row = rows.get(site.id());
+            require(row != null && field(row, "ref").equals("R" + site.number()), site.id() + " 引用来源不符。");
+            String anchor = field(row, "claim");
+            require(anchor.length() >= 5 && site.text().contains(anchor), site.id() + " 缺少本行主张的原文定位。");
+            Use use = member(Use.class, field(row, "use"));
+            uses.put(site.id(), use);
+            String location = source(c, index.origins().get(site.number() - 1), row, site.id());
+            require(location.split("#")[0].equals(locations.get("R" + site.number()).split("#")[0]),
+                    "引文与书目使用的来源版本不一致。");
+            locations.put(site.id(), location);
+            addCells(site.id(), row, locations, findings, switch (use) {
+                case MATHEMATICAL -> List.of(Metric.CORRESPONDENCE, Metric.ORIGINAL_TEXT, Metric.MATHEMATICS);
+                case SUBSTANTIVE -> List.of(Metric.CORRESPONDENCE, Metric.ORIGINAL_TEXT);
+                case NAVIGATION -> List.of(Metric.CORRESPONDENCE);
+            });
+        }
+        var faults = new EnumMap<Fault, Set<String>>(Fault.class);
+        for (var fault : Fault.values()) {
+            var affected = ids(data.path("faults").path(fault.name()));
+            require(rows.keySet().containsAll(affected), "三类错误指向未登记的条目。");
+            faults.put(fault, affected);
+        }
+        var pending = ids(data.path("pending"));
+        return new ReferenceStageTable(new Table(freeze, answer.requestId(), digest, answer.started(), answer.submitted(),
+                answer.blindReadOnly(), findings, faults, List.copyOf(pending)), uses, locations);
+    }
+
+    private static void addCells(String id, JsonNode row, Map<String, String> locations, Map<Cell, Finding> findings,
+                                 List<Metric> metrics) throws IOException {
+        JsonNode checks = row.path("checks");
+        require(checks.isObject() && checks.size() == metrics.size(), id + " 缺少核验项目或适用范围不符。");
+        String locator = field(row, "locator");
+        for (Metric metric : metrics) {
+            var check = checks.path(metric.name());
+            require(field(check, "basis").length() >= 5, id + " 核验依据不足。");
+            var verdict = member(Verdict.class, field(check, "result"));
+            findings.put(new Cell(metric, metric == Metric.DOI ? id + "#1" : id),
+                    finding(verdict, locations.get(id), locator));
+        }
+    }
+
+    private static Finding finding(Verdict verdict, String page, String locator) {
+        int mark = page.indexOf('#');
+        return new Finding(verdict, page.substring(7, mark), page.substring(mark + 1) + " " + locator);
+    }
+
+    Comparison compare(Context c, ReferenceStageInventory index, ReferenceStageTable blind,
+                       Answer coordinator, String digest) throws IOException {
+        var data = coordinator.data();
+        require(uses.equals(blind.uses), "两份清单对引用性质的判断不一致，须对读原文后重核。");
+        for (var id : locations.keySet()) {
+            require(locations.get(id).split("#")[0].equals(blind.locations.get(id).split("#")[0]),
+                    "两表核验的来源版本不一致。");
+        }
+        require(field(data, "mode").equals("compare") && ids(data.path("compared")).equals(locations.keySet())
+                && data.path("rulings").isArray() && data.path("rechecks").isArray(),
+                "请逐项对照两份核验表，标明已核对的全部编号、分歧裁决和旧问题复核。");
+        var rulings = new HashMap<Cell, Finding>();
+        var rechecks = new HashMap<String, Finding>();
+        for (var ruling : data.path("rulings")) {
+            String id = field(ruling, "id");
+            Metric metric = member(Metric.class, field(ruling, "metric"));
+            var cell = new Cell(metric, metric == Metric.DOI ? id + "#1" : id);
+            require(rulings.put(cell, decide(c, index, ruling, id)) == null, "同一分歧存在重复裁定。");
+        }
+        for (var prior : data.path("rechecks")) {
+            require(rechecks.put(field(prior, "id"), decide(c, index, prior, field(prior, "now"))) == null,
+                    "同一旧问题存在重复复核。");
+        }
+        return new Comparison(table.freeze(), coordinator.requestId(), digest, coordinator.submitted(), table.tableSha256(),
+                blind.table.tableSha256(), rulings, rechecks, List.copyOf(ids(data.path("pending"))));
+    }
+
+    private Finding decide(Context c, ReferenceStageInventory index, JsonNode row, String id) throws IOException {
+        require(locations.containsKey(id) && field(row, "basis").length() >= 5, "裁定缺少可核对的依据或条目。");
+        int number = Integer.parseInt(id.substring(1));
+        if (id.startsWith("C")) number = index.uses().get(number - 1).number();
+        String page = source(c, index.origins().get(number - 1), row, id);
+        return finding(member(Verdict.class, field(row, "result")), page, field(row, "locator"));
+    }
+}
