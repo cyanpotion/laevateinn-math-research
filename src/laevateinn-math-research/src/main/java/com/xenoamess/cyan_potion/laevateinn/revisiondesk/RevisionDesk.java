@@ -1,0 +1,283 @@
+package com.xenoamess.cyan_potion.laevateinn.revisiondesk;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Draft;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+
+/** Edition-bound local replies. Reviewer correspondence never enters the manuscript repository. */
+public final class RevisionDesk {
+    private static final String MISSING = "请先选择已保存的英文草稿。只读导入的 PDF 没有可对照的正文。";
+    private static final String GUIDE = """
+            # 仅存本机。请填匿名英文意见与答复，保留绑定行。请勿粘贴决定信、个人资料或凭据。
+            # 对照版填投出稿版号。复制整组增加意见，编号如 [E1]、[R1.1]、[R2.1.2]。
+            # 处理填 待定、修改 或 保留。说明写修订内容或保留理由。每个字段占一行，未完成可留空。
+            # 原行、新行从各版英文正文第 1 行计，纯新增或删除在缺少的一侧填 -。定位填终稿页行或定理编号。
+            """;
+    private static final String EMPTY = """
+
+            [R1.1]
+            意见=
+            处理=待定
+            回复=
+            说明=
+            原行=
+            新行=
+            定位=
+            """;
+    private static final String LETTER = "Response-to-Reviewers.txt";
+
+    private RevisionDesk() { }
+
+    /** Read the selected version's status without returning confidential correspondence. */
+    public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        Snapshot state = load(notebook, paperId, edition, profile);
+        if (state == null) return MISSING;
+        if (state.generation > 0) return state.saved.summary;
+        String base = suggestedBase(profile, paperId, edition);
+        return analyze(notebook, paperId, edition, state, base).summary;
+    }
+
+    /** Return the private native-editor form, suggesting a recorded delivery when available. */
+    public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        Snapshot state = load(notebook, paperId, edition, profile);
+        if (state == null) return MISSING;
+        String body = state.generation == 0 ? suggestedBase(profile, paperId, edition) + "\n" + EMPTY : state.form;
+        return GUIDE + "# 所选修订稿为第 " + edition + " 版\n绑定=" + state.token() + "\n" + body;
+    }
+
+    private static String suggestedBase(Path profile, String paperId, int edition) throws IOException {
+        int base = Math.max(1, edition - 1);
+        for (var t : new SubmissionLedger(profile).timelines()) {
+            if (!paperId.equals(t.registration().paperId())) continue;
+            for (var e : t.events()) {
+                if ((e.type() == SubmissionLedger.Type.SUBMITTED || e.type() == SubmissionLedger.Type.RESUBMITTED)
+                        && e.delivery().edition() <= edition) base = e.delivery().edition();
+            }
+        }
+        return "对照版=" + base;
+    }
+
+    /** Save a new local English draft and the corresponding editable notes. No submission action. */
+    public static synchronized String save(Notebook notebook, String paperId, int edition, Path gameHome,
+                                           Path profile, String form) throws IOException {
+        Snapshot state = load(notebook, paperId, edition, profile);
+        if (state == null) return MISSING;
+        if (form == null || form.length() > 65_536 || !UTF_8.newEncoder().canEncode(form)) return "未保存。请缩短并核对表单。";
+        var input = form.lines().map(String::strip).filter(s -> !s.isEmpty() && !s.startsWith("#")).toList();
+        if (input.size() < 3 || !input.getFirst().equals("绑定=" + state.token())) {
+            return "未保存。稿件、版本或已有答复发生变化，请重新打开本版表单。";
+        }
+        String body = String.join("\n", input.subList(1, input.size())) + "\n";
+        Result result;
+        try {
+            result = analyze(notebook, paperId, edition, state, body);
+        } catch (IllegalArgumentException invalid) {
+            return "未保存。请核对版号、意见编号、字段和英文内容。请勿填写凭据、邮箱或本机路径。";
+        }
+        if (!body.equals(state.form)) write(state, body, result);
+        return "英文草稿已存入玩家档案的 revisiondesk，未发送。\n" + result.summary;
+    }
+
+    private record Snapshot(Draft draft, Path directory, int generation, String form, Result saved) {
+        String token() {
+            return UUID.nameUUIDFromBytes((directory + "\0" + stamp()).getBytes(UTF_8)).toString();
+        }
+
+        String stamp() {
+            return UUID.nameUUIDFromBytes((directory.getFileName() + "\0" + generation + "\0" + draft.title() + "\0"
+                    + draft.body() + "\0" + form).getBytes(UTF_8)).toString();
+        }
+    }
+
+    private record Result(String letter, String summary) { }
+
+    private record Item(String id, String comment, String action, String reply, String reason,
+                        String before, String after, String location) {
+        String gap(List<String> oldText, List<String> newText, boolean changed) {
+            if (comment.isEmpty()) return "缺意见";
+            if (action.equals("待定")) return "待裁定";
+            if (reply.isEmpty()) return "缺回复";
+            if (reason.isEmpty()) return "缺修订说明或保留理由";
+            String a = line(oldText, before), b = line(newText, after);
+            if (a == null && !before.equals("-") || b == null && !after.equals("-") || a == null && b == null)
+                return "请核对原行与新行";
+            if (action.equals("修改")) {
+                boolean unchanged = a == null ? oldText.contains(b) : b == null ? newText.contains(a) : a.equals(b);
+                if (!changed || unchanged)
+                    return "未能从所指行确认修改";
+            } else if (a == null || !a.equals(b)) return "所指行有变动，请复核保留理由";
+            return location.isEmpty() ? "缺终稿定位" : "";
+        }
+
+        private static String line(List<String> lines, String index) {
+            if (index.isEmpty() || index.equals("-")) return null;
+            int number = Integer.parseInt(index);
+            return number <= lines.size() ? lines.get(number - 1) : null;
+        }
+
+        void append(StringBuilder out) {
+            out.append('\n').append(id).append("\nComment\n").append(orPending(comment))
+                    .append("\n\nResponse\n").append(orPending(reply)).append("\n\n")
+                    .append(switch (action) {
+                        case "修改" -> "Proposed revision";
+                        case "保留" -> "Reason for retaining the text";
+                        default -> "Action pending author decision";
+                    }).append('\n').append(orPending(reason))
+                    .append("\n\nLocation in the revised manuscript\n").append(orPending(location)).append("\n");
+        }
+
+        private static String orPending(String value) { return value.isBlank() ? "[Pending]" : value; }
+    }
+
+    private static Result analyze(Notebook notebook, String id, int edition, Snapshot state, String form)
+            throws IOException {
+        var lines = form.lines().toList();
+        String base = field(lines.getFirst(), "对照版");
+        if (!base.matches("[1-9][0-9]{0,6}") || Integer.parseInt(base) > edition) throw new IllegalArgumentException();
+        Draft original = notebook.draft(id, Integer.parseInt(base)).orElseThrow(IllegalArgumentException::new);
+        List<String> oldText = original.body().lines().toList(), newText = state.draft.body().lines().toList();
+        StringBuilder letter = new StringBuilder("Response to Reviewers\n\nDraft for author review\n");
+        var pending = new ArrayList<String>();
+        boolean changed = !oldText.equals(newText);
+        int revised = 0, retained = 0;
+        for (Item item : items(lines)) {
+            item.append(letter);
+            String gap = item.gap(oldText, newText, changed);
+            if (!gap.isEmpty()) pending.add(item.id + "  " + gap);
+            else if (item.action.equals("修改")) revised++;
+            else retained++;
+        }
+        int prefix = 0, a = oldText.size(), b = newText.size();
+        while (prefix < a && prefix < b && oldText.get(prefix).equals(newText.get(prefix))) prefix++;
+        while (a > prefix && b > prefix && oldText.get(a - 1).equals(newText.get(b - 1))) {
+            a--;
+            b--;
+        }
+        String delta = a == prefix && b == prefix ? "正文各行相同" :
+                "首尾差异范围（含中间未变行）  原稿 " + range(prefix, a) + "  →  本稿 " + range(prefix, b);
+        String summary = "审稿意见回复  ·  对照第 " + base + " 版与第 " + edition + " 版\n"
+                + (original.title().equals(state.draft.title()) ? "标题未变" : "标题有改动") + "  ·  " + delta
+                + (lines.size() == 1 ? "\n尚未录入意见。请打开编辑框核对投出稿版号，逐项填写英文回复。"
+                : "\n拟修改 " + revised + " 条，拟保留 " + retained + " 条，待处理 " + pending.size() + " 条。")
+                + (pending.isEmpty() ? "" : "\n" + String.join("\n", pending.stream().limit(12).toList()))
+                + (pending.size() > 12 ? "\n其余请打开表单核对。" : "")
+                + "\n仅对照本地正文。终稿定位、数学结论和引用仍需复核，未登记修回。";
+        return new Result(letter.toString(), summary);
+    }
+
+    private static String range(int start, int end) {
+        return start == end ? "无对应行" : "第 " + (start + 1) + "–" + end + " 行";
+    }
+
+    private static List<Item> items(List<String> lines) {
+        if ((lines.size() - 1) % 8 != 0 || lines.size() > 801) throw new IllegalArgumentException();
+        var entries = new ArrayList<Item>();
+        var ids = new HashSet<String>();
+        for (int i = 1; i < lines.size(); i += 8) {
+            String id = lines.get(i);
+            if (!id.matches("\\[(?:E[1-9]\\d{0,2}|R[1-9]\\d{0,2}\\.[1-9]\\d{0,2})(?:\\.[1-9]\\d{0,2})?]")
+                    || !ids.add(id)) throw new IllegalArgumentException();
+            var item = new Item(id, field(lines.get(i + 1), "意见"), field(lines.get(i + 2), "处理"),
+                    field(lines.get(i + 3), "回复"), field(lines.get(i + 4), "说明"), field(lines.get(i + 5), "原行"),
+                    field(lines.get(i + 6), "新行"), field(lines.get(i + 7), "定位"));
+            if (!Set.of("修改", "保留", "待定").contains(item.action)) throw new IllegalArgumentException();
+            for (var index : List.of(item.before, item.after)) {
+                if (!index.isEmpty() && !index.matches("-|[1-9][0-9]{0,6}")) throw new IllegalArgumentException();
+            }
+            for (var text : List.of(item.comment, item.reply, item.reason, item.location)) {
+                if (text.codePoints().anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN))
+                    throw new IllegalArgumentException();
+            }
+            entries.add(item);
+        }
+        return entries;
+    }
+
+    private static String field(String line, String label) {
+        if (!line.startsWith(label + "=") || line.length() > 4096 || line.indexOf('@') >= 0
+                || line.matches("(?i).*(?:[a-z]:[\\\\/]|/users/|/home/|sk-[a-z0-9_-]{12,}|bearer\\s+).*")
+                || line.codePoints().anyMatch(Character::isISOControl)) throw new IllegalArgumentException();
+        return line.substring(label.length() + 1).strip();
+    }
+
+    private static Snapshot load(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        if (id == null || !id.matches("[A-Za-z0-9_-]{1,96}") || edition < 1) return null;
+        try {
+            Draft draft = notebook.draft(id, edition).orElse(null);
+            if (draft == null) return null;
+            Path dir = profile.toAbsolutePath().normalize().resolve("revisiondesk").resolve("paper-" + id + "-v" + edition);
+            check(dir);
+            int generation = 0;
+            if (Files.exists(dir, NOFOLLOW_LINKS)) {
+                try (var folders = Files.list(dir)) {
+                    generation = folders.map(p -> p.getFileName().toString()).filter(n -> n.matches("[1-9][0-9]{0,7}"))
+                            .mapToInt(Integer::parseInt).max().orElse(0);
+                }
+            }
+            if (generation == 0) return new Snapshot(draft, dir, 0, "", null);
+            Path folder = dir.resolve(Integer.toString(generation));
+            check(folder);
+            String archive = read(folder.resolve("form.txt"));
+            int split = archive.indexOf('\n');
+            String text = archive.substring(split + 1);
+            Snapshot state = new Snapshot(draft, dir, generation, text, null);
+            if (!archive.substring(0, split).equals(state.stamp())) throw new IOException();
+            Result saved = analyze(notebook, id, edition, state, text);
+            if (!read(folder.resolve(LETTER)).equals(saved.letter)) throw new IOException();
+            return new Snapshot(draft, dir, generation, text, saved);
+        } catch (IOException | RuntimeException invalid) {
+            throw new IOException("无法核对返修记录或版本，请检查本机档案。原文件已保留。");
+        }
+    }
+
+    private static String read(Path path) throws IOException {
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || !path.equals(path.toRealPath())) throw new IOException();
+        try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
+            byte[] bytes = input.readNBytes(300_001);
+            if (bytes.length > 300_000) throw new IOException();
+            return new String(bytes, UTF_8);
+        }
+    }
+
+    private static void check(Path folder) throws IOException {
+        while (folder != null && Files.notExists(folder, NOFOLLOW_LINKS)) folder = folder.getParent();
+        if (folder == null || !Files.isDirectory(folder, NOFOLLOW_LINKS) || !folder.equals(folder.toRealPath()))
+            throw new IOException("请核对本机目录");
+    }
+
+    private static void write(Snapshot state, String form, Result result) throws IOException {
+        Snapshot next = new Snapshot(state.draft, state.directory, state.generation + 1, form, result);
+        try {
+            check(state.directory);
+            Files.createDirectories(state.directory);
+            check(state.directory);
+            Path temp = Files.createTempDirectory(state.directory, ".saving-");
+            try {
+                Files.writeString(temp.resolve("form.txt"), next.stamp() + "\n" + form);
+                Files.writeString(temp.resolve(LETTER), result.letter);
+                Files.move(temp, state.directory.resolve(Integer.toString(next.generation)), ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(temp.resolve(LETTER));
+                Files.deleteIfExists(temp.resolve("form.txt"));
+                Files.deleteIfExists(temp);
+            }
+        } catch (IOException failure) {
+            throw new IOException("未能保存返修记录。请检查档案权限并重新打开表单。");
+        }
+    }
+}
