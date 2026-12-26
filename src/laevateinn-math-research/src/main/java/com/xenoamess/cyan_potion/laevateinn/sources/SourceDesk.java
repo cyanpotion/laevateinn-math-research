@@ -9,17 +9,21 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import org.apache.pdfbox.Loader;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.net.URI;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
@@ -95,6 +99,90 @@ public final class SourceDesk {
     /** For the excerpt index only. Check the same snapshot, including its possible omission notice. */
     public static boolean needsReview(String excerpt) {
         return excerpt.lines().skip(1).anyMatch(row -> !row.endsWith(Status.SAME.summary));
+    }
+
+    /**
+     * Locate a short quotation on a unique registered PDF page. This only establishes a text location,
+     * not that the quoted result supports the manuscript's claim. Never accepts a file path from a model.
+     *
+     * @param notebook current local notebook
+     * @param paperId paper owning the registration
+     * @param edition current saved manuscript edition
+     * @param profile local player's profile
+     * @param origin public HTTPS address or DOI of the cited work
+     * @param shortQuote verbatim quotation of 10–200 code points
+     * @return a SHA-256 and one-based PDF page, or empty if the match is missing or ambiguous
+     * @throws IOException if the manuscript or registry cannot be verified or the search is cancelled
+     */
+    public static Optional<String> matchQuote(Notebook notebook, String paperId, int edition, Path profile,
+                                              String origin, String shortQuote) throws IOException {
+        checkCancelled();
+        String key = originKey(origin);
+        if (key == null || shortQuote == null || shortQuote.length() > 400
+                || shortQuote.codePointCount(0, shortQuote.length()) > 200 || edition < 1) return Optional.empty();
+        String quote = SourcePages.normalize(shortQuote);
+        int length = quote.codePointCount(0, quote.length());
+        if (length < 10 || length > 200 || quote.codePoints().noneMatch(Character::isLetterOrDigit)
+                || quote.codePoints().anyMatch(c -> Character.isISOControl(c)
+                    || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE)) {
+            return Optional.empty();
+        }
+        if (notebook.store().open(paperId).versions().size() != edition) return Optional.empty();
+        Path file = index(notebook, paperId, edition, profile);
+        Map<String, Source> entries = read(file);
+        Source selected = null;
+        var pages = new BitSet();
+        for (Source source : entries.values()) {
+            if (!key.equals(originKey(source.origin))) continue;
+            // Separate registrations can authorize non-contiguous pages of the same file.
+            if (selected != null && (!selected.version.equals(source.version) || !selected.path.equals(source.path)
+                    || !selected.identity.equals(source.identity) || !selected.sha256.equals(source.sha256))) {
+                return Optional.empty();
+            }
+            selected = source;
+            var range = PAGES.matcher(source.pages);
+            if (!range.matches()) return Optional.empty();
+            int first = Integer.parseInt(range.group(1));
+            int last = range.group(2) == null ? first : Integer.parseInt(range.group(2));
+            pages.set(first, last + 1);
+        }
+        if (selected == null) return Optional.empty();
+        checkCancelled();
+        int page;
+        try {
+            byte[] bytes = verifiedBytes(selected);
+            if (bytes == null) return Optional.empty();
+            page = SourcePages.quotePage(bytes, pages, quote);
+            if (page <= 0 || !selected.identity.equals(identity(local(selected.path)))) return Optional.empty();
+        } catch (IOException | RuntimeException unavailable) {
+            checkCancelled();
+            return Optional.empty();
+        }
+        checkCancelled();
+        if (!file.equals(latest(notebook, paperId, edition, profile)) || !entries.equals(read(file))) {
+            return Optional.empty();
+        }
+        checkCancelled();
+        return Optional.of("sha256:" + selected.sha256 + "#page=" + page);
+    }
+
+    private static void checkCancelled() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消资料定位。");
+    }
+
+    private static String originKey(String value) {
+        if (value == null || value.length() > 180 || value.contains("?") || value.contains("#")
+                || value.contains("@") || value.contains("\\")) return null;
+        String origin = value.strip();
+        var doi = DOI.matcher(origin);
+        if (doi.matches()) return doi.group(1).toLowerCase(Locale.ROOT);
+        try {
+            URI uri = URI.create(origin);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) return null;
+            return "https://" + uri.getRawAuthority().toLowerCase(Locale.ROOT) + uri.getRawPath();
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     /** Native editor only. The guide includes prior metadata for lookup, never a preselected file path. */
@@ -221,11 +309,8 @@ public final class SourceDesk {
 
     private static String locate(String id, Source source, String term) {
         try {
-            Path path = local(source.path);
-            if (!source.identity.equals(identity(path))) return "文件记录已变。请重新核对并登记后定位。";
-            byte[] bytes = RecoveryFiles.read(path, PDF_LIMIT);
-            if (!source.identity.equals(identity(path)) || !source.sha256.equals(hash(bytes)))
-                return "文件内容或记录已变。请重新核对并登记后定位。";
+            byte[] bytes = verifiedBytes(source);
+            if (bytes == null) return "文件内容或记录已变。请重新核对并登记后定位。";
             var pages = PAGES.matcher(source.pages);
             if (!pages.matches()) throw new IOException();
             int first = Integer.parseInt(pages.group(1));
@@ -236,6 +321,13 @@ public final class SourceDesk {
             return Thread.currentThread().isInterrupted() ? "已取消定位。"
                     : "未完成定位。原件或文字层不可读，或文字量超过限制。请对照原件。";
         }
+    }
+
+    private static byte[] verifiedBytes(Source source) throws IOException {
+        Path path = local(source.path);
+        if (!source.identity.equals(identity(path))) return null;
+        byte[] bytes = RecoveryFiles.read(path, PDF_LIMIT);
+        return source.identity.equals(identity(path)) && source.sha256.equals(hash(bytes)) ? bytes : null;
     }
 
     private static Map<String, String> parse(String form) throws IOException {

@@ -9,6 +9,7 @@ import org.apache.pdfbox.text.TextPosition;
 import java.io.IOException;
 import java.io.StringWriter;
 import java.text.Normalizer;
+import java.util.BitSet;
 import java.util.Locale;
 import java.util.StringJoiner;
 import java.util.regex.Pattern;
@@ -16,28 +17,58 @@ import java.util.regex.Pattern;
 /** Search one verified snapshot in memory. Only page numbers leave this reader. */
 final class SourcePages extends PDFTextStripper {
     private static final Pattern SPACE = Pattern.compile("(?U)\\s+");
-    private final String term;
+    private final Pattern term;
+    private final BitSet quotePages;
     private final StringWriter page = new StringWriter();
     private final StringJoiner hits = new StringJoiner("、");
-    private int extracted, characters;
+    private int extracted, characters, matchedPage;
 
-    private SourcePages(int first, int last, String term) {
-        this.term = term;
+    private SourcePages(int first, int last, String term, BitSet quotePages) {
+        this.term = quotePages == null ? Pattern.compile(term, Pattern.LITERAL) : quotation(term);
+        this.quotePages = quotePages;
         setStartPage(first);
         setEndPage(last);
         setShouldSeparateByBeads(false);
     }
 
     static String fold(String value) {
-        return SPACE.matcher(Normalizer.normalize(value, Normalizer.Form.NFC)).replaceAll(" ")
-                .strip().toLowerCase(Locale.ROOT);
+        return normalize(value).toLowerCase(Locale.ROOT);
+    }
+
+    static String normalize(String value) {
+        return SPACE.matcher(Normalizer.normalize(value, Normalizer.Form.NFC)).replaceAll(" ").strip();
+    }
+
+    // Don't turn "length 20" or "length 2.5" into evidence for "length 2".
+    private static Pattern quotation(String text) {
+        int first = text.codePointAt(0), last = text.codePointBefore(text.length());
+        String left = Character.isLetterOrDigit(first) ? "(?<!\\w)" : "";
+        String right = Character.isLetterOrDigit(last) ? "(?!\\w)" : "";
+        if (Character.isDigit(first)) left += "(?<!\\d\\.)";
+        if (Character.isDigit(last)) right += "(?!\\.\\d)";
+        if (text.endsWith(".") && text.length() > 1 && Character.isDigit(text.codePointBefore(text.length() - 1))) {
+            right += "(?!\\d)";
+        }
+        return Pattern.compile(left + Pattern.quote(text) + right, Pattern.UNICODE_CHARACTER_CLASS);
+    }
+
+    // Unlike a keyword search, a quotation must preserve case and mathematical symbols.
+    static int quotePage(byte[] bytes, BitSet pages, String quote) throws IOException {
+        PaperPdf.validate(bytes);
+        try (var document = Loader.loadPDF(bytes)) {
+            int last = pages.length() - 1;
+            if (last > document.getNumberOfPages()) throw new IOException();
+            var reader = new SourcePages(pages.nextSetBit(1), last, quote, pages);
+            reader.writeText(document, reader.page);
+            return reader.matchedPage;
+        }
     }
 
     static String locate(byte[] bytes, int first, int last, String term) throws IOException {
         PaperPdf.validate(bytes);
         try (var document = Loader.loadPDF(bytes)) {
             if (last > document.getNumberOfPages()) throw new IOException();
-            var reader = new SourcePages(first, last, term);
+            var reader = new SourcePages(first, last, term, null);
             reader.writeText(document, reader.page);
             if (Thread.currentThread().isInterrupted()) throw new IOException();
             int missing = last - first + 1 - reader.extracted;
@@ -49,6 +80,11 @@ final class SourcePages extends PDFTextStripper {
         }
     }
 
+    @Override public void processPage(PDPage current) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new IOException();
+        if (quotePages == null || quotePages.get(getCurrentPageNo())) super.processPage(current);
+    }
+
     @Override protected void processTextPosition(TextPosition position) {
         characters += position.getUnicode() == null ? 1 : Math.max(1, position.getUnicode().length());
         if (characters > 500_000 || Thread.currentThread().isInterrupted()) throw new IllegalArgumentException();
@@ -57,10 +93,12 @@ final class SourcePages extends PDFTextStripper {
 
     @Override protected void endPage(PDPage current) throws IOException {
         super.endPage(current);
-        String line = fold(page.toString());
+        String line = normalize(page.toString());
         page.getBuffer().setLength(0);
         if (line.isEmpty()) return;
         extracted++;
-        if (line.contains(term)) hits.add(Integer.toString(getCurrentPageNo()));
+        if (!term.matcher(quotePages == null ? line.toLowerCase(Locale.ROOT) : line).find()) return;
+        if (quotePages == null) hits.add(Integer.toString(getCurrentPageNo()));
+        else matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
     }
 }

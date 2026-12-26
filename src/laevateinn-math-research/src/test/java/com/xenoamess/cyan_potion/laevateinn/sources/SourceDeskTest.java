@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -120,22 +121,7 @@ class SourceDeskTest {
     }
 
     @Test void locatesInOnlyRegisteredPagesAndNeverIncludesDocumentTextInReviewMaterial() throws Exception {
-        try (var doc = new PDDocument()) {
-            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
-            for (String line : new String[]{"Unregistered theorem", "A path has private vertices", ""}) {
-                var page = new PDPage();
-                doc.addPage(page);
-                if (line.isEmpty()) continue;
-                try (var content = new PDPageContentStream(doc, page)) {
-                    content.beginText();
-                    content.setFont(font, 12);
-                    content.newLineAtOffset(72, 720);
-                    content.showText(line);
-                    content.endText();
-                }
-            }
-            doc.save(pdf.toFile());
-        }
+        writeTextPdf("Unregistered theorem", "A path has private vertices", "");
         save(form());
         String query = "操作=定位\n编号=S1\n关键词=";
         String result = save(query + "PATH  HAS");
@@ -149,6 +135,106 @@ class SourceDeskTest {
         String update = "操作=登记\n编号=S1\n页码=2-3";
         save(update + confirm(save(update)));
         assertTrue(save(query + "path").contains("登记页未提取到文字"));
+    }
+
+    private void writeTextPdf(String... lines) throws IOException {
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (String line : lines) {
+                var page = new PDPage();
+                doc.addPage(page);
+                if (line.isEmpty()) continue;
+                try (var content = new PDPageContentStream(doc, page)) {
+                    content.beginText();
+                    content.setFont(font, 12);
+                    content.newLineAtOffset(72, 720);
+                    content.showText(line);
+                    content.endText();
+                }
+            }
+            doc.save(pdf.toFile());
+        }
+    }
+
+    private Optional<String> quote(String origin, String text) throws IOException {
+        return SourceDesk.matchQuote(book, "example", 1, profile, origin, text);
+    }
+
+    @Test void quoteLocatesOneRegisteredPageWithoutReturningPrivateTextOrWritingFiles() throws Exception {
+        String doi = "10.1234/Example";
+        String text = "The path P has length 20.";
+        writeTextPdf("Private title on first page", text, "The tree T has three leaves.");
+        assertTrue(quote(doi, text).isEmpty());
+        assertFalse(Files.exists(profile.resolve("sources")));
+        save(form().replace("Publisher 2026", "https://doi.org/10.1234/example"));
+        var digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(pdf)));
+        String locator = "sha256:" + digest + "#page=2";
+        assertEquals(Optional.of(locator), quote(doi, text));
+        assertEquals(Optional.of(locator), quote("doi:" + doi, "The path\nP   has length 20."));
+        assertTrue(quote(doi, "Private title on first page").isEmpty());
+        assertTrue(quote(doi, "length 20. The tree").isEmpty());
+        assertTrue(quote(doi, "The path p has length 20.").isEmpty());
+        assertTrue(quote(doi, "The path P has length 2").isEmpty());
+        assertTrue(quote(doi, "The path").isEmpty());
+        assertTrue(quote("10.1234/Other", text).isEmpty());
+        assertTrue(quote("https://doi.org.invalid/" + doi, text).isEmpty());
+        assertTrue(quote(pdf.toString(), text).isEmpty());
+        assertTrue(SourceDesk.matchQuote(book, "example", 1, home.resolve("other"), doi, text).isEmpty());
+        assertFalse(Files.exists(paper.resolve("references")));
+        manuscript(2);
+        assertTrue(quote(doi, text).isEmpty());
+        assertTrue(SourceDesk.matchQuote(book, "example", 2, profile, doi, text).isEmpty());
+    }
+
+    @Test void quoteCannotCrossRegistrationGapsOrChooseAmongConflictingMatches() throws Exception {
+        String origin = "https://example.org/Paper";
+        String text = "A tree is connected.";
+        writeTextPdf(text, "The middle page is private.", text);
+        String input = form().replace("Publisher 2026", origin).replace("页码=2-3", "页码=1");
+        save(input);
+        assertTrue(quote("https://EXAMPLE.ORG/Paper", text).orElseThrow().endsWith("#page=1"));
+        assertTrue(quote("https://example.org/paper", text).isEmpty());
+        save(input.replace("编号=S1", "编号=S2").replace("页码=1", "页码=3"));
+        assertTrue(quote(origin, "The middle page is private.").isEmpty());
+        assertTrue(quote(origin, text).isEmpty());
+        save(input.replace("编号=S1", "编号=S3").replace("页码=1", "页码=2").replace("版本=v2", "版本=v3"));
+        assertTrue(quote(origin, "The middle page is private.").isEmpty());
+    }
+
+    @Test void quoteChecksTheWholeFileDigestEvenIfRegisteredPageSizeAndTimestampStayUnchanged() throws Exception {
+        String origin = "10.1234/Decimals";
+        writeTextPdf("", "The constant is 2.5.", "");
+        save(form().replace("Publisher 2026", origin));
+        assertTrue(quote(origin, "The constant is 2.").isEmpty());
+        assertTrue(quote(origin, "The constant is 2").isEmpty());
+        assertTrue(quote(origin, "The constant is 2.5.").isPresent());
+        byte[] bytes = Files.readAllBytes(pdf);
+        var modified = Files.getLastModifiedTime(pdf);
+        // Change only the final whitespace, so the searchable text stays the same.
+        assertEquals('\n', bytes[bytes.length - 1]);
+        bytes[bytes.length - 1] = '\r';
+        Files.write(pdf, bytes);
+        Files.setLastModifiedTime(pdf, modified);
+        assertTrue(quote(origin, "The constant is 2.5.").isEmpty());
+    }
+
+    @Test void quoteRejectsChangedAndMissingFilesAndHonoursCancellation() throws Exception {
+        String origin = "10.1234/Foo";
+        String quote = "A path has no cycles.";
+        writeTextPdf("", quote, "");
+        save(form().replace("Publisher 2026", origin));
+        assertTrue(quote(origin, quote).isPresent());
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(java.io.InterruptedIOException.class, () -> quote(origin, quote));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        writeTextPdf("New edition", quote, "");
+        assertTrue(quote(origin, quote).isEmpty());
+        Files.delete(pdf);
+        assertTrue(quote(origin, quote).isEmpty());
     }
 
     @Test void sameFileAndSameDoiWarnWithoutCollapsingDifferentReferences() throws Exception {
