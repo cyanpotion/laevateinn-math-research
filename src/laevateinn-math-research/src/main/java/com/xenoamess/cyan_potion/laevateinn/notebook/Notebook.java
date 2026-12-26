@@ -13,6 +13,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -35,6 +36,9 @@ public final class Notebook {
 
     /** Original plain text of one manual edition, separate from the topic's display title. */
     public record Draft(String title, String body) {}
+
+    /** Local overlap-search fields only. Absent values are empty, unreadable material is flagged. */
+    public record LocalTopic(String id, String title, String question, String manuscriptTitle, boolean incomplete) {}
 
     private record State(String id, boolean imported, Card origin, ResearchRun run) {
         private State {
@@ -73,6 +77,27 @@ public final class Notebook {
         return topics;
     }
 
+    /** Scan up to 1,000 papers in directory order, using only the latest verified archive of each paper. */
+    public List<LocalTopic> localTopics(int limit) throws IOException {
+        return store.readShelf(limit).stream().map(Notebook::localTopic).toList();
+    }
+
+    private static LocalTopic localTopic(PaperStore.ShelfItem item) {
+        boolean incomplete = item.incomplete();
+        String question = "";
+        try {
+            var state = decode(item.id(), item.workflow());
+            if (state.isPresent() && state.get().imported()) {
+                return new LocalTopic(item.id(), item.title(), "", "", incomplete);
+            }
+            question = state.map(State::origin).map(Card::question).orElse("");
+        } catch (IOException invalidWorkflow) {
+            incomplete = true;
+        }
+        String manuscript = item.source().flatMap(DraftSource::read).map(Draft::title).orElse("");
+        return new LocalTopic(item.id(), item.title(), question, manuscript, incomplete);
+    }
+
     /** Open step one, or resume the linked paper. A floating Lean choice stays unresolved offline. */
     public synchronized Paper start(String cardId, String leanVersion) throws IOException {
         Card card = topics.cards().stream().filter(c -> c.id().equals(cardId)).findFirst()
@@ -99,7 +124,7 @@ public final class Notebook {
             if (pin.isPresent()) {
                 store.saveEvidence(id, "lean/lean-toolchain", (pin.get() + "\n").getBytes(UTF_8));
             }
-            write(new State(id, false, card, ResearchRun.start(id, 1)));
+            write(new State(id, false, card, ResearchRun.start(id, 1)), Optional.empty());
         }
         if (!card.started()) {
             topics.markStarted(cardId, id);
@@ -119,7 +144,9 @@ public final class Notebook {
 
     /** Append trusted workflow transitions, rejecting stale snapshots and foreign IDs. */
     public synchronized void saveRun(String paperId, ResearchRun next) throws IOException {
-        State state = editable(paperId);
+        // Compare the exact bytes under PaperStore's writer lock, including edits from other processes.
+        var expected = store.readEvidence(paperId, STATE);
+        State state = editable(decode(paperId, expected));
         var previous = state.run();
         if (previous.equals(next)) {
             return;
@@ -129,7 +156,7 @@ public final class Notebook {
                 || next.history().size() <= size || !next.history().subList(0, size).equals(previous.history())) {
             throw new IOException("研究任务不符或记录已更新，请重新读取");
         }
-        write(new State(paperId, false, state.origin(), next));
+        write(new State(paperId, false, state.origin(), next), expected);
     }
 
     /** Missing workflow data never implies completion. */
@@ -137,9 +164,21 @@ public final class Notebook {
         return state(paperId).map(State::kind).orElse(Kind.NOTES);
     }
 
-    /** Archive escaped source and a searchable text preview without awarding workflow credit. */
+    /** Start from the edition current at invocation. Editors must pass their original edition instead. */
     public synchronized Paper saveDraft(String paperId, String title, String body) throws IOException {
-        editable(paperId);
+        return saveDraft(paperId, store.open(paperId).versions().size(), title, body);
+    }
+
+    /**
+     * Archive escaped notes and a plain-text preview only if the editor's starting edition is current.
+     * Zero means no manuscript existed. A stale editor must reload and reconcile its changes.
+     */
+    public synchronized Paper saveDraft(String paperId, int expectedEdition, String title, String body) throws IOException {
+        // Avoid rendering a stale preview. PaperStore repeats this check under the paper's writer lock.
+        if (expectedEdition < 0 || store.open(paperId).versions().size() != expectedEdition) {
+            throw new IOException("稿件版本已变化，请重新打开最新稿核对后再保存");
+        }
+        editable(state(paperId));
         String current = store.readDraft(paperId);
         if (!current.isEmpty() && DraftSource.read(current).isEmpty()) {
             throw new IOException("现有稿件不是笔记格式，请保留原稿并另存");
@@ -151,12 +190,23 @@ public final class Notebook {
             throw new IOException("请移除无效字符或控制符");
         }
         byte[] pdf = PaperPdf.draft(title, "Plain-text preview. LaTeX has not been compiled.\n\n" + body);
-        return store.saveDraft(paperId, DraftSource.write(new Draft(title, body)), pdf);
+        return store.saveDraft(paperId, expectedEdition, DraftSource.write(new Draft(title, body)), pdf);
     }
 
     /** Recover editable text only for recognized desk drafts. Other sources remain available via the store. */
     public Optional<Draft> draft(String paperId) throws IOException {
         return DraftSource.read(store.readDraft(paperId));
+    }
+
+    /**
+     * Read one verified, one-based archive. Non-notes and unregistered editions have no draft.
+     * An unreadable or altered archive raises an error and never falls back to the working copy.
+     */
+    public Optional<Draft> draft(String paperId, int edition) throws IOException {
+        if (edition < 1 || edition > store.open(paperId).versions().size()) {
+            return Optional.empty();
+        }
+        return DraftSource.read(store.readVersion(paperId, edition));
     }
 
     /** Validate once, then archive those exact bytes in a separate read-only paper. */
@@ -165,12 +215,12 @@ public final class Notebook {
         String title = file.getFileName().toString().replaceFirst("(?i)\\.pdf$", "");
         String id = UUID.randomUUID().toString();
         store.create(id, title.isBlank() ? "PDF" : title);
-        write(new State(id, true, null, null));
+        write(new State(id, true, null, null), Optional.empty());
         return store.saveDraft(id, "% Read-only PDF import. No manuscript source was provided.\n", bytes);
     }
 
-    private State editable(String id) throws IOException {
-        State state = state(id).orElseThrow(() -> new IOException("缺少开题记录"));
+    private static State editable(Optional<State> current) throws IOException {
+        State state = current.orElseThrow(() -> new IOException("缺少开题记录"));
         if (state.kind() != Kind.NOTES) {
             throw new IOException("导入阅读和已上架的论文只读");
         }
@@ -178,7 +228,10 @@ public final class Notebook {
     }
 
     private Optional<State> state(String id) throws IOException {
-        var bytes = store.readEvidence(id, STATE);
+        return decode(id, store.readEvidence(id, STATE));
+    }
+
+    private static Optional<State> decode(String id, Optional<byte[]> bytes) throws IOException {
         if (bytes.isEmpty()) {
             return Optional.empty();
         }
@@ -189,7 +242,7 @@ public final class Notebook {
         return Optional.of(value);
     }
 
-    private void write(State state) throws IOException {
-        store.saveEvidence(state.id(), STATE, JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(state));
+    private void write(State state, Optional<byte[]> expected) throws IOException {
+        store.saveEvidence(state.id(), STATE, expected, JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(state));
     }
 }
