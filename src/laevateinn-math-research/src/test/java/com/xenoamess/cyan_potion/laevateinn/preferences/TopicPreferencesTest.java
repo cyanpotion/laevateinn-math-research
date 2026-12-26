@@ -9,6 +9,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -69,6 +72,30 @@ class TopicPreferencesTest {
         assertEquals(Map.of("图论", 1), preferences.weights());
     }
 
+    @Test void previewPreservesPositiveSharesEvenWhenNeitherBatchCanGiveThemACard() throws IOException {
+        var preferences = new TopicPreferences(profile);
+        preferences.save("图论=2147483647\n几何=1\n代数=0");
+        String preview = preferences.template();
+        assertTrue(preview.contains("图论  超过 99.9%    十连 10 张    三十连 30 张    一百连 100 张"));
+        assertTrue(preview.contains("几何  不足 0.1%    十连 0 张    三十连 0 张    一百连 0 张"));
+        assertTrue(preview.contains("代数  约 0.0%    十连 0 张    三十连 0 张    一百连 0 张"));
+        assertEquals(preferences.weights(), TopicPreferences.parse(preview));
+        preferences.save("甲=1\n乙=1999");
+        assertTrue(preferences.template().contains("甲  约 0.1%"));
+    }
+
+    @Test void nearlyEqualHugeWeightsUseExactRemaindersBeforeBreakingTiesByRow() throws IOException {
+        var preferences = new TopicPreferences(profile);
+        preferences.save("甲=2147483646\n乙=2147483647\n丙=2147483647");
+        String preview = preferences.template();
+        assertTrue(preview.contains("甲  约 33.3%    十连 3 张    三十连 10 张    一百连 33 张"));
+        assertTrue(preview.contains("乙  约 33.3%    十连 4 张    三十连 10 张    一百连 34 张"));
+        assertTrue(preview.contains("丙  约 33.3%    十连 3 张    三十连 10 张    一百连 33 张"));
+        var weights = TopicPreferences.parse(preview);
+        assertEquals(List.of(3, 4, 3), List.copyOf(TopicPool.allocate(10, weights).values()));
+        assertEquals(List.of(33, 34, 33), List.copyOf(TopicPool.allocate(100, weights).values()));
+    }
+
     @Test void invalidInputNeverReplacesAPreviousSelection() throws IOException {
         var preferences = new TopicPreferences(profile);
         preferences.save("概率论");
@@ -79,6 +106,49 @@ class TopicPreferencesTest {
             assertEquals(Map.of("概率论", 1), preferences.weights());
         }
         assertThrows(IOException.class, () -> preferences.save(null));
+    }
+
+    @Test void staleWindowCannotSilentlyRestoreOutdatedRemainderPriority() throws IOException {
+        Path saved = profile.resolve("topic-weights.txt");
+        Files.writeString(saved, "图论=1\n代数=1\n概率=1\n");
+        var older = new TopicPreferences(profile);
+        String oldForm = older.template();
+        var newer = new TopicPreferences(profile);
+        newer.save("概率\n图论\n代数");
+        // Map equality alone would miss the changed tie-break order.
+        assertEquals(newer.weights(), TopicPreferences.parse(oldForm));
+        assertThrows(IOException.class, () -> older.save(oldForm));
+        var latest = new TopicPreferences(profile).weights();
+        assertEquals(List.of("概率", "图论", "代数"), List.copyOf(latest.keySet()));
+        assertEquals(Map.of("概率", 4, "图论", 3, "代数", 3), TopicPool.allocate(10, latest));
+        older.template();
+        older.save("");
+        assertTrue(newer.weights().isEmpty());
+    }
+
+    @Test void twoOpenEditorsCannotBothReplaceTheUnrestrictedSelection() throws Exception {
+        var first = new TopicPreferences(profile);
+        var second = new TopicPreferences(profile);
+        String firstForm = first.template();
+        String secondForm = second.template();
+        var start = new CyclicBarrier(2);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = pool.submit(() -> edit(first, firstForm + "概率", start));
+            var b = pool.submit(() -> edit(second, secondForm + "几何", start));
+            assertNotEquals(a.get(), b.get());
+            assertEquals(Map.of(a.get() ? "概率" : "几何", 1), new TopicPreferences(profile).weights());
+        }
+    }
+
+    private static boolean edit(TopicPreferences preferences, String form, CyclicBarrier start)
+            throws Exception {
+        start.await(10, TimeUnit.SECONDS);
+        try {
+            preferences.save(form);
+            return true;
+        } catch (IOException conflict) {
+            return false;
+        }
     }
 
     @Test void unreadablePreferencesNeverSilentlyBroadenADraw() throws IOException {
