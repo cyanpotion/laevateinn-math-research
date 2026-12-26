@@ -1,0 +1,170 @@
+package com.xenoamess.cyan_potion.laevateinn.reproduce;
+
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+
+/**
+ * Offline preview of one archived edition. Only explicitly selected manuscript bytes and generated
+ * documentation are included. No repository commands, scripts, document viewers or network calls run.
+ */
+public final class ReproductionBundle {
+    /** Show this warning with the files and archive digest before accepting an approval. */
+    public static final String DISCLOSURE =
+            "论文 ID、原稿、注释和 PDF 属性可能含署名、个人路径或其他隐私。请逐份核对，只授权导出本次预览的原始字节。";
+
+    /** Select only the materials authorized for this particular export. */
+    public enum Material {
+        SOURCE("paper/main.tex", "application/x-latex", 4 * 1024 * 1024),
+        PDF("paper/main.pdf", "application/pdf", 32 * 1024 * 1024);
+
+        final String path;
+        final String type;
+        final int limit;
+
+        Material(String path, String type, int limit) {
+            this.path = path;
+            this.type = type;
+            this.limit = limit;
+        }
+    }
+
+    /** One uncompressed payload, including its byte length and SHA-256 digest. */
+    @JsonPropertyOrder({"path", "mediaType", "bytes", "sha256"})
+    public record Entry(String path, String mediaType, long bytes, String sha256) {}
+
+    /** Portable identity, scope and limitations. No author profile, host paths or Git logs. */
+    @JsonPropertyOrder({"schema", "paperId", "version", "files", "gaps"})
+    public record Manifest(int schema, String paperId, int version, List<Entry> files, List<String> gaps) {
+        public Manifest {
+            files = List.copyOf(files);
+            gaps = List.copyOf(gaps);
+        }
+    }
+
+    /** Retain the digest separately to check the exact ZIP on another machine. */
+    public record Receipt(Manifest manifest, String archiveSha256) {}
+
+    /** Explicit consent to export the reviewed archive, including any embedded identity information. */
+    public record Approval(String archiveSha256, boolean acceptOriginalBytesAndPossibleIdentifiers) {}
+
+    private final PaperStore store;
+    private final Path collection;
+    private final SnapshotZip snapshot;
+
+    private ReproductionBundle(PaperStore store, Path collection, SnapshotZip snapshot) {
+        this.store = store;
+        this.collection = collection;
+        this.snapshot = snapshot;
+    }
+
+    /**
+     * Freeze verified files from a numbered PaperStore edition. Requesting a missing material fails,
+     * so a partial export requires a separate selection. Limits are 4 MiB of LaTeX and 32 MiB of PDF.
+     */
+    public static ReproductionBundle preview(PaperStore store, String id, int version, Set<Material> selected)
+            throws IOException {
+        var paper = store.open(id);
+        if (version < 1 || version > paper.versions().size() || selected.isEmpty()) {
+            throw new IOException("请选择已存档的版本和要核对的材料");
+        }
+        var edition = paper.versions().get(version - 1);
+        var materials = new EnumMap<Material, byte[]>(Material.class);
+        for (Material item : Set.copyOf(selected)) {
+            Path path = switch (item) {
+                case SOURCE -> edition.source();
+                case PDF -> edition.pdf().orElseThrow(() -> new IOException("该稿未保存 PDF 或文件已缺失"));
+            };
+            byte[] bytes = SnapshotZip.readLimited(path, item.limit);
+            boolean registered = switch (item) {
+                case SOURCE -> Arrays.equals(bytes, store.readVersion(id, version).getBytes(UTF_8));
+                case PDF -> store.pdf(id, version).filter(path::equals).isPresent();
+            };
+            if (!registered) {
+                throw new IOException("存档材料已变化，请重新核对");
+            }
+            materials.put(item, bytes);
+        }
+        return new ReproductionBundle(store, paper.directory().getParent(), new SnapshotZip(id, version, materials));
+    }
+
+    /** The exact archive digest and file inventory to present for approval. */
+    public Receipt receipt() {
+        return snapshot.receipt;
+    }
+
+    /** Inspect a defensive copy, including PDF properties and LaTeX comments, before approving. */
+    public byte[] bytes(Material material) {
+        byte[] selected = snapshot.materials.get(material);
+        if (selected == null) {
+            throw new IllegalArgumentException("该材料未选中");
+        }
+        return selected.clone();
+    }
+
+    /** English instructions that will be included in the archive. */
+    public String readme() {
+        return snapshot.readme;
+    }
+
+    /**
+     * Recheck the edition and consent, verify the complete ZIP, then publish to a new file outside
+     * the collection. The destination directory must already exist.
+     */
+    public Receipt export(Path destination, Approval approval) throws IOException {
+        if (approval == null || !approval.acceptOriginalBytesAndPossibleIdentifiers()
+                || !receipt().archiveSha256().equals(approval.archiveSha256())) {
+            throw new IOException("尚未授权导出本次核对的完整内容");
+        }
+        Path file = destination.toAbsolutePath().normalize();
+        Path parent = file.getParent();
+        if (parent == null || !parent.toRealPath().equals(parent) || parent.startsWith(collection)
+                || !file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")
+                || !Files.notExists(file, NOFOLLOW_LINKS)) {
+            throw new IOException("请选择论文集合外尚不存在的 ZIP 文件");
+        }
+        Manifest manifest = receipt().manifest();
+        var current = preview(store, manifest.paperId(), manifest.version(), snapshot.materials.keySet());
+        if (!current.receipt().equals(receipt()) || !current.collection.equals(collection)) {
+            throw new IOException("论文内容已变化，请重新核对导出授权");
+        }
+        Path temp = Files.createTempFile(parent, ".reproduction-", ".tmp");
+        try {
+            try (var output = Files.newOutputStream(temp, NOFOLLOW_LINKS)) {
+                snapshot.write(output);
+            }
+            Receipt checked = verify(temp, receipt().archiveSha256());
+            Files.move(temp, file);
+            return checked;
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    /**
+     * Validate the canonical schema-1 ZIP without extracting or opening documents. Repacking invalidates
+     * the receipt. Sender identity, proof validity and research results require separate verification.
+     */
+    public static Receipt verify(Path archive) throws IOException {
+        return SnapshotZip.verify(archive);
+    }
+
+    /** Also require an independently retained digest, for example from the original export receipt. */
+    public static Receipt verify(Path archive, String expectedSha256) throws IOException {
+        Receipt receipt = verify(archive);
+        if (!receipt.archiveSha256().equals(expectedSha256)) {
+            throw new IOException("复现包与原始回执不符");
+        }
+        return receipt;
+    }
+}
