@@ -30,6 +30,7 @@
 | 按领域加权十连、三十连、一百连，手录琉璃卡、旧题复用与批量开题队列 | [选题抽卡与思维池](docs/thought-pool.md) |
 | 每步做什么、何时继续、何时由玩家决定 | [从抽到题目到论文上架](docs/workflow.md) |
 | 怎样随本机 `math_research` 更新规则、量表和工具 | [动态读取研究规范](docs/rules.md) |
+| 逐条记录猜想、有限实验、证明、反例和前作，沿新线索重访旧问题 | [猜想簿](docs/conjectures.md) |
 | 跨论文数学知识库、查找可复用引理、追溯引用和证明 | [研究能力与证据](docs/research.md) |
 
 本目录存游戏设计。未来用户论文默认存放在游戏安装目录的 `researches` 下，位置可改。论文与游戏源码分开管理。游戏经验库固定在游戏安装目录下的 `paper_lessons_learned`。默认读取随游戏分发的 `math_research_public`。可在设置里指定只读私人规范库（本机为 `D:\workspace\math_research`）。两种模式都由玩家自己填写身份卡。

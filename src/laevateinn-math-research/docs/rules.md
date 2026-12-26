@@ -63,6 +63,10 @@
 
 [发表后追踪](career.md)在公共模式按 `optional.publication_watch` 加载，私人模式读 `R/LITERATURE_MONITORING.md`、`R/REFERENCE_AUDIT.md` 和 `R/ITERATION_PROTOCOL.md` 的检索、版本、引用和依赖核对条款。另取本机选中的发表记录和上次成功时间。每次续查都重读规范。按玩家开启的周期跟踪已发表论文，保留在研论文自己的检查周期。
 
+## 猜想簿与结论清单
+
+[猜想簿](conjectures.md)沿用 `R/ITERATION_PROTOCOL.md` 对精确陈述、反例、证据、难度与前作的要求。写入本篇前读取当前 `P/research/claims.json` 或其引用清单。比对前作读 `R/LITERATURE_MONITORING.md` 和 `R/REFERENCE_AUDIT.md`，显示形式化覆盖时按第 4 步取同版回执。未开题时只记入档案，不创建空仓库或占用论文轮次。
+
 ## 生成复现包
 
 [复现包](reproduction.md)按公共入口 `optional.reproduction` 或私人库的同名相对路径读取 `R/Research_Storage.md`、`R/ITERATION_PROTOCOL.md`、`R/PALOMAR_RELEASE_GUIDE.md` 的本机部分、`R/REFERENCE_AUDIT.md` 和 `L/paper_checklist.md`。核对冻结稿、结论清单、构建日志和已运行的命令，区分恢复已编译依赖和完整源码重建。按作者指南复核交付材料，统一复现包首页、摘要和投稿信对结论范围的表述。生成和每次重新验证都重新检查适用规则。
