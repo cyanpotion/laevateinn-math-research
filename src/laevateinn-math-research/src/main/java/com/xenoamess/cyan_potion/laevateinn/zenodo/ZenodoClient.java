@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.zenodo;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 
 import java.io.IOException;
 import java.net.URI;
@@ -158,7 +159,12 @@ public final class ZenodoClient implements AutoCloseable {
             this.edition = edition;
             this.pdf = pdf.toAbsolutePath();
             this.metadata = DepositMetadata.encode(metadata);
-            byte[] bytes = PaperPdf.readValidated(this.pdf);
+            byte[] bytes = readPdf();
+            var risks = PdfDisclosure.inspect(bytes, metadata.authors().stream().map(Author::name).toList(),
+                    metadata.title(), metadata.abstractText(), metadata.keywords());
+            if (!risks.isEmpty()) {
+                throw new IOException("请先清理 PDF 中未确认的公开内容，再重新预览。" + risks);
+            }
             size = bytes.length;
             sha256 = digest("SHA-256", bytes);
             md5 = digest("MD5", bytes); // Required by Zenodo's deposit file checksum field.
@@ -174,8 +180,16 @@ public final class ZenodoClient implements AutoCloseable {
             return size;
         }
 
+        private byte[] readPdf() throws IOException {
+            try {
+                return PaperPdf.readValidated(pdf);
+            } catch (IOException | SecurityException failure) {
+                throw new IOException("无法核对 PDF，请检查文件和读取权限。");
+            }
+        }
+
         private byte[] unchangedPdf() throws IOException {
-            byte[] current = PaperPdf.readValidated(pdf);
+            byte[] current = readPdf();
             if (!sha256.equals(digest("SHA-256", current))) {
                 throw new IOException("预览后 PDF 已更改。请重新核查本版。");
             }
@@ -219,7 +233,7 @@ public final class ZenodoClient implements AutoCloseable {
      * @param pdf exact approved manuscript file
      * @param metadata fields selected for public disclosure
      * @return session-bound preview
-     * @throws IOException if the file cannot be validated
+     * @throws IOException if validation fails or the file contains unapproved structural data
      */
     public Plan prepare(String paperId, String version, Path pdf, Metadata metadata) throws IOException {
         return new Plan(session, new Edition(required(paperId), required(version)), pdf, metadata);
