@@ -1,0 +1,321 @@
+package com.xenoamess.cyan_potion.laevateinn.workflow;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Immutable journal and checkpoint for one paper or draw batch. Persist the reservation
+ * before issuing the request. Only {@link Status#READY} permits a new dispatch. File writes
+ * and rewards are separate idempotent operations keyed by the permanent paper ID.
+ */
+public record ResearchRun(String id, int limit, int step, int group, int used, Status phase, Hold hold,
+                          Attempt pending, List<String> gaps, List<Event> history) {
+
+    /** Scheduler view. A hold temporarily masks the underlying phase. */
+    public enum Status { READY, PENDING, UNKNOWN, BLOCKED, PAUSED, STOPPED, LIMIT, COLLISION, SHELVED, POOL, FAILED }
+
+    /** Only explicit player actions change the hold. */
+    public enum Hold { NONE, PAUSED, STOPPED }
+
+    /** Durable action names for audit and recovery. */
+    public enum Action {
+        DISPATCH, UNKNOWN, REJECT, INTERRUPT, INSTRUCT, QUARANTINE, RETRY, BLOCK, PASS,
+        PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON
+    }
+
+    /** Request reservation. Number is one-based within the current group. */
+    public record Attempt(String id, int step, int group, int number, String revision,
+                          String rulesVersion, int instructionCount) {
+        public Attempt {
+            if (id.isBlank() || revision.isBlank() || rulesVersion.isBlank()) {
+                throw new IllegalArgumentException("派发前须读取当前版本和规范");
+            }
+        }
+    }
+
+    /** Player-authorized instruction. Chat messages are stored outside the workflow. */
+    public record Instruction(String id, String text) {
+        public Instruction {
+            if (id.isBlank() || text.isBlank()) {
+                throw new IllegalArgumentException("缺少指令编号或原文");
+            }
+        }
+    }
+
+    /** Original step and group, plus the applicable request, instruction, response and gaps. */
+    public record Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
+                        StepReport report, List<String> gaps) {
+        public Event {
+            Objects.requireNonNull(action);
+            gaps = List.copyOf(gaps);
+        }
+    }
+
+    public ResearchRun {
+        Objects.requireNonNull(phase);
+        Objects.requireNonNull(hold);
+        gaps = List.copyOf(gaps);
+        history = List.copyOf(history);
+        if (id.isBlank() || limit < 1 || step < 0 || step > 7 || group < 1 || used < 0 || used > limit
+                || phase == Status.PAUSED && hold == Hold.NONE || phase == Status.STOPPED
+                || phase == Status.READY && used >= limit || phase == Status.LIMIT && used != limit
+                || (phase == Status.PENDING || phase == Status.UNKNOWN) != (pending != null)
+                || pending != null && (pending.step != step || pending.group != group || used >= limit
+                || pending.number != used + 1 || !pending.id.startsWith(id + "-attempt-"))) {
+            throw new IllegalArgumentException("研究进度与请求记录不符");
+        }
+    }
+
+    /** Start with the default group of ten attempts. */
+    public static ResearchRun start(String id, int step) {
+        return start(id, step, 10);
+    }
+
+    /** Step zero is a batch. Imported papers start without credit for earlier steps. */
+    public static ResearchRun start(String id, int step, int limit) {
+        return new ResearchRun(id, limit, step, 1, 0, Status.READY, Hold.NONE, null, List.of(), List.of());
+    }
+
+    /** Current scheduler state, including any player hold. */
+    public Status status() {
+        return switch (hold) {
+            case NONE -> phase;
+            case PAUSED -> Status.PAUSED;
+            case STOPPED -> Status.STOPPED;
+        };
+    }
+
+    /** Only accepted, settled main requests count. */
+    public int total() {
+        return (int) history.stream().filter(e -> e.report != null || e.action == Action.INTERRUPT).count();
+    }
+
+    /** Ordered instructions, including those that arrived during a request. */
+    public List<Instruction> instructions() {
+        return history.stream().map(Event::instruction).filter(Objects::nonNull).toList();
+    }
+
+    /** Only skips on this target. Earlier decisions remain in the history. */
+    public Set<Integer> skipped() {
+        var steps = new HashSet<Integer>();
+        for (Event event : history.reversed()) {
+            if (event.action == Action.DERIVE) {
+                break;
+            }
+            if (event.action == Action.SKIP) {
+                steps.add(event.step);
+            }
+        }
+        return Set.copyOf(steps);
+    }
+
+    /** Reserve a unique request even after a previous reservation was refused. */
+    public ResearchRun dispatch(String revision, String rulesVersion) {
+        require(Status.READY);
+        var request = new Attempt(id + "-attempt-" + (history.size() + 1), step, group, used + 1,
+                revision, rulesVersion, instructions().size());
+        return change(Action.DISPATCH, Status.PENDING, used, request, gaps, null);
+    }
+
+    /** Keep the reservation until a definitive transport outcome is known. */
+    public ResearchRun uncertain(String attemptId) {
+        return matches(attemptId) && phase != Status.UNKNOWN
+                ? change(Action.UNKNOWN, Status.UNKNOWN, used, pending, gaps, null) : this;
+    }
+
+    /** Confirmed refusal before acceptance. Release the slot and wait for the blocker. */
+    public ResearchRun reject(String attemptId, String reason) {
+        return matches(attemptId) ? change(Action.REJECT, Status.BLOCKED, used, null, withGap(reason), null) : this;
+    }
+
+    /** Accepted but irrecoverable. Never interpret stream fragments as a response. */
+    public ResearchRun interrupted(String attemptId, String reason) {
+        return matches(attemptId) ? change(Action.INTERRUPT, Status.BLOCKED, used + 1, null, withGap(reason), null) : this;
+    }
+
+    /** Restored in-flight requests need reconciliation. Clear a known blocker only once resolved. */
+    public ResearchRun recover() {
+        return switch (phase) {
+            case PENDING -> uncertain(pending.id);
+            case BLOCKED -> change(Action.RECOVER, next(used), used, null, gaps, null);
+            default -> this;
+        };
+    }
+
+    /** Record a changed instruction once. An older pending proposal is quarantined on return. */
+    public ResearchRun instruct(String messageId, String text) {
+        var instruction = new Instruction(messageId, text);
+        for (Instruction earlier : instructions()) {
+            if (earlier.id.equals(messageId)) {
+                if (!earlier.equals(instruction)) {
+                    throw new IllegalArgumentException("指令编号已使用");
+                }
+                return this;
+            }
+        }
+        requireOpen();
+        if (phase == Status.PAUSED) {
+            return record(Action.INSTRUCT, next(used), hold, step, group, used, null,
+                    withGap("已收到新指令，恢复后须重新核对"), null, instruction);
+        }
+        return record(Action.INSTRUCT, phase, hold, step, group, used, pending, gaps, null, instruction);
+    }
+
+    /** Settle a request on its original frozen revision. Duplicate or foreign IDs are ignored. */
+    public ResearchRun finish(String attemptId, StepReport report) {
+        return matches(attemptId) ? finish(attemptId, pending.revision, report) : this;
+    }
+
+    /** Settle after an authorized edit, using the independently re-read working revision. */
+    public ResearchRun finish(String attemptId, String currentRevision, StepReport report) {
+        if (!matches(attemptId)) {
+            return this;
+        }
+        Objects.requireNonNull(report);
+        int count = used + 1;
+        if (pending.instructionCount != instructions().size() || !report.revision().equals(currentRevision)) {
+            return change(Action.QUARANTINE, next(count), count, null,
+                    withGap("指令或版本已变更，旧提案已隔离，须重读"), report);
+        }
+        if (step != 0 && report.confirmedCollision()) {
+            return change(Action.COLLISION, Status.COLLISION, count, null, List.of(report.quote()), report);
+        }
+        var missing = new ArrayList<>(report.gaps(step));
+        if (step == 1 && history.stream().anyMatch(e -> e.action == Action.DERIVE)
+                && report.receipts().stream().noneMatch(r -> r.check() == StepReport.Check.DERIVATIVE)) {
+            missing.add("请另存衍生目标并重新查重");
+            if (count == limit || report.meaning() == StepReport.Meaning.BLOCKED) {
+                return change(Action.COLLISION, Status.COLLISION, count, null, missing, report);
+            }
+        }
+        if (step == 5 && !hasPreviousReview(report)) {
+            missing.add("须在两次独立轮次分别提交审稿记录");
+        }
+        if (missing.isEmpty()) {
+            // Count a late answer once, but wait for consent before advancing or shelving.
+            return hold == Hold.NONE ? advance(Action.PASS, report)
+                    : change(Action.PASS, Status.PAUSED, count, null, List.of(), report);
+        }
+        if (report.meaning() == StepReport.Meaning.BLOCKED) {
+            return change(Action.BLOCK, Status.BLOCKED, count, null, missing, report);
+        }
+        return change(Action.RETRY, next(count), count, null, missing, report);
+    }
+
+    private boolean hasPreviousReview(StepReport current) {
+        for (Event event : history.reversed()) {
+            if (event.step != step || event.action == Action.INSTRUCT
+                    || event.action == Action.QUARANTINE || event.action == Action.INTERRUPT) {
+                return false;
+            }
+            if (event.report != null) {
+                var prior = event.report.review();
+                return prior != null && current.review() != null
+                        && !prior.location().equals(current.review().location());
+            }
+        }
+        return false;
+    }
+
+    /** Stop scheduling while retaining any reserved slot. */
+    public ResearchRun pause() {
+        requireOpen();
+        return hold == Hold.NONE ? hold(Action.PAUSE, Hold.PAUSED) : this;
+    }
+
+    /** Keep a resumable checkpoint without granting a new group. */
+    public ResearchRun stop() {
+        requireOpen();
+        return hold == Hold.STOPPED ? this : hold(Action.STOP, Hold.STOPPED);
+    }
+
+    /** Clear only a player hold. A pending decision or transport block remains. */
+    public ResearchRun resume() {
+        if (phase == Status.PAUSED) {
+            return advance(Action.RESUME, null);
+        }
+        return hold == Hold.NONE ? this : hold(Action.RESUME, Hold.NONE);
+    }
+
+    /** Explicit grant of one more group for the same step. */
+    public ResearchRun extend() {
+        require(Status.LIMIT);
+        return record(Action.EXTEND, Status.READY, hold, step, group + 1, 0, null, gaps, null, null);
+    }
+
+    /** Advance without declaring any missing evidence verified. */
+    public ResearchRun skip() {
+        require(Status.LIMIT);
+        return advance(Action.SKIP, null);
+    }
+
+    /** Collision option A. Keep the paper ID and require a fresh derivative goal. */
+    public ResearchRun derive() {
+        require(Status.COLLISION);
+        return record(Action.DERIVE, Status.READY, hold, 1, 1, 0, null,
+                List.of("寻找衍生问题，另存目标并重新查重"), null, null);
+    }
+
+    /** Collision option C. The original topic returns to the pool marked solved. */
+    public ResearchRun abandon() {
+        require(Status.COLLISION);
+        return change(Action.ABANDON, Status.FAILED, used, null, gaps, null);
+    }
+
+    private ResearchRun advance(Action action, StepReport report) {
+        if (step == 0 || step == 7) {
+            return record(action, step == 0 ? Status.POOL : Status.SHELVED, Hold.NONE, step, group,
+                    report == null ? used : used + 1, null, report == null ? gaps : List.of(), report, null);
+        }
+        return record(action, Status.READY, Hold.NONE, step + 1, 1, 0, null, List.of(), report, null);
+    }
+
+    private ResearchRun hold(Action action, Hold target) {
+        return record(action, phase, target, step, group, used, pending, gaps, null, null);
+    }
+
+    private ResearchRun change(Action action, Status target, int count, Attempt request,
+                               List<String> missing, StepReport report) {
+        return record(action, target, hold, step, group, count, request, missing, report, null);
+    }
+
+    private ResearchRun record(Action action, Status target, Hold playerHold, int newStep, int newGroup,
+                               int count, Attempt request, List<String> missing, StepReport report,
+                               Instruction instruction) {
+        var events = new ArrayList<>(history);
+        events.add(new Event(action, step, group, action == Action.DISPATCH ? request : pending, instruction,
+                report, action == Action.SKIP ? gaps : missing));
+        return new ResearchRun(id, limit, newStep, newGroup, count, target, playerHold, request, missing, events);
+    }
+
+    private List<String> withGap(String reason) {
+        var missing = new ArrayList<>(gaps);
+        if (!missing.contains(reason)) {
+            missing.add(reason);
+        }
+        return missing;
+    }
+
+    private Status next(int count) {
+        return count == limit ? Status.LIMIT : Status.READY;
+    }
+
+    private boolean matches(String attemptId) {
+        return pending != null && pending.id.equals(attemptId);
+    }
+
+    private void require(Status expected) {
+        if (status() != expected) {
+            throw new IllegalStateException("当前研究状态不允许该操作");
+        }
+    }
+
+    private void requireOpen() {
+        if (phase == Status.SHELVED || phase == Status.POOL || phase == Status.FAILED) {
+            throw new IllegalStateException("研究已结束");
+        }
+    }
+}

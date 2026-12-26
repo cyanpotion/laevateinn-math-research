@@ -1,0 +1,178 @@
+package com.xenoamess.cyan_potion.laevateinn.storage;
+
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class PaperStoreTest {
+    private static final String WORKFLOW = "research/workflow/state.json";
+    private static final String TITLE = "四叶树 · Lævateinn";
+    private static final byte[] PDF = "%PDF-1.4\n% test\n%%EOF".getBytes(StandardCharsets.US_ASCII);
+
+    @TempDir
+    Path temp;
+
+    @Test
+    void archivesReopenIndependentlyByIdAndVersion() throws Exception {
+        var shelf = temp.resolve("我的 书架 æ");
+        var store = new PaperStore(shelf);
+        assertTrue(store.list().isEmpty());
+        assertFalse(Files.exists(shelf));
+        var a = store.create("a", TITLE);
+        var b = store.create("b", TITLE);
+        assertEquals(a, store.create("a", "changed title"));
+        assertEquals("", store.readDraft("a"));
+        assertFalse(Files.exists(shelf.resolve(".git")));
+        assertEquals("", git(a.directory(), "remote"));
+        assertEquals("Research Desk <desk@example.invalid>", git(a.directory(), "log", "-1", "--format=%an <%ae>"));
+        String head = git(b.directory(), "rev-parse", "HEAD");
+
+        String first = "\\section{四叶树}\r\nA ∩ B";
+        store.saveDraft("a", first, PDF);
+        assertArrayEquals(PDF, Files.readAllBytes(store.pdf("a", 0).orElseThrow()));
+        store.saveDraft("a", "next", null);
+
+        Path moved = Files.move(a.directory(), shelf.resolve("移动后的工作目录"));
+        var reopened = new PaperStore(shelf);
+        assertEquals(2, reopened.list().size());
+        var versions = reopened.open("a").versions();
+        assertEquals(2, versions.size());
+        assertEquals(first, Files.readString(versions.getFirst().source()));
+        assertEquals(first, reopened.readVersion("a", 1));
+        assertEquals("next", reopened.readDraft("a"));
+        assertEquals(moved.resolve("editions/v001/main.pdf").toRealPath(), reopened.pdf("a", 1).orElseThrow());
+        assertArrayEquals(PDF, Files.readAllBytes(reopened.pdf("a", 1).orElseThrow()));
+        assertTrue(reopened.pdf("a", 2).isEmpty());
+        assertTrue(reopened.pdf("a", 0).isEmpty());
+        assertEquals("3", git(moved, "rev-list", "--count", "HEAD"));
+        assertEquals(head, git(b.directory(), "rev-parse", "HEAD"));
+        Path archived = reopened.pdf("a", 1).orElseThrow();
+        Files.writeString(archived, "changed");
+        Files.writeString(versions.getFirst().source(), "changed");
+        assertThrows(IOException.class, () -> reopened.pdf("a", 1));
+        assertThrows(IOException.class, () -> reopened.readVersion("a", 1));
+        Files.delete(archived);
+        assertTrue(reopened.pdf("a", 1).isEmpty());
+    }
+
+    @Test
+    void commitsOnlyOwnedEvidenceAndNeverRunsHooksOrForeignConfig() throws Exception {
+        var store = new PaperStore(temp);
+        var root = store.create("p", TITLE).directory();
+        Files.writeString(root.resolve("scratch.md"), "not selected");
+        Files.writeString(Files.createDirectories(root.resolve("private")).resolve("name"), "private");
+        var hook = Files.createDirectories(root.resolve(".git/hooks")).resolve("pre-commit");
+        Files.writeString(hook, "#!/bin/sh\ntouch hook-was-run\nexit 1\n");
+        assertTrue(hook.toFile().setExecutable(true));
+
+        assertTrue(store.readEvidence("p", WORKFLOW).isEmpty());
+        byte[] data = "{\"step\":2}".getBytes(StandardCharsets.UTF_8);
+        store.saveEvidence("p", WORKFLOW, data);
+        store.saveEvidence("p", WORKFLOW, data);
+        assertArrayEquals(data, store.readEvidence("p", WORKFLOW).orElseThrow());
+        assertEquals("2", git(root, "rev-list", "--count", "HEAD"));
+        assertEquals(WORKFLOW, git(root, "show", "--pretty=format:", "--name-only", "HEAD"));
+        assertFalse(Files.exists(root.resolve("hook-was-run")));
+        assertEquals("?? scratch.md", git(root, "status", "--porcelain"));
+
+        Files.writeString(root.resolve(".git/config"), "[core]\n\tfsmonitor = foreign\n", StandardOpenOption.APPEND);
+        assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, PDF));
+        assertArrayEquals(data, store.readEvidence("p", WORKFLOW).orElseThrow());
+    }
+
+    @Test
+    void concurrentWriterStagedFileOrExternalEditStopsPublication() throws Exception {
+        var store = new PaperStore(temp);
+        var root = store.create("p", TITLE).directory();
+        store.saveDraft("p", "v1", PDF);
+        try (var channel = FileChannel.open(root.resolve(".local/writer.lock"), StandardOpenOption.WRITE);
+             var ignored = channel.lock()) {
+            assertThrows(IOException.class, () -> store.saveDraft("p", "v2", null));
+        }
+
+        Path lock = Files.createFile(root.resolve(".git/index.lock"));
+        assertThrows(IOException.class, () -> store.saveDraft("p", "v2", null));
+        assertEquals("v1", store.readDraft("p"));
+        Files.delete(lock);
+
+        git(root, "update-index", "--assume-unchanged", "manuscript/main.tex");
+        Files.writeString(root.resolve("manuscript/main.tex"), "external");
+        assertThrows(IOException.class, () -> store.saveDraft("p", "v2", null));
+        git(root, "update-index", "--no-assume-unchanged", "manuscript/main.tex");
+        assertThrows(IOException.class, () -> store.saveDraft("p", "v2", null));
+        assertEquals("external", store.readDraft("p"));
+        assertFalse(Files.exists(root.resolve("editions/v002")));
+        git(root, "add", "--", "manuscript/main.tex");
+        assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, PDF));
+        assertEquals("manuscript/main.tex", git(root, "diff", "--cached", "--name-only"));
+        assertTrue(store.readEvidence("p", WORKFLOW).isEmpty());
+    }
+
+    @Test
+    void rejectsMalformedEntriesDuplicateIdentitiesAndUnsafePaths() throws Exception {
+        var store = new PaperStore(temp);
+        var root = store.create("p", TITLE).directory();
+        for (String path : List.of("../sibling", ".git/config", "research/../paper.json", "research/.git/config",
+                "private/name", "research/..\\escape", "research/CON.txt", "research/aux.", "research/x:y")) {
+            assertThrows(IOException.class, () -> store.saveEvidence("p", path, PDF));
+            assertThrows(IOException.class, () -> store.readEvidence("p", path));
+        }
+        assertThrows(IOException.class, () -> store.create("../x", TITLE));
+        Path damaged = Files.createDirectory(temp.resolve("paper-q")).resolve("paper.json");
+        Files.writeString(damaged, "bad");
+        assertEquals(1, store.list().size());
+        assertThrows(IOException.class, () -> store.create("q", TITLE));
+        assertEquals("bad", Files.readString(damaged));
+
+        Path copy = Files.createDirectory(temp.resolve("copy"));
+        Files.copy(root.resolve("paper.json"), copy.resolve("paper.json"));
+        assertEquals(2, store.list().size());
+        assertThrows(IOException.class, () -> store.saveDraft("p", "new", PDF));
+    }
+
+    @Test
+    void rejectsLinkedDirectoriesIncludingWindowsJunctions() throws Exception {
+        var store = new PaperStore(temp);
+        var root = store.create("p", TITLE).directory();
+        Path link = root.resolve("research");
+        Path external = Files.createDirectory(temp.resolve("other"));
+        if (System.getProperty("os.name").toLowerCase(Locale.ROOT).contains("windows")) {
+            var process = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J", link.toString(),
+                    external.toString()).start();
+            assertEquals(0, process.waitFor());
+        } else {
+            Files.createSymbolicLink(link, external);
+        }
+        try {
+            assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, PDF));
+            assertThrows(IOException.class, () -> store.readEvidence("p", WORKFLOW));
+            assertFalse(Files.exists(external.resolve("workflow")));
+        } finally {
+            Files.delete(link);
+        }
+    }
+
+    private static String git(Path root, String... args) throws Exception {
+        var command = new ArrayList<>(List.of("git"));
+        command.addAll(List.of(args));
+        var builder = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true);
+        var env = builder.environment();
+        env.keySet().removeIf(key -> key.toUpperCase(Locale.ROOT).startsWith("GIT_"));
+        env.put("GIT_CONFIG_NOSYSTEM", "1");
+        env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+        var process = builder.start();
+        String result = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), result);
+        return result.strip();
+    }
+}

@@ -1,0 +1,107 @@
+package com.xenoamess.cyan_potion.laevateinn.rules;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+import static com.xenoamess.cyan_potion.laevateinn.rules.RuleManifest.require;
+
+/** ATX headings and relative inline links in the distributed Markdown dialect. */
+final class RuleMarkdown {
+    private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})[ \\t]+(.+?)\\s*$");
+    private static final Pattern FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$");
+    private static final Pattern LINK = Pattern.compile("\\]\\(([^)\\n]+)\\)");
+    private static final Pattern SENSITIVE = Pattern.compile(
+            "(?i)@|[a-z]:[/\\\\]|\\\\\\\\|/(?:home|users|root|mnt|var|tmp)/|~/|"
+                    + "身份|姓名|署名|致谢|账号|帐号|口令|密钥|凭据|密码|长期授权|投稿记录|投稿号|通讯作者|"
+                    + "(?:作者|人员|机构|地址|授权|昵称|邮箱|用户|用户名|姓名)\\s*[:：]|"
+                    + "author[_ -]?profile|acknowledg|author\\s*[:：]|affiliation|orcid|e-?mail|"
+                    + "password|token|api[_ -]?key|secret|bearer|private[_ -]?key|submission[_ -]?id|"
+                    + "(?:user(?:name)?|account|name|address)\\s*[:=]|sk-[a-z0-9_-]{12,}");
+
+    private record Heading(int level, String title, int start) { }
+
+    private final List<Heading> headings = new ArrayList<>();
+    private final List<String> links = new ArrayList<>();
+    private final String source;
+    private final String file;
+
+    RuleMarkdown(String file, String source) throws IOException {
+        this.file = file;
+        this.source = source;
+        String fence = "";
+        int offset = 0;
+        for (String line : source.split("\n", -1)) {
+            int start = offset;
+            offset += line.length() + 1;
+            var marker = FENCE.matcher(line);
+            if (!fence.isEmpty()) {
+                if (marker.matches() && marker.group(1).startsWith(fence) && marker.group(2).isBlank()) {
+                    fence = "";
+                }
+                continue;
+            }
+            if (marker.matches()) {
+                fence = marker.group(1);
+                continue;
+            }
+            var heading = HEADING.matcher(line);
+            if (heading.matches()) {
+                headings.add(new Heading(heading.group(1).length(), heading.group(2).replaceFirst("\\s+#+$", ""), start));
+            }
+            var link = LINK.matcher(line);
+            while (link.find()) {
+                String target = link.group(1).strip();
+                if (!target.matches("(?i)(https?://|mailto:).*")) {
+                    links.add(target);
+                }
+            }
+        }
+        require(fence.isEmpty(), file + " 代码块不完整");
+    }
+
+    List<String> links() {
+        return links;
+    }
+
+    String section(String title, boolean secondLevel) throws IOException {
+        int start = -1;
+        int end = source.length();
+        int level = 0;
+        for (Heading heading : headings) {
+            if (start >= 0 && level >= heading.level()) {
+                end = Math.min(end, heading.start());
+            }
+            boolean match = secondLevel ? heading.level() == 2 && heading.title().equals(title)
+                    : heading.title().toLowerCase(Locale.ROOT).replace(' ', '-').equals(title.toLowerCase(Locale.ROOT));
+            if (match) {
+                require(start < 0, file + " 章节重复 " + title);
+                start = heading.start();
+                level = heading.level();
+            }
+        }
+        require(start >= 0, file + " 缺少章节 " + title);
+        String section = source.substring(start, end).strip();
+        require(section.contains("\n"), file + " 章节为空 " + title);
+        return section;
+    }
+
+    /** Consent applies to exact lines, never to matching filenames, regexes or future edits. */
+    static String approved(String file, String document, List<String> excerpts) throws IOException {
+        String problem = file + " 请重新选取已去标识的规范段落";
+        require(excerpts != null && !excerpts.isEmpty(), problem);
+        var selected = new ArrayList<String>();
+        String remaining = "\n" + document + "\n";
+        for (String excerpt : excerpts) {
+            String block = excerpt.replace("\r\n", "\n").strip();
+            String lines = "\n" + block + "\n";
+            require(!block.isEmpty() && !SENSITIVE.matcher(block).find() && remaining.contains(lines), problem);
+            remaining = remaining.replace(lines, "\n");
+            selected.add(block);
+        }
+        require(!remaining.isBlank(), problem);
+        return String.join("\n\n", selected);
+    }
+}

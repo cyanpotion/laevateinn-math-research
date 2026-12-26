@@ -1,0 +1,259 @@
+package com.xenoamess.cyan_potion.laevateinn.lean;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.BooleanNode;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
+
+/** Resolves Lean preferences and pins individual papers without changing Elan or running tools. */
+public final class LeanToolchains {
+    private static final String ORIGIN = "leanprover/lean4:";
+    private static final String VERSION = "v4\\.(?:0|[1-9]\\d{0,7})\\.(?:0|[1-9]\\d{0,7})";
+    private static final Pattern RELEASE = Pattern.compile(VERSION);
+    private static final Pattern EXPLICIT = Pattern.compile(VERSION + "(?:-rc[1-9]\\d{0,7})?");
+    private static final String ELAN = "https://release.lean-lang.org/";
+    private static final String RELEASES = "https://api.github.com/repos/leanprover/lean4/releases?per_page=30";
+
+    private LeanToolchains() {
+    }
+
+    /** Persist this preference in the game's settings or the paper's opening choices. */
+    public record Selection(String version, String localRoot) {
+        public Selection {
+            version = normalize(version);
+            if (!localRoot.isEmpty() && (!Path.of(localRoot).isAbsolute() || version.equals("stable"))) {
+                throw new IllegalArgumentException("本机工具链需指定绝对路径和确切版本");
+            }
+        }
+
+        /** Explicit RC and dated nightly choices should carry a visible warning. */
+        public boolean prerelease() {
+            return !version.equals("stable") && !RELEASE.matcher(version).matches();
+        }
+    }
+
+    /** Default choice for a new paper. */
+    public static Selection latest() {
+        return choose("stable");
+    }
+
+    /** Accepts stable, a release, a numbered RC, or a dated nightly from the Lean 4 origin. */
+    public static Selection choose(String version) {
+        return new Selection(version, "");
+    }
+
+    /** The directory containing bin is private machine configuration, separate from the paper lock. */
+    public static Selection local(String version, Path root) {
+        return new Selection(version, root.toAbsolutePath().normalize().toString());
+    }
+
+    private static String normalize(String input) {
+        String tag = input.strip();
+        if (tag.startsWith(ORIGIN)) {
+            tag = tag.substring(ORIGIN.length());
+        }
+        if (tag.startsWith("4.")) {
+            tag = "v" + tag;
+        }
+        if (tag.equals("stable") || EXPLICIT.matcher(tag).matches()) {
+            return tag;
+        }
+        if (tag.matches("nightly-\\d{4}-\\d{2}-\\d{2}")) {
+            try {
+                LocalDate.parse(tag.substring("nightly-".length()));
+                return tag;
+            } catch (DateTimeParseException e) {
+                throw new IllegalArgumentException("无效的 Lean 每日构建日期", e);
+            }
+        }
+        throw new IllegalArgumentException("请指定 stable、确切的 Lean 4 版本或带日期的 nightly");
+    }
+
+    private static String exact(String version) {
+        String tag = normalize(version);
+        if (tag.equals("stable")) {
+            throw new IllegalArgumentException("不能锁定浮动的 Lean 版本");
+        }
+        return ORIGIN + tag;
+    }
+
+    /**
+     * A snapshot of stable versions, newest first. checkedAt is null before the first check.
+     * Verification is ephemeral so restoring a cached snapshot never certifies it as current.
+     */
+    public record Catalog(List<String> versions, Instant checkedAt, @JsonIgnore boolean verified) {
+        public Catalog {
+            versions = List.copyOf(versions);
+            if (verified && (checkedAt == null || versions.isEmpty()
+                    || !RELEASE.matcher(versions.getFirst()).matches())) {
+                throw new IllegalArgumentException("未核实 Lean 正式版本");
+            }
+        }
+
+        /** Empty for cached lists and when the player has not opted in to a refresh. */
+        public Optional<String> latestStable() {
+            return verified ? Optional.of(versions.getFirst()) : Optional.empty();
+        }
+    }
+
+    /** Initial state. No requests occur until an explicit refresh. */
+    public static Catalog offline() {
+        return new Catalog(List.of(), null, false);
+    }
+
+    /** Keep version history visible after a failed check without treating it as current. */
+    public static Catalog offline(Catalog previous) {
+        return new Catalog(previous.versions(), previous.checkedAt(), false);
+    }
+
+    /** Blocking, opt-in metadata refresh. Fetches no executables, credentials or project data. */
+    public static Catalog fetchOfficial() throws IOException, InterruptedException {
+        try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build()) {
+            return verify(get(client, ELAN), get(client, RELEASES), Instant.now());
+        }
+    }
+
+    private static JsonNode get(HttpClient client, String url) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(20))
+                .header("User-Agent", "Laevateinn-Lean-Toolchains")
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .build();
+        var response = client.send(request, HttpResponse.BodyHandlers.limiting(
+                HttpResponse.BodyHandlers.ofByteArray(), 16 * 1024 * 1024));
+        if (response.statusCode() != 200) {
+            throw new IOException("Lean 发布记录不可用，HTTP " + response.statusCode());
+        }
+        return new ObjectMapper().readTree(response.body());
+    }
+
+    static Catalog verify(JsonNode elan, JsonNode github, Instant checkedAt) throws IOException {
+        if (!elan.path("stable").isArray() || !github.isArray()) {
+            throw new IOException("无法识别 Lean 发布记录");
+        }
+        Comparator<String> newestFirst = Comparator
+                .comparingInt((String v) -> Integer.parseInt(v.substring(3, v.lastIndexOf('.'))))
+                .thenComparingInt(v -> Integer.parseInt(v.substring(v.lastIndexOf('.') + 1)))
+                .reversed();
+        var stable = new TreeSet<>(newestFirst);
+        var published = new TreeSet<>(newestFirst);
+        for (var entry : elan.path("stable")) {
+            String tag = entry.path("name").asText();
+            if (RELEASE.matcher(tag).matches()) {
+                stable.add(tag);
+            }
+        }
+        for (var entry : github) {
+            String tag = entry.path("tag_name").asText();
+            if (RELEASE.matcher(tag).matches() && BooleanNode.FALSE.equals(entry.path("draft"))
+                    && BooleanNode.FALSE.equals(entry.path("prerelease"))) {
+                published.add(tag);
+            }
+        }
+        if (stable.isEmpty() || published.isEmpty() || !stable.first().equals(published.first())) {
+            throw new IOException("Elan 正式通道与 Lean 官方发布记录未能共同确认最新正式版");
+        }
+        stable.retainAll(published);
+        return new Catalog(List.copyOf(stable), checkedAt, true);
+    }
+
+    /** An exact choice is a requested version only. Installation and replay are separate checks. */
+    public static Optional<String> resolve(Selection choice, Catalog catalog) {
+        return choice.version().equals("stable")
+                ? catalog.latestStable().map(LeanToolchains::exact) : Optional.of(exact(choice.version()));
+    }
+
+    /** Existing lock wins. For a new paper, a non-null override takes precedence over global settings. */
+    public static Optional<String> resolveForPaper(Path paperRoot, Selection global, Selection paperOverride,
+                                                   Catalog catalog) throws IOException {
+        return readLock(paperRoot).or(() -> resolve(paperOverride == null ? global : paperOverride, catalog));
+    }
+
+    /** Reads the paper's exact pin. Floating channels and unsafe imports require manual review. */
+    public static Optional<String> readLock(Path paperRoot) throws IOException {
+        return readPin(paperRoot.resolve("lean"));
+    }
+
+    static Optional<String> readPin(Path directory) throws IOException {
+        Path file = directory.resolve("lean-toolchain");
+        if (Files.notExists(directory, NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        Path parent = directory.toAbsolutePath().getParent().toRealPath();
+        if (!Files.isDirectory(directory, NOFOLLOW_LINKS)
+                || !directory.toRealPath().equals(parent.resolve(directory.getFileName()))) {
+            throw new IOException("无法安全读取 Lean 目录");
+        }
+        if (Files.notExists(file, NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 256) {
+            throw new IOException("无效的 lean-toolchain 文件");
+        }
+        try {
+            return Optional.of(exact(Files.readString(file)));
+        } catch (IllegalArgumentException e) {
+            throw new IOException("请先核实 lean-toolchain 中的确切版本", e);
+        }
+    }
+
+    /** Idempotent first pin. Upgrades must be staged and replayed separately. */
+    public static void lock(Path paperRoot, String version) throws IOException {
+        String pin = exact(version);
+        var current = readLock(paperRoot);
+        if (current.isPresent()) {
+            if (current.get().equals(pin)) {
+                return;
+            }
+            throw new FileAlreadyExistsException("本篇已有版本锁，请在副本中核验升级");
+        }
+        Path directory = Files.createDirectories(paperRoot.resolve("lean"));
+        Files.writeString(directory.resolve("lean-toolchain"), pin + "\n", CREATE_NEW);
+    }
+
+    /** Locally discoverable exact Elan installations. No invocation of proxies or project scripts. */
+    public static List<Selection> installed() {
+        String home = System.getenv("ELAN_HOME");
+        return installed(home == null || home.isBlank() ? Path.of(System.getProperty("user.home"), ".elan")
+                : Path.of(home));
+    }
+
+    static List<Selection> installed(Path elanHome) {
+        String prefix = "leanprover--lean4---";
+        try (var entries = Files.list(elanHome.resolve("toolchains"))) {
+            return entries.filter(path -> path.getFileName().toString().startsWith(prefix))
+                    .filter(path -> Files.isDirectory(path, NOFOLLOW_LINKS))
+                    .filter(path -> LeanEnvironment.binary(path, "lean").isPresent())
+                    .sorted().map(path -> {
+                        try {
+                            return Optional.of(local(path.getFileName().toString().substring(prefix.length()), path));
+                        } catch (IllegalArgumentException ignored) {
+                            return Optional.<Selection>empty();
+                        }
+                    }).flatMap(Optional::stream).toList();
+        } catch (IOException | java.io.UncheckedIOException ignored) {
+            return List.of();
+        }
+    }
+}

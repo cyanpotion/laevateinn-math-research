@@ -1,0 +1,170 @@
+package com.xenoamess.cyan_potion.laevateinn.lean;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import static com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment.Sandbox;
+import static com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class LeanToolchainsTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String ELAN = """
+            {"stable":[{"name":"v4.9.0"},{"name":"v4.10.2"},{"name":"v4.10.11"},
+                       {"name":"v4.11.0-rc1"},{"name":"nightly-2030-01-01"}]}
+            """;
+    private static final String GITHUB = """
+            [{"tag_name":"v4.13.0","draft":true,"prerelease":false},
+             {"tag_name":"v4.12.0","draft":false,"prerelease":true},
+             {"tag_name":"v4.11.0-rc1","draft":false,"prerelease":false},
+             {"tag_name":"nightly-2030-01-01","draft":false,"prerelease":false},
+             {"tag_name":"v4.9.0","draft":false,"prerelease":false},
+             {"tag_name":"v4.10.2","draft":false,"prerelease":false},
+             {"tag_name":"v4.10.11","draft":false,"prerelease":false}]
+            """;
+    private static final Instant CHECKED = Instant.parse("2030-01-01T00:00:00Z");
+
+    @TempDir Path root;
+
+    private Catalog refreshed() throws IOException {
+        return verify(JSON.readTree(ELAN), JSON.readTree(GITHUB), CHECKED);
+    }
+
+    @Test
+    void officialStableIsNumericAndExcludesDraftsPrereleasesAndNightlies() throws IOException {
+        Catalog catalog = refreshed();
+        assertEquals(List.of("v4.10.11", "v4.10.2", "v4.9.0"), catalog.versions());
+        assertEquals(Optional.of("leanprover/lean4:v4.10.11"), resolve(latest(), catalog));
+        assertFalse(choose("4.9.0").prerelease());
+        assertEquals(choose("v4.9.0"), choose("leanprover/lean4:4.9.0"));
+    }
+
+    @Test
+    void conflictingOrIncompleteSourcesNeverSilentlyDowngrade() {
+        for (String github : List.of("[]", "{}", GITHUB.replace("4.10.11", "4.10.12"),
+                GITHUB.replace("\"draft\":false,", ""))) {
+            assertThrows(IOException.class, () -> verify(JSON.readTree(ELAN), JSON.readTree(github), CHECKED));
+        }
+    }
+
+    @Test
+    void offlineKeepsLastCheckForDisplayAndAcceptsExplicitChoicesOnly() throws IOException {
+        Catalog cached = offline(refreshed());
+        assertEquals(CHECKED, cached.checkedAt());
+        assertEquals(refreshed().versions(), cached.versions());
+        assertTrue(resolve(latest(), cached).isEmpty());
+        assertTrue(resolve(latest(), offline()).isEmpty());
+        assertEquals(Optional.of("leanprover/lean4:v4.9.0"), resolve(choose("4.9.0"), cached));
+        for (String tag : List.of("v4.11.0-rc1", "nightly-2030-01-01")) {
+            assertTrue(choose(tag).prerelease());
+            assertEquals(Optional.of("leanprover/lean4:" + tag), resolve(choose(tag), offline()));
+        }
+    }
+
+    @Test
+    void loadedSettingsCannotCertifyCachedVersions() throws IOException {
+        Catalog restored = JSON.readValue("""
+                {"versions":["v4.9.0"],"checkedAt":null,"verified":true}
+                """, Catalog.class);
+        assertEquals(List.of("v4.9.0"), restored.versions());
+        assertTrue(restored.latestStable().isEmpty());
+    }
+
+    @Test
+    void settingsRoundTripAndUnsafeOrFloatingPinsAreRejected() throws IOException {
+        Selection setting = local("v4.9.0", root);
+        assertEquals(setting, JSON.readValue(JSON.writeValueAsBytes(setting), Selection.class));
+        assertThrows(IllegalArgumentException.class, () -> local("stable", root));
+        for (String tag : List.of("stable", "nightly", "beta", "nightly-2030-02-30", "v4.1.0\ncommand",
+                "thirdparty/lean4:v4.1.0", "../bin/lean", "4.1.0; echo unsafe")) {
+            assertThrows(IllegalArgumentException.class, () -> lock(root, tag));
+        }
+        assertFalse(Files.exists(root.resolve("lean")));
+    }
+
+    @Test
+    void perPaperChoiceAndExactPinsSurviveChangedDefaultsAndStagedUpgrade() throws IOException {
+        Path a = root.resolve("paper-a"), b = root.resolve("paper-b"), copy = root.resolve("upgrade-a");
+        Selection global = latest();
+        String old = resolveForPaper(a, global, choose("4.9.0"), refreshed()).orElseThrow();
+        String other = resolveForPaper(b, global, null, refreshed()).orElseThrow();
+        assertNotEquals(other, old);
+        lock(a, old);
+        lock(b, other);
+        lock(a, "v4.9.0");
+        assertEquals(old + "\n", Files.readString(a.resolve("lean/lean-toolchain")));
+        assertThrows(IOException.class, () -> lock(a, other));
+        lock(copy, other);
+        assertEquals(Optional.of(old), resolveForPaper(a, choose("4.7.0"), global, offline()));
+        assertEquals(Optional.of(other), resolveForPaper(b, choose("4.7.0"), null, offline()));
+        assertEquals(Optional.of(other), readLock(copy));
+    }
+
+    @Test
+    void importedFloatingLockRequiresReviewAndIsNeverReplaced() throws IOException {
+        Path pin = Files.createDirectories(root.resolve("lean")).resolve("lean-toolchain");
+        Files.writeString(pin, "leanprover/lean4:stable\n");
+        assertThrows(IOException.class, () -> resolveForPaper(root, latest(), null, refreshed()));
+        assertThrows(IOException.class, () -> lock(root, "4.9.0"));
+        assertEquals("leanprover/lean4:stable\n", Files.readString(pin));
+    }
+
+    private static void addBinary(Path bin, String name) throws IOException {
+        Path executable = Files.createFile(bin.resolve(File.separatorChar == '\\' ? name + ".exe" : name));
+        if (File.separatorChar != '\\') {
+            assertTrue(executable.toFile().setExecutable(true));
+        }
+    }
+
+    @Test
+    void passiveInventorySeparatesLeanFromLakeMathlibAndComparator() throws IOException {
+        Path tools = root.resolve("toolchains");
+        Path installation = tools.resolve("leanprover--lean4---v4.9.0");
+        Path bin = Files.createDirectories(installation.resolve("bin"));
+        addBinary(bin, "lean");
+        addBinary(Files.createDirectories(tools.resolve("leanprover--lean4---stable/bin")), "lean");
+        Files.createDirectories(tools.resolve("leanprover--lean4---v4.10.0/bin"));
+        Selection selected = local("v4.9.0", installation);
+        assertEquals(List.of(selected), installed(root));
+        lock(root, "4.9.0");
+        LeanEnvironment partial = LeanEnvironment.inspect(root, selected);
+        assertTrue(partial.lean().isPresent());
+        assertTrue(partial.lake().isEmpty());
+        assertFalse(partial.manifestPresent());
+        assertTrue(partial.description().contains("Comparator 未执行"));
+        addBinary(bin, "lake");
+        Files.writeString(root.resolve("lean/lake-manifest.json"), "{}");
+        Path mathlib = Files.createDirectories(root.resolve("lean/.lake/packages/mathlib"));
+        Files.writeString(mathlib.resolve("lean-toolchain"), "leanprover/lean4:v4.8.0");
+        LeanEnvironment conflicting = LeanEnvironment.inspect(root, selected);
+        assertTrue(conflicting.lake().isPresent());
+        assertTrue(conflicting.dependencyConflict());
+        assertTrue(conflicting.description().contains("v4.8.0"));
+        Files.writeString(mathlib.resolve("lean-toolchain"), "stable");
+        LeanEnvironment unknownDependency = LeanEnvironment.inspect(root, selected);
+        assertTrue(unknownDependency.lean().isPresent());
+        assertTrue(unknownDependency.mathlibToolchain().isEmpty());
+        assertThrows(IOException.class, () -> LeanEnvironment.inspect(root, choose("v4.8.0")));
+        assertEquals(Optional.of("leanprover/lean4:v4.9.0"), readLock(root));
+    }
+
+    @Test
+    void sandboxFilePresenceCannotProveThatComparatorRan() throws IOException {
+        assertEquals(Sandbox.NATIVE_UNSUPPORTED, LeanEnvironment.sandbox("Windows 11", root.toString(), null));
+        assertEquals(Sandbox.BUBBLEWRAP_MISSING, LeanEnvironment.sandbox("Linux", root.toString(), null));
+        Path helper = Files.createFile(root.resolve("bwrap"));
+        if (File.separatorChar != '\\') {
+            assertTrue(helper.toFile().setExecutable(true));
+        }
+        assertEquals(Sandbox.SELF_TEST_REQUIRED, LeanEnvironment.sandbox("Linux", root.toString(), null));
+        assertEquals(Sandbox.BUBBLEWRAP_MISSING, LeanEnvironment.sandbox("Linux", root.toString(), "missing"));
+    }
+}

@@ -1,0 +1,128 @@
+package com.xenoamess.cyan_potion.laevateinn.storage;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+/** Only local history owned by the desk may be updated. Opening a book never invokes Git. */
+final class PaperGit {
+    private static final String CONFIG = """
+            [core]
+            \trepositoryformatversion = 0
+            \tbare = false
+            \tfilemode = false
+            \tlogallrefupdates = true
+            \tautocrlf = false
+            """;
+    private final Path root;
+
+    PaperGit(Path root) {
+        this.root = root;
+    }
+
+    // Only for a freshly created empty directory.
+    void init() throws IOException {
+        run(List.of("init", "--quiet", "--template=", "--initial-branch=master"));
+        Files.writeString(root.resolve(".git/config"), CONFIG);
+    }
+
+    private void verifyRepository() throws IOException {
+        for (String name : List.of("config", "HEAD", "index", "refs/heads/master", "logs/HEAD",
+                "logs/refs/heads/master", "objects/info/alternates", "objects/pack", "commondir")) {
+            PaperStore.inside(root, ".git/" + name);
+        }
+        for (String marker : List.of("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+                "rebase-apply", "rebase-merge", "sequencer")) {
+            if (Files.exists(root.resolve(".git/" + marker), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("本地 Git 尚有未完成的操作，请先核对 " + marker);
+            }
+        }
+        if (Files.exists(root.resolve(".git/commondir"))
+                || Files.exists(root.resolve(".git/objects/info/alternates"))
+                || Files.size(root.resolve(".git/config")) != CONFIG.length()
+                || !CONFIG.equals(Files.readString(root.resolve(".git/config")))
+                || !"ref: refs/heads/master\n".equals(Files.readString(root.resolve(".git/HEAD")))) {
+            throw new IOException("论文仓库配置或当前分支已变更，暂停写入");
+        }
+        // Loose objects are written one level below objects/. Do not let a linked bucket redirect writes.
+        try (var objects = Files.list(root.resolve(".git/objects"))) {
+            for (Path directory : objects.toList()) {
+                PaperStore.inside(root, ".git/objects/" + directory.getFileName());
+            }
+        }
+    }
+
+    void checkClean(List<String> paths) throws IOException {
+        verifyRepository();
+        if (!run(List.of("diff", "--cached", "--name-only", "--")).isEmpty()) {
+            throw new IOException("论文有已暂存的改动，请先处理暂存区");
+        }
+        var status = new ArrayList<>(List.of("status", "--porcelain", "--ignored", "-uall", "--"));
+        status.addAll(paths);
+        if (!run(status).isEmpty()) {
+            throw new IOException("目标文件有外部修改，请先核对磁盘上的版本");
+        }
+    }
+
+    void commit(String message, List<String> paths) throws IOException {
+        try {
+            verifyRepository();
+            var add = new ArrayList<>(List.of("add", "--"));
+            add.addAll(paths);
+            run(add);
+            var commit = new ArrayList<>(List.of("commit", "--quiet", "--only", "-m", message, "--"));
+            commit.addAll(paths);
+            run(commit);
+        } catch (IOException failure) {
+            throw new IOException("已保留论文文件，尚未记入本地历史。" + failure.getMessage(), failure);
+        }
+    }
+
+    private String run(List<String> args) throws IOException {
+        var command = new ArrayList<>(List.of("git", "--literal-pathspecs", "--git-dir=.git", "--work-tree=.",
+                "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0",
+                "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null"));
+        command.addAll(args);
+        var builder = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true);
+        Map<String, String> env = builder.environment();
+        env.keySet().removeIf(key -> key.toUpperCase(Locale.ROOT).startsWith("GIT_"));
+        env.put("GIT_CONFIG_GLOBAL", "/dev/null");
+        env.put("GIT_CONFIG_NOSYSTEM", "1");
+        env.put("GIT_ATTR_NOSYSTEM", "1");
+        env.put("GIT_TERMINAL_PROMPT", "0");
+        for (String role : List.of("AUTHOR", "COMMITTER")) {
+            env.put("GIT_" + role + "_NAME", "Research Desk");
+            env.put("GIT_" + role + "_EMAIL", "desk@example.invalid");
+        }
+        Path log = Files.createTempFile("paper-git-", ".log");
+        try {
+            Process process = builder.redirectOutput(log.toFile()).start();
+            try {
+                if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                    throw new IOException("论文 Git 操作超时");
+                }
+                try (var input = Files.newInputStream(log)) {
+                    String output = new String(input.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8);
+                    if (process.exitValue() != 0) {
+                        throw new IOException("本地 Git 操作失败 " + output.strip());
+                    }
+                    return output;
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("本地 Git 操作已中断", interrupted);
+            } finally {
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
+            }
+        } finally {
+            Files.deleteIfExists(log);
+        }
+    }
+}

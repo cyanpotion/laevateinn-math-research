@@ -1,0 +1,163 @@
+package com.xenoamess.cyan_potion.laevateinn.paperio;
+
+import org.apache.pdfbox.io.RandomAccessReadBuffer;
+import org.apache.pdfbox.pdfparser.PDFParser;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
+import org.apache.pdfbox.rendering.PDFRenderer;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+
+/**
+ * Local reading and draft previews. The caller selects an authorized path.
+ * Only page content is rendered. File attachments, actions and scripts are never launched.
+ */
+public final class PaperPdf {
+    private static final int MAX_BYTES = 32 * 1024 * 1024;
+    static final int MAX_PAGES = 300;
+
+    private PaperPdf() {
+    }
+
+    /**
+     * Creates a searchable plain-text draft for English notes, including literal Markdown
+     * and formula source. Missing glyphs use math source or Unicode code points.
+     *
+     * @param title nonblank draft title, up to 1,024 characters
+     * @param text nonblank research notes, up to 1,000,000 characters
+     * @return PDF bytes ready for storage
+     * @throws IOException if the content is invalid, too long or cannot be typeset
+     */
+    public static byte[] draft(String title, String text) throws IOException {
+        if (title == null || text == null || title.isBlank() || text.isBlank()) {
+            throw new IOException("Provide a title and research notes for the draft.");
+        }
+        if (title.length() > 1024 || text.length() > 1_000_000) {
+            throw new IOException("Draft exceeds the title or text length limit.");
+        }
+        try (PDDocument document = new PDDocument()) {
+            document.getDocumentInformation().setTitle(title);
+            document.getDocumentInformation().setSubject("Research notes (plain-text draft)");
+            DraftLayout.write(document, title, text);
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            document.save(output);
+            return output.toByteArray();
+        }
+    }
+
+    /**
+     * Returns the exact bytes parsed for import. Rejects encrypted files, malformed
+     * page trees, files over 32 MiB and documents outside the range 1–300 pages.
+     *
+     * @param file authorized PDF path
+     * @return original bytes, with no changes to the file
+     * @throws IOException if the file cannot be read or fails validation
+     */
+    public static byte[] readValidated(Path file) throws IOException {
+        return read(file, (document, bytes) -> bytes);
+    }
+
+    /**
+     * Counts the pages in a local PDF.
+     *
+     * @param file authorized PDF path
+     * @return validated page count
+     * @throws IOException if the file cannot be read or fails validation
+     */
+    public static int pageCount(Path file) throws IOException {
+        return read(file, (document, bytes) -> document.getNumberOfPages());
+    }
+
+    /**
+     * Renders the zero-based page at a displayed width of 1–4096 pixels, respecting
+     * page rotation and clipping. Oversized rasters are rejected before allocation.
+     *
+     * @param file authorized PDF path
+     * @param pageIndex zero-based page index
+     * @param width preview width in pixels
+     * @return the selected page with a white background
+     * @throws IOException if the PDF is invalid or the requested preview cannot be rendered
+     */
+    public static BufferedImage render(Path file, int pageIndex, int width) throws IOException {
+        if (width < 1 || width > 4096) {
+            throw new IOException("PDF preview width must be between 1 and 4096 pixels.");
+        }
+        return read(file, (document, bytes) -> {
+            if (pageIndex < 0 || pageIndex >= document.getNumberOfPages()) {
+                throw new IOException("Page outside the document.");
+            }
+            PDPage page = document.getPage(pageIndex);
+            PDRectangle crop = page.getCropBox();
+            boolean sideways = page.getRotation() % 180 != 0;
+            float w = sideways ? crop.getHeight() : crop.getWidth();
+            float h = sideways ? crop.getWidth() : crop.getHeight();
+            // PDFRenderer floors scaled dimensions. Round up by one float step to keep the width.
+            float scale = Math.nextUp(width / w);
+            double height = Math.ceil(h * (double) scale);
+            if (!Float.isFinite(scale) || height > 8192 || height * width > 24_000_000) {
+                throw new IOException("PDF preview is too large. Reduce the zoom level.");
+            }
+            PDFRenderer renderer = new PDFRenderer(document);
+            renderer.setSubsamplingAllowed(true);
+            return renderer.renderImage(pageIndex, scale);
+        });
+    }
+
+    private static <T> T read(Path file, Reader<T> reader) throws IOException {
+        BasicFileAttributes attributes = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isRegularFile() || attributes.size() < 8 || attributes.size() > MAX_BYTES) {
+            throw new IOException("Choose a local PDF file of at most 32 MiB.");
+        }
+        byte[] bytes = new byte[(int) attributes.size()];
+        try (InputStream input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            if (input.readNBytes(bytes, 0, bytes.length) != bytes.length || input.read() != -1) {
+                throw new IOException("File changed while reading. Please reload.");
+            }
+        }
+        if (!new String(bytes, 0, 5, StandardCharsets.US_ASCII).equals("%PDF-")) {
+            throw new IOException("Missing PDF header.");
+        }
+        try (RandomAccessReadBuffer source = new RandomAccessReadBuffer(bytes);
+             PDDocument document = new PDFParser(source).parse(false)) {
+            if (document.isEncrypted()) {
+                throw new IOException("Encrypted PDF files are unsupported.");
+            }
+            int count = document.getNumberOfPages();
+            if (count < 1 || count > MAX_PAGES) {
+                throw new IOException("PDF must contain 1 to " + MAX_PAGES + " pages.");
+            }
+            int actual = 0;
+            for (PDPage page : document.getPages()) {
+                PDRectangle crop = page.getCropBox();
+                actual++;
+                if (actual > count || crop.getWidth() <= 0 || crop.getHeight() <= 0
+                        || !Float.isFinite(crop.getWidth()) || !Float.isFinite(crop.getHeight())) {
+                    throw new IOException("Invalid PDF page.");
+                }
+            }
+            if (actual != count) {
+                throw new IOException("Inconsistent PDF page count.");
+            }
+            return reader.apply(document, bytes);
+        } catch (InvalidPasswordException e) {
+            throw new IOException("Encrypted PDF files are unsupported.", e);
+        } catch (RuntimeException e) {
+            throw new IOException("Unable to read this PDF.", e);
+        }
+    }
+
+    @FunctionalInterface
+    private interface Reader<T> {
+        T apply(PDDocument document, byte[] bytes) throws IOException;
+    }
+}

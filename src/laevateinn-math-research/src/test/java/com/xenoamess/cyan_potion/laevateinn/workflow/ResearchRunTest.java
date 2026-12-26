@@ -1,0 +1,232 @@
+package com.xenoamess.cyan_potion.laevateinn.workflow;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ResearchRunTest {
+    private static final StepReport UNVERIFIED = StepReport.unverified("v1", "全部通过。");
+
+    private static List<Receipt> verified(int step) {
+        return StepReport.required(step).stream()
+                .map(c -> new Receipt(c, "v1", c.name(), "records/" + c))
+                .toList();
+    }
+
+    private static StepReport assessed(String text, List<Receipt> receipts) {
+        return new StepReport("v1", text, Meaning.COMPLETE, text, List.of(), receipts);
+    }
+
+    private static ResearchRun send(ResearchRun run, StepReport report) {
+        var queued = run.dispatch("v1", "rules-1");
+        return queued.finish(queued.pending().id(), report);
+    }
+
+    private static ResearchRun after(int step, int count) {
+        var run = ResearchRun.start("甲", step);
+        for (int i = 0; i < count; i++) {
+            run = send(run, UNVERIFIED);
+        }
+        return run;
+    }
+
+    private static ResearchRun reload(ResearchRun run) throws Exception {
+        var mapper = new ObjectMapper();
+        var loaded = mapper.readValue(mapper.writeValueAsBytes(run), ResearchRun.class);
+        assertEquals(run, loaded);
+        return loaded;
+    }
+
+    @Test
+    void ninthAndTenthAreAssessedBeforeApplyingLimit() throws Exception {
+        var tables = new ArrayList<>(verified(6));
+        tables.removeIf(r -> r.check() == Check.BLIND);
+        var ninth = send(after(6, 8), assessed("都改好了。", tables));
+        assertEquals(Status.READY, ninth.status());
+        assertEquals(9, ninth.used());
+        assertTrue(ninth.gaps().stream().anyMatch(s -> s.contains("盲核表")));
+
+        var passed = send(ninth, assessed("都改好了。", verified(6)));
+        assertEquals(7, passed.step());
+        assertEquals(0, passed.used());
+        assertEquals(10, passed.total());
+
+        tables.add(new Receipt(Check.BLIND, "v0", "blind", "records/old"));
+        var capped = reload(send(ninth, assessed("全部通过。", tables)));
+        assertEquals(Status.LIMIT, capped.status());
+        assertTrue(capped.gaps().stream().anyMatch(s -> s.contains("版本")));
+        assertThrows(IllegalStateException.class, () -> capped.dispatch("v1", "rules-1"));
+        assertEquals(Status.LIMIT, capped.stop().resume().status());
+        assertEquals(7, capped.skip().step());
+        assertEquals(Set.of(6), capped.skip().skipped());
+        var next = capped.extend();
+        assertEquals(2, next.group());
+        assertEquals(0, next.used());
+        for (int i = 0; i < 10; i++) {
+            next = send(next, UNVERIFIED);
+        }
+        assertEquals(20, next.total());
+        assertEquals(Status.LIMIT, next.status());
+    }
+
+    @Test
+    void blindReviewRequiresDistinctSessionsAndReports() {
+        var tables = new ArrayList<>(verified(6));
+        var initial = tables.stream().filter(r -> r.check() == Check.INITIAL).findFirst().orElseThrow();
+        tables.removeIf(r -> r.check() == Check.BLIND);
+        for (var duplicate : List.of(new Receipt(Check.BLIND, "v1", initial.source(), "blind"),
+                new Receipt(Check.BLIND, "v1", "blind", initial.location()))) {
+            tables.add(duplicate);
+            var returned = send(after(6, 0), assessed("全部通过。", tables));
+            assertEquals(6, returned.step());
+            assertTrue(returned.gaps().stream().anyMatch(s -> s.contains("独立性")));
+            tables.removeLast();
+        }
+    }
+
+    @Test
+    void onlyACompleteLocallySupportedReplyCanAdvance() {
+        for (int step = 0; step <= 7; step++) {
+            assertEquals(step, send(after(step, 0), UNVERIFIED).step());
+            assertFalse(assessed("全部通过。", List.of()).gaps(step).isEmpty());
+        }
+        assertFalse(assessed("整体进展顺利，但形式化并没有完全做完。", verified(4)).gaps(4).isEmpty());
+        assertFalse(assessed("如果下次重放成功就可以结束。", verified(4)).gaps(4).isEmpty());
+        assertFalse(assessed("参考文献已修复，仍有两处拿不到全文。", verified(6)).gaps(6).isEmpty());
+        assertTrue(assessed("本机两项已全部通过。未执行官方核验。", verified(4)).gaps(4).isEmpty());
+        var problems = new StepReport("v1", "全部通过", Meaning.COMPLETE, "全部通过", List.of("R2"), verified(6));
+        assertEquals(List.of("R2"), problems.gaps(6));
+        var misquoted = new StepReport("v1", "我在写", Meaning.COMPLETE, "已写完", List.of(), verified(1));
+        assertEquals(1, send(after(1, 0), misquoted).step());
+        var quoted = new StepReport("v1", "他只说“已写完”。", Meaning.COMPLETE, "已写完", List.of(), verified(1));
+        assertEquals(1, send(after(1, 0), quoted).step());
+    }
+
+    @Test
+    void independentAuditNeedsTwoDifferentMainTaskRounds() {
+        var first = assessed("审稿完成", verified(5));
+        var once = send(after(5, 0), first);
+        assertEquals(5, once.step());
+        assertEquals(5, send(once, first).step());
+        var receipts = new ArrayList<>(verified(5));
+        receipts.removeIf(r -> r.check() == Check.REVIEW);
+        receipts.add(new Receipt(Check.REVIEW, "v1", "reviewer", "record-2"));
+        var second = assessed("复审完成", receipts);
+        assertEquals(6, send(once, second).step());
+        assertEquals(5, send(once.instruct("m1", "改变假设"), second).step());
+    }
+
+    @Test
+    void aLatePassWaitsForResumeAndCanBeSuperseded() throws Exception {
+        var queued = after(7, 9).dispatch("v1", "rules");
+        var stopped = reload(queued.stop().finish(queued.pending().id(), assessed("已整理", verified(7))));
+        assertEquals(Status.STOPPED, stopped.status());
+        assertEquals(10, stopped.used());
+        assertEquals(Status.SHELVED, stopped.resume().status());
+        assertEquals(10, stopped.resume().total());
+        assertEquals(Status.LIMIT, stopped.instruct("m1", "补记一项").resume().status());
+    }
+
+    @Test
+    void aJustifiedStopIsPossibleEvenWhenTargetIsUnmet() {
+        var receipts = new ArrayList<>(verified(3));
+        var text = "估计只有 62%，但主线已经讲透，再加内容会偏题。";
+        assertFalse(assessed(text, receipts).gaps(3).isEmpty());
+        receipts.add(new Receipt(Check.EXHAUSTED, "v1", "editor", "record"));
+        assertEquals(4, send(after(3, 0), assessed(text, receipts)).step());
+    }
+
+    @Test
+    void collisionAndPlayerHoldTakePriorityOverTheLimit() throws Exception {
+        var report = new StepReport("v1", "核心问题已被解决", Meaning.COLLISION, "已被解决",
+                List.of(), List.of(new Receipt(Check.OVERLAP, "v1", "reviewer", "theorem-4")));
+        var queued = after(6, 9).dispatch("v1", "rules");
+        var paused = queued.pause().finish(queued.pending().id(), report);
+        assertEquals(Status.PAUSED, paused.status());
+        var decision = reload(paused).resume();
+        assertEquals(Status.COLLISION, decision.status());
+        assertEquals(10, decision.used());
+        assertThrows(IllegalStateException.class, decision::skip);
+        assertThrows(IllegalStateException.class, decision::extend);
+        assertEquals(Status.FAILED, decision.abandon().status());
+        var derived = decision.derive();
+        assertEquals(1, derived.step());
+        assertEquals(0, derived.used());
+        assertEquals(10, derived.total());
+        assertEquals(1, send(derived, assessed("写完了", verified(1))).step());
+    }
+
+    @Test
+    void ambiguousTransportRetainsItsSlotAndConfirmedRefusalReleasesIt() throws Exception {
+        var queued = after(2, 9).dispatch("v1", "rules");
+        String first = queued.pending().id();
+        var unknown = reload(queued).recover();
+        assertEquals(Status.UNKNOWN, unknown.status());
+        assertEquals(9, unknown.used());
+        assertSame(unknown, unknown.recover());
+        assertThrows(IllegalStateException.class, () -> unknown.dispatch("v1", "rules"));
+        var rejected = unknown.reject(first, "拒绝授权");
+        assertEquals(Status.BLOCKED, rejected.status());
+        assertEquals(9, rejected.total());
+        var paused = rejected.pause().recover();
+        assertEquals(Status.PAUSED, paused.status());
+        var retry = paused.resume().dispatch("v2", "rules-2");
+        String second = retry.pending().id();
+        assertNotEquals(first, second);
+        assertSame(retry, retry.finish(first, UNVERIFIED));
+        var interrupted = retry.interrupted(second, "受理后断线");
+        assertSame(interrupted, interrupted.interrupted(second, "迟到的回执"));
+        assertEquals(Status.LIMIT, interrupted.recover().status());
+        assertEquals(10, interrupted.total());
+    }
+
+    @Test
+    void interventionsAndRevisionDriftQuarantineTheOldProposal() throws Exception {
+        var queued = after(1, 0).dispatch("v1", "rules-1");
+        var revised = reload(queued.instruct("m1", "改变假设"));
+        assertSame(revised, revised.instruct("m1", "改变假设"));
+        assertThrows(IllegalArgumentException.class, () -> revised.instruct("m1", "另一条消息"));
+        var response = assessed("已经写好", verified(1));
+        var returned = revised.finish(queued.pending().id(), response);
+        assertEquals(1, returned.step());
+        assertEquals(1, returned.used());
+        assertEquals(Action.QUARANTINE, returned.history().getLast().action());
+        assertEquals(1, returned.dispatch("v2", "rules-2").pending().instructionCount());
+        assertEquals(1, queued.finish(queued.pending().id(), "v2", response).step());
+        assertEquals(2, queued.finish(queued.pending().id(), response).step());
+    }
+
+    @Test
+    void skipAndCompletionHaveDifferentEvidenceAndBatchNeverStartsAPaper() throws Exception {
+        assertEquals(Status.POOL, after(0, 10).skip().status());
+        assertEquals(Status.POOL, send(after(0, 0), assessed("齐备", verified(0))).status());
+        var skipped = after(7, 10).skip();
+        assertEquals(Status.SHELVED, skipped.status());
+        assertEquals(Set.of(7), skipped.skipped());
+        assertFalse(skipped.gaps().isEmpty());
+        assertThrows(IllegalStateException.class, skipped::skip);
+        var queued = after(7, 0).dispatch("v1", "rules");
+        var report = assessed("已整理", verified(7));
+        var done = reload(queued.finish(queued.pending().id(), report));
+        assertSame(done, done.finish(queued.pending().id(), report));
+        assertEquals(Status.SHELVED, done.status());
+        assertTrue(done.skipped().isEmpty());
+        assertEquals(1, done.total());
+        assertThrows(UnsupportedOperationException.class, () -> done.history().clear());
+    }
+}
