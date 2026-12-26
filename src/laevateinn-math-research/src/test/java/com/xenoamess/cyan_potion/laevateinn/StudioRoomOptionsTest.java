@@ -103,6 +103,83 @@ class StudioRoomOptionsTest {
         assertEquals(result, StudioRoomOptions.load(root));
     }
 
+    @Test void musicIsIndependentOfGreetingsAndBothRespectQuietHours() throws IOException {
+        var old = new StudioRoomOptions(true, false, false, LocalTime.of(22, 30), LocalTime.of(5, 45));
+        assertEquals(28, old.volume());
+        assertFalse(old.muted());
+        assertFalse(old.greetingsAt(LocalTime.NOON));
+        assertTrue(old.audibleAt(LocalTime.NOON));
+        var music = StudioRoomOptions.save(root, old.template().replace("音乐音量=28", "音乐音量=100"));
+        assertEquals(100, music.volume());
+        assertTrue(music.audibleAt(LocalTime.of(22, 29, 59)));
+        assertFalse(music.audibleAt(LocalTime.of(22, 30)));
+        assertFalse(music.audibleAt(LocalTime.MIDNIGHT));
+        assertTrue(music.audibleAt(LocalTime.of(5, 45)));
+        assertEquals(music, StudioRoomOptions.load(root));
+
+        var day = StudioRoomOptions.save(root, music.template().replace("22:30-05:45", "12:00-13:15"));
+        assertTrue(day.audibleAt(LocalTime.MIDNIGHT));
+        assertFalse(day.audibleAt(LocalTime.NOON));
+        assertTrue(day.audibleAt(LocalTime.of(13, 15)));
+    }
+
+    @Test void mutePreservesTheLevelAndZeroIsSilentEvenAfterUnmuting() throws IOException {
+        var loud = new StudioRoomOptions().template().replace("音乐音量=28", "音乐音量=73");
+        var silent = StudioRoomOptions.save(root, loud.replace("静音=关", "静音=开"));
+        assertTrue(silent.muted());
+        assertFalse(silent.audibleAt(LocalTime.NOON));
+        assertTrue(silent.greetingsAt(LocalTime.NOON));
+        var on = StudioRoomOptions.save(root, StudioRoomOptions.load(root).template().replace("静音=开", "静音=关"));
+        assertEquals(73, on.volume());
+        assertTrue(on.audibleAt(LocalTime.NOON));
+        var zero = StudioRoomOptions.save(root, on.template().replace("音乐音量=73", "音乐音量=0"));
+        assertFalse(zero.muted());
+        assertFalse(zero.audibleAt(LocalTime.NOON));
+        assertTrue(zero.greetingsAt(LocalTime.NOON));
+        assertEquals(zero, StudioRoomOptions.load(root));
+    }
+
+    @Test void anOldFormCannotResetTheLatestMusicPreferences() throws IOException {
+        String legacy = "触碰=开\r\n动态光照=关\r\n按时问候=关";
+        String period = "\r\n安静时段=18:00-19:30";
+        ProfileFiles.write(root, "studio", "room.txt", ("\uFEFF" + legacy + period).getBytes(UTF_8));
+        var read = StudioRoomOptions.load(root);
+        assertEquals(28, read.volume());
+        assertTrue(read.audibleAt(LocalTime.NOON));
+        var mute = StudioRoomOptions.save(root, read.template().replace("音乐音量=28", "音乐音量=1")
+                .replace("静音=关", "静音=开"));
+        var result = StudioRoomOptions.save(root, legacy + period);
+        assertEquals(mute, result);
+        var switches = StudioRoomOptions.save(root, legacy + "\r\n安静时段=关");
+        assertNull(switches.quietFrom());
+        assertEquals(switches, StudioRoomOptions.save(root, legacy));
+        assertEquals(1, switches.volume());
+        assertTrue(switches.muted());
+        assertEquals(switches, StudioRoomOptions.load(root));
+    }
+
+    @Test void invalidMusicSettingsAndIncompleteRecordsNeverReplaceAProfile() throws IOException {
+        String form = new StudioRoomOptions().template();
+        var original = StudioRoomOptions.save(root, form);
+        for (String invalid : List.of("-1", "101", "1.5", "1e2", "999999999999", "", "7\n音乐音量=4")) {
+            assertThrows(IOException.class,
+                    () -> StudioRoomOptions.save(root, form.replace("音乐音量=28", "音乐音量=" + invalid)));
+        }
+        assertThrows(IOException.class, () -> StudioRoomOptions.save(root, form.replace("静音=关", "静音=1")));
+        assertThrows(IOException.class, () -> StudioRoomOptions.save(root, form + "静音=开"));
+        assertThrows(IllegalArgumentException.class, () -> new StudioRoomOptions(true, true, true, null, null, 101, false));
+        assertEquals(original, StudioRoomOptions.load(root));
+        Path file = root.resolve("studio/room.txt");
+        String complete = Files.readString(file);
+        for (String damaged : List.of(complete.replace("静音=关\n", ""), complete.replace("音乐音量=28\n", ""),
+                complete + "环境声音量=53\n")) {
+            ProfileFiles.write(root, "studio", "room.txt", damaged.getBytes(UTF_8));
+            assertThrows(IOException.class, () -> StudioRoomOptions.load(root));
+            assertThrows(IOException.class, () -> StudioRoomOptions.save(root, form));
+            assertEquals(damaged, Files.readString(file));
+        }
+    }
+
     @Test void futureSettingsAreNotSilentlyDroppedWhenAnOlderClientSaves() throws IOException {
         byte[] record = "触碰=开\n动态光照=关\n按时问候=开\n安静时段=关\n其他选项=关\n".getBytes(UTF_8);
         ProfileFiles.write(root, "studio", "room.txt", record);
