@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -191,7 +191,10 @@ async function room({ name, directory }) {
   summary.restart = await launch(directory, 'restart', (client, state) => exercise(client, state, true));
   summary.ids = cards.map(card => card.paperId);
   const shelf = resolve(home, 'researches');
-  assert.deepEqual((await readdir(shelf)).sort(), summary.ids.map(id => 'paper-' + id));
+  // A persistent, empty lock serializes openings across profiles, even after a restart.
+  const opening = await lstat(resolve(shelf, '.opening.lock'));
+  assert.ok(opening.isFile() && opening.size === 0, 'Expected an empty, regular collection lock');
+  assert.deepEqual((await readdir(shelf)).sort(), ['.opening.lock', ...summary.ids.map(id => 'paper-' + id)]);
   const after = (await readJson(poolFile)).cards;
   for (let n = 3; n < 3 + count; n++) {
     const card = cards.find(item => item.question === question(n));
