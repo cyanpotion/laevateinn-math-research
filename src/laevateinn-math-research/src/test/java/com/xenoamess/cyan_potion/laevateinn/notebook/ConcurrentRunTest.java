@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.notebook;
 
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -8,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +18,26 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ConcurrentRunTest {
     @TempDir Path home;
+
+    @Test
+    void secondWindowCompletesInterruptedOpeningWithoutRewritingTheFirstPin() throws Exception {
+        var profile = home.resolve("profile");
+        var first = new Notebook(home, profile);
+        var second = new Notebook(home, profile);
+        var card = first.topics().add("Test", "Why?");
+        var id = UUID.nameUUIDFromBytes(("paper:" + card.id()).getBytes(StandardCharsets.UTF_8)).toString();
+        var paper = first.store().create(id, card.title());
+        // Simulate an interruption after the pin commit but before the workflow and card link.
+        String path = "lean/lean-toolchain";
+        byte[] pin = "leanprover/lean4:v4.21.0\r\n".getBytes(StandardCharsets.UTF_8);
+        first.store().saveEvidence(id, path, pin);
+
+        assertEquals(paper, second.start(card.id(), "4.22.0"));
+        assertEquals("leanprover/lean4:v4.21.0", LeanToolchains.readLock(paper.directory()).orElseThrow());
+        assertArrayEquals(pin, first.store().readEvidence(id, path).orElseThrow());
+        assertEquals(card, first.origin(id).orElseThrow());
+        assertEquals(id, first.topics().cards().getFirst().paperId());
+    }
 
     @Test
     void competingCheckpointsCannotDiscardACommittedInstruction() throws Exception {

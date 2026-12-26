@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.notebook;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
@@ -23,7 +24,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class Notebook {
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS,
+                    DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                     DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
             .build();
@@ -43,9 +47,31 @@ public final class Notebook {
     private record State(String id, boolean imported, Card origin, ResearchRun run) {
         private State {
             if (imported ? origin != null || run != null
-                    : origin == null || run == null || !run.id().equals(id) || run.step() == 0) {
+                    : origin == null || run == null || !run.id().equals(id) || !paperPhase(run)) {
                 throw new IllegalArgumentException("开题记录与研究任务不符");
             }
+        }
+
+        // A phase field alone must never turn a restored notebook into an immutable shelf item.
+        static boolean paperPhase(ResearchRun run) {
+            if (run.step() == 0 || run.phase() == ResearchRun.Status.POOL) return false;
+            if (run.phase() != ResearchRun.Status.SHELVED) return true;
+            if (run.step() != 7 || run.hold() != ResearchRun.Hold.NONE || run.history().isEmpty()) return false;
+            var last = run.history().getLast();
+            if (last.step() != 7 || last.group() != run.group()) return false;
+            if (last.action() == ResearchRun.Action.SKIP) return run.used() == run.limit();
+            // A successful reply can arrive during a pause and take effect only after resume.
+            if (last.action() != ResearchRun.Action.PASS && last.action() != ResearchRun.Action.RESUME) return false;
+            for (var event : run.history().reversed()) {
+                if (event.step() != 7 || event.group() != run.group()) return false;
+                switch (event.action()) {
+                    case PAUSE, STOP, RESUME -> { }
+                    default -> {
+                        return event.action() == ResearchRun.Action.PASS && event.report() != null;
+                    }
+                }
+            }
+            return false;
         }
 
         Kind kind() {
@@ -120,9 +146,11 @@ public final class Notebook {
             if (card.started() || !paper.versions().isEmpty()) {
                 throw new IOException("缺少开题记录，请先核对现有论文");
             }
-            var pin = LeanToolchains.resolveForPaper(paper.directory(), choice, null, LeanToolchains.offline());
-            if (pin.isPresent()) {
-                store.saveEvidence(id, "lean/lean-toolchain", (pin.get() + "\n").getBytes(UTF_8));
+            var offline = LeanToolchains.offline();
+            if (LeanToolchains.readLock(paper.directory()).isEmpty()
+                    && LeanToolchains.resolve(choice, offline).isPresent()) {
+                // A second window can pin this same card before the workflow is linked.
+                LeanToolchains.pinPending(store, id, choice, offline);
             }
             write(new State(id, false, card, ResearchRun.start(id, 1)), Optional.empty());
         }
@@ -152,7 +180,7 @@ public final class Notebook {
             return;
         }
         int size = previous.history().size();
-        if (!paperId.equals(next.id()) || next.limit() != previous.limit() || next.step() == 0
+        if (!paperId.equals(next.id()) || next.limit() != previous.limit() || !State.paperPhase(next)
                 || next.history().size() <= size || !next.history().subList(0, size).equals(previous.history())) {
             throw new IOException("研究任务不符或记录已更新，请重新读取");
         }

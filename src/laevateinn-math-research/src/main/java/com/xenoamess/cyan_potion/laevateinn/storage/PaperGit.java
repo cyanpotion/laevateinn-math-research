@@ -64,6 +64,15 @@ final class PaperGit {
             throw new IOException("论文有已暂存的改动，请先处理暂存区");
         }
         staged.requireNoWarnings();
+        // Git status can omit locally edited files marked assume-unchanged or skip-worktree.
+        // Check only this write set and leave the player's index flags and working copy intact.
+        var tracked = new ArrayList<>(List.of("ls-files", "-v", "--"));
+        tracked.addAll(paths);
+        Result entries = run(tracked);
+        entries.requireNoWarnings();
+        if (entries.output.lines().anyMatch(line -> !line.startsWith("H "))) {
+            throw new IOException("Git 可能隐藏了目标文件的本机修改，请先核对索引标记和工作副本");
+        }
         var status = new ArrayList<>(List.of("status", "--porcelain", "--ignored", "-uall", "--"));
         status.addAll(paths);
         Result changes = run(status);

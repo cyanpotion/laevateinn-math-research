@@ -32,6 +32,10 @@ import java.util.regex.Pattern;
 /** A directory of independent local papers. Browsing works without Git or a writable collection. */
 public final class PaperStore {
     private static final String METADATA = "paper.json";
+    private static final String PENDING = ".local/save-pending.json";
+    private static final String PENDING_EVIDENCE = ".local/evidence-pending.json";
+    private static final String PRIOR_EVIDENCE = ".local/evidence-prior";
+    private record PriorEvidence(String relative, String sha256) { }
     private static final int MAX_METADATA_SIZE = 8 * 1024 * 1024;
     private static final int MAX_TOPIC_INPUT = 4 * 1024 * 1024;
     private static final int MAX_TOPIC_TOTAL = 32 * 1024 * 1024;
@@ -199,6 +203,10 @@ public final class PaperStore {
                 verifyFile(main, manifest.versions.getLast().sourceSha256);
             }
             Files.createDirectories(destination.getParent());
+            // Readers cannot use Git or a writable lock file. Preserve the visible manifest before
+            // changing any of the files, including the working copy. A crash leaves it in place.
+            Path pending = inside(root, PENDING);
+            replace(root, pending, encode(manifest));
             Files.move(snapshot, destination);
             replace(root, main, source);
             if (pdf != null) {
@@ -206,6 +214,7 @@ public final class PaperStore {
             }
             replace(root, root.resolve(METADATA), encoded);
             git.commit("Archive draft " + edition.number, paths);
+            Files.delete(pending);
             return describe(root, updated);
         });
     }
@@ -214,7 +223,9 @@ public final class PaperStore {
     public String readDraft(String id) throws IOException {
         Paper paper = open(id);
         Path source = inside(paper.directory, TEX);
-        return paper.versions.isEmpty() && Files.notExists(source) ? "" : Files.readString(source);
+        String draft = paper.versions.isEmpty() && Files.notExists(source) ? "" : Files.readString(source);
+        requirePublished(paper.directory);
+        return draft;
     }
 
     /** Resolve an existing PDF. Zero selects the current preview, positive numbers select archived editions. */
@@ -225,7 +236,9 @@ public final class PaperStore {
             if (manifest.versions.isEmpty() || manifest.versions.getLast().pdfSha256 == null) {
                 return Optional.empty();
             }
-            return regularFile(inside(paper.directory, PDF));
+            var preview = regularFile(inside(paper.directory, PDF));
+            requirePublished(paper.directory);
+            return preview;
         }
         Edition edition = registered(manifest, version);
         if (edition.pdfSha256 == null) {
@@ -356,6 +369,17 @@ public final class PaperStore {
                     incomplete = true;
                 }
             }
+            try {
+                // Do not pair a newer paper's workflow with an older archive after a concurrent save.
+                if (!manifest.equals(metadata(root)) || !Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS)
+                        || !Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS)) {
+                    workflow = null;
+                    incomplete = true;
+                }
+            } catch (IOException unavailable) {
+                workflow = null;
+                incomplete = true;
+            }
             return new ShelfItem(manifest.id, title, Optional.ofNullable(workflow),
                     Optional.ofNullable(source), incomplete);
         }
@@ -382,8 +406,17 @@ public final class PaperStore {
                 throw new IOException("研究记录已变化，请重新载入并核对修改");
             }
             if (!Arrays.equals(current, data)) {
+                // Keep the last committed evidence visible until Git accepts the replacement.
+                // The candidate remains on disk for recovery if staging or committing fails.
+                Path prior = inside(root, PRIOR_EVIDENCE);
+                Path marker = inside(root, PENDING_EVIDENCE);
+                if (current != null) replace(root, prior, current);
+                replace(root, marker, JSON.writeValueAsBytes(new PriorEvidence(relativePath,
+                        current == null ? "-" : digest(current))));
                 replace(root, file, data);
                 git.commit("Save research evidence", paths);
+                Files.delete(marker);
+                if (current != null) Files.delete(prior);
             }
             return null;
         });
@@ -391,9 +424,36 @@ public final class PaperStore {
 
     /** Read a research artifact by its paper-relative path, without starting any external process. */
     public Optional<byte[]> readEvidence(String id, String relativePath) throws IOException {
-        Path file = evidence(open(id).directory, relativePath);
-        return Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
-                ? Optional.empty() : Optional.of(readBounded(file, Integer.MAX_VALUE - 8));
+        return readEvidence(id, relativePath, Integer.MAX_VALUE - 8);
+    }
+
+    /** Read an optional research file, checking its size before allocating the result. */
+    public Optional<byte[]> readEvidence(String id, String relativePath, int maxBytes) throws IOException {
+        if (maxBytes < 0) throw new IOException("证据读取上限不能为负数");
+        Path root = open(id).directory;
+        Path file = evidence(root, relativePath);
+        Path marker = inside(root, PENDING_EVIDENCE);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
+                    var prior = JSON.readValue(readBounded(marker, MAX_METADATA_SIZE), PriorEvidence.class);
+                    if (prior == null || prior.sha256 == null) throw new IOException("待核对的证据记录缺失");
+                    if (file.equals(evidence(root, prior.relative))) {
+                        return prior.sha256.equals("-") ? Optional.empty()
+                                : Optional.of(verified(readBounded(inside(root, PRIOR_EVIDENCE), maxBytes), prior.sha256));
+                    }
+                }
+                var result = Files.notExists(file, LinkOption.NOFOLLOW_LINKS)
+                        ? Optional.<byte[]>empty() : Optional.of(readBounded(file, maxBytes));
+                // The reservation might have appeared after the first check.
+                if (Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) return result;
+                var prior = JSON.readValue(readBounded(marker, MAX_METADATA_SIZE), PriorEvidence.class);
+                if (prior != null && !file.equals(evidence(root, prior.relative))) return result;
+            } catch (NoSuchFileException committed) {
+                // A concurrent commit can remove the marker and backup as we read them.
+            }
+        }
+        throw new IOException("证据在读取时发生变化，请重新载入");
     }
 
     @FunctionalInterface
@@ -410,6 +470,10 @@ public final class PaperStore {
             if (writer == null) {
                 throw new IOException("此论文正在写入");
             }
+            requirePublished(root);
+            if (!Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("证据提交曾中断，请核对本地 Git 历史和 .local/evidence-pending.json");
+            }
             return change.apply(root, new PaperGit(root), metadata(root, id));
         } catch (OverlappingFileLockException busy) {
             throw new IOException("此论文正在写入", busy);
@@ -424,8 +488,41 @@ public final class PaperStore {
         return manifest;
     }
 
+    private static void requirePublished(Path root) throws IOException {
+        if (!Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("此论文正在写入或保存曾中断。请核对工作稿、版本清单和本地 Git 历史再处理 .local/save-pending.json");
+        }
+    }
+
     private static Manifest metadata(Path root) throws IOException {
-        Manifest manifest = JSON.readValue(readBounded(inside(root, METADATA), MAX_METADATA_SIZE), Manifest.class);
+        Manifest current;
+        try {
+            current = readManifest(inside(root, METADATA));
+        } catch (IOException changedDuringRead) {
+            // An atomic replacement between the file attribute checks warrants a fresh read.
+            current = readManifest(inside(root, METADATA));
+        }
+        // Check the marker *after* reading paper.json. An absent marker then implies the
+        // manifest we just read had already been committed or predates the writer.
+        Path pending = inside(root, PENDING);
+        if (Files.notExists(pending, LinkOption.NOFOLLOW_LINKS)) return current;
+        Manifest prior;
+        try {
+            prior = readManifest(pending);
+        } catch (NoSuchFileException committed) {
+            return current;
+        }
+        int count = prior.versions.size();
+        if (!prior.id.equals(current.id) || !prior.title.equals(current.title)
+                || current.versions.size() < count || current.versions.size() > count + 1
+                || !current.versions.subList(0, count).equals(prior.versions)) {
+            throw new IOException("待核对的保存记录与论文清单不符");
+        }
+        return prior;
+    }
+
+    private static Manifest readManifest(Path file) throws IOException {
+        Manifest manifest = JSON.readValue(readBounded(file, MAX_METADATA_SIZE), Manifest.class);
         if (manifest == null || manifest.schema != 1 || manifest.title == null || manifest.title.isBlank()
                 || manifest.versions == null) {
             throw new IOException("无法识别论文清单");

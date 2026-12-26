@@ -288,6 +288,42 @@ class PaperStoreTest {
     }
 
     @Test
+    void hiddenGitEditsCannotBeOverwrittenOrCountedAsSavedEvidence() throws Exception {
+        var store = new PaperStore(temp);
+        var root = store.create("p", TITLE).directory();
+        store.saveDraft("p", "v1", PDF);
+        byte[] before = "old evidence".getBytes(StandardCharsets.UTF_8);
+        byte[] external = "manual changes".getBytes(StandardCharsets.UTF_8);
+        store.saveEvidence("p", WORKFLOW, before);
+        String head = git(root, "rev-parse", "HEAD");
+
+        // Both flags suppress status, including when the file differs from the last commit.
+        for (var flag : List.of("assume-unchanged", "skip-worktree")) {
+            git(root, "update-index", "--" + flag, WORKFLOW);
+            Files.write(root.resolve(WORKFLOW), external);
+            assertEquals("", git(root, "status", "--porcelain", "--", WORKFLOW));
+            assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, PDF));
+            assertArrayEquals(external, Files.readAllBytes(root.resolve(WORKFLOW)));
+            assertThrows(IOException.class, () -> store.saveEvidence("p", WORKFLOW, external));
+            assertEquals(head, git(root, "rev-parse", "HEAD"));
+            git(root, "update-index", "--no-" + flag, WORKFLOW);
+            Files.write(root.resolve(WORKFLOW), before);
+        }
+
+        git(root, "update-index", "--assume-unchanged", "manuscript/main.pdf");
+        Files.write(root.resolve("manuscript/main.pdf"), external);
+        assertThrows(IOException.class, () -> store.saveDraft("p", "v2", PDF));
+        assertArrayEquals(external, Files.readAllBytes(root.resolve("manuscript/main.pdf")));
+        assertEquals(1, store.open("p").versions().size());
+        assertFalse(Files.exists(root.resolve("editions/v002")));
+        assertFalse(Files.exists(root.resolve(".local/save-pending.json")));
+        assertEquals(head, git(root, "rev-parse", "HEAD"));
+        // A hidden file outside the selected write set must not prevent unrelated work.
+        store.saveEvidence("p", WORKFLOW, PDF);
+        assertArrayEquals(PDF, store.readEvidence("p", WORKFLOW).orElseThrow());
+    }
+
+    @Test
     void rejectsMalformedEntriesDuplicateIdentitiesAndUnsafePaths() throws Exception {
         var store = new PaperStore(temp);
         var root = store.create("p", TITLE).directory();
