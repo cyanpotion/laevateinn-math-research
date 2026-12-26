@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit;
 final class CodexStdio implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final JsonNode EOF = MissingNode.getInstance();
-    private static final Set<String> EVENTS = Set.of("item/agentMessage/delta", "item/completed", "turn/completed");
+    private static final Set<String> EVENTS = Set.of("item/agentMessage/delta", "item/completed", "turn/completed", "error");
 
     private final LinkedBlockingQueue<JsonNode> replies = new LinkedBlockingQueue<>(2);
     private final LinkedBlockingQueue<JsonNode> events = new LinkedBlockingQueue<>(8192);

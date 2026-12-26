@@ -231,6 +231,9 @@ public final class ResponsesClient implements AutoCloseable {
             Set<String> requested = new HashSet<>();
             StringBuilder text = new StringBuilder();
             boolean searched = false;
+            // Older models omit phase entirely. When present, only final_answer is a result.
+            boolean phased = response.path("output").valueStream().anyMatch(item ->
+                    "message".equals(item.path("type").asText()) && item.hasNonNull("phase"));
             for (JsonNode item : response.path("output")) {
                 switch (item.path("type").asText()) {
                     case "function_call" -> {
@@ -249,7 +252,8 @@ public final class ResponsesClient implements AutoCloseable {
                             if ("refusal".equals(part.path("type").asText())) {
                                 throw new Failure(Kind.RESTRICTED, "refusal");
                             }
-                            if ("output_text".equals(part.path("type").asText()) && part.path("text").isTextual()) {
+                            if ((!phased || "final_answer".equals(item.path("phase").textValue()))
+                                    && "output_text".equals(part.path("type").asText()) && part.path("text").isTextual()) {
                                 text.append(part.path("text").asText(""));
                             }
                         }

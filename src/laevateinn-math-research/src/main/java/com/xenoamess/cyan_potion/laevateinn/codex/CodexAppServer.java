@@ -146,23 +146,77 @@ public final class CodexAppServer implements AutoCloseable {
         return List.of(Map.of("type", "text", "text", text));
     }
 
-    /** A terminal status. Incomplete or failed responses never expose partial text as a result. */
-    public record Completion(String status, String text) {
-        /** True only after an acknowledged successful turn. */
+    /** Recovery categories derived only from structured protocol fields. */
+    public enum FailureKind {
+        NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, TEMPORARY, MODEL, INTERRUPTED, FAILED
+    }
+
+    /** Terminal outcome with safe diagnostics. An absent upstream HTTP status is zero. */
+    public record Completion(String status, String text, FailureKind failureKind, int httpStatus) {
+        /** Compatibility constructor for completions without service diagnostics. */
+        public Completion(String status, String text) {
+            this(status, text, FailureKind.NONE, 0);
+        }
+
+        public Completion {
+            if ("interrupted".equals(status)) {
+                failureKind = FailureKind.INTERRUPTED;
+            } else if (failureKind == FailureKind.NONE) {
+                if (!"completed".equals(status)) {
+                    failureKind = FailureKind.FAILED;
+                } else if (text == null || text.isBlank()) {
+                    failureKind = FailureKind.NO_FINAL_ANSWER;
+                }
+            }
+            if (failureKind != FailureKind.NONE) {
+                text = "";
+            }
+        }
+
+        /** True only for an acknowledged successful turn with a final answer. */
         public boolean successful() {
-            return "completed".equals(status);
+            return failureKind == FailureKind.NONE;
         }
     }
 
+    private static Completion failed(JsonNode info) {
+        int httpStatus = 0;
+        if (info.isObject()) {
+            for (String type : List.of("httpConnectionFailed", "responseStreamConnectionFailed",
+                    "responseStreamDisconnected", "responseTooManyFailedAttempts")) {
+                JsonNode code = info.path(type).path("httpStatusCode");
+                if (code.isIntegralNumber() && code.canConvertToInt() && code.asInt() >= 100 && code.asInt() <= 599) {
+                    httpStatus = code.asInt();
+                    break;
+                }
+            }
+        }
+        FailureKind kind = switch (info.asText("")) {
+            case "usageLimitExceeded" -> FailureKind.USAGE_LIMIT;
+            case "rateLimitExceeded" -> FailureKind.RATE_LIMIT;
+            case "unauthorized" -> FailureKind.AUTHORIZATION;
+            case "modelNotFound" -> FailureKind.MODEL;
+            case "serverOverloaded", "internalServerError", "flexUnavailable" -> FailureKind.TEMPORARY;
+            default -> switch (httpStatus) {
+                case 401 -> FailureKind.AUTHORIZATION;
+                case 403 -> FailureKind.RESTRICTED;
+                case 429 -> FailureKind.RATE_LIMIT;
+                default -> httpStatus >= 500 ? FailureKind.TEMPORARY : FailureKind.FAILED;
+            };
+        };
+        return new Completion("failed", "", kind, httpStatus);
+    }
+
     /**
-     * Wait on a single consumer thread. Deltas are previews. Prefer the authoritative last agent
-     * message over concatenated previews. Timing out terminates this app-server process.
+     * Wait on a single consumer thread. Only completed agent messages can supply the answer.
+     * Deltas are previews. Timing out terminates this app-server process.
      */
     public Completion awaitCompletion(Duration timeout, Consumer<String> onDelta) throws IOException {
         String active = activeTurn();
         long deadline = System.nanoTime() + timeout.toNanos();
-        var preview = new StringBuilder();
         String finalMessage = null;
+        boolean phased = false;
+        Completion notification = null;
         while (true) {
             JsonNode event = rpc.event(deadline - System.nanoTime());
             JsonNode params = event.path("params");
@@ -175,20 +229,41 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!active.equals(turn.path("id").textValue())) {
                     continue;
                 }
-                String status = required(turn, "status");
                 turnId = null;
-                String text = finalMessage == null ? preview.toString() : finalMessage;
-                return new Completion(status, "completed".equals(status) ? text : "");
+                String status = required(turn, "status");
+                if ("interrupted".equals(status)) {
+                    return new Completion(status, "");
+                }
+                if ("failed".equals(status) || turn.hasNonNull("error")) {
+                    Completion failure = failed(turn.path("error").path("codexErrorInfo"));
+                    return notification != null && failure.failureKind() == FailureKind.FAILED
+                            && failure.httpStatus() == 0 ? notification : failure;
+                }
+                if (!"completed".equals(status)) {
+                    throw new IOException("Invalid Codex terminal status");
+                }
+                return notification == null ? new Completion(status, finalMessage) : notification;
             }
             if (!active.equals(params.path("turnId").textValue())) {
                 continue;
             }
-            if ("item/agentMessage/delta".equals(method)) {
-                String delta = params.path("delta").asText();
-                preview.append(delta);
-                onDelta.accept(delta);
-            } else if ("agentMessage".equals(params.path("item").path("type").textValue())) {
-                finalMessage = params.path("item").path("text").textValue();
+            if ("error".equals(method)) {
+                if (!params.path("willRetry").asBoolean()) {
+                    notification = failed(params.path("error").path("codexErrorInfo"));
+                }
+            } else if ("item/agentMessage/delta".equals(method)) {
+                onDelta.accept(params.path("delta").asText());
+            } else if ("item/completed".equals(method)) {
+                JsonNode item = params.path("item");
+                if ("agentMessage".equals(item.path("type").textValue())) {
+                    if (!phased && item.hasNonNull("phase")) {
+                        phased = true;
+                        finalMessage = null;
+                    }
+                    if (!phased || "final_answer".equals(item.path("phase").textValue())) {
+                        finalMessage = item.path("text").textValue();
+                    }
+                }
             }
         }
     }

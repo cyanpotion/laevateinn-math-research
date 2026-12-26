@@ -253,6 +253,33 @@ class ResponsesClientTest {
         assertEquals(4, requests.size());
     }
 
+    private static String message(String phase, String text) {
+        return MESSAGE.replace("\"role\"", "\"phase\":\"" + phase + "\",\"role\"").replace("已完成", text);
+    }
+
+    @Test
+    void finalAnswerExcludesSearchCommentaryAndPartialAnswers() throws Exception {
+        replies.add(new Reply(200, DELTA + completed(String.join(",",
+                message("commentary", "正在查资料"), SEARCH, message("partial_answer", "草稿"),
+                message("final_answer", "{}")))));
+        var result = client.respondWithSearch(TOKEN, "chosen", "high", "rules", "question", preview::add);
+        assertEquals("{}", result.text());
+        assertEquals(List.of("预览"), preview);
+    }
+
+    @Test
+    void commentaryAloneCannotProduceAFinalAnswerButIsReplayedDuringToolUse() throws Exception {
+        String commentary = message("commentary", "处理中");
+        replies.add(new Reply(200, completed(commentary)));
+        assertEquals("no_answer", assertThrows(Failure.class, () -> ask(1)).code());
+        requests.remove();
+        replies.add(new Reply(200, completed(commentary + "," + CALL)));
+        replies.add(new Reply(200, completed(MESSAGE)));
+        assertEquals("已完成", ask(2).text());
+        requests.remove();
+        assertEquals("commentary", requests.remove().body().at("/input/1/phase").textValue());
+    }
+
     @Test
     void invalidCredentialsAndMissingCallbacksFailBeforeSending() {
         assertEquals(Kind.AUTHORIZATION, assertThrows(Failure.class, () -> client.models("token\r\n")).kind());
