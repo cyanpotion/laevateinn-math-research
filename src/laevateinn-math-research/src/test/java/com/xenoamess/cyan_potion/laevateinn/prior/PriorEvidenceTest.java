@@ -53,6 +53,29 @@ class PriorEvidenceTest {
         assertNotEquals(key("https://example.org/A?a=1"), key("https://example.org/A?a=2"));
     }
 
+    @Test void unknownRevisionsAreFlaggedAndOnlySameVersionLocatorsCanConflict() {
+        var rows = parse("""
+                题名=Paths
+                来源=math/0401001
+                定位=Lemma 1
+                关系=已覆盖
+                ---
+                题名=Paths
+                来源=https://arxiv.org/abs/math/0401001v2
+                定位=Lemma 1
+                关系=不同
+                ---
+                题名=Paths
+                来源=math/0401001V2
+                定位=lemma  1
+                关系=部分重合
+                """);
+        String report = PriorComparison.report(rows);
+        assertTrue(report.contains("编号未指定版本"));
+        assertFalse(report.contains("与 #1 同处"));
+        assertTrue(report.contains("与 #2 同处的标记冲突"));
+    }
+
     @Test void rejectsMalformedOrAmbiguousEntriesAsAWhole() {
         String first = "题名=Graphs\n来源=10.1234/A\n";
         for (String bad : List.of("题名=Other", "来源=10.5678/b", "结论=true", "书目", "关系=通过",

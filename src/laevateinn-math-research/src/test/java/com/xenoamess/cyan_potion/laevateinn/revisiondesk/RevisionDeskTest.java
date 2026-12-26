@@ -14,6 +14,8 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -138,11 +140,41 @@ class RevisionDeskTest {
         assertFalse(Files.exists(profile.resolve("revisiondesk")));
     }
 
+    @Test void checksEachLineAgainstItsOwnEditionEvenWhileTheReplyIsPending() throws Exception {
+        notebook.saveDraft(id, "New heading", "Preface.\nIntroduction.\nNew claim.\nFinal lemma.");
+        String edit = RevisionDesk.template(notebook, id, 3, home, profile)
+                .replace("对照版=2", "对照版=1").replace("原行=\n", "原行=4\n").replace("新行=\n", "新行=4\n");
+        String error = RevisionDesk.save(notebook, id, 3, home, profile, edit);
+        assertTrue(error.startsWith("未保存。"), error);
+        assertTrue(error.contains("原行按第 1 版正文（3 行）"), error);
+        assertTrue(error.contains("新行按第 3 版正文（4 行）"), error);
+        String valid = edit.replace("原行=4", "原行=3");
+        assertTrue(RevisionDesk.save(notebook, id, 3, home, profile, valid.replace("新行=4", "新行=5"))
+                .startsWith("未保存。"));
+        assertTrue(RevisionDesk.save(notebook, id, 3, home, profile, valid).contains("待处理 1 条"));
+        assertTrue(save(changed()).contains("历史版本仅供查阅"));
+    }
+
+    @Test void identifiesMixedFormsAndDuplicateLabelsWithoutExposingOrOverwritingTheLetter() throws Exception {
+        assertTrue(save(changed()).contains("拟修改 1 条"));
+        String original = form();
+        String old = RevisionDesk.template(notebook, id, 1, home, profile);
+        assertTrue(save(original + old).contains("请勿混用不同版本"));
+        assertTrue(save(original + old.substring(old.indexOf("对照版="))).contains("请勿混用不同版本"));
+        String duplicate = original.substring(original.lastIndexOf("[R1.1]"));
+        String error = save(original + duplicate);
+        assertTrue(error.contains("意见编号 [R1.1] 重复"), error);
+        assertFalse(error.contains("Please clarify"));
+        assertEquals(original, form());
+        assertFalse(Files.exists(letter(2)));
+        assertTrue(save(original + duplicate.replace("[R1.1]", "[R1.2]")).contains("拟修改 2 条"));
+    }
+
     @Test void detectsUnchangedAndInvalidPointersAndMissingLocations() throws Exception {
         assertTrue(save(changed().replace("原行=2", "原行=3").replace("新行=2", "新行=3"))
                 .contains("未能从所指行确认修改"));
         assertTrue(save(form().replace("原行=3", "原行=900")).contains("核对原行与新行"));
-        assertTrue(save(form().replace("原行=900", "原行=2").replace("新行=3", "新行=2")
+        assertTrue(save(form().replace("原行=3", "原行=2").replace("新行=3", "新行=2")
                 .replace("处理=修改", "处理=保留")).contains("复核保留理由"));
         assertTrue(save(form().replace("处理=保留", "处理=修改").replace("定位=Lemma 2.", "定位="))
                 .contains("缺终稿定位"));
@@ -158,6 +190,101 @@ class RevisionDeskTest {
         assertTrue(save(changed()).contains("标题有改动"));
         Files.writeString(notebook.store().open(id).versions().getFirst().source(), "replacement");
         assertThrows(IOException.class, this::report);
+    }
+
+    @Test void unrelatedUnchangedLinesAndCopiedPlaceholdersStayPendingAcrossRestarts() throws Exception {
+        // Only line two changed. Pairing different lines does not mean either one was edited.
+        String valid = changed();
+        String first = valid.replace("原行=2", "原行=1").replace("新行=2", "新行=3");
+        String another = valid.substring(valid.lastIndexOf("[R1.1]"))
+                .replace("[R1.1]", "[R1.2]").replace("Thank you for raising this point.", "[Pending]");
+        String result = save(first + another);
+        assertTrue(result.contains("拟修改 0 条，拟保留 0 条，待处理 2 条"), result);
+        assertTrue(result.contains("[R1.1]  未能从所指行确认修改"), result);
+        assertTrue(result.contains("[R1.2]  缺回复"), result);
+        String originalDraft = Files.readString(letter(1));
+        assertTrue(originalDraft.contains("[Pending]"));
+        notebook = new Notebook(home, profile);
+        assertTrue(result.endsWith(report()));
+        String corrected = form().replace("原行=1", "原行=2").replace("新行=3", "新行=2")
+                .replace("[Pending]", "We added the missing condition.");
+        assertTrue(save(corrected).contains("拟修改 2 条，拟保留 0 条，待处理 0 条"));
+        assertEquals(originalDraft, Files.readString(letter(1)));
+    }
+
+    @Test void discussionExcerptContainsEditionCountsAndGapsWithoutPrivateReviewerText() throws IOException {
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 2, home, profile));
+        assertFalse(Files.exists(profile.resolve("revisiondesk")));
+        assertTrue(save(form()).contains("缺意见"));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 2, home, profile));
+        String entry = changed().replace("Please clarify the claim.", "Do not repeat this private reviewer text.");
+        String incomplete = entry.substring(entry.lastIndexOf("[R1.1]"))
+                .replace("Thank you for raising this point.", "").replace("Lemma 2.", "Private mark.");
+        String result = save(entry + incomplete.replace("[R1.1]", "[R1.2]") + incomplete.replace("[R1.1]", "[E7]"));
+        assertTrue(result.contains("待处理 2 条"), result);
+        byte[] prior = Files.readAllBytes(letter(2));
+        String excerpt = RevisionDesk.excerpt(new Notebook(home, profile), id, 2, home, profile);
+        assertTrue(excerpt.contains("对照第 1 版与第 2 版"));
+        assertTrue(excerpt.contains("拟修改 1 条，拟保留 0 条，待处理 2 条"));
+        assertTrue(excerpt.contains("缺回复  ·  2 条"));
+        assertTrue(excerpt.length() < 2000);
+        for (String literal : new String[]{id, home.toString(), "Old heading", "New claim.", "[R1", "[E7]",
+                "private reviewer", "Thank you", "hypothesis", "Private mark", "Lemma 2."})
+            assertFalse(excerpt.contains(literal));
+        assertArrayEquals(prior, Files.readAllBytes(letter(2)));
+        assertEquals("", RevisionDesk.excerpt(notebook, id, 1, home, profile));
+        assertEquals("", RevisionDesk.excerpt(notebook, "missing", 2, home, profile));
+        Files.writeString(letter(2), "External replacement");
+        assertThrows(IOException.class, () -> RevisionDesk.excerpt(notebook, id, 2, home, profile));
+    }
+
+    @Test void comparesDifferentDecisionsOnTheSameLineWithoutApprovingOrSharingReviewerIds() throws IOException {
+        String entry = changed();
+        String other = entry.substring(entry.lastIndexOf("[R1.1]")).replace("[R1.1]", "[R2.7]");
+        String result = save(entry + other.replace("处理=修改", "处理=保留")
+                + other.replace("[R2.7]", "[E2]").replace("处理=修改", "处理=待定"));
+        assertTrue(result.contains("原稿第 2 行有不同处理"));
+        assertTrue(result.contains("[R1.1]修改  [R2.7]保留"));
+        assertTrue(result.contains("待裁定 1 条，待核验或补充 1 条"));
+        assertTrue(result.endsWith(report()));
+        String excerpt = RevisionDesk.excerpt(notebook, id, 2, home, profile);
+        assertFalse(excerpt.contains("[R2.7]"));
+        assertFalse(excerpt.contains("[E2]"));
+        assertTrue(save(form().replace("处理=保留", "处理=修改")).contains("拟修改 2 条"));
+        assertFalse(report().contains("有不同处理"));
+    }
+
+    @Test void followsCurrentRevisionDeadlineAndExtensionsWithoutLeakingJournalOrRewritingSavedReply()
+            throws IOException {
+        var ledger = new SubmissionLedger(profile);
+        var ticket = new Registration(UUID.randomUUID(), id, "Private venue", "Article");
+        ledger.open(ticket, new Event(UUID.randomUUID(), Type.SUBMITTED, null,
+                new Delivery(1, "private-delivery-id", ""), null, null, null));
+        ledger.record(ticket.id(), Event.decision(UUID.randomUUID(), Type.MAJOR_REVISION, null, null));
+        String reply = save(changed().replace("对照版=1", "对照版=2"));
+        assertTrue(reply.contains("第 1 轮大修"));
+        assertTrue(reply.contains("对照版与本轮投出版不同"));
+        assertTrue(reply.contains("尚未登记返修截止时间"));
+        byte[] saved = Files.readAllBytes(letter(1));
+        var deadline = ZonedDateTime.parse("2030-06-25T07:00+09:00[Asia/Tokyo]");
+        for (var due : new ZonedDateTime[]{deadline, deadline.plusDays(10)}) {
+            ledger.record(ticket.id(), new Event(UUID.randomUUID(), Type.EXTENSION, null, null, due, null, null));
+            String local = report();
+            assertTrue(local.contains("登记截止  " + due));
+            assertTrue(local.contains("本地截止  " + due.withZoneSameInstant(ZoneId.systemDefault())));
+            assertFalse(local.contains("Private venue"));
+            assertFalse(local.contains("private-delivery-id"));
+        }
+        assertFalse(report().contains(deadline.toString()));
+        assertFalse(RevisionDesk.report(notebook, id, 1, home, profile).contains("登记截止"));
+        assertFalse(RevisionDesk.excerpt(notebook, id, 2, home, profile).contains("2030"));
+        ledger.record(ticket.id(), new Event(UUID.randomUUID(), Type.RESUBMITTED, null,
+                new Delivery(2, "", ""), null, null, null));
+        assertFalse(report().contains("登记截止"));
+        ledger.record(ticket.id(), Event.decision(UUID.randomUUID(), Type.MINOR_REVISION, null, null));
+        assertTrue(report().contains("第 2 轮小修"));
+        assertFalse(report().contains("对照版与本轮投出版不同"));
+        assertArrayEquals(saved, Files.readAllBytes(letter(1)));
     }
 
     @Test void acceptsOnlyPlausibleNewOrDeletedLines() throws Exception {

@@ -4,11 +4,8 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -19,6 +16,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Private per-edition cover letters. Only the native editor receives the draft text. */
 public final class LetterDesk {
+    private static final int PDF_LIMIT = 32 * 1024 * 1024;
     private static final int LIMIT = 128 * 1024;
     private static final String EDITION = "请先保存并选择一个论文版本，再准备英文投稿附信。";
     private static final Pattern AI = Pattern.compile("(?i)\\b(AI|artificial intelligence|LLMs?|ChatGPT|Codex)\\b");
@@ -33,7 +31,9 @@ public final class LetterDesk {
 
             [Describe any preprints and related manuscripts.]
 
-            [Check the journal's AI policy and supply any required disclosure.]
+            [Check the journal's AI policy. If applicable, name the tools, explain their purpose and
+            which parts of the research or writing they affected, and describe how the authors
+            verified the work. Put any required disclosure where the journal requests it.]
 
             Thank you for your consideration.
 
@@ -49,6 +49,22 @@ public final class LetterDesk {
         if (edition < 1 || edition > notebook.store().open(paperId).versions().size()) return EDITION;
         Draft draft = load(notebook, paperId, edition, gameHome, profile);
         return draft.summary(draft.text, draft.saved);
+    }
+
+    /** Only fixed checklist labels and the edition number may enter the discussion preview. */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (paperId == null || paperId.isBlank() || edition < 1) return "";
+        Draft draft;
+        try {
+            draft = load(notebook, paperId, edition, gameHome, profile);
+        } catch (IOException unavailable) {
+            // A missing or unverifiable attachment must not fall back to another edition.
+            return "";
+        }
+        if (!draft.saved) return "";
+        return "第 " + edition + " 版 · 英文投稿附信检查摘要（未附原文）\n" + draft.checklist(draft.text)
+                + "\n仅依据模板与关键词，尚未核实期刊要求、声明和实际研究过程。";
     }
 
     /** Provide a bound, editable English letter for a single archived edition. */
@@ -68,9 +84,7 @@ public final class LetterDesk {
             throw new IOException("请保留附信首行。若稿件、草稿或投稿规范已变，请重新打开核对。");
         }
         String body = parts[1].strip();
-        if (body.isBlank() || body.getBytes(UTF_8).length > LIMIT || body.codePoints().anyMatch(c ->
-                Character.getType(c) == Character.SURROGATE
-                        || Character.isISOControl(c) && c != '\t' && c != '\r' && c != '\n')) {
+        if (body.getBytes(UTF_8).length > LIMIT || !validBody(body)) {
             throw new IOException("请填写有效的英文附信，最多 128 KiB。");
         }
         ProfileFiles.update(draft.profile, "letters", draft.file, old -> {
@@ -83,7 +97,8 @@ public final class LetterDesk {
         return draft.summary(body, true);
     }
 
-    private record Draft(Path profile, String file, int edition, String title, String rules, boolean saved, String text) {
+    private record Draft(Path profile, String file, int edition, String title, String rules, boolean saved, String text,
+                         String manuscript, String guidance) {
         @Override public String toString() { return "Private cover letter"; }
 
         String header() {
@@ -91,7 +106,7 @@ public final class LetterDesk {
                     + hash(profile + "\0" + file + "\0" + rules + "\0" + text);
         }
 
-        String summary(String body, boolean exists) {
+        String checklist(String body) {
             var gaps = new ArrayList<String>();
             if (title == null || !body.contains(title)) gaps.add("英文题名与存档对照");
             if (body.contains("[Target journal]")) gaps.add("目标期刊");
@@ -102,12 +117,18 @@ public final class LetterDesk {
             if (body.contains("[Author to sign")) gaps.add("作者亲签");
             boolean disclosure = body.contains("[Check the journal's AI")
                     || !AI.matcher(title == null ? body : body.replace(title, "")).find();
+            return (gaps.isEmpty() ? "未发现已知占位项。删除占位符不会核实内容。" : "待补或待核对　" + String.join("、", gaps))
+                    + "\nAI 披露　" + (disclosure ? "未找到明确说明。" : "检测到相关字样，内容未经核实。");
+        }
+
+        String summary(String body, boolean exists) {
             return "第 " + edition + " 版 · 英文投稿附信 · " + (exists ? "已保存本地草稿，文件前缀 " + file.substring(0, 14) : "未保存，请打开编辑")
-                    + "\n" + (gaps.isEmpty() ? "未发现已知占位项。删除占位符不会核实内容。" : "待补或待核对　" + String.join("、", gaps))
-                    + "\nAI 披露　" + (disclosure ? "未找到明确说明。" : "检测到相关字样，内容未经核实。")
-                    + "请按期刊最新要求确认用途、范围和披露位置。"
+                    + "\n" + checklist(body)
+                    + "请按期刊最新要求核对工具名称、实际用途、涉及的研究或写作环节、作者复核方式和披露位置。"
                     + "\n" + (rules.isEmpty() ? "投稿规范不可用，请检查公共规范包。" : "本次读取投稿规范 " + rules.substring(0, 12) + "。")
-                    + "逐句核对贡献、定理限制和引用。改投时请重新核对稿型、适配理由及声明。"
+                    + guidance
+                    + (exists ? LetterScope.report(manuscript, body, title) : "")
+                    + "\n逐句核对贡献、定理限制和引用。改投时请重新核对稿型、适配理由及声明。"
                     + "\n仅作起草提示，不代表作者作出声明或签字。未联网，未投稿。";
         }
     }
@@ -115,22 +136,28 @@ public final class LetterDesk {
     private static Draft load(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         if (edition < 1 || edition > notebook.store().open(paperId).versions().size()) throw new IOException(EDITION);
-        String title = notebook.draft(paperId, edition).map(Notebook.Draft::title)
+        var draft = notebook.draft(paperId, edition);
+        String manuscript = draft.map(Notebook.Draft::body).orElse(null);
+        String title = draft.map(Notebook.Draft::title)
                 .filter(t -> !t.isBlank() && !t.contains("\n") && !t.contains("\r")).orElse(null);
         String source = notebook.store().readVersion(paperId, edition);
         String key = hash(paperId + "\0" + edition + "\0" + source);
         // Imported PDFs have the same marker source. Bind those letters to the actual PDF bytes too.
         if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) {
-            Path pdf = notebook.store().pdf(paperId, edition).orElseThrow(() -> new IOException("请先恢复导入的 PDF。"));
-            try (var digest = new DigestOutputStream(OutputStream.nullOutputStream(), sha256())) {
-                Files.copy(pdf, digest);
-                key = hash(key + HexFormat.of().formatHex(digest.getMessageDigest().digest()));
+            try {
+                byte[] pdf = notebook.store().readPdf(paperId, edition, PDF_LIMIT);
+                key = hash(key + HexFormat.of().formatHex(sha256().digest(pdf)));
+            } catch (IOException unavailable) {
+                throw new IOException("无法核对本版导入的 PDF。请检查存档文件及其摘要后再试。");
             }
         }
         String rules;
+        String guidance = "";
         try {
-            rules = new RuleLoader(gameHome.resolve("math_research_public"))
-                    .snapshot("journal_delivery", RuleLoader.Role.COORDINATOR).digest();
+            var snapshot = new RuleLoader(gameHome.resolve("math_research_public"))
+                    .snapshot("journal_delivery", RuleLoader.Role.COORDINATOR);
+            rules = snapshot.digest();
+            guidance = LetterScope.guidance(snapshot.text());
         } catch (IOException missing) {
             rules = "";
         }
@@ -139,11 +166,22 @@ public final class LetterDesk {
         var stored = ProfileFiles.read(profile, "letters", file, LIMIT);
         if (stored.isEmpty()) {
             return new Draft(profile, file, edition, title, rules, false,
-                    LETTER.formatted(title == null ? "[Full manuscript title]" : title).strip());
+                    LETTER.formatted(title == null ? "[Full manuscript title]" : title).strip(), manuscript, guidance);
         }
-        String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(stored.get())).toString();
-        if (text.isBlank()) throw new IOException("已保存的附信为空，请检查本地档案。");
-        return new Draft(profile, file, edition, title, rules, true, text);
+        String text;
+        try {
+            text = UTF_8.newDecoder().decode(ByteBuffer.wrap(stored.get())).toString();
+        } catch (java.nio.charset.CharacterCodingException damaged) {
+            throw new IOException("已保存的附信不是有效的 UTF-8 文本。请保留原件并从备份恢复。");
+        }
+        if (!validBody(text)) throw new IOException("已保存的附信为空或含无效字符。请保留原件并核对备份。");
+        return new Draft(profile, file, edition, title, rules, true, text, manuscript, guidance);
+    }
+
+    private static boolean validBody(String body) {
+        return !body.isBlank() && body.codePoints().noneMatch(c ->
+                Character.getType(c) == Character.SURROGATE
+                        || Character.isISOControl(c) && c != '\t' && c != '\r' && c != '\n');
     }
 
     private static String hash(String text) {

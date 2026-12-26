@@ -15,13 +15,20 @@ final class PriorSimilarity {
             "the", "an", "on", "at", "in", "to", "of", "for", "with", "by", "and", "or", "from", "under",
             "is", "are", "can", "how", "what", "when", "does", "that", "this", "some", "new", "using",
             "problem", "problems", "question", "study", "analysis", "research", "method", "approach", "results",
-            "mathematical", "theorem", "proof", "prove", "show", "paper", "note", "notes");
+            "mathematical", "theorem", "proof", "prove", "show", "paper", "note", "notes",
+            "result", "main", "application", "applications", "approaches", "methods", "case", "cases",
+            "studies", "questions", "investigation", "investigate", "via", "into", "its", "we", "our");
     // Common modifiers count once to keep e.g. "upper bounds" from drowning out the subject.
     private static final Set<String> MODIFIERS = Set.of("upper", "lower", "bound", "number", "sharp", "estimate",
-            "estimates", "general", "generalized", "finite", "combinatorial", "counting", "optimal");
-    private static final Pattern FILLER = Pattern.compile("关于|研究|分析|问题|一种|方法|数学|证明|定理|是否|如何|一个|[的与和]");
+            "estimates", "general", "generalized", "finite", "combinatorial", "counting", "optimal", "improved",
+            "properties", "property", "existence", "uniqueness", "asymptotic", "exact", "tight");
+    private static final Pattern FILLER = Pattern.compile("关于|研究|分析|问题|一种|方法|数学|证明|定理|是否|如何|一个|"
+            + "本文|若干|主要|结果|应用|讨论|探讨|情形下?|情况下?|[的与和]");
     // A small search vocabulary. Unknown Han words still contribute adjacent character pairs.
     private static final Map<String, String> TERMS = Map.ofEntries(
+            Map.entry("最优", "optimal"), Map.entry("有限", "finite"), Map.entry("性质", "property"),
+            Map.entry("存在性", "existence"), Map.entry("唯一性", "uniqueness"), Map.entry("一般", "general"),
+            Map.entry("改进", "improved"), Map.entry("精确", "exact"), Map.entry("估计", "estimate"),
             Map.entry("特征值", "eigenvalue"), Map.entry("本征值", "eigenvalue"), Map.entry("矩阵", "matrix"),
             Map.entry("随机游走", "random walk"), Map.entry("随机漫步", "random walk"), Map.entry("随机图", "random graph"),
             Map.entry("图染色", "graph coloring"), Map.entry("图着色", "graph coloring"), Map.entry("平面图", "planar graph"),
@@ -39,13 +46,29 @@ final class PriorSimilarity {
         return overlap(features(left), features(right));
     }
 
-    // The query is reused for every row. Do not modify either set while scoring a pair.
     static int overlap(Set<String> a, Set<String> b) {
-        if (a.isEmpty() || b.isEmpty()) return 0;
-        if (a.size() > b.size()) return overlap(b, a);
-        int common = 0;
-        for (String key : a) if (b.contains(key)) common++;
-        return (int) Math.round(200.0 * common / (a.size() + b.size()));
+        return compare(a, b).points();
+    }
+
+    record Match(int points, int commonTerms) { }
+    private static final Match NONE = new Match(0, 0);
+
+    // The query is reused for every row. Do not modify either set while scoring a pair.
+    static Match compare(Set<String> a, Set<String> b) {
+        if (a.isEmpty() || b.isEmpty()) return NONE;
+        if (a.size() > b.size()) return compare(b, a);
+        int common = 0, terms = 0, modifiers = 0;
+        for (String key : a) {
+            if (!b.contains(key)) continue;
+            common++;
+            if (MODIFIERS.contains(key)) modifiers++;
+            else if (!key.startsWith("#")) terms++;
+        }
+        if (common == modifiers) return NONE;
+        // Without a shared subject, only spelling evidence counts. Keep typo tolerance.
+        int ignored = terms == 0 ? modifiers : 0;
+        int score = (int) Math.round(200.0 * (common - ignored) / (a.size() + b.size() - 2 * ignored));
+        return new Match(score, terms);
     }
 
     static Set<String> features(String input) {

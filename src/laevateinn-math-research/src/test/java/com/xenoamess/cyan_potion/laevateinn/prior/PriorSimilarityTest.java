@@ -21,6 +21,17 @@ class PriorSimilarityTest {
         assertTrue(score("Combinatorial optimization", "Combinatorial probability") < 45);
     }
 
+    @Test void commonResearchPhrasesAndModifiersCannotAnchorAMatch() {
+        for (String generic : new String[] { "Sharp upper bounds", "An improved estimate for the general case",
+                "Main results and applications", "最优上界", "有限情形下的若干性质", "存在性与唯一性问题" }) {
+            assertEquals(0, score(generic, generic), generic);
+        }
+        assertTrue(score("Sharp upper bounds on pi", "Sharp upper bounds on mu") < 45);
+        assertTrue(score("Existence and uniqueness of roots", "Existence and uniqueness of flows") < 45);
+        assertTrue(score("关于树木的最优上界", "关于素数的最优上界") < 45);
+        assertEquals(100, score("Sharp upper bounds on matrices", "Sharp upper bounds on matrices"));
+    }
+
     @Test void comparesSpellingSynonymsAndReorderedTerms() {
         assertEquals(100, score("An upper bound for ｎ-vertex graph colourings", "Graph coloring upper bounds, k vertices"));
         assertEquals(100, score("矩阵本征值的上界", "Upper bounds on matrix eigenvalues"));

@@ -19,14 +19,52 @@ final class PriorComparison {
 
     private PriorComparison() { }
 
-    static String report(List<Entry> entries) {
-        if (entries.isEmpty()) return "尚未登记前作。请先在表单记录来源和定理位置，再对照假设、结论与差异。";
+    private static LinkedHashMap<String, List<Integer>> groups(List<Entry> entries) {
         var groups = new LinkedHashMap<String, List<Integer>>();
-        var risk = new StringJoiner("、");
         for (int i = 0; i < entries.size(); i++) {
             Entry entry = entries.get(i);
             groups.computeIfAbsent(PriorEvidence.key(entry.source()), ignored -> new ArrayList<>()).add(i);
-            if (entry.relation().equals("已覆盖") || entry.relation().equals("部分重合")) risk.add("#" + (i + 1));
+        }
+        return groups;
+    }
+
+    private static boolean overlap(Entry entry) {
+        return entry.relation().equals("已覆盖") || entry.relation().equals("部分重合");
+    }
+
+    // Only the fixed relation vocabulary is allowed through. Even a short title can contain private data.
+    static String excerpt(StringBuilder out, List<Entry> entries) {
+        if (entries.isEmpty()) return out.append("尚未登记前作，不能据此推断首创。").toString();
+        var grouped = groups(entries);
+        out.append("登记 ").append(entries.size()).append(" 条，合并为 ").append(grouped.size())
+                .append(" 个来源。需优先核对覆盖风险 ").append(entries.stream().filter(PriorComparison::overlap).count())
+                .append(" 条。下列编号对应本机表单，关系仅供复核。");
+        int source = 0;
+        for (var indices : grouped.values()) {
+            source++;
+            for (int index : indices) {
+                var item = entries.get(index);
+                var missing = new StringJoiner("、");
+                if (item.location().isBlank()) missing.add("定位");
+                if (item.scope().isBlank()) missing.add("适用范围");
+                if (item.difference().isBlank()) missing.add("与本稿差异");
+                String row = "\n来源 " + source + "  ·  #" + (index + 1) + "  " + item.relation()
+                        + (missing.length() == 0 ? "" : "  ·  待补" + missing);
+                if (out.length() + row.length() > 1960) {
+                    return out.append("\n仅摘录部分条目，其余请在本机表单核对。").toString();
+                }
+                out.append(row);
+            }
+        }
+        return out.toString();
+    }
+
+    static String report(List<Entry> entries) {
+        if (entries.isEmpty()) return "尚未登记前作。请先在表单记录来源和定理位置，再对照假设、结论与差异。";
+        var groups = groups(entries);
+        var risk = new StringJoiner("、");
+        for (int i = 0; i < entries.size(); i++) {
+            if (overlap(entries.get(i))) risk.add("#" + (i + 1));
         }
         var out = new StringBuilder("前作来源索引  ·  玩家登记 ").append(entries.size())
                 .append(" 条，合并为 ").append(groups.size()).append(" 个来源。")
@@ -41,14 +79,18 @@ final class PriorComparison {
                 if (rows.stream().map(i -> entries.get(i).title().strip().toLowerCase(Locale.ROOT)).distinct().count() > 1)
                     out.append("\n同源题名不一致，请核对文献。");
             }
-            var marked = new LinkedHashMap<String, Integer>();
+            var marked = new LinkedHashMap<List<String>, Integer>();
             for (int index : rows) {
                 Entry entry = entries.get(index);
                 out.append("\n#").append(index + 1).append("  ").append(summary(entry.title()))
                         .append("  ·  ").append(entry.relation());
+                String version = entry.version();
+                if (group.getKey().startsWith("arxiv:"))
+                    out.append("  ·  ").append(version.isEmpty() ? "编号未指定版本，请核对定位" : "arXiv " + summary(version));
                 String location = entry.location().replaceAll("\\h+", " ").strip().toLowerCase(Locale.ROOT);
                 if (!location.isEmpty() && !entry.relation().equals("待核")) {
-                    Integer previous = marked.putIfAbsent(location, index);
+                    // A revision may strengthen or replace a theorem without changing its number.
+                    Integer previous = marked.putIfAbsent(List.of(version, location), index);
                     if (previous != null && !entries.get(previous).relation().equals(entry.relation()))
                         out.append("  ·  与 #").append(previous + 1).append(" 同处的标记冲突，请复核");
                 }

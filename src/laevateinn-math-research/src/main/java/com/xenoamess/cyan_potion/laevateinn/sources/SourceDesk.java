@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import org.apache.pdfbox.Loader;
 
 import java.io.IOException;
@@ -12,7 +13,6 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
@@ -38,9 +38,11 @@ public final class SourceDesk {
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
             .build();
-    private static final List<String> KEYS = List.of("操作", "编号", "题名", "来源", "版本", "用途", "页码", "PDF", "确认码");
+    private static final List<String> KEYS = List.of("操作", "编号", "题名", "来源", "版本", "用途", "页码", "PDF", "确认码", "关键词");
     private static final Pattern PAGES = Pattern.compile("([1-9][0-9]{0,2})(?:-([1-9][0-9]{0,2}))?");
+    private static final Pattern DOI = Pattern.compile("(?i)(?:doi:\\s*|https?://(?:dx\\.)?doi\\.org/)?(10\\.\\d{4,9}/\\S+)");
     private static final int LIMIT = 1024 * 1024;
+    private static final int PDF_LIMIT = 32 * 1024 * 1024;
 
     private SourceDesk() { }
 
@@ -57,11 +59,35 @@ public final class SourceDesk {
         StringBuilder text = new StringBuilder("资料档案 · 第 ").append(edition).append(" 版\n");
         for (var item : sources.entrySet()) {
             Source source = item.getValue();
-            text.append(item.getKey()).append(" · PDF 第 ").append(source.pages).append(" 页，共 ")
+            text.append(item.getKey()).append(" · 登记时 PDF 第 ").append(source.pages).append(" 页，共 ")
                     .append(source.count).append(" 页 · 登记摘要 ").append(source.sha256, 0, 12)
-                    .append("\n").append(status(source)).append("\n");
+                    .append("\n").append(status(source).detail).append("\n");
         }
         return text.append("点「登记资料」查看题名、出处和版本。文件一致只表示字节相同。").toString();
+    }
+
+    /**
+     * Local review candidate for this edition. Only validated page numbers, counts and fixed
+     * status labels may be included. Even the player's short source identifiers are private.
+     */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        var sources = read(index(notebook, paperId, edition, profile));
+        if (sources.isEmpty()) return "";
+        StringBuilder text = new StringBuilder("第 ").append(edition).append(" 版的前作资料登记共 ")
+                .append(sources.size()).append(" 条。只有登记页码与文件比对状态，未提供原文，不能据此认定引用成立。");
+        int shown = 0;
+        for (Source source : sources.values()) {
+            String row = "\n第 " + (shown + 1) + " 条 · 登记时 PDF 第 " + source.pages + " 页，共 "
+                    + source.count + " 页 · " + status(source).summary;
+            if (text.length() + row.length() > 1960) {
+                text.append("\n摘录不完整，另有 ").append(sources.size() - shown).append(" 条未列出。");
+                break;
+            }
+            text.append(row);
+            shown++;
+        }
+        return text.toString();
     }
 
     /** Native editor only. The guide includes prior metadata for lookup, never a preselected file path. */
@@ -73,6 +99,8 @@ public final class SourceDesk {
                 # 编号如 S1。来源填公开标识或出处。页码按 PDF 页序，如 5 或 5-8。
                 # PDF 填本机绝对路径。更新时只填编号和改动字段，按提示填确认码。
                 # 移除时只填操作和编号，再按提示确认。不会删除 PDF。
+                # 操作改为「查找」，只填关键词，可查本版题名、出处、版本和用途。
+                # 操作改为「定位」，填编号和关键词，只查已登记页的文字层，不保存查询。
                 操作=登记
                 编号=
                 题名=
@@ -82,6 +110,7 @@ public final class SourceDesk {
                 页码=
                 PDF=
                 确认码=
+                关键词=
                 """);
         items.forEach((id, item) -> form.append("\n# ").append(id).append(" · ").append(item.title)
                 .append(" · ").append(item.origin).append(" · ").append(item.version).append(" · ").append(item.purpose)
@@ -96,6 +125,9 @@ public final class SourceDesk {
         var fields = parse(form);
         String id = fields.get("编号");
         var items = read(file);
+        if (fields.get("操作").equals("查找") || fields.get("操作").equals("定位")) {
+            return lookup(items, fields);
+        }
         Source old = items.get(id);
         boolean remove = "移除".equals(fields.get("操作"));
         if (remove && old == null) return "当前版本没有这个编号，未移除资料。";
@@ -107,6 +139,9 @@ public final class SourceDesk {
                 reason = old.path.equals(next.path) ? "原位置" : "位置已变";
                 reason += !old.sha256.equals(next.sha256) ? "，PDF 内容已变，请重新核对页码"
                         : !old.identity.equals(next.identity) ? "，文件记录已变，内容一致" : "，内容一致";
+                if (!old.pages.equals(next.pages)) {
+                    reason += "，PDF 页码由第 " + old.pages + " 页改为第 " + next.pages + " 页";
+                }
             }
             String token = hash(JSON.writeValueAsBytes(java.util.Arrays.asList(file.getFileName().toString(),
                     id, old, next))).substring(0, 12);
@@ -123,7 +158,68 @@ public final class SourceDesk {
         write(file, items, changed);
         return remove ? "已移除 " + id + " 的登记。没有删除或读取 PDF。"
                 : "已登记 " + id + " · " + reason + "\n第 " + next.pages + " 页，共 " + next.count
-                + " 页\nSHA-256 " + next.sha256 + "\n原件留在本机。";
+                + " 页\nSHA-256 " + next.sha256 + "\n原件留在本机。" + related(items, id, next);
+    }
+
+    private static String related(Map<String, Source> items, String id, Source next) {
+        var doi = DOI.matcher(next.origin);
+        String key = doi.matches() ? doi.group(1) : "";
+        for (var entry : items.entrySet()) {
+            if (id.equals(entry.getKey())) continue;
+            Source other = entry.getValue();
+            var previous = DOI.matcher(other.origin);
+            if (next.sha256.equals(other.sha256))
+                return "\n本版 " + entry.getKey() + " 的登记摘要相同。请核对引用页码，两条登记各自保留。";
+            if (!key.isEmpty() && previous.matches() && key.equalsIgnoreCase(previous.group(1)))
+                return "\n本版 " + entry.getKey() + " 的 DOI 相同，登记摘要不同。请核对前作版本和页码。";
+        }
+        return "";
+    }
+
+    private static String lookup(Map<String, Source> items, Map<String, String> fields) {
+        String term = SourcePages.fold(fields.getOrDefault("关键词", ""));
+        if (term.isEmpty() || !List.of("操作", "编号", "关键词").containsAll(fields.keySet()))
+            return "未开始查找。请填写关键词，登记和移除字段留空。";
+        String id = fields.get("编号");
+        if (id != null && !items.containsKey(id)) return "本版没有该编号，请先核对资料档案。";
+        if (fields.get("操作").equals("定位")) {
+            if (id == null) return "请指定一份已登记资料的编号和关键词。";
+            return locate(id, items.get(id), term);
+        }
+        StringBuilder rows = new StringBuilder();
+        int matches = 0;
+        for (var entry : items.entrySet()) {
+            if (Thread.currentThread().isInterrupted()) return "已取消查找。";
+            if (id != null && !entry.getKey().equals(id)) continue;
+            Source source = entry.getValue();
+            if (List.of(source.title, source.origin, source.version, source.purpose).stream()
+                    .noneMatch(value -> SourcePages.fold(value).contains(term))) continue;
+            if (++matches <= 16) {
+                rows.append('\n').append(entry.getKey()).append(" · 第 ").append(source.pages)
+                        .append(" 页 · ").append(status(source).detail);
+            }
+        }
+        return "本版登记资料匹配 " + matches + " 条。" + (matches > 16 ? "仅列前 16 条，请缩小范围。" : "")
+                + rows + "\n在「登记资料」按编号查看版本，选「定位」查原文页码。";
+    }
+
+    private static String locate(String id, Source source, String term) {
+        try {
+            Path path = local(source.path);
+            if (!source.identity.equals(identity(path))) return "文件记录已变。请重新核对并登记后定位。";
+            byte[] bytes = RecoveryFiles.read(path, PDF_LIMIT);
+            if (!source.identity.equals(identity(path)) || !source.sha256.equals(hash(bytes)))
+                return "文件内容或记录已变。请重新核对并登记后定位。";
+            var pages = PAGES.matcher(source.pages);
+            if (!pages.matches()) throw new IOException();
+            int first = Integer.parseInt(pages.group(1));
+            int last = pages.group(2) == null ? first : Integer.parseInt(pages.group(2));
+            return id + " · 仅查登记的第 " + source.pages + " 页\n"
+                    + SourcePages.locate(bytes, first, last, term);
+        } catch (IOException | RuntimeException unreadable) {
+            return Thread.currentThread().isInterrupted() ? "已取消定位。"
+                    : "未完成定位。原件或文字层不可读，或文字量超过限制。请对照原件。";
+        }
     }
 
     private static Map<String, String> parse(String form) throws IOException {
@@ -143,11 +239,13 @@ public final class SourceDesk {
             }
         }
         fields.values().removeIf(String::isEmpty);
-        if (!fields.getOrDefault("编号", "").matches("[A-Za-z][A-Za-z0-9_-]{0,15}")) {
-            throw new IOException("编号请用英文字母开头，最多 16 个字母、数字、短横线或下划线。");
+        if (!List.of("登记", "移除", "查找", "定位").contains(fields.getOrDefault("操作", ""))) {
+            throw new IOException("操作请填登记、移除、查找或定位。");
         }
-        if (!List.of("登记", "移除").contains(fields.getOrDefault("操作", ""))) {
-            throw new IOException("操作请填登记或移除。");
+        boolean query = fields.get("操作").equals("查找") || fields.get("操作").equals("定位");
+        if (!query && fields.containsKey("关键词")) throw new IOException("仅查找和定位时填写关键词。");
+        if ((!query || fields.containsKey("编号")) && !fields.getOrDefault("编号", "").matches("[A-Za-z][A-Za-z0-9_-]{0,15}")) {
+            throw new IOException("编号请用英文字母开头，最多 16 个字母、数字、短横线或下划线。");
         }
         return fields;
     }
@@ -165,15 +263,13 @@ public final class SourceDesk {
         if (title.isBlank() || origin.isBlank() || version.isBlank() || path.isBlank()) {
             throw new IOException("首次登记请填写题名、公开来源、版本、页码和本机 PDF 路径。");
         }
-        var range = PAGES.matcher(pages);
-        if (!range.matches()) throw new IOException("页码请用正整数或连续范围，如 5-8。");
-        int start = Integer.parseInt(range.group(1));
-        int end = range.group(2) == null ? start : Integer.parseInt(range.group(2));
+        if (!PAGES.matcher(pages).matches()) throw new IOException("页码请用正整数或连续范围，如 5-8。");
         Source selected;
         try {
             Path pdf = local(path);
             String stamp = identity(pdf);
-            byte[] content = PaperPdf.readValidated(pdf);
+            byte[] content = RecoveryFiles.read(pdf, PDF_LIMIT);
+            PaperPdf.validate(content);
             try (var document = Loader.loadPDF(content)) {
                 selected = new Source(title, origin, version, purpose, pages, pdf.toString(), document.getNumberOfPages(),
                         hash(content), stamp);
@@ -182,23 +278,44 @@ public final class SourceDesk {
         } catch (IOException | RuntimeException invalid) {
             throw new IOException("请指定可读、未加密的本机 PDF。限 32 MiB 和 300 页，不支持网络路径或链接。");
         }
-        if (start > end || end > selected.count) throw new IOException("页码顺序或范围有误。共 " + selected.count + " 页。");
+        if (!validPages(selected)) throw new IOException("页码顺序或范围有误。共 " + selected.count + " 页。");
         return selected;
     }
 
-    private static String status(Source source) {
+    private static boolean validPages(Source source) {
+        var range = PAGES.matcher(source.pages);
+        if (!range.matches() || source.count < 1 || source.count > 300) return false;
+        int start = Integer.parseInt(range.group(1));
+        int end = range.group(2) == null ? start : Integer.parseInt(range.group(2));
+        return start <= end && end <= source.count;
+    }
+
+    private enum Status {
+        UNSTABLE("读取时文件变化，请再次查看。", "读取期间有变化，待核"),
+        CHANGED("内容已变，原页码待核。请确认文件是否已替换。", "文件已变，原页码待核"),
+        SAME("内容一致。", "文件字节与登记一致"),
+        REPLACED("文件记录已变，内容一致。请核对是否已替换。", "文件记录已变，字节一致"),
+        UNAVAILABLE("原位置不可读或已移动。请核对后按原编号重新登记。", "原件不可读，待核");
+
+        final String detail;
+        final String summary;
+
+        Status(String detail, String summary) {
+            this.detail = detail;
+            this.summary = summary;
+        }
+    }
+
+    private static Status status(Source source) {
         try {
             Path pdf = local(source.path);
             String before = identity(pdf);
-            byte[] bytes;
-            try (var in = Files.newInputStream(pdf, NOFOLLOW_LINKS)) {
-                bytes = in.readNBytes(32 * 1024 * 1024 + 1);
-            }
-            if (!before.equals(identity(pdf))) return "读取时文件变化，请再次查看。";
-            if (!hash(bytes).equals(source.sha256)) return "内容已变，原页码待核。请确认文件是否已替换。";
-            return before.equals(source.identity) ? "内容一致。" : "文件记录已变，内容一致。请核对是否已替换。";
+            byte[] bytes = RecoveryFiles.read(pdf, PDF_LIMIT);
+            if (!before.equals(identity(pdf))) return Status.UNSTABLE;
+            if (!hash(bytes).equals(source.sha256)) return Status.CHANGED;
+            return before.equals(source.identity) ? Status.SAME : Status.REPLACED;
         } catch (IOException | RuntimeException unavailable) {
-            return "原位置不可读或已移动。请核对后按原编号重新登记。";
+            return Status.UNAVAILABLE;
         }
     }
 
@@ -211,19 +328,13 @@ public final class SourceDesk {
         }
         Path path = Path.of(value);
         if (!path.isAbsolute() || !path.equals(path.normalize())) throw new IOException();
-        Path cursor = path.getRoot();
-        for (Path part : path) {
-            cursor = cursor.resolve(part);
-            var attrs = Files.readAttributes(cursor, BasicFileAttributes.class, NOFOLLOW_LINKS);
-            if (attrs.isSymbolicLink() || attrs.isOther()) throw new IOException();
-        }
-        if (!path.toRealPath().equals(path)) throw new IOException();
         return path;
     }
 
     private static String identity(Path pdf) throws IOException {
-        var info = Files.readAttributes(pdf, BasicFileAttributes.class, NOFOLLOW_LINKS);
-        if (!info.isRegularFile() || info.size() > 32 * 1024 * 1024) throw new IOException();
+        // Retain the stored identity format. RecoveryFiles.read independently verifies single-link identity.
+        var info = RecoveryFiles.attributes(pdf);
+        if (!info.isRegularFile() || info.size() > PDF_LIMIT) throw new IOException();
         return hash((info.fileKey() + "|" + info.creationTime() + "|" + info.lastModifiedTime()
                 + "|" + info.size()).getBytes(UTF_8));
     }
@@ -271,7 +382,7 @@ public final class SourceDesk {
                     || !saved.checksum.equals(hash(JSON.writeValueAsBytes(saved.items)))) throw new IOException();
             for (var entry : saved.items.entrySet()) {
                 if (!entry.getKey().matches("[A-Za-z][A-Za-z0-9_-]{0,15}") || entry.getValue() == null
-                        || !PAGES.matcher(entry.getValue().pages).matches()
+                        || !validPages(entry.getValue())
                         || !entry.getValue().sha256.matches("[0-9a-f]{64}")) throw new IOException();
             }
             return new TreeMap<>(saved.items);

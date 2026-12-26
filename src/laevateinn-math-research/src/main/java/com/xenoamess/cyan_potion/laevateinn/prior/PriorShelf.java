@@ -18,7 +18,16 @@ final class PriorShelf {
 
     private PriorShelf() { }
 
-    private record Hit(String title, String field, int points) { }
+    private static final List<String> FIELDS = List.of("笔记标题", "书架题名", "题卡问题");
+
+    private record Hit(String title, int left, int right, PriorSimilarity.Match match) {
+        int points() { return match.points(); }
+
+        String explanation() {
+            return "本篇" + FIELDS.get(left) + " ↔ 对方" + FIELDS.get(right) + "  ·  "
+                    + (match.commonTerms() == 0 ? "仅有拼写片段相似" : "共有 " + match.commonTerms() + " 个主题词或汉字词组");
+        }
+    }
 
     static String report(Notebook notebook, String id, int edition) throws IOException {
         var paper = notebook.store().open(id);
@@ -39,18 +48,17 @@ final class PriorShelf {
             if (other.incomplete()) incomplete++;
             if (other.manuscriptTitle().isBlank() && other.question().isBlank()) lacking++;
             var candidate = keys(other);
-            int best = 0;
-            String field = "";
+            Hit best = null;
             for (int i = 0; i < query.size(); i++) {
                 for (int j = 0; j < candidate.size(); j++) {
-                    int score = PriorSimilarity.overlap(query.get(i), candidate.get(j));
-                    if (score > best) {
-                        best = score;
-                        field = i == 2 || j == 2 ? "问题" : "题名";
+                    var match = PriorSimilarity.compare(query.get(i), candidate.get(j));
+                    if (match.points() >= THRESHOLD && (best == null || match.points() > best.points()
+                            || match.points() == best.points() && match.commonTerms() > best.match().commonTerms())) {
+                        best = new Hit(other.title(), i, j, match);
                     }
                 }
             }
-            if (best >= THRESHOLD) hits.add(new Hit(other.title(), field, best));
+            if (best != null) hits.add(best);
         }
         hits.sort(Comparator.comparingInt(Hit::points).reversed().thenComparing(Hit::title));
         var out = new StringBuilder("本机书架  ·  排除本篇后比对 ").append(checked).append(" 项，近似线索 ")
@@ -61,11 +69,13 @@ final class PriorShelf {
         if (current.manuscriptTitle().isBlank()) out.append("\n本篇没有可提取的笔记标题。");
         if (current.question().isBlank()) out.append("\n本篇没有关联题卡问题。");
         for (Hit hit : hits.stream().limit(SHOWN).toList()) {
-            out.append("\n").append(hit.field()).append("接近度 ").append(hit.points()).append(" / 100  ·  ")
-                    .append(PriorComparison.summary(hit.title()));
+            out.append("\n").append(hit.left() == 2 || hit.right() == 2 ? "问题" : "题名")
+                    .append("接近度 ").append(hit.points()).append(" / 100  ·  ")
+                    .append(PriorComparison.summary(hit.title())).append("\n").append(hit.explanation());
         }
         if (hits.size() > SHOWN) out.append("\n仅显示前 ").append(SHOWN).append(" 项，请继续核对书架。");
         return out.append("\n比对本版和其他论文最新笔记的标题、书架题名及题卡问题，各取前 1024 字符。")
+                .append("\n合并常见别名和词形后取最接近的一组字段。仅有通用修饰词相同不计分。")
                 .append("达到 ").append(THRESHOLD).append(" 分提示复查，分数只反映措辞。")
                 .append("\n未比对全文、其他历史版及未识别目录。别名有限，公式、同构改写和同义表述可能漏检。")
                 .toString();

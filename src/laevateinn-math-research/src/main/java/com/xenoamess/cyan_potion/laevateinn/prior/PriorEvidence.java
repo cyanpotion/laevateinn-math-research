@@ -15,12 +15,23 @@ final class PriorEvidence {
     private static final Set<String> FIELDS = Set.of("题名", "来源", "定位", "范围", "差异", "关系");
     private static final Set<String> RELATIONS = Set.of("待核", "已覆盖", "部分重合", "不同");
     private static final int MAX_FORM = 131_072;
+    private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
+            "(?i)(?:^|[?&#;])\\s*(?:(?:access|refresh|id)[_-]?token|token|api[_-]?key|"
+                    + "x-(?:amz|goog)-signature|signature|sig|authorization|password)\\s*=");
     private static final Pattern DOI = Pattern.compile("(?i)(?:doi:\\h*)?(10\\.\\d{4,9}/[-._;()/:a-z0-9+]+)");
     private static final Pattern ARXIV = Pattern.compile("(?i)(?:arxiv:\\h*)?"
-            + "((?:[a-z][a-z.-]*/\\d{2}(?:0[1-9]|1[0-2])\\d{3}|\\d{2}(?:0[1-9]|1[0-2])\\.\\d{4,5}))(?:v[1-9]\\d*)?");
+            + "((?:[a-z][a-z.-]*/\\d{2}(?:0[1-9]|1[0-2])\\d{3}|\\d{2}(?:0[1-9]|1[0-2])\\.\\d{4,5}))(?:v([1-9]\\d*))?");
     private static final Pattern INVALID = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
 
     private PriorEvidence() {}
+
+    // Enforce this at save time only, so players can still open and repair older private sheets.
+    static boolean hasPrivateLink(Entry entry) {
+        if (!entry.source().regionMatches(true, 0, "https://", 0, 8)) return false;
+        URI uri = URI.create(entry.source());
+        return (uri.getQuery() != null && PRIVATE_PARAMETER.matcher(uri.getQuery()).find())
+                || (uri.getFragment() != null && PRIVATE_PARAMETER.matcher(uri.getFragment()).find());
+    }
 
     record Entry(String title, String source, String location, String scope, String difference, String relation) {
         Entry {
@@ -35,6 +46,10 @@ final class PriorEvidence {
             if (!RELATIONS.contains(relation)) throw new IllegalArgumentException("关系请填待核、已覆盖、部分重合或不同。");
             key(source);
         }
+
+        String version() {
+            return identify(source).version();
+        }
     }
 
     private static String field(String value, int max) {
@@ -47,7 +62,7 @@ final class PriorEvidence {
         if (entries.size() > 100) throw new IllegalArgumentException("每版最多记录 100 条前作。");
         StringBuilder out = new StringBuilder("""
                 # 每项占一行。题名和来源必填，来源可用 DOI、arXiv 编号或公开 HTTPS 链接。
-                # 定位写页码或定理编号，范围写适用前提，差异写本篇新意。
+                # 定位写版本和定理号，范围写前提与结论，差异写本篇新意。
                 # 关系由你判断，可填待核、已覆盖、部分重合或不同。仅在本机记录。
                 # 另起一行写 --- 再复制下方六行可追加前作，最多 100 条。
                 """);
@@ -83,8 +98,9 @@ final class PriorEvidence {
                 Entry entry = new Entry(fields.getOrDefault("题名", ""), fields.getOrDefault("来源", ""),
                         fields.getOrDefault("定位", ""), fields.getOrDefault("范围", ""),
                         fields.getOrDefault("差异", ""), fields.getOrDefault("关系", ""));
-                if (!seen.add(List.of(key(entry.source()), entry.location())))
-                    throw new IllegalArgumentException("来源和定位重复，请合并记录或区分定理编号。");
+                Source source = identify(entry.source());
+                if (!seen.add(List.of(source.key(), source.version(), entry.location())))
+                    throw new IllegalArgumentException("来源和定位重复，请合并记录或区分版本与定理编号。");
                 entries.add(entry);
             }
             fields.clear();
@@ -95,6 +111,12 @@ final class PriorEvidence {
 
     /** A source index groups versions but the original spelling and version stay in the entry. */
     static String key(String source) {
+        return identify(source).key();
+    }
+
+    private record Source(String key, String version) {}
+
+    private static Source identify(String source) {
         String id = field(source, 2048);
         if (id.regionMatches(true, 0, "https://", 0, 8)) {
             URI url;
@@ -115,13 +137,16 @@ final class PriorEvidence {
             } else {
                 String port = url.getPort() == -1 || url.getPort() == 443 ? "" : ":" + url.getPort();
                 String query = url.getRawQuery() == null ? "" : "?" + url.getRawQuery();
-                return "https://" + host + port + (path.isEmpty() ? "/" : url.getRawPath()) + query;
+                return new Source("https://" + host + port + (path.isEmpty() ? "/" : url.getRawPath()) + query, "");
             }
         }
         var doi = DOI.matcher(id);
-        if (doi.matches()) return "doi:" + doi.group(1).toLowerCase(Locale.ROOT);
+        if (doi.matches()) return new Source("doi:" + doi.group(1).toLowerCase(Locale.ROOT), "");
         var arxiv = ARXIV.matcher(id);
-        if (arxiv.matches()) return "arxiv:" + arxiv.group(1).toLowerCase(Locale.ROOT);
+        if (arxiv.matches()) {
+            String version = arxiv.group(2) == null ? "" : "v" + arxiv.group(2);
+            return new Source("arxiv:" + arxiv.group(1).toLowerCase(Locale.ROOT), version);
+        }
         throw new IllegalArgumentException("请填写 DOI、arXiv 编号或公开 HTTPS 链接。");
     }
 }

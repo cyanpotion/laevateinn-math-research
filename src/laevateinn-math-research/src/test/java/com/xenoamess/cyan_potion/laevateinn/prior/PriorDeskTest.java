@@ -82,6 +82,38 @@ class PriorDeskTest {
         assertEquals(2, reopened.store().open(id).versions().size());
     }
 
+    @Test void comparesSameNumberedTheoremsInDifferentRevisionsWithoutMergingTheirJudgments() throws IOException {
+        Path profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = start(notebook, "Paths", "How many paths?");
+        notebook.saveDraft(id, "Paths", "Count paths.");
+        String form = PriorDesk.template(notebook, id, 1, home, profile)
+                .replace("题名=", "题名=Counting paths")
+                .replace("来源=", "来源=arXiv:2301.12345v1")
+                .replace("定位=", "定位=Theorem 1")
+                .replace("范围=", "范围=Trees")
+                .replace("关系=", "关系=不同")
+                .replace("绑定=", "---\n题名=Counting paths\n来源=https://arxiv.org/pdf/2301.12345v2.pdf"
+                        + "\n定位=Theorem 1\n范围=Forests\n关系=部分重合\n绑定=");
+        String duplicate = PriorDesk.save(notebook, id, 1, home, profile, form.replace("v2.pdf", "V1.pdf"));
+        assertTrue(duplicate.contains("来源和定位重复"), duplicate);
+        String saved = PriorDesk.save(notebook, id, 1, home, profile, form);
+        assertTrue(saved.contains("2 条前作已保存在本机"), saved);
+        var reopened = new Notebook(home, profile);
+        String report = PriorDesk.report(reopened, id, 1, home, profile);
+        assertTrue(report.contains("登记 2 条，合并为 1 个来源"), report);
+        assertTrue(report.contains("不同  ·  arXiv v1"), report);
+        assertTrue(report.contains("部分重合  ·  arXiv v2"), report);
+        assertTrue(report.contains("优先核对覆盖风险  #2"), report);
+        assertFalse(report.contains("标记冲突"), report);
+        String excerpt = PriorDesk.excerpt(reopened, id, 1, home, profile);
+        assertTrue(excerpt.contains("优先核对覆盖风险 1 条"));
+        assertFalse(excerpt.contains("2301.12345"));
+        assertFalse(excerpt.contains("arXiv"));
+        assertTrue(excerpt.contains("第 1 步公共规范不可用"));
+        assertTrue(PriorDesk.template(reopened, id, 1, home, profile).contains("2301.12345v2.pdf"));
+    }
+
     @Test void freshRulesInvalidatePendingFormsWithoutDiscardingEarlierEvidence() throws IOException {
         Path profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
@@ -97,13 +129,64 @@ class PriorDeskTest {
         String form = PriorDesk.template(notebook, id, 1, home, profile).replace("已查渠道=", "已查渠道=馆藏");
         assertTrue(PriorDesk.save(notebook, id, 1, home, profile, form).contains("已保存在本机"));
         String pending = PriorDesk.template(notebook, id, 1, home, profile);
+        assertFalse(PriorDesk.excerpt(notebook, id, 1, home, profile).contains("登记时的规范不同"));
         Files.writeString(rules.resolve("topic.md"), "Read the strongest paper and check errata.");
         String report = PriorDesk.report(notebook, id, 1, home, profile);
         assertTrue(report.contains("登记时的规范不同"));
         assertTrue(report.contains("馆藏"));
+        String excerpt = PriorDesk.excerpt(notebook, id, 1, home, profile);
+        assertTrue(excerpt.contains("登记时的规范不同"));
+        assertFalse(excerpt.contains("馆藏"));
+        assertFalse(excerpt.contains(rev.substring(0, 12)));
+        assertFalse(excerpt.contains(new RuleLoader(rules).snapshot(1, RuleLoader.Role.COORDINATOR)
+                .digest().substring(0, 12)));
         assertTrue(PriorDesk.save(notebook, id, 1, home, profile, pending).contains("未保存"));
         Files.writeString(paper.versions().getFirst().source(), "external edit");
         assertThrows(IOException.class, () -> PriorDesk.report(notebook, id, 1, home, profile));
+    }
+
+    @Test void signedLinksStayOutOfNewSavesAndOlderSheetsCanBeCleanedUp() throws Exception {
+        Path profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = start(notebook, "Paths", "How many paths?");
+        notebook.saveDraft(id, "Paths", "Count paths.");
+        String source = "https://example.org/paper";
+        String signed = source + "?access_token=mock-only";
+        String old = PriorDesk.template(notebook, id, 1, home, profile)
+                .replace("题名=", "题名=Counting paths").replace("来源=", "来源=" + signed);
+        String body = old.substring(old.indexOf('\n') + 1, old.lastIndexOf("绑定="));
+        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(notebook.store().readVersion(id, 1).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        PriorLedger.write(profile, id, 1, digest, "", "-\n" + body);
+
+        String edit = PriorDesk.template(notebook, id, 1, home, profile);
+        assertTrue(edit.contains(signed));
+        assertFalse(PriorDesk.report(notebook, id, 1, home, profile).contains("mock-only"));
+        for (String suffix : java.util.List.of("?access_token=mock-only", "?page=3&api%5Fkey=mock-only",
+                "#access_token=mock-only", "?X-Amz-Signature=mock-only")) {
+            String rejected = PriorDesk.save(notebook, id, 1, home, profile, edit.replace(signed, source + suffix));
+            assertTrue(rejected.startsWith("未保存"), rejected);
+            assertFalse(rejected.contains("mock-only"));
+            assertEquals(edit, PriorDesk.template(notebook, id, 1, home, profile));
+        }
+        String clean = edit.replace(signed, source + "?page=2#theorem");
+        assertTrue(PriorDesk.save(notebook, id, 1, home, profile, clean).contains("已保存在本机"));
+        assertFalse(PriorDesk.template(new Notebook(home, profile), id, 1, home, profile).contains("mock-only"));
+    }
+
+    @Test void explainsWhichFieldsMatchedWithoutQuotingPrivateQuestions() throws IOException {
+        var current = new LocalTopic("current", "Main results and applications", "Invaraint", "矩阵特征值", false);
+        var rows = java.util.List.of(
+                new LocalTopic("A", "Main results and applications", "", "", false),
+                new LocalTopic("B", "Candidate one", "Matrix eigenvalues", "", false),
+                new LocalTopic("C", "Candidate two", "Invariant", "", false));
+        String report = PriorShelf.compare(current, rows);
+        assertTrue(report.contains("近似线索 2 项"), report);
+        assertTrue(report.contains("本篇笔记标题 ↔ 对方题卡问题"), report);
+        assertTrue(report.contains("共有 2 个"), report);
+        assertTrue(report.contains("仅有拼写片段相似"), report);
+        assertFalse(report.contains("Invariant"));
+        assertFalse(report.contains("Matrix eigenvalues"));
     }
 
     @Test void reportsScanLimitsAndIncompleteRecordsAndMasksSensitiveTitles() throws IOException {

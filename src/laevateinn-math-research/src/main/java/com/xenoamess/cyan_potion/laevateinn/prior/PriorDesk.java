@@ -26,6 +26,27 @@ public final class PriorDesk {
                 + "若可能已覆盖核心问题，请先暂停并复核。";
     }
 
+    /**
+     * Prepare a local, optional discussion excerpt for this archived edition only.
+     * Free text, shelf matches, links and bibliographic identifiers stay in the private editor.
+     */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        Sheet sheet = open(notebook, paperId, edition, gameHome, profile);
+        var search = sheet.search();
+        if (search.entries().isEmpty() && search.date().isBlank() && search.channels().isBlank()
+                && search.terms().isBlank() && search.gaps().isBlank()) return "";
+        var heading = new StringBuilder("前作对照  ·  第 ").append(edition)
+                .append(" 版，玩家登记，未核对原文。\n检索日期  ")
+                .append(search.date().isEmpty() ? "待补" : search.date());
+        if (search.channels().isBlank()) heading.append("  ·  缺已查渠道");
+        if (search.terms().isBlank()) heading.append("  ·  缺检索词和别名");
+        if (search.gaps().isBlank()) heading.append("  ·  缺遗漏与风险说明");
+        String warning = sheet.warning();
+        if (!warning.isEmpty()) heading.append('\n').append(warning);
+        return PriorComparison.excerpt(heading.append('\n'), search.entries());
+    }
+
     /** Build the editable sheet for this profile, archive and revision of the local notes. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
@@ -49,6 +70,9 @@ public final class PriorDesk {
         try {
             search = PriorSearch.parse(body);
             if (search.futureDate()) return "未保存。请填写已经进行过检索的日期，未知留空。";
+            if (search.entries().stream().anyMatch(PriorEvidence::hasPrivateLink)) {
+                return "未保存。来源链接含访问凭据或签名参数，请改用公开链接、DOI 或 arXiv 编号。";
+            }
         } catch (IllegalArgumentException invalid) {
             return "未保存。" + invalid.getMessage();
         }
@@ -58,11 +82,17 @@ public final class PriorDesk {
     }
 
     private record Sheet(String digest, String rules, String previous, String binding, PriorSearch search) {
-        String notice() {
+        String warning() {
             if (rules.equals("-")) return "第 1 步公共规范不可用。请核对规范包。";
+            return previous.isEmpty() || previous.startsWith(rules + "\n") ? ""
+                    : "登记时的规范不同或缺失，请按当前规范复查。";
+        }
+
+        String notice() {
+            String warning = warning();
+            if (rules.equals("-")) return warning;
             String label = "第 1 步公共规范  ·  " + rules.substring(0, 12);
-            return previous.isEmpty() || previous.startsWith(rules + "\n") ? label
-                    : label + "\n登记时的规范不同或缺失，请按当前规范复查。";
+            return warning.isEmpty() ? label : label + "\n" + warning;
         }
     }
 
