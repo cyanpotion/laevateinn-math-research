@@ -1,0 +1,139 @@
+package com.xenoamess.cyan_potion.laevateinn.auditdesk;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewHistory.Entry;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/** Link a desk entry to the paper's own committed scoring sheet. Manual entry alone is never a receipt. */
+public final class ReviewStageArchive {
+    private static final JsonMapper JSON = new JsonMapper();
+
+    private ReviewStageArchive() {}
+
+    /** The caller must also match the preceding independent request in the workflow journal. */
+    public record Round(String location, String previousId, boolean complete, boolean equal, boolean clear) {}
+
+    /** An unresolved automatic comment and the edition on which it was made. */
+    public record Issue(int edition, String text) {}
+
+    /** Only outstanding issues from automatic reviews with an identical Git copy. */
+    public static Map<String, Issue> outstanding(Notebook notebook, String id, Path profile) throws IOException {
+        var history = new ReviewHistory(profile, id).read();
+        var result = new LinkedHashMap<String, Issue>();
+        var checked = new LinkedHashMap<Integer, List<String>>();
+        for (var number : issues(history).pending()) {
+            int dot = number.indexOf('.');
+            int round = Integer.parseInt(number.substring(0, dot));
+            if (!checked.containsKey(round)) {
+                var entry = history.get(round - 1);
+                var comments = ReviewDesk.Sheet.read(entry.comments()).comments();
+                checked.put(round, matches(notebook, id, entry) ? comments.lines().map(String::strip)
+                        .filter(s -> s.startsWith("意见=") && !s.substring(3).isBlank())
+                        .map(s -> s.substring(3).strip()).toList() : List.of());
+            }
+            var items = checked.get(round);
+            int index = Integer.parseInt(number.substring(dot + 1)) - 1;
+            if (index < items.size()) result.put(number, new Issue(history.get(round - 1).edition(), items.get(index)));
+        }
+        return result;
+    }
+
+    /** Use the same template binding, issue tracking and pinned Python scorer as the desktop. */
+    public static Round save(Notebook notebook, String id, int edition, Path home, Path profile,
+                             String reviewId, String form) throws IOException {
+        require(automatic(reviewId) && reviewId.equals(ReviewDesk.Sheet.read(form).id()));
+        ReviewDesk.save(notebook, id, edition, home, profile, form);
+        var archive = new ReviewHistory(profile, id);
+        var snapshot = archive.snapshot();
+        var history = snapshot.entries();
+        var current = history.getLast();
+        var result = current.result();
+        require(current.edition() == edition && current.comments().equals(form)
+                && reviewId.equals(result.input().reviewId()));
+        var scorer = new ReviewScorer(home.resolve("math_research_public"));
+        require(scorer.isCurrent(result, id, ReviewRevision.current(notebook, id, edition)));
+        String location = path(reviewId);
+        notebook.store().saveEvidence(id, location, Optional.empty(), bytes(current));
+        require(matches(notebook, id, current) && archive.snapshot().digest().equals(snapshot.digest()));
+        return status(notebook, id, history);
+    }
+
+    /** Re-read both desk and Git records when another stage wants to reuse a completed audit. */
+    public static boolean current(Notebook notebook, String id, int edition, Path home, Path profile,
+                                  String reviewId, String previousId) throws IOException {
+        var history = new ReviewHistory(profile, id).read();
+        if (history.size() < 2) return false;
+        var last = history.getLast();
+        if (last.edition() != edition || !last.result().input().reviewId().equals(reviewId)
+                || !matches(notebook, id, last)
+                || !new ReviewScorer(home.resolve("math_research_public")).isCurrent(
+                        last.result(), id, ReviewRevision.current(notebook, id, edition))) return false;
+        var round = status(notebook, id, history);
+        return round.complete() && round.clear() && round.equal() && round.previousId().equals(previousId);
+    }
+
+    private static Round status(Notebook notebook, String id, List<Entry> history) throws IOException {
+        var current = history.getLast();
+        var result = current.result();
+        var sheet = ReviewDesk.Sheet.read(current.comments());
+        boolean complete = result.missing().isEmpty() && ScoreForm.missingReasons(sheet.scores()) == 0;
+        String before = "";
+        boolean equal = false;
+        if (complete && result.sameScores() && history.size() > 1) {
+            var prior = history.get(history.size() - 2);
+            var old = ReviewDesk.Sheet.read(prior.comments());
+            before = prior.result().input().reviewId();
+            equal = prior.edition() == current.edition() && prior.result().input().revision().equals(result.input().revision())
+                    && ScoreForm.missingReasons(old.scores()) == 0
+                    && ScoreForm.freshEvidence(old.scores(), sheet.scores()) && matches(notebook, id, prior);
+        }
+        var issues = issues(history);
+        return new Round(path(result.input().reviewId()), before, complete, equal, issues.clear() && issues.improvementsExhausted());
+    }
+
+    private static ReviewIssues.Status issues(List<Entry> history) {
+        return ReviewIssues.evaluate(history.stream().map(e -> ReviewDesk.Sheet.read(e.comments()).comments()).toList());
+    }
+
+    static boolean automatic(String id) {
+        return id != null && id.matches("auto-[0-9a-f-]{36}");
+    }
+
+    private static String path(String reviewId) {
+        return "research/reviews/" + reviewId + ".json";
+    }
+
+    static boolean matches(Notebook notebook, String id, Entry entry) throws IOException {
+        String reviewId = entry.result().input().reviewId();
+        if (!automatic(reviewId)) return false;
+        var bytes = bytes(entry);
+        var copy = notebook.store().readEvidence(id, path(reviewId), 1024 * 1024);
+        return copy.isPresent() && Arrays.equals(copy.get(), bytes);
+    }
+
+    // No profile-dependent binding, comments from the template or set iteration order in the Git copy.
+    private record Sheet(int edition, String paperId, String revision, String reviewer, String rules,
+                         String policy, String tool, String scores, List<ReviewScorer.Score> computed, String issues) {}
+
+    private static byte[] bytes(Entry entry) throws IOException {
+        var result = entry.result();
+        var input = result.input();
+        var sheet = ReviewDesk.Sheet.read(entry.comments());
+        return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(new Sheet(entry.edition(), input.paperId(),
+                input.revision(), input.reviewId(), result.rulesDigest(), result.policyDigest(), result.toolDigest(),
+                sheet.scores(), result.scores(), sheet.comments()));
+    }
+
+    private static void require(boolean value) throws IOException {
+        if (!value) throw new IOException("审稿归档、同版评分或规范无法复核，请检查本篇记录。");
+    }
+}

@@ -60,6 +60,9 @@ public final class ReviewDesk {
         if (!currentRules) out.append("现行第 5 步规范有变或无法读取。请先核对规范并重新评审。\n");
         int first = 0;
         while (first < history.size() && history.get(first).edition() < edition) first++;
+        if (ReviewStageArchive.matches(notebook, paperId, last)) {
+            out.append("本轮自动审稿的评分表与意见可在本篇 research/reviews 目录核对。\n");
+        }
         out.append("最近登记 · 第 ").append(last.edition()).append(" 版\n")
                 .append(issues.summary()).append('\n').append(issues.followUp(first + 1)).append('\n');
         String gap = comparisonGap(notebook, paperId, edition, revision, history);
@@ -81,9 +84,9 @@ public final class ReviewDesk {
         if (!pair) out.append("待补两轮相同口径、原分与精确综合分逐项相等的审稿。\n");
         if (currentWork && reviewed && currentRules && pair && fresh && missing == 0
                 && issues.clear() && issues.improvementsExhausted()) {
-            out.append("手录分数与意见满足初筛条件，仍需核实证据。\n");
+            out.append("登记分数与意见满足初筛条件，仍需核实证据。\n");
         }
-        out.append("本机登记不证明独立审阅或改动补验，不推进研究阶段。\n");
+        out.append("单凭登记不证明独立审阅或改动补验，不推进研究阶段。\n");
         if (history.size() >= 2 || last.edition() != edition) {
             int previous = last.edition() != edition ? last.edition() : history.get(history.size() - 2).edition();
             try {
@@ -141,7 +144,9 @@ public final class ReviewDesk {
                     gap = recheckHint(before, edition);
                 }
             }
-            return "第 " + edition + " 版手录审稿共 " + (end - first) + " 轮。\n"
+            boolean automatic = history.subList(first, end).stream()
+                    .anyMatch(e -> ReviewStageArchive.automatic(e.result().input().reviewId()));
+            return "第 " + edition + (automatic ? " 版登记审稿共 " : " 版手录审稿共 ") + (end - first) + " 轮。\n"
                     + issues.summary() + "\n" + issues.followUp(first + 1) + "\n"
                     + (gap.isEmpty() ? "" : gap + "\n") + prior
                     + "末轮评分待补 " + last.result().missing().size() + " 项，已评分项缺理由或定位 "
@@ -290,7 +295,7 @@ public final class ReviewDesk {
         return sheets;
     }
 
-    private record Sheet(String binding, String id, String scores, String comments) {
+    record Sheet(String binding, String id, String scores, String comments) {
         static Sheet read(String form) {
             if (form == null || form.length() > 65_536 || form.getBytes(UTF_8).length > 65_536) {
                 throw new IllegalArgumentException("请填写不超过 64 KiB 的审稿表。");

@@ -1,0 +1,250 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ReviewStageTest {
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final Path HOME = Path.of("");
+    private static final String TITLE = "Leaves of a tree";
+    private static final String SENTENCE = "Consider a tree with two leaves.";
+    private static final String SECOND = "Both leaves are endpoints.";
+    private static final String BODY = SENTENCE + "\n" + SECOND;
+    private static final String ISSUE = "首行请注明树是有限的";
+    private final Stage stage = new ReviewStage();
+    @TempDir Path root;
+
+    private Context start() throws IOException {
+        var book = new Notebook(root, root);
+        var paper = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable");
+        String id = paper.id();
+        book.saveDraft(id, TITLE, BODY);
+        var run = ResearchRun.start(id, 4);
+        while (run.status() == ResearchRun.Status.READY) {
+            run = run.dispatch("earlier", "previous");
+            run = run.finish(run.pending().id(), StepReport.unverified("earlier", "无本机工具"));
+        }
+        return reserve(book, run.skip());
+    }
+
+    private Context reserve(Notebook book, ResearchRun ready) throws IOException {
+        String id = ready.id();
+        String digest = new RuleLoader(HOME.resolve("math_research_public"))
+                .snapshot(ready.step(), RuleLoader.Role.COORDINATOR).digest();
+        var run = ready.dispatch(Stage.revisionOf(book, id), digest);
+        book.saveRun(id, run);
+        return new Context(book, HOME, root, run, book.store().open(id).versions().size(), 70, run.pending().revision());
+    }
+
+    private ResearchRun finish(Context c, Evidence evidence) throws IOException {
+        assertEquals(c.run(), c.notebook().run(c.id()).orElseThrow());
+        String answer = "本轮核对完毕";
+        var report = new StepReport(evidence.revision(), answer, StepReport.Meaning.COMPLETE, answer,
+                evidence.gaps(), evidence.receipts());
+        return c.run().finish(c.run().pending().id(), c.currentRevision(), report);
+    }
+
+    private Context next(Context c, Evidence evidence) throws IOException {
+        var ready = finish(c, evidence);
+        assertEquals(c.run().step(), ready.step());
+        return reserve(new Notebook(root, root), ready);
+    }
+
+    private ObjectNode review(Context c, String excerpt) throws IOException {
+        var json = JSON.createObjectNode().put("basis", "ref-1").put("excerpt", excerpt)
+                .put("review", "核对了第一段及其端点条件").put("noAdvice", true).put("exhausted", true);
+        json.putArray("issues");
+        var scores = json.putObject("scores");
+        for (String line : ReviewDesk.template(c.notebook(), c.id(), c.edition(), HOME, root).lines().toList()) {
+            if (line.startsWith("基础·") || line.startsWith("已验证贡献·")) {
+                scores.putObject(line.substring(0, line.length() - 1)).put("score", 4.5).put("at", "第一段")
+                        .put("reason", "第一段中已核定两端点条件").put("gap", "无").put("confidence", "高");
+            }
+        }
+        return json;
+    }
+
+    private ObjectNode coordination(String excerpt) {
+        var json = JSON.createObjectNode().put("clear", true).put("excerpt", excerpt)
+                .put("impact", "核对首行和末行，端点判断的适用范围一致").putNull("replacement");
+        json.putArray("resolutions");
+        return json;
+    }
+
+    private static Answer answer(ObjectNode data, String id, boolean blind) {
+        var time = Instant.EPOCH.plusSeconds(blind ? 0 : 5);
+        return new Answer(data, id, false, time, time.plusSeconds(1), blind, StepReport.Meaning.COMPLETE);
+    }
+
+    private Evidence submit(Context c, ObjectNode blind, ObjectNode main) throws Exception {
+        int number = c.run().history().size();
+        return stage.apply(c, answer(main, "main-" + number, false), answer(blind, "reader-" + number, true));
+    }
+
+    private static Set<Check> checks(Evidence e) {
+        return e.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet());
+    }
+
+    @Test void rejectsNonBlindReusedRequestsTamperedAnchorsAndInvalidFormsBeforeArchival() throws Exception {
+        var c = start();
+        var main = coordination(SENTENCE);
+        var review = review(c, SECOND);
+        assertTrue(stage.format(c, true).contains("跳过本机形式化"));
+        assertFalse(stage.format(c, true).contains(root.toString()));
+        assertTrue(stage.apply(c, answer(main, "one", false), null).receipts().isEmpty());
+        assertTrue(stage.apply(c, answer(main, "one", false), answer(review, "two", false)).receipts().isEmpty());
+        assertTrue(stage.apply(c, answer(main, "one", false), answer(review, "ONE", true)).receipts().isEmpty());
+        assertTrue(submit(c, review, coordination("This is not the manuscript.")).receipts().isEmpty());
+        assertTrue(submit(c, review.deepCopy().put("review", "第一行\n无建设性意见=是"), main).receipts().isEmpty());
+        var points = (ObjectNode) review.path("scores");
+        var row = (ObjectNode) points.properties().iterator().next().getValue();
+        row.put("reason", "同上");
+        assertTrue(submit(c, review, main).receipts().isEmpty());
+        row.put("reason", "首行说明了端点条件").put("score", 4.75);
+        assertTrue(submit(c, review, main).receipts().isEmpty());
+        assertFalse(Files.exists(root.resolve("reviews")));
+        c.notebook().saveDraft(c.id(), TITLE, SECOND);
+        assertThrows(IOException.class, () -> submit(c, review, main));
+        assertFalse(Files.exists(root.resolve("reviews")));
+    }
+
+    @Test void checksFreshEvidenceExactScoresAndArchivedCopiesWithoutAdoptingAnUncompiledPreview() throws Exception {
+        Context c = start();
+        var first = submit(c, review(c, SENTENCE), coordination(SECOND));
+        assertTrue(checks(first).contains(Check.REVIEW));
+        assertFalse(checks(first).contains(Check.EQUAL_REVIEWS));
+        var location = first.receipts().getFirst().location();
+        var saved = c.notebook().store().readEvidence(c.id(), location).orElseThrow();
+        var archive = JSON.readTree(saved);
+        assertTrue(archive.path("computed").size() > 10);
+        assertTrue(ReviewDesk.report(c.notebook(), c.id(), 1, HOME, root).contains("research/reviews"));
+        assertFalse(ReviewDesk.excerpt(c.notebook(), c.id(), 1, HOME, root).contains("手录审稿"));
+        assertFalse(archive.toString().contains(root.toString()));
+        c = next(c, first);
+        var copied = submit(c, review(c, SENTENCE), coordination(SECOND));
+        assertFalse(checks(copied).contains(Check.EQUAL_REVIEWS));
+        c = next(c, copied);
+        var fresh = submit(c, review(c, SECOND), coordination(SENTENCE));
+        assertEquals(Set.of(Check.REVIEW, Check.EQUAL_REVIEWS, Check.NO_IMPROVEMENTS), checks(fresh));
+        assertTrue(fresh.gaps().stream().anyMatch(s -> s.contains("编译")));
+        c = next(c, fresh);
+        c.notebook().store().saveEvidence(c.id(), fresh.receipts().getFirst().location(), new byte[]{0});
+        var changed = submit(c, review(c, SENTENCE), coordination(SECOND));
+        assertFalse(checks(changed).contains(Check.EQUAL_REVIEWS));
+    }
+
+    @Test void handEnteredOpinionsNeverReachTheAutomaticPromptOrCloseByDeclaration() throws Exception {
+        var c = start();
+        String form = ReviewDesk.template(c.notebook(), c.id(), 1, HOME, root)
+                .replace("审稿编号=", "审稿编号=manual").replace("证据基准=", "证据基准=ref-1")
+                .replaceAll("(?m)^((?:基础|已验证贡献)·[^=\\n]+)=$", "$1=4.5")
+                .replaceAll("(?m)^(依据·[^=\\n]+)=$", "$1=首行")
+                .replaceFirst("(?m)^意见=", "意见=private-local-review");
+        ReviewDesk.save(c.notebook(), c.id(), 1, HOME, root, form);
+        assertFalse(stage.context(c).contains("private-local-review"));
+        var result = submit(c, review(c, SECOND), coordination(SENTENCE));
+        assertEquals(Set.of(Check.REVIEW), checks(result));
+        var record = c.notebook().store().readEvidence(c.id(), result.receipts().getFirst().location());
+        assertFalse(JSON.readTree(record.orElseThrow()).toString().contains("private-local-review"));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void aCompiledArticleWithoutTheRequiredProofReplayCannotPassOnScoresAlone() throws Exception {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable").id();
+        book.saveArticle(id, 0, TITLE, BODY);
+        var first = reserve(book, ResearchRun.start(id, 5));
+        assertFalse(first.run().skipped().contains(4));
+        var c = next(first, submit(first, review(first, SENTENCE), coordination(SECOND)));
+        var result = submit(c, review(c, SECOND), coordination(SENTENCE));
+        assertEquals(Set.of(Check.REVIEW, Check.EQUAL_REVIEWS, Check.NO_IMPROVEMENTS), checks(result));
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("形式化")));
+        assertEquals(5, finish(c, result).step());
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void recompileThenCheckTwoSeparateReviewsBeforeAdvancing() throws Exception {
+        var c = start();
+        var review = review(c, SENTENCE).put("noAdvice", false).put("exhausted", false);
+        review.withArray("issues").add(ISSUE);
+        var main = coordination(SENTENCE).put("clear", false);
+        String updated = "Consider a finite tree with two leaves.";
+        main.putObject("replacement").put("title", TITLE).put("body", updated + "\n" + SECOND);
+        var edit = submit(c, review, main);
+        assertNotEquals(c.revision(), edit.revision());
+        assertTrue(edit.receipts().isEmpty());
+        assertTrue(c.notebook().articleBuildVerified(c.id(), 2));
+        c = next(c, edit);
+        assertTrue(stage.context(c).contains(ISSUE));
+        var copied = coordination(updated);
+        copied.withArray("resolutions").addObject().put("id", "1.1").put("change", "只照抄末行")
+                .put("excerpt", SECOND);
+        assertTrue(submit(c, review(c, updated), copied).receipts().isEmpty());
+        var response = coordination(updated);
+        response.withArray("resolutions").addObject().put("id", "1.1").put("change", "首行已限定为有限树")
+                .put("excerpt", updated);
+        var first = submit(c, review(c, updated), response);
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(first));
+        c = next(c, first);
+        assertFalse(stage.context(c).contains(ISSUE));
+        var second = submit(c, review(c, SECOND), coordination(updated));
+        assertEquals(StepReport.required(5), checks(second));
+        assertTrue(second.gaps().isEmpty());
+        var finished = finish(c, second);
+        assertEquals(6, finished.step());
+        assertTrue(finished.skipped().contains(4));
+        c.notebook().saveRun(c.id(), finished);
+        var settled = new Context(c.notebook(), HOME, root, finished, c.edition(), 70, c.revision());
+        assertTrue(ReviewStage.current(settled));
+        c.notebook().store().saveEvidence(c.id(), first.receipts().getFirst().location(), new byte[]{0});
+        assertFalse(ReviewStage.current(settled));
+
+        // A reference repair changes the archive. Old scores cannot clear the new version.
+        c.notebook().saveArticle(c.id(), 2, TITLE, updated + "\n" + SECOND + "\nThe endpoints are distinct.");
+        c = reserve(c.notebook(), finished);
+        assertFalse(ReviewStage.current(c));
+        var missingPolicy = ReviewStage.recheck(c, answer(coordination(updated), "main-r", false),
+                answer(review(c, updated), "blind-r", true));
+        assertTrue(missingPolicy.receipts().isEmpty());
+        first = supplementary(c, updated);
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(first));
+        c = next(c, first);
+        assertFalse(ReviewStage.current(c));
+        second = supplementary(c, SECOND);
+        assertEquals(StepReport.required(5), checks(second));
+        c = next(c, second);
+        assertTrue(ReviewStage.current(c));
+        assertEquals(6, c.run().step());
+    }
+
+    private Evidence supplementary(Context c, String anchor) throws Exception {
+        var loader = new RuleLoader(HOME.resolve("math_research_public"));
+        int number = c.run().history().size();
+        var blind = review(c, anchor).put("reviewRules", loader.snapshot(5, RuleLoader.Role.INDEPENDENT).digest());
+        var main = coordination(anchor).put("reviewRules", loader.snapshot(5, RuleLoader.Role.COORDINATOR).digest());
+        return ReviewStage.recheck(c, answer(main, "coordinator-" + number, false),
+                answer(blind, "blind-" + number, true));
+    }
+}
