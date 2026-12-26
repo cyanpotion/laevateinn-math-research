@@ -23,6 +23,19 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Validates untrusted model rows and runs the audited public tool in a new batch directory. */
 final class TopicReview {
     private static final String TOOL_SHA256 = "59a384d1765f2bd0ab26787d1ba777157f8f08bed5c20f0af87e96028ee3d60d";
+    // Only the pinned tool computes grades. No model text, filenames or TSV values enter the command.
+    private static final String CHECK_DECISIONS = """
+            from pathlib import Path
+            import runpy
+            tool = runpy.run_path('review_topics.py')
+            proposals = tool['read_table'](Path('proposals.tsv'), tool['REVIEWS'])
+            with Path('bands.tsv').open('x', encoding='utf-8') as out:
+                for key, row in proposals.items():
+                    points = [int(row[d]) if row[d] else None for d in tool['DIMENSIONS']]
+                    frozen = row['冻结理由'] not in ('', '—')
+                    band = tool['rate'](points, frozen)[-1]
+                    print(key, band, sep='\\t', file=out)
+            """;
     private static final Pattern GRADE = Pattern.compile(
             "^\\| (T\\d+) \\| [^|]* \\| (?:\\d+|—) \\| ([ABCDX]|待补) \\| .*");
     private static final Pattern SOURCE = Pattern.compile("https?://[^/\\s]+/\\S+", Pattern.CASE_INSENSITIVE);
@@ -31,7 +44,7 @@ final class TopicReview {
 
     record Row(String key, String title, String question, String field, String source, String evidence,
                String reason, String condition, String overlap, String previousId, String change,
-               String candidateLine, String reviewLine) {
+               String decision, boolean frozen, String candidateLine, String reviewLine) {
     }
 
     TopicReview(Path publicRules, Path folder) throws IOException {
@@ -79,13 +92,13 @@ final class TopicReview {
                 throw new IllegalArgumentException("原分须为 0–5 的整数或 null");
             }
         }
-        if ((review.get(2).equals("0") || review.get(8).equals("0"))
-                && (freeze.isBlank() || freeze.equals("—"))) {
+        boolean frozen = !freeze.isBlank() && !freeze.equals("—");
+        if ((review.get(2).equals("0") || review.get(8).equals("0")) && !frozen) {
             throw new IllegalArgumentException("零分冻结须提供理由");
         }
         review.addAll(List.of(confidence, freeze, decision, reason, condition, evidence));
         return new Row(key, title, question, field, source, evidence, reason, condition, overlap,
-                optional(item, "previousId"), optional(item, "change"),
+                optional(item, "previousId"), optional(item, "change"), decision, frozen,
                 line(List.of(key, title, source)), line(review));
     }
 
@@ -125,8 +138,37 @@ final class TopicReview {
                 + "\"\n";
     }
 
-    Map<String, String> review(List<Row> rows) throws IOException {
+    private List<Row> checkDecisions(List<Row> rows, List<String> issues) throws IOException {
+        if (rows.stream().allMatch(row -> row.decision().equals("未入选"))) return rows;
+        String header = Files.readString(folder.resolve("reviews.tsv"));
+        Files.writeString(folder.resolve("proposals.tsv"), header + String.join("", rows.stream()
+                .map(Row::reviewLine).toList()), StandardOpenOption.CREATE_NEW);
+        execute(List.of("-c", CHECK_DECISIONS));
+        List<String> bands = Files.readAllLines(folder.resolve("bands.tsv"));
+        if (bands.size() != rows.size()) throw new IOException("选题预核行数不符");
+        List<Row> eligible = new ArrayList<>();
+        for (int i = 0; i < rows.size(); i++) {
+            Row row = rows.get(i);
+            String[] result = bands.get(i).split("\\t", -1);
+            if (result.length != 2 || !result[0].equals(row.key())
+                    || !Set.of("A", "B", "C", "D", "X", "待补").contains(result[1])) {
+                throw new IOException("选题预核编号或档位无效");
+            }
+            String band = result[1];
+            if (row.decision().equals("未入选") || band.equals("A")
+                    || (row.decision().equals("条件预研") && band.equals("B"))) {
+                eligible.add(row);
+            } else {
+                issues.add(row.key() + " 的处置 " + row.decision() + " 与 " + band + " 档不符");
+            }
+        }
+        return eligible;
+    }
+
+    Map<String, String> review(List<Row> proposals, List<String> issues) throws IOException {
         run("--init");
+        List<Row> rows = checkDecisions(proposals, issues);
+        if (rows.isEmpty()) return Map.of();
         Files.writeString(folder.resolve("candidates.tsv"), String.join("", rows.stream()
                 .map(Row::candidateLine).toList()), StandardOpenOption.APPEND);
         Files.writeString(folder.resolve("reviews.tsv"), String.join("", rows.stream()
@@ -168,9 +210,14 @@ final class TopicReview {
     }
 
     private void run(String... flags) throws IOException {
-        var command = new ArrayList<>(List.of(interpreter.toString(), "-I", "-S", "-B", "-X", "utf8",
-                "review_topics.py", folder.toString()));
-        command.addAll(List.of(flags));
+        var args = new ArrayList<>(List.of("review_topics.py", folder.toString()));
+        args.addAll(List.of(flags));
+        execute(args);
+    }
+
+    private void execute(List<String> arguments) throws IOException {
+        var command = new ArrayList<>(List.of(interpreter.toString(), "-I", "-S", "-B", "-X", "utf8"));
+        command.addAll(arguments);
         Path log = folder.resolve("review.log");
         var builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));

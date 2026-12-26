@@ -142,6 +142,53 @@ class TopicPoolTest {
     }
 
     @Test
+    void incompatibleDecisionRejectsOnlyThatProposalAndKeepsItsOriginalEvidence() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var candidates = new ObjectNode[100];
+        for (int i = 0; i < candidates.length; i++) {
+            candidates[i] = row("题目 " + i, "44444444").put("decision", "条件预研");
+        }
+        candidates[99].put("decision", "优先审议").put("evidence", "第 3 节\n待另核\t原始依据");
+        String json = response(candidates);
+        var batch = pool.accept(100, "", List.of(), json);
+        assertEquals(100, batch.registered());
+        assertEquals(99, batch.cards().size());
+        assertEquals(1, batch.deficit());
+        assertEquals(List.of("T100 的处置 优先审议 与 B 档不符"), batch.issues());
+        Path report = Path.of(batch.report());
+        assertEquals(json, Files.readString(report.resolveSibling("research.json")));
+        assertTrue(Files.readString(report).contains("| T99 | 题目 98 | 80 | B |"));
+        assertFalse(Files.readString(report).contains("| T100 |"));
+        assertEquals(batch, new TopicPool(profile, RULES).batches().getFirst());
+    }
+
+    @Test
+    void rejectedRecommendationsCannotBypassFreezesOrFillMissingEvidence() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var batch = pool.accept(30, "", List.of(), response(
+                row("prior", "55555555").put("freeze", "前作覆盖").put("decision", "优先审议"),
+                row("missing", "555?5555").put("decision", "条件预研"),
+                row("low", "22222222").put("decision", "条件预研")));
+        assertTrue(batch.report().isEmpty());
+        assertEquals(3, batch.issues().size());
+        assertEquals(30, batch.deficit());
+        assertTrue(pool.cards().isEmpty());
+        assertThrows(IllegalStateException.class, () -> pool.add("prior", "手录旧题"));
+    }
+
+    @Test
+    void toolFailureIsNeverReportedAsARejectedRow() throws IOException {
+        var review = new TopicReview(RULES, profile);
+        var rows = List.of(TopicReview.parse("T1", row("x", "44444444").put("decision", "优先审议")));
+        var issues = new java.util.ArrayList<String>();
+        // The precheck must fail on a pre-existing output, never trust or overwrite its contents.
+        Files.writeString(profile.resolve("bands.tsv"), "T1\tB\n");
+        assertThrows(IOException.class, () -> review.review(rows, issues));
+        assertTrue(issues.isEmpty());
+        assertFalse(Files.exists(profile.resolve("topic-review.md")));
+    }
+
+    @Test
     void invalidResponsesOrEditedToolsNeverPromoteCards() throws IOException {
         var rules = profile.resolve("rules");
         Files.createDirectories(rules.resolve("analysis"));

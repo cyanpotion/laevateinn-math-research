@@ -251,8 +251,9 @@ public final class TopicPool {
                 issues.add(key + " " + invalid.getMessage());
             }
         }
-        Map<String, String> grades = rows.isEmpty() ? Map.of() : new TopicReview(publicRules, directory).review(rows);
-        String report = rows.isEmpty() ? "" : directory.resolve("topic-review.md").toString();
+        Map<String, String> grades = rows.isEmpty() ? Map.of()
+                : new TopicReview(publicRules, directory).review(rows, issues);
+        String report = grades.isEmpty() ? "" : directory.resolve("topic-review.md").toString();
 
         // A paper may have started while the search or the local review was running.
         return change(state -> {
@@ -262,7 +263,8 @@ public final class TopicPool {
             // A contradictory second assessment cannot override a veto in the same research response.
             Set<String> vetoes = new HashSet<>();
             for (var row : rows) {
-                if ("X".equals(grades.get(row.key()))) {
+                // An invalid recommendation cannot cancel the underlying freeze.
+                if (row.frozen() || "X".equals(grades.get(row.key()))) {
                     vetoes.add(key(row.title()));
                     vetoes.add(key(row.question()));
                     state.cards().replaceAll(card -> !card.started() && matches(card, row.title(), row.question())
@@ -274,6 +276,7 @@ public final class TopicPool {
             state.frozen().addAll(vetoes);
             for (var row : rows) {
                 String grade = grades.get(row.key());
+                if (grade == null) continue; // A conflicting decision was rejected and logged before review.
                 String exclusion = exclusion(row, grade, seen, vetoes, state.frozen());
                 List<Card> old = state.cards().stream().filter(c -> matches(c, row.title(), row.question())
                         || c.id().equals(row.previousId())).toList();
