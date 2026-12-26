@@ -1,0 +1,420 @@
+package com.xenoamess.cyan_potion.laevateinn.conjecture;
+
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/**
+ * A local notebook of precise statements and a read-only index into approved paper snapshots.
+ * Each changed statement has its own ID. Mathematical judgements belong to a trusted reviewer,
+ * never to text returned by a model. No methods run tools, submit work or edit paper repositories.
+ */
+public final class ConjectureBook {
+    /** Status of the exact statement. Ongoing research is shown separately. */
+    public enum Status { UNEXPLORED, INVESTIGATING, FINITE_TESTED, PROVED, REFUTED, PRIOR_ART, REVIEW_REQUIRED }
+
+    /** Results that a prior source may settle. */
+    public enum Outcome { PROVED, REFUTED }
+
+    /** Reopen keeps an earlier decision suspended until a fresh review. */
+    public enum Decision { ACCEPT, REJECT, REOPEN }
+
+    /** Preserve the original wording and the exact quantifiers, hypotheses and exceptions. */
+    public record Statement(String original, String precise, String conditions, String author, String field,
+                            String motivation, String openQuestion) {
+        public Statement {
+            required(original, precise, conditions, author, field);
+            Objects.requireNonNull(motivation);
+            Objects.requireNonNull(openQuestion);
+        }
+    }
+
+    /** Portable location. A blank claimId means only the manuscript locator was supplied. */
+    public record Source(String paperId, int edition, String locator, String manuscriptDigest,
+                         String claimId, String claimDigest) {
+        public Source {
+            required(paperId, locator);
+            if (edition <= 0 || !manuscriptDigest.matches("[a-f0-9]{64}")
+                    || !(claimId.isEmpty() ? claimDigest.isEmpty() : claimDigest.matches("[a-f0-9]{64}"))) {
+                throw new IllegalArgumentException("请指定已归档的稿件和结论版本");
+            }
+        }
+    }
+
+    /** The log uses named, closed data types. It cannot deserialize arbitrary classes. */
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
+    @JsonSubTypes({
+            @JsonSubTypes.Type(value = Link.class, name = "link"),
+            @JsonSubTypes.Type(value = Attempt.class, name = "attempt"),
+            @JsonSubTypes.Type(value = Review.class, name = "review"),
+            @JsonSubTypes.Type(value = Experiment.class, name = "experiment"),
+            @JsonSubTypes.Type(value = PaperProof.class, name = "paper-proof"),
+            @JsonSubTypes.Type(value = Counterexample.class, name = "counterexample"),
+            @JsonSubTypes.Type(value = PriorArt.class, name = "prior-art")
+    })
+    public sealed interface Change permits Link, Attempt, Review, Evidence {}
+
+    /** A reference from the paper to this statement. */
+    public record Link(Source source) implements Change {
+        public Link { Objects.requireNonNull(source); }
+    }
+
+    /** Pausing preserves the last route and its stopping reason. */
+    public record Attempt(String route, boolean paused, String reason) implements Change {
+        public Attempt { required(route, reason); }
+    }
+
+    /** Only evidence explicitly accepted by the reviewer contributes to the displayed result. */
+    public record Review(UUID evidenceId, Decision decision, String reviewer, String reason) implements Change {
+        public Review {
+            Objects.requireNonNull(evidenceId);
+            Objects.requireNonNull(decision);
+            required(reviewer, reason);
+        }
+    }
+
+    /** A null source identifies a standalone personal record with no manuscript attribution. */
+    public sealed interface Evidence extends Change permits Experiment, PaperProof, Counterexample, PriorArt {
+        /** The original linked edition, if present. */
+        Source source();
+    }
+
+    /** Passing a finite search never supplies a proof. */
+    public record Experiment(Source source, String range, long tested, String enumerationOrSeed,
+                             String program, String output) implements Evidence {
+        public Experiment {
+            required(range, enumerationOrSeed, program, output);
+            if (tested < 1) throw new IllegalArgumentException("请记录实际检查的对象数");
+        }
+    }
+
+    /** This is a paper proof only. Formalization and official verification are never inferred. */
+    public record PaperProof(Source source, String proof, String hypothesesChecked,
+                             String dependencyAudit) implements Evidence {
+        public PaperProof { required(proof, hypothesesChecked, dependencyAudit); }
+    }
+
+    /** The object must satisfy every hypothesis while violating the conclusion. */
+    public record Counterexample(Source source, String object, String hypothesesChecked,
+                                 String violation, String replay) implements Evidence {
+        public Counterexample { required(object, hypothesesChecked, violation, replay); }
+    }
+
+    /** Prior work is a separate attribution, preserving the local attempt history. */
+    public record PriorArt(Source source, String authors, String version, String publication,
+                           String location, String coverage, Outcome outcome) implements Evidence {
+        public PriorArt {
+            required(authors, version, publication, location, coverage);
+            Objects.requireNonNull(outcome);
+        }
+    }
+
+    /** Stable identifier used by later reviews and corrections. */
+    public record Item(UUID id, long recordedAt, Change change) {
+        public Item {
+            Objects.requireNonNull(id);
+            Objects.requireNonNull(change);
+        }
+    }
+
+    /** Immutable history in append order, including any superseded reviews. */
+    public record Page(UUID id, UUID parent, String relationship, Statement statement, long createdAt,
+                       List<Item> history) {
+        public Page {
+            Objects.requireNonNull(id);
+            Objects.requireNonNull(statement);
+            if (parent == null ? !relationship.isEmpty() : parent.equals(id) || relationship.isBlank()) {
+                throw new IllegalArgumentException("原命题和版本关系不符");
+            }
+            history = List.copyOf(history);
+        }
+    }
+
+    /** Peer reviews are advisory. The affected papers are never rewritten. */
+    public record View(Page page, Status status, Attempt latestAttempt, List<Item> accepted,
+                       Set<Source> unavailable, Set<Source> needsReview) {}
+
+
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
+                    DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS,
+                    DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS, MapperFeature.ALLOW_FINAL_FIELDS_AS_MUTATORS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT).build();
+    private static final int MAX_BYTES = 16 * 1024 * 1024;
+    private final Path directory;
+    private final Path file;
+    private final PaperStore papers;
+
+    /** Use a player-private profile and only the paper collection authorized for local indexing. */
+    public ConjectureBook(Path profile, PaperStore papers) {
+        this.papers = Objects.requireNonNull(papers);
+        directory = profile.toAbsolutePath().normalize().resolve("conjectures");
+        file = directory.resolve("book.json");
+    }
+
+    private static void required(String... fields) {
+        for (var field : fields) {
+            if (field == null || field.isBlank()) throw new IllegalArgumentException("请补全猜想或证据的必要信息");
+        }
+    }
+
+    private static String digest(byte[] data) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    /** Capture the verified archived source and optionally the current matching claims.json row. */
+    public Source source(String paperId, int edition, String locator, String claimId) throws IOException {
+        String text = papers.readVersion(paperId, edition);
+        String claim = "";
+        if (!claimId.isEmpty()) {
+            required(claimId);
+            byte[] data = papers.readEvidence(paperId, "research/claims.json")
+                    .orElseThrow(() -> new IOException("缺少结论清单"));
+            var rows = JSON.readTree(data).path("claims");
+            if (!rows.isArray()) throw new IOException("结论清单格式错误");
+            for (var row : rows) {
+                if (!claimId.equals(row.path("id").textValue())) continue;
+                if (!claim.isEmpty()) throw new IOException("结论编号重复");
+                claim = digest(JSON.writeValueAsBytes(row));
+            }
+            if (claim.isEmpty()) throw new IOException("未登记该结论");
+        }
+        return new Source(paperId, edition, locator, digest(text.getBytes(UTF_8)), claimId, claim);
+    }
+
+    private boolean current(Source anchor) {
+        try {
+            return anchor.equals(source(anchor.paperId, anchor.edition, anchor.locator, anchor.claimId));
+        } catch (IOException unavailable) {
+            return false;
+        }
+    }
+
+    /** Register an independent statement. Reusing the same import ID is idempotent. */
+    public Page register(UUID id, Statement statement) throws IOException {
+        return register(id, statement, null, "");
+    }
+
+    /** A revised statement retains its relationship, never the parent's verdict or links. */
+    public Page register(UUID id, Statement statement, UUID parent, String relationship) throws IOException {
+        var page = new Page(id, parent, relationship, statement, System.currentTimeMillis(), List.of());
+        return write(shelf -> {
+            if (parent != null && !shelf.containsKey(parent)) throw new IOException("未找到原猜想");
+            Page prior = shelf.putIfAbsent(id, page);
+            if (prior == null) return page;
+            if (!Objects.equals(prior.parent, parent) || !prior.relationship.equals(relationship)
+                    || !prior.statement.equals(statement)) throw new IOException("修改命题须使用新编号");
+            return prior;
+        });
+    }
+
+    /** Append a link, activity, finding or trusted review. Duplicate findings return their first ID. */
+    public Item append(UUID id, Change change) throws IOException {
+        return write(shelf -> {
+            Page page = requirePage(shelf, id);
+            var log = page.history;
+            var index = new Index(page);
+            if (change instanceof Link || change instanceof Evidence) {
+                for (var item : log) if (item.change.equals(change)) return item;
+            }
+            if (change instanceof Review review && review.equals(index.reviews.get(review.evidenceId))) {
+                return log.stream().filter(item -> item.change.equals(change)).reduce((a, b) -> b).orElseThrow();
+            }
+            var item = new Item(UUID.randomUUID(), System.currentTimeMillis(), change);
+            index.apply(item);
+            Source source = switch (change) {
+                case Link link -> link.source;
+                case Evidence evidence -> evidence.source();
+                case Review review when review.decision == Decision.ACCEPT ->
+                        index.findings.get(review.evidenceId).source();
+                default -> null;
+            };
+            if (source != null && !current(source)) throw new IOException("来源缺失或已变更，请先核对版本");
+            var history = new ArrayList<>(log);
+            history.add(item);
+            shelf.put(id, new Page(id, page.parent, page.relationship, page.statement, page.createdAt, history));
+            return item;
+        });
+    }
+
+    /** List pages without reading the papers' contents. */
+    public List<Page> pages() throws IOException {
+        return List.copyOf(read().values());
+    }
+
+    /** Recheck only the explicit sources of a single page before displaying a judgement. */
+    public View inspect(UUID id) throws IOException {
+        var page = requirePage(read(), id);
+        var index = new Index(page);
+        var unavailable = new LinkedHashSet<Source>();
+        for (var source : index.links) if (!current(source)) unavailable.add(source);
+        var accepted = new ArrayList<Item>();
+        var affected = new LinkedHashSet<Source>();
+        var outcomes = new LinkedHashSet<Outcome>();
+        boolean prior = false, experiment = false, suspended = false;
+        for (var item : page.history) {
+            if (!(item.change instanceof Evidence evidence)) continue;
+            Review review = index.reviews.get(item.id);
+            if (review == null || review.decision == Decision.REJECT) continue;
+            if (review.decision == Decision.REOPEN || unavailable.contains(evidence.source())) {
+                suspended = true;
+                continue;
+            }
+            accepted.add(item);
+            switch (evidence) {
+                case PaperProof ignored -> outcomes.add(Outcome.PROVED);
+                case Counterexample ignored -> outcomes.add(Outcome.REFUTED);
+                case Experiment ignored -> experiment = true;
+                case PriorArt work -> {
+                    prior = true;
+                    outcomes.add(work.outcome);
+                }
+            }
+            if (evidence instanceof Counterexample || evidence instanceof PriorArt work && work.outcome == Outcome.REFUTED) {
+                for (var peer : index.links) if (!peer.equals(evidence.source())) affected.add(peer);
+            }
+        }
+        Status status;
+        if (suspended || outcomes.size() > 1) {
+            status = Status.REVIEW_REQUIRED;
+            affected.addAll(index.links);
+        } else if (prior) status = Status.PRIOR_ART;
+        else if (outcomes.contains(Outcome.PROVED)) status = Status.PROVED;
+        else if (outcomes.contains(Outcome.REFUTED)) status = Status.REFUTED;
+        else if (experiment) status = Status.FINITE_TESTED;
+        else if (index.attempt != null) status = Status.INVESTIGATING;
+        else status = Status.UNEXPLORED;
+        return new View(page, status, index.attempt, List.copyOf(accepted), Set.copyOf(unavailable), Set.copyOf(affected));
+    }
+
+    /** Replay on load, so reviews cannot reference omitted evidence or another conjecture's IDs. */
+    private static final class Index {
+        private final Set<Source> links = new LinkedHashSet<>();
+        private final Map<UUID, Evidence> findings = new HashMap<>();
+        private final Map<UUID, Review> reviews = new HashMap<>();
+        private final Set<UUID> ids = new LinkedHashSet<>();
+        private Attempt attempt;
+
+        Index(Page page) throws IOException {
+            for (Item item : page.history) apply(item);
+        }
+
+        void apply(Item item) throws IOException {
+            if (!ids.add(item.id)) throw new IOException("记录编号重复");
+            switch (item.change) {
+                case Attempt work -> attempt = work;
+                case Link link -> links.add(link.source);
+                case Evidence evidence -> {
+                    if (evidence.source() != null && !links.contains(evidence.source())) {
+                        throw new IOException("请先关联本命题与该版稿件");
+                    }
+                    findings.put(item.id, evidence);
+                }
+                case Review review -> {
+                    if (!findings.containsKey(review.evidenceId)) throw new IOException("证据不属于此命题");
+                    reviews.put(review.evidenceId, review);
+                }
+            }
+        }
+    }
+
+    private static Page requirePage(Map<UUID, Page> shelf, UUID id) throws IOException {
+        Page page = shelf.get(id);
+        if (page == null) throw new IOException("未登记该猜想");
+        return page;
+    }
+
+    private void checkDirectory() throws IOException {
+        if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || !directory.equals(directory.toRealPath())) {
+            throw new IOException("请核对本地猜想簿目录");
+        }
+    }
+
+    private record Archive(int schema, List<Page> pages) {}
+
+    private Map<UUID, Page> read() throws IOException {
+        var shelf = new LinkedHashMap<UUID, Page>();
+        if (Files.notExists(directory, NOFOLLOW_LINKS)) return shelf;
+        checkDirectory();
+        if (Files.notExists(file, NOFOLLOW_LINKS)) return shelf;
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || !file.equals(file.toRealPath())) {
+            throw new IOException("请核对猜想簿文件");
+        }
+        try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
+            var bytes = input.readNBytes(MAX_BYTES + 1);
+            if (bytes.length > MAX_BYTES) throw new IOException("猜想簿过大");
+            var archive = JSON.readValue(bytes, Archive.class);
+            if (archive == null || archive.schema != 1 || archive.pages == null) throw new IOException("无效的猜想簿");
+            for (var page : archive.pages) {
+                if (page == null || page.parent != null && !shelf.containsKey(page.parent)
+                        || shelf.putIfAbsent(page.id, page) != null) throw new IOException("猜想版本关系损坏");
+                new Index(page);
+            }
+        }
+        return shelf;
+    }
+
+    @FunctionalInterface
+    private interface Edit<T> { T apply(Map<UUID, Page> shelf) throws IOException; }
+
+    private <T> T write(Edit<T> edit) throws IOException {
+        Files.createDirectories(directory);
+        checkDirectory();
+        try (var channel = FileChannel.open(directory.resolve("book.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+             var lock = channel.tryLock()) {
+            if (lock == null) throw new IOException("猜想簿正由其他会话编辑");
+            var shelf = read();
+            var before = List.copyOf(shelf.values());
+            T result = edit.apply(shelf);
+            var pages = List.copyOf(shelf.values());
+            if (pages.equals(before)) return result;
+            byte[] bytes = JSON.writeValueAsBytes(new Archive(1, pages));
+            if (bytes.length > MAX_BYTES) throw new IOException("猜想簿过大，原档已保留");
+            Path next = Files.createTempFile(directory, "book-", ".tmp");
+            try {
+                Files.write(next, bytes, WRITE, NOFOLLOW_LINKS);
+                Files.move(next, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(next);
+            }
+            return result;
+        } catch (OverlappingFileLockException busy) {
+            throw new IOException("猜想簿正由其他会话编辑", busy);
+        }
+    }
+}
