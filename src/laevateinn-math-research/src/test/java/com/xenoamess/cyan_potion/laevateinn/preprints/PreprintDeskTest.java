@@ -1,0 +1,110 @@
+package com.xenoamess.cyan_potion.laevateinn.preprints;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class PreprintDeskTest {
+    @TempDir Path home;
+
+    @Test void reviewAndSaveStayLocalAndKeepPublicFieldsOutOfTheReport() throws IOException {
+        var game = Files.isDirectory(Path.of("math_research_public")) ? Path.of(".") : Path.of("src/laevateinn-math-research");
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var id = notebook.start(notebook.topics().add("Paths", "How many paths?").id(), "stable").id();
+        var paper = notebook.saveDraft(id, "Local note", "This draft is synthetic.");
+        var head = paper.directory().resolve(".git/refs/heads/master");
+        var before = Files.readString(head);
+        String initial = PreprintDesk.report(notebook, id, 1, game, profile);
+        String blank = PreprintDesk.template(notebook, id, 1, game, profile);
+        assertTrue(initial.contains("待补充"));
+        assertTrue(initial.contains("纯文本预览"));
+        assertTrue(initial.contains("SHA-256 " + PreprintPdf.digest(notebook, id, 1)));
+        var rules = new RuleLoader(game.resolve("math_research_public")).snapshot("zenodo_preprint", RuleLoader.Role.COORDINATOR);
+        assertTrue(initial.contains(rules.digest().substring(0, 12)));
+        assertFalse(Files.exists(profile.resolve("preprint-drafts")));
+        String form = blank.replace("站点=沙盒", "站点=正式站").replace("本机账号=", "本机账号=my-label")
+                .replace("作者=", "作者=Test, Author|Example Lab|").replace("英文题名=", "英文题名=Some paths")
+                .replace("摘要=", "摘要=We count simple paths.").replace("AI 披露=", "AI 披露=Editing assistance only.")
+                .replace("日期=", "日期=2026-01-31").replace("许可=", "许可=cc-by-4.0");
+        String result = PreprintDesk.save(notebook, id, 1, game, profile, form.replace("\n", "\r\n"));
+        assertTrue(result.startsWith("已保存"), result);
+        assertTrue(result.contains("必填项已填写"));
+        assertTrue(result.contains("正式站"));
+        assertTrue(result.contains("未上传"));
+        for (String privateField : new String[]{"Example Lab", "Test, Author", "my-label", "Some paths",
+                "Editing assistance only", home.toString()}) assertFalse(result.contains(privateField));
+        assertFalse(Files.exists(profile.resolve("publications")));
+        assertEquals(before, Files.readString(head));
+        var restored = new Notebook(home, profile);
+        assertTrue(PreprintDesk.template(restored, id, 1, game, profile).contains("作者=Test, Author|Example Lab|"));
+        assertTrue(PreprintDesk.save(restored, id, 1, game, profile, blank).startsWith("未保存"));
+        assertEquals(1, restored.run(id).orElseThrow().step());
+    }
+
+    @Test void samePdfInAnotherPaperOrEditionCannotReuseTheForm() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        byte[] pdf = PaperPdf.draft("Test", "Abstract");
+        for (String id : new String[]{"p1", "p2"}) {
+            notebook.store().create(id, "Same title");
+            notebook.store().saveDraft(id, "notes", pdf);
+        }
+        notebook.store().saveDraft("p1", "new notes", pdf);
+        String form = PreprintDesk.template(notebook, "p1", 1, home, profile);
+        assertTrue(PreprintDesk.save(notebook, "p1", 2, home, profile, form).startsWith("未保存"));
+        assertTrue(PreprintDesk.save(notebook, "p2", 1, home, profile, form).startsWith("未保存"));
+        assertTrue(PreprintDesk.save(notebook, "p1", 1, home, home.resolve("other"), form).startsWith("未保存"));
+        assertTrue(PreprintDesk.save(notebook, "p1", 1, home, profile,
+                form.replace("本机账号=", "本机账号=test@example.invalid")).startsWith("未保存"));
+        assertFalse(Files.exists(profile.resolve("preprint-drafts")));
+        assertTrue(PreprintDesk.save(notebook, "p1", 1, home, profile,
+                form.replace("英文题名=", "英文题名=Title")).startsWith("已保存"));
+        assertFalse(PreprintDesk.template(notebook, "p1", 2, home, profile).contains("Title"));
+        assertTrue(PreprintDesk.report(notebook, "p1", 1, home, profile).contains("规范未就绪"));
+    }
+
+    @Test void importAndCorruptionAreNotMistakenForReleaseAuthority() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var file = Files.write(home.resolve("synthetic.pdf"), PaperPdf.draft("Test", "Synthetic paper"));
+        String id = notebook.importPdf(file).id();
+        assertTrue(PreprintDesk.report(notebook, id, 1, home, profile).contains("只读导入件"));
+        String form = PreprintDesk.template(notebook, id, 1, home, profile);
+        assertThrows(IOException.class, () -> PreprintDesk.template(notebook, id, 0, home, profile));
+        Files.writeString(notebook.store().pdf(id, 1).orElseThrow(), "corrupted");
+        String failure = PreprintDesk.save(notebook, id, 1, home, profile, form);
+        assertTrue(failure.startsWith("未保存"));
+        assertFalse(failure.contains(home.toString()));
+        assertFalse(Files.exists(profile.resolve("preprint-drafts")));
+    }
+
+    @Test void skippedStepsRemainVisibleAfterAnExplicitBypass() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var id = notebook.start(notebook.topics().add("Colourings", "How many?").id(), "stable").id();
+        notebook.saveDraft(id, "Local note", "Synthetic.");
+        var run = notebook.run(id).orElseThrow();
+        for (int step = 1; step <= 7; step++) {
+            for (int count = 0; count < run.limit(); count++) {
+                run = run.dispatch("r", "rules");
+                run = run.finish(run.pending().id(), StepReport.unverified("r", "Not yet checked"));
+            }
+            run = run.skip();
+        }
+        notebook.saveRun(id, run);
+        String result = PreprintDesk.report(notebook, id, 1, home, profile);
+        assertTrue(result.contains("本机形式化已跳过"));
+        assertTrue(result.contains("参考文献已跳过"));
+        assertFalse(result.contains("有历史通过回执"));
+    }
+}
