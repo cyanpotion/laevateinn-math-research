@@ -1,5 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn.lean;
 
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -17,6 +21,11 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Optional<Path> lake,
                               Optional<Path> leanExport, boolean manifestPresent,
                               Optional<String> mathlibToolchain, Sandbox sandbox) {
+
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    private static final int MANIFEST_LIMIT = 1024 * 1024;
 
     /** A detected helper still requires a sandbox self-test for the selected Lake version. */
     public enum Sandbox {
@@ -36,24 +45,92 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
                     .filter(entry -> choice.version().equals(entry.version()))
                     .map(entry -> Path.of(entry.localRoot())).findFirst()
                 : Optional.of(Path.of(choice.localRoot()));
-        Path project = paperRoot.resolve("lean");
+        if (root.isPresent()) checkInstallation(root.get(), version);
+        Path project = paperRoot.toAbsolutePath().normalize().resolve("lean");
+        var dependencies = dependencies(project);
         return new LeanEnvironment(version, root.flatMap(r -> binary(r, "lean")),
                 root.flatMap(r -> binary(r, "lake")), root.flatMap(r -> binary(r, "leanexport")),
-                Files.isRegularFile(project.resolve("lake-manifest.json"), NOFOLLOW_LINKS),
-                mathlibPin(project), sandbox(System.getProperty("os.name"), System.getenv("PATH"),
+                dependencies.manifest(), dependencies.mathlib(), sandbox(System.getProperty("os.name"), System.getenv("PATH"),
                         System.getenv("COMPARATOR_BWRAP")));
     }
 
-    private static Optional<String> mathlibPin(Path project) {
-        Path packages = project.resolve(".lake/packages");
-        if (!Files.isDirectory(project.resolve(".lake"), NOFOLLOW_LINKS)
-                || !Files.isDirectory(packages, NOFOLLOW_LINKS)) {
+    // These are negative checks only. Even a matching installation name cannot attest its binaries.
+    private static void checkInstallation(Path root, String version) throws IOException {
+        if (Files.notExists(root, NOFOLLOW_LINKS)) return;
+        String name = root.getFileName() == null ? "" : root.getFileName().toString();
+        String prefix = "leanprover--lean4---";
+        if (name.startsWith(prefix)) requireVersion("Elan 安装目录", name.substring(prefix.length()), version);
+        if (root.getParent() != null) {
+            var declared = LeanToolchains.readPin(root);
+            if (declared.isPresent()) requireVersion("本机工具链", declared.get(), version);
+        }
+    }
+
+    /**
+     * Compare exact compiler tags observed by a separately authorized self-test. The second value
+     * identifies the compiler used by Lake, not Lake's own version. This does not issue a receipt.
+     */
+    public void checkCompilerVersions(String actualLean, String leanUsedByLake) throws IOException {
+        requireVersion("Lean", actualLean, requestedVersion);
+        requireVersion("Lake 使用的 Lean", leanUsedByLake, requestedVersion);
+        if (dependencyConflict()) throw new IOException(conflictAction());
+    }
+
+    private static void requireVersion(String tool, String actual, String requested) throws IOException {
+        try {
+            var version = LeanToolchains.resolve(LeanToolchains.choose(actual), LeanToolchains.offline());
+            if (version.isPresent() && version.get().equals(requested)) return;
+        } catch (IllegalArgumentException ignored) {
+            // Do not echo arbitrary local command output in the environment report.
+        }
+        throw new IOException(tool + " 版本不符或无法核实，请选择 " + requested + " 对应的本机工具链并重新自检");
+    }
+
+    private record Dependencies(boolean manifest, Optional<String> mathlib) { }
+
+    private static Dependencies dependencies(Path project) {
+        Path manifest = project.resolve("lake-manifest.json");
+        if (Files.notExists(manifest, NOFOLLOW_LINKS)) {
+            return new Dependencies(false, mathlibPin(project, ".lake/packages/mathlib"));
+        }
+        try {
+            var tree = JSON.readTree(RecoveryFiles.read(manifest, MANIFEST_LIMIT));
+            if (tree.has("packagesDir") && !tree.path("packagesDir").isTextual()) {
+                return new Dependencies(false, Optional.empty());
+            }
+            String dir = tree.path("packagesDir").asText(".lake/packages");
+            String location = dir + "/mathlib";
+            var packages = tree.path("packages");
+            boolean found = false;
+            for (var entry : packages) {
+                if (!"mathlib".equals(entry.path("name").textValue())) continue;
+                if (found) return new Dependencies(false, Optional.empty());
+                found = true;
+                if ("path".equals(entry.path("type").textValue())) location = entry.path("dir").textValue();
+            }
+            return new Dependencies(packages.isArray(), mathlibPin(project, location));
+        } catch (IOException ignored) {
+            return new Dependencies(false, Optional.empty());
+        }
+    }
+
+    // Never inspect external paths from a manuscript or let stale .lake files mask a custom path.
+    private static Optional<String> mathlibPin(Path project, String location) {
+        if (location == null || location.isBlank() || location.contains(":")) {
             return Optional.empty();
         }
         try {
-            return LeanToolchains.readPin(packages.resolve("mathlib"));
-        } catch (IOException ignored) {
-            // An unreadable or floating dependency stays unverified without hiding Lean itself.
+            Path relative = Path.of(location.replace('\\', '/'));
+            if (relative.getRoot() != null) return Optional.empty();
+            Path dir = project;
+            for (var part : relative) {
+                if (part.toString().equals("..")) return Optional.empty();
+                if (part.toString().equals(".")) continue;
+                dir = dir.resolve(part);
+                if (!Files.isDirectory(dir, NOFOLLOW_LINKS) || !dir.toRealPath().equals(dir)) return Optional.empty();
+            }
+            return dir.equals(project) ? Optional.empty() : LeanToolchains.readPin(dir);
+        } catch (IOException | InvalidPathException ignored) {
             return Optional.empty();
         }
     }
@@ -95,18 +172,25 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
         return mathlibToolchain.isPresent() && !mathlibToolchain.get().equals(requestedVersion);
     }
 
+    private String conflictAction() {
+        return "Mathlib 版本冲突，要求 " + mathlibToolchain.orElseThrow() + "，本篇选择 " + requestedVersion
+                + "。请核对兼容依赖，或在副本中改选版本并重放。也可等待兼容版本";
+    }
+
     /** Short status for the environment pane. Discovery never grants a replay receipt. */
     public String description() {
         var notes = new ArrayList<String>();
         notes.add(lean.isPresent() ? "发现 Lean，版本待核实" : "未找到所选 Lean");
         notes.add(lake.isPresent() ? "发现 Lake，构建待自检" : "缺少 Lake");
         if (!manifestPresent) {
-            notes.add("缺少 lake-manifest.json");
+            notes.add("缺少或无法核对 lake-manifest.json，请先恢复本篇依赖清单");
         }
         if (mathlibToolchain.isEmpty()) {
-            notes.add("Mathlib 工具链待核实");
+            notes.add("Mathlib 工具链待核实，请检查实际依赖目录中的 lean-toolchain");
         } else if (dependencyConflict()) {
-            notes.add("Mathlib 版本冲突，要求 " + mathlibToolchain.get());
+            notes.add(conflictAction());
+        } else {
+            notes.add("Mathlib 版本锁相同，仍需核实依赖并自检 Lean 与 Lake 的实际版本");
         }
         if (leanExport.isEmpty()) {
             notes.add("未找到 leanexport");

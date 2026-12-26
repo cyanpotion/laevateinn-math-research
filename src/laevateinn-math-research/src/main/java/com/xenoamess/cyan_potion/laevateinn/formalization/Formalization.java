@@ -100,6 +100,15 @@ public final class Formalization {
                     + "，两项同时通过 " + both.size() + "/" + total
                     + (gaps.isEmpty() ? "" : "，待核事项 " + gaps.size() + " 项") + "，官方核验未执行";
         }
+
+        /** Ordered instructions for the player or the next research step, without command output. */
+        public String report() {
+            var text = new StringBuilder(summary());
+            for (int i = 0; i < gaps.size(); i++) {
+                text.append('\n').append(i + 1).append(". ").append(gaps.get(i));
+            }
+            return text.toString();
+        }
     }
 
     /**
@@ -116,26 +125,30 @@ public final class Formalization {
         var files = new ProofInputs(paperRoot);
         try {
             require(paperRoot != null && revision != null && !revision.isBlank()
-                    && verifierSession != null && !verifierSession.isBlank(), "缺少冻结版本或独立核验会话");
+                    && verifierSession != null && !verifierSession.isBlank(), "缺少冻结版本或独立核验会话。请先冻结本稿并建立本机独立核验会话。");
             var inventory = read(trustedInventory, Inventory.class, "全文独立清点");
             require(revision.equals(inventory.revision) && verifierSession.equals(inventory.session),
-                    "清单版本或核验会话不符");
+                    "清单版本或核验会话不符。请在本次会话中重新清点当前冻结稿。");
             var names = new HashSet<String>();
             for (Claim claim : inventory.claims) {
                 require(claim != null && !claim.id.isBlank() && !claim.target.isBlank()
                         && claims.putIfAbsent(claim.id, claim) == null && names.add(claim.target),
-                        "清单编号或声明目标缺失、重复");
+                        "清单编号或声明目标缺失、重复。请逐项绑定唯一的结论编号与 Lean 声明，再独立清点。");
                 if (!claim.exact || !claim.statementSha256.matches("[0-9a-f]{64}")) {
-                    gaps.add(claim.id + " · 假设、量词、边界或声明版本未核定");
+                    gaps.add(claim.id + " · 请对照原文核定假设、量词与边界，重新记录准确声明的摘要。");
                 }
             }
-            require(!claims.isEmpty(), "全文清单为空");
-            files.checkInventory(inventory, claims);
+            require(!claims.isEmpty(), "全文清单为空。请独立清点正文、附录和补编，登记每条结论。");
+            try {
+                files.checkInventory(inventory, claims);
+            } catch (IOException e) {
+                throw new IOException(e.getMessage() + "。请核对稿源及 claims.json，重新独立清点本版全文。", e);
+            }
             if (!inventory.complete || !inventory.unresolved.isEmpty()) {
-                gaps.add("正文、附录和补编尚未全部清点");
+                gaps.add("正文、附录和补编尚未全部清点。请逐处核对未编号结论与补充材料，补齐独立清单。");
                 for (String issue : inventory.unresolved) {
                     if (issue != null && !issue.isBlank()) {
-                        gaps.add("清单待核 · " + issue);
+                        gaps.add("请复核清单疑点 · " + issue);
                     }
                 }
             }
@@ -144,20 +157,20 @@ public final class Formalization {
             }
             var replay = read(trustedReplay, Replay.class, "本机重放");
             require(revision.equals(replay.revision) && verifierSession.equals(replay.session)
-                    && sha256(trustedInventory).equals(replay.inventorySha256), "重放版本、核验会话或清单摘要不符");
-            String lock = LeanToolchains.readLock(paperRoot).orElseThrow(() -> new IOException("缺少本篇 Lean 版本锁"));
+                    && sha256(trustedInventory).equals(replay.inventorySha256), "重放版本、核验会话或清单摘要不符。请用本次会话的清单重新运行两项本机检查。");
+            String lock = files.toolchainLock();
             for (Run run : replay.runs) {
-                require(run != null, "缺少本机运行记录");
+                require(run != null, "缺少本机运行记录。请重跑本机核验并保存完整回执。");
                 var column = run.tool == Tool.LEAN ? lean : comparator;
                 try {
                     checkRun(run, lock);
                     column.checkVersion(run);
-                    Set<String> allowed = files.checkInputs(run, names);
+                    Set<String> allowed = files.checkInputs(run, claims);
                     for (Target target : run.targets) {
                         column.add(run, target, claims, allowed, gaps);
                     }
                 } catch (IOException e) {
-                    gaps.add(run.tool + " · " + e.getMessage());
+                    gaps.add(label(run.tool) + " · " + e.getMessage() + "。请核对本篇输入与环境，隔离重跑并保留完整回执。");
                 }
             }
         } catch (IOException e) {
@@ -166,17 +179,17 @@ public final class Formalization {
         boolean verified = !receipts.isEmpty();
         var both = new LinkedHashSet<String>();
         for (String id : claims.keySet()) {
-            if (!lean.valid.containsKey(id)) {
-                gaps.add(id + " · 缺少有效 Lean 源码重放");
+            if (!lean.seen.contains(id)) {
+                gaps.add(id + " · 缺少有效 Lean 源码重放。请用本篇锁定版本从源码重放并保存该目标的内核结果。");
             }
-            if (!comparator.valid.containsKey(id)) {
-                gaps.add(id + " · 缺少有效本机 Comparator 比较");
+            if (!comparator.seen.contains(id)) {
+                gaps.add(id + " · 缺少有效本机 Comparator 比较。请核对目标映射，在本机隔离的 Linux 环境比较并保存逐项结果。");
             }
             if (lean.valid.containsKey(id) && comparator.valid.containsKey(id)) {
                 if (lean.valid.get(id).equals(comparator.valid.get(id))) {
                     both.add(id);
                 } else {
-                    gaps.add(id + " · 两项检查的声明、证明或依赖版本不一致");
+                    gaps.add(id + " · 两项检查的声明、证明或依赖版本不一致。请统一源码、依赖与公理清单，再重跑两项检查。");
                 }
             }
         }
@@ -187,18 +200,25 @@ public final class Formalization {
                 both, List.copyOf(gaps), receipts);
     }
 
+    private static String label(Tool tool) {
+        return tool == Tool.LEAN ? "Lean" : "本机 Comparator";
+    }
+
     private static StepReport.Receipt receipt(StepReport.Check check, String revision, String session, byte[] bytes) {
         return new StepReport.Receipt(check, revision, session, "sha256:" + sha256(bytes));
     }
 
     private static <T> T read(byte[] bytes, Class<T> type, String name) throws IOException {
-        require(bytes != null && bytes.length != 0, "缺少" + name + "回执");
+        String action = type == Inventory.class
+                ? "请独立清点本版正文、附录与补编，保存结论清单及稿源摘要。"
+                : "请按本版独立清单重跑 Lean 与本机 Comparator，保存命令、版本、输出和逐项结果。";
+        require(bytes != null && bytes.length != 0, "缺少" + name + "回执。" + action);
         try {
             T record = JSON.readValue(bytes, type);
             require(record != null, "空回执");
             return record;
         } catch (IOException invalid) {
-            throw new IOException(name + "回执格式不符", invalid);
+            throw new IOException(name + "回执格式不符。" + action, invalid);
         }
     }
 
@@ -242,8 +262,10 @@ public final class Formalization {
         };
         require(matches && !run.command.contains("--help") && !run.command.contains("--version"),
                 "命令与检查类型不符");
-        require(run.cleanBuild && !run.timedOut && run.exitCode == 0 && !run.targets.isEmpty(),
-                "未完成干净构建、运行失败、超时或缺少逐项结果");
+        require(!run.timedOut, "运行超时，请排查资源限制");
+        require(run.exitCode == 0, "运行失败，请核对本机日志中的退出码 " + run.exitCode);
+        require(run.cleanBuild, "缺少干净构建记录，请从冻结源码重新构建");
+        require(!run.targets.isEmpty(), "缺少逐项结果，请启用目标级核验记录");
     }
 
     private static void checkLeanTag(String tag, String lock) throws IOException {
@@ -276,29 +298,41 @@ public final class Formalization {
 
         void add(Run run, Target result, Map<String, Claim> claims, Set<String> allowed, Set<String> gaps)
                 throws IOException {
-            require(result != null, "目标回执为空");
+            require(result != null, "目标回执为空，请补齐逐项记录");
             String id = result.id;
-            String prefix = id + " · " + run.tool + " · ";
+            String prefix = id + " · " + label(run.tool) + " · ";
             Claim claim = claims.get(id);
             if (!seen.add(id)) {
                 valid.remove(id);
-                gaps.add(prefix + "目标回执重复");
+                gaps.add(prefix + "目标回执重复。请核对分批范围，为本目标保留一次独立重放结果。");
             } else if (claim == null || !claim.target.equals(result.target)) {
-                gaps.add(prefix + "未知结论或目标映射不符");
+                gaps.add(prefix + "未知结论或目标映射不符。请按独立清单校对编号与声明名后重放。");
             } else if (!claim.exact || !claim.statementSha256.matches("[0-9a-f]{64}")
                     || !claim.statementSha256.equals(result.statementSha256)
                     || !result.statementMatches) {
-                gaps.add(prefix + "声明不一致或命题被弱化");
-            } else if (!result.accepted || !result.replayedFromSource || !result.dependenciesAudited) {
-                gaps.add(prefix + "未通过源码重放、内核或依赖审计");
-            } else if (result.hasPlaceholders || !result.missingDefinitions.isEmpty()
-                    || !result.axioms.stream().allMatch(a -> a != null && allowed.contains(a))) {
-                gaps.add(prefix + "证明依赖占位、缺失定义或未许可公理");
-            } else {
+                gaps.add(prefix + "声明不一致或命题被弱化。请恢复原文的全部条件与结论，核对声明摘要并重放。");
+            } else if (checkProof(result, allowed, prefix, gaps)) {
                 valid.put(id, new Version(run.inputs.challengeModule, run.inputs.challengeSha256,
                         run.inputs.solutionModule, run.inputs.solutionSha256,
                         run.inputs.manifestSha256, run.lakeVersion, Set.copyOf(result.axioms)));
             }
+        }
+
+        private static boolean checkProof(Target target, Set<String> allowed, String prefix, Set<String> gaps) {
+            var actions = new ArrayList<String>();
+            if (!target.accepted) actions.add("内核未接受，请检查首个证明错误");
+            if (!target.replayedFromSource) actions.add("缺少源码重放，请从冻结的 Solution 重新构建");
+            if (!target.dependenciesAudited) actions.add("缺少依赖审计，请逐层核对引用的定义与公理");
+            if (target.hasPlaceholders) actions.add("证明含占位，请补全 Solution 及其依赖中的证明");
+            if (!target.missingDefinitions.isEmpty()) {
+                actions.add("缺失 " + target.missingDefinitions.size() + " 个定义，请按本机日志补齐定义与导入");
+            }
+            if (target.axioms.stream().anyMatch(a -> a == null || !allowed.contains(a))) {
+                actions.add("使用未许可公理，请改写相关推导并复核传递依赖");
+            }
+            if (actions.isEmpty()) return true;
+            gaps.add(prefix + String.join("。", actions) + "。修正后请重放此目标。");
+            return false;
         }
     }
 }

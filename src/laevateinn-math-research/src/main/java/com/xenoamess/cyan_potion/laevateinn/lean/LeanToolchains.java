@@ -1,9 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.lean;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
 import java.net.URI;
@@ -18,6 +21,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.TreeSet;
@@ -29,6 +33,9 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
 /** Resolves Lean preferences and pins individual papers without changing Elan or running Lean. */
 public final class LeanToolchains {
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final String ORIGIN = "leanprover/lean4:";
     private static final String VERSION = "v4\\.(?:0|[1-9]\\d{0,7})\\.(?:0|[1-9]\\d{0,7})";
     private static final Pattern RELEASE = Pattern.compile(VERSION);
@@ -150,7 +157,7 @@ public final class LeanToolchains {
         if (response.statusCode() != 200) {
             throw new IOException("Lean 发布记录不可用，HTTP " + response.statusCode());
         }
-        return new ObjectMapper().readTree(response.body());
+        return JSON.readTree(response.body());
     }
 
     static Catalog verify(JsonNode elan, JsonNode github, Instant checkedAt) throws IOException {
@@ -163,23 +170,37 @@ public final class LeanToolchains {
                 .reversed();
         var stable = new TreeSet<>(newestFirst);
         var published = new TreeSet<>(newestFirst);
+        // An ambiguous tag remains unusable even when a second record claims it is stable.
+        // Keep it in the ranking until the two newest versions have been compared: discarding
+        // the head early could silently assign an older compiler to a new paper.
+        var disputed = new HashSet<String>();
         for (var entry : elan.path("stable")) {
             String tag = entry.path("name").asText();
             if (RELEASE.matcher(tag).matches()) {
                 stable.add(tag);
+                // Elan's stable channel need not repeat the release flags. Honor them if present.
+                if ((entry.has("draft") && !BooleanNode.FALSE.equals(entry.path("draft")))
+                        || (entry.has("prerelease") && !BooleanNode.FALSE.equals(entry.path("prerelease")))) {
+                    disputed.add(tag);
+                }
             }
         }
         for (var entry : github) {
             String tag = entry.path("tag_name").asText();
-            if (RELEASE.matcher(tag).matches() && BooleanNode.FALSE.equals(entry.path("draft"))
+            if (!RELEASE.matcher(tag).matches()) continue;
+            if (BooleanNode.FALSE.equals(entry.path("draft"))
                     && BooleanNode.FALSE.equals(entry.path("prerelease"))) {
                 published.add(tag);
+            } else {
+                disputed.add(tag);
             }
         }
-        if (stable.isEmpty() || published.isEmpty() || !stable.first().equals(published.first())) {
+        if (stable.isEmpty() || published.isEmpty() || !stable.first().equals(published.first())
+                || disputed.contains(stable.first())) {
             throw new IOException("Elan 正式通道与 Lean 官方发布记录未能共同确认最新正式版");
         }
         stable.retainAll(published);
+        stable.removeAll(disputed);
         return new Catalog(List.copyOf(stable), checkedAt, true);
     }
 
@@ -236,15 +257,13 @@ public final class LeanToolchains {
         if (Files.notExists(file, NOFOLLOW_LINKS)) {
             return Optional.empty();
         }
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) {
-            throw new IOException("无效的 lean-toolchain 文件");
-        }
-        try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
-            byte[] bytes = input.readNBytes(257);
-            if (bytes.length > 256) throw new IOException("无效的 lean-toolchain 文件");
-            return Optional.of(exact(new String(bytes, UTF_8)));
-        } catch (IllegalArgumentException e) {
-            throw new IOException("请先核实 lean-toolchain 中的确切版本", e);
+        try {
+            // A hard-linked pin can silently change when a different workspace updates its lock.
+            return Optional.of(exact(new String(RecoveryFiles.read(file, 256), UTF_8)));
+        } catch (IOException unsafe) {
+            throw new IOException("无法安全读取 lean-toolchain，请核对文件是否独立、完整并且未被修改。");
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("请先核实 lean-toolchain 中的确切版本");
         }
     }
 

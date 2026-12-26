@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.formalization;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -261,12 +262,65 @@ class FormalizationTest {
         assertFalse(verifyArtifacts().inventoryVerified());
     }
 
+    @Test void shelfRegistrationMustIdentifyTheFrozenPaperAndEditionEvenForIdenticalSources() throws IOException {
+        String body = Files.readString(root.resolve("manuscript/main.tex"));
+        var shelf = new PaperStore(root.resolve("shelf"));
+        shelf.create("example", "Two synthetic results");
+        shelf.saveDraft("example", body, null);
+        root = shelf.saveDraft("example", body, null).directory();
+        simulatedArtifacts();
+        var registered = (ObjectNode) JSON.readTree(Files.readString(root.resolve("research/claims.json")));
+        registered.put("sourceSha256", inventory.at("/manuscriptSha256/main.tex").textValue());
+        replaceRegistration(registered.put("paperId", "another").put("edition", 2));
+        assertFalse(verifyArtifacts().inventoryVerified());
+        replaceRegistration(registered.put("paperId", "example").put("edition", 1));
+        assertTrue(verifyArtifacts().report().contains("登记稿次"));
+        replaceRegistration(registered.put("edition", 2));
+        assertTrue(verifyArtifacts().passed());
+        write("editions/v002/main.tex", "Changed in the archive");
+        assertTrue(verifyArtifacts().receipts().isEmpty());
+    }
+
+    @Test void reportsMissingMappingsByManuscriptIdWithoutQuotingUnknownDeclarations() throws IOException {
+        var registered = (ObjectNode) JSON.readTree(Files.readString(root.resolve("research/claims.json")));
+        var row = ((ArrayNode) registered.get("claims")).remove(1);
+        replaceRegistration(registered);
+        assertTrue(verifyArtifacts().report().contains("请补齐 1 项结论编号（B）"));
+        ((ArrayNode) registered.get("claims")).add(row);
+        replaceRegistration(registered);
+        var config = (ObjectNode) JSON.readTree(Files.readString(root.resolve("lean/comparator.json")));
+        config.putArray("theorem_names").add("Result.b").add("Unrelated.private");
+        ((ObjectNode) comparator.get("inputs")).put("configSha256", write("lean/comparator.json", config.toString()));
+        var result = verifyArtifacts();
+        assertTrue(result.report().contains("请补齐 1 项结论编号（A）对应的声明"));
+        assertTrue(result.report().contains("请核对 1 个清单外声明"));
+        assertFalse(result.report().contains("Unrelated.private"));
+        assertTrue(result.comparator().isEmpty());
+        assertEquals(Set.of("A", "B"), result.lean());
+    }
+
     @Test void declaredTargetStatementMustAgreeWithInventory() throws IOException {
         var record = (ObjectNode) JSON.readTree(Files.readString(root.resolve("research/claims.json")));
         var claim = (ObjectNode) record.path("claims").get(0);
         claim.put("statementSha256", inventory.path("claims").get(1).path("statementSha256").textValue());
         replaceRegistration(record);
         assertFalse(verifyArtifacts().inventoryVerified());
+    }
+
+    @Test void linkedInputsCannotEarnReceiptsEvenWhenTheirBytesStillMatch() throws IOException {
+        var shared = Files.createDirectory(root.resolve("other-paper")).resolve("private-copy");
+        for (String name : List.of("manuscript/main.tex", "research/claims.json", "lean/lean-toolchain",
+                "lean/lake-manifest.json", "lean/Solution.lean", "lean/comparator.json")) {
+            Files.createLink(shared, root.resolve(name));
+            var result = verifyArtifacts();
+            assertFalse(result.passed(), name);
+            assertFalse(result.report().contains(shared.toString()), name);
+            assertTrue(result.receipts().stream().noneMatch(r -> r.check() == StepReport.Check.LOCAL_PROOFS));
+            if (name.startsWith("lean/")) assertTrue(result.inventoryVerified());
+            else assertTrue(result.receipts().isEmpty());
+            Files.delete(shared);
+        }
+        assertTrue(verifyArtifacts().passed());
     }
 
     @Test void mixedCaseSupplementCannotBeOmittedOnWindows() throws IOException {
@@ -297,6 +351,26 @@ class FormalizationTest {
         }
     }
 
+    @Test void branchRequestNeedsAResolvedLakeGitRevisionForBothReceipts() throws IOException {
+        var manifest = JSON.createObjectNode();
+        var pkg = manifest.putArray("packages").addObject().put("name", "Synthetic").put("type", "git")
+                .put("inputRev", "main");
+        for (String rev : List.of("", "main", "fc34a1", "a".repeat(40), "b".repeat(64))) {
+            if (!rev.isEmpty()) pkg.put("rev", rev);
+            String hash = write("lean/lake-manifest.json", manifest.toString());
+            ((ObjectNode) lean.get("inputs")).put("manifestSha256", hash);
+            ((ObjectNode) comparator.get("inputs")).put("manifestSha256", hash);
+            var result = verifyArtifacts();
+            if (rev.length() >= 40) {
+                assertTrue(result.passed(), result.report());
+            } else {
+                assertTrue(result.report().contains("Git 依赖未锁定"));
+                assertTrue(result.lean().isEmpty() && result.comparator().isEmpty());
+                assertTrue(result.inventoryVerified());
+            }
+        }
+    }
+
     @Test void explicitStaleToolchainAndUnrelatedCommandCannotEarnProofCredit() throws IOException {
         comparator.putArray("command").add("lake").add("+leanprover/lean4:v4.9.0").add("comparator");
         assertTrue(verifyArtifacts().comparator().isEmpty());
@@ -322,6 +396,50 @@ class FormalizationTest {
         assertFalse(verifyArtifacts().passed());
         second.put("toolVersion", "test-1").put("lakeVersion", "4.0");
         assertFalse(verifyArtifacts().passed());
+    }
+
+    @Test void requestsOnlyMissingChecksForEachNumberedConclusion() throws IOException {
+        ((ArrayNode) lean.get("targets")).remove(1);
+        ((ArrayNode) comparator.get("targets")).remove(0);
+        var result = verifyArtifacts();
+        assertEquals(2, result.gaps().size());
+        String report = result.report();
+        assertTrue(report.startsWith(result.summary() + "\n1. A · 缺少有效本机 Comparator 比较"));
+        assertTrue(report.contains("隔离的 Linux 环境"));
+        assertTrue(report.contains("\n2. B · 缺少有效 Lean 源码重放"));
+        assertTrue(report.contains("锁定版本"));
+        assertFalse(report.contains("Synthetic"));
+    }
+
+    @Test void aSingleTargetListsEveryRepairWithoutRepeatingMissingResult() throws IOException {
+        var a = target(lean, 0);
+        a.put("accepted", false).put("replayedFromSource", false)
+                .put("dependenciesAudited", false).put("hasPlaceholders", true);
+        a.putArray("missingDefinitions").add("not-for-display");
+        a.putArray("axioms").add("not-for-display");
+        var result = verifyArtifacts();
+        assertEquals(Set.of("B"), result.both());
+        assertEquals(1, result.gaps().size());
+        String report = result.report();
+        for (String repair : List.of("A · Lean", "内核未接受", "从冻结的 Solution", "依赖审计",
+                "证明含占位", "缺失 1 个定义", "未许可公理", "重放此目标")) {
+            assertTrue(report.contains(repair), repair);
+        }
+        assertFalse(report.contains("not-for-display"));
+        assertFalse(report.contains("B ·"));
+        assertFalse(result.passed());
+    }
+
+    @Test void remediationDistinguishesMissingInventoryRunTimeoutAndSuccessfulCoverage() throws IOException {
+        assertTrue(verify(root, REVISION, SESSION, null, null).report().contains("独立清点本版正文"));
+        var inventoryOnly = verify(root, REVISION, SESSION, JSON.writeValueAsBytes(inventory), null);
+        assertTrue(inventoryOnly.report().contains("保存命令、版本、输出和逐项结果"));
+        var good = verifyArtifacts();
+        assertEquals(good.summary(), good.report());
+        comparator.put("timedOut", true).put("exitCode", -1);
+        assertTrue(verifyArtifacts().report().contains("本机 Comparator · 运行超时"));
+        comparator.put("timedOut", false);
+        assertTrue(verifyArtifacts().report().contains("退出码 -1"));
     }
 
     @Test

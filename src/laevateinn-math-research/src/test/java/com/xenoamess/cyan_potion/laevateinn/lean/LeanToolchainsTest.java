@@ -56,6 +56,31 @@ class LeanToolchainsTest {
     }
 
     @Test
+    void inconsistentFlagsOnTheNewestTagCannotBeIgnoredOrTriggerAnOlderPin() throws IOException {
+        var elan = JSON.readTree(ELAN);
+        var github = JSON.readTree(GITHUB);
+        for (String invalid : List.of("\"prerelease\":true", "\"draft\":true", "\"prerelease\":\"false\"")) {
+            var flagged = JSON.readTree(ELAN.replace("\"v4.10.11\"", "\"v4.10.11\"," + invalid));
+            assertThrows(IOException.class, () -> verify(flagged, github, CHECKED));
+        }
+        var contradictory = JSON.readTree("""
+                {"tag_name":"v4.10.11","draft":false,"prerelease":true}
+                """);
+        var entries = JSON.createArrayNode().add(contradictory);
+        github.forEach(entries::add);
+        assertThrows(IOException.class, () -> verify(elan, entries, CHECKED));
+        entries.remove(0);
+        entries.add(contradictory);
+        assertThrows(IOException.class, () -> verify(elan, entries, CHECKED));
+        // A conflict on an older release excludes that option, not the confirmed newest one.
+        entries.remove(entries.size() - 1);
+        entries.addObject().put("tag_name", "v4.9.0").put("draft", true).put("prerelease", false);
+        var checked = verify(elan, entries, CHECKED);
+        assertEquals(List.of("v4.10.11", "v4.10.2"), checked.versions());
+        assertEquals(Optional.of("leanprover/lean4:v4.10.11"), resolve(latest(), checked));
+    }
+
+    @Test
     void offlineKeepsLastCheckForDisplayAndAcceptsExplicitChoicesOnly() throws IOException {
         Catalog cached = offline(refreshed());
         assertEquals(CHECKED, cached.checkedAt());

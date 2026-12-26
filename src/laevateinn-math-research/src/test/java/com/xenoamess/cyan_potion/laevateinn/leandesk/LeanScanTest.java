@@ -1,0 +1,61 @@
+package com.xenoamess.cyan_potion.laevateinn.leandesk;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class LeanScanTest {
+    @Test void literalBackslashesAndQuoteCharactersCannotSwallowRealProofHoles() {
+        String result = LeanScan.describe("""
+                def path := r"folder\\"
+                example : True := by sorry
+                def angle : Char := '«'
+                example : True := by admit
+                def quote : Char := '\\"'
+                example : True := by exact ?_
+                """);
+        assertTrue(result.contains("待补标记 3 处"), result);
+        assertTrue(result.contains("第 2 行 sorry"));
+        assertTrue(result.contains("第 4 行 admit"));
+        assertTrue(result.contains("第 6 行 ?_"));
+        assertFalse(result.contains("未闭合"));
+    }
+
+    @Test void quotedTextInInterpolationsIsNotCodeButAnActualExpressionHoleStillCounts() {
+        String result = LeanScan.describe("""
+                def note := s!"{{sorry}} {if true then "admit" else "sorryAx"}"
+                def nested := s!"{s!"{ "sorry" }"}"
+                def value := s!"a { /- } /- sorry -/ -/
+                  (by sorry : Nat) } admit"
+                example : True := by admit
+                """);
+        assertTrue(result.contains("待补标记 2 处"), result);
+        assertTrue(result.contains("第 4 行 sorry"));
+        assertTrue(result.contains("第 5 行 admit"));
+        assertFalse(result.contains("未闭合"));
+    }
+
+    @Test void lostDeclarationsAndNewHolesAreVisibleButDoNotExposeEitherVersion() {
+        String previous = "theorem privateA : True := by trivial\nlemma privateB : True := by trivial";
+        String current = "theorem privateA : True := by sorry\n-- lemma privateB\naxiom privateC : True";
+        String change = LeanScan.describe(current, previous);
+        assertTrue(change.contains("从 2 处减少到 1 处"));
+        assertTrue(change.contains("待补标记 0 → 1"));
+        assertTrue(change.contains("公理或计算依赖提示 0 → 1"));
+        assertFalse(change.contains("private"));
+        assertFalse(LeanScan.describe(previous, current).contains("减少到"));
+        assertEquals(LeanScan.describe(previous), LeanScan.describe(previous, previous));
+    }
+
+    @Test void mixedLineEndingsPreserveLocationsAcrossNestedCommentsAndRawStringDelimiters() {
+        String result = LeanScan.describe("-- /- sorry \r\n/-! axiom /- \n \"sorry\" -/\r"
+                + "admit -/ example : True := by sorry -- /-\n"
+                + "def text := r##\" \"# admit /- \r\n axiom -/ \"##\n"
+                + "example : True := by admit");
+        assertTrue(result.contains("待补标记 2 处"), result);
+        assertTrue(result.contains("计算依赖提示 0 处"));
+        assertTrue(result.contains("第 4 行 sorry"));
+        assertTrue(result.contains("第 7 行 admit"));
+        assertFalse(result.contains("未闭合"));
+    }
+}

@@ -110,6 +110,27 @@ class LeanPendingPinTest {
         }
     }
 
+    @Test void reopenedPaperCannotAdoptAnotherPapersMutableLockThroughAHardLink() throws IOException {
+        var store = new PaperStore(root);
+        var paper = store.create("A", "Tree counts");
+        var other = store.create("B", "Path counts");
+        String pin = pinPending(store, other.id(), choose("4.81.0"), offline());
+        Path source = other.directory().resolve("lean/lean-toolchain");
+        Path lock = Files.createDirectories(paper.directory().resolve("lean")).resolve("lean-toolchain");
+        Files.createLink(lock, source);
+        var reopened = new PaperStore(root);
+        assertThrows(IOException.class, () -> resolveForPaper(paper.directory(), latest(), null, offline()));
+        assertThrows(IOException.class, () -> pinPending(reopened, paper.id(), choose("4.80.0"), offline()));
+        assertTrue(Files.isSameFile(lock, source));
+        assertEquals(pin + "\n", Files.readString(source));
+
+        // After the player restores separate files, the original exact choices are usable again.
+        Files.delete(lock);
+        assertEquals(pin, readLock(other.directory()).orElseThrow());
+        assertEquals("leanprover/lean4:v4.80.0", pinPending(reopened, paper.id(), choose("4.80.0"), offline()));
+        assertEquals(pin, readLock(other.directory()).orElseThrow());
+    }
+
     @Test void manualSelectionsRejectRelativePathsNetworkSharesAndAmbiguousTags() {
         for (String invalid : List.of("v4.91.0-rc0", "4.91.0-rc01", "4.91.0-rc", "v4.91.0-RC1", "rc1",
                 "nightly-2030-02-29", "4.91", "4.91.0+other", "leanprover/lean3:v4.9.0")) {
