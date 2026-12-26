@@ -83,6 +83,69 @@ class IdeaDeskTest {
         assertArrayEquals(before, Files.readAllBytes(archive));
     }
 
+    private String transfer(String id, String c) throws IOException {
+        return template(id, 1).replace("操作=猜想", "操作=放入思维池")
+                .replace("猜想号=", "猜想号=" + c).replace("选题标题=", "选题标题=树的奇直径")
+                .replace("研究问题=", "研究问题=奇直径树的中心边是否在所有最长路径上？")
+                .replace("确认转入=", "确认转入=是");
+    }
+
+    @Test void transferringAQuestionSharesOnlyTheTypedTopicAndAnEditionBoundSource() throws Exception {
+        String id = open();
+        String c = code(save(id, 1, tree(id).replace("动机=", "动机=私人记录甲")), "猜想号");
+        String form = transfer(id, c);
+        var run = notebook().run(id);
+        var history = book().pages();
+        assertTrue(save(id, 1, form.replace("确认转入=是", "确认转入=否")).contains("确认转入"));
+        assertTrue(save(id, 1, form.replace("卡点=", "卡点=私有内容")).contains("清空"));
+        assertEquals(1, notebook().topics().cards().size());
+
+        String receipt = save(id, 1, form);
+        assertTrue(receipt.contains("待评") && receipt.contains("未开题"), receipt);
+        var reopened = notebook();
+        var card = reopened.topics().cards().getLast();
+        assertEquals("树的奇直径", card.title());
+        assertEquals("奇直径树的中心边是否在所有最长路径上？", card.question());
+        assertTrue(card.source().startsWith("猜想簿 · 第 1 版 · "));
+        assertTrue(receipt.contains(card.source()));
+        assertEquals("X", card.badge());
+        assertEquals("待评", card.grade());
+        assertFalse(card.started() || card.trashed());
+        assertTrue(reopened.topics().batches().isEmpty());
+        assertEquals(run, reopened.run(id));
+        assertEquals(history, book().pages());
+        assertEquals(1, reopened.store().list().size());
+        String lookup = template(id, 1).replace("操作=猜想", "操作=检索")
+                .replace("关键词=", "关键词=" + card.source());
+        assertTrue(save(id, 1, lookup).contains(c));
+        String request = reopened.topics().request(10, "数学", java.util.List.of());
+        assertTrue(request.contains(card.source()));
+        assertFalse(request.contains(history.getFirst().id().toString()));
+        assertFalse(request.contains("私人记录甲") || request.contains("任意两条最长路径都有公共边"));
+    }
+
+    @Test void repeatedTransferDoesNotRecreateTrashedCardsOrClaimAnExistingSource() throws Exception {
+        String id = open();
+        String c = code(save(id, 1, tree(id)), "猜想号");
+        String form = transfer(id, c);
+        var pool = notebook().topics();
+        var original = pool.cards().getFirst();
+        assertTrue(save(id, 1, form.replace("树的奇直径", "树 的 直径！")).contains("未新增"));
+        assertEquals(original, pool.cards().getFirst());
+        assertTrue(save(id, 1, form).contains("待评"));
+        var card = pool.cards().getLast();
+        assertTrue(save(id, 1, form).contains("已转入"));
+        pool.trash(card.id());
+        String retry = save(id, 1, form);
+        assertTrue(retry.contains("垃圾桶") && retry.contains("未新增"), retry);
+        assertEquals(2, pool.cards().size());
+        assertTrue(pool.cards().getLast().trashed());
+        notebook().saveDraft(id, "Another title", "Another draft.");
+        assertTrue(save(id, 1, form).contains("历史版本"));
+        assertTrue(save(id, 2, form).contains("版签"));
+        assertEquals(2, pool.cards().size());
+    }
+
     private static String code(String text, String label) {
         var match = Pattern.compile(label + " ([a-f0-9]{8})").matcher(text);
         assertTrue(match.find(), text);
@@ -98,6 +161,36 @@ class IdeaDeskTest {
         return template(id, 1).replace("操作=猜想", "操作=复核").replace("猜想号=", "猜想号=" + c)
                 .replace("证据号=", "证据号=" + e).replace("决定=", "决定=" + decision)
                 .replace("理由=", "理由=逐项复查边集及距离");
+    }
+
+    @Test void oldAcceptanceCannotUndoRecheckOrPreventReviewOfIndependentEvidence() throws Exception {
+        String id = open();
+        var book = book();
+        String c = code(save(id, 1, tree(id)), "猜想号");
+        var page = book.pages().getFirst();
+        var source = book.source(id, 1, "猜想簿手录", "");
+        var one = book.append(page.id(), new ConjectureBook.Counterexample(source, "树", "已核", "无公共边", "复验甲"));
+        var two = book.append(page.id(), new ConjectureBook.Experiment(source, "树", 2, "枚举", "版本甲", "两例"));
+        String accept = review(id, c, one.id().toString(), "采纳");
+        String other = review(id, c, two.id().toString(), "采纳");
+        assertTrue(save(id, 1, accept).contains("人工复核已记录"));
+        var recorded = book.pages();
+        assertTrue(save(id, 1, accept).contains("人工复核已记录"));
+        assertEquals(recorded, book.pages());
+
+        String reopen = review(id, c, one.id().toString(), "重查");
+        assertTrue(save(id, 1, reopen).contains("待重查"));
+        var before = book.pages();
+        String stale = save(id, 1, accept);
+        assertTrue(stale.contains("未保存") && stale.contains("重新打开"), stale);
+        assertEquals(before, book.pages());
+        assertTrue(excerpt(id, 1).contains("反例共 1 项，待复核 0 项，人工采纳 0 项"));
+        assertTrue(save(id, 1, other).contains("人工复核已记录"));
+        assertTrue(excerpt(id, 1).contains("有限实验共 1 项，待复核 0 项，人工采纳 1 项"));
+        assertTrue(save(id, 1, review(id, c, one.id().toString(), "采纳")).contains("人工复核已记录"));
+        var after = book.pages();
+        assertTrue(save(id, 1, reopen).contains("未保存"));
+        assertEquals(after, book.pages());
     }
 
     @Test void counterexampleReopensAndRevisionStartsCleanWithoutChangingPaper() throws Exception {

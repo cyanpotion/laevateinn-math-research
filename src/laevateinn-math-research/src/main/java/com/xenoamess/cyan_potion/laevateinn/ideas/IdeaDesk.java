@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.ideas;
 
 import com.xenoamess.cyan_potion.laevateinn.conjecture.ConjectureBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -55,7 +56,8 @@ public final class IdeaDesk {
             原文定位=
             覆盖关系=
             前作结论=
-            # 复核时填证据号、决定和理由。决定可填采纳、否决或重查。
+            # 复核时填证据号、决定和理由。决定可填采纳、否决或重查。请保留复核签。
+            复核签=%s
             证据号=
             决定=
             理由=
@@ -66,6 +68,12 @@ public final class IdeaDesk {
             # 状态筛选可填无证据、待复核、已否决、有限实验、纸面证明、反例或前作。只看本版手录。
             状态筛选=
             检索页=
+            # 操作改为放入思维池，填猜想号并另写以下两项。只存待评琉璃卡，不开题。
+            # 题名、问题和本版来源标记会进入抽题历史，后续经你确认可随抽题请求发送。
+            # 不复制猜想簿内容。确认转入填是。用题卡来源作检索关键词可找回本版猜想。
+            选题标题=
+            研究问题=
+            确认转入=
             # 猜想号与证据号可填完整编号或唯一的前八位。最近的记录如下。
             """;
     static final Pattern PRIVATE = Pattern.compile(
@@ -167,8 +175,9 @@ public final class IdeaDesk {
         if (paperId == null || paperId.isBlank() || edition < 1) return MISSING;
         try {
             var desk = new IdeaDesk(notebook, paperId, edition, profile);
-            var text = new StringBuilder(FORM.formatted(desk.ticket));
-            for (Page page : desk.pages().stream().limit(PAGE_SIZE).toList()) {
+            var pages = desk.pages();
+            var text = new StringBuilder(FORM.formatted(desk.ticket, IdeaReviews.stamp(desk.ticket, pages, desk.source)));
+            for (Page page : pages.stream().limit(PAGE_SIZE).toList()) {
                 text.append("# ").append(code(page.id())).append("  ").append(brief(page.statement().precise(), 24)).append('\n');
             }
             return text.toString();
@@ -188,7 +197,10 @@ public final class IdeaDesk {
                     && notebook.store().open(paperId).versions().size() != edition) {
                 return "历史版本仅供回顾，请切换到最新版后再记录。";
             }
-            return desk.apply(request);
+            if (request.get("操作").equals("复核")) {
+                return IdeaReviews.locked(profile, () -> desk.apply(request, notebook.topics()));
+            }
+            return desk.apply(request, notebook.topics());
         } catch (IdeaForm.Invalid invalid) {
             return invalid.getMessage();
         } catch (IOException unavailable) {
@@ -227,10 +239,10 @@ public final class IdeaDesk {
         return out.toString();
     }
 
-    private static boolean contains(Page page, String keyword) {
+    private boolean contains(Page page, String keyword) {
         if (keyword.isEmpty()) return true;
         var s = page.statement();
-        for (var text : List.of(page.id().toString(), s.precise(), s.conditions(), s.motivation(),
+        for (var text : List.of(page.id().toString(), topicOrigin(page), s.precise(), s.conditions(), s.motivation(),
                 s.openQuestion(), page.relationship())) {
             if (!PRIVATE.matcher(text).find() && text.toLowerCase(Locale.ROOT).contains(keyword)) return true;
         }
@@ -366,7 +378,38 @@ public final class IdeaDesk {
         return out.toString();
     }
 
-    private String apply(IdeaForm form) throws IOException {
+    // Topic history is previewed for future draws. Never copy a paper ID, conjecture UUID,
+    // statement, evidence or review text into that history. Resolve the tag only within this edition.
+    private String topicOrigin(Page page) {
+        UUID tag = UUID.nameUUIDFromBytes(("topic/" + ticket + "/" + page.id()).getBytes(UTF_8));
+        return "猜想簿 · 第 " + source.edition() + " 版 · " + tag.toString().substring(0, 18);
+    }
+
+    private String transfer(Page page, IdeaForm form, TopicPool topics) throws IOException {
+        String title = form.get("选题标题");
+        String question = form.get("研究问题");
+        String origin = topicOrigin(page);
+        try {
+            // Use the pool's atomic duplicate and freeze checks, including aliases and trash.
+            topics.add(title, question, origin);
+        } catch (IllegalArgumentException invalid) {
+            return "未新增题目。请填写有实际内容的选题标题和研究问题。";
+        } catch (IllegalStateException duplicate) {
+            for (var card : topics.cards()) {
+                if (card.manual() && origin.equals(card.source()) && title.equals(card.title())
+                        && question.equals(card.question())) {
+                    String status = card.trashed() ? "原卡在垃圾桶，可在思维池按 Tab 后恢复。"
+                            : card.started() ? "原卡已开题，可从思维池回到论文。" : "请在思维池查看原卡。";
+                    return "此题已转入，未新增题目。" + status + "\n来源  " + origin;
+                }
+            }
+            return "未新增题目。请检查思维池、垃圾桶和已冻结题目的题名与问题。原卡与来源未更改。";
+        }
+        return "已将手录选题放入思维池，X 琉璃卡待评，未开题。请另查前作与重合风险。\n来源  " + origin
+                + "\n在本版猜想簿按来源检索可找回原猜想。";
+    }
+
+    private String apply(IdeaForm form, TopicPool topics) throws IOException {
         String operation = form.get("操作");
         var entries = pages();
         Page page = null;
@@ -399,6 +442,7 @@ public final class IdeaDesk {
             return "手录猜想已保存，只关联第 " + source.edition() + " 版。\n" + describe(entry, 1);
         }
         if (page == null) return "请先填写本版猜想号。";
+        if (operation.equals("放入思维池")) return transfer(page, form, topics);
         if (operation.equals("回顾")) {
             int section = form.get("回顾页").isEmpty() ? 1 : Integer.parseInt(form.get("回顾页"));
             return "本版回顾  ·  有限实验不能证明一般结论。\n" + describe(page, section);
@@ -426,7 +470,11 @@ public final class IdeaDesk {
                 default -> null;
             };
             if (decision == null) return "请在决定栏填入采纳、否决或重查。";
-            change = new Review(candidates.getFirst().id(), decision, "玩家", form.get("理由"));
+            var review = new Review(candidates.getFirst().id(), decision, "玩家", form.get("理由"));
+            if (!IdeaReviews.allows(form.get("复核签"), ticket, entries, source, review)) {
+                return "未保存。证据或复核记录已有变化，请重新打开猜想簿核对最新决定。";
+            }
+            change = review;
         }
         book.append(page.id(), change);
         return (change instanceof Review ? "人工复核已记录。" : "手录证据已保存。")

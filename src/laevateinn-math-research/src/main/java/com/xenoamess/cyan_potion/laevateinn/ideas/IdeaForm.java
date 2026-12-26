@@ -39,14 +39,15 @@ record IdeaForm(Map<String, String> fields) {
             case "前作" -> List.of("猜想号", "原作者", "文献", "出处版本", "原文定位", "覆盖关系", "前作结论");
             case "反例" -> List.of("猜想号", "对象", "假设核对", "违反结论", "复验");
             case "实验" -> List.of("猜想号", "范围", "检查数", "枚举或种子", "程序", "输出");
-            case "复核" -> List.of("猜想号", "证据号", "决定", "理由");
+            case "复核" -> List.of("猜想号", "证据号", "决定", "理由", "复核签");
             case "回顾" -> List.of("猜想号");
+            case "放入思维池" -> List.of("猜想号", "选题标题", "研究问题", "确认转入");
             case "检索" -> List.<String>of();
-            default -> throw new Invalid("请在操作栏选择猜想、证明、反例、实验、前作、复核、回顾或检索。");
+            default -> throw new Invalid("请在操作栏选择猜想、证明、反例、实验、前作、复核、回顾、检索或放入思维池。");
         };
         for (var key : required) if (form.get(key).isEmpty()) throw new Invalid("请补全「" + key + "」。");
         for (var key : values.keySet()) {
-            if (required.contains(key) || key.equals("操作")) continue;
+            if (required.contains(key) || key.equals("操作") || key.equals("复核签")) continue;
             if (op.equals("检索") && Set.of("关键词", "猜想号", "状态筛选").contains(key)) continue;
             if ((op.equals("回顾") && key.equals("回顾页")) || (op.equals("检索") && key.equals("检索页"))) {
                 if (!form.get(key).matches("[1-9][0-9]{0,6}")) throw new Invalid(key + "请填写正整数。");
@@ -55,6 +56,9 @@ record IdeaForm(Map<String, String> fields) {
             if (!op.equals("猜想") || !Set.of("动机", "卡点").contains(key)) {
                 throw new Invalid("一次只填一组，请清空本次操作以外的字段。");
             }
+        }
+        if (op.equals("放入思维池") && !form.get("确认转入").equals("是")) {
+            throw new Invalid("只有确认转入填「是」才会新增待评题目。");
         }
         if (op.equals("实验") && !form.get("检查数").matches("[1-9][0-9]{0,17}")) {
             throw new Invalid("检查数请填写实际检查的对象个数，限 18 位以内的正整数。");
