@@ -99,6 +99,49 @@ class ReferenceAuditTest {
         }
     }
 
+    @Test void duplicateSessionSpellingCannotMoveTheWorkflowBeyondStepSix() {
+        for (var alias : List.of("Coordinator", "ｃｏｏｒｄｉｎａｔｏｒ", "coor dinator", "coor\u2028dinator")) {
+            var disguised = new Table(CURRENT, alias, blind.tableSha256(), blind.started(), blind.submitted(),
+                    true, findings(), ZERO, List.of());
+            var result = verify(inventory, initial, disguised, comparison, LOCAL);
+            assertEquals(Verdict.PENDING, result.verdict());
+            assertTrue(result.receipts().stream().noneMatch(r -> r.check() == Check.BLIND));
+            assertEquals(0, result.rates().get(Metric.MATHEMATICS).passed());
+            var report = new StepReport(CURRENT.revision(), "已完成全部核验", StepReport.Meaning.COMPLETE,
+                    "已完成全部核验", result.gaps(), result.receipts());
+            var run = ResearchRun.start(CURRENT.paperId(), 6).dispatch(CURRENT.revision(), "rules");
+            assertEquals(6, run.finish(run.pending().id(), report).step());
+        }
+    }
+
+    @Test void reopeningADifferentSessionForTheSameReviewerDoesNotEstablishIndependence() {
+        var first = new Table(CURRENT, initial.session(), initial.tableSha256(), initial.started(), initial.submitted(),
+                false, findings(), ZERO, List.of(), "reviewer-5");
+        for (String reviewer : List.of("reviewer-5", "REVIEWER-５", "\u200B")) {
+            var second = new Table(CURRENT, blind.session(), blind.tableSha256(), blind.started(), blind.submitted(),
+                    true, findings(), ZERO, List.of(), reviewer);
+            var result = verify(inventory, first, second, comparison, LOCAL);
+            assertFalse(result.passed());
+            assertTrue(result.receipts().stream().noneMatch(r -> r.check() == Check.BLIND || r.check() == Check.ALIGNED));
+            assertFalse(result.gaps().toString().contains(reviewer));
+        }
+        var independent = new Table(CURRENT, blind.session(), blind.tableSha256(), blind.started(), blind.submitted(),
+                true, findings(), ZERO, List.of(), "reviewer-6");
+        assertTrue(verify(inventory, first, independent, comparison, LOCAL).passed());
+    }
+
+    @Test void sealedReviewTablesCannotDoubleAsLocalRepairAndCommitEvidence() {
+        for (var check : List.of(Check.COMMIT, Check.FINAL_FILES, Check.RECHECKED)) {
+            for (String hash : List.of(initial.tableSha256(), blind.tableSha256(), comparison.recordSha256())) {
+                var receipts = LOCAL.stream().map(r -> r.check() == check
+                        ? new Receipt(check, CURRENT.revision(), "local", "sha256:" + hash) : r).toList();
+                var result = verify(inventory, initial, blind, comparison, receipts);
+                assertEquals(Verdict.PENDING, result.verdict());
+                assertTrue(result.receipts().stream().noneMatch(r -> r.check() == check));
+            }
+        }
+    }
+
     @Test void refusesStaleRevisionsRoundsArtifactsAndPartialRechecksAfterRepair() {
         for (Freeze stale : List.of(new Freeze("paper", "prior", "round-2", CURRENT.manifestSha256()),
                 new Freeze("paper", "commit", "round-1", CURRENT.manifestSha256()),

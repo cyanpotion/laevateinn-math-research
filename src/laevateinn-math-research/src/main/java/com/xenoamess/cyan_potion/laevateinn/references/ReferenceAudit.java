@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.references;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
 
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -10,6 +11,7 @@ import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -87,10 +89,21 @@ public final class ReferenceAudit {
         @Override public String toString() { return label; }
     }
 
-    /** Session, visibility and timestamps are observed by the orchestrator, never self-declared. */
+    /**
+     * Session, visibility and timestamps are observed by the orchestrator, never self-declared.
+     * A reviewer who can open several sessions must retain one opaque reviewerId across those sessions.
+     * Do not use a person's name, account or an access credential.
+     */
     public record Table(Freeze freeze, String session, String tableSha256, Instant started, Instant submitted,
                         boolean blindReadOnly, Map<Cell, Finding> findings, Map<Fault, Set<String>> faults,
-                        List<String> pending) {
+                        List<String> pending, String reviewerId) {
+        /** Existing isolated-agent calls use the session as their one-to-one reviewer identifier. */
+        public Table(Freeze freeze, String session, String tableSha256, Instant started, Instant submitted,
+                     boolean blindReadOnly, Map<Cell, Finding> findings, Map<Fault, Set<String>> faults,
+                     List<String> pending) {
+            this(freeze, session, tableSha256, started, submitted, blindReadOnly, findings, faults, pending, session);
+        }
+
         public Table {
             findings = Map.copyOf(findings);
             var copy = new EnumMap<Fault, Set<String>>(Fault.class);
@@ -204,9 +217,11 @@ public final class ReferenceAudit {
         boolean first = accepts(initial, freeze, cells, summaries, "初核", gaps);
         boolean second = accepts(blind, freeze, cells, summaries, "盲核", gaps);
         boolean independent = first && second && blind.blindReadOnly
-                && !initial.session.equals(blind.session) && !initial.tableSha256.equals(blind.tableSha256)
+                && !sameIdentifier(initial.session, blind.session)
+                && !sameIdentifier(initial.reviewerId, blind.reviewerId)
+                && !initial.tableSha256.equals(blind.tableSha256)
                 && !blind.started.isBefore(initial.submitted);
-        if (!independent) gaps.add("需要初核交表后由独立只读会话完成同版全量盲核");
+        if (!independent) gaps.add("需要初核交表后由另一位复核人在独立只读会话完成同版全量盲核");
         boolean aligned = independent && comparison != null && freeze.equals(comparison.freeze)
                 && initial.tableSha256.equals(comparison.initialSha256)
                 && blind.tableSha256.equals(comparison.blindSha256)
@@ -280,12 +295,23 @@ public final class ReferenceAudit {
                 }
             }
         }
+        // The manifest itself can identify the frozen delivery. Review forms and arbitration records
+        // cannot substitute for a final file check, a verified commit or a downstream recheck.
+        var auditOutputs = new HashSet<>(summaries);
+        auditOutputs.remove(freeze.manifestSha256);
         if (localChecks == null) localChecks = List.of();
         for (Check check : List.of(Check.FINAL_FILES, Check.COMMIT, Check.RECHECKED)) {
             var matches = localChecks.stream().filter(r -> r.check() == check).toList();
-            if (matches.size() == 1 && matches.getFirst().revision().equals(freeze.revision)) {
-                receipts.add(matches.getFirst());
-            } else gaps.add("缺少唯一同版回执 · " + check.description());
+            if (matches.size() != 1 || !matches.getFirst().revision().equals(freeze.revision)) {
+                gaps.add("缺少唯一同版回执 · " + check.description());
+                continue;
+            }
+            var local = matches.getFirst();
+            String reference = local.location().strip().toLowerCase(Locale.ROOT);
+            if (reference.startsWith("sha256:")) reference = reference.substring(7).strip();
+            if (!present(local.source()) || !present(local.location()) || auditOutputs.contains(reference)) {
+                gaps.add("需提供核验表和裁定记录以外的本机证据 · " + check.description());
+            } else receipts.add(local);
         }
         Verdict verdict = failed ? Verdict.FAIL : gaps.isEmpty() ? Verdict.PASS : Verdict.PENDING;
         return new Result(verdict, rates, faults, List.copyOf(gaps), receipts);
@@ -335,7 +361,8 @@ public final class ReferenceAudit {
 
     private static boolean accepts(Table table, Freeze freeze, Set<Cell> cells, Set<String> summaries,
                                    String stage, Set<String> gaps) {
-        if (table == null || !freeze.equals(table.freeze) || !sessionId(table.session) || !digest(table.tableSha256)
+        if (table == null || !freeze.equals(table.freeze) || !sessionId(table.session)
+                || !sessionId(table.reviewerId) || !digest(table.tableSha256)
                 || table.tableSha256.equals(freeze.manifestSha256)
                 || table.started == null || table.submitted == null || table.submitted.isBefore(table.started)) {
             gaps.add(stage + " · 缺少同一冻结版本和轮次的有效核验表");
@@ -402,6 +429,14 @@ public final class ReferenceAudit {
 
     private static Receipt receipt(Check check, Freeze freeze, String session, String sha256) {
         return new Receipt(check, freeze.revision, session, "sha256:" + sha256);
+    }
+
+    private static boolean sameIdentifier(String first, String second) {
+        return identifier(first).equalsIgnoreCase(identifier(second));
+    }
+
+    private static String identifier(String value) {
+        return Normalizer.normalize(value, Normalizer.Form.NFKC).replaceAll("[\\p{Z}\\s]", "");
     }
 
     private static boolean sessionId(String value) {
