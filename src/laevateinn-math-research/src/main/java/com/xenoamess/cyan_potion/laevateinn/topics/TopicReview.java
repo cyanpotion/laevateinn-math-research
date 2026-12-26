@@ -43,7 +43,7 @@ final class TopicReview {
     private final Path interpreter;
 
     record Row(String key, String title, String question, String field, String source, String evidence,
-               String reason, String condition, String overlap, String previousId, String change,
+               String reason, String condition, String overlap, String previousId, String previousBatchId, String change,
                String decision, boolean frozen, String candidateLine, String reviewLine) {
     }
 
@@ -98,7 +98,8 @@ final class TopicReview {
         }
         review.addAll(List.of(confidence, freeze, decision, reason, condition, evidence));
         return new Row(key, title, question, field, source, evidence, reason, condition, overlap,
-                optional(item, "previousId"), optional(item, "change"), decision, frozen,
+                optional(item, "previousId"), item.has("previousBatchId") ? optional(item, "previousBatchId") : null,
+                optional(item, "change"), decision, frozen,
                 line(List.of(key, title, source)), line(review));
     }
 
