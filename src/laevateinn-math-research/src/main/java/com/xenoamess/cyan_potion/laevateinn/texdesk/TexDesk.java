@@ -1,0 +1,236 @@
+package com.xenoamess.cyan_potion.laevateinn.texdesk;
+
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Kind;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight.Report;
+
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/** Append-only, anonymous TeX attachments to a saved desk edition. Does not invoke a typesetter. */
+public final class TexDesk {
+    private static final int MAX_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_COPIES = 9999;
+    private static final Pattern NAME = Pattern.compile("r[0-9]{4}-[0-9a-f]{64}\\.tex");
+    private static final Pattern PRIVATE = Pattern.compile(
+            "(?i)\\\\author\\b(?!\\s*\\{\\s*(?:anonymous\\s*)?})"
+            + "|\\\\(?:email|address|affil|affiliation|institute|orcid|orcidlink|thanks|authornote)\\b"
+            + "|[a-z0-9._+-]@[a-z0-9.-]+\\.[a-z]{2,}|\\b\\d{4}-\\d{4}-\\d{4}-\\d{3}[0-9x]\\b"
+            + "|\\b(?:sk-[a-z0-9_-]{12}|gh[pousr]_|bearer\\s+\\S{8}|(?:api[ _-]?key|password|token)\\s*[:=])"
+            + "|-----BEGIN [A-Z0-9 _-]{0,64}PRIVATE KEY");
+    private static final String BOUNDARY = "手写源码独立保存。书架仍显示原笔记预览，未编译或更新 PDF。";
+    private static final String MISSING = "请先在研究桌保存一版英文草稿，再打开「TeX 原稿」。";
+    private static final String READ_ONLY = "当前稿仅供阅读。请在最新可编辑的英文草稿上保存手写源码。";
+    private static final String CHANGED = "稿件或手写源码已变化。请先复制当前编辑内容，再重新打开并核对。";
+    private static final String UNAVAILABLE = "无法核对所选存档或手写源码。请检查论文目录、存档摘要和文件权限。";
+
+    private TexDesk() { }
+
+    private record Snapshot(String base, Path directory, String folder, int count, String latest, String text) {
+        String marker() {
+            return "% 保留首行，在下方粘贴匿名英文 TeX。首行不写入文件。  " + digest(base + "\n" + latest);
+        }
+
+        String name(int index, String source) {
+            return String.format(Locale.ROOT, "r%04d-", index) + digest(base + "\n" + index + "\n" + source) + ".tex";
+        }
+
+        @Override public String toString() { return "TeX snapshot"; }
+    }
+
+    /**
+     * Read only the selected, one-based edition and its latest manual source, if any.
+     * @param notebook local research notebook
+     * @param paperId selected paper
+     * @param edition archived edition
+     * @param gameHome reserved by the desktop
+     * @param profile reserved by the desktop
+     * @return text for the research assistant without manuscript content or private paths
+     * @throws IOException if the selected snapshot is inconsistent
+     */
+    public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (edition < 1) return MISSING;
+        Snapshot snapshot;
+        try {
+            snapshot = load(notebook, paperId, edition);
+        } catch (IOException unavailable) {
+            return unavailable.getMessage();
+        }
+        if (snapshot.count == 0) {
+            return "英文原稿  ·  第 " + edition + " 版\n本版尚无手写 TeX。编辑时请保留首行，在下方替换整份源码。"
+                    + "\n只保存匿名英文稿。确认前请自行删除个人资料、路径和凭据。\n" + BOUNDARY;
+        }
+        return describe(edition, snapshot.count, snapshot.folder + snapshot.latest, TexPreflight.inspect(snapshot.text));
+    }
+
+    /**
+     * Build the native editor's private form. Never send its contents to automation or to a model.
+     * @param notebook local research notebook
+     * @param paperId selected paper
+     * @param edition archived edition
+     * @param gameHome reserved by the desktop
+     * @param profile reserved by the desktop
+     * @return a binding marker followed by the current manual copy or the selected note source
+     * @throws IOException if no usable edition is available
+     */
+    public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        Snapshot snapshot = load(notebook, paperId, edition);
+        return snapshot.marker() + "\n" + snapshot.text;
+    }
+
+    /**
+     * Append a versioned artifact through the local evidence store without replacing the paper or its PDF.
+     * @param notebook local research notebook
+     * @param paperId selected paper
+     * @param edition expected original edition
+     * @param gameHome reserved by the desktop
+     * @param profile reserved by the desktop
+     * @param form returned marker line and player-edited LaTeX
+     * @return local receipt or actionable preflight diagnostics
+     * @throws IOException if the paper could not be checked or archived
+     */
+    public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
+            throws IOException {
+        if (edition < 1) return MISSING;
+        if (form == null || form.length() > MAX_BYTES + 512) return "未保存。请提供不超过 2 MiB 的英文 TeX 源码。";
+        int newline = form.indexOf('\n');
+        if (newline < 0) return "未保存。请保留编辑框首行，在下一行粘贴源码。";
+        String source = form.substring(newline + 1);
+        if (source.isBlank() || source.getBytes(UTF_8).length > MAX_BYTES || !UTF_8.newEncoder().canEncode(source)
+                || source.chars().anyMatch(c -> Character.isISOControl(c) && c != '\n' && c != '\r' && c != '\t')) {
+            return "未保存。请提供不超过 2 MiB 的非空 UTF-8 文本并移除特殊控制字符。";
+        }
+        if (PRIVATE.matcher(source).find()) {
+            return "未保存。检测到可能的署名、联系方式或凭据。请先去除这些内容，另在身份卡中管理署名。";
+        }
+        Report check = TexPreflight.inspect(source);
+        if (check.issues().stream().anyMatch(TexDesk::blocking)) {
+            return "未保存。请先检查外部操作、越界路径或预检上限。\n" + diagnostics(check);
+        }
+        try {
+            Path root = notebook.store().open(paperId).directory();
+            Path local = root.resolve(".local");
+            if (!regular(local, true)) throw new IOException();
+            try (var channel = FileChannel.open(local.resolve("texdesk.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+                 var lock = channel.tryLock()) {
+                if (lock == null) return "另一个窗口正在保存本篇英文原稿，请稍后重试。";
+                Snapshot s = load(notebook, paperId, edition);
+                if (!s.directory.equals(root) || !s.marker().equals(form.substring(0, newline).stripTrailing())) {
+                    return "未保存。" + CHANGED;
+                }
+                if (notebook.kind(paperId) != Notebook.Kind.NOTES || notebook.run(paperId).isEmpty()
+                        || notebook.store().open(paperId).versions().size() != edition) return READ_ONLY;
+                if (s.text.equals(source)) return "内容没有变化，未新增手写稿。\n" + report(notebook, paperId, edition, gameHome, profile);
+                if (s.count >= MAX_COPIES) return "本版手写稿已达到上限，请另存新版笔记。";
+                String relative = s.folder + s.name(s.count + 1, source);
+                notebook.store().saveEvidence(paperId, relative, Optional.empty(), source.getBytes(UTF_8));
+                return "已记入本篇本地 Git。\n" + describe(edition, s.count + 1, relative, check);
+            }
+        } catch (OverlappingFileLockException busy) {
+            return "另一个窗口正在保存本篇英文原稿，请稍后重试。";
+        } catch (IOException | SecurityException failure) {
+            throw new IOException("未确认保存完成。请核对本篇 Git、磁盘上的手写稿和版本后再试。");
+        }
+    }
+
+    private static Snapshot load(Notebook notebook, String id, int edition) throws IOException {
+        if (edition < 1) throw new IOException(MISSING);
+        Notebook.Kind kind;
+        try {
+            kind = notebook.kind(id);
+        } catch (IOException | SecurityException failure) {
+            throw new IOException(UNAVAILABLE);
+        }
+        if (kind == Notebook.Kind.IMPORTED) throw new IOException("导入的 PDF 只供阅读，没有可编辑的 TeX 原稿。");
+        try {
+            var store = notebook.store();
+            var paper = store.open(id);
+            if (edition > paper.versions().size()) throw new IOException();
+            String original = store.readVersion(id, edition, MAX_BYTES);
+            String base = digest(id + "\n" + edition + "\n" + original);
+            String folder = String.format(Locale.ROOT, "research/texdesk/v%03d/", edition);
+            Path dir = paper.directory();
+            var initial = new Snapshot(base, dir, folder, 0, "", original);
+            for (Path part : Path.of(folder)) {
+                dir = dir.resolve(part);
+                if (Files.notExists(dir, NOFOLLOW_LINKS)) return initial;
+                if (!regular(dir, true)) throw new IOException();
+            }
+            try (var files = Files.list(dir)) {
+                var copies = files.limit(MAX_COPIES + 1L).sorted().toList();
+                if (copies.isEmpty()) return initial;
+                if (copies.size() > MAX_COPIES) throw new IOException();
+                int count = 0;
+                for (Path copy : copies) {
+                    String name = copy.getFileName().toString();
+                    if (!NAME.matcher(name).matches() || Integer.parseInt(name.substring(1, 5)) != ++count) {
+                        throw new IOException();
+                    }
+                }
+                Path file = copies.getLast();
+                if (!regular(file, false) || Files.size(file) > MAX_BYTES) throw new IOException();
+                String latest = file.getFileName().toString();
+                String text = UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(
+                        store.readEvidence(id, folder + latest).orElseThrow(IOException::new))).toString();
+                if (!latest.equals(initial.name(count, text))) throw new IOException();
+                return new Snapshot(base, paper.directory(), folder, count, latest, text);
+            }
+        } catch (IOException | java.io.UncheckedIOException | SecurityException failure) {
+            throw new IOException(UNAVAILABLE);
+        }
+    }
+
+    private static boolean regular(Path path, boolean directory) throws IOException {
+        var a = Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS);
+        return (directory ? a.isDirectory() : a.isRegularFile()) && !a.isOther()
+                && !a.isSymbolicLink() && path.toRealPath().equals(path);
+    }
+
+    private static String describe(int edition, int count, String file, Report check) {
+        return "英文原稿  ·  笔记第 " + edition + " 版  ·  第 " + count + " 份手写稿\n"
+                + "在「打开目录」中查找\n" + file + "\n" + BOUNDARY + "\n" + diagnostics(check);
+    }
+
+    private static boolean blocking(TexPreflight.Issue i) {
+        return i.kind() == Kind.EXTERNAL_ACTION || i.kind() == Kind.INVALID_PATH || i.kind() == Kind.LIMIT;
+    }
+
+    private static String diagnostics(Report check) {
+        var text = new StringBuilder("预检只查看这一份源码。未展开宏或核对书目，无法保证执行安全。");
+        if (check.issues().isEmpty()) return text.append("\n暂未发现可定位的问题。").toString();
+        text.append("\n需核对 ").append(check.issues().size()).append(" 处。");
+        for (var issue : check.issues().stream()
+                .sorted(Comparator.comparing(TexDesk::blocking).reversed()).limit(10).toList()) {
+            text.append("\n第 ").append(issue.line()).append(" 行  ").append(issue.message());
+        }
+        if (check.issues().size() > 10) text.append("\n本页仅列前 10 处。");
+        return text.toString();
+    }
+
+    private static String digest(String text) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(UTF_8)));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new AssertionError(unavailable);
+        }
+    }
+}
