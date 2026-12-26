@@ -20,6 +20,13 @@ final class RuleMarkdown {
     private static final Pattern DEFINITION = Pattern.compile(
             "^ {0,3}\\[([^\\[\\]]{1,999})]:[ \\t]*(?:<([^<>]+)>|(\\S++))(?:[ \\t]+(?:\".*\"|'.*'|\\(.*\\)))?[ \\t]*$");
     private static final Pattern FORMAT = Pattern.compile("\\p{Cf}");
+    // Public policies discuss keys and authentication. Reject assignments with values,
+    // including settings pasted in code fences, without rejecting those terms in prose.
+    private static final Pattern CREDENTIAL_ASSIGNMENT = Pattern.compile(
+            "(?i)(?:(?:(?:api|private)[_ -]?key|(?:access|refresh|auth|id|bearer)[_ -]?token|client[_ -]?secret|"
+                    + "password|passwd|口令|密钥|令牌|密码|凭据|(?<![a-z0-9])(?:secret|token))"
+                    + "[\"'`]?\\h*+[:=]\\h*+[\"'`]?|authorization[\"'`]?\\h*+[:=]\\h*+[\"'`]?(?:bearer|basic)\\h++)"
+                    + "[^\\s\"',;}]");
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)@|[a-z]:[/\\\\]|\\\\\\\\|/(?:home|users|root|mnt|var|tmp)/|~/|"
                     + "身份|姓名|署名|致谢|账号|帐号|口令|密钥|凭据|密码|长期授权|投稿记录|投稿号|通讯作者|"
@@ -122,6 +129,12 @@ final class RuleMarkdown {
         String section = source.substring(start, end).strip();
         require(section.contains("\n"), file + " 章节为空，请补全必读内容。");
         return section;
+    }
+
+    static void checkPublic(String text) throws IOException {
+        String visible = FORMAT.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).replaceAll("")
+                .replace("\\_", "_");
+        require(!CREDENTIAL_ASSIGNMENT.matcher(visible).find(), "公共规范含疑似凭据赋值，请清除后重新加载。");
     }
 
     /** Consent applies to exact lines, never to matching filenames, regexes or future edits. */

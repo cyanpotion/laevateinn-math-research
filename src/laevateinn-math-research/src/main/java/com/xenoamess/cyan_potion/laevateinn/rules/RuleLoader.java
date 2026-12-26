@@ -286,6 +286,7 @@ public final class RuleLoader {
                 body = body.replaceAll("(?im)^.*\\]\\([^\\n)]*REFERENCE_AUDIT_PROMPT\\.md#.*$", "");
             }
             require(!body.isBlank(), path + " 缺少有效内容");
+            if (approvals == null) RuleMarkdown.checkPublic(body);
             documents.put(reference, body);
             // The package index links to every task, optional releases and an identity template.
             if (!path.endsWith(".md") || path.equals("README.md")) {

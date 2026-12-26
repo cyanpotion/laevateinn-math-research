@@ -8,12 +8,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /** Only the roster and ChatGptAuth registration metadata belong on disk. */
 final class AccountStore {
@@ -22,14 +24,20 @@ final class AccountStore {
     private static final String DIRECTORY = "accounts";
     private static final String INDEX = "roster.json";
     private static final int MAX_ROSTER = 16 * 1024 * 1024;
+    private static final Pattern PRIVATE_ALIAS = Pattern.compile(
+            "(?i)[\\p{L}\\p{N}._%+-]@[\\p{L}\\p{N}-]+\\.[\\p{L}\\p{N}-]+"
+                    + "|(?<![a-z0-9_])(?:bearer\\h+[a-z0-9._~+/=-]+|sk-[a-z0-9_-]{12,})"
+                    + "|(?:password|passwd|api[ _-]?key|access[ _-]?token|密码|令牌|密钥)\\h*[:=]\\h*\\S");
 
     // Mirrors ChatGptAuth's on-disk registration. All workspaces on this host use the same host ID.
     private record Binding(String host, String client, String subjectHash) {}
     private record Roster(String host, List<Entry> entries) {}
-    // Rosters created before this field existed acquire the registration's hash on the next login.
-    record Entry(UUID id, String alias, String client, String subjectHash, long verifiedAt, boolean limited) {
-        Entry withLimit(boolean value) {
-            return new Entry(id, alias, client, subjectHash, verifiedAt, value);
+    // Older rosters have a null lastStop. Keep the marker across resume so an in-flight
+    // token refresh in a different window can detect a pause followed by a resume.
+    record Entry(UUID id, String alias, String client, String subjectHash, long verifiedAt, boolean limited,
+                 UUID lastStop) {
+        Entry withLimit(boolean value, UUID stop) {
+            return new Entry(id, alias, client, subjectHash, verifiedAt, value, stop);
         }
     }
 
@@ -50,7 +58,7 @@ final class AccountStore {
                 if (first.client() != null) {
                     var id = UUID.randomUUID();
                     register(id, first);
-                    initial = List.of(new Entry(id, "已有 ChatGPT 账号", first.client(), first.subjectHash(), 0, false));
+                    initial = List.of(new Entry(id, "已有 ChatGPT 账号", first.client(), first.subjectHash(), 0, false, null));
                 }
                 return JSON.writeValueAsBytes(new Roster(first.host(), initial));
             });
@@ -95,7 +103,7 @@ final class AccountStore {
     }
 
     UUID add(String alias) throws IOException {
-        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false);
+        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false, null);
         var updated = new ArrayList<>(entries);
         updated.add(entry);
         ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
@@ -114,11 +122,16 @@ final class AccountStore {
 
     void rename(UUID id, String alias) throws IOException {
         Entry e = entry(id);
-        replace(new Entry(id, checkedAlias(alias, id), e.client(), e.subjectHash(), e.verifiedAt(), e.limited()));
+        replace(new Entry(id, checkedAlias(alias, id), e.client(), e.subjectHash(), e.verifiedAt(), e.limited(), e.lastStop()));
     }
 
     private String checkedAlias(String value, UUID except) {
         String alias = value == null ? "" : value.strip();
+        // Check only newly entered aliases. A player must still be able to rename an old entry.
+        String visible = Normalizer.normalize(alias, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "");
+        if (PRIVATE_ALIAS.matcher(visible).find()) {
+            throw new IllegalArgumentException("账号别名请勿填写邮箱、密码或令牌。");
+        }
         if (alias.isEmpty() || alias.chars().anyMatch(Character::isISOControl)
                 || entries.stream().anyMatch(e -> !e.id().equals(except) && e.alias().equalsIgnoreCase(alias))) {
             throw new IllegalArgumentException("请使用非空且不重复的单行账号别名。");
@@ -140,36 +153,42 @@ final class AccountStore {
         if (binding.client() == null) {
             throw new IOException("请使用独立的 ChatGPT 注册。");
         }
-        replace(new Entry(id, e.alias(), binding.client(), binding.subjectHash(), System.currentTimeMillis(), e.limited()));
+        replace(new Entry(id, e.alias(), binding.client(), binding.subjectHash(), System.currentTimeMillis(),
+                e.limited(), e.lastStop()));
     }
 
     void limit(UUID id, boolean value) throws IOException {
         Entry e = entry(id);
         if (!value) {
-            replace(e.withLimit(false));
+            replace(e.withLimit(false, e.lastStop()));
             return;
         }
         // A late usage stop must survive another window's edits, without reverting those edits.
+        UUID stop = UUID.randomUUID();
         ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
             Roster roster = decode(current);
             Entry owner = matching(roster, e);
             var updated = new ArrayList<>(roster.entries());
-            updated.set(updated.indexOf(owner), owner.withLimit(true));
+            updated.set(updated.indexOf(owner), owner.withLimit(true, stop));
             return JSON.writeValueAsBytes(new Roster(host, updated));
         });
-        observeStop(e);
+        observeStop(e, stop);
     }
 
     boolean pausedOnDisk(UUID id) throws IOException {
         Entry e = entry(id);
-        if (!matching(decode(read()), e).limited()) return false;
-        observeStop(e);
+        Entry current = matching(decode(read()), e);
+        if (!current.limited()) {
+            if (!Objects.equals(current.lastStop(), e.lastStop())) throw changed();
+            return false;
+        }
+        observeStop(e, current.lastStop());
         return true;
     }
 
-    private void observeStop(Entry entry) {
+    private void observeStop(Entry entry, UUID stop) {
         var updated = new ArrayList<>(entries);
-        updated.set(entries.indexOf(entry), entry.withLimit(true));
+        updated.set(entries.indexOf(entry), entry.withLimit(true, stop));
         entries = List.copyOf(updated);
     }
 

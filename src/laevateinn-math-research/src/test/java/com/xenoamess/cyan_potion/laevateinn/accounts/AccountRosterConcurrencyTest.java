@@ -56,6 +56,63 @@ class AccountRosterConcurrencyTest {
         assertEquals("synthetic-" + a, settings.accessToken(a));
     }
 
+    @Test void lateStopFromAnAlreadyPausedWindowStillRepausesTheResumedRegistration() throws Exception {
+        var running = SyntheticAccounts.open(home);
+        var a = running.add("个人研究");
+        running.login(a);
+        running.select(a);
+        var other = SyntheticAccounts.open(home);
+        other.markUsageLimited(a);
+        assertThrows(IOException.class, () -> running.accessToken(a));
+        running.resumeAfterUsageCheck(a);
+
+        // A second in-flight request reports a stop after the player's earlier check.
+        other.markUsageLimited(a);
+        assertThrows(IOException.class, () -> running.accessToken(a));
+        assertTrue(SyntheticAccounts.open(home).profiles().getFirst().usageLimited());
+    }
+
+    @Test void stopDeliveredToCancelledWorkerPersistsOnlyForTheOriginalRegistration() throws Exception {
+        var running = SyntheticAccounts.open(home);
+        var a = running.add("个人研究");
+        var b = running.add("实验室");
+        running.login(a);
+        running.login(b);
+        running.select(b);
+
+        boolean interrupted;
+        Thread.currentThread().interrupt();
+        try {
+            assertTrue(running.markUsageLimited(a));
+        } finally {
+            interrupted = Thread.interrupted();
+        }
+        assertTrue(interrupted);
+        assertEquals("synthetic-" + b, running.accessToken(b));
+        var reopened = SyntheticAccounts.open(home);
+        assertEquals(List.of(a), reopened.profiles().stream().filter(ChatGptAccounts.Profile::usageLimited)
+                .map(ChatGptAccounts.Profile::id).toList());
+        reopened.login(a);
+        reopened.select(a);
+        assertThrows(IOException.class, () -> reopened.accessToken(a));
+        reopened.resumeAfterUsageCheck(a);
+        assertEquals("synthetic-" + a, reopened.accessToken(a));
+    }
+
+    @Test void confirmationForAnOlderStopCannotClearANewerStop() throws Exception {
+        var running = SyntheticAccounts.open(home);
+        var a = running.add("个人研究");
+        running.login(a);
+        running.select(a);
+        var other = SyntheticAccounts.open(home);
+        running.markUsageLimited(a);
+        other.markUsageLimited(a);
+
+        assertThrows(IOException.class, () -> running.resumeAfterUsageCheck(a));
+        assertThrows(IOException.class, () -> running.accessToken(a));
+        assertTrue(SyntheticAccounts.open(home).profiles().getFirst().usageLimited());
+    }
+
     @Test void staleRenameCannotClearAnotherWindowsPause() throws Exception {
         var current = SyntheticAccounts.open(home);
         var a = current.add("个人研究");

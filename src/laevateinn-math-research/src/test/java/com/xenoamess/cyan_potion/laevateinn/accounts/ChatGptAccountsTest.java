@@ -101,6 +101,46 @@ class ChatGptAccountsTest {
     }
 
     @Test
+    void sensitiveAliasIsRejectedBeforeEitherRegistrationOrRenameWritesToDisk() throws IOException {
+        var accounts = open();
+        UUID id = accounts.add("Lævateinn · 自用🔵");
+        Path root = directory.resolve("accounts");
+        Path roster = root.resolve("roster.json");
+        byte[] original = Files.readAllBytes(roster);
+        for (String privateValue : List.of("lab+test@example.test", "同事 <研究员＠example.test>",
+                "Authorization: bEaReR mock-token", "sk-proj-" + "sample".repeat(5),
+                "Ｂｅａｒｅｒ\u00a0mock.token", "s\u200bk-" + "test".repeat(6), "密码＝示例")) {
+            var create = assertThrows(IllegalArgumentException.class, () -> accounts.add(privateValue));
+            var rename = assertThrows(IllegalArgumentException.class, () -> accounts.rename(id, privateValue));
+            assertFalse(create.getMessage().contains(privateValue));
+            assertFalse(rename.getMessage().contains(privateValue));
+            assertArrayEquals(original, Files.readAllBytes(roster));
+        }
+        try (var entries = Files.list(root)) {
+            assertEquals(List.of(id.toString()), entries.filter(Files::isDirectory)
+                    .map(p -> p.getFileName().toString()).toList());
+        }
+        accounts.rename(id, "task-research-group");
+        accounts.add("sk-lab");
+        assertEquals(List.of("task-research-group", "sk-lab"), open().profiles().stream()
+                .map(ChatGptAccounts.Profile::alias).toList());
+    }
+
+    @Test
+    void legacySensitiveAliasCanBeCorrectedWithoutChangingTheRegistration() throws IOException {
+        var id = open().add("temporary");
+        Path roster = directory.resolve("accounts/roster.json");
+        var old = JSON.readTree(Files.readAllBytes(roster));
+        ((ObjectNode) old.path("entries").get(0)).put("alias", "sample@example.test");
+        Files.write(roster, JSON.writeValueAsBytes(old));
+        open().rename(id, "研究组");
+        assertFalse(Files.readString(roster).contains("sample@example.test"));
+        var profile = open().profiles().getFirst();
+        assertEquals(id, profile.id());
+        assertEquals("研究组", profile.alias());
+    }
+
+    @Test
     void registrationDirectoriesShareHostButKeepTheirClientsSeparate() throws Exception {
         var accounts = open();
         UUID one = accounts.add("个人研究");
@@ -205,6 +245,32 @@ class ChatGptAccountsTest {
         assertTrue(accounts.logout(one));
         assertTrue(accounts.profiles().stream().noneMatch(ChatGptAccounts.Profile::selected));
         assertThrows(IOException.class, () -> accounts.accessToken(two));
+    }
+
+    @Test
+    void aTokenRefreshCannotOutliveAPauseAndResumeInAnotherWindow() throws Exception {
+        var running = open();
+        UUID id = running.add("A");
+        running.login(id);
+        running.select(id);
+        var session = sessions.get(id);
+        var other = SyntheticAccounts.open(directory);
+        other.login(id);
+        other.select(id);
+        session.refreshing = new CountDownLatch(1);
+        session.proceed = new CountDownLatch(1);
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var token = threads.submit(() -> running.accessToken(id));
+            try {
+                session.refreshing.await();
+                other.markUsageLimited(id);
+                other.resumeAfterUsageCheck(id);
+            } finally {
+                session.proceed.countDown();
+            }
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, token::get).getCause());
+        }
+        assertEquals("synthetic-" + id, other.accessToken(id));
     }
 
     @Test

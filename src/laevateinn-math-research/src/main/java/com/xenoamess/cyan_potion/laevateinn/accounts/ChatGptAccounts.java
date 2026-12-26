@@ -242,9 +242,15 @@ public final class ChatGptAccounts {
         Slot slot = slot(id);
         boolean first = !slot.limited;
         slot.limited = true; // Stop dispatch even if the disk is unavailable.
-        if (!store.entry(id).limited()) {
-            slot.revision++;
+        // A different window may already have resumed the registration since the previous stop.
+        slot.revision++;
+        // A cancelled worker can still receive a confirmed stop. Avoid interrupting the
+        // roster lock before it opens and preserve cancellation for the caller.
+        boolean interrupted = Thread.interrupted();
+        try {
             store.limit(id, true);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
         return first;
     }

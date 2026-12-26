@@ -80,6 +80,32 @@ class RuleIsolationTest {
         assertThrows(IOException.class, () -> loader.snapshot(6, COORDINATOR));
     }
 
+    @Test void publicRuleUpdatesCannotExposeCredentialAssignmentsToEitherRole() throws IOException {
+        Path library = audit("自动修订并复核至通过", "仅核验");
+        var memory = library.resolve("MEMORY.md");
+        Files.writeString(library.resolve("AGENTS.md"), "Shared rule\n[policy](MEMORY.md)");
+        var loader = new RuleLoader(library);
+        String ordinary = "Never upload an API key, secret, password or access token. 不得归档访问令牌、口令或密钥。";
+        Files.writeString(memory, ordinary);
+        var initial = loader.snapshot(6, COORDINATOR);
+        assertTrue(initial.text().contains(ordinary));
+        for (String setting : List.of("api_key=SYNTHETIC_MARKER", "OPENAI_API_KEY = SYNTHETIC_MARKER",
+                "ａｐｉ＿ｋｅｙ＝SYNTHETIC_MARKER", "api\u200b\\_key: SYNTHETIC_MARKER",
+                "Authorization: Bearer SYNTHETIC_MARKER", "{\"refresh_token\":\"SYNTHETIC_MARKER\"}",
+                "client-secret='SYNTHETIC_MARKER'", "`api_key`=`SYNTHETIC_MARKER`",
+                "ZENODO_TOKEN=SYNTHETIC_MARKER", "密码：SYNTHETIC_MARKER", "访问令牌=SYNTHETIC_MARKER")) {
+            Files.writeString(memory, ordinary + "\n" + setting);
+            for (var role : RuleLoader.Role.values()) {
+                var rejected = assertThrows(IOException.class, () -> loader.snapshot(6, role));
+                assertTrue(rejected.getMessage().contains("凭据"));
+                assertFalse(rejected.toString().contains("SYNTHETIC_MARKER"));
+                assertNull(rejected.getCause());
+            }
+        }
+        Files.writeString(memory, ordinary);
+        assertEquals(initial, loader.snapshot(6, COORDINATOR));
+    }
+
     @Test void rejectReversedStandardRoles() throws IOException {
         var loader = new RuleLoader(audit("仅核验", "自动修订并复核至通过"));
         assertThrows(IOException.class, () -> loader.snapshot(6, INDEPENDENT));
