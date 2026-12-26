@@ -4,13 +4,11 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.NoSuchFileException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
@@ -173,21 +171,30 @@ public final class KnowledgeIndex {
                     index.unavailable.put(paper, "本次检索的结论清单已达读取上限");
                     continue;
                 }
-                var directory = store.open(paper).directory();
-                byte[] data;
-                try {
-                    // A hard link to private notes is still a regular file under NOFOLLOW_LINKS.
-                    data = RecoveryFiles.read(directory.resolve(PATH), Math.min(MAX_MANIFEST_BYTES, remaining));
-                } catch (NoSuchFileException absent) {
+                var registered = store.open(paper);
+                // A failed Git commit leaves the candidate at PATH. PaperStore selects the published
+                // record (or its absence) and enforces single-link checks and the remaining byte budget.
+                var evidence = store.readEvidence(paper, PATH, Math.min(MAX_MANIFEST_BYTES, remaining));
+                if (evidence.isEmpty()) {
                     index.unavailable.put(paper, "未登记结论清单");
                     continue;
                 }
+                byte[] data = evidence.get();
                 remaining -= data.length;
                 Manuscript manifest = JSON.readValue(data, Manuscript.class);
                 if (manifest == null || !paper.equals(manifest.paperId)
-                        || manifest.edition != store.open(paper).versions().size()
-                        || !manifest.sourceSha256.equals(digest(store.readVersion(paper, manifest.edition, MAX_SOURCE_BYTES)
-                        .getBytes(StandardCharsets.UTF_8)))) {
+                        || manifest.edition != registered.versions().size()) {
+                    index.unavailable.put(paper, "稿件与清单版本不一致");
+                    continue;
+                }
+                String source = store.readVersion(paper, manifest.edition, MAX_SOURCE_BYTES);
+                // Every PDF import shares a dummy main.tex. Its digest cannot identify the actual paper.
+                if (source.startsWith("% Read-only PDF import.")) {
+                    index.unavailable.put(paper, "导入的 PDF 缺少可核对的稿源，请按页查阅原文");
+                    continue;
+                }
+                if (!manifest.sourceSha256.equals(digest(source.getBytes(StandardCharsets.UTF_8)))
+                        || !registered.equals(store.open(paper))) {
                     index.unavailable.put(paper, "稿件与清单版本不一致");
                     continue;
                 }

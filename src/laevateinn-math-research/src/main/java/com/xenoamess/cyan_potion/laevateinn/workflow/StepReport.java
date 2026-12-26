@@ -137,12 +137,20 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             "先到这里|先停(?:在|下|一下)|(?:核|查|做)到一半|"
             + "(?:盲核|复核|核验|初核)(?:留到|留待|推迟到|等到|放到|尚未|未做|未开展|未进行)|"
             + "下一轮再(?:盲核|复核|核验|修复|继续)|(?:只|仅)完成了?初核");
+    private static final String AUDIT = "(?:初核|盲核|复核|核验)(?:表格?|记录|结果|回执)?";
+    private static final String NOT_REPEATED = "(?:未|没(?:有)?)(?:重跑|重做|重新(?:执行|进行|开展|跑|做))";
+    private static final Pattern STALE_AUDIT = Pattern.compile(
+            AUDIT + "\\h*(?:仍然?|继续|直接|仅)?(?:沿用|复用)了?(?:旧[稿版]|上一?[稿版轮]|前一[稿版轮])"
+            + "(?!的?(?:模板|格式|样式))"
+            + "|" + AUDIT + "\\h*(?:本版|本稿|本轮)?(?:仍|还)?" + NOT_REPEATED + "(?=\\s|[，。；！？,.!?;]|$)"
+            + "|" + NOT_REPEATED + "(?:独立|全量|只读){0,3}" + AUDIT);
 
     private String completionConflict(int step) {
         String text = RESOLVED.matcher(reply.replaceAll("[*_~\\p{Cf}]", "")).replaceAll(" ");
         if (step == 4) text = OPTIONAL_OFFICIAL.matcher(text).replaceAll(" ");
         if (step == 6) text = CITATION_ZERO.matcher(text).replaceAll(" ");
         if (step == 5 && OPEN_REVIEW.matcher(text).find()) return "审稿仍有建设性意见或提高空间，须处理后复审";
+        if (step == 6 && STALE_AUDIT.matcher(text).find()) return "回复表明核验沿用旧稿或未重做，请对本版重新完成全量初核和独立盲核";
         if (step == 6 && STOPPED_AUDIT.matcher(text).find()) return "核验中途停下，请继续全量初核、独立盲核和修复复核";
         return CONTRADICTION.matcher(text).find() ? "回复仍含条件或未完成事项，请核对全文" : null;
     }
@@ -164,8 +172,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     }
 
     boolean confirmedCollision() {
-        return meaning == Meaning.COLLISION && hasQuote()
-                && receipts.stream().anyMatch(r -> r.check == Check.OVERLAP && revision.equals(r.revision));
+        return meaning == Meaning.COLLISION && hasQuote() && uniqueCurrent(Check.OVERLAP) != null;
     }
 
     private boolean hasQuote() {

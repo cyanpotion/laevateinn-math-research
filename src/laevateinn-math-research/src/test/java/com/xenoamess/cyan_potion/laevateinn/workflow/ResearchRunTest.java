@@ -90,6 +90,29 @@ class ResearchRunTest {
     }
 
     @Test
+    void aRepairQuoteCannotOverrideAnAdmissionThatTheAuditWasNotRepeatedOnTheNewDraft() throws Exception {
+        var receipts = verified(6).stream().map(r ->
+                new Receipt(r.check(), "v2", r.source(), "v2/" + r.location())).toList();
+        var pending = ResearchRun.start("p", 6).dispatch("v1", "rules");
+        for (String detail : List.of("独立盲核沿用旧稿，本版未重跑。", "盲核表仍沿用上一版。",
+                "全量初核没有重做。", "修改后未重新执行独立盲核。")) {
+            var report = new StepReport("v2", "引用已修复。" + detail, Meaning.COMPLETE, "引用已修复",
+                    List.of(), receipts);
+            var retry = reload(pending.finish(pending.pending().id(), "v2", report));
+            assertEquals(6, retry.step(), detail);
+            assertEquals(Action.RETRY, retry.history().getLast().action());
+            assertTrue(retry.gaps().stream().anyMatch(s -> s.contains("盲核")), detail);
+            var again = retry.dispatch("v2", "rules");
+            var fresh = new StepReport("v2", "引用已修复。正文修改后重新完成了全量初核和独立盲核。",
+                    Meaning.COMPLETE, "引用已修复", List.of(), receipts);
+            assertEquals(7, again.finish(again.pending().id(), "v2", fresh).step());
+        }
+        assertEquals(7, send(after(6, 0), assessed("独立盲核未沿用旧稿，初核与盲核均已完成。未重跑无关实验。",
+                verified(6))).step());
+        assertEquals(7, send(after(6, 0), assessed("盲核表沿用旧版的格式，已重新完成初核与盲核。", verified(6))).step());
+    }
+
+    @Test
     void skippedReviewDoesNotEndCitationChecksOrAuthorizeAnOlderFinalEdition() throws Exception {
         var skipped = reload(after(5, 10).skip());
         var incomplete = new StepReport("v1", "引用已修复。本轮先到这里，独立盲核留到下一轮。",
@@ -323,6 +346,30 @@ class ResearchRunTest {
         assertEquals(0, derived.used());
         assertEquals(10, derived.total());
         assertEquals(1, send(derived, assessed("写完了", verified(1))).step());
+    }
+
+    @Test
+    void onlyOneCurrentOverlapCanTriggerTheCollisionDecisionDuringProofChecking() throws Exception {
+        var old = new Receipt(Check.OVERLAP, "v1", "reader", "previous-theorem");
+        var current = new Receipt(Check.OVERLAP, "v2", "reader", "theorem-4");
+        var pending = ResearchRun.start("p", 4).dispatch("v2", "rules");
+        var id = pending.pending().id();
+        for (var invalid : List.of(List.of(old), List.of(current, current), List.of(old, current),
+                List.of(current, old), List.of(old, current, current))) {
+            var report = new StepReport("v2", "前作已覆盖核心命题", Meaning.COLLISION, "前作已覆盖", List.of(), invalid);
+            var retry = reload(pending.finish(id, "v2", report));
+            assertEquals(Status.READY, retry.status());
+            assertEquals(4, retry.step());
+            assertEquals(1, retry.used());
+            assertEquals(report.gaps(4), retry.gaps());
+            assertThrows(IllegalStateException.class, retry::derive);
+            assertThrows(IllegalStateException.class, retry::abandon);
+        }
+        var confirmed = new StepReport("v2", "前作已覆盖核心命题", Meaning.COLLISION, "前作已覆盖",
+                List.of(), List.of(current));
+        var decision = reload(pending.finish(id, "v2", confirmed));
+        assertEquals(Status.COLLISION, decision.status());
+        assertEquals(List.of(confirmed.quote()), decision.gaps());
     }
 
     @Test

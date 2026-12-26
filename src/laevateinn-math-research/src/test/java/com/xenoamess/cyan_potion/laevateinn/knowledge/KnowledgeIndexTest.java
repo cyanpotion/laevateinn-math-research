@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.knowledge;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.crosspaper.SearchDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import org.junit.jupiter.api.Test;
@@ -186,6 +187,30 @@ class KnowledgeIndexTest {
                 revoked.review());
     }
 
+    @Test void importedPdfStubCannotBackAnIdenticallyNamedResultOrSatisfyItsConsumers() throws Exception {
+        paper("A", 1, proved(L3));
+        var valid = pin(index("A"), L3);
+        Path game = Path.of(".");
+        var notebook = new Notebook(game, root.resolve("profile"), root);
+        var pdf = Files.write(root.resolve("A.pdf"), PaperPdf.draft("Other work", "A different question."));
+        var imported = notebook.importPdf(pdf);
+        var namesake = new Key(imported.id(), L3.claimId());
+        byte[] stub = Files.readAllBytes(imported.versions().getFirst().source());
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(stub));
+        var manifest = new Manuscript(imported.id(), 1, hash, List.of(proved(namesake)));
+        notebook.store().saveEvidence(imported.id(), "research/claims.json", JSON.writeValueAsBytes(manifest));
+
+        Use invalid = use(new Pin(namesake, 1, valid.fingerprint()), "p.2");
+        paper("B", 1, proved(C2, use(valid, "p.1"), invalid));
+        var rebuilt = index(imported.id(), "A", "B");
+        assertEquals(List.of(valid), rebuilt.search(new Query("Tree.L3", "", "", Set.of(), ""))
+                .stream().map(hit -> hit.entry().pin()).toList());
+        assertTrue(rebuilt.unavailable().containsKey(imported.id()));
+        assertEquals(Map.of(new Link(C2, invalid), Reason.UNAVAILABLE), rebuilt.review());
+        String report = SearchDesk.save(notebook, "A", 1, game, root, "类型=结论卡\n词句=Tree.L3\n范围=书架");
+        assertTrue(report.contains("命中 1 处") && report.contains("跳过 1 版"), report);
+    }
+
     @Test void isolatesRealCyclesFromDownstreamUsesAndIndependentCitations() throws Exception {
         paper("A", 1, proved(L3), proved(L4));
         paper("B", 1, proved(C2));
@@ -243,6 +268,51 @@ class KnowledgeIndexTest {
             assertEquals(status == Status.PROVED ? Reason.UNREVIEWED : Reason.NOT_PROVED,
                     index("A", "B").review().get(new Link(C2, use)));
         }
+    }
+
+    private Path interruptManifestCommit(boolean hasPrior) throws Exception {
+        var store = new PaperStore(root);
+        var paper = store.create("A", "Tree paths").directory();
+        var source = store.saveDraft("A", "Tree paths", null).versions().getFirst().source();
+        var hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(source)));
+        String path = "research/claims.json";
+        if (hasPrior) {
+            var prior = new Manuscript("A", 1, hash, List.of(proved(L3)));
+            store.saveEvidence("A", path, JSON.writeValueAsBytes(prior));
+        }
+        byte[] candidate = JSON.writeValueAsBytes(new Manuscript("A", 1, hash, List.of(proved(L4))));
+        var lock = Files.createFile(paper.resolve(".git/refs/heads/master.lock"));
+        try {
+            assertThrows(IOException.class, () -> store.saveEvidence("A", path, candidate));
+        } finally {
+            Files.delete(lock);
+        }
+        assertArrayEquals(candidate, Files.readAllBytes(paper.resolve(path)));
+        return paper;
+    }
+
+    @Test void failedFirstCommitLeavesNoClaimInCrossPaperSearch() throws Exception {
+        interruptManifestCommit(false);
+        var failed = index("A");
+        assertEquals("未登记结论清单", failed.unavailable().get("A"));
+        assertTrue(failed.find(L4).isEmpty());
+        assertTrue(failed.search(new Query("Tree.L4", "", "", Set.of(), "")).isEmpty());
+    }
+
+    @Test void interruptedReplacementUsesOnlyThePriorSingleLinkManifest() throws Exception {
+        Path paper = interruptManifestCommit(true);
+        var prior = index("A");
+        assertEquals(proved(L3), prior.find(L3).orElseThrow().claim());
+        assertTrue(prior.find(L4).isEmpty());
+        var dependency = use(pin(prior, L3), "p.3");
+        paper("B", 1, proved(C2, dependency));
+        assertTrue(index("A", "B").review().isEmpty());
+
+        Files.createLink(root.resolve("aliased-record"), paper.resolve(".local/evidence-prior"));
+        var invalid = index("A", "B");
+        assertTrue(invalid.find(L3).isEmpty());
+        assertTrue(invalid.find(L4).isEmpty());
+        assertEquals(Reason.UNAVAILABLE, invalid.review().get(new Link(C2, dependency)));
     }
 
     @Test void externalHardLinkedManifestCannotExposeWithdrawnNotesOrSupplyAProof() throws Exception {
