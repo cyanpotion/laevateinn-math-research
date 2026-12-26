@@ -25,6 +25,8 @@ public final class CodexAppServer implements AutoCloseable {
     private String userAgent;
     private String threadId;
     private volatile String turnId;
+    private long lastSteer;
+    private volatile boolean interruptRequested;
 
     CodexAppServer(CodexStdio rpc, Path work) {
         this.rpc = rpc;
@@ -108,26 +110,45 @@ public final class CodexAppServer implements AutoCloseable {
         if (threadId == null || turnId != null) {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
+        interruptRequested = false;
         JsonNode result = rpc.request("turn/start", Map.of("threadId", threadId, "input", input(text),
                 "effort", effort, "approvalPolicy", "never",
                 "sandboxPolicy", Map.of("type", "readOnly", "networkAccess", false)));
+        lastSteer = 0;
         turnId = required(result.path("turn"), "id");
         return turnId;
     }
 
     /** Append text to the current turn. Safe to call while another thread is waiting. */
-    public synchronized void steer(String text) throws IOException {
-        String active = activeTurn();
-        JsonNode result = rpc.request("turn/steer", Map.of("threadId", threadId, "expectedTurnId", active,
-                "input", input(text)));
-        if (!active.equals(required(result, "turnId"))) {
-            throw new IOException("Codex steered a different turn");
+    public void steer(String text) throws IOException {
+        String active;
+        var message = input(text);
+        synchronized (this) {
+            active = activeTurn();
+            if (interruptRequested || lastSteer == Long.MAX_VALUE) {
+                throw new IllegalStateException("This turn can no longer receive input");
+            }
+            // Until the acknowledgement is validated, no queued proposal can satisfy this instruction.
+            lastSteer = Long.MAX_VALUE;
+        }
+        var reply = rpc.requestFrame("turn/steer", Map.of("threadId", threadId, "expectedTurnId", active,
+                "input", message));
+        synchronized (this) {
+            if (interruptRequested || !active.equals(turnId) || !active.equals(required(reply.body(), "turnId"))) {
+                throw new IOException("Codex did not confirm input for the active turn");
+            }
+            lastSteer = reply.sequence();
         }
     }
 
     /** Ask the server to stop the current turn. Await its terminal status separately. */
-    public synchronized void interrupt() throws IOException {
-        String active = activeTurn();
+    public void interrupt() throws IOException {
+        String active;
+        synchronized (this) {
+            active = activeTurn();
+            interruptRequested = true;
+        }
+        // The terminal notification may precede this response. Never block its consumer.
         rpc.request("turn/interrupt", Map.of("threadId", threadId, "turnId", active));
     }
 
@@ -215,10 +236,12 @@ public final class CodexAppServer implements AutoCloseable {
         String active = activeTurn();
         long deadline = System.nanoTime() + timeout.toNanos();
         String finalMessage = null;
+        long answerSequence = 0;
         boolean phased = false;
         Completion notification = null;
         while (true) {
-            JsonNode event = rpc.event(deadline - System.nanoTime());
+            var frame = rpc.event(deadline - System.nanoTime());
+            JsonNode event = frame.body();
             JsonNode params = event.path("params");
             if (!threadId.equals(params.path("threadId").textValue())) {
                 continue;
@@ -229,8 +252,17 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!active.equals(turn.path("id").textValue())) {
                     continue;
                 }
-                turnId = null;
                 String status = required(turn, "status");
+                synchronized (this) {
+                    turnId = null;
+                    if ("completed".equals(status) && interruptRequested) {
+                        // Preserve the native status without committing a locally cancelled proposal.
+                        return new Completion(status, "", FailureKind.INTERRUPTED, 0);
+                    }
+                    if (answerSequence <= lastSteer) {
+                        finalMessage = null;
+                    }
+                }
                 if ("interrupted".equals(status)) {
                     return new Completion(status, "");
                 }
@@ -252,7 +284,9 @@ public final class CodexAppServer implements AutoCloseable {
                     notification = failed(params.path("error").path("codexErrorInfo"));
                 }
             } else if ("item/agentMessage/delta".equals(method)) {
-                onDelta.accept(params.path("delta").asText());
+                if (!interruptRequested) {
+                    onDelta.accept(params.path("delta").asText());
+                }
             } else if ("item/completed".equals(method)) {
                 JsonNode item = params.path("item");
                 if ("agentMessage".equals(item.path("type").textValue())) {
@@ -262,6 +296,7 @@ public final class CodexAppServer implements AutoCloseable {
                     }
                     if (!phased || "final_answer".equals(item.path("phase").textValue())) {
                         finalMessage = item.path("text").textValue();
+                        answerSequence = frame.sequence();
                     }
                 }
             }
@@ -279,6 +314,7 @@ public final class CodexAppServer implements AutoCloseable {
     /** Stop the child process and relinquish the account session. */
     @Override
     public void close() {
+        interruptRequested = true;
         rpc.close();
     }
 }

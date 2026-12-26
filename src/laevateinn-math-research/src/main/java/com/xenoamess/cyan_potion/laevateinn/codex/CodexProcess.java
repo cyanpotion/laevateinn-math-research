@@ -9,8 +9,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Launches the native app-server directly. Never source a login shell or a user's Codex profile. */
 final class CodexProcess {
@@ -88,18 +94,80 @@ final class CodexProcess {
 
     /** Probe the CLI in the same isolated directories before exposing the app token to any process. */
     static void checkVersion(ProcessBuilder server) throws IOException {
-        Process probe = diagnosticCommand(server, "--version").start();
+        checkVersion(diagnosticCommand(server, "--version").start(), Duration.ofSeconds(10));
+    }
+
+    static void checkVersion(Process probe, Duration timeout) throws IOException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        var reader = new FutureTask<>(() -> {
+            try (var input = probe.getInputStream()) {
+                return input.readNBytes(129);
+            }
+        });
         try {
-            if (!probe.waitFor(Duration.ofSeconds(10)) || probe.exitValue() != 0) {
+            Thread.startVirtualThread(reader);
+            if (!probe.waitFor(timeout) || probe.exitValue() != 0) {
                 throw new IOException("Unable to verify Codex CLI version");
             }
-            String output = new String(probe.getInputStream().readNBytes(128), StandardCharsets.UTF_8);
-            verifyVersion(output);
+            // A descendant may still hold the output pipe after the parent exits.
+            byte[] bytes = reader.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            if (bytes.length > 128) throw new IOException("Unexpected Codex CLI version output");
+            verifyVersion(new String(bytes, StandardCharsets.UTF_8));
+        } catch (ExecutionException | TimeoutException failure) {
+            throw new IOException("Unable to read Codex CLI version");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("Codex version check interrupted");
         } finally {
-            probe.destroyForcibly();
+            stop(probe, null);
+        }
+    }
+
+    /** Reap the owned tree even when the parent exited before its descendants closed their pipes. */
+    static void stop(Process process, Runnable signalEof) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            var children = new HashSet<ProcessHandle>();
+            collectChildren(process, children);
+            if (signalEof != null && process.isAlive()) {
+                // Graceful EOF lets app-server release its SQLite files. Never block on a busy writer.
+                Thread.startVirtualThread(signalEof);
+                try {
+                    process.waitFor(Duration.ofSeconds(1));
+                } catch (InterruptedException stop) {
+                    interrupted = true;
+                }
+                collectChildren(process, children);
+            }
+            if (process.isAlive()) process.destroyForcibly();
+            children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            // Windows destruction is asynchronous. Do not hand back the session directory too early.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (process.isAlive() || children.stream().anyMatch(ProcessHandle::isAlive)) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new IllegalStateException("Codex shutdown timed out");
+                try {
+                    if (process.isAlive()) process.waitFor(remaining, TimeUnit.NANOSECONDS);
+                    else Thread.sleep(10);
+                } catch (InterruptedException stop) {
+                    interrupted = true;
+                }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void collectChildren(Process process, Set<ProcessHandle> children) {
+        try {
+            // Windows retains parent IDs after exit. Never follow a PID reassigned to another process.
+            ProcessHandle owner = process.toHandle();
+            if (!owner.isAlive() && ProcessHandle.of(owner.pid()).filter(h -> !h.equals(owner)).isPresent()) return;
+            try (var owned = owner.descendants()) {
+                owned.forEach(children::add);
+            }
+        } catch (UnsupportedOperationException ignored) {
+            // In-memory transports have no native handle.
         }
     }
 

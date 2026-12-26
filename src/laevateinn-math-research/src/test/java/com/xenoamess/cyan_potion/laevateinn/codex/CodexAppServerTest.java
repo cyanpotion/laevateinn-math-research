@@ -17,6 +17,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -26,6 +29,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CodexAppServerTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String FINAL = """
+            {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":"old answer"}}}
+            """;
+    private static final String DONE = """
+            {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+            """;
 
     @Test
     void requiresTheExactValidatedReleaseInBothCliAndServer() throws IOException {
@@ -174,10 +183,162 @@ class CodexAppServerTest {
         }
     }
 
+    @Test
+    void repeatedSteerRequiresANewFinalAfterTheLastAcknowledgement(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send("""
+                    {"id":4,"result":{"turnId":"A"}}
+                    """ + FINAL);
+            server.steer("First instruction");
+            wire.send("""
+                    {"method":"item/commandExecution/requestApproval","id":"check","params":{"threadId":"T","turnId":"A","itemId":"x","startedAtMs":1}}
+                    {"id":5,"result":{"turnId":"A"}}
+                    {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"unfinished"}}
+                    """ + DONE);
+            server.steer("Second instruction");
+            assertEquals("decline", wire.reply("check").at("/result/decision").textValue());
+            var completion = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+            assertEquals(CodexAppServer.FailureKind.NO_FINAL_ANSWER, completion.failureKind());
+            assertEquals("", completion.text());
+        }
+    }
+
+    @Test
+    void aNewAnswerAfterBothSteersSurvivesDelayedEventConsumption(@TempDir Path root) throws Exception {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            var preview = new CompletableFuture<String>();
+            var release = new CompletableFuture<Void>();
+            var waiting = new FutureTask<>(() -> server.awaitCompletion(Duration.ofSeconds(5), text -> {
+                preview.complete(text);
+                release.join();
+            }));
+            Thread.startVirtualThread(waiting);
+            try {
+                wire.send("""
+                        {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"preview"}}
+                        """);
+                assertEquals("preview", preview.get(2, TimeUnit.SECONDS));
+                wire.send("""
+                        {"id":4,"result":{"turnId":"A"}}
+                        """ + FINAL);
+                server.steer("First instruction");
+                wire.send("""
+                        {"id":5,"result":{"turnId":"A"}}
+                        """ + FINAL.replace("old answer", "new answer") + DONE);
+                server.steer("Second instruction");
+            } finally {
+                release.complete(null);
+            }
+            assertEquals("new answer", waiting.get(2, TimeUnit.SECONDS).text());
+        }
+    }
+
+    @Test
+    void completionRacingARejectedSteerCannotCommitTheOldAnswer(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(FINAL + DONE + """
+                    {"id":4,"error":{"code":-32600,"message":"turn ended"}}
+                    """);
+            assertThrows(IOException.class, () -> server.steer("Change the proposal"));
+            var completion = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+            assertFalse(completion.successful());
+            assertEquals("", completion.text());
+        }
+    }
+
+    @Test
+    void cancellationWinsAgainstAnAlreadyQueuedSuccessfulTerminal(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(FINAL + DONE + """
+                    {"id":4,"result":{}}
+                    """);
+            server.interrupt();
+            var completion = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+            assertEquals(CodexAppServer.FailureKind.INTERRUPTED, completion.failureKind());
+            assertEquals("", completion.text());
+        }
+    }
+
+    @Test
+    void terminalBeforeSteerAcknowledgementCannotHangOrPublish(@TempDir Path root) throws Exception {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            var steer = new FutureTask<>(() -> assertThrows(IOException.class, () -> server.steer("Correction")));
+            Thread.startVirtualThread(steer);
+            wire.steerSent.get(2, TimeUnit.SECONDS);
+            var waiting = new FutureTask<>(() -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+            Thread.startVirtualThread(waiting);
+            try {
+                wire.send(FINAL + DONE);
+                assertFalse(waiting.get(2, TimeUnit.SECONDS).successful());
+            } finally {
+                wire.send("""
+                        {"id":4,"result":{"turnId":"A"}}
+                        """);
+            }
+            steer.get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void terminalDuringCancellationDoesNotWaitForInterruptAcknowledgement(@TempDir Path root) throws Exception {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            var interrupt = new FutureTask<Void>(() -> {
+                server.interrupt();
+                return null;
+            });
+            Thread.startVirtualThread(interrupt);
+            wire.interruptSent.get(2, TimeUnit.SECONDS);
+            var waiting = new FutureTask<>(() -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+            Thread.startVirtualThread(waiting);
+            try {
+                wire.send(FINAL + DONE);
+                var result = waiting.get(2, TimeUnit.SECONDS);
+                assertEquals(CodexAppServer.FailureKind.INTERRUPTED, result.failureKind());
+                assertEquals("", result.text());
+            } finally {
+                wire.send("""
+                        {"id":4,"result":{}}
+                        """);
+                interrupt.get(2, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    void deniedToolAndDisconnectAfterFinalStillRequireTerminalEvidence(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send("""
+                    {"id":"file","method":"item/fileChange/requestApproval","params":{"threadId":"T","turnId":"A","itemId":"x","startedAtMs":1}}
+                    """ + FINAL);
+            wire.destroy();
+            assertThrows(IOException.class, () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+            assertEquals("decline", wire.reply("file").at("/result/decision").textValue());
+        }
+    }
+
     private static final class FakeProcess extends Process {
         private final PipedInputStream input = new PipedInputStream(16384);
         private final PipedOutputStream messages = new PipedOutputStream(input);
-        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        private final CompletableFuture<Void> interruptSent = new CompletableFuture<>();
+        private final CompletableFuture<Void> steerSent = new CompletableFuture<>();
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream() {
+            @Override
+            public void flush() {
+                if (toString(StandardCharsets.UTF_8).contains("turn/interrupt")) {
+                    interruptSent.complete(null);
+                }
+                if (toString(StandardCharsets.UTF_8).contains("turn/steer")) {
+                    steerSent.complete(null);
+                }
+            }
+        };
         private final AtomicBoolean alive = new AtomicBoolean(true);
 
         FakeProcess() throws IOException {
@@ -189,7 +350,29 @@ class CodexAppServerTest {
         }
 
         void thread(Path root, String mode) throws IOException {
+            thread(root, mode, 1);
+        }
+
+        CodexAppServer openTurn(Path root) throws IOException {
+            var rpc = new CodexStdio(this);
+            String name = "Mathematical Days with Dr. Lævateinn";
             send(JSON.writeValueAsString(Map.of("id", 1, "result", Map.of(
+                    "userAgent", name + "/" + CodexAppServer.REQUIRED_VERSION + " (synthetic)"))) + "\n");
+            var handshake = rpc.request("initialize", Map.of("clientInfo", Map.of("name", name, "version", "test")));
+            CodexAppServer.verifyUserAgent(handshake.get("userAgent").textValue());
+            rpc.send(Map.of("method", "initialized"));
+            var server = new CodexAppServer(rpc, root);
+            thread(root, "readOnly", 2);
+            server.startThread("chosen");
+            send("""
+                    {"id":3,"result":{"turn":{"id":"A"}}}
+                    """);
+            server.startTurn("Proposal", "high");
+            return server;
+        }
+
+        private void thread(Path root, String mode, int id) throws IOException {
+            send(JSON.writeValueAsString(Map.of("id", id, "result", Map.of(
                     "thread", Map.of("id", "T"), "model", "chosen", "modelProvider", CodexProcess.PROVIDER,
                     "cwd", root.toString(), "approvalPolicy", "never", "sandbox", Map.of("type", mode)))) + "\n");
         }
