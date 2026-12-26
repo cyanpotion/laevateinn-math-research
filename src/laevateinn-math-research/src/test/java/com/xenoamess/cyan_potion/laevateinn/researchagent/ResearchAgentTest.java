@@ -1,0 +1,246 @@
+package com.xenoamess.cyan_potion.laevateinn.researchagent;
+
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ResearchAgentTest {
+    private static final Duration LIMIT = Duration.ofSeconds(15);
+    private static final Consumer<String> IGNORE = part -> { };
+
+    @TempDir Path home;
+    private Path rules;
+    private Path state;
+    private final UUID request = UUID.randomUUID();
+    private final Stub session = new Stub();
+
+    @BeforeEach void setUp() throws Exception {
+        state = home.resolve("private-state");
+        rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],
+                "steps":{"1":["paper.md"],"7":["lessons.md"]}}
+                """);
+        Files.writeString(rules.resolve("common.md"), "SHARED_RULE");
+        Files.writeString(rules.resolve("paper.md"), "STEP_ONE");
+        Files.writeString(rules.resolve("lessons.md"), "STEP_SEVEN");
+        Files.writeString(home.resolve("secret.md"), "NEVER_INCLUDE");
+    }
+
+    private ResearchAgent bind(UUID id, Stub server) {
+        return new ResearchAgent(state, id, new RuleLoader(rules), "chosen", "xhigh", directory -> {
+            server.opens++;
+            server.directory = directory;
+            return server;
+        }, unused -> server.released++);
+    }
+
+    @Test void unapprovedProfileCannotStartOrCreateState() {
+        Path profile = home.resolve("empty-profile");
+        try (var advisor = new Advisor(home, profile)) {
+            assertThrows(IOException.class, () -> advisor.codex(home.resolve("absent"), state, request));
+        }
+        assertFalse(Files.exists(state));
+        assertFalse(Files.exists(profile));
+    }
+
+    @Test void onlyApprovedTextAndCurrentRulesEnterEachNewThread() throws Exception {
+        try (var first = bind(request, session)) {
+            assertThrows(IllegalArgumentException.class, () -> first.run(0, "question", LIMIT, IGNORE));
+            var preview = new StringBuilder();
+            String result = first.run(1, "DRAFT_A", LIMIT, preview::append);
+            assertEquals("preview", preview.toString());
+            assertTrue(result.contains("本轮未联网检索"));
+            assertTrue(result.contains(new RuleLoader(rules).snapshot(1, RuleLoader.Role.COORDINATOR).digest()));
+            assertTrue(result.endsWith("final"));
+            assertFalse(result.contains("preview"));
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "closed"), session.events);
+            assertTrue(session.input.contains("STEP_ONE") && session.input.contains("DRAFT_A"));
+            assertFalse(session.input.contains("STEP_SEVEN") || session.input.contains("NEVER_INCLUDE"));
+            assertFalse(session.input.contains("web_search"));
+            assertThrows(IOException.class, () -> first.run(1, "DRAFT_A", LIMIT, IGNORE));
+            assertThrows(IOException.class, () -> first.steer("late steer"));
+        }
+        assertEquals(1, session.released);
+        Files.writeString(rules.resolve("common.md"), "UPDATED_RULE");
+        Stub other = new Stub();
+        try (var second = bind(UUID.randomUUID(), other)) {
+            second.run(7, "DRAFT_B", LIMIT, IGNORE);
+            assertTrue(other.input.contains("UPDATED_RULE") && other.input.contains("STEP_SEVEN"));
+            assertFalse(other.input.contains("STEP_ONE") || other.input.contains("DRAFT_A"));
+            assertNotEquals(other.directory, session.directory);
+        }
+    }
+
+    @Test void activeTurnAcceptsAnInstructionWithoutResubmission() throws Exception {
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.run(7, "excerpt", LIMIT, IGNORE));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            assertTrue(agent.running());
+            agent.steer("approved follow-up");
+            session.finish.countDown();
+            assertTrue(pending.get(5, TimeUnit.SECONDS).endsWith("final"));
+            assertFalse(agent.running());
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "steer:approved follow-up", "closed"),
+                    session.events);
+        }
+    }
+
+    @Test void cancellationSuppressesLateDeltasAndLateSuccess() throws Exception {
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var preview = new StringBuilder();
+            var pending = pool.submit(() -> agent.run(1, "excerpt", LIMIT, preview::append));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            agent.cancel();
+            agent.cancel();
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals("preview", preview.toString());
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "interrupt", "closed"), session.events);
+        }
+        assertEquals(1, session.released);
+    }
+
+    @Test void cancelWhileOpeningNeverStartsATurnEvenIfLaunchReturnsLate() throws Exception {
+        var opening = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "high", directory -> {
+            session.entered.countDown();
+            try {
+                assertTrue(session.finish.await(5, TimeUnit.SECONDS));
+            } catch (InterruptedException ignored) {
+                // A process that opened just as cancellation arrived still needs to be closed.
+            }
+            return session;
+        }, unused -> session.released++);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); opening) {
+            var pending = pool.submit(() -> opening.run(1, "excerpt", LIMIT, IGNORE));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            assertFalse(opening.running());
+            opening.cancel();
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals(List.of("closed"), session.events);
+            assertEquals(1, session.released);
+        }
+    }
+
+    @Test void uncertainSteerEndsTheTurnWithoutReplayingTheInstruction() throws Exception {
+        session.fail = "steer";
+        session.waiting = true;
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.run(1, "excerpt", LIMIT, IGNORE));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            var error = assertThrows(IOException.class, () -> agent.steer("approved"));
+            assertFalse(error.getMessage().contains("SENSITIVE"));
+            assertThrows(IOException.class, () -> agent.steer("approved"));
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedException.class, failure.getCause());
+            assertEquals(List.of("thread:chosen", "turn:xhigh", "await", "steer:approved", "closed"), session.events);
+        }
+    }
+
+    @Test void droppedAckAndDisconnectedStreamRemainClaimedAfterRestart() throws Exception {
+        for (String failure : List.of("start", "stream")) {
+            Stub lost = new Stub();
+            lost.fail = failure;
+            UUID id = UUID.randomUUID();
+            try (var agent = bind(id, lost)) {
+                IOException error = assertThrows(IOException.class, () -> agent.run(1, "draft", LIMIT, IGNORE));
+                assertTrue(error.getMessage().contains("未自动重投"));
+                assertFalse(error.getMessage().contains("SENSITIVE"));
+                assertNull(error.getCause());
+            }
+            assertEquals(1, lost.opens);
+            assertEquals(1, lost.events.stream().filter("turn:xhigh"::equals).count());
+            assertTrue(Files.isDirectory(lost.directory));
+            var duplicate = new Stub();
+            try (var retry = bind(id, duplicate)) {
+                assertThrows(IOException.class, () -> retry.run(1, "draft", LIMIT, IGNORE));
+                assertEquals(0, duplicate.opens);
+            }
+        }
+    }
+
+    @Test void missingRulesBlockLaunchAndUnsuccessfulTurnsNeverYieldText() throws Exception {
+        try (var agent = bind(request, session)) {
+            assertThrows(IOException.class, () -> agent.run(4, "draft", LIMIT, IGNORE));
+            assertFalse(Files.exists(state));
+            assertEquals(0, session.opens);
+        }
+        for (var completion : List.of(new Completion("failed", "SENSITIVE"), new Completion("completed", " "))) {
+            var stub = new Stub();
+            stub.result = completion;
+            try (var agent = bind(UUID.randomUUID(), stub)) {
+                IOException failure = assertThrows(IOException.class, () -> agent.run(1, "draft", LIMIT, IGNORE));
+                assertFalse(failure.getMessage().contains("SENSITIVE"));
+            }
+        }
+    }
+
+    private static final class Stub implements ResearchSession {
+        final List<String> events = new ArrayList<>();
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch finish = new CountDownLatch(1);
+        int opens, released;
+        Path directory;
+        String input;
+        String fail = "";
+        boolean waiting;
+        Completion result = new Completion("completed", "final");
+
+        @Override public void startThread(String model) { events.add("thread:" + model); }
+        @Override public void steer(String text) throws IOException {
+            events.add("steer:" + text);
+            if (fail.equals("steer")) {
+                throw new IOException("SENSITIVE");
+            }
+        }
+        @Override public void interrupt() { events.add("interrupt"); }
+        @Override public void close() { events.add("closed"); }
+
+        @Override public void startTurn(String text, String effort) throws IOException {
+            events.add("turn:" + effort);
+            input = text;
+            if (fail.equals("start")) {
+                throw new IOException("SENSITIVE");
+            }
+        }
+
+        @Override public Completion awaitCompletion(Duration timeout, Consumer<String> delta) throws IOException {
+            assertEquals(LIMIT, timeout);
+            events.add("await");
+            delta.accept("preview");
+            entered.countDown();
+            if (fail.equals("stream")) {
+                throw new IOException("SENSITIVE");
+            }
+            if (waiting) {
+                try {
+                    assertTrue(finish.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException ignored) {
+                    delta.accept("late");
+                }
+            }
+            return result;
+        }
+    }
+}

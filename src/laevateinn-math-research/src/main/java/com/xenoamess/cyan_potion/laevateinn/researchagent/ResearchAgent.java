@@ -1,0 +1,222 @@
+package com.xenoamess.cyan_potion.laevateinn.researchagent;
+
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+
+import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+/**
+ * One read-only Codex proposal. Use a worker for run and another for steer or cancel.
+ * Keep the request ID with the task across restarts. Never recreate it on a connection error.
+ */
+public final class ResearchAgent implements AutoCloseable {
+    private enum Stage { NEW, STARTING, RUNNING, CANCELLING, FINISHED, CLOSED }
+
+    private final RuleLoader rules;
+    private final Path stateRoot;
+    private final UUID requestId;
+    private final String model;
+    private final String effort;
+    private final ResearchSession.Launcher launcher;
+    private final Consumer<ResearchAgent> release;
+    private final Object controls = new Object();
+    private volatile Stage stage = Stage.NEW;
+    private ResearchSession session;
+    private Thread worker;
+
+    /**
+     * Bind a trusted native executable to the game's authenticated registration, its private state
+     * root and the bundled public rules. The caller closes this handle on logout or account change.
+     */
+    public ResearchAgent(ChatGptAuth auth, Path executable, Path stateRoot, UUID requestId,
+                         RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
+        this(stateRoot, requestId, rules, model, effort, ResearchSession.authorized(auth, executable), release);
+    }
+
+    ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
+                  ResearchSession.Launcher launcher, Consumer<ResearchAgent> release) {
+        this.stateRoot = stateRoot.toAbsolutePath().normalize();
+        this.requestId = Objects.requireNonNull(requestId);
+        this.rules = Objects.requireNonNull(rules);
+        this.model = Objects.requireNonNull(model);
+        this.effort = Objects.requireNonNull(effort);
+        this.launcher = Objects.requireNonNull(launcher);
+        this.release = Objects.requireNonNull(release);
+    }
+
+    /** True only while a steerable turn is awaiting its terminal event. */
+    public boolean running() {
+        return stage == Stage.RUNNING;
+    }
+
+    /**
+     * Run once with only the approved question and draft. The timeout bounds the completion wait.
+     * Deltas are previews. The return value is a proposal, never a verification or a workflow decision.
+     */
+    public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
+            throws IOException, InterruptedException {
+        if (step < 1 || step > 7 || questionAndApprovedDraft == null || questionAndApprovedDraft.isBlank()
+                || timeout == null || !timeout.isPositive() || timeout.compareTo(Duration.ofNanos(Long.MAX_VALUE)) > 0
+                || delta == null) {
+            throw new IllegalArgumentException("请提供第 1 至 7 步的问题、正数时限和回复接收器。");
+        }
+        synchronized (this) {
+            if (stage != Stage.NEW) {
+                throw new IOException("本次研究请求已经使用或取消，不能重复提交。");
+            }
+            worker = Thread.currentThread();
+            stage = Stage.STARTING;
+        }
+        try {
+            checkOpen();
+            var prompt = ResearchPrompt.prepare(rules, step, false);
+            String text = prompt.instructions() + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n"
+                    + questionAndApprovedDraft;
+            var result = execute(claimDirectory(), text, timeout, delta);
+            synchronized (controls) {
+                synchronized (this) {
+                    checkOpen();
+                    stage = Stage.FINISHED;
+                }
+                if (!result.successful() || result.text() == null || result.text().isBlank()) {
+                    throw new IOException("Codex 未返回完整答复，未采用预览文字。");
+                }
+                return "Codex 只读讨论 · 本轮未联网检索\n" + prompt.header() + result.text();
+            }
+        } finally {
+            close();
+        }
+    }
+
+    // A new private server home also serves as the durable claim, even if turn/start loses its reply.
+    private Path claimDirectory() throws IOException {
+        try {
+            if (!Files.createDirectories(stateRoot).toRealPath().equals(stateRoot)) {
+                throw new IOException();
+            }
+            return Files.createDirectory(stateRoot.resolve(requestId.toString()));
+        } catch (FileAlreadyExistsException duplicate) {
+            throw new IOException("此请求编号已有记录，可能已经送达。请核对记录，未重复提交。");
+        } catch (IOException | RuntimeException error) {
+            throw new IOException("无法建立独立的 Codex 研究目录，请检查本地档案设置。");
+        }
+    }
+
+    private CodexAppServer.Completion execute(Path directory, String text, Duration timeout, Consumer<String> delta)
+            throws IOException, InterruptedException {
+        boolean attempted = false;
+        try {
+            checkOpen();
+            ResearchSession opened = launcher.open(directory);
+            synchronized (this) {
+                if (stage == Stage.CLOSED) {
+                    opened.close();
+                    throw new InterruptedException();
+                }
+                session = opened;
+            }
+            checkOpen();
+            opened.startThread(model);
+            checkOpen();
+            attempted = true;
+            opened.startTurn(text, effort);
+            synchronized (this) {
+                checkOpen();
+                stage = Stage.RUNNING;
+            }
+            return opened.awaitCompletion(timeout, part -> {
+                if (running()) {
+                    delta.accept(part);
+                }
+            });
+        } catch (IOException | RuntimeException error) {
+            checkOpen();
+            throw new IOException(attempted
+                    ? "Codex 请求可能已送达，未确认完整结果。请核对记录，未自动重投。"
+                    : "无法启动只读研究，请检查 ChatGPT 方案授权和 Codex 配置。");
+        }
+    }
+
+    /** Send a separately approved instruction to this turn only. Delivery does not imply adoption. */
+    public void steer(String approvedText) throws IOException {
+        if (approvedText == null || approvedText.isBlank()) {
+            throw new IllegalArgumentException("补充说明不能为空。");
+        }
+        synchronized (controls) {
+            ResearchSession target;
+            synchronized (this) {
+                if (!running()) {
+                    throw new IOException("当前没有可补充说明的研究请求。");
+                }
+                target = session;
+            }
+            try {
+                target.steer(approvedText);
+            } catch (IOException | RuntimeException error) {
+                close();
+                throw new IOException("补充说明送达情况不明，本轮已停止，未自动重投。");
+            }
+        }
+    }
+
+    /** Request interruption of a running turn, then stop its isolated process. Idempotent. */
+    public void cancel() throws IOException {
+        synchronized (controls) {
+            ResearchSession target;
+            synchronized (this) {
+                if (stage == Stage.CLOSED || stage == Stage.FINISHED) {
+                    return;
+                }
+                target = running() ? session : null;
+                stage = Stage.CANCELLING;
+            }
+            try {
+                if (target != null) {
+                    target.interrupt();
+                }
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("已停止本机进程，未确认服务端中断。");
+            } finally {
+                close();
+            }
+        }
+    }
+
+    private void checkOpen() throws InterruptedException {
+        if (stage == Stage.CLOSED || stage == Stage.CANCELLING || Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("本轮研究已停止。");
+        }
+    }
+
+    /** Hard-stop pending work, including startup. Retain the private request directory for reconciliation. */
+    @Override public void close() {
+        ResearchSession target;
+        synchronized (this) {
+            if (stage == Stage.CLOSED) {
+                return;
+            }
+            stage = Stage.CLOSED;
+            if (worker != null && worker != Thread.currentThread()) {
+                worker.interrupt();
+            }
+            worker = null;
+            target = session;
+            session = null;
+        }
+        try {
+            if (target != null) {
+                target.close();
+            }
+        } finally {
+            release.accept(this);
+        }
+    }
+}
