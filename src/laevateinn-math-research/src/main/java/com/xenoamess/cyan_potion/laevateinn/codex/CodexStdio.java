@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -25,6 +26,7 @@ final class CodexStdio implements AutoCloseable {
     private final LinkedBlockingQueue<JsonNode> events = new LinkedBlockingQueue<>(8192);
     private final BufferedWriter output;
     private final Process process;
+    private final Object shutdown = new Object();
     private int nextId;
 
     CodexStdio(Process process) {
@@ -108,9 +110,54 @@ final class CodexStdio implements AutoCloseable {
 
     @Override
     public void close() {
-        process.destroy();
-        if (process.isAlive()) {
-            process.destroyForcibly();
+        // request() can be blocked on the reply queue. Never wait for its monitor to cancel.
+        synchronized (shutdown) {
+            if (!process.isAlive()) return;
+            var children = new HashSet<ProcessHandle>();
+            collectChildren(children);
+            boolean interrupted = Thread.interrupted();
+            try {
+                // EOF lets app-server flush and release its local SQLite files. A busy pipe
+                // writer must not prevent the timeout from enforcing process termination.
+                Thread.startVirtualThread(() -> {
+                    try {
+                        output.close();
+                    } catch (IOException ignored) {
+                        // Already disconnected.
+                    }
+                });
+                try {
+                    process.waitFor(Duration.ofSeconds(1));
+                } catch (InterruptedException stop) {
+                    interrupted = true;
+                }
+                if (process.isAlive()) collectChildren(children);
+                children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+                if (process.isAlive()) process.destroyForcibly();
+                // Destruction on Windows is asynchronous. Wait before allowing the caller to
+                // reclaim this session's directories, even when closing from a cancelled task.
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+                while (process.isAlive() || children.stream().anyMatch(ProcessHandle::isAlive)) {
+                    long remaining = deadline - System.nanoTime();
+                    if (remaining <= 0) throw new IllegalStateException("Codex shutdown timed out");
+                    try {
+                        if (process.isAlive()) process.waitFor(remaining, TimeUnit.NANOSECONDS);
+                        else Thread.sleep(10);
+                    } catch (InterruptedException stop) {
+                        interrupted = true;
+                    }
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void collectChildren(Set<ProcessHandle> children) {
+        try (var owned = process.descendants()) {
+            owned.forEach(children::add);
+        } catch (UnsupportedOperationException ignored) {
+            // Process implementations with no OS handle only provide the parent lifetime.
         }
     }
 }
