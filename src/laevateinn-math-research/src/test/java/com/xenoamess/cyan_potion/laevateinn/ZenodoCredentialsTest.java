@@ -1,0 +1,192 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoCredentialFixture;
+import org.junit.jupiter.api.Test;
+
+import javax.accessibility.AccessibleText;
+import javax.swing.JButton;
+import javax.swing.JOptionPane;
+import java.awt.EventQueue;
+import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static com.xenoamess.cyan_potion.laevateinn.ZenodoCredentialDialog.Choice.*;
+import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ZenodoCredentialsTest {
+    private static void assertCleared(char[] buffer) {
+        assertNotNull(buffer);
+        for (char c : buffer) assertTrue(c == 0, "Native input was not cleared");
+    }
+
+    @Test void replacingOrClearingRevokesOnlyTheMatchingSiteAndAccount() throws IOException {
+        var requests = new AtomicInteger();
+        var copy = new AtomicReference<char[]>();
+        try (var vault = new ZenodoCredentials((site, value) -> {
+            copy.set(value);
+            return ZenodoCredentialFixture.create(site, value, () -> {
+                requests.incrementAndGet();
+                return 200;
+            });
+        })) {
+            char[] typed = {'m', '1'};
+            assertTrue(vault.apply(SANDBOX, "alpha", 0, SAVE, typed).contains("未联网"));
+            assertCleared(typed);
+            assertNull(copy.get());
+            long revision = vault.revision(SANDBOX, "alpha");
+            assertTrue(revision > 0);
+            assertEquals(0, vault.revision(PRODUCTION, "alpha"));
+            assertEquals(0, vault.revision(SANDBOX, "beta"));
+            vault.apply(PRODUCTION, "alpha", 0, SAVE, new char[]{'m', '2'});
+            vault.apply(SANDBOX, "beta", 0, SAVE, new char[]{'m', '3'});
+            assertThrows(IOException.class, () -> vault.open(PRODUCTION, "alpha", revision));
+            assertThrows(IOException.class, () -> vault.open(SANDBOX, "beta", revision));
+            assertThrows(IOException.class, () -> vault.open(SANDBOX, "alpha", 0));
+            try (var first = vault.open(SANDBOX, "alpha", revision);
+                 var second = vault.open(SANDBOX, "alpha", revision);
+                 var other = vault.open(PRODUCTION, "alpha", vault.revision(PRODUCTION, "alpha"))) {
+                assertCleared(copy.get());
+                vault.apply(SANDBOX, "alpha", revision, SAVE, new char[]{'m', '4'});
+                assertThrows(IOException.class, first::testConnection);
+                assertThrows(IOException.class, second::testConnection);
+                assertThrows(IOException.class, () -> vault.open(SANDBOX, "alpha", revision));
+                long current = vault.revision(SANDBOX, "alpha");
+                assertNotEquals(revision, current);
+                try (var active = vault.open(SANDBOX, "alpha", current)) {
+                    vault.apply(SANDBOX, "alpha", current, CLEAR, null);
+                    assertEquals(0, vault.revision(SANDBOX, "alpha"));
+                    assertThrows(IOException.class, active::testConnection);
+                }
+                assertEquals(0, requests.get());
+                other.testConnection();
+                assertEquals(1, requests.get());
+            }
+        }
+    }
+
+    @Test void onlyExplicitProbeUsesTheNetworkAndFailureDoesNotReplaceAnExistingSecret() throws IOException {
+        var status = new AtomicInteger(200);
+        var probes = new AtomicInteger();
+        try (var vault = new ZenodoCredentials((site, value) -> ZenodoCredentialFixture.create(site, value, () -> {
+            probes.incrementAndGet();
+            return status.get();
+        }))) {
+            char[] test = {'t', '1'};
+            String message = vault.apply(SANDBOX, "sample", 0, TEST, test);
+            assertTrue(message.contains("草稿列表可读") && message.contains("尚未核实"));
+            assertCleared(test);
+            long revision = vault.revision(SANDBOX, "sample");
+            status.set(401);
+            char[] replacement = {'t', '2'};
+            var denied = assertThrows(IOException.class,
+                    () -> vault.apply(SANDBOX, "sample", revision, TEST, replacement));
+            assertCleared(replacement);
+            assertNull(denied.getCause());
+            assertFalse(denied.getMessage().contains("sample"));
+            assertEquals(revision, vault.revision(SANDBOX, "sample"));
+            assertEquals(2, probes.get());
+            char[] cancelled = {'x'};
+            vault.apply(SANDBOX, "sample", revision, CANCEL, cancelled);
+            assertCleared(cancelled);
+            for (char[] invalid : new char[][]{new char[0], {'t', ' '}, {'\n'}, {'\u00e9'}, new char[4097]}) {
+                assertThrows(IOException.class, () -> vault.apply(SANDBOX, "sample", revision, TEST, invalid));
+                assertCleared(invalid);
+            }
+            char[] stale = {'t', '3'};
+            assertThrows(IOException.class, () -> vault.apply(SANDBOX, "sample", 0, TEST, stale));
+            assertCleared(stale);
+            assertThrows(IOException.class, () -> vault.apply(SANDBOX, "sample", 0, CLEAR, null));
+            assertEquals(revision, vault.revision(SANDBOX, "sample"));
+            assertEquals(2, probes.get());
+        }
+    }
+
+    @Test void closingASessionRevokesLiveClientsAndCannotBeUndoneByALateProbe() throws Exception {
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var vault = new ZenodoCredentials((site, value) -> ZenodoCredentialFixture.create(site, value, () -> {
+            started.countDown();
+            try {
+                return resume.await(10, TimeUnit.SECONDS) ? 200 : 500;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return 500;
+            }
+        }));
+        vault.apply(SANDBOX, "local", 0, SAVE, new char[]{'m'});
+        long before = vault.revision(SANDBOX, "local");
+        var error = new AtomicReference<IOException>();
+        char[] pending = {'n'};
+        try (var client = vault.open(SANDBOX, "local", before)) {
+            var worker = Thread.ofVirtual().start(() -> {
+                try {
+                    vault.apply(SANDBOX, "local", before, TEST, pending);
+                } catch (IOException expected) {
+                    error.set(expected);
+                }
+            });
+            try {
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+                vault.close();
+            } finally {
+                resume.countDown();
+            }
+            worker.join(10_000);
+            assertFalse(worker.isAlive());
+            assertNotNull(error.get());
+            assertCleared(pending);
+            assertThrows(IOException.class, client::testConnection);
+            assertThrows(IOException.class, () -> vault.open(SANDBOX, "local", before));
+        } finally {
+            vault.close();
+        }
+        try (var fresh = new ZenodoCredentials()) {
+            assertEquals(0, fresh.revision(SANDBOX, "local"));
+        }
+    }
+
+    @Test void inputIsMaskedAndCannotFallBackToAnOrdinaryEditor() throws Exception {
+        try (var vault = new ZenodoCredentials()) {
+            for (String invalid : new String[]{"", " sample", "a/b", "a@example.invalid", "sk-invalid"}) {
+                assertThrows(IOException.class, () -> vault.revision(SANDBOX, invalid));
+            }
+            EventQueue.invokeAndWait(() -> {
+                var field = ZenodoCredentialDialog.input();
+                assertTrue(field.echoCharIsSet());
+                assertFalse(field.getDragEnabled());
+                assertEquals(0, field.getDocument().getLength());
+                var prompt = ZenodoCredentialDialog.prompt(field, SANDBOX, "local", false);
+                field.setText("mock");
+                assertTrue(field.getAccessibleContext().getAccessibleText()
+                        .getAtIndex(AccessibleText.CHARACTER, 0).equals(String.valueOf(field.getEchoChar())));
+                field.postActionEvent();
+                assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+                assertFalse(((JButton) prompt.getOptions()[2]).isEnabled());
+                ((JButton) prompt.getOptions()[0]).doClick(0);
+                assertSame(SAVE, prompt.getValue());
+                field.setText("");
+                assertThrows(IOException.class, () -> vault.manage(SANDBOX, "local"));
+            });
+            assertEquals(0, vault.revision(SANDBOX, "local"));
+        }
+    }
+
+    @Test void destinationAndOperationAreExplicitEvenWhenASecretIsAlreadySet() throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            var actions = new ZenodoCredentialDialog.Choice[]{SAVE, TEST, CLEAR, CANCEL};
+            for (int i = 0; i < actions.length; i++) {
+                var field = ZenodoCredentialDialog.input();
+                var pane = ZenodoCredentialDialog.prompt(field, PRODUCTION, "local", true);
+                String heading = (String) ((Object[]) pane.getMessage())[0];
+                assertTrue(heading.contains("正式站") && heading.contains("local") && !heading.contains("sandbox"));
+                assertEquals(0, field.getDocument().getLength());
+                ((JButton) pane.getOptions()[i]).doClick(0);
+                assertSame(actions[i], pane.getValue());
+            }
+        });
+    }
+}
