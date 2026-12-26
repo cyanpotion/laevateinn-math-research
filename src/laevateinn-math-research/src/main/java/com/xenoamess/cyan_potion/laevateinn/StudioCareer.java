@@ -157,6 +157,11 @@ final class StudioCareer {
         return BigDecimal.valueOf(value).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
     }
 
+    int completed() {
+        View snapshot = view;
+        return snapshot == null ? 0 : snapshot.completed();
+    }
+
     double affection() {
         View snapshot = view;
         return snapshot == null ? 0 : Double.parseDouble(snapshot.affection());
