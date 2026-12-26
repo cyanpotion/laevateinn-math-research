@@ -3,18 +3,22 @@ package com.xenoamess.cyan_potion.laevateinn.claims;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimForm.Entry;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimLocator.Candidate;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.claims.ClaimStore.digest;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Player annotations for an immutable edition. Does not issue any verification receipts. */
 public final class ClaimDesk {
@@ -30,6 +34,63 @@ public final class ClaimDesk {
             """;
 
     private ClaimDesk() { }
+
+    private static final String APPROVAL = "# 全文核定=是 ";
+    private static final String EXCLUDED = "# 已核对误报行=";
+    private static final int MAX_FORM = 4 * 1024 * 1024;
+
+    /** Hand-checked rows may supply inventory input only. These are never replay receipts. */
+    public record Row(String id, List<Integer> lines, String statement, String premises, String evidence,
+                      String target) {
+        public Row { lines = List.copyOf(lines); }
+        @Override public String toString() { return "ClaimDesk.Row"; }
+    }
+
+    public record Review(String challengeSha256, List<Row> rows, List<Integer> excluded) {
+        public Review {
+            rows = List.copyOf(rows);
+            excluded = List.copyOf(excluded);
+        }
+    }
+
+    private static String challenge(Notebook notebook, String id) throws IOException {
+        var file = notebook.store().readEvidence(id, "lean/Challenge.lean", MAX_FORM);
+        if (file.isEmpty()) return "";
+        String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(file.get())).toString();
+        return source.isBlank() ? "" : digest(source);
+    }
+
+    /** Stage untrusted suggestions separately. Never replace the player's annotations or approval. */
+    public static void propose(Notebook notebook, String id, int edition, Path profile, List<Row> rows)
+            throws IOException {
+        var page = editable(notebook, id, edition, new ClaimStore(profile));
+        if (page.saved() || rows.isEmpty()) return;
+        var entries = rows.stream().map(row -> new Entry(row.id(), row.lines(), row.statement(), row.premises(),
+                List.of(), "", row.target())).toList();
+        String text = ClaimForm.format(entries);
+        if (text.getBytes(UTF_8).length > MAX_FORM || !ClaimForm.parse(text, page.lines).equals(entries))
+            throw new IllegalArgumentException("候选清单格式无效");
+        ProfileFiles.write(profile.toAbsolutePath().normalize(), "claim-candidates", digest(page.key) + ".txt",
+                text.getBytes(UTF_8));
+    }
+
+    /** Require explicit review of the exact Challenge and current archived manuscript. */
+    public static Optional<Review> reviewed(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        var page = editable(notebook, id, edition, new ClaimStore(profile));
+        if (!page.saved()) return Optional.empty();
+        String challenge = challenge(notebook, id);
+        if (challenge.isEmpty() || !page.record.lines().skip(2).findFirst().orElse("").equals(APPROVAL + challenge))
+            return Optional.empty();
+        var rows = page.entries.stream().map(e -> new Row(e.id(), e.lines(), e.statement(), e.premises(),
+                e.evidence(), e.lean())).toList();
+        var excluded = page.unmarked();
+        if (!page.record.lines().skip(3).findFirst().orElse("").equals(exclusions(excluded))) return Optional.empty();
+        return Optional.of(new Review(challenge, rows, excluded));
+    }
+
+    private static String exclusions(List<Integer> lines) {
+        return EXCLUDED + lines.stream().map(Object::toString).collect(Collectors.joining(","));
+    }
 
     /** Read the requested edition, including its own annotations and adjacent change summary. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
@@ -95,6 +156,31 @@ public final class ClaimDesk {
         var page = editable(notebook, paperId, edition, new ClaimStore(profile));
         var rows = page.saved() || page.priorUnavailable ? page.entries : suggestions(page);
         String warning = page.priorUnavailable ? "# " + PRIOR_UNAVAILABLE + "\n" : "";
+        if (!page.saved() && !page.priorUnavailable) {
+            try {
+                var candidate = ProfileFiles.read(profile.toAbsolutePath().normalize(), "claim-candidates",
+                        digest(page.key) + ".txt", MAX_FORM);
+                if (candidate.isPresent()) {
+                    rows = ClaimForm.parse(UTF_8.newDecoder().decode(ByteBuffer.wrap(candidate.get())).toString(), page.lines);
+                    warning += "# 以下是待审候选。请逐项核对正文，删误报、补漏项并填写证据位置。保存不代表证明通过。\n";
+                }
+            } catch (IOException | IllegalArgumentException unavailable) {
+                warning += "# 无法读取待审候选，已保留本地扫描结果。\n";
+            }
+        }
+        try {
+            String sha = challenge(notebook, paperId);
+            if (!sha.isEmpty()) {
+                warning += "# 仅在逐项核对本版正文、附录、补编及 lean/Challenge.lean 的定义、前提和结论无误后，将下一行的否改为是。每次修改须重核。\n"
+                        + "# 全文核定=否 " + sha + "\n"
+                        + "# 若已核实未标注的候选行均为误报，按升序填写行号，逗号分隔。其余留空。\n"
+                        + EXCLUDED + "\n";
+                if (page.record.lines().skip(2).findFirst().orElse("").startsWith(APPROVAL))
+                    warning += "# 本版有过核定记录。保留「否」再保存会撤销原核定。\n";
+            }
+        } catch (IOException unreadable) {
+            warning += "# 无法读取本篇 Lean 声明，仍可保存普通标注。\n";
+        }
         return page.binding(profile) + warning + GUIDE + ClaimForm.format(rows);
     }
 
@@ -110,11 +196,26 @@ public final class ClaimDesk {
         var entries = ClaimForm.parse(form, page.lines);
         if (entries.isEmpty()) throw new IOException("请至少填写一项结论。");
         String payload = ClaimForm.format(entries);
+        var decision = form.lines().filter(line -> line.startsWith("# 全文核定=是")).toList();
+        if (!decision.isEmpty()) {
+            String sha = challenge(notebook, paperId);
+            if (sha.isEmpty() || !decision.equals(List.of(APPROVAL + sha)))
+                throw new IOException("本篇 Lean 声明已变动或核定标记无效，请重新打开核对。");
+            if (entries.stream().anyMatch(e -> e.statement().isBlank() || e.premises().isBlank()
+                    || e.evidence().isBlank() || e.lean().isBlank()))
+                throw new IOException("核定前请补齐结论、前提、证据位置和 Lean 声明名。也可先保留普通标注。");
+            var missed = page.unmarked(entries);
+            var listed = form.lines().filter(line -> line.startsWith(EXCLUDED)).toList();
+            if (!(missed.isEmpty() && listed.isEmpty()) && !listed.equals(List.of(exclusions(missed))))
+                throw new IOException("请登记尚未标注的候选行 " + list(missed) + "，或逐行核对后在误报栏列明。");
+            payload = APPROVAL + sha + "\n" + exclusions(missed) + "\n" + payload;
+        }
         // A unique generation rejects old dialogs even after reverting to identical annotations.
         String body = UUID.randomUUID() + "\n" + payload;
         String record = digest(page.key + "\n" + body) + "\n" + body;
         store.write(paperId, edition, page.record, record);
-        return "已保存到玩家本机档案。\n" + describe(notebook, gameHome,
+        return "已保存到玩家本机档案。\n" + (decision.isEmpty() ? "" : "已记录本版人工核定，仍须实际重放并比较。\n")
+                + describe(notebook, gameHome,
                 new Page(paperId, edition, page.key, page.lines, page.candidates, entries, page.previous, record,
                         page.priorUnavailable));
     }
@@ -123,8 +224,10 @@ public final class ClaimDesk {
                         List<Entry> previous, String record, boolean priorUnavailable) {
         boolean saved() { return !record.isEmpty(); }
 
-        List<Integer> unmarked() {
-            var marked = entries.stream().flatMap(e -> e.lines().stream()).collect(Collectors.toSet());
+        List<Integer> unmarked() { return unmarked(entries); }
+
+        List<Integer> unmarked(List<Entry> rows) {
+            var marked = rows.stream().flatMap(e -> e.lines().stream()).collect(Collectors.toSet());
             return candidates.stream().map(Candidate::line).filter(line -> !marked.contains(line)).toList();
         }
 
@@ -240,6 +343,16 @@ public final class ClaimDesk {
             text.append("\n候选超出上限，表单仅预填前 ").append(ClaimForm.MAX_ENTRIES).append(" 项。");
         }
         if (page.saved()) {
+            var stamp = page.record.lines().skip(2).findFirst().orElse("");
+            if (stamp.startsWith(APPROVAL)) {
+                try {
+                    text.append(stamp.equals(APPROVAL + challenge(notebook, page.id))
+                            ? "\n本版人工核定与当前独立声明一致，未据此判定证明结果。"
+                            : "\n独立声明已变化，请重新核定本版清单。");
+                } catch (IOException unavailable) {
+                    text.append("\n无法核对本版声明，原核定不得用于重放。");
+                }
+            }
             for (var row : entries.stream().limit(12).toList()) {
                 text.append('\n').append(row.id()).append(" · 第 ").append(row.displayLines()).append(" 行");
                 if (!row.dependencies().isEmpty()) text.append(" · 依赖 ").append(list(row.dependencies()));

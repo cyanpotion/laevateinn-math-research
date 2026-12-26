@@ -1,0 +1,249 @@
+package com.xenoamess.cyan_potion.laevateinn.formalization;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inventory;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Replay;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Result;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Run;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Target;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Tool;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.Observation;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
+
+import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
+import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
+
+/**
+ * Local Lake replay of player-reviewed, independently inventoried proof sources. No model input or publication.
+ * Native Linux selects the Elan installation for this paper's exact pin. Windows requires two explicit JVM
+ * properties, {@code laevateinn.proof.wsl} for a dedicated WSL distribution and
+ * {@code laevateinn.proof.toolchain} for its trusted toolchain root below /opt or /usr/local.
+ * Both require bubblewrap with nested namespaces and the bundled Lake check and comparator commands.
+ * Only core Lean projects without external dependencies are supported.
+ *
+ * @see <a href="https://lean-lang.org/doc/reference/latest/ValidatingProofs/">Validating a Lean proof</a>
+ * @see <a href="https://github.com/leanprover/lean4/blob/master/src/lake/Lake/CLI/Check.lean">Lake report format</a>
+ */
+public final class LocalProofVerifier {
+    private static final Pattern LEAN = Pattern.compile("Lean \\(version ([^,\\s)]+)(?:, [^\\r\\n]*)?\\)");
+    private static final Pattern LAKE = Pattern.compile("Lake version ([a-zA-Z0-9._+-]+) \\(Lean version ([^\\s)]+)\\)");
+    private static final String VERSION = "本篇版本锁与隔离环境的 Lean 或 Lake 版本不符，或工具无法启动。";
+
+    private LocalProofVerifier() { }
+
+    // Only literal local guidance is fit for display. External exceptions can contain paths or copied output.
+    static final class Diagnostic extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        Diagnostic(String message) { super(message); }
+    }
+
+    static void require(boolean value, String guidance) throws IOException {
+        if (!value) throw new Diagnostic(guidance);
+    }
+
+    /** Preserve both byte sequences exactly. Raw replay logs are private local evidence. */
+    public record Outcome(Result result, byte[] inventoryBytes, byte[] replayBytes) {
+        public Outcome {
+            inventoryBytes = inventoryBytes.clone();
+            replayBytes = replayBytes.clone();
+        }
+
+        @Override public byte[] inventoryBytes() { return inventoryBytes.clone(); }
+        @Override public byte[] replayBytes() { return replayBytes.clone(); }
+        @Override public String toString() { return result.summary(); }
+    }
+
+    @FunctionalInterface
+    interface Runner {
+        Observation invoke(List<String> command, byte[] input) throws IOException, InterruptedException;
+    }
+
+    /**
+     * The caller supplies a trusted inventory for the exact current archive and retains the returned artifacts.
+     * Statement digests cover the UTF-8 theorem header from theorem through the type, trimmed before :=.
+     */
+    public static Outcome verify(Path paperRoot, Inventory inventory) throws IOException, InterruptedException {
+        return verify(paperRoot, inventory, null);
+    }
+
+    static Outcome verify(Path root, Inventory inventory, Runner fixture) throws IOException, InterruptedException {
+        require(inventory != null, "请先完成独立的全文清点。");
+        byte[] bytes = JSON.writeValueAsBytes(inventory);
+        var runs = new ArrayList<Run>();
+        var issues = new ArrayList<String>();
+        var initial = Formalization.verify(root, inventory.revision(), inventory.session(), bytes, null);
+        if (initial.inventoryVerified()) {
+            try {
+                var frozen = JSON.readValue(bytes, Inventory.class);
+                var source = ProofSource.freeze(new ProofInputs(root), frozen);
+                Runner sandbox = fixture == null ? ProofSandbox.open(root, source.inputs().toolchain())::invoke : fixture;
+                replay(sandbox, source, frozen, runs, issues);
+            } catch (IOException | IllegalArgumentException | SecurityException failed) {
+                issues.add(failed instanceof Diagnostic ? failed.getMessage()
+                        : "本机重放未完成，请核对清单、同版证明材料、锁定工具链及 Linux 隔离环境。");
+            }
+        }
+        var replay = new Replay(inventory.revision(), inventory.session(), sha256(bytes), runs);
+        byte[] evidence = JSON.writeValueAsBytes(replay);
+        var result = Formalization.verify(root, inventory.revision(), inventory.session(), bytes, evidence);
+        if (!issues.isEmpty()) {
+            issues.addAll(result.gaps());
+            result = new Result(result.inventoryVerified(), result.known(), result.lean(), result.comparator(),
+                    result.both(), issues, result.receipts());
+        }
+        return new Outcome(result, bytes, evidence);
+    }
+
+    private static void replay(Runner runner, ProofSource source, Inventory inventory, List<Run> runs,
+                               List<String> issues) throws IOException, InterruptedException {
+        String lock = source.inputs().toolchain();
+        var compiler = runner.invoke(List.of("lean", "--version"), source.payload());
+        var lake = runner.invoke(List.of("lake", "--version"), source.payload());
+        var compilerLine = LEAN.matcher(compiler.output().strip());
+        var lakeLine = LAKE.matcher(lake.output().strip());
+        require(compiler.ok() && lake.ok() && compilerLine.matches() && lakeLine.matches()
+                && locked(compilerLine.group(1), lock) && locked(lakeLine.group(2), lock), VERSION);
+        String lakeVersion = lakeLine.group(1);
+        // Discover the installed protocol before running either check. Never retry a failed JSON
+        // check in text mode. Older Lake releases expose only the sandboxed progress protocol.
+        var help = runner.invoke(List.of("lake", "help", "comparator"), source.payload());
+        require(help.ok() && help.output().contains("lake comparator ") && help.output().contains("bwrap")
+                && help.output().contains("--inadvisably-no-sandbox"), "当前 Lake 未提供可核实的隔离比较功能。");
+        boolean json = help.output().contains("--json");
+        String probes = "lean --version\n" + compiler.output().strip() + "\nlake --version\n"
+                + lake.output().strip() + "\nlean Audit.lean\n";
+        var audit = runner.invoke(List.of("lean", "Audit.lean"), source.payload());
+        var targets = audited(inventory, audit);
+        for (var tool : Tool.values()) {
+            boolean lean = tool == Tool.LEAN;
+            String subcommand = lean ? "check" : "comparator";
+            List<String> args = json ? List.of("lake", subcommand, "--json") : List.of("lake", subcommand);
+            var process = runner.invoke(args, source.payload());
+            boolean valid = process.ok() && (json ? accepted(process.output(), tool, source.config())
+                    : acceptedProgress(process.output(), tool, source.config()));
+            if (!valid) issues.add((lean ? "Lean" : "本机 Comparator")
+                    + (process.timedOut() ? " 隔离核验超时。" : " 缺少隔离重放、内核、公理或目标比对的完整通过记录。"));
+            runs.add(new Run(tool, source.forTool(tool), lean ? compilerLine.group(1) : lakeVersion,
+                    lakeVersion, java.io.File.separatorChar == '\\' ? "Windows" : "Linux", "Linux",
+                    true, valid, valid, args, probes + audit.output() + "\n" + String.join(" ", args) + "\n" + process.output(),
+                    process.exitCode(), process.timedOut(), valid ? targets : List.of()));
+        }
+    }
+
+    private static boolean locked(String version, String lock) {
+        try {
+            return LeanToolchains.resolve(LeanToolchains.choose(version), LeanToolchains.offline())
+                    .filter(lock::equals).isPresent();
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static List<Target> audited(Inventory inventory, Observation audit) throws IOException {
+        var lines = audit.output().lines().filter(line -> !line.isBlank()).toList();
+        String error = "逐项目标公理审计未完成，请核对本机证明、占位和额外公理。";
+        require(audit.ok() && lines.size() == inventory.claims().size(), error);
+        var targets = new ArrayList<Target>();
+        for (var claim : inventory.claims()) {
+            String line = lines.get(targets.size()).strip();
+            String name = "'" + claim.target() + "'";
+            List<String> axioms = List.of();
+            if (!line.equals(name + " does not depend on any axioms")) {
+                String prefix = name + " depends on axioms: [";
+                require(line.startsWith(prefix) && line.endsWith("]"), error);
+                axioms = List.of(line.substring(prefix.length(), line.length() - 1).split(",\\s*", -1));
+                require(Formalization.AXIOMS.containsAll(axioms), error);
+            }
+            targets.add(new Target(claim.id(), claim.target(), claim.statementSha256(), true, true,
+                    true, true, false, List.of(), axioms));
+        }
+        return List.copyOf(targets);
+    }
+
+    // Lake/CLI/Check.lean, Report CheckReport and Report CompareReport. Never infer success from text or exit alone.
+    private static boolean accepted(String output, Tool tool, JsonNode config) {
+        try {
+            var root = JSON.readTree(output);
+            boolean firstFormat = root != null && "0.1.0".equals(root.path("version").textValue());
+            if (root == null || !(firstFormat || "0.2.0".equals(root.path("version").textValue()))
+                    || !root.path("sandboxed").isBoolean() || !root.path("sandboxed").booleanValue()
+                    || !"accepted".equals(root.path("judgement").textValue())) return false;
+            var report = root.path("report");
+            if (!success(report.path("resolve_dependencies")) || !success(report.path("check_axioms"))
+                    || !report.path("kernel_reports").isObject() || report.path("kernel_reports").size() != 1
+                    || !success(report.path("kernel_reports").path("Lean default"))) return false;
+            if (tool == Tool.LEAN) return success(report.path("build_report"));
+            for (var step : List.of("build_challenge", "build_solution", "export_challenge", "export_solution")) {
+                if (!success(report.path(step))) return false;
+            }
+            var returned = report.path("config");
+            var compared = report.path("compare_statements");
+            if (!(firstFormat ? success(compared) : compared.size() == 1 && success(compared.path("comparator")))) {
+                return false;
+            }
+            for (var key : List.of("challenge_module", "solution_module", "theorem_names", "permitted_axioms")) {
+                if (!config.path(key).equals(returned.path(key))) return false;
+            }
+            var definitions = returned.path("definition_names");
+            return (!returned.hasNonNull("definition_names") || definitions.isArray() && definitions.isEmpty())
+                    && !returned.hasNonNull("external_kernels") && !returned.hasNonNull("enable_nanoda");
+        } catch (IOException malformed) {
+            return false;
+        }
+    }
+
+    // Older Lake/CLI/Check.lean. Require the complete ordered trace from the fixed clean project.
+    // A success sentence or a successful exit alone never establishes target coverage.
+    private static boolean acceptedProgress(String output, Tool tool, JsonNode config) {
+        var lines = output.lines().map(String::strip).filter(line -> !line.isEmpty()).toList();
+        int index = lines.indexOf("Resolving dependencies");
+        if (index < 0 || lines.stream().anyMatch(line -> line.startsWith("error:") || line.contains("no-sandbox"))) {
+            return false;
+        }
+        if (tool == Tool.LEAN) {
+            index = after(lines, index, "Building and exporting");
+        } else {
+            for (String module : List.of("Challenge", "Solution")) {
+                index = after(lines, index, "Building " + module);
+                if (index < 0) return false;
+                do {
+                    index++;
+                    if (index >= lines.size()) return false;
+                } while (!lines.get(index).startsWith("Exporting ") || !lines.get(index).endsWith(" from " + module));
+                String export = lines.get(index);
+                int start = "Exporting ".length(), end = export.length() - (" from " + module).length();
+                if (end <= start) return false;
+                String exported = export.substring(start, end);
+                var names = List.of(exported.replaceAll("^#?\\[|]$", "").split(",\\s*"));
+                for (JsonNode target : config.path("theorem_names")) {
+                    if (!names.contains(target.textValue())) return false;
+                }
+            }
+        }
+        index = after(lines, index, "Running Lean default kernel on solution");
+        index = after(lines, index, "Lean default kernel accepts the solution");
+        if (index < 0 || index != lines.size() - 2) return false;
+        String last = lines.getLast();
+        if (tool == Tool.COMPARATOR) return last.equals("Your solution is okay!");
+        if (last.equals("Uses no axioms")) return true;
+        return last.startsWith("Uses axioms: ") && Formalization.AXIOMS.containsAll(
+                List.of(last.substring("Uses axioms: ".length()).split(",\\s*", -1)));
+    }
+
+    private static int after(List<String> lines, int index, String expected) {
+        if (index < 0) return -1;
+        for (int i = index + 1; i < lines.size(); i++) if (lines.get(i).equals(expected)) return i;
+        return -1;
+    }
+
+    private static boolean success(JsonNode step) {
+        return "success".equals(step.path("judgement").textValue());
+    }
+}

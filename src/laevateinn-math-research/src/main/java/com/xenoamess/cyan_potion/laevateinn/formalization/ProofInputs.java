@@ -133,7 +133,10 @@ final class ProofInputs {
     }
 
     Set<String> checkInputs(Run run, Map<String, Claim> claims) throws IOException {
-        var inputs = run.inputs();
+        return checkInputs(run.tool(), run.inputs(), claims);
+    }
+
+    Set<String> checkInputs(Tool tool, Inputs inputs, Map<String, Claim> claims) throws IOException {
         var packages = json("lean/lake-manifest.json", inputs.manifestSha256()).path("packages");
         require(packages.isArray(), "缺少 Lake 依赖列表");
         var names = new HashSet<String>();
@@ -154,7 +157,7 @@ final class ProofInputs {
                 "Challenge 与 Solution 必须独立");
         checkDigest(challenge, inputs.challengeSha256());
         checkDigest(solution, inputs.solutionSha256());
-        if (run.tool() == Tool.LEAN) {
+        if (tool == Tool.LEAN) {
             return AXIOMS;
         }
         var config = json("lean/comparator.json", inputs.configSha256());
@@ -224,7 +227,7 @@ final class ProofInputs {
         require(digests.get(relative).equals(expected), relative + " 摘要不符");
     }
 
-    private byte[] read(String relative) throws IOException {
+    byte[] read(String relative) throws IOException {
         try {
             Path path = root.toAbsolutePath().normalize();
             for (String segment : relative.split("/", -1)) {

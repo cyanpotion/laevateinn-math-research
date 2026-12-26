@@ -1,0 +1,234 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.*;
+
+/** Step 4 accepts only human-reviewed statements and local, source-bound replay artifacts. */
+public final class ProofStage implements Stage {
+    private static final String REVIEW = "请在「结论清单」逐条核对全文与本篇 Lean 声明，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final int MAX = 8 * 1024 * 1024;
+
+    @FunctionalInterface
+    interface Verifier {
+        LocalProofVerifier.Outcome verify(Path root, Formalization.Inventory inventory) throws IOException, InterruptedException;
+    }
+
+    private final Verifier verifier;
+
+    public ProofStage() { this(LocalProofVerifier::verify); }
+
+    ProofStage(Verifier verifier) { this.verifier = verifier; }
+
+    @Override public boolean needsIndependent(Context c) { return false; }
+
+    @Override public String format(boolean independent) {
+        return """
+                data 仅含 claims 数组。清点正文、附录、补编中的全部数学结论，含未编号结果、反例与构造。
+                每项只填 line（正文从 1 起的行号）、statement（该行原样摘录的英文结论，单行）、
+                target（拟用的 Lean 声明名，未知填空字符串）。保留假设、量词和边界。存在漏项或不确定性请在 gaps 说明。
+                本地已有完整核定清单时可以给空数组。候选仅供玩家核对，不提交代码、执行指令、回执或通过标志。
+                本机实际重放后才判定覆盖。不能宣称已执行官方核验。
+                """;
+    }
+
+    @Override public String context(Context c) throws IOException {
+        if (c.edition() < 1) return "尚无可核验的英文稿。";
+        var notes = ClaimDesk.excerpt(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
+        if (current(c)) return "本版已回读通过全清单 Lean 和本机 Comparator 的同版交集，官方核验未执行。仍须复核漏项。\n" + notes;
+        return (review(c).isPresent() ? "本版已有玩家核对的清单。" : "本版清单尚未获玩家核定。")
+                + "本轮仅清点结论，本机核验另行执行。\n" + notes;
+    }
+
+    @Override public Evidence apply(Context c, Answer coordinator, Answer independent) throws IOException, InterruptedException {
+        guard(c);
+        if (c.run().step() != 4 || c.edition() < 1) return Evidence.missing(c, "请先在第 4 步核对本版英文稿。");
+        JsonNode data = coordinator == null ? null : coordinator.data();
+        if (data == null || !data.isObject() || data.size() != 1 || !data.path("claims").isArray())
+            return Evidence.missing(c, "清点答复应只含候选清单，不接受模型提供的核验结果。");
+        var rows = candidates(c, data.get("claims"));
+        if (rows == null) return Evidence.missing(c, "候选结论与本版正文不符，请逐条核对原句、行号和声明名。");
+        var approved = review(c);
+        if (approved.isPresent()) {
+            var covered = new LinkedHashSet<>(approved.get().excluded());
+            for (var row : approved.get().rows()) covered.addAll(row.lines());
+            if (rows.stream().anyMatch(row -> !covered.containsAll(row.lines())))
+                return Evidence.missing(c, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。");
+        } else if (!rows.isEmpty()) {
+            guard(c);
+            try {
+                ClaimDesk.propose(c.notebook(), c.id(), c.edition(), c.profile(), rows);
+            } catch (IllegalArgumentException invalid) {
+                return Evidence.missing(c, "候选清单存在重复目标或非法栏位，请复核各条结论。");
+            }
+        }
+        return replay(c);
+    }
+
+    private static List<ClaimDesk.Row> candidates(Context c, JsonNode items) throws IOException {
+        if (items.size() > 4096) return null;
+        if (items.isEmpty()) return List.of();
+        var draft = c.notebook().draft(c.id(), c.edition());
+        if (draft.isEmpty()) return null;
+        var lines = draft.get().body().lines().toList();
+        var rows = new ArrayList<ClaimDesk.Row>();
+        for (var item : items) {
+            if (!item.isObject() || item.size() != 3 || !item.path("line").isInt()) return null;
+            int n = item.get("line").intValue();
+            String statement = item.path("statement").textValue();
+            String target = item.path("target").textValue();
+            if (n < 1 || n > lines.size() || statement == null || statement.isBlank() || statement.length() > 4096
+                    || !lines.get(n - 1).contains(statement) || target == null || target.length() > 240
+                    || !target.isEmpty() && !target.matches("[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*"))
+                return null;
+            rows.add(new ClaimDesk.Row("V" + c.edition() + "C" + (rows.size() + 1), List.of(n), statement.strip(), "", "", target));
+        }
+        return rows;
+    }
+
+
+    /** Later authorized stages can request a fresh check without seeking a model decision. */
+    public static Evidence recheck(Context c) throws IOException, InterruptedException {
+        return new ProofStage().replay(c);
+    }
+
+    private static Optional<ClaimDesk.Review> review(Context c) throws IOException {
+        return ClaimDesk.reviewed(c.notebook(), c.id(), c.edition(), c.profile());
+    }
+
+    private static void guard(Context c) throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (c.run().status() != ResearchRun.Status.PENDING) throw new IOException("未预留本轮研究请求。");
+        c.ensureCurrent();
+    }
+
+    private static String rules(Context c) throws IOException {
+        return new RuleLoader(c.home().resolve("math_research_public")).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+    }
+
+    private Evidence replay(Context c) throws IOException, InterruptedException {
+        guard(c);
+        if (c.edition() < 1) return Evidence.missing(c, "请先保存一版可核验的英文稿。");
+        var store = c.notebook().store();
+        var root = store.open(c.id()).directory();
+        var approved = review(c);
+        if (approved.isEmpty()) {
+            var gaps = new ArrayList<String>();
+            if (store.readEvidence(c.id(), "lean/Challenge.lean", MAX).isEmpty())
+                gaps.add("缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。");
+            gaps.add(REVIEW);
+            if (LeanToolchains.readLock(root).isEmpty()) gaps.add("请在研究记录中固定本篇 Lean 版本。");
+            return new Evidence(c.revision(), List.of(), gaps);
+        }
+        String policy = rules(c);
+        if (c.run().step() == 4 && !policy.equals(c.run().pending().rulesVersion()))
+            return Evidence.missing(c, "第 4 步规范已变更，请重新冻结并核对。");
+        var session = UUID.randomUUID().toString();
+        Formalization.Inventory inventory;
+        try {
+            inventory = read(c, approved.get(), session, true);
+        } catch (IOException | IllegalArgumentException bad) {
+            guard(c);
+            return Evidence.missing(c, "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。");
+        }
+        guard(c);
+        var outcome = verifier.verify(root, inventory);
+        guard(c);
+        if (!approved.equals(review(c)) || !policy.equals(rules(c))
+                || !inventory.equals(JSON.readValue(outcome.inventoryBytes(), Formalization.Inventory.class)))
+            return Evidence.missing(c, "声明、核定记录、核验会话或规范已变更，请重新核定本版。");
+        var pin = new Pin(session, policy, hash(JSON.writeValueAsBytes(approved.get())),
+                archive(c, outcome.inventoryBytes()), archive(c, outcome.replayBytes()));
+        guard(c);
+        var checked = verify(c, pin);
+        var gaps = new LinkedHashSet<String>();
+        if (!outcome.result().passed() || !checked.passed()) {
+            gaps.add(checked.summary());
+            outcome.result().gaps().stream().filter(ProofStage::safe).limit(8).forEach(gaps::add);
+            checked.gaps().stream().filter(ProofStage::safe).limit(8).forEach(gaps::add);
+        }
+        if (!checked.receipts().equals(outcome.result().receipts()))
+            return Evidence.missing(c, "回读结果与本机执行记录不同，请复核冻结输入并重新运行。");
+        guard(c);
+        if (!approved.equals(review(c)) || !policy.equals(rules(c)))
+            return Evidence.missing(c, "核验期间清单或规范已变更，请重新核定。");
+        if (gaps.isEmpty()) {
+            ProfileFiles.write(c.profile().toAbsolutePath().normalize(), "proof-checks", key(c) + ".json",
+                    JSON.writeValueAsBytes(pin));
+            if (!current(c)) return Evidence.missing(c, "无法回读本版核验结果，请重新核对。");
+        }
+        return new Evidence(c.revision(), checked.receipts(), List.copyOf(gaps));
+    }
+
+    private static boolean safe(String gap) {
+        return gap.length() < 300 && !gap.contains("/") && !gap.contains("\\") && !gap.contains("@")
+                && !gap.contains("独立清单未核对稿源") && !gap.contains("请复核清单疑点");
+    }
+
+    private record Pin(String session, String policy, String review, String inventory, String replay) {}
+
+
+    private static String path(String digest) throws IOException {
+        if (!digest.matches("[0-9a-f]{64}")) throw new IOException("核验记录摘要无效。");
+        return "research/proofs/" + digest + ".json";
+    }
+
+    private static String archive(Context c, byte[] bytes) throws IOException, InterruptedException {
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX) throw new IOException("核验回执缺失或过大。");
+        String digest = hash(bytes);
+        var store = c.notebook().store();
+        var old = store.readEvidence(c.id(), path(digest), MAX);
+        if (old.isEmpty()) {
+            guard(c);
+            store.saveEvidence(c.id(), path(digest), Optional.empty(), bytes);
+        } else if (!Arrays.equals(old.get(), bytes)) throw new IOException("本地核验回执摘要不符。");
+        return digest;
+    }
+
+    private static byte[] load(Context c, String digest) throws IOException {
+        var file = c.notebook().store().readEvidence(c.id(), path(digest), MAX).orElseThrow(IOException::new);
+        if (!hash(file).equals(digest)) throw new IOException("本地核验回执已变化。");
+        return file;
+    }
+
+    private static Formalization.Result verify(Context c, Pin pin) throws IOException {
+        return Formalization.verify(c.notebook().store().open(c.id()).directory(), c.revision(), pin.session(),
+                load(c, pin.inventory()), load(c, pin.replay()));
+    }
+
+    /** Read-only revalidation against the same edition, reviewed statement bytes, policy and local files. */
+    public static boolean current(Context c) throws IOException {
+        if (c.edition() < 1) return false;
+        try {
+            if (!c.revision().equals(c.currentRevision())) return false;
+            var profile = c.profile().toAbsolutePath().normalize();
+            var bytes = ProfileFiles.read(profile, "proof-checks", key(c) + ".json", 4096);
+            if (bytes.isEmpty()) return false;
+            var pin = JSON.readValue(bytes.get(), Pin.class);
+            var approved = review(c);
+            if (approved.isEmpty() || !pin.policy().equals(rules(c))
+                    || !pin.review().equals(hash(JSON.writeValueAsBytes(approved.get())))) return false;
+            var inventory = read(c, approved.get(), pin.session(), false);
+            return inventory.equals(JSON.readValue(load(c, pin.inventory()), Formalization.Inventory.class))
+                    && verify(c, pin).passed() && c.revision().equals(c.currentRevision());
+        } catch (IllegalArgumentException | IOException damaged) {
+            return false;
+        }
+    }
+}

@@ -1,0 +1,240 @@
+package com.xenoamess.cyan_potion.laevateinn.formalization;
+
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Claim;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inventory;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Replay;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.Observation;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+
+import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
+import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class LocalProofVerifierTest {
+    private static final String HEADER = "theorem Result.self (n : Nat) : n = n";
+    private static final String CONFIG = """
+            {"challenge_module":"Challenge","solution_module":"Solution","theorem_names":["Result.self"],
+             "permitted_axioms":["propext","Classical.choice","Quot.sound"]}
+            """;
+    private static final String REPORT = """
+            {"version":"0.2.0","sandboxed":true,"judgement":"accepted","report":{
+             "resolve_dependencies":{"judgement":"success"},"check_axioms":{"judgement":"success"},
+             "kernel_reports":{"Lean default":{"judgement":"success"}},%s}}
+            """;
+    private static final String LEAN = REPORT.formatted("\"build_report\":{\"judgement\":\"success\"}");
+    private static final String COMPARATOR = REPORT.formatted("""
+            "build_challenge":{"judgement":"success"},"build_solution":{"judgement":"success"},
+            "export_challenge":{"judgement":"success"},"export_solution":{"judgement":"success"},
+            "compare_statements":{"comparator":{"judgement":"success"}},"config":
+            """ + CONFIG);
+    private static final String AUDIT = "'Result.self' does not depend on any axioms";
+    private static final String COMPILER = "Lean (version 4.29.0, x86_64-unknown-linux-gnu, Release)";
+    private static final String LAKE = "Lake version 5.0.0-src+abc (Lean version 4.29.0)";
+    private static final String HELP = "lake comparator [--config <FILE>] [--inadvisably-no-sandbox]\nrequires bwrap";
+    private static final Map<String, String> OUTPUTS = Map.of("lean --version", COMPILER, "lake --version", LAKE,
+            "lake help comparator", HELP + " [--json]",
+            "lean Audit.lean", AUDIT, "lake check --json", LEAN, "lake comparator --json", COMPARATOR);
+
+    @TempDir Path root;
+    private Inventory inventory;
+
+    @BeforeEach void freezeExample() throws IOException {
+        LeanToolchains.lock(root, "4.29.0");
+        String source = put("manuscript/main.tex", "Every natural number equals itself.");
+        String claims = put("research/claims.json", """
+                {"claims":[{"id":"A","target":"Result.self"}]}
+                """);
+        inventory = new Inventory("edition-1", "independent-session", claims, Map.of("main.tex", source),
+                true, List.of(), List.of(new Claim("A", "Result.self", sha256(HEADER.getBytes(UTF_8)), true)));
+        put("lean/Challenge.lean", HEADER + " := by sorry\n");
+        put("lean/Solution.lean", HEADER + " := by\n  rfl\n");
+        put("lean/lake-manifest.json", "{\"packages\":[]}");
+        put("lean/comparator.json", CONFIG);
+        put("lean/lakefile.lean", "this paper's build script must never run");
+    }
+
+    private String put(String relative, String value) throws IOException {
+        Path path = root.resolve(relative);
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, value);
+        return sha256(value.getBytes(UTF_8));
+    }
+
+    private static Observation ok(String value) {
+        return new Observation(0, false, value);
+    }
+
+    private static String answer(List<String> command) {
+        return java.util.Objects.requireNonNull(OUTPUTS.get(String.join(" ", command)));
+    }
+
+    @Test void realSubprocessPipesCarryOnlyFrozenInputsAndReplayBothLocalChecks() throws Exception {
+        var seen = new ArrayList<String>();
+        var outcome = LocalProofVerifier.verify(root, inventory, (command, bytes) -> {
+            String key = String.join(" ", command);
+            seen.add(key);
+            var files = new String(bytes, UTF_8).lines()
+                    .map(line -> new String(Base64.getDecoder().decode(line), UTF_8)).toList();
+            assertEquals(6, files.size());
+            assertTrue(files.getFirst().contains("defaultTargets = [\"Solution\"]"));
+            assertEquals(Files.readString(root.resolve("lean/Solution.lean")), files.get(3));
+            assertEquals(CONFIG, files.get(4));
+            assertTrue(files.getLast().endsWith("#print axioms Result.self\n"));
+            assertFalse(files.toString().contains("build script must never run"));
+            return ProofSandbox.execute(probe(key), bytes, Duration.ofSeconds(15));
+        });
+        assertEquals(List.of("lean --version", "lake --version", "lake help comparator", "lean Audit.lean",
+                "lake check --json", "lake comparator --json"), seen);
+        assertTrue(outcome.result().passed(), outcome.result()::report);
+        assertTrue(outcome.result().summary().contains("官方核验未执行"));
+        assertEquals(2, outcome.result().receipts().size());
+        assertTrue(Formalization.verify(root, inventory.revision(), inventory.session(),
+                outcome.inventoryBytes(), outcome.replayBytes()).passed());
+        var replay = JSON.readValue(outcome.replayBytes(), Replay.class);
+        assertEquals(2, replay.runs().size());
+        assertEquals(sha256(outcome.inventoryBytes()), replay.inventorySha256());
+        assertFalse(Files.exists(root.resolve("lean/.lake")));
+    }
+
+    @Test void structuredAndLegacyLakeProtocolsRequireTheirOwnCompleteTrace() throws Exception {
+        var structured = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> ok(answer(argv)
+                .replace("0.2.0", "0.1.0")
+                .replace("{\"comparator\":{\"judgement\":\"success\"}}", "{\"judgement\":\"success\"}")));
+        assertTrue(structured.result().passed(), structured.result()::report);
+        String kernel = "Running Lean default kernel on solution\nLean default kernel accepts the solution\n";
+        String trace = "Resolving dependencies\nBuilding Challenge\nExporting #[True, Result.self] from Challenge\n"
+                + "Building Solution\nExporting #[True, Result.self] from Solution\n" + kernel + "Your solution is okay!";
+        for (String comparison : List.of(trace, trace.replace("Result.self", "Another.target"),
+                trace.replace("Building Solution", "Skipped"), trace.replace(kernel, ""), "Your solution is okay!")) {
+            var legacy = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> ok(switch (String.join(" ", argv)) {
+                case "lake help comparator" -> HELP;
+                case "lake check" -> "Resolving dependencies\nBuilding and exporting\n" + kernel + "Uses no axioms";
+                case "lake comparator" -> comparison;
+                default -> answer(argv);
+            }));
+            assertEquals(trace.equals(comparison), legacy.result().passed(), legacy.result()::report);
+        }
+    }
+
+    @Test void aSuccessWordExitOrIncompleteComparisonCannotAdvance() throws Exception {
+        var bad = List.of(ok("Your solution is okay!"), ok(COMPARATOR.replace("\"sandboxed\":true", "\"sandboxed\":false")),
+                ok(COMPARATOR.replace("Result.self", "Other.theorem")),
+                ok(COMPARATOR.replace("success", "skipped")),
+                ok(COMPARATOR.replace("0.2.0", "future-format")),
+                ok(COMPARATOR.replace("\"challenge_module\":", "\"external_kernels\":\"hidden\",\"challenge_module\":")),
+                ok(COMPARATOR.replace("comparator", "different")),
+                ok(COMPARATOR.replace("Lean default", "unknown")),
+                ok(COMPARATOR + "{}"), new Observation(7, false, COMPARATOR), new Observation(-1, true, COMPARATOR));
+        for (var result : bad) {
+            var attempt = LocalProofVerifier.verify(root, inventory, (command, bytes) ->
+                    command.get(1).equals("comparator") ? result : ok(answer(command)));
+            assertFalse(attempt.result().passed());
+            assertTrue(attempt.result().lean().contains("A"));
+            assertTrue(attempt.result().both().isEmpty());
+            assertTrue(attempt.result().receipts().stream().noneMatch(r -> r.check() == StepReport.Check.LOCAL_PROOFS));
+        }
+    }
+
+    @Test void malformedOrUnpinnedToolsAndFailedAxiomAuditsDoNotRunLakeChecks() throws Exception {
+        for (var bad : Map.of("lean --version", COMPILER.replace("4.29.0", "4.29.0-rc1"),
+                "lake --version", LAKE + "\n" + LAKE, "lean Audit.lean", "'Result.self' depends on axioms: [sorryAx]").entrySet()) {
+            var attempt = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> {
+                assertFalse(argv.contains("--json"));
+                return ok(String.join(" ", argv).equals(bad.getKey()) ? bad.getValue() : answer(argv));
+            });
+            assertFalse(attempt.result().passed());
+            assertTrue(attempt.result().lean().isEmpty());
+        }
+        var hidden = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> {
+            throw new IOException("Secret token and private path。");
+        });
+        assertFalse(hidden.result().report().contains("Secret"));
+        assertFalse(hidden.result().passed());
+    }
+
+    @Test void untrustedCommandsOrMismatchedStatementsAreRejectedBeforeProcessCreation() throws Exception {
+        for (var bad : Map.of("lean/comparator.json", CONFIG.replace("{", "{\"external_kernels\":{\"x\":[\"tool\"]},"),
+                "lean/Solution.lean", HEADER + " := by sorry",
+                "lean/Challenge.lean", "theorem Result.self : True := by sorry",
+                "lean/lake-manifest.json", "{\"packages\":[{\"name\":\"remote\"}]}",
+                "manuscript/main.tex", "Another theorem").entrySet()) {
+            String original = Files.readString(root.resolve(bad.getKey()));
+            put(bad.getKey(), bad.getValue());
+            var outcome = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> fail("unexpected invocation"));
+            assertFalse(outcome.result().passed());
+            put(bad.getKey(), original);
+        }
+    }
+
+    @Test void replacementDuringTheRunInvalidatesTheFrozenReceipt() throws Exception {
+        var outcome = LocalProofVerifier.verify(root, inventory, (argv, bytes) -> {
+            if (argv.get(1).equals("comparator")) put("lean/Solution.lean", HEADER + " := by sorry");
+            return ok(answer(argv));
+        });
+        assertFalse(outcome.result().passed());
+        assertTrue(outcome.result().both().isEmpty());
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void nativeWindowsWillNotStartAnUnselectedLinuxEnvironment() throws Exception {
+        String previous = System.clearProperty("laevateinn.proof.wsl");
+        try {
+            var attempt = LocalProofVerifier.verify(root, inventory);
+            assertFalse(attempt.result().passed());
+            assertTrue(attempt.result().report().contains("未配置专用 WSL"));
+            assertTrue(JSON.readValue(attempt.replayBytes(), Replay.class).runs().isEmpty());
+        } finally {
+            if (previous != null) System.setProperty("laevateinn.proof.wsl", previous);
+        }
+    }
+
+    @Test void hungOrOversizedSubprocessCannotReportSuccess() {
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            var stopped = ProofSandbox.execute(probe("hang"), new byte[1024 * 1024], Duration.ofMillis(250));
+            assertTrue(stopped.timedOut());
+            assertFalse(stopped.ok());
+            assertThrows(IOException.class, () -> ProofSandbox.execute(probe("oversize"), new byte[0],
+                    Duration.ofSeconds(12)));
+        });
+    }
+
+    private static List<String> probe(String command) {
+        var launcher = Path.of(System.getProperty("java.home"), "bin", java.io.File.separatorChar == '\\' ? "java.exe" : "java");
+        var classes = Path.of(java.net.URI.create(Probe.class.getProtectionDomain().getCodeSource().getLocation().toString()));
+        return List.of(launcher.toString(), "-Djava.io.tmpdir=" + System.getProperty("java.io.tmpdir"),
+                "-Duser.home=" + System.getProperty("java.io.tmpdir"), "-cp", classes.toString(),
+                Probe.class.getName(), command, Base64.getEncoder().encodeToString(
+                        OUTPUTS.getOrDefault(command, "").getBytes(UTF_8)));
+    }
+
+    /** Process fixture only. Returns deterministic synthetic observations and never parses or executes paper code. */
+    public static final class Probe {
+        public static void main(String[] args) throws Exception {
+            if (args[0].equals("hang")) Thread.sleep(60000);
+            if (args[0].equals("oversize")) {
+                System.out.write(new byte[600000]);
+                return;
+            }
+            if (System.in.readAllBytes().length == 0) throw new IOException("empty payload");
+            System.out.write(Base64.getDecoder().decode(args[1]));
+        }
+    }
+}
