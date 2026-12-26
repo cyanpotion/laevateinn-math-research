@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.zenodo;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Author;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Metadata;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Plan;
@@ -79,6 +80,43 @@ class ZenodoClientTest {
             assertEquals(1, remote.publications);
             assertEquals(2, remote.anonymousReads);
             assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+        }
+    }
+
+    @Test
+    void cachedVerificationStillRequiresThisSessionAndTheSameSitePaperAndEdition() throws IOException {
+        try (var client = remote.connect(); var other = remote.connect();
+             var live = new ZenodoClient(Site.PRODUCTION, TOKEN.toCharArray(), remote)) {
+            var plan = preview(client);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            var verified = journal.publish(client, plan, review(plan), PUBLIC_RELEASE);
+            assertEquals(Stage.VERIFIED, verified.stage());
+            int requests = remote.requests.size();
+
+            assertThrows(IOException.class, () -> journal.verifyPublic(other, plan));
+            assertThrows(IOException.class, () -> journal.verifyPublic(live, preview(live)));
+            assertThrows(IOException.class, () -> journal.verifyPublic(client,
+                    client.prepare("other-paper", "v1", file, METADATA)));
+            assertThrows(IOException.class, () -> journal.verifyPublic(client,
+                    client.prepare("private-id", "v2", file, METADATA)));
+            var foreign = new PublicationJournal(folder, "another-account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            assertThrows(IOException.class, () -> foreign.verifyPublic(other, preview(other)));
+            assertEquals(verified, journal.verifyPublic(client, plan));
+            assertEquals(requests, remote.requests.size());
+        }
+    }
+
+    @Test
+    void wrongJournalCannotConsumeTheRightEditionsReservation() throws IOException {
+        try (var client = remote.connect()) {
+            var plan = preview(client);
+            var wrong = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v2", plan.sha256());
+            assertThrows(IOException.class, () -> wrong.publish(client, plan, review(plan), PUBLIC_RELEASE));
+            assertTrue(remote.requests.isEmpty());
+            assertTrue(wrong.history().isEmpty());
+            var right = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            assertEquals(Stage.VERIFIED, right.publish(client, plan, review(plan), PUBLIC_RELEASE).stage());
+            assertEquals(1, remote.publications);
         }
     }
 

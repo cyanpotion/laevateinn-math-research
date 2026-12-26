@@ -240,6 +240,23 @@ public final class ZenodoClient implements AutoCloseable {
     }
 
     /**
+     * Checks a journal binding locally, before reserving a release or using a cached receipt.
+     * @param plan preview from this session
+     * @param expectedSite journal destination
+     * @param expectedPaperId permanent identifier of the journal's paper
+     * @param expectedVersion local edition tracked by the journal
+     * @throws IOException if the session, destination or edition differs
+     */
+    public void checkPreview(Plan plan, Site expectedSite, String expectedPaperId, String expectedVersion)
+            throws IOException {
+        checkSession(plan);
+        if (site != expectedSite || !plan.edition.paperId.equals(expectedPaperId)
+                || !plan.edition.version.equals(expectedVersion)) {
+            throw new IOException("请核对预览和发布记录的站点、论文及版本。");
+        }
+    }
+
+    /**
      * Creates a new deposit once per edition in this session. The checkpoint must persist progress
      * synchronously and refuse a second CREATING reservation across restarts. On error consult the
      * last checkpoint and remote status. Never retry creation or publication automatically.

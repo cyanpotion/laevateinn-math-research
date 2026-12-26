@@ -154,6 +154,7 @@ public final class PublicationJournal {
      * @throws IOException if this edition has been attempted, persistence fails or the client stops
      */
     public Receipt publish(ZenodoClient client, Plan plan, Review review, Confirmation confirmation) throws IOException {
+        client.checkPreview(plan, site, paperId, version);
         return publish(plan.sha256(), save -> client.publish(plan, review, confirmation, save));
     }
 
@@ -188,6 +189,7 @@ public final class PublicationJournal {
      * @throws IOException if the ID is unknown, the binding differs or verification fails
      */
     public Receipt verifyPublic(ZenodoClient client, Plan plan) throws IOException {
+        client.checkPreview(plan, site, paperId, version);
         return verifyPublic(plan.sha256(), id -> client.verifyPublic(plan, id));
     }
 
