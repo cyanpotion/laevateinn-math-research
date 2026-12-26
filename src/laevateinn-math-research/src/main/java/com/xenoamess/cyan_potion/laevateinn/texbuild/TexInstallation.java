@@ -64,18 +64,23 @@ record TexInstallation(Path executable, Path tree, Path format, Path fontMap, bo
         return localFile(format, 128L << 20) && localFile(fontMap, 16L << 20);
     }
 
-    private static boolean localFile(Path file, long limit) throws IOException {
-        return Files.isRegularFile(file, NOFOLLOW_LINKS) && file.toRealPath().equals(file)
-                && Files.size(file) > 0 && Files.size(file) <= limit;
+    private boolean localFile(Path file, long limit) throws IOException {
+        if (!Files.isRegularFile(file)) return false;
+        Path real = file.toRealPath();
+        // TeX Live's updmap can link pdftex.map to a sibling with the active font policy.
+        boolean installedMap = !miktex && file.equals(fontMap) && real.getParent().equals(file.getParent())
+                && real.getFileName().toString().matches("pdftex_[a-zA-Z0-9_-]+\\.map");
+        return (real.equals(file) || installedMap) && Files.size(real) > 0 && Files.size(real) <= limit;
     }
 
-    boolean permitsInput(Path work, Path file) {
+    boolean permitsInput(Path work, Path file) throws IOException {
         if (file.startsWith(tree.resolve("tex")) || file.startsWith(tree.resolve("fonts"))) return true;
         if (miktex) return file.equals(work.resolve("pdflatex.fmt")) || file.equals(work.resolve("pdftex.map"));
         return file.equals(format) || file.equals(fontMap) || file.equals(Path.of("/etc/texmf/web2c/texmf.cnf"))
                 || file.equals(Path.of("/usr/share/texmf/web2c/texmf.cnf"))
                 || file.equals(tree.resolve("web2c/texmf.cnf"))
-                || file.equals(tree.resolveSibling("texmf.cnf"));
+                || file.equals(tree.resolveSibling("texmf.cnf"))
+                || Files.isSymbolicLink(fontMap) && file.equals(fontMap.toRealPath());
     }
 
     String name() {
