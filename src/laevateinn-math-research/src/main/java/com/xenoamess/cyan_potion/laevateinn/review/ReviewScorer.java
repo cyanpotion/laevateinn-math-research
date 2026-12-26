@@ -51,6 +51,9 @@ public final class ReviewScorer {
             if (exact == null) {
                 return "未评分";
             }
+            if (display == null) {
+                return exact.toString();
+            }
             return display.toString() + (exact.compareTo(display) == 0
                     ? "" : "（精确值 " + exact + "）");
         }
@@ -63,6 +66,8 @@ public final class ReviewScorer {
             scores = List.copyOf(scores);
             missing = List.copyOf(missing);
             differences = List.copyOf(differences);
+            sameScores = sameScores && missing.isEmpty() && differences.isEmpty()
+                    && !scores.isEmpty() && scores.stream().noneMatch(score -> score.exact == null);
         }
 
         /** Human-readable score report. It cannot stand in for a StepReport receipt. */
@@ -103,13 +108,17 @@ public final class ReviewScorer {
                 missing.add(score.label);
             }
         }
-        if (prior != null && !output.sameScores()) {
+        if (prior != null) {
             if (prior.evidenceBasis == null || prior.evidenceBasis.isBlank()) {
                 differences.add("上轮未提供证据基准");
             } else if (!prior.evidenceBasis.equals(current.evidenceBasis)) {
                 differences.add("证据基准不同");
             }
+            // The Python check recalculates both inputs. Also verify the scores actually frozen last round.
             compare(previous.scores, output.scores(), differences);
+            if (output.sameScores() && (!previous.missing.isEmpty() || !differences.isEmpty())) {
+                differences.add("上轮评分记录与复算结果不符，请核对原表的缺项和精确值");
+            }
         }
         return new Result(current, snapshot.digest(), snapshot.hashes().get(ReviewTool.POLICY),
                 snapshot.hashes().get(ReviewTool.SCRIPT), output.scores(), missing, differences, output.sameScores());
@@ -123,7 +132,11 @@ public final class ReviewScorer {
 
     private static void compare(List<Score> previous, List<Score> current, List<String> differences) {
         Map<String, Score> remaining = new LinkedHashMap<>();
-        previous.forEach(s -> remaining.put(s.source + "." + s.key, s));
+        for (var old : previous) {
+            if (remaining.putIfAbsent(old.source + "." + old.key, old) != null) {
+                differences.add("上轮评分行重复 · " + old.label);
+            }
+        }
         for (var now : current) {
             var old = remaining.remove(now.source + "." + now.key);
             if (old == null) {
