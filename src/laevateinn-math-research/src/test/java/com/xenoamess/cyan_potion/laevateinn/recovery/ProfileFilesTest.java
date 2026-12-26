@@ -1,0 +1,146 @@
+package com.xenoamess.cyan_potion.laevateinn.recovery;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ProfileFilesTest {
+    @TempDir Path temp;
+
+    private Path profile() { return temp.resolve("个人档案 æ"); }
+
+    @Test void checksAbsoluteCanonicalPathsAndEnforcesByteLimits() throws Exception {
+        Path file = Files.writeString(temp.resolve("one"), "字");
+        assertTrue(RecoveryFiles.attributes(file).isRegularFile());
+        assertArrayEquals("字".getBytes(UTF_8), RecoveryFiles.read(file, 3));
+        assertArrayEquals("字".getBytes(UTF_8), RecoveryFiles.read(file, Integer.MAX_VALUE));
+        assertThrows(IOException.class, () -> RecoveryFiles.read(file, 2));
+        assertThrows(IOException.class, () -> RecoveryFiles.read(file, -1));
+        assertThrows(IOException.class, () -> RecoveryFiles.read(temp, 4096));
+        assertThrows(IOException.class, () -> RecoveryFiles.attributes(null));
+        assertThrows(IOException.class, () -> RecoveryFiles.attributes(Path.of("one")));
+        assertThrows(IOException.class, () -> RecoveryFiles.attributes(temp.resolve("child/../one")));
+        assertThrows(IOException.class, () -> RecoveryFiles.read(temp.resolve("./one"), 3));
+        assertThrows(NoSuchFileException.class, () -> RecoveryFiles.read(temp.resolve("missing"), 1));
+    }
+
+    @Test void rejectsTraversalDevicesAlternateStreamsAndOtherAmbiguousNamesBeforeCreatingDirectories() {
+        for (String part : List.of("", ".", "..", "aux", "CON.txt", "com1", "LPT9.bin", "nul",
+                "foo/", "x:y", "a\\b", "a/b", "/tmp", "a.", ".profile.lock", "a..b", "a ", "A".repeat(129))) {
+            assertThrows(IOException.class, () -> ProfileFiles.write(profile(), part, "p", new byte[1]), part);
+            assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "d", part, new byte[1]), part);
+            assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "d", part, 1), part);
+        }
+        assertThrows(IOException.class, () -> ProfileFiles.write(temp.resolve("child/../test"), "ok", "p", new byte[1]));
+        assertThrows(IOException.class, () -> ProfileFiles.write(Path.of("test"), "ok", "p", new byte[1]));
+        assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "ok", "p", new byte[16 * 1024 * 1024 + 1]));
+        assertTrue(Files.notExists(profile()));
+    }
+
+    @Test void replacesCompleteRecordsAndLeavesPriorContentsOnFailure() throws Exception {
+        assertTrue(ProfileFiles.read(profile(), "journal", "p.json", 4).isEmpty());
+        assertTrue(Files.notExists(profile()));
+        ProfileFiles.write(profile(), "journal", "p.json", new byte[0]);
+        Path file = profile().resolve("journal/p.json");
+        assertEquals(0, RecoveryFiles.read(file, 0).length);
+        ProfileFiles.write(profile(), "journal", "p.json", "v1".getBytes(UTF_8));
+        assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "journal", "p.json", 1));
+        assertThrows(IOException.class, () -> ProfileFiles.update(profile(), "journal", "p.json", old -> {
+            old.orElseThrow()[0] = 'x';
+            throw new IOException("abort");
+        }));
+        assertEquals("v1", Files.readString(file));
+        assertThrows(IOException.class, () -> ProfileFiles.update(profile(), "journal", "p.json", old -> {
+            Files.writeString(file, "external");
+            return new byte[]{0};
+        }));
+        assertEquals("external", Files.readString(file));
+        try (var entries = Files.list(file.getParent())) {
+            assertFalse(entries.anyMatch(path -> path.getFileName().toString().endsWith(".tmp")));
+        }
+    }
+
+    @Test void refusingHardLinksIncludesLockFileAndNewLinksDuringAnEdit() throws Exception {
+        Path other = Files.writeString(temp.resolve("elsewhere"), "do not overwrite");
+        Path directory = Files.createDirectories(profile().resolve("journal"));
+        Path file = directory.resolve("paper.json");
+        Files.createLink(file, other);
+        assertThrows(IOException.class, () -> RecoveryFiles.read(file, 100));
+        assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "journal", "paper.json", 100));
+        assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "journal", "paper.json", new byte[0]));
+        Files.delete(file);
+        assertThrows(IOException.class, () -> ProfileFiles.update(profile(), "journal", "paper.json", old -> {
+            Files.createLink(file, other);
+            return new byte[0];
+        }));
+        assertTrue(Files.isSameFile(other, file));
+        Path otherLock = Files.createFile(temp.resolve("lock"));
+        Path lock = directory.resolve(".profile.lock");
+        Files.delete(lock);
+        Files.createLink(lock, otherLock);
+        assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "journal", "new.json", new byte[0]));
+        assertEquals("do not overwrite", Files.readString(other));
+        assertTrue(Files.notExists(directory.resolve("new.json")));
+    }
+
+    @Test void redirectedCategoryIsRefusedEvenIfTheRecordDoesNotExist() throws Exception {
+        Path outside = Files.createDirectory(temp.resolve("external"));
+        Path alias = Files.createDirectory(profile()).resolve("journal");
+        if (java.io.File.separatorChar == '\\') {
+            var child = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                    alias.toString(), outside.toString()).start();
+            assertEquals(0, child.waitFor());
+        } else {
+            Files.createSymbolicLink(alias, outside);
+        }
+        try {
+            assertThrows(IOException.class, () -> RecoveryFiles.attributes(alias.resolve("no-file")));
+            assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "journal", "one", 42));
+            assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "journal", "one", new byte[0]));
+            try (var files = Files.list(outside)) {
+                assertTrue(files.findAny().isEmpty());
+            }
+        } finally {
+            Files.delete(alias);
+        }
+    }
+
+    @Test void overlappingUpdatesNeverLoseAnIncrementOrExposeAPartialRecord() throws Exception {
+        var start = new CountDownLatch(1);
+        try (var workers = Executors.newFixedThreadPool(6)) {
+            var futures = new ArrayList<Future<?>>();
+            for (int i = 0; i < 6; i++) {
+                String category = i < 4 ? "goals" : "archive";
+                futures.add(workers.submit(() -> {
+                    start.await();
+                    for (int j = 0; j < 4; j++) {
+                        ProfileFiles.update(profile(), category, "count", prior -> {
+                            int count = prior.map(bytes -> Integer.parseInt(new String(bytes, UTF_8))).orElse(0);
+                            return Integer.toString(count + 1).getBytes(UTF_8);
+                        });
+                        var bytes = ProfileFiles.read(profile(), category, "count", 8).orElseThrow();
+                        assertTrue(Integer.parseInt(new String(bytes, UTF_8)) > 0);
+                    }
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (var task : futures) task.get(45, TimeUnit.SECONDS);
+        }
+        assertEquals("16", Files.readString(profile().resolve("goals/count")));
+        assertEquals("8", Files.readString(profile().resolve("archive/count")));
+    }
+}

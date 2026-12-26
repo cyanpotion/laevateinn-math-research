@@ -1,0 +1,220 @@
+package com.xenoamess.cyan_potion.laevateinn.recovery;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.regex.Pattern;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/**
+ * Atomic, local records below a player profile. Use developer-selected categories and opaque IDs,
+ * never titles, model text, or credentials. Cooperating writers lock one category at a time.
+ */
+public final class ProfileFiles {
+    private static final int MAX_BYTES = 16 * 1024 * 1024;
+    private static final Pattern CATEGORY = Pattern.compile("[a-zA-Z0-9_-]{1,64}");
+    private static final Pattern ID = Pattern.compile("[a-zA-Z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)*");
+    private static final Pattern DEVICE = Pattern.compile("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])(\\..*)?");
+    private static final Object[] GUARDS = new Object[64];
+
+    static {
+        Arrays.setAll(GUARDS, ignored -> new Object());
+    }
+
+    private ProfileFiles() {}
+
+    /** A short, synchronous transformation. Do not perform network or nested storage operations. */
+    @FunctionalInterface
+    public interface Edit {
+        /**
+         * Produce the next complete record from the current value.
+         *
+         * @param current a private copy, empty only for an absent record
+         * @return all bytes to save, including any application-specific version or checksums
+         * @throws IOException to abort without replacing the old file
+         */
+        byte[] apply(Optional<byte[]> current) throws IOException;
+    }
+
+    /**
+     * Read a record without creating directories or a lock file.
+     *
+     * @param profile trusted, absolute normalized player directory
+     * @param category one ASCII directory name of at most 64 letters, digits, underscores or hyphens
+     * @param id exact ASCII filename, including any extension, up to 128 characters
+     * @param limit maximum bytes to read, at most 16 MiB
+     * @return a private copy, empty only for an absent record
+     * @throws IOException for unsafe paths, a concurrent external change, or a size violation
+     */
+    public static Optional<byte[]> read(Path profile, String category, String id, int limit) throws IOException {
+        Path target = file(profile, category, id);
+        if (limit < 0 || limit > MAX_BYTES) throw new IOException("档案读取上限无效");
+        synchronized (guard(target)) {
+            return load(target, limit);
+        }
+    }
+
+    /**
+     * Replace one record atomically. A subsequent successful write replaces the whole value.
+     *
+     * @param profile trusted, absolute normalized player directory
+     * @param category fixed category matching the rules of {@link #read}
+     * @param id complete filename matching the rules of {@link #read}
+     * @param data complete value, at most 16 MiB
+     * @throws IOException if validation, locking or atomic replacement fails
+     */
+    public static void write(Path profile, String category, String id, byte[] data) throws IOException {
+        byte[] copy = copy(data);
+        update(profile, category, id, ignored -> copy);
+    }
+
+    /**
+     * Serialize read-modify-write operations across threads and cooperating processes.
+     *
+     * @param profile trusted, absolute normalized player directory
+     * @param category fixed category matching the rules of {@link #read}
+     * @param id complete filename matching the rules of {@link #read}
+     * @param edit transformation run once under the category lock
+     * @throws IOException if an edit fails, the original changed or replacement cannot be made safely
+     */
+    public static void update(Path profile, String category, String id, Edit edit) throws IOException {
+        Path target = file(profile, category, id);
+        Path directory = target.getParent();
+        synchronized (guard(target)) {
+            createDirectories(directory);
+            Object key = directoryKey(directory);
+            Path lock = directory.resolve(".profile.lock");
+            try {
+                Files.createFile(lock);
+            } catch (FileAlreadyExistsException existing) {
+                // A persistent empty lock coordinates processes even when the record does not exist yet.
+            }
+            RecoveryFiles.ordinary(lock, 0);
+            try (var channel = FileChannel.open(lock, WRITE, NOFOLLOW_LINKS);
+                 var held = channel.lock()) {
+                if (!held.isValid()) throw new IOException("档案锁不可用");
+                requireDirectory(directory, key);
+                var current = load(target, MAX_BYTES);
+                byte[] next = copy(edit.apply(current.map(byte[]::clone)));
+                requireDirectory(directory, key);
+                replace(target, current, next, key);
+            } catch (OverlappingFileLockException nested) {
+                throw new IOException("请勿嵌套写入同一档案", nested);
+            }
+        }
+    }
+
+    private static byte[] copy(byte[] bytes) throws IOException {
+        if (bytes == null || bytes.length > MAX_BYTES) throw new IOException("档案缺失或超过 16 MiB");
+        return bytes.clone();
+    }
+
+    private static Object guard(Path file) {
+        return GUARDS[Math.floorMod(file.getParent().hashCode(), GUARDS.length)];
+    }
+
+    private static Path file(Path profile, String category, String id) throws IOException {
+        if (profile == null || !profile.isAbsolute() || !profile.equals(profile.normalize())
+                || profile.getParent() == null || category == null || !CATEGORY.matcher(category).matches()
+                || DEVICE.matcher(category).matches() || id == null || id.length() > 128
+                || !ID.matcher(id).matches() || DEVICE.matcher(id).matches()) {
+            throw new IOException("档案目录、类别或文件名无效");
+        }
+        return profile.resolve(category).resolve(id);
+    }
+
+    private static Optional<byte[]> load(Path file, int limit) throws IOException {
+        try {
+            return Optional.of(RecoveryFiles.read(file, limit));
+        } catch (NoSuchFileException absent) {
+            return Optional.empty();
+        }
+    }
+
+    private static void createDirectories(Path directory) throws IOException {
+        if (RecoveryFiles.present(directory)) return;
+        Path cursor = directory.getRoot();
+        for (Path part : directory) {
+            cursor = cursor.resolve(part);
+            if (!RecoveryFiles.present(cursor)) {
+                try {
+                    Files.createDirectory(cursor);
+                } catch (FileAlreadyExistsException race) {
+                    // A different category may have created a shared profile component.
+                }
+            }
+            if (!RecoveryFiles.attributes(cursor).isDirectory()) throw new IOException("档案路径包含普通文件");
+        }
+    }
+
+    private static Object directoryKey(Path directory) throws IOException {
+        var attrs = RecoveryFiles.attributes(directory);
+        if (!attrs.isDirectory()) throw new IOException("档案位置不是目录");
+        if (attrs.fileKey() != null) return attrs.fileKey();
+        if (java.io.File.separatorChar == '\\') return WindowsLinks.directoryKey(directory);
+        throw new IOException("无法核对档案目录身份");
+    }
+
+    private static void requireDirectory(Path directory, Object key) throws IOException {
+        if (!Objects.equals(key, directoryKey(directory))) throw new IOException("档案目录已变更");
+    }
+
+    private static void replace(Path file, Optional<byte[]> current, byte[] next, Object key) throws IOException {
+        Path directory = file.getParent();
+        Path temporary = Files.createTempFile(directory, ".profile-", ".tmp");
+        boolean moved = false;
+        try {
+            RecoveryFiles.ordinary(temporary, 0);
+            restrict(temporary);
+            try (var channel = FileChannel.open(temporary, WRITE, NOFOLLOW_LINKS)) {
+                ByteBuffer buffer = ByteBuffer.wrap(next);
+                while (buffer.hasRemaining()) channel.write(buffer);
+                channel.force(true);
+            }
+            if (!Arrays.equals(current.orElse(null), load(file, MAX_BYTES).orElse(null))) {
+                throw new IOException("档案已在外部修改，请重新读取");
+            }
+            requireDirectory(directory, key);
+            RecoveryFiles.ordinary(temporary, next.length);
+            Files.move(temporary, file, ATOMIC_MOVE, REPLACE_EXISTING);
+            moved = true;
+        } finally {
+            if (!moved) {
+                requireDirectory(directory, key);
+                Files.deleteIfExists(temporary);
+            }
+        }
+    }
+
+    // Restrict only a new, empty file. Existing directories keep the player's own permissions.
+    private static void restrict(Path path) throws IOException {
+        if (Files.getFileAttributeView(path, PosixFileAttributeView.class, NOFOLLOW_LINKS) != null) {
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
+            return;
+        }
+        var acl = Files.getFileAttributeView(path, AclFileAttributeView.class, NOFOLLOW_LINKS);
+        if (acl == null) throw new IOException("该位置不支持私有档案");
+        acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(acl.getOwner())
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build()));
+    }
+}

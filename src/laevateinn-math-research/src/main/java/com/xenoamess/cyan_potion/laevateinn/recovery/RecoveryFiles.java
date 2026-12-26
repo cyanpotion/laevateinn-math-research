@@ -14,7 +14,7 @@ import java.util.Objects;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** Open only ordinary single-link files. Never run Git, resolve Git references, or follow aliases. */
-final class RecoveryFiles {
+public final class RecoveryFiles {
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
 
     private RecoveryFiles() {}
@@ -27,8 +27,18 @@ final class RecoveryFiles {
         private static final long serialVersionUID = 1L;
     }
 
-    static BasicFileAttributes attributes(Path path) throws IOException {
-        if (!path.isAbsolute() || !path.normalize().equals(path) || WINDOWS && path.toString().startsWith("\\\\")) {
+    /**
+     * Check every component without following aliases. This metadata check alone does not
+     * authorize a path or rule out hard links. Use {@link #read(Path, int)} to read a file.
+     *
+     * @param path absolute normalized local path inside a caller-approved tree
+     * @return attributes for the last component
+     * @throws NoSuchFileException when a component is absent
+     * @throws IOException on an unsafe path, including a link, junction or special file
+     */
+    public static BasicFileAttributes attributes(Path path) throws IOException {
+        if (path == null || path.getFileSystem() != java.nio.file.FileSystems.getDefault()
+                || !path.isAbsolute() || !path.normalize().equals(path) || WINDOWS && path.toString().startsWith("\\\\")) {
             throw new UnsafePath();
         }
         Path cursor = path.getRoot();
@@ -55,10 +65,22 @@ final class RecoveryFiles {
         }
     }
 
-    static byte[] read(Path path, int limit) throws IOException {
+    /**
+     * Read an existing regular file after verifying the path, link count and byte limit.
+     * The caller must select the allowed root and supply only approved relative components.
+     *
+     * @param path absolute normalized local path
+     * @param limit maximum byte count, zero for an empty file
+     * @return a fresh copy of the bytes
+     * @throws NoSuchFileException when a component is absent
+     * @throws IOException on an unsafe or changing file, invalid limit, or oversized input
+     */
+    public static byte[] read(Path path, int limit) throws IOException {
+        if (limit < 0) throw new IOException("读取上限不能为负数");
         var before = ordinary(path, limit);
         try (InputStream in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
-            byte[] bytes = in.readNBytes(limit + 1);
+            byte[] bytes = in.readNBytes((int) before.size());
+            if (in.read() != -1) throw new IOException("读取期间文件增长");
             verify(path, before, bytes.length);
             return bytes;
         }
@@ -82,7 +104,7 @@ final class RecoveryFiles {
         }
     }
 
-    private static BasicFileAttributes ordinary(Path path, long limit) throws IOException {
+    static BasicFileAttributes ordinary(Path path, long limit) throws IOException {
         var attrs = attributes(path);
         if (!attrs.isRegularFile()) throw new UnsafePath();
         if (attrs.size() > limit) throw new TooLarge();
