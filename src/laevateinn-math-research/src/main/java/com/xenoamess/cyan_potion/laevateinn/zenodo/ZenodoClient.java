@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,14 +32,16 @@ public final class ZenodoClient implements AutoCloseable {
     /** Separate HTTPS destinations with separate credentials. */
     public enum Site {
         /** Test service with its own accounts and tokens. */
-        SANDBOX("https://sandbox.zenodo.org"),
+        SANDBOX("https://sandbox.zenodo.org", "10.5072/zenodo."),
         /** Live service. Publishing creates a public record. */
-        PRODUCTION("https://zenodo.org");
+        PRODUCTION("https://zenodo.org", "10.5281/zenodo.");
 
         final String origin;
+        final String doiPrefix;
 
-        Site(String origin) {
+        Site(String origin, String doiPrefix) {
             this.origin = origin;
+            this.doiPrefix = doiPrefix;
         }
     }
 
@@ -49,14 +52,27 @@ public final class ZenodoClient implements AutoCloseable {
      * @param orcid optional identifier or full ORCID URL
      */
     public record Author(String name, String affiliation, String orcid) {
-        /** Normalizes optional fields and checks the ORCID check digit. */
+        /** Checks single-line author fields before normalization and verifies the ORCID check digit. */
         public Author {
+            checkLine(name);
+            checkLine(affiliation);
+            checkLine(orcid);
             name = required(name);
             if (!name.matches("[^,]+,\\s*[^,\\s][^,]*")) {
                 throw new IllegalArgumentException("请按姓、英文逗号、名的顺序填写作者。");
             }
             affiliation = affiliation == null ? "" : affiliation.strip();
             orcid = DepositMetadata.orcid(orcid);
+        }
+
+        private static void checkLine(String value) {
+            if (value != null && value.codePoints().anyMatch(c -> switch (Character.getType(c)) {
+                case Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR,
+                        Character.PARAGRAPH_SEPARATOR, Character.SURROGATE -> true;
+                default -> false;
+            })) {
+                throw new IllegalArgumentException("作者姓名、单位和 ORCID 请各填一行，移除控制字符。");
+            }
         }
     }
 
@@ -144,6 +160,8 @@ public final class ZenodoClient implements AutoCloseable {
     private record Edition(String paperId, String version) {
     }
 
+    private record DepositBinding(Edition edition, String sha256) { }
+
     /** Local preview of the one PDF that will be published as main.pdf. Bound to this session. */
     public static final class Plan {
         private final Object session;
@@ -201,6 +219,7 @@ public final class ZenodoClient implements AutoCloseable {
     private final Site site;
     private final ZenodoApi api;
     private final Set<Edition> started = ConcurrentHashMap.newKeySet();
+    private final Map<Long, DepositBinding> deposits = new ConcurrentHashMap<>();
 
     /**
      * Opens a session without contacting Zenodo.
@@ -286,10 +305,12 @@ public final class ZenodoClient implements AutoCloseable {
         // Persisting each checkpoint may block while the author edits or replaces the local file.
         plan.unchangedPdf();
         JsonNode draft = api.json("POST", DEPOSITS, JSON.writeValueAsBytes(payload), 201);
-        long id = draft.path("id").asLong();
+        long id = identifier(draft.path("id"));
         if (id <= 0) {
             throw new IOException("未收到有效草稿编号，请到 Zenodo 检查已有草稿。");
         }
+        // A conflicting response must not bind the journal to someone else's deposit, even for identical PDFs.
+        rememberDeposit(plan, id);
         checkpoint.accept(receipt(plan, Stage.DRAFT, id));
         checkDraft(draft, plan, id, 0);
         String file = api.filePath(draft);
@@ -328,22 +349,16 @@ public final class ZenodoClient implements AutoCloseable {
      * @throws IOException if public content differs or cannot be checked
      */
     public Receipt verifyPublic(Plan plan, long depositId) throws IOException {
-        checkSession(plan);
-        if (depositId <= 0) {
-            throw new IOException("需要已知的 Zenodo 记录编号。");
-        }
+        rememberDeposit(plan, depositId);
         String path = "/api/records/" + depositId;
         JsonNode record = api.json("GET", path, null, 200);
-        if (record.isMissingNode() || record.path("doi").asText("").isBlank()) {
+        if (record.isMissingNode()) {
             return receipt(plan, Stage.PENDING, depositId);
         }
-        String doi = record.path("doi").asText();
-        String concept = record.path("conceptdoi").asText("");
-        if (record.path("id").asLong() != depositId || !doi.matches("10\\.[0-9]+/zenodo\\." + depositId)
-                || !concept.isEmpty() && !concept.matches("10\\.[0-9]+/zenodo\\.[0-9]+")) {
-            throw new IOException("Zenodo 公开记录编号或 DOI 不匹配。");
-        }
-        DepositMetadata.check(record.path("metadata"), plan.metadata);
+        String doi = optionalDoi(record, "doi");
+        String concept = checkIdentifiers(record, depositId);
+        if (doi.isBlank()) return receipt(plan, Stage.PENDING, depositId);
+        DepositMetadata.checkPublic(record.path("metadata"), plan.metadata);
         checkFile(record, plan);
         byte[] published = api.download(path + "/files/main.pdf/content", plan.size);
         if (!plan.sha256.equals(digest("SHA-256", published))) {
@@ -351,6 +366,62 @@ public final class ZenodoClient implements AutoCloseable {
         }
         return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256,
                 Stage.VERIFIED, depositId, doi, concept);
+    }
+
+    /**
+     * Restore a known deposit binding locally, including when a journal already has a verified receipt.
+     * @param plan current preview matched to the journal's site, paper, version and PDF
+     * @param depositId original deposit ID, never the series DOI
+     * @throws IOException if the preview belongs to another session or the ID conflicts
+     */
+    public void rememberDeposit(Plan plan, long depositId) throws IOException {
+        checkSession(plan);
+        if (depositId <= 0) throw new IOException("需要已知的 Zenodo 记录编号。");
+        var binding = new DepositBinding(plan.edition, plan.sha256);
+        var previous = deposits.putIfAbsent(depositId, binding);
+        if (previous != null && !previous.equals(binding)) {
+            throw new IOException("此 Zenodo 编号已关联其他论文、版本或 PDF，请在原站点核对，勿重复提交。");
+        }
+        started.add(plan.edition);
+    }
+
+    // A new version has its own deposit ID and DOI. The series DOI may be shared
+    // with its predecessors, but neither it nor a production DOI identifies a sandbox version.
+    private String checkIdentifiers(JsonNode record, long id) throws IOException {
+        String expected = site.doiPrefix + id;
+        String concept = optionalDoi(record, "conceptdoi");
+        if (identifier(record.path("id")) != id || !optionalMatches(record, expected)
+                || !optionalMatches(record.path("metadata"), expected)) {
+            throw new IOException("Zenodo 记录编号或版本 DOI 不匹配。");
+        }
+        if (!concept.isEmpty() && (!concept.startsWith(site.doiPrefix) || concept.equals(expected)
+                || !concept.substring(site.doiPrefix.length()).matches("[1-9][0-9]{0,18}"))) {
+            throw new IOException("Zenodo 系列 DOI 与站点或版本不符。");
+        }
+        return concept;
+    }
+
+    private static boolean optionalMatches(JsonNode source, String expected) throws IOException {
+        String value = optionalDoi(source, "doi");
+        return value.isBlank() || expected.equals(value);
+    }
+
+    private static String optionalDoi(JsonNode record, String field) throws IOException {
+        if (!record.hasNonNull(field)) return "";
+        if (!record.path(field).isTextual()) throw new IOException("Zenodo DOI 格式异常。");
+        return record.get(field).textValue();
+    }
+
+    // The JSON APIs can return a decimal string or an integer. Never truncate a
+    // floating-point value or wrap an oversized numeric ID into a different record.
+    private static long identifier(JsonNode value) {
+        if (value.isIntegralNumber() && value.canConvertToLong()) return value.longValue();
+        if (!value.isTextual() || !value.textValue().matches("[1-9][0-9]{0,18}")) return 0;
+        try {
+            return Long.parseLong(value.textValue());
+        } catch (NumberFormatException invalid) {
+            return 0;
+        }
     }
 
     private void checkSession(Plan plan) throws IOException {
@@ -363,8 +434,9 @@ public final class ZenodoClient implements AutoCloseable {
         return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256, stage, id, "", "");
     }
 
-    private static void checkDraft(JsonNode draft, Plan plan, long id, int files) throws IOException {
-        if (draft.path("id").asLong() != id || draft.path("owner").asLong() <= 0
+    private void checkDraft(JsonNode draft, Plan plan, long id, int files) throws IOException {
+        checkIdentifiers(draft, id);
+        if (identifier(draft.path("owner")) <= 0
                 || !draft.path("submitted").isBoolean() || draft.path("submitted").asBoolean()
                 || !draft.path("files").isArray() || draft.path("files").size() != files) {
             throw new IOException("草稿编号、归属、状态或附件数量不符。");

@@ -248,7 +248,10 @@ public final class PublicationJournal {
      */
     public Receipt verifyPublic(ZenodoClient client, Plan plan) throws IOException {
         client.checkPreview(plan, site, paperId, version);
-        return verifyPublic(plan.sha256(), id -> client.verifyPublic(plan, id));
+        Receipt receipt = verifyPublic(plan.sha256(), id -> client.verifyPublic(plan, id));
+        // A cached VERIFIED receipt bypasses the client's public lookup after a restart.
+        client.rememberDeposit(plan, receipt.depositId());
+        return receipt;
     }
 
     @FunctionalInterface

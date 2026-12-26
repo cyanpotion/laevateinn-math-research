@@ -213,6 +213,109 @@ class ZenodoClientTest {
     }
 
     @Test
+    void conflictingResourceAndInheritedVersionIdentifiersStopBeforeUploading() throws IOException {
+        List<Consumer<ObjectNode>> changes = List.of(
+                m -> m.putObject("resource_type").put("type", "publication").put("subtype", "article"),
+                m -> m.putObject("resource_type").put("id", "dataset"),
+                m -> {
+                    m.remove("publication_type");
+                    m.putObject("resource_type").put("subtype", "preprint");
+                },
+                m -> m.put("doi", "10.5281/zenodo.123"),
+                m -> m.put("doi", "10.5072/zenodo.120"));
+        for (var mutation : changes) {
+            var server = new MockApi();
+            server.onCreate = mutation;
+            try (var client = server.connect()) {
+                var plan = client.prepare("private-id", "v2", file, METADATA);
+                assertThrows(IOException.class, () -> client.publish(plan, review(plan), PUBLIC_RELEASE, log::add));
+                assertEquals(Stage.DRAFT, log.getLast().stage());
+                assertEquals(List.of("POST /api/deposit/depositions"), server.requests);
+                assertNull(server.pdf);
+                assertEquals(0, server.publications);
+            }
+        }
+    }
+
+    @Test
+    void anonymousStructuredCreatorsMustMatchAllApprovedFieldsAndTheirOrder() throws IOException {
+        var authors = List.of(METADATA.authors().getFirst(), new Author("Example, Bob", "", ""));
+        var two = new Metadata(METADATA.title(), METADATA.abstractText(), METADATA.aiDisclosure(),
+                authors, METADATA.keywords(), METADATA.date(), METADATA.license());
+        Consumer<ObjectNode> structured = metadata -> {
+            metadata.putObject("resource_type").put("id", "publication-preprint");
+            var creators = metadata.putArray("creators");
+            var first = creators.addObject();
+            first.putArray("affiliations").addObject().put("name", "Test Institute");
+            first.putObject("person_or_org").put("type", "personal").put("name", "Example, Alice")
+                    .put("family_name", "Example").put("given_name", "Alice").putArray("identifiers")
+                    .addObject().put("scheme", "orcid").put("identifier", "0000-0002-1694-233X");
+            creators.addObject().putObject("person_or_org").put("type", "personal").put("name", "Example, Bob");
+        };
+        remote.onPublic = structured;
+        try (var client = remote.connect()) {
+            var plan = client.prepare("private-id", "v2", file, two);
+            assertEquals(Stage.VERIFIED, client.publish(plan, review(plan), PUBLIC_RELEASE, log::add).stage());
+            List<Consumer<ObjectNode>> changes = List.of(
+                    m -> ((ObjectNode) m.at("/creators/0/person_or_org")).put("type", "organizational"),
+                    m -> ((ObjectNode) m.at("/creators/0/person_or_org")).put("family_name", "private-other"),
+                    m -> ((ObjectNode) m.at("/creators/0/person_or_org/identifiers/0")).put("identifier", "private-other"),
+                    m -> ((ObjectNode) m.at("/creators/0/affiliations/0")).put("name", "private-other"),
+                    m -> ((ObjectNode) m.at("/creators/1")).put("email", "private-other"),
+                    m -> m.withArray("creators").add(m.withArray("creators").remove(0)));
+            for (var change : changes) {
+                remote.onPublic = structured.andThen(change);
+                var error = assertThrows(IOException.class, () -> client.verifyPublic(plan, 123));
+                assertTrue(error.getMessage().contains("作者"));
+                assertFalse(error.toString().contains("private-other"));
+            }
+            assertEquals(1, remote.publications);
+        }
+    }
+
+    @Test
+    void restartedSecondEditionOnlyRechecksTheSameSandboxVersionAndNeverReposts() throws IOException {
+        remote.onRecord = record -> record.remove("doi");
+        try (var client = remote.connect()) {
+            var plan = client.prepare("private-id", "v2", file, METADATA);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v2", plan.sha256());
+            assertEquals(Stage.PENDING, journal.publish(client, plan, review(plan), PUBLIC_RELEASE).stage());
+        }
+        int requests = remote.requests.size();
+        try (var client = remote.connect();
+             var live = new ZenodoClient(Site.PRODUCTION, TOKEN.toCharArray(), remote)) {
+            var plan = client.prepare("private-id", "v2", file, METADATA);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v2", plan.sha256());
+            var production = live.prepare("private-id", "v2", file, METADATA);
+            assertThrows(IOException.class, () -> journal.publish(live, production, review(production), PUBLIC_RELEASE));
+            assertThrows(IOException.class, () -> journal.verifyPublic(live, production));
+            assertThrows(IOException.class, () -> journal.verifyPublic(client, preview(client)));
+            assertEquals(requests, remote.requests.size());
+            List<Consumer<ObjectNode>> invalid = List.of(
+                    r -> r.put("id", 123.5),
+                    r -> r.put("doi", "10.5281/zenodo.123"),
+                    r -> r.put("doi", "10.5072/zenodo.120"),
+                    r -> r.put("conceptdoi", "10.5281/zenodo.122"),
+                    r -> r.put("conceptdoi", "10.5072/zenodo.123"),
+                    r -> r.putObject("conceptdoi"),
+                    r -> ((ObjectNode) r.get("metadata")).put("doi", "10.5072/zenodo.120"));
+            for (var change : invalid) {
+                remote.onRecord = change;
+                assertThrows(IOException.class, () -> client.verifyPublic(plan, 123));
+                assertThrows(IOException.class, () -> journal.verifyPublic(client, plan));
+                assertEquals(Stage.PENDING, journal.history().getLast().receipt().stage());
+            }
+            remote.onRecord = r -> r.put("id", "123");
+            var accepted = journal.verifyPublic(client, plan);
+            assertEquals("10.5072/zenodo.123", accepted.doi());
+            assertEquals("10.5072/zenodo.122", accepted.conceptDoi());
+            assertEquals("sandbox.zenodo.org", accepted.publicUrl().getHost());
+            assertEquals(1, remote.publications);
+            assertTrue(remote.requests.stream().skip(requests).allMatch(path -> path.startsWith("GET /api/records/123")));
+        }
+    }
+
+    @Test
     void inconsistentFileAliasesAndRoundedSizesStopBeforePublication() throws IOException {
         List<Consumer<ObjectNode>> changes = List.of(
                 file -> file.put("key", "private-supplement.pdf"),
@@ -353,6 +456,69 @@ class ZenodoClientTest {
     }
 
     @Test
+    void recoveredRecordCannotBecomeAnotherEditionsDraftEvenWithTheSamePdf() throws IOException {
+        remote.losePublishReply = true;
+        try (var original = remote.connect()) {
+            var first = preview(original);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", first.sha256());
+            assertThrows(IOException.class, () -> journal.publish(original, first, review(first), PUBLIC_RELEASE));
+            assertEquals(Stage.PUBLISHING, journal.history().getLast().receipt().stage());
+        }
+        remote.losePublishReply = false;
+        try (var client = remote.connect()) {
+            var first = preview(client);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", first.sha256());
+            assertEquals(Stage.VERIFIED, journal.verifyPublic(client, first).stage());
+            int before = remote.requests.size();
+            assertThrows(IOException.class, () -> client.publish(first, review(first), PUBLIC_RELEASE, log::add));
+            assertTrue(log.isEmpty());
+            var next = client.prepare("private-id", "v2", file, METADATA);
+            var second = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v2", next.sha256());
+            var conflict = assertThrows(IOException.class,
+                    () -> second.publish(client, next, review(next), PUBLIC_RELEASE));
+            assertFalse(conflict.getMessage().contains("private-id"));
+            assertEquals(Stage.CREATING, second.history().getLast().receipt().stage());
+            assertEquals(0, second.history().getLast().receipt().depositId());
+            assertEquals(List.of("POST /api/deposit/depositions"), remote.requests.subList(before, remote.requests.size()));
+            var other = client.prepare("other-paper", "v1", file, METADATA);
+            assertThrows(IOException.class, () -> client.verifyPublic(other, 123));
+            assertThrows(IOException.class, () -> client.verifyPublic(next, 123));
+            assertEquals(before + 1, remote.requests.size());
+            assertEquals(1, remote.publications);
+        }
+    }
+
+    @Test
+    void anUnresolvedRecordIsAlreadyReservedAgainstAnotherPaper() throws IOException {
+        remote.notIndexed = true;
+        try (var client = remote.connect()) {
+            var plan = preview(client);
+            assertEquals(Stage.PENDING, client.verifyPublic(plan, 123).stage());
+            var other = client.prepare("other-paper", "v1", file, METADATA);
+            assertThrows(IOException.class, () -> client.publish(other, review(other), PUBLIC_RELEASE, log::add));
+            assertEquals(List.of("GET /api/records/123", "POST /api/deposit/depositions"), remote.requests);
+            assertNull(remote.pdf);
+            assertEquals(0, remote.publications);
+        }
+    }
+
+    @Test
+    void distinctDepositsCanShareAConceptDoi() throws IOException {
+        try (var client = remote.connect()) {
+            var plan = preview(client);
+            var first = client.publish(plan, review(plan), PUBLIC_RELEASE, log::add);
+            remote.id = 124;
+            var next = client.prepare("private-id", "v2", file, METADATA);
+            var second = client.publish(next, review(next), PUBLIC_RELEASE, log::add);
+            assertEquals(Stage.VERIFIED, second.stage());
+            assertNotEquals(first.depositId(), second.depositId());
+            assertNotEquals(first.doi(), second.doi());
+            assertEquals(first.conceptDoi(), second.conceptDoi());
+            assertEquals(2, remote.publications);
+        }
+    }
+
+    @Test
     void lostCreationResponseAndClosingCredentialsStopWrites() throws IOException {
         remote.loseCreateReply = true;
         try (var client = remote.connect()) {
@@ -378,6 +544,7 @@ class ZenodoClientTest {
     /** In-memory HTTP boundary. This test never instantiates a network client. */
     private static final class MockApi implements ZenodoApi.Transport {
         private final List<String> requests = new ArrayList<>();
+        private long id = 123;
         private String bucket = "https://sandbox.zenodo.org/api/files/abc";
         private ObjectNode draft;
         private byte[] pdf;
@@ -390,6 +557,7 @@ class ZenodoClientTest {
         private Consumer<ObjectNode> onRead = draft -> { };
         private Consumer<ObjectNode> onCreate = metadata -> { };
         private Consumer<ObjectNode> onPublic = metadata -> { };
+        private Consumer<ObjectNode> onRecord = record -> { };
 
         ZenodoClient connect() {
             return new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), this);
@@ -423,7 +591,7 @@ class ZenodoClientTest {
                     assertEquals("0000-0002-1694-233X", draft.at("/metadata/creators/0/orcid").asText());
                     assertEquals("<p>Consider a &lt; b &amp; c.</p><p>AI disclosure — Editing only.</p>",
                             draft.at("/metadata/description").asText());
-                    draft.put("id", 123).put("owner", 7).put("submitted", false);
+                    draft.put("id", id).put("owner", 7).put("submitted", false);
                     draft.putObject("links").put("bucket", bucket);
                     draft.putArray("files");
                     onCreate.accept((ObjectNode) draft.path("metadata"));
@@ -436,29 +604,31 @@ class ZenodoClientTest {
                             .put("filesize", pdf.length).put("checksum", md5());
                     yield new ZenodoApi.Reply(201, new byte[0]);
                 }
-                case "GET /api/files/abc/main.pdf", "GET /api/records/123/files/main.pdf/content" -> {
+                case "GET /api/files/abc/main.pdf", "GET /api/records/123/files/main.pdf/content",
+                        "GET /api/records/124/files/main.pdf/content" -> {
                     byte[] download = pdf.clone();
                     if (changedDownload) {
                         download[10] ^= 1;
                     }
                     yield new ZenodoApi.Reply(200, download);
                 }
-                case "GET /api/deposit/depositions/123" -> {
+                case "GET /api/deposit/depositions/123", "GET /api/deposit/depositions/124" -> {
                     onRead.accept(draft);
                     yield new ZenodoApi.Reply(200, JSON.writeValueAsBytes(draft));
                 }
-                case "POST /api/deposit/depositions/123/actions/publish" -> {
+                case "POST /api/deposit/depositions/123/actions/publish",
+                        "POST /api/deposit/depositions/124/actions/publish" -> {
                     publications++;
                     if (losePublishReply) {
                         throw new IOException(TOKEN);
                     }
                     yield new ZenodoApi.Reply(202, new byte[0]);
                 }
-                case "GET /api/records/123" -> {
+                case "GET /api/records/123", "GET /api/records/124" -> {
                     if (notIndexed) {
                         yield new ZenodoApi.Reply(404, new byte[0]);
                     }
-                    var record = draft.deepCopy().put("doi", "10.5072/zenodo.123")
+                    var record = draft.deepCopy().put("doi", "10.5072/zenodo." + id)
                             .put("conceptdoi", "10.5072/zenodo.122");
                     var metadata = (ObjectNode) record.path("metadata");
                     metadata.remove(List.of("upload_type", "publication_type"));
@@ -467,6 +637,7 @@ class ZenodoClientTest {
                     onPublic.accept(metadata);
                     record.putArray("files").addObject().put("key", "main.pdf").put("size", pdf.length)
                             .put("checksum", "md5:" + md5());
+                    onRecord.accept(record);
                     yield new ZenodoApi.Reply(200, JSON.writeValueAsBytes(record));
                 }
                 default -> throw new AssertionError(action);

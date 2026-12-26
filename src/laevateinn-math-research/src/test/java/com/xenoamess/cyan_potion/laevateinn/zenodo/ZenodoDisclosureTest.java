@@ -15,6 +15,23 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ZenodoDisclosureTest {
+    @Test void directAuthorConstructionCannotSmuggleAdditionalLinesOrInvisibleDirectionChanges() {
+        for (String marker : List.of("\n", "\r", "\t", "\u0000", "\u0085", "\u2028", "\u2029", "\u202e", "\uD800")) {
+            var name = assertThrows(IllegalArgumentException.class,
+                    () -> new ZenodoClient.Author("Test, A" + marker + "Other", "", ""));
+            var affiliation = assertThrows(IllegalArgumentException.class,
+                    () -> new ZenodoClient.Author("Test, A", "Sample" + marker + "Lab", ""));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new ZenodoClient.Author("Test, A", "", marker + "0000-0002-1694-233X"));
+            assertFalse(name.getMessage().contains("Other"));
+            assertFalse(affiliation.getMessage().contains("Sample"));
+        }
+        var author = new ZenodoClient.Author("  García-López, Zoë  ", " 数学研究所; Lab Ⅱ ", null);
+        assertEquals("García-López, Zoë", author.name());
+        assertEquals("数学研究所; Lab Ⅱ", author.affiliation());
+        assertEquals("", author.orcid());
+    }
+
     @Test void localPreviewAcceptsOnlyTheSelectedAuthorAndRejectsComments(@TempDir Path home) throws IOException {
         var fields = new ZenodoClient.Metadata("Trees", "A study.", "Editing only.",
                 List.of(new ZenodoClient.Author("Example, Alice", "", "")),

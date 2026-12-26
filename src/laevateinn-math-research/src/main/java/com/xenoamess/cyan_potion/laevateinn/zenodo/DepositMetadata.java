@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.util.Set;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.JSON;
 
@@ -65,15 +66,24 @@ final class DepositMetadata {
     }
 
     static void check(JsonNode remote, ObjectNode expected) throws IOException {
+        check(remote, expected, false);
+    }
+
+    static void checkPublic(JsonNode remote, ObjectNode expected) throws IOException {
+        check(remote, expected, true);
+    }
+
+    private static void check(JsonNode remote, ObjectNode expected, boolean published) throws IOException {
         checkField(expected.path("title").equals(remote.path("title")), "英文题名");
         checkField(expected.path("publication_date").equals(remote.path("publication_date")), "发布日期");
         checkField(expected.path("access_right").equals(remote.path("access_right")), "公开范围");
-        checkField(expected.path("creators").equals(remote.path("creators")), "作者顺序、署名、单位或 ORCID");
-        JsonNode type = remote.path("resource_type");
+        var authors = expected.path("creators");
+        var creators = remote.path("creators");
+        checkField(authors.equals(creators) || published && structuredAuthors(creators, authors),
+                "作者顺序、署名、单位或 ORCID");
         JsonNode license = remote.path("license");
         JsonNode notes = remote.path("notes");
-        checkField("publication".equals(remote.path("upload_type").asText(type.path("type").asText()))
-                && "preprint".equals(remote.path("publication_type").asText(type.path("subtype").asText())), "稿件类型");
+        checkField(preprint(remote), "稿件类型");
         checkField(expected.path("license").asText().equalsIgnoreCase(license.isObject()
                 ? license.path("id").asText() : license.asText()), "许可");
         checkField(description(remote).equals(description(expected)), "摘要或 AI 使用说明");
@@ -84,6 +94,57 @@ final class DepositMetadata {
         checkField(emptyList(remote, "communities"), "社区");
         checkField(emptyList(remote, "grants"), "资助项目");
         checkField(emptyList(remote, "subjects"), "主题分类");
+    }
+
+    // Do not splice two incomplete representations together or disregard a conflicting one.
+    private static boolean preprint(JsonNode metadata) {
+        boolean flat = metadata.has("upload_type") || metadata.has("publication_type");
+        if (flat && (!"publication".equals(metadata.path("upload_type").textValue())
+                || !"preprint".equals(metadata.path("publication_type").textValue()))) return false;
+        if (!metadata.has("resource_type")) return flat;
+        var resource = metadata.path("resource_type");
+        boolean pair = resource.has("type") || resource.has("subtype");
+        if (pair && (!"publication".equals(resource.path("type").textValue())
+                || !"preprint".equals(resource.path("subtype").textValue()))) return false;
+        return resource.has("id") ? "publication-preprint".equals(resource.path("id").textValue()) : pair;
+    }
+
+    // Only anonymous readback may use the expanded personal-author shape. An upload
+    // still requires the exact approved draft, without extra roles or identifiers.
+    private static boolean structuredAuthors(JsonNode actual, JsonNode expected) {
+        if (!actual.isArray() || actual.size() != expected.size()) return false;
+        for (int i = 0; i < expected.size(); i++) {
+            JsonNode row = actual.get(i);
+            JsonNode approved = expected.get(i);
+            JsonNode person = row.path("person_or_org");
+            if (!only(row, "person_or_org", "affiliations")
+                    || !only(person, "type", "name", "family_name", "given_name", "identifiers")
+                    || !"personal".equals(person.path("type").textValue())) return false;
+            String name = approved.path("name").textValue();
+            if (!name.equals(person.path("name").textValue())) return false;
+            if (person.has("family_name") || person.has("given_name")) {
+                int split = name.indexOf(',');
+                if (!name.substring(0, split).strip().equals(person.path("family_name").textValue())
+                        || !name.substring(split + 1).strip().equals(person.path("given_name").textValue())) return false;
+            }
+            if (approved.has("affiliation")) {
+                var affiliations = row.path("affiliations");
+                if (!affiliations.isArray() || affiliations.size() != 1 || !only(affiliations.get(0), "name")
+                        || !approved.get("affiliation").equals(affiliations.at("/0/name"))) return false;
+            } else if (!emptyList(row, "affiliations")) return false;
+            if (approved.has("orcid")) {
+                var ids = person.path("identifiers");
+                if (!ids.isArray() || ids.size() != 1 || !only(ids.get(0), "scheme", "identifier")
+                        || !"orcid".equals(ids.at("/0/scheme").textValue())
+                        || !approved.get("orcid").equals(ids.at("/0/identifier"))) return false;
+            } else if (!emptyList(person, "identifiers")) return false;
+        }
+        return true;
+    }
+
+    private static boolean only(JsonNode object, String... fields) {
+        var allowed = Set.of(fields);
+        return object.isObject() && object.properties().stream().allMatch(entry -> allowed.contains(entry.getKey()));
     }
 
     private static void checkField(boolean matches, String label) throws IOException {

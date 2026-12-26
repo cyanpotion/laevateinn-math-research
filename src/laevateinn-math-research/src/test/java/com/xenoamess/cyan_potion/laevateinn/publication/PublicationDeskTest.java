@@ -3,15 +3,18 @@ package com.xenoamess.cyan_potion.laevateinn.publication;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Stage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.LocalDate;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -19,6 +22,35 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PublicationDeskTest {
     @TempDir Path home;
+
+    @Test void cachedVerifiedReceiptRestoresTheOriginalDepositInEachNewSession() throws IOException {
+        Path file = Files.write(home.resolve("note.pdf"), PaperPdf.draft("Paths", "A synthetic note."));
+        var metadata = new ZenodoClient.Metadata("Paths", "A short note.", "Editing only.",
+                List.of(new ZenodoClient.Author("Example, Alice", "", "")), List.of(),
+                LocalDate.of(2026, 1, 1), "cc-by-4.0");
+        var folder = home.resolve("journal");
+        // Seed only the local history. No remote creation, upload or verification is needed.
+        try (var client = new ZenodoClient(Site.SANDBOX, "offline-placeholder".toCharArray())) {
+            var first = client.prepare("p", "v1", file, metadata);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "p", "v1", first.sha256());
+            for (Stage stage : Stage.values()) {
+                boolean verified = stage == Stage.VERIFIED;
+                journal.checkpoint(new Receipt(Site.SANDBOX, "p", "v1", first.sha256(), stage,
+                        stage == Stage.CREATING ? 0 : 71, verified ? "10.5072/zenodo.71" : "", ""));
+            }
+        }
+        try (var client = new ZenodoClient(Site.SANDBOX, "offline-placeholder".toCharArray())) {
+            var first = client.prepare("p", "v1", file, metadata);
+            var second = client.prepare("p", "v2", file, metadata);
+            var reopened = new PublicationJournal(folder, "account", Site.SANDBOX, "p", "v1", first.sha256());
+            var history = reopened.history();
+            var verified = history.getLast().receipt();
+            assertEquals(verified, reopened.verifyPublic(client, first));
+            assertEquals(verified, reopened.verifyPublic(client, first));
+            assertThrows(IOException.class, () -> client.rememberDeposit(second, verified.depositId()));
+            assertEquals(history, reopened.history());
+        }
+    }
 
     @Test void deskNeverLabelsASandboxOrSeriesIdentifierAsAVerifiedProductionRecord() throws Exception {
         Path profile = home.resolve("player");
