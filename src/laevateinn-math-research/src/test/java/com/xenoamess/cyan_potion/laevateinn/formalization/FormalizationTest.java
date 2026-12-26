@@ -246,6 +246,84 @@ class FormalizationTest {
         assertTrue(verifyArtifacts().lean().isEmpty());
     }
 
+    private void replaceRegistration(ObjectNode record) throws IOException {
+        inventory.put("claimsSha256", write("research/claims.json", record.toString()));
+        replay.put("inventorySha256", sha256(JSON.writeValueAsBytes(inventory)));
+    }
+
+    @Test void registeredSourceCannotContradictIndependentlyCountedVersion() throws IOException {
+        var record = (ObjectNode) JSON.readTree(Files.readString(root.resolve("research/claims.json")));
+        replaceRegistration(record.put("sourceSha256", "0".repeat(64)));
+        assertFalse(verifyArtifacts().inventoryVerified());
+        replaceRegistration(record.put("sourceSha256", inventory.path("manuscriptSha256").path("main.tex").textValue()));
+        assertTrue(verifyArtifacts().passed());
+        replaceRegistration(record.put("revision", "older"));
+        assertFalse(verifyArtifacts().inventoryVerified());
+    }
+
+    @Test void declaredTargetStatementMustAgreeWithInventory() throws IOException {
+        var record = (ObjectNode) JSON.readTree(Files.readString(root.resolve("research/claims.json")));
+        var claim = (ObjectNode) record.path("claims").get(0);
+        claim.put("statementSha256", inventory.path("claims").get(1).path("statementSha256").textValue());
+        replaceRegistration(record);
+        assertFalse(verifyArtifacts().inventoryVerified());
+    }
+
+    @Test void mixedCaseSupplementCannotBeOmittedOnWindows() throws IOException {
+        var digest = write("manuscript/supplement/extra.TeX", "Extended proof.");
+        assertFalse(verifyArtifacts().inventoryVerified());
+        ((ObjectNode) inventory.get("manuscriptSha256")).put("supplement/extra.TeX", digest);
+        replay.put("inventorySha256", sha256(JSON.writeValueAsBytes(inventory)));
+        assertTrue(verifyArtifacts().passed());
+    }
+
+    @Test void proofAxiomDependenciesMustAgreeAsSetsAcrossBothChecks() throws IOException {
+        target(comparator, 1).putArray("axioms").add("Quot.sound");
+        var result = verifyArtifacts();
+        assertEquals(Set.of("A"), result.both());
+        assertFalse(result.passed());
+        assertEquals(1, result.receipts().size());
+        target(lean, 1).putArray("axioms").add("propext").add("Quot.sound");
+        target(comparator, 1).putArray("axioms").add("Quot.sound").add("propext");
+        assertTrue(verifyArtifacts().passed());
+    }
+
+    @Test void rehashingAMalformedManifestDoesNotMakeDependenciesKnown() throws IOException {
+        for (String packages : List.of("[null]", "[{}]", "[{\"name\":\"P\"},{\"name\":\"P\"}]")) {
+            String hash = write("lean/lake-manifest.json", "{\"packages\":" + packages + "}");
+            ((ObjectNode) lean.get("inputs")).put("manifestSha256", hash);
+            ((ObjectNode) comparator.get("inputs")).put("manifestSha256", hash);
+            assertFalse(verifyArtifacts().passed(), packages);
+        }
+    }
+
+    @Test void explicitStaleToolchainAndUnrelatedCommandCannotEarnProofCredit() throws IOException {
+        comparator.putArray("command").add("lake").add("+leanprover/lean4:v4.9.0").add("comparator");
+        assertTrue(verifyArtifacts().comparator().isEmpty());
+        comparator.putArray("command").add("lake").add("+" + LOCK).add("comparator");
+        assertTrue(verifyArtifacts().passed());
+        lean.putArray("command").add("lake").add("env").add("echo").add("lean");
+        assertTrue(verifyArtifacts().lean().isEmpty());
+        lean.putArray("command").add("lake").add("env").add("lean").add("+4.9.0").add("Solution.lean");
+        assertTrue(verifyArtifacts().lean().isEmpty());
+        lean.putArray("command").add("lake").add("env").add("lean").add("Solution.lean");
+        assertTrue(verifyArtifacts().passed());
+        ((ObjectNode) lean.get("inputs")).put("configSha256", comparator.path("inputs").path("configSha256").textValue());
+        assertTrue(verifyArtifacts().lean().isEmpty());
+    }
+
+    @Test void shardsFromDifferentComparatorReleasesCannotBePooled() throws IOException {
+        var second = comparator.deepCopy();
+        ((ArrayNode) comparator.get("targets")).remove(1);
+        ((ArrayNode) second.get("targets")).remove(0);
+        runs.add(second);
+        assertTrue(verifyArtifacts().passed());
+        second.put("toolVersion", "other-release");
+        assertFalse(verifyArtifacts().passed());
+        second.put("toolVersion", "test-1").put("lakeVersion", "4.0");
+        assertFalse(verifyArtifacts().passed());
+    }
+
     @Test
     void separateReplayedProofVersionsCannotBeCombined() throws IOException {
         String alternative = write("lean/Alternative.lean", "Different proof version");

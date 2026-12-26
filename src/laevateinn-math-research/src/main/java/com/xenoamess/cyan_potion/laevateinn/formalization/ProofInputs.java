@@ -13,6 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -36,11 +37,18 @@ final class ProofInputs {
         require(sources.containsKey("main.tex"), "清单未绑定正文");
         for (var entry : sources.entrySet()) {
             String name = entry.getKey();
-            require(name.endsWith(".tex"), "清单中的稿源格式不符");
+            require(name.toLowerCase(Locale.ROOT).endsWith(".tex"), "清单中的稿源格式不符");
             checkDigest("manuscript/" + name, entry.getValue());
         }
         checkUnlistedSources(sources.keySet());
-        var registered = json("research/claims.json", inventory.claimsSha256()).path("claims");
+        var registration = json("research/claims.json", inventory.claimsSha256());
+        // A minimal registration can omit these pins. An explicit one must match this exact snapshot.
+        require(!registration.has("sourceSha256")
+                || sources.get("main.tex").equals(registration.path("sourceSha256").textValue()),
+                "论文结论清单与正文摘要不符");
+        require(!registration.has("revision") || inventory.revision().equals(registration.path("revision").textValue()),
+                "论文结论清单与冻结版本不符");
+        var registered = registration.path("claims");
         require(registered.isArray(), "缺少论文结论清单");
         var seen = new HashSet<String>();
         for (var entry : registered) {
@@ -48,6 +56,9 @@ final class ProofInputs {
             Claim claim = expected.get(id);
             require(claim != null && seen.add(id) && claim.target().equals(entry.path("target").textValue()),
                     "论文结论清单含重复、漏登或目标映射不符");
+            require(!entry.has("statementSha256")
+                    || claim.statementSha256().equals(entry.path("statementSha256").textValue()),
+                    "论文结论清单与独立清点的声明摘要不符");
         }
         require(seen.equals(expected.keySet()), "论文结论清单与独立清点不符，存在漏登");
     }
@@ -65,7 +76,7 @@ final class ProofInputs {
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
                 String name = manuscript.relativize(file).toString().replace('\\', '/');
                 require(!attributes.isSymbolicLink() && !attributes.isOther(), "稿源含未核实的链接或特殊文件");
-                require(!name.endsWith(".tex") || reviewed.contains(name), "独立清单未核对稿源 " + name);
+                require(!name.toLowerCase(Locale.ROOT).endsWith(".tex") || reviewed.contains(name), "独立清单未核对稿源 " + name);
                 return FileVisitResult.CONTINUE;
             }
         });
@@ -73,8 +84,13 @@ final class ProofInputs {
 
     Set<String> checkInputs(Run run, Set<String> targets) throws IOException {
         var inputs = run.inputs();
-        require(json("lean/lake-manifest.json", inputs.manifestSha256()).path("packages").isArray(),
-                "缺少 Lake 依赖列表");
+        var packages = json("lean/lake-manifest.json", inputs.manifestSha256()).path("packages");
+        require(packages.isArray(), "缺少 Lake 依赖列表");
+        var names = new HashSet<String>();
+        for (var dependency : packages) {
+            String name = dependency.path("name").textValue();
+            require(name != null && !name.isBlank() && names.add(name), "Lake 依赖名称缺失或重复");
+        }
         String challenge = module(inputs.challengeModule());
         String solution = module(inputs.solutionModule());
         require(!challenge.equalsIgnoreCase(solution) && !inputs.challengeSha256().equals(inputs.solutionSha256()),

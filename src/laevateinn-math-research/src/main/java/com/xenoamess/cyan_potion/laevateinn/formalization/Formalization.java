@@ -151,6 +151,7 @@ public final class Formalization {
                 var column = run.tool == Tool.LEAN ? lean : comparator;
                 try {
                     checkRun(run, lock);
+                    column.checkVersion(run);
                     Set<String> allowed = files.checkInputs(run, names);
                     for (Target target : run.targets) {
                         column.add(run, target, claims, allowed, gaps);
@@ -210,12 +211,8 @@ public final class Formalization {
     private static void checkRun(Run run, String lock) throws IOException {
         require(lock.equals(run.inputs.toolchain), "实际 Lean 与本篇锁定版本不符");
         if (run.tool == Tool.LEAN) {
-            try {
-                var actual = LeanToolchains.resolve(LeanToolchains.choose(run.toolVersion), LeanToolchains.offline());
-                require(actual.filter(lock::equals).isPresent(), "Lean 实测版本与锁不符");
-            } catch (IllegalArgumentException e) {
-                throw new IOException("无法确认 Lean 实测版本", e);
-            }
+            require(run.inputs.configSha256.isEmpty(), "Lean 重放混入了比较器配置");
+            checkLeanTag(run.toolVersion, lock);
         }
         require(run.local && run.isolated && !run.host.isBlank() && !run.platform.isBlank(),
                 "缺少本机隔离运行记录");
@@ -225,11 +222,21 @@ public final class Formalization {
                 && !run.output.isBlank(), "缺少命令、版本或输出，或关闭了隔离");
         String path = run.command.getFirst().replace('\\', '/');
         String executable = path.substring(path.lastIndexOf('/') + 1).replaceFirst("(?i)\\.exe$", "");
-        String subcommand = run.command.stream().skip(1).filter(s -> !s.startsWith("-") && !s.startsWith("+"))
-                .findFirst().orElse("");
+        int index = 1;
+        while (index < run.command.size()) {
+            String flag = run.command.get(index);
+            if (flag.startsWith("+")) checkLeanTag(flag.substring(1), lock);
+            else if (!flag.startsWith("-")) break;
+            index++;
+        }
+        String subcommand = index < run.command.size() ? run.command.get(index) : "";
+        boolean envLean = subcommand.equals("env") && index + 1 < run.command.size()
+                && run.command.get(index + 1).equals("lean");
+        if (envLean && index + 2 < run.command.size() && run.command.get(index + 2).startsWith("+")) {
+            checkLeanTag(run.command.get(index + 2).substring(1), lock);
+        }
         boolean matches = switch (run.tool) {
-            case LEAN -> executable.equals("lean") || executable.equals("lake")
-                    && (subcommand.equals("check") || subcommand.equals("env") && run.command.contains("lean"));
+            case LEAN -> executable.equals("lean") || executable.equals("lake") && (subcommand.equals("check") || envLean);
             case COMPARATOR -> executable.equals("comparator")
                     || executable.equals("lake") && subcommand.equals("comparator");
         };
@@ -239,12 +246,33 @@ public final class Formalization {
                 "未完成干净构建、运行失败、超时或缺少逐项结果");
     }
 
+    private static void checkLeanTag(String tag, String lock) throws IOException {
+        try {
+            var actual = LeanToolchains.resolve(LeanToolchains.choose(tag), LeanToolchains.offline());
+            require(actual.filter(lock::equals).isPresent(), "Lean 运行版本与锁不符");
+        } catch (IllegalArgumentException e) {
+            throw new IOException("无法确认 Lean 运行版本", e);
+        }
+    }
+
     private record Version(String challenge, String statement, String solution, String proof,
-                           String manifest, String lakeVersion) {}
+                           String manifest, String lakeVersion, Set<String> axioms) {}
 
     private static final class Column {
         private final Set<String> seen = new HashSet<>();
         private final Map<String, Version> valid = new LinkedHashMap<>();
+        private String lake;
+        private String tool;
+
+        void checkVersion(Run run) throws IOException {
+            // Lean version aliases have already been resolved against this paper's toolchain lock.
+            if (lake == null) {
+                lake = run.lakeVersion;
+                tool = run.toolVersion;
+            }
+            require(lake.equals(run.lakeVersion) && (run.tool == Tool.LEAN || tool.equals(run.toolVersion)),
+                    "分批回执的 Lake 或 Comparator 版本不一致");
+        }
 
         void add(Run run, Target result, Map<String, Claim> claims, Set<String> allowed, Set<String> gaps)
                 throws IOException {
@@ -269,7 +297,7 @@ public final class Formalization {
             } else {
                 valid.put(id, new Version(run.inputs.challengeModule, run.inputs.challengeSha256,
                         run.inputs.solutionModule, run.inputs.solutionSha256,
-                        run.inputs.manifestSha256, run.lakeVersion));
+                        run.inputs.manifestSha256, run.lakeVersion, Set.copyOf(result.axioms)));
             }
         }
     }
