@@ -13,6 +13,21 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class RoomTrayTest {
+    @Test void pendingExitReturnsToTheEditorEvenIfItOpenedAfterTheRequest() throws Exception {
+        var window = new TestWindow();
+        try (var tray = window.tray) {
+            assertFalse(tray.returnToEditor());
+            window.queue.add(() -> assertTrue(tray.returnToEditor()));
+            window.editing = true;
+            window.drain();
+            assertEquals(1, window.editorRequests);
+            assertEquals(0, window.focusRequests);
+            tray.close();
+            assertFalse(tray.returnToEditor());
+            assertEquals(1, window.editorRequests);
+        }
+    }
+
     @Test void closedOrEditingRoomNeverStartsMinimization() {
         var window = new TestWindow();
         try (var tray = window.tray) {
@@ -67,6 +82,10 @@ final class RoomTrayTest {
             open(right);
             second.editing = true;
             second.drain();
+            assertEquals(1, second.editorRequests);
+            click(right, 1);
+            second.drain();
+            assertEquals(2, second.editorRequests);
             second.editing = false;
             open(right);
             b.close();
@@ -81,8 +100,12 @@ final class RoomTrayTest {
     }
 
     private static void open(TrayIcon icon) throws Exception {
+        click(icon, 0);
+    }
+
+    private static void click(TrayIcon icon, int index) throws Exception {
         EventQueue.invokeAndWait(() -> {
-            var item = icon.getPopupMenu().getItem(0);
+            var item = icon.getPopupMenu().getItem(index);
             var event = new ActionEvent(item, ActionEvent.ACTION_PERFORMED, "open");
             for (var listener : item.getActionListeners()) listener.actionPerformed(event);
         });
@@ -94,7 +117,8 @@ final class RoomTrayTest {
         private boolean iconified = true;
         private int focusRequests;
         private int checks;
-        private final RoomTray tray = new RoomTray(this, queue::add, () -> editing);
+        private int editorRequests;
+        private final RoomTray tray = new RoomTray(this, queue::add, () -> editing, () -> editorRequests++);
 
         TestWindow() {
             super(null);

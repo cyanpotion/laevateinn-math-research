@@ -14,6 +14,44 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class TextEditorTest {
+    @Test void closingOrEscapingAnEditedFormKeepsTextAndSelectionUntilExplicitDiscard() throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            var text = new JTextArea("旧稿");
+            var prompt = TextEditor.prompt(text);
+            var cancel = (JButton) prompt.getOptions()[1];
+            text.append("\n尚未保存的修订");
+            text.select(3, 5);
+            prompt.setValue(null);
+            assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+            assertEquals("尚未", text.getSelectedText());
+            assertEquals("放弃修改", cancel.getText());
+            prompt.setValue(JOptionPane.CLOSED_OPTION);
+            assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+            assertEquals("旧稿\n尚未保存的修订", text.getText());
+            text.append("。");
+            assertEquals("取消", cancel.getText());
+            prompt.setValue(null);
+            cancel.doClick(0);
+            assertEquals(JOptionPane.CANCEL_OPTION, prompt.getValue());
+        });
+    }
+
+    @Test void unmodifiedOrRevertedFormClosesWithoutAcceptingItsContents() throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            var text = new JTextArea("初始稿件");
+            var prompt = TextEditor.prompt(text);
+            text.setText("");
+            prompt.setValue(JOptionPane.CLOSED_OPTION);
+            assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
+            text.setText("初始稿件");
+            prompt.setValue(null);
+            assertEquals(JOptionPane.CANCEL_OPTION, prompt.getValue());
+            var blank = TextEditor.prompt(new JTextArea());
+            blank.setValue(JOptionPane.CLOSED_OPTION);
+            assertEquals(JOptionPane.CANCEL_OPTION, blank.getValue());
+        });
+    }
+
     @Test void largeChinesePasteKeepsBothEndsAndDoesNotAuthorizeSubmission() throws Exception {
         String source = "请核对本次发送的内容。\n" + "第十二行的论证仍需核实，不能省略。\n".repeat(60_000)
                 + "最后一行含有 π 和 δ。\n";

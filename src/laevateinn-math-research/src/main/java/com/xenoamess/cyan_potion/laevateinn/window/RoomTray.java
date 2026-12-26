@@ -26,6 +26,7 @@ final class RoomTray implements AutoCloseable {
     private final GameWindow window;
     private final Consumer<Runnable> gameQueue;
     private final BooleanSupplier editing;
+    private final Runnable revealEditor;
     private boolean attempted;
     private volatile boolean closed;
     private volatile boolean available;
@@ -48,9 +49,21 @@ final class RoomTray implements AutoCloseable {
     }
 
     RoomTray(GameWindow window, Consumer<Runnable> gameQueue, BooleanSupplier editing) {
+        this(window, gameQueue, editing, () -> {});
+    }
+
+    RoomTray(GameWindow window, Consumer<Runnable> gameQueue, BooleanSupplier editing, Runnable revealEditor) {
         this.window = window;
         this.gameQueue = gameQueue;
         this.editing = editing;
+        this.revealEditor = revealEditor;
+    }
+
+    // Check when the queued request actually runs. A form may have opened since the tray click.
+    boolean returnToEditor() {
+        if (closed || !editing.getAsBoolean()) return false;
+        revealEditor.run();
+        return true;
     }
 
     void update() {
@@ -86,7 +99,7 @@ final class RoomTray implements AutoCloseable {
             menu.add(open);
             var quit = new MenuItem("保存并退出");
             quit.addActionListener(event -> gameQueue.accept(() -> {
-                if (!closed && available) window.getGameManager().shutdown();
+                if (!closed && available && !returnToEditor()) window.getGameManager().shutdown();
             }));
             menu.add(quit);
             icon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn", menu);
@@ -107,7 +120,7 @@ final class RoomTray implements AutoCloseable {
     }
 
     private void restore() {
-        if (closed || !available || editing.getAsBoolean()) return;
+        if (closed || !available || returnToEditor()) return;
         if (!window.isShowing()) window.showWindow();
         if (window.isIconified()) glfwRestoreWindow(window.getWindow());
         window.focusWindow();

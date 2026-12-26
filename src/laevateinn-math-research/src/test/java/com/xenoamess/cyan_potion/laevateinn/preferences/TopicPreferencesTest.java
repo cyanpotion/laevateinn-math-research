@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.preferences;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -61,6 +62,35 @@ class TopicPreferencesTest {
         assertEquals(List.of(4, 3, 3, 0), List.copyOf(TopicPool.allocate(10, loaded.weights()).values()));
         assertTrue(loaded.template().contains("随机游走  约 33.3%"));
         assertTrue(loaded.template().contains("代数组合  约 33.3%"));
+    }
+
+    @Test void disabledFieldCannotReturnAsAnInvisibleAliasOrFillShortfalls() throws IOException {
+        var editor = new TopicPreferences(profile);
+        String plan = "图论=0\nGraph Theory=0\n代数=1\n几何=99";
+        editor.save(plan);
+        for (String alias : List.of("图论\u00a0", "图\u200b论", "Ｇraph  theory", "图论\u2060", "\u202f")) {
+            assertThrows(IOException.class, () -> editor.save(plan + "\n" + alias + "=20"), alias);
+        }
+        var snapshot = editor.weights();
+        assertEquals(TopicPreferences.parse(plan), snapshot);
+        var pool = new TopicPool(profile, Path.of("math_research_public"));
+        var response = new JsonMapper().createObjectNode().put("cutoff", "2025-01-01");
+        var rows = response.putArray("candidates");
+        for (String field : List.of("图论", "代数", "代数")) {
+            var points = rows.addObject().put("title", "题目 " + rows.size()).put("question", "问题 " + rows.size())
+                    .put("field", field).put("source", "https://example.org/test").put("overlap", "clear")
+                    .put("confidence", "中").put("decision", "未入选").put("reason", "待核对")
+                    .put("condition", "检查前提").put("evidence", "第 2 节")
+                    .putArray("points");
+            for (int i = 0; i < 8; i++) points.add(4);
+        }
+        for (int count : List.of(10, 30, 100)) {
+            var batch = pool.accept(count, "", List.of(), snapshot, response.toString());
+            assertEquals(count == 100 ? List.of("代数") : List.of(),
+                    batch.cards().stream().map(TopicPool.Card::field).toList());
+            assertEquals(Map.of("图论", 0, "Graph Theory", 0, "代数", 0, "几何", count == 100 ? 99 : count),
+                    batch.remaining());
+        }
     }
 
     @Test void oneOffPercentagesDoNotReplaceSavedChoices() throws IOException {

@@ -29,6 +29,7 @@ public final class TopicPreferences {
             # 概率论=3
             # 组合数学=2
             # 权重填非负整数，或每行都填整数百分比并凑足 100%。
+            # 权重为 0 表示禁用。单批分到 0 张的领域同样不会用来补足其他领域的缺额。
             # 小数余量相同时按行序分配。权重不影响学术评分。
             # 保存多套配比时，在第一行写 选用==甲，再分组填写。只改选用行即可切换。
             # 选用==全领域 可保留备用方案。方案名和备用领域不随抽取发送。
@@ -184,11 +185,17 @@ public final class TopicPreferences {
             int separator = line.indexOf('=');
             String field = separator < 0 ? line : line.substring(0, separator).strip();
             String value = separator < 0 ? "" : line.substring(separator + 1).strip();
-            if (field.isBlank() || field.length() > 8192 || field.equals("待填") || field.equals("—")
-                    || field.codePoints().anyMatch(Character::isISOControl)) {
+            if (field.length() > 8192 || field.codePoints().anyMatch(c -> Character.isISOControl(c)
+                    || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE)) {
                 throw new IOException("第 " + row + " 行需填写有效领域");
             }
-            String key = Normalizer.normalize(field, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+            // A pasted non-breaking space or different word spacing must not turn a
+            // disabled field into a second eligible field. Keep the original label for requests.
+            String key = Normalizer.normalize(field, Normalizer.Form.NFKC).strip()
+                    .replaceAll(" +", " ").toLowerCase(Locale.ROOT);
+            if (key.isEmpty() || key.equals("待填") || key.equals("—")) {
+                throw new IOException("第 " + row + " 行需填写有效领域");
+            }
             if (!seen.add(key)) throw new IOException("第 " + row + " 行的领域重复");
             if (value.endsWith("%") || value.endsWith("％")) {
                 percentages++;

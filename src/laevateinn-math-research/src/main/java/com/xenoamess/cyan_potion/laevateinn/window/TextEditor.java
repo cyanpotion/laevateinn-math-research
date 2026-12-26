@@ -60,11 +60,22 @@ public final class TextEditor implements AutoCloseable {
         return editing;
     }
 
+    void reveal() {
+        EventQueue.invokeLater(() -> {
+            if (dialog != null && dialog.isShowing()) {
+                dialog.toFront();
+                dialog.requestFocus();
+            }
+        });
+    }
+
     private String edit(String title, String initialText) {
         var text = new JTextArea(initialText, 12, 44);
         var pane = prompt(text);
         dialog = pane.createDialog(null, title);
         try {
+            // The pane decides whether a window-close request may discard the current buffer.
+            dialog.setDefaultCloseOperation(JDialog.DO_NOTHING_ON_CLOSE);
             dialog.setResizable(true);
             var bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
             dialog.setSize(Math.min(dialog.getWidth(), bounds.width), Math.min(dialog.getHeight(), bounds.height));
@@ -98,11 +109,26 @@ public final class TextEditor implements AutoCloseable {
         addLineJump(text, controls, skipHeader, hint, guidance);
         var confirm = new JButton("确认");
         var cancel = new JButton("取消");
+        String initial = text.getText();
         var pane = new JOptionPane(new Object[]{new JScrollPane(text), hint, position, controls}, JOptionPane.PLAIN_MESSAGE,
                 JOptionPane.OK_CANCEL_OPTION, null, new Object[]{confirm, cancel}, null) {
             @Override public void selectInitialValue() {
                 // JOptionPane otherwise takes focus back for its first button on window activation.
                 text.requestFocusInWindow();
+            }
+
+            @Override public void setValue(Object value) {
+                // Swing sends null for the title-bar close button and CLOSED_OPTION for Escape.
+                if (value == null || Integer.valueOf(CLOSED_OPTION).equals(value)) {
+                    if (!initial.equals(text.getText())) {
+                        hint.setText("有未确认的修改。继续编辑，或点「放弃修改」退出。");
+                        cancel.setText("放弃修改");
+                        text.requestFocusInWindow();
+                        return;
+                    }
+                    value = CANCEL_OPTION;
+                }
+                super.setValue(value);
             }
         };
         boolean canClear = text.getDocument().getLength() > 0;
@@ -113,6 +139,7 @@ public final class TextEditor implements AutoCloseable {
                 // Some preferences explicitly support clearing a previously populated field.
                 confirm.setText(empty && canClear ? "确认清空" : "确认");
                 confirm.setEnabled(!empty || canClear);
+                cancel.setText("取消");
                 hint.setText(guidance);
                 refreshPosition.run();
             }

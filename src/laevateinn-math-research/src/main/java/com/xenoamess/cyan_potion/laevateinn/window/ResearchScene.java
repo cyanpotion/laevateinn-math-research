@@ -17,6 +17,7 @@ import java.io.UncheckedIOException;
 import java.nio.IntBuffer;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import org.lwjgl.BufferUtils;
+import org.lwjgl.glfw.GLFWWindowCloseCallbackI;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.lwjgl.glfw.GLFW.*;
 import static org.lwjgl.opengl.GL11.*;
@@ -29,6 +30,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     private final ResearchSession session;
     private final AutomationBridge bridge;
     private final RoomTray tray;
+    private final GLFWWindowCloseCallbackI previousClose, guardedClose;
     private final Texture texture;
     private final Picture picture = new Picture();
     private final IntBuffer pixels = BufferUtils.createIntBuffer(WIDTH * HEIGHT);
@@ -47,7 +49,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         glfwSetWindowAspectRatio(window.getWindow(), WIDTH, HEIGHT);
         var game = (MathematicalDays.Desktop) getGameManager();
         session = game.session;
-        tray = new RoomTray(window, inputs::add, editor::editing);
+        tray = new RoomTray(window, inputs::add, editor::editing, editor::reveal);
         texture = getResourceManager().fetchResource(Texture.class, Texture.STRING_PURE_COLOR,
                 "laevateinn-room", "1,1,1,1");
         picture.setBindable(texture);
@@ -87,6 +89,13 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             return window.captureBackBuffer(true);
         });
         bridge = game.sessionFile == null ? null : new AutomationBridge(session, game.sessionFile, 0);
+        var callbacks = game.getCallbackManager();
+        previousClose = callbacks.getWindowCloseCallback();
+        guardedClose = handle -> {
+            if (tray.returnToEditor()) glfwSetWindowShouldClose(handle, false);
+            else previousClose.invoke(handle);
+        };
+        callbacks.setWindowCloseCallback(guardedClose);
     }
 
     static String shortcut(int key, int mods) {
@@ -214,6 +223,8 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
 
     @Override public void close() {
         try {
+            var callbacks = getGameManager().getCallbackManager();
+            if (callbacks.getWindowCloseCallback() == guardedClose) callbacks.setWindowCloseCallback(previousClose);
             if (bridge != null) bridge.close();
         } finally {
             editor.close();
