@@ -63,6 +63,17 @@ final class SourceEvidenceTest {
     }
 
     @Test
+    void splitClaimsRequireAnActualCitationKeyAndDistinctPositiveSuffixes() throws IOException {
+        var index = BibliographyIndex.scanText("\\cite{Euler}");
+        String row = "L1:7#2 | Euler | | | claim";
+        for (String invalid : new String[]{row.replace("#2", "#0"), row.replace("#2", "#1"),
+                row.replace("#2", "#02"), row.replace("#2", "#2#3"), row.replace("1:7", "2:7"),
+                row.replace("Euler", "Other"), row + "\n" + row}) {
+            assertThrows(IllegalArgumentException.class, () -> SourceEvidence.parse(index, invalid));
+        }
+    }
+
+    @Test
     void rejectsUnknownPositionsBlankKeysAndUnintendedOverrides() throws IOException {
         var index = BibliographyIndex.scanText("\\cite{Euler}");
         String row = "L1:7 | Euler | 10.1234/example | p. 9 | 定理 1";

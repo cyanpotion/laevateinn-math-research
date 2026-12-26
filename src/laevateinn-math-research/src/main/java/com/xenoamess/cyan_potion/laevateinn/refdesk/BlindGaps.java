@@ -23,7 +23,13 @@ final class BlindGaps {
 
     private BlindGaps() { }
 
+    record Preview(Inventory inventory, String text) {}
+
     static String report(String paperId, String digest, BibliographyIndex.Report index) {
+        return preview(paperId, digest, index).text();
+    }
+
+    static Preview preview(String paperId, String digest, BibliographyIndex.Report index) {
         var text = new StringBuilder("独立盲核  ·  待核\n");
         boolean oversized = index.entries().size() + index.citations().size() > MAX_ROWS;
         if (oversized) text.append("索引超过 ").append(MAX_ROWS).append(" 项，本次未展开逐项清单。\n");
@@ -53,9 +59,9 @@ final class BlindGaps {
                     case ZERO_ERRORS -> "三类错误与待核项的复查记录";
                     default -> check.description();
                 }).collect(Collectors.joining("、"));
-        return text.append("\n尚缺可信回执  ·  ").append(missing)
-                .append("\n提交初核表后，独立复核人应在只读会话中对同一版先交盲核表，再对照两表并回查原文裁定分歧。")
-                .toString();
+        text.append("\n尚缺可信回执  ·  ").append(missing)
+                .append("\n提交初核表后，独立复核人应在只读会话中对同一版先交盲核表，再对照两表并回查原文裁定分歧。");
+        return new Preview(inventory, text.toString());
     }
 
     private static Inventory candidates(Freeze snapshot, BibliographyIndex.Report index) {

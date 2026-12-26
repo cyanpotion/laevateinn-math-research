@@ -66,7 +66,10 @@ public final class ReviewScorer {
             scores = List.copyOf(scores);
             missing = List.copyOf(missing);
             differences = List.copyOf(differences);
-            sameScores = sameScores && missing.isEmpty() && differences.isEmpty()
+            sameScores = sameScores && input != null && hasBasis(input.evidenceBasis())
+                    && missing.isEmpty() && differences.isEmpty()
+                    && rulesDigest != null && !rulesDigest.isBlank()
+                    && policyDigest != null && !policyDigest.isBlank() && toolDigest != null && !toolDigest.isBlank()
                     && !scores.isEmpty() && scores.stream().noneMatch(score -> score.exact == null);
         }
 
@@ -94,13 +97,13 @@ public final class ReviewScorer {
             differences.add("上一轮属于另一篇论文");
         } else if (previous.input.reviewId.equals(current.reviewId)) {
             differences.add("重复的审稿记录不能充当两轮");
-        } else if (!snapshot.digest().equals(previous.rulesDigest)) {
-            differences.add("第 5 步规范已变更，须按新口径复评上一冻结稿");
+        } else if (!matchesRules(previous, snapshot)) {
+            differences.add("第 5 步规范、量表或评分工具已变更或缺少摘要，须按新口径复评上一冻结稿");
         }
         Input prior = differences.isEmpty() ? previous.input : null;
         var output = ReviewTool.run(root, snapshot, current, prior);
         var missing = new ArrayList<String>();
-        if (current.evidenceBasis == null || current.evidenceBasis.isBlank()) {
+        if (!hasBasis(current.evidenceBasis)) {
             missing.add("共同证据基准");
         }
         for (var score : output.scores()) {
@@ -109,16 +112,17 @@ public final class ReviewScorer {
             }
         }
         if (prior != null) {
-            if (prior.evidenceBasis == null || prior.evidenceBasis.isBlank()) {
+            if (!hasBasis(prior.evidenceBasis)) {
                 differences.add("上轮未提供证据基准");
             } else if (!prior.evidenceBasis.equals(current.evidenceBasis)) {
                 differences.add("证据基准不同");
             }
-            // The Python check recalculates both inputs. Also verify the scores actually frozen last round.
-            compare(previous.scores, output.scores(), differences);
-            if (output.sameScores() && (!previous.missing.isEmpty() || !differences.isEmpty())) {
+            // Check the historical rows against their own inputs even when today's assessment differs.
+            if (!matchesArchive(previous.scores, output.priorScores())
+                    || output.sameScores() && hasBasis(prior.evidenceBasis) && !previous.missing.isEmpty()) {
                 differences.add("上轮评分记录与复算结果不符，请核对原表的缺项和精确值");
             }
+            compare(output.priorScores(), output.scores(), differences);
         }
         return new Result(current, snapshot.digest(), snapshot.hashes().get(ReviewTool.POLICY),
                 snapshot.hashes().get(ReviewTool.SCRIPT), output.scores(), missing, differences, output.sameScores());
@@ -127,24 +131,58 @@ public final class ReviewScorer {
     /** Verify the caller's current frozen manuscript identity and re-read all step 5 dependencies. */
     public boolean isCurrent(Result report, String paperId, String revision) throws IOException {
         return report.input.paperId.equals(paperId) && report.input.revision.equals(revision)
-                && report.rulesDigest.equals(rules.snapshot(5, RuleLoader.Role.INDEPENDENT).digest());
+                && matchesRules(report, rules.snapshot(5, RuleLoader.Role.INDEPENDENT));
+    }
+
+    // Restored records may have an aggregate digest but lack the individual scoring receipts.
+    private static boolean matchesRules(Result report, RuleLoader.Snapshot snapshot) {
+        return snapshot.digest().equals(report.rulesDigest)
+                && report.policyDigest != null && report.policyDigest.equals(snapshot.hashes().get(ReviewTool.POLICY))
+                && report.toolDigest != null && report.toolDigest.equals(snapshot.hashes().get(ReviewTool.SCRIPT));
+    }
+
+    private static boolean hasBasis(String value) {
+        if (value == null) return false;
+        String id = value.replaceAll("[\\p{Z}\\p{Cf}\\s]", "");
+        return switch (id) {
+            case "无", "同上", "待补", "待查", "未核对", "未核实" -> false;
+            default -> id.codePoints().anyMatch(Character::isLetterOrDigit);
+        };
+    }
+
+    private static boolean equalScore(BigDecimal a, BigDecimal b) {
+        return a == null ? b == null : b != null && a.compareTo(b) == 0;
+    }
+
+    private static boolean matchesArchive(List<Score> archived, List<Score> recalculated) {
+        if (archived.size() != recalculated.size()) return false;
+        var rows = new LinkedHashMap<String, Score>();
+        for (var score : recalculated) rows.put(score.source + "." + score.key, score);
+        for (var saved : archived) {
+            var row = rows.remove(saved.source + "." + saved.key);
+            if (row == null || !row.label.equals(saved.label) || !equalScore(row.exact, saved.exact)
+                    || !equalScore(row.display, saved.display)) return false;
+        }
+        return true;
     }
 
     private static void compare(List<Score> previous, List<Score> current, List<String> differences) {
         Map<String, Score> remaining = new LinkedHashMap<>();
-        for (var old : previous) {
-            if (remaining.putIfAbsent(old.source + "." + old.key, old) != null) {
-                differences.add("上轮评分行重复 · " + old.label);
-            }
-        }
+        for (var old : previous) remaining.put(old.source + "." + old.key, old);
+        boolean comparable = differences.isEmpty() && remaining.size() == current.size()
+                && current.stream().allMatch(s -> remaining.containsKey(s.source + "." + s.key));
         for (var now : current) {
             var old = remaining.remove(now.source + "." + now.key);
             if (old == null) {
                 differences.add("本轮新增适用维度 · " + now.label);
             } else if (old.exact == null && now.exact == null) {
                 differences.add("两轮均未评分 · " + now.label);
-            } else if (old.exact == null || now.exact == null || old.exact.compareTo(now.exact) != 0) {
-                differences.add(now.label + "  " + old.value() + " → " + now.value());
+            } else if (old.exact == null || now.exact == null) {
+                differences.add(now.label + (old.exact == null ? " · 上轮未评分" : " · 本轮未评分"));
+            } else if (comparable && old.exact.compareTo(now.exact) != 0) {
+                var delta = now.exact.subtract(old.exact).stripTrailingZeros();
+                differences.add(now.label + "  " + old.value() + " → " + now.value()
+                        + "（差值 " + (delta.signum() > 0 ? "+" : "") + delta.toPlainString() + "）");
             }
         }
         remaining.values().forEach(s -> differences.add("本轮不再适用 · " + s.label));

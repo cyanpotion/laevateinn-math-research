@@ -39,6 +39,7 @@ final class ReviewHistory {
             .build();
 
     record Entry(int edition, ReviewScorer.Result result, String comments) {}
+    record Snapshot(List<Entry> entries, String digest) {}
     private record Archive(int schema, List<Entry> entries) {}
 
     private final String paperId;
@@ -57,8 +58,13 @@ final class ReviewHistory {
     }
 
     List<Entry> read() throws IOException {
+        return snapshot().entries();
+    }
+
+    // Pair the checksum with the entries from the same read. Re-serializing may reorder score sets.
+    Snapshot snapshot() throws IOException {
         checkFolder();
-        if (Files.notExists(file, NOFOLLOW_LINKS)) return List.of();
+        if (Files.notExists(file, NOFOLLOW_LINKS)) return new Snapshot(List.of(), "");
         checkFile(file);
         try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
             byte[] expected = input.readNBytes(32);
@@ -67,7 +73,7 @@ final class ReviewHistory {
             Archive archive = JSON.readValue(bytes, Archive.class);
             if (archive.schema != 1 || archive.entries.isEmpty()) throw new IOException();
             validate(archive.entries);
-            return List.copyOf(archive.entries);
+            return new Snapshot(List.copyOf(archive.entries), HexFormat.of().formatHex(expected));
         } catch (IOException | RuntimeException invalid) {
             // Parser diagnostics can include private review text.
             throw new IOException("审稿记录损坏或不属于本篇，已保留原件。");
@@ -75,6 +81,14 @@ final class ReviewHistory {
     }
 
     void append(int expectedSize, Entry entry) throws IOException {
+        append(expectedSize, null, entry);
+    }
+
+    void append(Snapshot expected, Entry entry) throws IOException {
+        append(expected.entries.size(), expected.digest, entry);
+    }
+
+    private void append(int expectedSize, String expectedDigest, Entry entry) throws IOException {
         checkFolder();
         Files.createDirectories(folder);
         checkFolder();
@@ -83,8 +97,12 @@ final class ReviewHistory {
         try (var channel = FileChannel.open(lockFile, CREATE, WRITE, NOFOLLOW_LINKS);
              var lock = channel.tryLock()) {
             if (lock == null) throw busy();
-            var entries = new ArrayList<>(read());
-            if (entries.size() != expectedSize) throw new IOException("审稿记录已改变，请重新打开表单。");
+            var current = snapshot();
+            if (current.entries.size() != expectedSize
+                    || expectedDigest != null && !expectedDigest.equals(current.digest)) {
+                throw new IOException("审稿记录已改变，请重新打开表单。");
+            }
+            var entries = new ArrayList<>(current.entries);
             entries.add(entry);
             validate(entries);
             byte[] data = JSON.writeValueAsBytes(new Archive(1, entries));
@@ -112,12 +130,15 @@ final class ReviewHistory {
 
     private void validate(List<Entry> entries) throws IOException {
         var reviews = new HashSet<String>();
+        int previousEdition = 0;
         for (Entry entry : entries) {
-            if (entry == null || entry.edition < 1 || entry.comments == null || entry.result == null
+            if (entry == null || entry.edition < 1 || entry.edition < previousEdition
+                    || entry.comments == null || entry.result == null
                     || entry.result.input() == null || !paperId.equals(entry.result.input().paperId())
                     || !reviews.add(entry.result.input().reviewId())) {
                 throw new IOException("请检查稿件版本、审稿编号或重复记录。");
             }
+            previousEdition = entry.edition;
         }
     }
 

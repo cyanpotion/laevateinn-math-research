@@ -15,6 +15,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -25,8 +26,8 @@ final class ScoreForm {
     private static final int LIMIT = 256 * 1024;
     private static final JsonMapper JSON = new JsonMapper();
 
-    private record Dimension(String key, boolean verified, boolean optional) {}
-    private record Rubric(String digest, Map<String, Dimension> fields) {}
+    private record Dimension(String key, boolean verified, boolean optional, String description) {}
+    private record Rubric(String digest, Map<String, Dimension> fields, String composites) {}
 
     private ScoreForm() { }
 
@@ -37,14 +38,19 @@ final class ScoreForm {
         text.add("# 证据基准请填两轮共用的外部文献对照编号。保留评分规范行。");
         text.add("评分规范=" + rubric.digest());
         text.add("证据基准=");
+        text.add("# 若各项评分依据与前轮相同，请在此记录本轮独立复核的具体位置或修订补验依据。");
+        text.add("本轮复核=");
         var optional = new StringJoiner("、");
         rubric.fields().forEach((field, dim) -> { if (dim.optional()) optional.add(field); });
         if (optional.length() != 0) text.add("# 仅以下维度可填「不适用」  " + optional);
         text.add("# 已验证贡献仅评有原始来源对照及稳定结果编号的已验证新贡献。");
-        for (String field : rubric.fields().keySet()) {
+        rubric.fields().forEach((field, dimension) -> {
+            if (!dimension.verified()) text.add("# " + dimension.description());
             text.add(field + "=");
             text.add("依据·" + field + "=");
-        }
+        });
+        text.add("# 以下综合分由评分器计算，无需填写。");
+        text.add(rubric.composites());
         return text.toString();
     }
 
@@ -56,6 +62,7 @@ final class ScoreForm {
             throw new IllegalArgumentException("评分规范已变化或缺失，请重新打开审稿表。");
         }
         String basis = values.remove("证据基准");
+        values.remove("本轮复核");
         if (basis == null || basis.length() > 512 || basis.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("请保留证据基准行，用简短的单行编号标记外部文献对照。");
         }
@@ -80,15 +87,44 @@ final class ScoreForm {
 
     /** Count omissions in a submitted sheet even after the public rubric changes. */
     static int missingReasons(String form) {
+        return missingFields(form).size();
+    }
+
+    /** Return known rubric labels only. Do not copy free text into the report. */
+    static Set<String> missingFields(String form) {
         var values = entries(form);
-        int missing = 0;
+        var missing = new LinkedHashSet<String>();
         for (var entry : values.entrySet()) {
             String field = entry.getKey(), score = entry.getValue();
             if ((field.startsWith("基础·") || field.startsWith("已验证贡献·"))
                     && !score.isEmpty() && !score.equals("未评分") && !score.equals("不适用")
-                    && values.getOrDefault("依据·" + field, "").isBlank()) missing++;
+                    && evidence(values.getOrDefault("依据·" + field, "")).isEmpty()) missing.add(field);
         }
         return missing;
+    }
+
+    /** Different numbers, review IDs or formatting alone cannot demonstrate a fresh check. */
+    static boolean freshEvidence(String previous, String current) {
+        var prior = entries(previous);
+        var now = entries(current);
+        for (var item : now.entrySet()) {
+            String key = item.getKey();
+            if (key.startsWith("依据·")) {
+                String score = now.getOrDefault(key.substring(3), "");
+                if (score.isBlank() || score.equals("未评分") || score.equals("不适用")) continue;
+            } else if (!key.equals("本轮复核")) continue;
+            String value = evidence(item.getValue());
+            if (!value.isEmpty() && !value.equals(evidence(prior.getOrDefault(key, "")))) return true;
+        }
+        return false;
+    }
+
+    private static String evidence(String text) {
+        String value = text.replaceAll("[\\p{Z}\\p{Cf}\\s]", "");
+        return switch (value) {
+            case "无", "略", "同上", "待补", "未复核", "待复核" -> "";
+            default -> value.codePoints().anyMatch(Character::isLetterOrDigit) ? value : "";
+        };
     }
 
     private static Map<String, String> entries(String form) {
@@ -135,9 +171,28 @@ final class ScoreForm {
                 throw new IOException("审稿维度中文名称重复或无法作为表单字段。");
             }
             labels.put(key, label);
-            fields.put("基础·" + label, new Dimension(key, false, !required.contains(key)));
+            fields.put("基础·" + label, new Dimension(key, false, !required.contains(key),
+                    caption(item.get("description_zh").textValue())));
         }
-        for (String key : verified) fields.put("已验证贡献·" + labels.get(key), new Dimension(key, true, false));
-        return new Rubric(snapshot.digest(), fields);
+        for (String key : verified) fields.put("已验证贡献·" + labels.get(key), new Dimension(key, true, false, ""));
+        var composites = new StringJoiner("\n");
+        for (var item : policy.path("composite")) {
+            var source = item.has("score_source") ? "已验证贡献" : "基础";
+            var weights = new StringJoiner("、");
+            for (var weight : item.get("weights").properties()) {
+                weights.add(caption(labels.get(weight.getKey())) + " " + weight.getValue().asText() + "%");
+            }
+            composites.add("# " + caption(item.get("label_zh").textValue()) + "（" + source + "）"
+                    + caption(item.get("description_zh").textValue()));
+            composites.add("# 权重  " + weights);
+        }
+        return new Rubric(snapshot.digest(), fields, composites.toString());
+    }
+
+    // Editable rule prose must remain one comment, even if a description contains line breaks.
+    private static String caption(String value) {
+        String line = value.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]+", " ").strip();
+        return line.codePointCount(0, line.length()) <= 160
+                ? line : line.substring(0, line.offsetByCodePoints(0, 160)) + "…";
     }
 }

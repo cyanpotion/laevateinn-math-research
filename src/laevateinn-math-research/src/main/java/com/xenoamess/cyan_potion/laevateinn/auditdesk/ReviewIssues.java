@@ -55,6 +55,20 @@ final class ReviewIssues {
         return new Status(summary, count == 0 && state.noAdvice, count == 0 && state.noGain);
     }
 
+    // Replay earlier rounds to validate dispositions, then exclude inherited issues from this count.
+    static long pendingSince(List<String> archived, int firstRound) {
+        var state = new ReviewIssues(archived);
+        return state.pending.keySet().stream()
+                .filter(id -> Integer.parseInt(id.substring(0, id.indexOf('.'))) >= firstRound)
+                .count();
+    }
+
+    /** Call after replay has checked every disposition against the outstanding issues. */
+    static boolean hasDisposition(String form) {
+        return form.lines().map(String::strip).filter(line -> line.startsWith(RESOLVE))
+                .anyMatch(line -> line.contains("=") && !line.substring(line.indexOf('=') + 1).isBlank());
+    }
+
     private void apply(int round, String form) {
         noAdvice = noGain = false;
         var newIssues = new LinkedHashMap<String, String>();

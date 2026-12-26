@@ -71,7 +71,7 @@ class ReviewScorerTest {
         var third = scorer.evaluate(input("three"), second);
         assertFalse(third.sameScores());
         assertEquals(valueOf(4), second.input().foundation().get("efficiency"));
-        assertTrue(third.summary().contains("研究效率  4 → 3.5"));
+        assertTrue(third.summary().contains("研究效率  4 → 3.5（差值 -0.5）"));
     }
 
     @Test
@@ -130,7 +130,41 @@ class ReviewScorerTest {
         assertEquals(new BigDecimal("70.02"), score(second, "contribution").exact());
         assertFalse(second.sameScores());
         assertTrue(second.summary().contains("已验证贡献 · 成果深度  4 → 3"));
-        assertTrue(second.summary().contains("70.0（精确值 69.98） → 70.0（精确值 70.02）"));
+        assertTrue(second.summary().contains("70.0（精确值 69.98） → 70.0（精确值 70.02）（差值 +0.04）"));
+    }
+
+    @Test
+    void noImprovementClaimAgainstAnAbsentOrIncompatibleExternalBaseline() throws IOException {
+        var first = scorer.evaluate(input("one"), null);
+        foundation.put("depth", valueOf(5));
+        var changed = new ReviewScorer.Input("paper", "v2", "two", "different", foundation, contribution, null);
+        var result = scorer.evaluate(changed, first);
+        assertTrue(result.summary().contains("证据基准不同"));
+        assertFalse(result.summary().contains("差值"));
+        assertFalse(result.summary().contains(" → "));
+        for (String basis : java.util.List.of("待补", "\u200b", "…")) {
+            var before = new ReviewScorer.Input("paper", "v1", "one", basis, foundation, contribution, null);
+            var after = new ReviewScorer.Input("paper", "v2", "two", basis, foundation, contribution, null);
+            var duplicate = scorer.evaluate(after, scorer.evaluate(before, null));
+            assertFalse(duplicate.sameScores());
+            assertTrue(duplicate.missing().contains("共同证据基准"));
+            assertFalse(duplicate.summary().contains("上轮评分记录与复算结果不符"));
+        }
+    }
+
+    @Test
+    void neverComputesAPhantomDeltaFromAnInconsistentArchivedScore() throws IOException {
+        var first = scorer.evaluate(input("one"), null);
+        var rows = new java.util.ArrayList<>(first.scores());
+        var old = rows.getFirst();
+        rows.set(0, new ReviewScorer.Score(old.source(), old.key(), old.label(), valueOf(1), valueOf(1)));
+        var corrupt = new ReviewScorer.Result(first.input(), first.rulesDigest(), first.policyDigest(),
+                first.toolDigest(), rows, first.missing(), first.differences(), false);
+        foundation.put("efficiency", valueOf(3));
+        var result = scorer.evaluate(input("two"), corrupt);
+        assertFalse(result.sameScores());
+        assertTrue(result.summary().contains("上轮评分记录"));
+        assertFalse(result.summary().contains("1 → "));
     }
 
     @Test

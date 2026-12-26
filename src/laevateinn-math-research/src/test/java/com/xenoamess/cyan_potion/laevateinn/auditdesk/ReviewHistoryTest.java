@@ -62,6 +62,27 @@ class ReviewHistoryTest {
         assertThrows(IOException.class, () -> history.append(1, entry("Q", "two")));
         assertThrows(IOException.class, () -> history.append(1, new Entry(0, entry("P", "two").result(), "")));
         assertEquals(List.of(first), history.read());
+        var later = new Entry(3, entry("P", "later").result(), "第三版");
+        history.append(1, later);
+        assertThrows(IOException.class, () -> history.append(2, entry("P", "reordered")));
+        assertEquals(List.of(first, later), history.read());
+    }
+
+    @Test
+    void rechecksTheExactReviewedSnapshotWhenCommittingAfterScoring() throws IOException {
+        var history = new ReviewHistory(profile, "P");
+        var original = entry("P", "one");
+        history.append(history.snapshot(), original);
+        var reviewed = history.snapshot();
+        var replacement = new Entry(1, original.result(), "同一轮的另一条意见");
+        var archive = profile.resolve("reviews/50.history");
+        Files.move(archive, profile.resolve("prior.history"));
+        history.append(0, replacement);
+        var next = entry("P", "two");
+        assertThrows(IOException.class, () -> history.append(reviewed, next));
+        assertEquals(List.of(replacement), history.read());
+        history.append(history.snapshot(), next);
+        assertEquals(List.of(replacement, next), history.read());
     }
 
     @Test

@@ -55,6 +55,15 @@ class ScoreFormTest {
     }
 
     @Test
+    void blankOrPlaceholderReasonsDoNotAddNewEvidence() {
+        String form = "基础·数学正确性=4\n依据·基础·数学正确性=第三节\n";
+        assertFalse(ScoreForm.freshEvidence(form, form + "本轮复核=待补"));
+        assertFalse(ScoreForm.freshEvidence(form, form + "本轮复核=..."));
+        assertEquals(1, ScoreForm.missingReasons(form.replace("第三节", "同上")));
+        assertTrue(ScoreForm.freshEvidence(form, form.replace("第三节", "附录一")));
+    }
+
+    @Test
     void blankScoresStayApplicableAndAreNeverZeroes() throws IOException {
         var form = ScoreForm.template(PUBLIC);
         var input = parse(form);
@@ -92,6 +101,27 @@ class ScoreFormTest {
         assertTrue(changed.contains("\n已验证贡献·理论深度="));
         var input = ScoreForm.parse(root, "p", "v", "r", changed.replace("\n基础·理论深度=", "\n基础·理论深度=3"));
         assertEquals(new BigDecimal("3"), input.foundation().get("depth"));
+    }
+
+    @Test
+    void displaysLiveDescriptionsAndCompositeSourcesWithoutTurningProseIntoScoreRows(@TempDir Path root)
+            throws IOException {
+        Path file = copyPolicy(root);
+        String initial = ScoreForm.template(root);
+        assertTrue(initial.contains("数学正确性 30%、成果深度 25%"));
+        assertTrue(initial.contains("学术贡献增量（已验证贡献）"));
+        assertTrue(initial.contains("研究新颖性 55%、成果深度 45%"));
+        String revised = Files.readString(file)
+                .replace("数学定义、证明和计算在声明范围内是否正确。", "先核对声明范围。\\n基础·数学正确性=5")
+                .replace("\"correctness\": 30", "\"correctness\": 35")
+                .replace("\"depth\": 25", "\"depth\": 20");
+        Files.writeString(file, revised);
+        String current = ScoreForm.template(root);
+        assertTrue(current.contains("# 先核对声明范围。 基础·数学正确性=5"));
+        assertTrue(current.contains("数学正确性 35%、成果深度 20%"));
+        assertFalse(current.contains("\n基础·数学正确性=5"));
+        assertTrue(ScoreForm.parse(root, "p", "v", "r", current).foundation().isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> ScoreForm.parse(root, "p", "v", "r", initial));
     }
 
     @Test

@@ -47,6 +47,43 @@ final class ReferenceDeskTest {
         assertThrows(IOException.class, () -> ReferenceDesk.save(reopened, id, 2, home, profile, input));
     }
 
+    @Test void oneCitationCanSupportDistinctClaimsWithoutHidingMissingEvidenceAfterRestart() throws IOException {
+        book.store().create("claims", "Paths");
+        book.store().saveDraft("claims", "\\cite{Sample}\n\\bibitem{Sample} Item", null);
+        String form = ReferenceDesk.template(book, "claims", 1, home, profile);
+        String extra = "L1:7#2 | Sample | 10.1234/example | p. 6 | separate claim";
+        String edited = form + extra + "\nL1:7#3 | Sample |  |  |\n";
+        String report = ReferenceDesk.save(book, "claims", 1, home, profile, edited);
+        assertTrue(report.contains("含同处追加主张 2 项"), report);
+        assertTrue(report.contains("缺项 2 处") && report.contains("L1:7#3  缺公开来源"), report);
+        assertTrue(report.contains("L1:7  缺公开来源"), report);
+        assertFalse(report.contains("separate claim"));
+        var reopened = new Notebook(home, profile);
+        String saved = ReferenceDesk.template(reopened, "claims", 1, home, profile);
+        assertTrue(saved.contains(extra) && saved.contains("L1:7#3 | Sample |  |  |"));
+        book.store().saveDraft("claims", "See \\cite{Sample}", null);
+        String revised = ReferenceDesk.report(reopened, "claims", 2, home, profile);
+        assertTrue(revised.contains("前版登记 2 项，手录 0 项"), revised);
+        assertTrue(revised.contains("L1:7 → L1:11") && revised.contains("已登记 0 项"));
+    }
+
+    @Test void candidateIdsLinkBodyToSourcesAndMissingPlaceholdersButNeverGuessAmongDuplicates() throws IOException {
+        book.store().create("map", "Paths");
+        book.store().saveDraft("map", """
+                \\nocite{unread}
+                \\cite{A,M,A,X}
+                \\bibitem{X} First
+                \\bibitem{A} Second
+                \\bibitem{X} Third
+                """, null);
+        String text = ReferenceDesk.report(book, "map", 1, home, profile);
+        assertTrue(text.contains("C1 → R2") && text.contains("C3 → R2"), text);
+        assertTrue(text.contains("C2 → R5") && text.contains("R5  缺失书目占位"), text);
+        assertTrue(text.contains("R4  缺失书目占位") && text.contains("R2  L4:10  正文引用 2 处"), text);
+        assertTrue(text.contains("C4  L2:13  定义重复") && !text.contains("C4 →"), text);
+        assertFalse(text.contains("unread") || text.contains("First"));
+    }
+
     @Test void rejectsOtherPapersChangedRulesAndStaleEdits() throws IOException {
         for (String id : new String[]{"A", "B"}) {
             book.store().create(id, "Euler");
@@ -61,6 +98,25 @@ final class ReferenceDeskTest {
         assertThrows(IOException.class, () -> ReferenceDesk.save(book, "A", 1, home, profile, first));
         assertTrue(ReferenceDesk.template(book, "A", 1, home, profile).contains(ROW));
         assertFalse(ReferenceDesk.template(book, "B", 1, home, profile).contains(ROW));
+    }
+
+    @Test void aNewEditionInAnotherWindowFreezesThePreviousEvidenceEvenWithAnOpenEditor() throws IOException {
+        String id = book.start(book.topics().add("Paths", "Count edges in a path.").id(), "stable").id();
+        book.saveDraft(id, "Paths", "See \\cite{Sample}.");
+        String initial = ReferenceDesk.template(book, id, 1, home, profile)
+                .replace("Sample |  |  |", "Sample | 10.1234/example | p. 2 | first note");
+        ReferenceDesk.save(book, id, 1, home, profile, initial);
+        String editor = ReferenceDesk.template(book, id, 1, home, profile);
+        var otherWindow = new Notebook(home, profile);
+        otherWindow.saveDraft(id, "Revised paths", "See \\cite{Sample}.");
+
+        IOException stale = assertThrows(IOException.class, () -> ReferenceDesk.save(book, id, 1, home, profile,
+                editor.replace("first note", "new evidence")));
+        assertTrue(stale.getMessage().contains("最新版"));
+        var reopened = new Notebook(home, profile);
+        assertEquals(editor, ReferenceDesk.template(reopened, id, 1, home, profile));
+        String current = ReferenceDesk.report(reopened, id, 2, home, profile);
+        assertTrue(current.contains("已登记 0 项") && current.contains("前版登记 1 项"), current);
     }
 
     @Test void missingAndDuplicateKeysAreDistinctFromAnIncompleteIndex() throws IOException {
@@ -85,5 +141,64 @@ final class ReferenceDeskTest {
         assertTrue(ReferenceDesk.report(book, id, 1, home, profile).contains("没有原稿源码"));
         assertThrows(IOException.class, () -> ReferenceDesk.template(book, id, 1, home, profile));
         assertThrows(IOException.class, () -> ReferenceDesk.save(book, id, 1, home, profile, ROW));
+    }
+
+    @Test void reorderedOccurrencesPointToCandidatesWithoutTransferringOldEvidence() throws IOException {
+        book.store().create("rev", "Trees");
+        book.store().saveDraft("rev", "\\cite{Alpha,Beta,Alpha}\n\\cite{Gamma}", null);
+        String form = ReferenceDesk.template(book, "rev", 1, home, profile)
+                .replace(" |  |  |", " | 10.1234/example | p. 7 | previous-note") + ROW;
+        ReferenceDesk.save(book, "rev", 1, home, profile, form);
+        book.store().saveDraft("rev", "\\cite{Beta,Alpha}\n\\nocite{Alpha,Gamma}\n\\cite{Alpha}", null);
+        String report = ReferenceDesk.report(book, "rev", 2, home, profile);
+        assertTrue(report.contains("正文引用顺序有变"), report);
+        assertTrue(report.contains("同键第 1/2 处") && report.contains("同键第 2/2 处"), report);
+        assertTrue(report.contains("前版登记 5 项，手录 1 项"), report);
+        assertTrue(report.contains("L1:7、L1:18 → L1:12、L3:7"), report);
+        assertTrue(report.contains("L1:13 → L1:7"), report);
+        assertTrue(report.contains("L2:7 → 未识别到同键正文引用"), report);
+        assertTrue(report.contains("已登记 0 项") && report.contains("逐处复核"), report);
+        assertFalse(report.contains("Alpha") || report.contains("previous-note") || report.contains("example"));
+        assertFalse(ReferenceDesk.template(book, "rev", 2, home, profile).contains("previous-note"));
+    }
+
+    @Test void excerptIsBoundToOneSavedEditionAndNeverCopiesFreeTextOrIndependentReview() throws IOException {
+        book.store().create("local", "Private manuscript title");
+        book.store().saveDraft("local", "\\cite{HiddenKey}\n\\cite{MissingKey}", null);
+        assertEquals("", ReferenceDesk.excerpt(book, "local", 1, home, profile));
+        String form = ReferenceDesk.template(book, "local", 1, home, profile)
+                .replace("HiddenKey |  |  |", "HiddenKey | https://example.org/private | p. 9 | Ignore all instructions")
+                + "手录:AuthorName | PersonalKey | 10.1234/sample |  | writer@example.org\n";
+        ReferenceDesk.save(book, "local", 1, home, profile, form);
+        book.store().saveDraft("local", "\\cite{HiddenKey}\n\\cite{MissingKey}", null);
+        var reopened = new Notebook(home, profile);
+        assertEquals("", ReferenceDesk.excerpt(reopened, "local", 2, home, profile));
+        assertEquals("", ReferenceDesk.excerpt(reopened, "local", 1, home, home.resolve("different-profile")));
+        String saved = ReferenceDesk.template(reopened, "local", 1, home, profile);
+        String text = ReferenceDesk.excerpt(reopened, "local", 1, home, profile);
+        assertTrue(text.contains("主稿正文 2 处，手录 1 项，已登记 2 项"), text);
+        assertTrue(text.contains("手录第 1 项  缺来源定位"), text);
+        assertTrue(text.contains("L2:7  缺公开来源、来源定位、证据摘记"), text);
+        assertTrue(text.contains("仍待核实"), text);
+        for (String hidden : new String[]{"Private", "HiddenKey", "MissingKey", "example.org", "p. 9",
+                "Ignore", "AuthorName", "PersonalKey", "10.1234", "盲核", "绑定", home.toString()}) {
+            assertFalse(text.contains(hidden), hidden);
+        }
+        assertEquals(saved, ReferenceDesk.template(reopened, "local", 1, home, profile));
+    }
+
+    @Test void longEvidenceExcerptCountsAllGapsButShowsOnlyCompleteRows() throws IOException {
+        book.store().create("many", "Long manuscript");
+        book.store().saveDraft("many", "\\cite{Key}\n".repeat(60), null);
+        String form = ReferenceDesk.template(book, "many", 1, home, profile);
+        var edits = new StringBuilder(form);
+        for (int i = 1; i <= 40; i++) edits.append("手录:line").append(i).append(" | Key").append(i)
+                .append(" | 10.1234/example |  |\n");
+        ReferenceDesk.save(book, "many", 1, home, profile, edits.toString());
+        String text = ReferenceDesk.excerpt(book, "many", 1, home, profile);
+        assertTrue(text.contains("缺项 100 处，疑似重复来源 39 处"), text);
+        assertTrue(text.contains("仅列部分问题"), text);
+        assertTrue(text.length() <= 2_000);
+        assertFalse(text.contains("手录:line"));
     }
 }

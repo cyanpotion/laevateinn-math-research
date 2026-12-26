@@ -52,6 +52,11 @@ final class ReferenceChanges {
 
         var before = index(previous);
         var after = index(current);
+        // Compare only recurring keys with unchanged multiplicity. A new or removed
+        // occurrence alone does not establish a change in the relative order.
+        if (!order(before, after).equals(order(after, before))) {
+            out.append("\n正文引用顺序有变，请重新核对每处引用对应的证据。");
+        }
         before.keySet().forEach(group -> after.putIfAbsent(group, List.of()));
         Map<String, Integer> keys = new HashMap<>();
         Map<String, Integer> files = new HashMap<>();
@@ -75,6 +80,14 @@ final class ReferenceChanges {
         if (changes == 0) out.append("\n已识别的键、次数、位置及类型未见变化。");
         if (changes > MAX_CHANGES) out.append("\n另有 ").append(changes - MAX_CHANGES).append(" 项差异未列出。");
         return out.toString();
+    }
+
+    private static List<String> order(Map<Group, List<Site>> groups, Map<Group, List<Site>> other) {
+        return groups.entrySet().stream().filter(row -> row.getKey().category.equals("正文引用")
+                        && row.getValue().size() == other.getOrDefault(row.getKey(), List.of()).size())
+                .flatMap(row -> row.getValue().stream().map(site -> Map.entry(site, row.getKey().key)))
+                .sorted(Map.Entry.comparingByKey(POSITION))
+                .map(Map.Entry::getValue).toList();
     }
 
     private static String position(List<Site> sites, int index, Map<String, Integer> files) {

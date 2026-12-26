@@ -72,4 +72,11 @@ class ReferenceChangesTest {
         assertTrue(text.contains("另有 489 项差异未列出"));
         assertTrue(text.length() < 1600);
     }
+
+    @Test void aNewKeyOrShiftAloneIsNotAReordering() throws IOException {
+        var previous = scanText("\\cite{A,B,A}");
+        assertFalse(report(previous, scanText("\n\\cite{A,X,B,A}")).contains("正文引用顺序有变"));
+        assertFalse(report(previous, scanText("\\cite{A,A,B,A}")).contains("正文引用顺序有变"));
+        assertTrue(report(previous, scanText("\\cite{A,A,B}")).contains("正文引用顺序有变"));
+    }
 }

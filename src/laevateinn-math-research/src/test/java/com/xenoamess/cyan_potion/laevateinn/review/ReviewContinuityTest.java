@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.review;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -70,6 +71,27 @@ class ReviewContinuityTest {
         rows.add(removed).add(removed);
         var duplicate = JSON.treeToValue(tree, ReviewScorer.Result.class);
         assertFalse(scorer.evaluate(input("two"), duplicate).sameScores());
+    }
+
+    @Test
+    void restoredReviewRequiresBothOriginalToolAndPolicyReceiptsEvenWhenTotalsMatch() throws IOException {
+        var first = scorer.evaluate(input("one"), null);
+        var second = scorer.evaluate(input("two"), first);
+        assertTrue(second.sameScores());
+        for (String field : List.of("policyDigest", "toolDigest", "rulesDigest")) {
+            var saved = (ObjectNode) JSON.readTree(JSON.writeValueAsBytes(second));
+            for (boolean missing : List.of(true, false)) {
+                if (missing) saved.remove(field);
+                else saved.put(field, "mismatched");
+                var restored = JSON.treeToValue(saved, ReviewScorer.Result.class);
+                if (missing) assertFalse(restored.sameScores(), field);
+                assertFalse(scorer.isCurrent(restored, "paper", "v1"), field);
+                var retried = scorer.evaluate(input("three"), restored);
+                assertFalse(retried.sameScores(), field);
+                assertTrue(retried.summary().contains("复评上一冻结稿"));
+                assertFalse(retried.summary().contains("mismatched"));
+            }
+        }
     }
 
     @Test

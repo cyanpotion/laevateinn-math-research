@@ -58,15 +58,28 @@ public final class ReviewDesk {
         out.append("最近登记 · 第 ").append(last.edition()).append(" 版\n")
                 .append(issues.summary()).append('\n');
         boolean pair = history.size() >= 2 && result.sameScores() && result.missing().isEmpty();
-        int missing = ScoreForm.missingReasons(Sheet.read(last.comments()).scores());
+        var currentSheet = Sheet.read(last.comments());
+        int missing = missingReasons(out, "末轮", currentSheet);
+        boolean fresh = false;
         if (history.size() >= 2) {
             var before = history.get(history.size() - 2);
             pair &= before.result().missing().isEmpty() && before.result().rulesDigest().equals(result.rulesDigest());
-            missing += ScoreForm.missingReasons(Sheet.read(before.comments()).scores());
+            var priorSheet = Sheet.read(before.comments());
+            missing += missingReasons(out, "上轮", priorSheet);
+            if (pair && reviewed) {
+                String earlier = before.edition() == edition ? revision
+                        : ReviewRevision.revision(notebook, paperId, before.edition());
+                if (!earlier.equals(before.result().input().revision())) {
+                    out.append("上轮冻结稿与当前归档不符，请先核对两版材料并重新审阅。\n");
+                } else {
+                    fresh = freshReview(before, edition, priorSheet, currentSheet);
+                    if (!fresh) out.append(recheckHint(before, edition)).append('\n');
+                }
+            }
         }
         if (missing > 0) out.append("近两轮缺少 ").append(missing).append(" 处评分理由或定位。\n");
         if (!pair) out.append("待补两轮相同口径、原分与精确综合分逐项相等的审稿。\n");
-        if (currentWork && reviewed && currentRules && pair && missing == 0
+        if (currentWork && reviewed && currentRules && pair && fresh && missing == 0
                 && issues.clear() && issues.improvementsExhausted()) {
             out.append("手录分数与意见满足初筛条件，仍需核实证据。\n");
         }
@@ -93,14 +106,44 @@ public final class ReviewDesk {
         return out.toString();
     }
 
+    /** Local discussion preview. No score, rubric label, review identifier or free text crosses this boundary. */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (edition < 1) return "";
+        try {
+            var history = new ReviewHistory(profile, paperId).read();
+            int first = 0;
+            while (first < history.size() && history.get(first).edition() < edition) first++;
+            if (first == history.size() || history.get(first).edition() != edition) return "";
+            String revision = ReviewRevision.revision(notebook, paperId, edition);
+            int end = first;
+            while (end < history.size() && history.get(end).edition() == edition) {
+                if (!revision.equals(history.get(end).result().input().revision())) return "";
+                end++;
+            }
+            var last = history.get(end - 1);
+            var sheet = Sheet.read(last.comments());
+            if (!sheet.id().equals(last.result().input().reviewId())) return "";
+            long pending = ReviewIssues.pendingSince(comments(history.subList(0, end)), first + 1);
+            return "第 " + edition + " 版手录审稿共 " + (end - first) + " 轮。\n"
+                    + "截至本版末轮，本版新增意见中待修 " + pending + " 条。\n"
+                    + "末轮评分待补 " + last.result().missing().size() + " 项，已评分项缺理由或定位 "
+                    + ScoreForm.missingReasons(sheet.scores()) + " 处。\n"
+                    + "仅统计本版登记情况，未核实审阅独立性或修订效果。";
+        } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
+            return "";
+        }
+    }
+
     /** Prepare a blank scorecard without copying prior scores into the new review. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         var root = gameHome.resolve("math_research_public");
         String revision = ReviewRevision.current(notebook, paperId, edition);
-        var history = new ReviewHistory(profile, paperId).read();
+        var snapshot = new ReviewHistory(profile, paperId).snapshot();
+        var history = snapshot.entries();
         verifyPrevious(notebook, paperId, edition, history);
-        return binding(profile, paperId, revision, digest(root), history) + "\n"
+        return binding(profile, paperId, revision, digest(root), snapshot.digest()) + "\n"
                 + ID + "\n# 每轮填写唯一的本机审稿编号。先独立审阅，再转录意见和依据。\n"
                 + "# 确认后使用本机公共 Python 评分器。档案保留原文，请勿填写账号、密钥或私人路径。\n"
                 + ScoreForm.template(root).stripTrailing() + DIVIDER + ReviewIssues.template(comments(history));
@@ -112,10 +155,11 @@ public final class ReviewDesk {
         var sheet = Sheet.read(form);
         var root = gameHome.resolve("math_research_public");
         var store = new ReviewHistory(profile, paperId);
-        var history = store.read();
+        var snapshot = store.snapshot();
+        var history = snapshot.entries();
         String revision = ReviewRevision.current(notebook, paperId, edition);
         String rules = digest(root);
-        if (!sheet.binding().equals(binding(profile, paperId, revision, rules, history))) {
+        if (!sheet.binding().equals(binding(profile, paperId, revision, rules, snapshot.digest()))) {
             throw new IOException("稿件、审稿记录或规范已变化，请重新打开表单。");
         }
         if (history.stream().anyMatch(e -> e.result().input().reviewId().equals(sheet.id()))) {
@@ -132,8 +176,33 @@ public final class ReviewDesk {
                 || !revision.equals(ReviewRevision.current(notebook, paperId, edition))) {
             throw new IOException("评分期间稿件或规范发生变化，请核对后重试。");
         }
-        store.append(history.size(), new Entry(edition, result, form.replace("\r\n", "\n")));
-        return "已登记第 " + (history.size() + 1) + " 轮审稿。\n" + result.summary();
+        store.append(snapshot, new Entry(edition, result, form.replace("\r\n", "\n")));
+        String notice = "";
+        if (result.sameScores() && !history.isEmpty()) {
+            var prior = history.getLast();
+            if (!freshReview(prior, edition, Sheet.read(prior.comments()), sheet))
+                notice = recheckHint(prior, edition) + "\n";
+        }
+        return "已登记第 " + (history.size() + 1) + " 轮审稿。\n" + notice + result.summary();
+    }
+
+    private static int missingReasons(StringBuilder out, String label, Sheet sheet) {
+        var gaps = ScoreForm.missingFields(sheet.scores());
+        if (!gaps.isEmpty()) {
+            out.append(label).append("待补评分理由和位置  ").append(String.join("、", gaps)).append('\n');
+        }
+        return gaps.size();
+    }
+
+    private static boolean freshReview(Entry prior, int edition, Sheet previous, Sheet current) {
+        return ScoreForm.freshEvidence(previous.scores(), current.scores())
+                || prior.edition() < edition && ReviewIssues.hasDisposition(current.comments());
+    }
+
+    private static String recheckHint(Entry prior, int edition) {
+        return prior.edition() == edition
+                ? "同版评分依据重复。请独立复审，在「本轮复核」登记本轮证据位置，仅换审稿编号不能确认收敛。"
+                : "跨版评分依据沿用上轮。请核对改动，在「本轮复核」补充新版证据位置，或登记待修意见的处理与补验。";
     }
 
     private static void verifyPrevious(Notebook notebook, String id, int edition, List<Entry> history) throws IOException {
@@ -149,10 +218,9 @@ public final class ReviewDesk {
         return new RuleLoader(root).snapshot(5, RuleLoader.Role.INDEPENDENT).digest();
     }
 
-    private static String binding(Path profile, String id, String revision, String rules, List<Entry> history) {
-        String previous = history.isEmpty() ? "" : history.getLast().result().input().reviewId();
+    private static String binding(Path profile, String id, String revision, String rules, String historyDigest) {
         String material = profile.toAbsolutePath().normalize() + "\0" + id + "\0" + revision + "\0" + rules
-                + "\0" + history.size() + "\0" + previous;
+                + "\0" + historyDigest;
         return "表单绑定=" + UUID.nameUUIDFromBytes(material.getBytes(UTF_8));
     }
 

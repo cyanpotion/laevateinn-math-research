@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Report;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
@@ -42,7 +43,37 @@ public final class ReferenceDesk {
         if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) return "引用核验  ·  待核\n" + IMPORTED;
         var current = scan(notebook, paperId, edition);
         String saved = ReferenceLedger.read(profile, paperId, edition, current.digest);
-        return render(notebook, paperId, edition, rules(gameHome), current, saved);
+        return render(notebook, paperId, edition, profile, rules(gameHome), current, saved);
+    }
+
+    /**
+     * Prepare local discussion material without inspecting other editions or independent review data.
+     * Only counts, generated line coordinates and missing-field labels are eligible.
+     *
+     * @param notebook active local collection
+     * @param paperId permanent paper ID
+     * @param edition one-based archive number
+     * @param gameHome installation directory, unused for this evidence-only summary
+     * @param profile local player profile
+     * @return a preview for the player, or an empty string when no evidence is available
+     * @throws IOException if the evidence file cannot be verified
+     */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        if (paperId == null || paperId.isBlank() || edition < 1) return "";
+        Snapshot current;
+        try {
+            current = selected(notebook, paperId, edition);
+        } catch (IOException unavailable) {
+            return "";
+        }
+        String saved = ReferenceLedger.read(profile, paperId, edition, current.digest);
+        if (saved.isBlank()) return "";
+        String status = SourceEvidence.status(current.index, saved);
+        return "第 " + edition + " 版引用证据登记。仅含填写状态，未查阅原文，引用是否支持主张仍待核实。\n"
+                + (current.notes ? "按英文笔记正文计行。" : "按本版主稿源码计行。")
+                + (current.index.incomplete() ? "引用未完整解析，统计只涵盖已识别项。" : "")
+                + "\n" + status;
     }
 
     /**
@@ -88,7 +119,11 @@ public final class ReferenceDesk {
         if (!input.startsWith(marker)) throw new IOException("稿件、规范或证据已变化，请重开表单。");
         String updated = SourceEvidence.parse(current.index, input.substring(marker.length()));
         if (updated.isBlank()) throw new IOException("没有可登记的证据。原有记录已保留。");
-        String preview = render(notebook, paperId, edition, policy, current, updated);
+        String preview = render(notebook, paperId, edition, profile, policy, current, updated);
+        // A later edition leaves the old archive and its form marker valid. Recheck after building the preview.
+        if (notebook.store().open(paperId).versions().size() != edition) {
+            throw new IOException("当前稿件已换版。旧版证据仅供查阅，请打开最新版逐处核对后登记。");
+        }
         ReferenceLedger.save(profile, paperId, edition, current.digest, previous, updated);
         return "已保存本机证据，未提交核验结论。\n" + preview;
     }
@@ -136,8 +171,8 @@ public final class ReferenceDesk {
         }
     }
 
-    private static String render(Notebook notebook, String paperId, int edition, String rules, Snapshot snapshot,
-                                 String saved) {
+    private static String render(Notebook notebook, String paperId, int edition, Path profile, String rules,
+                                 Snapshot snapshot, String saved) {
         var index = snapshot.index;
         var out = new StringBuilder("第 6 步  ·  引用核验  ·  第 ").append(edition).append(" 版  ·  待核\n")
                 .append(snapshot.notes ? "按英文草稿正文定位，首行从标题下一行算起。命令仅作引文线索。"
@@ -147,14 +182,21 @@ public final class ReferenceDesk {
                         : "第 6 步规范版本  " + rules.substring(0, 12))
                 .append("  ·  稿源摘要  ").append(snapshot.digest, 0, 12)
                 .append("\n\n").append(SourceEvidence.report(index, saved)).append("\n\n");
-        inventory(out, index);
-        out.append("\n\n").append(BlindGaps.report(paperId, snapshot.digest, index));
+        var blind = BlindGaps.preview(paperId, snapshot.digest, index);
+        inventory(out, index, blind.inventory());
+        out.append("\n\n").append(blind.text());
         if (edition > 1) {
             out.append("\n\n与第 ").append(edition - 1).append(" 版对照  ·  新版需逐项重核\n");
             try {
                 var prior = scan(notebook, paperId, edition - 1);
                 if (prior.notes != snapshot.notes) out.append("稿件格式已变化，行列可能无法直接比较。\n");
                 out.append(ReferenceChanges.report(prior.index, index));
+                try {
+                    String old = ReferenceLedger.read(profile, paperId, edition - 1, prior.digest);
+                    if (!old.isBlank()) out.append('\n').append(SourceEvidence.recheck(prior.index, old, index));
+                } catch (IOException | IllegalArgumentException unavailable) {
+                    out.append("\n前版证据无法读取，请在前版中核对原始记录。");
+                }
             } catch (IOException unreadable) {
                 out.append("前版稿源无法核对，无法比较变化。");
             }
@@ -166,13 +208,18 @@ public final class ReferenceDesk {
         return "L" + point.line() + ":" + point.column();
     }
 
-    private static void inventory(StringBuilder out, Report index) {
+    private static void inventory(StringBuilder out, Report index, Inventory candidates) {
         var first = new HashMap<String, Location>();
         var duplicates = new HashSet<String>();
         for (var entry : index.entries()) {
             if (first.putIfAbsent(entry.key(), entry.location()) != null) duplicates.add(entry.key());
         }
         var citations = index.citations();
+        var totals = new HashMap<String, Integer>();
+        var seen = new HashMap<String, Integer>();
+        for (var cite : citations) {
+            if (!cite.bibliographyOnly()) totals.merge(cite.key(), 1, Integer::sum);
+        }
         long requests = citations.stream().filter(BibliographyIndex.Citation::bibliographyOnly).count();
         out.append("正文引用 ").append(citations.size() - requests).append(" 处，单列书目请求 ")
                 .append(requests).append(" 处，文内书目 ").append(index.entries().size()).append(" 条。")
@@ -182,17 +229,49 @@ public final class ReferenceDesk {
             out.append("\n有 ").append(index.issues().size()).append(" 处未完整解析，请从 ")
                     .append(at(index.issues().getFirst().location())).append(" 开始核对。");
         }
+        if (candidates != null && (!index.entries().isEmpty() || citations.size() > requests)) {
+            out.append("\n本版候选编号  R 表示书目，C 表示正文位置。一个位置有多条主张时请拆行，正式核验另行编号。");
+        }
+        int body = 0;
         for (int i = 0; i < Math.min(SHOWN, citations.size()); i++) {
             var cite = citations.get(i);
             var location = first.get(cite.key());
-            out.append("\n").append(i + 1).append("  ").append(at(cite.keyAt()));
+            out.append("\n");
+            if (candidates != null && !cite.bibliographyOnly()) {
+                var row = candidates.citations().get(body++);
+                out.append(row.id());
+                if (!row.reference().isEmpty()) out.append(" → ").append(row.reference());
+            } else {
+                out.append(i + 1);
+            }
+            out.append("  ").append(at(cite.keyAt()));
             if (cite.bibliographyOnly()) out.append("  单列书目");
+            else if (totals.get(cite.key()) > 1) {
+                out.append("  同键第 ").append(seen.merge(cite.key(), 1, Integer::sum))
+                        .append('/').append(totals.get(cite.key())).append(" 处");
+            }
             if (cite.bibliographyOnly() && "*".equals(cite.key())) out.append("  全部条目");
             else if (location == null) out.append("  主稿未见书目");
             else if (duplicates.contains(cite.key())) out.append("  定义重复，首处 ").append(at(location));
             else out.append("  →  书目 ").append(at(location));
         }
         if (citations.size() > SHOWN) out.append("\n这里只列前 ").append(SHOWN).append(" 处。");
+        if (candidates != null) {
+            for (int i = 0; i < Math.min(SHOWN, candidates.references().size()); i++) {
+                var row = candidates.references().get(i);
+                out.append('\n').append(row.id()).append("  ");
+                if (!row.present()) {
+                    out.append("缺失书目占位，请核对文献库。");
+                    continue;
+                }
+                var entry = index.entries().get(i);
+                out.append(at(entry.location()));
+                if (duplicates.contains(entry.key())) out.append("  定义重复，暂不关联正文。");
+                else if (!totals.containsKey(entry.key())) out.append("  正文未引，请核对遗漏引用或独立阅读依据。");
+                else out.append("  正文引用 ").append(totals.get(entry.key())).append(" 处");
+            }
+            if (candidates.references().size() > SHOWN) out.append("\n这里只列前 ").append(SHOWN).append(" 条书目。");
+        }
         index.duplicates().stream().limit(SHOWN).forEach(entry ->
                 out.append("\n重复定义  ").append(at(entry.location())));
     }
