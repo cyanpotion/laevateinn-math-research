@@ -45,7 +45,9 @@ public final class LegacyPreview {
     public enum Kind { MAIN, SOURCE, ATTACHMENT, PDF, BIBLIOGRAPHY, LEAN, LEAN_LOCK, EVIDENCE, EXPERIMENT }
 
     /** Relative to the candidate directory. No file body appears in the report. */
-    public record Item(String path, Kind kind, long bytes, String sha256) {}
+    public record Item(String path, Kind kind, long bytes, String sha256) {
+        @Override public String toString() { return "Item[" + kind + ", bytes=" + bytes + "]"; }
+    }
 
     /** Reasons to review a candidate or repeat an incomplete scan. */
     public enum Issue {
@@ -64,6 +66,10 @@ public final class LegacyPreview {
             issues = Set.copyOf(issues);
         }
 
+        @Override public String toString() {
+            return "Candidate[items=" + items.size() + ", issues=" + issues + "]";
+        }
+
         /** Recovery checks. Never repeat a path or URL supplied by a registry. */
         public List<String> recoveryHints() {
             if (registered && (issues.contains(Issue.EMPTY) || issues.contains(Issue.MISSING))) {
@@ -77,9 +83,9 @@ public final class LegacyPreview {
             if (issues.contains(Issue.BAD_METADATA)) {
                 hints.add("请核对 papers/INDEX.md 与 research/state.json 的论文编号和格式");
             }
-            if (items.stream().anyMatch(item -> item.kind() == Kind.MAIN && item.path().endsWith(".tex"))) {
+            if (items.stream().anyMatch(item -> item.kind() == Kind.MAIN && item.path().toLowerCase(Locale.ROOT).endsWith(".tex"))) {
                 if (issues.contains(Issue.UNREADABLE) || issues.contains(Issue.BAD_REFERENCE)) {
-                    hints.add("请核对 TeX 主稿引用的分章、插图和外部依赖");
+                    hints.add("请核对 TeX 主稿引用的分章、插图、书目和外部依赖");
                 }
                 if (issues.contains(Issue.TOO_LARGE)) {
                     hints.add("本篇 TeX 依赖预检最多读取 4 MiB 源码，超限部分需人工核对");
@@ -276,12 +282,13 @@ public final class LegacyPreview {
     }
 
     private void inspect(Path path, BasicFileAttributes attrs, Paper paper, String relative) throws IOException {
-        Kind type = classify(relative.toLowerCase(Locale.ROOT));
+        String lower = relative.toLowerCase(Locale.ROOT);
+        Kind type = classify(lower);
         if (type == null) {
             paper.issues.add(Issue.UNRECOGNIZED_OMITTED);
             return;
         }
-        boolean state = relative.equals("research/state.json");
+        boolean state = lower.equals("research/state.json");
         if (attrs.size() > limits.fileBytes() || state && attrs.size() > PreviewFiles.MAX_METADATA) {
             paper.issues.add(Issue.TOO_LARGE);
             return;
@@ -292,7 +299,7 @@ public final class LegacyPreview {
             return;
         }
         remaining -= attrs.size();
-        boolean tex = (type == Kind.MAIN || type == Kind.SOURCE) && relative.endsWith(".tex");
+        boolean tex = (type == Kind.MAIN || type == Kind.SOURCE) && lower.endsWith(".tex");
         boolean keepSource = tex && attrs.size() <= paper.texRemaining;
         int prefix = state ? PreviewFiles.MAX_METADATA : keepSource ? Paper.TEX_LIMIT : 8192;
         var snapshot = PreviewFiles.snapshot(path, attrs, prefix);
@@ -309,7 +316,7 @@ public final class LegacyPreview {
         if (type == Kind.SOURCE && snapshot.prefix().contains("\\documentclass")) type = Kind.MAIN;
         if (snapshot.possibleIdentity()) paper.issues.add(Issue.POSSIBLE_IDENTITY);
         if (state) paper.state(snapshot.prefix());
-        if (relative.equals("lean/lean-toolchain") || relative.equals("lean-toolchain")) {
+        if (lower.equals("lean/lean-toolchain") || lower.equals("lean-toolchain")) {
             paper.lock(attrs.size() > 512 ? "" : snapshot.prefix());
         }
         paper.items.add(new Item(relative, type, attrs.size(), snapshot.digest()));
@@ -359,7 +366,8 @@ public final class LegacyPreview {
             if (mains.size() != 1 || !tex.containsKey(mains.getFirst().path())) return;
             var assets = new HashSet<String>();
             for (var item : items) {
-                if (item.bytes() > 0 && (item.kind() == Kind.ATTACHMENT || item.kind() == Kind.PDF)) {
+                if (item.bytes() > 0 && (item.kind() == Kind.ATTACHMENT || item.kind() == Kind.PDF
+                        || item.kind() == Kind.BIBLIOGRAPHY)) {
                     assets.add(item.path());
                 }
             }
@@ -425,8 +433,8 @@ public final class LegacyPreview {
                         && items.stream().anyMatch(i -> i.kind() == Kind.PDF)) issues.add(Issue.PDF_ONLY);
             }
             if (items.stream().anyMatch(i -> i.kind() == Kind.LEAN)
-                    && items.stream().noneMatch(i -> i.path().equals("lean/lean-toolchain")
-                    || i.path().equals("lean-toolchain"))) issues.add(Issue.MISSING_LEAN_LOCK);
+                    && items.stream().noneMatch(i -> i.path().equalsIgnoreCase("lean/lean-toolchain")
+                    || i.path().equalsIgnoreCase("lean-toolchain"))) issues.add(Issue.MISSING_LEAN_LOCK);
             String pin = issues.contains(Issue.CONFLICTING_LEAN) || issues.contains(Issue.UNPINNED_LEAN)
                     ? "" : leanVersion;
             return new Candidate(directory, indexed, registered, present, id, title, stage, pin, items, issues);

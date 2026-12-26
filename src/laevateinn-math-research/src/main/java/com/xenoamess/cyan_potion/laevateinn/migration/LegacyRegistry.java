@@ -52,7 +52,7 @@ final class LegacyRegistry {
             if (value.startsWith("\"") && value.endsWith("\"") && value.length() > 1) {
                 value = value.substring(1, value.length() - 1);
             }
-            if (value.startsWith("papers/")) add(modules, value.substring(7));
+            if (value.regionMatches(true, 0, "papers/", 0, 7)) add(modules, value.substring(7));
             else issues.add(Issue.BAD_REFERENCE);
         }
     }
@@ -62,12 +62,14 @@ final class LegacyRegistry {
         for (String line : read(file).lines().toList()) {
             String row = line.strip();
             var directories = new HashSet<String>();
+            boolean rejectedLink = false;
             var link = LINK.matcher(row);
             while (link.find()) {
                 String target = link.group(1);
                 if (target.startsWith("#")) continue;
                 String directory = path(target);
                 if (directory != null) directories.add(directory);
+                else rejectedLink = true;
             }
             if (!row.startsWith("|")) {
                 idTable = false;
@@ -80,7 +82,9 @@ final class LegacyRegistry {
                 idTable = true;
                 continue;
             }
-            if (!idTable || column.matches(":?-+:?")) continue;
+            // Never turn an external or escaping link into an index-only candidate
+            // by falling back to the text in its ID column.
+            if (!idTable || rejectedLink || column.matches(":?-+:?")) continue;
             if (column.startsWith("[") && column.contains("](")) {
                 if (directories.isEmpty()) continue;
                 column = column.substring(1, column.indexOf("](")).strip();
@@ -97,7 +101,7 @@ final class LegacyRegistry {
     private String path(String path) {
         if (path.startsWith("<") && path.endsWith(">")) path = path.substring(1, path.length() - 1);
         if (path.startsWith("./")) path = path.substring(2);
-        if (path.startsWith("papers/")) path = path.substring(7);
+        if (path.regionMatches(true, 0, "papers/", 0, 7)) path = path.substring(7);
         if (path.endsWith("/")) path = path.substring(0, path.length() - 1);
         String[] segments = path.replace("%20", " ").split("/", -1);
         for (String segment : segments) {

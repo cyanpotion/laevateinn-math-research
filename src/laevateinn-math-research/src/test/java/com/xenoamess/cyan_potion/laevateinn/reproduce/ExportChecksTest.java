@@ -54,6 +54,23 @@ class ExportChecksTest {
         assertEquals(preview.receipt(), preview.export(output.resolve("稿件 æ.ZIP"), approval));
     }
 
+    @Test void duplicateNamesAfterNormalizationAndCaseFoldingCannotBeExported() throws IOException {
+        var preview = ReproductionBundle.preview(archive("A plain draft.", null), "p", 1, Set.of(Material.SOURCE));
+        var approval = new Approval(preview.receipt().archiveSha256(), true);
+        var output = Files.createDirectory(root.resolve("output"));
+        Path first = Files.writeString(output.resolve("ÉTUDE.zip"), "previous");
+        for (String other : List.of("étude.ZIP", "E\u0301TUDE.zip", "e\u0301tude.Zip")) {
+            assertThrows(IOException.class, () -> preview.export(output.resolve(other), approval));
+        }
+        assertEquals("previous", Files.readString(first));
+        try (var files = Files.list(output)) {
+            assertEquals(1L, files.count());
+        }
+        Path distinct = output.resolve("e\u0301tude 𝑥.zip");
+        assertEquals(preview.receipt(), preview.export(distinct, approval));
+        assertEquals(preview.receipt(), ReproductionBundle.verify(distinct));
+    }
+
     @Test void reviewsOnlySelectedMaterialsAndNeverRepeatsPrivateData() throws IOException {
         var buffer = new ByteArrayOutputStream();
         try (var document = new PDDocument()) {

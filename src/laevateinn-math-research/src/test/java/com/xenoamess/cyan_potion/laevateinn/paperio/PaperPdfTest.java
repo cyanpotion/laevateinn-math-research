@@ -61,7 +61,7 @@ class PaperPdfTest {
 
     @Test
     void embedsSearchableSignsAndAccentsWithVisibleInkAtTheirTextPositions() throws IOException {
-        String signs = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦≤≠∑α→⁰⁺⁻⁼⁽⁾ⁱ₊₋₌₍₎ₕₖₗₘₙₚₛₜⱼℕℤℚℝℂ⇐⇔";
+        String signs = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦≤≠∑α→⁰⁺⁻⁼⁽⁾ⁱ₊₋₌₍₎ₕₖₗₘₙₚₛₜⱼℕℤℚℝℂ⇐⇔ⱽ⊕⊗⋅∘∣∤∥∓∎⁎※";
         String accents = "Lævateinn’s résumé, naïve façade, Brontë, Łódź";
         byte[] draft = PaperPdf.draft("∀ and ∃", signs + "\n" + accents + "\ncafe\u0301 Go\u0308del");
         BufferedImage image = PaperPdf.preview(draft, 0, 1190).image();
@@ -126,6 +126,7 @@ class PaperPdfTest {
                 ℕ ⊂ ℤ ⊂ ℚ ⊂ ℝ ⊂ ℂ
                 ## Necessity
                 x ∈ ℝ ⇔ x ∈ ℝ
+                xᵀ⊗yᵏ⊕zⁿ⋅f∘g∓aᵦ∣p∤q∥r∎\\footnote{See†Lemma‡2⁎}
                 \\subsubsection*{Converse}
                 ~~~tex
                 \\section{Example only}
@@ -157,6 +158,7 @@ class PaperPdfTest {
             assertTrue(page.contains("# Domains"));
             assertTrue(page.contains("ℕ ⊂ ℤ ⊂ ℚ ⊂ ℝ ⊂ ℂ"));
             assertTrue(page.contains("x ∈ ℝ ⇔ x ∈ ℝ"));
+            assertTrue(page.contains("xᵀ⊗yᵏ⊕zⁿ⋅f∘g∓aᵦ∣p∤q∥r∎\\footnote{See†Lemma‡2⁎}"));
             assertTrue(page.contains("\\input{never-executed}"));
         }
     }
@@ -211,6 +213,32 @@ class PaperPdfTest {
             assertTrue(text.contains(equation), text);
             assertTrue(text.replaceAll("\\s", "").contains("xₙ⁺¹".repeat(140)));
             assertFalse(text.contains("§[U+"));
+        }
+    }
+
+    @Test
+    void selectedPagesKeepFormulaIndicesAndFootnoteMarkersWithTheirBases() throws IOException {
+        var body = new StringBuilder();
+        for (String pair : List.of("xᵀ", "aᵦ", "fⱽ", "yᵏ", "x†", "x‡", "y⁎", "z※")) {
+            body.append(pair.repeat(190)).append('\n');
+        }
+        String formula = "xᵀ⊗yᵏ⊕zⁿ⋅f∘g∓aᵦ∣p∤q∥r∎";
+        body.append(formula.repeat(120)).append("\\footnote{See†Lemma‡2⁎}");
+        try (var doc = Loader.loadPDF(PaperPdf.draft("Formulas", body.toString()))) {
+            assertTrue(doc.getNumberOfPages() >= 2);
+            var selected = new StringBuilder();
+            for (int page = 1; page <= doc.getNumberOfPages(); page++) {
+                var reader = new PDFTextStripper();
+                reader.setStartPage(page);
+                reader.setEndPage(page);
+                for (String line : reader.getText(doc).lines().toList()) {
+                    if (line.isBlank() || line.startsWith("RESEARCH NOTES") || line.equals("Formulas")
+                            || line.startsWith("Page ")) continue;
+                    assertFalse("ᵀᵦⱽᵏ†‡⁎※ⁿ".indexOf(line.charAt(0)) >= 0, line);
+                    selected.append(line);
+                }
+            }
+            assertEquals(body.toString().replace("\n", ""), selected.toString());
         }
     }
 

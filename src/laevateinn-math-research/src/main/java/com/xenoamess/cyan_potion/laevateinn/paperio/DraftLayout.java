@@ -148,7 +148,9 @@ final class DraftLayout {
     }
 
     private static boolean isIndex(int cp) {
-        return cp >= 0x2070 && cp <= 0x209f || "¹²³ᵢⱼᵣᵤᵥ".indexOf(cp) >= 0;
+        // Letter indices also occur in the phonetic extensions (e.g. transpose ᵀ and subscript ᵦ).
+        return cp >= 0x2070 && cp <= 0x209f || Character.getType(cp) == Character.MODIFIER_LETTER
+                || "¹²³†‡⁎※".indexOf(cp) >= 0;
     }
 
     private String printable(String source) {
@@ -231,12 +233,14 @@ final class DraftLayout {
 
     /** Small vector supplement for signs missing from the bundled font, with explicit search mappings. */
     private static final class MathFont extends PDType3Font {
-        private static final String SCRIPTS = "⁰⁺⁻⁼⁽⁾ⁱ₊₋₌₍₎ₕₖₗₘₙₚₛₜⱼ";
+        private static final String SCRIPTS = "⁰⁺⁻⁼⁽⁾ⁱ₊₋₌₍₎ₕₖₗₘₙₚₛₜⱼⱽ";
         private static final String NUMBER_SETS = "ℕℤℚℝℂ";
-        private static final String SIGNS = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦⇐⇔" + NUMBER_SETS + SCRIPTS;
+        private static final String SIGNS = "∀∃∈∉∅⇒∇⊂⊆∪∩∧∨↦⇐⇔⊕⊗⋅∘∣∤∥∓∎⁎※" + NUMBER_SETS + SCRIPTS;
         private static final int FIRST = 33;
         private static final int WIDTH = 700;
         private static final String ELEMENT = "600 625 m 370 625 l 0 625 0 55 370 55 c 600 55 l 90 340 m 595 340 l";
+
+        private static final String RING = "350 640 m 750 640 750 40 350 40 c -50 40 -50 640 350 640 c h";
 
         MathFont(PDDocument document, PDType0Font baseFont) throws IOException {
             super(dictionary(document, baseFont));
@@ -245,6 +249,8 @@ final class DraftLayout {
         static int width(int cp) {
             return switch (cp) {
                 case 'ₘ' -> 540;
+                case 'ⱽ' -> 450;
+                case '⋅', '∣' -> 350;
                 case 'ⁱ', 'ₗ', 'ⱼ' -> 220;
                 default -> SCRIPTS.indexOf(cp) >= 0 ? 390 : WIDTH;
             };
@@ -308,12 +314,12 @@ final class DraftLayout {
         private static String glyph(char sign, PDType0Font baseFont) throws IOException {
             if (SCRIPTS.indexOf(sign) < 0) {
                 int stroke = NUMBER_SETS.indexOf(sign) >= 0 ? 46 : 70;
-                return WIDTH + " 0 0 -100 700 780 d1 " + stroke + " w 1 J 1 j " + path(sign) + " S";
+                return width(sign) + " 0 0 -100 700 780 d1 " + stroke + " w 1 J 1 j " + path(sign) + " S";
             }
             // Scale only the drawn glyph. The ToUnicode mapping preserves the actual index character.
             String base = Normalizer.normalize(String.valueOf(sign), Normalizer.Form.NFKC);
             baseFont.addToSubset(base.codePointAt(0));
-            int rise = sign < 0x2080 ? 390 : -150;
+            int rise = sign < 0x2080 || sign == 'ⱽ' ? 390 : -150;
             return width(sign) + " 0 -40 -320 540 900 d1 BT /F 600 Tf 20 " + rise + " Td <"
                     + HexFormat.of().formatHex(baseFont.encode(base)) + "> Tj ET";
         }
@@ -342,6 +348,18 @@ final class DraftLayout {
                         + "50 680 m 366 680 l 650 680 650 340 366 340 c 216 340 l 366 340 m 618 0 l";
                 case 'ℂ' -> "604 548 m 415 818 72 651 72 340 c 72 26 415 -138 604 132 c "
                         + "390 672 m 115 624 115 56 390 8 c";
+                case '⊕' -> RING + " 350 640 m 350 40 l 50 340 m 650 340 l";
+                case '⊗' -> RING + " 138 552 m 562 128 l 138 128 m 562 552 l";
+                case '⋅' -> "135 w 174 340 m 176 340 l";
+                case '∘' -> "350 510 m 577 510 577 170 350 170 c 123 170 123 510 350 510 c h";
+                case '∣' -> "175 680 m 175 0 l";
+                case '∤' -> "350 680 m 350 0 l 110 80 m 590 600 l";
+                case '∥' -> "235 680 m 235 0 l 465 680 m 465 0 l";
+                case '∓' -> "65 615 m 635 615 l 65 230 m 635 230 l 350 445 m 350 15 l";
+                case '∎' -> "65 35 570 570 re f";
+                case '⁎' -> "350 40 m 350 490 l 155 152 m 545 378 l 155 378 m 545 152 l";
+                case '※' -> "55 w 65 625 m 635 55 l 65 55 m 635 625 l S 110 w "
+                        + "349 595 m 351 595 l 349 85 m 351 85 l 94 340 m 96 340 l 604 340 m 606 340 l";
                 case '∇' -> "65 680 m 350 0 l 635 680 l h";
                 case '⊂' -> "600 625 m 370 625 l 0 625 0 55 370 55 c 600 55 l";
                 case '⊆' -> "600 650 m 350 650 l 0 650 0 190 350 190 c 600 190 l 80 0 m 600 0 l";

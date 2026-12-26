@@ -3,8 +3,10 @@ package com.xenoamess.cyan_potion.laevateinn.reproduce;
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Set;
@@ -132,6 +134,34 @@ public final class ReproductionBundle {
     }
 
     /**
+     * Check that a new ZIP name is portable and distinct within the destination directory.
+     * A Linux or Windows folder can contain canonically equivalent Unicode spellings. Refuse
+     * ambiguous siblings without silently renaming the user's selected path.
+     *
+     * @param destination proposed archive in an existing local directory
+     * @throws IOException if the name cannot be used or the directory cannot be checked
+     */
+    public static void checkArchiveName(Path destination) throws IOException {
+        Path file = destination.toAbsolutePath();
+        Path parent = file.getParent();
+        if (parent == null || !file.equals(file.normalize()) || !ExportChecks.portableName(file.getFileName().toString())
+                || !parent.toRealPath().equals(parent) || !Files.notExists(file, NOFOLLOW_LINKS)) {
+            throw new IOException("请选择尚不存在的 ZIP 文件，并检查文件名字符及长度。");
+        }
+        String name = Normalizer.normalize(file.getFileName().toString(), Normalizer.Form.NFC);
+        try (var siblings = Files.newDirectoryStream(parent)) {
+            for (Path sibling : siblings) {
+                String other = sibling.getFileName().toString();
+                if (name.equalsIgnoreCase(Normalizer.normalize(other, Normalizer.Form.NFC))) {
+                    throw new IOException("目标目录已有仅大小写或字符组合方式不同的同名文件，请更换文件名。");
+                }
+            }
+        } catch (DirectoryIteratorException unavailable) {
+            throw unavailable.getCause();
+        }
+    }
+
+    /**
      * Recheck the edition and consent, verify the complete ZIP, then publish to a new file outside
      * the collection. The destination directory must already exist.
      */
@@ -142,11 +172,10 @@ public final class ReproductionBundle {
         }
         Path file = destination.toAbsolutePath();
         Path parent = file.getParent();
-        if (parent == null || !file.equals(file.normalize()) || !ExportChecks.portableName(file.getFileName().toString())
-                || !parent.toRealPath().equals(parent) || parent.startsWith(collection)
-                || !Files.notExists(file, NOFOLLOW_LINKS)) {
+        if (parent == null || parent.startsWith(collection)) {
             throw new IOException("请选择论文集合外尚不存在的 ZIP 文件");
         }
+        checkArchiveName(file);
         Manifest manifest = receipt().manifest();
         var current = preview(store, manifest.paperId(), manifest.version(), snapshot.materials.keySet());
         if (!current.receipt().equals(receipt()) || !current.collection.equals(collection)

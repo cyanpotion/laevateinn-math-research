@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -79,7 +80,9 @@ final class PreviewFiles {
         return snapshot(path, attrs, MAX_METADATA).prefix();
     }
 
-    record Snapshot(String prefix, String digest, boolean possibleIdentity) {}
+    record Snapshot(String prefix, String digest, boolean possibleIdentity) {
+        @Override public String toString() { return "Private migration snapshot"; }
+    }
 
     // A Windows hard link is not a reparse point. Check the native link count before
     // reading any content (including INDEX.md and .gitmodules) and again on completion.
@@ -136,9 +139,21 @@ final class PreviewFiles {
                 || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
             throw new Rejected(Issue.FILE_CHANGED);
         }
-        String text = maxPrefix == MAX_METADATA
-                ? StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(prefix)).toString()
-                : new String(prefix, StandardCharsets.UTF_8);
+        // Old Windows exports may carry either UTF-8 or UTF-16 BOMs. A complete
+        // source must decode strictly before it can be used for dependency checks.
+        boolean complete = before.size() == prefix.length;
+        boolean strict = complete && (maxPrefix == MAX_METADATA || name.endsWith(".tex")
+                || name.equals("lean-toolchain"));
+        String text;
+        try {
+            var charset = prefix.length >= 2 && ((prefix[0] == -1 && prefix[1] == -2)
+                    || (prefix[0] == -2 && prefix[1] == -1)) ? StandardCharsets.UTF_16 : StandardCharsets.UTF_8;
+            text = strict ? charset.newDecoder().decode(ByteBuffer.wrap(prefix)).toString() : new String(prefix, charset);
+            if (strict && text.indexOf(0) >= 0) throw new CharacterCodingException();
+            if (text.startsWith("\uFEFF")) text = text.substring(1);
+        } catch (CharacterCodingException badEncoding) {
+            throw new Rejected(maxPrefix == MAX_METADATA ? Issue.BAD_METADATA : Issue.UNREADABLE);
+        }
         return new Snapshot(text, HexFormat.of().formatHex(digest.digest()),
                 sensitiveTail || SENSITIVE.matcher(text).find());
     }
