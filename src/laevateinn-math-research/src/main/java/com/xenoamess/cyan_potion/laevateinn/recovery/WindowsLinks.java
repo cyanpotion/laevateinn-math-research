@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 
@@ -48,31 +49,22 @@ final class WindowsLinks {
 
     record Key(long volume, long first, long second) {}
 
-    static void requireSingleLink(Path path) throws IOException {
-        query(path, FILE_STANDARD_INFO);
-    }
-
-    // A Windows NIO fileKey may be null. The volume and 128-bit ID identify the directory.
-    static Key directoryKey(Path path) throws IOException {
-        return query(path, FILE_ID_INFO);
-    }
-
-    private static Key query(Path path, int queryClass) throws IOException {
+    // The same handle provides the file type, link count, volume and 128-bit identity.
+    static Key fileKey(Path path, boolean directory) throws IOException {
         try (var arena = Arena.ofConfined()) {
             var name = arena.allocateFrom("\\\\?\\" + path, StandardCharsets.UTF_16LE);
-            int flags = OPEN_REPARSE_POINT | (queryClass == FILE_ID_INFO ? BACKUP_SEMANTICS : 0);
+            int flags = OPEN_REPARSE_POINT | (directory ? BACKUP_SEMANTICS : 0);
             var handle = (MemorySegment) Kernel.OPEN.invokeExact(name, 0, SHARE_READ_WRITE_DELETE,
                     MemorySegment.NULL, OPEN_EXISTING, flags, MemorySegment.NULL);
             if (handle.address() == -1L || handle.address() == 0L) throw new RecoveryFiles.UnsafePath();
             try {
                 var info = arena.allocate(INFO_SIZE, Long.BYTES);
-                int ok = (int) Kernel.INFO.invokeExact(handle, queryClass, info, INFO_SIZE);
+                int ok = (int) Kernel.INFO.invokeExact(handle, FILE_STANDARD_INFO, info, INFO_SIZE);
+                if (ok == 0 || (info.get(JAVA_BYTE, 21) != 0) != directory
+                        || !directory && info.get(JAVA_INT, LINKS_OFFSET) != 1) throw new RecoveryFiles.UnsafePath();
+                ok = (int) Kernel.INFO.invokeExact(handle, FILE_ID_INFO, info, INFO_SIZE);
                 if (ok == 0) throw new RecoveryFiles.UnsafePath();
-                if (queryClass == FILE_ID_INFO) {
-                    return new Key(info.get(JAVA_LONG, 0), info.get(JAVA_LONG, 8), info.get(JAVA_LONG, 16));
-                }
-                if (info.get(JAVA_INT, LINKS_OFFSET) != 1) throw new RecoveryFiles.UnsafePath();
-                return null;
+                return new Key(info.get(JAVA_LONG, 0), info.get(JAVA_LONG, 8), info.get(JAVA_LONG, 16));
             } finally {
                 int closed = (int) Kernel.CLOSE.invokeExact(handle);
                 if (closed == 0) throw new RecoveryFiles.UnsafePath();

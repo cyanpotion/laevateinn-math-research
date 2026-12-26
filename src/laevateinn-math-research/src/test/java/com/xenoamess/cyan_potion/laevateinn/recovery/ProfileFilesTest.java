@@ -37,6 +37,28 @@ class ProfileFilesTest {
         assertThrows(NoSuchFileException.class, () -> RecoveryFiles.read(temp.resolve("missing"), 1));
     }
 
+    @Test void fileAndDirectoryKeysSurviveRenamesButNotReplacement() throws Exception {
+        Path folder = Files.createDirectory(profile());
+        Path file = Files.writeString(folder.resolve("notes"), "first");
+        Object directoryKey = RecoveryFiles.fileKey(folder);
+        Object fileKey = RecoveryFiles.fileKey(file);
+        assertNotNull(directoryKey);
+        assertNotNull(fileKey);
+        assertNotEquals(directoryKey, fileKey);
+        assertThrows(IOException.class, () -> RecoveryFiles.directoryKey(file));
+        Files.writeString(file, "second");
+        assertEquals(fileKey, RecoveryFiles.fileKey(file));
+        Path saved = Files.move(folder, temp.resolve("original"));
+        assertEquals(directoryKey, RecoveryFiles.fileKey(saved));
+        assertEquals(fileKey, RecoveryFiles.fileKey(saved.resolve("notes")));
+        assertThrows(NoSuchFileException.class, () -> RecoveryFiles.fileKey(file));
+        Files.createDirectory(folder);
+        Files.copy(saved.resolve("notes"), file);
+        assertNotEquals(directoryKey, RecoveryFiles.fileKey(folder));
+        assertNotEquals(fileKey, RecoveryFiles.fileKey(file));
+        assertArrayEquals(Files.readAllBytes(file), Files.readAllBytes(saved.resolve("notes")));
+    }
+
     @Test void rejectsTraversalDevicesAlternateStreamsAndOtherAmbiguousNamesBeforeCreatingDirectories() {
         for (String part : List.of("", ".", "..", "aux", "CON.txt", "com1", "LPT9.bin", "nul",
                 "foo/", "x:y", "a\\b", "a/b", "/tmp", "a.", ".profile.lock", "a..b", "a ", "A".repeat(129))) {
@@ -78,6 +100,7 @@ class ProfileFilesTest {
         Path directory = Files.createDirectories(profile().resolve("journal"));
         Path file = directory.resolve("paper.json");
         Files.createLink(file, other);
+        assertThrows(IOException.class, () -> RecoveryFiles.fileKey(file));
         assertThrows(IOException.class, () -> RecoveryFiles.read(file, 100));
         assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "journal", "paper.json", 100));
         assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "journal", "paper.json", new byte[0]));
@@ -107,6 +130,7 @@ class ProfileFilesTest {
             Files.createSymbolicLink(alias, outside);
         }
         try {
+            assertThrows(IOException.class, () -> RecoveryFiles.fileKey(alias));
             assertThrows(IOException.class, () -> RecoveryFiles.attributes(alias.resolve("no-file")));
             assertThrows(IOException.class, () -> ProfileFiles.read(profile(), "journal", "one", 42));
             assertThrows(IOException.class, () -> ProfileFiles.write(profile(), "journal", "one", new byte[0]));

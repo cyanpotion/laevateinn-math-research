@@ -9,7 +9,6 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
-import java.util.Objects;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -56,6 +55,38 @@ public final class RecoveryFiles {
         throw new UnsafePath();
     }
 
+    /**
+     * Obtain an opaque local identity for either a directory or a single-link regular file.
+     * The result can be compared with {@code equals} while checking a workspace for replacement.
+     * It does not describe content and is not a permanent ID; the OS may recycle file IDs.
+     *
+     * @param path absolute normalized local path inside a caller-approved tree
+     * @return a non-null identity including the entry type and volume
+     * @throws NoSuchFileException when a component is absent
+     * @throws IOException on an alias, multiple links or unavailable identity
+     */
+    public static Object fileKey(Path path) throws IOException {
+        return identity(path, attributes(path));
+    }
+
+    private record Key(boolean directory, Object volumeAndFile) {}
+
+    static Object directoryKey(Path directory) throws IOException {
+        var attrs = attributes(directory);
+        if (!attrs.isDirectory()) throw new UnsafePath();
+        return identity(directory, attrs);
+    }
+
+    private static Key identity(Path path, BasicFileAttributes attrs) throws IOException {
+        if (!attrs.isRegularFile() && !attrs.isDirectory()) throw new UnsafePath();
+        if (WINDOWS) return new Key(attrs.isDirectory(), WindowsLinks.fileKey(path, attrs.isDirectory()));
+        if (attrs.fileKey() == null || attrs.isRegularFile()
+                && !Integer.valueOf(1).equals(Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS))) {
+            throw new UnsafePath();
+        }
+        return new Key(attrs.isDirectory(), attrs.fileKey());
+    }
+
     static boolean present(Path path) throws IOException {
         try {
             attributes(path);
@@ -77,9 +108,9 @@ public final class RecoveryFiles {
      */
     public static byte[] read(Path path, int limit) throws IOException {
         if (limit < 0) throw new IOException("读取上限不能为负数");
-        var before = ordinary(path, limit);
+        var before = snapshot(path, limit);
         try (InputStream in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
-            byte[] bytes = in.readNBytes((int) before.size());
+            byte[] bytes = in.readNBytes((int) before.attributes().size());
             if (in.read() != -1) throw new IOException("读取期间文件增长");
             verify(path, before, bytes.length);
             return bytes;
@@ -87,14 +118,14 @@ public final class RecoveryFiles {
     }
 
     static String digest(Path path) throws IOException {
-        var before = ordinary(path, 128L * 1024 * 1024);
+        var before = snapshot(path, 128L * 1024 * 1024);
         try (InputStream in = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
             byte[] buffer = new byte[64 * 1024];
             long total = 0;
             for (int n; (n = in.read(buffer)) >= 0;) {
                 total += n;
-                if (total > before.size()) throw new IOException();
+                if (total > before.attributes().size()) throw new IOException();
                 sha.update(buffer, 0, n);
             }
             verify(path, before, total);
@@ -105,20 +136,23 @@ public final class RecoveryFiles {
     }
 
     static BasicFileAttributes ordinary(Path path, long limit) throws IOException {
+        return snapshot(path, limit).attributes();
+    }
+
+    private record Snapshot(BasicFileAttributes attributes, Key key) {}
+
+    private static Snapshot snapshot(Path path, long limit) throws IOException {
         var attrs = attributes(path);
         if (!attrs.isRegularFile()) throw new UnsafePath();
         if (attrs.size() > limit) throw new TooLarge();
-        if (WINDOWS) {
-            WindowsLinks.requireSingleLink(path);
-        } else if (!Integer.valueOf(1).equals(Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS))) {
-            throw new UnsafePath();
-        }
-        return attrs;
+        return new Snapshot(attrs, identity(path, attrs));
     }
 
-    private static void verify(Path path, BasicFileAttributes before, long size) throws IOException {
-        var after = attributes(path);
-        if (size != before.size() || size != after.size() || !Objects.equals(before.fileKey(), after.fileKey())
-                || !before.lastModifiedTime().equals(after.lastModifiedTime())) throw new IOException();
+    private static void verify(Path path, Snapshot before, long size) throws IOException {
+        var after = snapshot(path, size);
+        if (size != before.attributes.size() || size != after.attributes.size() || !before.key.equals(after.key)
+                || !before.attributes.lastModifiedTime().equals(after.attributes.lastModifiedTime())) {
+            throw new IOException("读取期间文件或文件身份发生变化");
+        }
     }
 }

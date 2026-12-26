@@ -102,7 +102,7 @@ public final class ProfileFiles {
         Path directory = target.getParent();
         synchronized (guard(target)) {
             createDirectories(directory);
-            Object key = directoryKey(directory);
+            Object key = RecoveryFiles.directoryKey(directory);
             Path lock = directory.resolve(".profile.lock");
             try {
                 Files.createFile(lock);
@@ -167,16 +167,8 @@ public final class ProfileFiles {
         }
     }
 
-    private static Object directoryKey(Path directory) throws IOException {
-        var attrs = RecoveryFiles.attributes(directory);
-        if (!attrs.isDirectory()) throw new IOException("档案位置不是目录");
-        if (attrs.fileKey() != null) return attrs.fileKey();
-        if (java.io.File.separatorChar == '\\') return WindowsLinks.directoryKey(directory);
-        throw new IOException("无法核对档案目录身份");
-    }
-
     private static void requireDirectory(Path directory, Object key) throws IOException {
-        if (!Objects.equals(key, directoryKey(directory))) throw new IOException("档案目录已变更");
+        if (!Objects.equals(key, RecoveryFiles.directoryKey(directory))) throw new IOException("档案目录已变更");
     }
 
     private static void replace(Path file, Optional<byte[]> current, byte[] next, Object key) throws IOException {
