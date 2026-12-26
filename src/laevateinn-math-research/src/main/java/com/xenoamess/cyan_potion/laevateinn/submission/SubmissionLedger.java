@@ -1,0 +1,280 @@
+package com.xenoamess.cyan_potion.laevateinn.submission;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.OptionalDouble;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Private, manual journal records. No submission, publication, network access or research rewards.
+ * Supply stable event IDs when retrying the same registration. Dates are nullable when unknown.
+ */
+public final class SubmissionLedger {
+    private final SubmissionFile file;
+
+    /** Use the player's private profile, never a shareable paper repository. */
+    public SubmissionLedger(Path profile) {
+        file = new SubmissionFile(profile);
+    }
+
+    /** One journal attempt per ID. A transfer starts a new attempt under the original paper ID. */
+    public record Registration(UUID id, String paperId, String journal, String articleType) {
+        public Registration {
+            require(id != null && paperId != null && paperId.matches("[A-Za-z0-9_-]{1,96}"));
+            journal = field(journal);
+            articleType = field(articleType);
+        }
+    }
+
+    /** The archive edition is always positive. A blank reference or attachment digest means unavailable. */
+    public record Delivery(int edition, String manuscriptNumber, String attachmentSha256) {
+        public Delivery {
+            require(edition > 0 && manuscriptNumber != null && manuscriptNumber.length() <= 256);
+            require(attachmentSha256 != null && attachmentSha256.matches("(?:[0-9a-f]{64})?"));
+        }
+    }
+
+    /** A local evidence locator. Confirmation is an explicit human action, never inferred from its presence. */
+    public record Evidence(String reference, boolean confirmedByPlayer) {
+        public Evidence {
+            reference = field(reference);
+        }
+
+        @Override public String toString() { return "Private submission evidence"; }
+    }
+
+    /** Optional ranking evidence, independent of topic-card grades. */
+    public record Ranking(String system, String subject, int year, int quartile, Evidence source) {
+        public Ranking {
+            system = field(system);
+            subject = field(subject);
+            require(year >= 1000 && year <= 9999 && quartile >= 1 && quartile <= 4 && source != null);
+        }
+    }
+
+    /** Journal publication identifiers only. Either field may be blank, and the ranking may be unknown. */
+    public record Article(String articlePage, String journalDoi, Ranking ranking) {
+        public Article {
+            require(articlePage != null && journalDoi != null);
+            if (!articlePage.isEmpty()) {
+                URI url = URI.create(field(articlePage));
+                require("https".equalsIgnoreCase(url.getScheme()) && url.getHost() != null && url.getUserInfo() == null);
+                String host = url.getHost().toLowerCase(Locale.ROOT);
+                require(!host.equals("zenodo.org") && !host.endsWith(".zenodo.org"));
+            }
+            journalDoi = journalDoi.strip().toLowerCase(Locale.ROOT);
+            require(journalDoi.isEmpty() || journalDoi.matches("10\\.[0-9]{4,9}/\\S+")
+                    && !journalDoi.startsWith("10.5281/zenodo."));
+        }
+    }
+
+    /** Requests to withdraw retain their place until the journal confirms withdrawal. */
+    public enum Type {
+        PLANNED, CANCELLED, SUBMITTED, EDITORIAL, PEER_REVIEW, REPLY,
+        MINOR_REVISION, MAJOR_REVISION, EXTENSION, RESUBMITTED,
+        WITHDRAWAL_REQUESTED, WITHDRAWAL_DENIED, WITHDRAWN, REJECTED, ACCEPTED, PUBLISHED;
+
+        private boolean revision() { return this == MINOR_REVISION || this == MAJOR_REVISION; }
+        private boolean inReview() {
+            return this == SUBMITTED || this == RESUBMITTED || this == EDITORIAL || this == PEER_REVIEW;
+        }
+    }
+
+    /** One player-entered observation. Only a delivery replaces the frozen edition on the timeline. */
+    public record Event(UUID id, Type type, ZonedDateTime at, Delivery delivery, ZonedDateTime deadline,
+                        Evidence evidence, Article article) {
+        public Event {
+            require(id != null && type != null);
+            require((type == Type.PLANNED || type == Type.SUBMITTED || type == Type.RESUBMITTED) == (delivery != null));
+            require(type == Type.PUBLISHED || article == null);
+            require(type == Type.EXTENSION || type.revision() || deadline == null);
+            require(type != Type.EXTENSION || deadline != null);
+            require(deadline == null || at == null || !deadline.isBefore(at));
+        }
+
+        /** Register a decision or update with no new edition, deadline or public metadata. */
+        public static Event decision(UUID id, Type type, ZonedDateTime at, Evidence evidence) {
+            return new Event(id, type, at, null, null, evidence, null);
+        }
+
+        /** Whether the player has checked the source for this particular event. */
+        public boolean confirmed() { return evidence != null && evidence.confirmedByPlayer(); }
+    }
+
+    /** Corrections have their own event ID, cite the previous one and preserve the original evidence. */
+    public record Change(Event event, UUID corrects, String reason) {
+        public Change {
+            require(event != null && reason != null);
+            if (corrects != null) reason = field(reason);
+            else require(reason.isEmpty());
+        }
+
+        @Override public String toString() { return "Private submission change"; }
+    }
+
+    /** The effective events and full audit history are separate immutable views. */
+    public record Timeline(Registration registration, List<Change> history, List<Event> events,
+                           Type status, Delivery delivery, int resubmissions, ZonedDateTime deadline,
+                           boolean withdrawalRequested) {
+        public Timeline {
+            history = List.copyOf(history);
+            events = List.copyOf(events);
+        }
+
+        /** A revision and a withdrawal request do not reserve an additional slot. */
+        public boolean occupiesSlot() {
+            return status == Type.PLANNED || status.inReview() || status.revision();
+        }
+
+        /** Reports only a specific decision that has its own checked evidence. */
+        public boolean confirmed(Type decision) {
+            return events.stream().anyMatch(event -> event.type() == decision && event.confirmed());
+        }
+
+        @Override public String toString() { return "Private journal timeline"; }
+    }
+
+    /** Counts by journal attempt except for the two distinct-paper totals. */
+    public record Statistics(int submissions, int accepted, int rejected, int withdrawn, int pending,
+                             int unconfirmed, int acceptedPapers, int publishedPapers) {
+        /** Fraction among evidenced decisions. No known decisions means no rate. */
+        public OptionalDouble acceptanceRate() {
+            return accepted + rejected == 0 ? OptionalDouble.empty()
+                    : OptionalDouble.of((double) accepted / (accepted + rejected));
+        }
+    }
+
+    /** New journal plan or actual submission. Actual historical registrations need no local workflow pass. */
+    public Timeline open(Registration registration, Event first) throws IOException {
+        require(registration != null && first != null);
+        require(first.type() == Type.PLANNED || first.type() == Type.SUBMITTED);
+        return file.record(registration.id(), registration, new Change(first, null, ""));
+    }
+
+    /** Append a manual entry. Repeating the same event ID and contents is harmless. */
+    public Timeline record(UUID id, Event event) throws IOException {
+        return file.record(id, null, new Change(event, null, ""));
+    }
+
+    /** Revalidate all later events before accepting a correction. */
+    public Timeline correct(UUID id, UUID previousEvent, Event replacement, String reason) throws IOException {
+        require(previousEvent != null);
+        return file.record(id, null, new Change(replacement, previousEvent, reason));
+    }
+
+    /** Reconstructed in registration order. */
+    public List<Timeline> timelines() throws IOException { return file.read(); }
+
+    /** Count each occupied attempt once, including firm plans. */
+    public long slots(String journal) throws IOException {
+        String key = field(journal);
+        return timelines().stream().filter(Timeline::occupiesSlot)
+                .filter(t -> t.registration().journal().equalsIgnoreCase(key)).count();
+    }
+
+    /** Unconfirmed decisions remain outside both numerator and denominator. */
+    public Statistics statistics() throws IOException {
+        int count = 0, accepted = 0, rejected = 0, withdrawn = 0, pending = 0, unconfirmed = 0;
+        Set<String> successes = new HashSet<>(), publications = new HashSet<>();
+        for (Timeline t : timelines()) {
+            if (t.status() == Type.PLANNED || t.status() == Type.CANCELLED) continue;
+            count++;
+            String paper = t.registration().paperId();
+            if (t.confirmed(Type.PUBLISHED)) publications.add(paper);
+            if (t.confirmed(Type.ACCEPTED)) {
+                accepted++;
+                successes.add(paper);
+            } else if (t.confirmed(Type.REJECTED)) rejected++;
+            else if (t.status() == Type.WITHDRAWN) withdrawn++;
+            else if (t.occupiesSlot()) pending++;
+            else unconfirmed++;
+        }
+        return new Statistics(count, accepted, rejected, withdrawn, pending, unconfirmed,
+                successes.size(), publications.size());
+    }
+
+    static Timeline replay(Registration registration, List<Change> changes) {
+        require(registration != null && !changes.isEmpty());
+        var indices = new LinkedHashMap<UUID, Integer>();
+        var events = new ArrayList<Event>();
+        for (Change change : changes) {
+            Event event = change.event();
+            int index;
+            if (change.corrects() == null) {
+                index = events.size();
+                events.add(event);
+            } else {
+                Integer target = indices.remove(change.corrects());
+                require(target != null);
+                index = target;
+                events.set(index, event);
+            }
+            indices.put(event.id(), index);
+        }
+        ZonedDateTime latest = null, deadline = null;
+        Type status = null;
+        Delivery delivery = null;
+        int round = 0;
+        boolean withdrawal = false;
+        for (Event e : events) {
+            if (e.at() != null) {
+                require(latest == null || !e.at().isBefore(latest));
+                latest = e.at();
+            }
+            Type type = e.type();
+            boolean review = status != null && status.inReview();
+            boolean revision = status != null && status.revision();
+            boolean active = review || revision;
+            switch (type) {
+                case PLANNED -> require(status == null);
+                case CANCELLED -> require(status == Type.PLANNED);
+                case SUBMITTED -> require(status == null || status == Type.PLANNED);
+                case EDITORIAL, PEER_REVIEW, MAJOR_REVISION, MINOR_REVISION -> require(review);
+                case REPLY -> {
+                    require(active || status == Type.ACCEPTED);
+                    continue;
+                }
+                case EXTENSION -> {
+                    require(revision && (deadline == null || e.deadline().isAfter(deadline)));
+                    deadline = e.deadline();
+                    continue;
+                }
+                case RESUBMITTED -> {
+                    require(revision && !withdrawal);
+                    round++;
+                }
+                case WITHDRAWAL_REQUESTED, WITHDRAWAL_DENIED -> {
+                    require(active && withdrawal == (type == Type.WITHDRAWAL_DENIED));
+                    withdrawal = !withdrawal;
+                    continue;
+                }
+                case WITHDRAWN -> require(active && e.confirmed());
+                case ACCEPTED, REJECTED -> require(active);
+                case PUBLISHED -> require(status == Type.ACCEPTED);
+            }
+            if (e.delivery() != null) delivery = e.delivery();
+            deadline = e.deadline();
+            status = type;
+            if (!status.inReview() && !status.revision()) withdrawal = false;
+        }
+        return new Timeline(registration, changes, events, status, delivery, round, deadline, withdrawal);
+    }
+
+    private static String field(String value) {
+        require(value != null && !value.isBlank() && value.length() <= 2048
+                && value.codePoints().noneMatch(Character::isISOControl));
+        return value.strip();
+    }
+
+    static void require(boolean valid) {
+        if (!valid) throw new IllegalArgumentException("请核对稿件、投稿事件顺序、日期和证据");
+    }
+}
