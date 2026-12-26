@@ -11,6 +11,10 @@ import java.util.stream.Collectors;
 /** Local retrieval hint only. Equal wording cannot establish equal mathematical scope. */
 final class PriorSimilarity {
     private static final Pattern WORD = Pattern.compile("\\p{IsHan}+|[\\p{L}&&[^\\p{IsHan}]]+|\\p{Nd}+");
+    private static final Pattern SUBTITLE = Pattern.compile("[:：](?!\\d)|[—–]|--|\\s-\\s");
+    private static final Pattern INDEPENDENT = Pattern.compile("\\bstable[-\\s]+sets?\\b");
+    private static final Pattern COPRIME = Pattern.compile("\\b(?:relatively[-\\s]+prime|co-prime)\\b");
+    private static final Pattern GCD = Pattern.compile("\\b(?:greatest common divisor|highest common factor|hcf)\\b");
     private static final Set<String> STOP = Set.of(
             "the", "an", "on", "at", "in", "to", "of", "for", "with", "by", "and", "or", "from", "under",
             "is", "are", "can", "how", "what", "when", "does", "that", "this", "some", "new", "using",
@@ -32,6 +36,10 @@ final class PriorSimilarity {
             Map.entry("特征值", "eigenvalue"), Map.entry("本征值", "eigenvalue"), Map.entry("矩阵", "matrix"),
             Map.entry("随机游走", "random walk"), Map.entry("随机漫步", "random walk"), Map.entry("随机图", "random graph"),
             Map.entry("图染色", "graph coloring"), Map.entry("图着色", "graph coloring"), Map.entry("平面图", "planar graph"),
+            Map.entry("二分图", "bipartite graph"), Map.entry("二部图", "bipartite graph"),
+            Map.entry("独立集", "independent set"), Map.entry("稳定集", "independent set"),
+            Map.entry("匹配", "matching"), Map.entry("最大公因数", "gcd"), Map.entry("最大公约数", "gcd"),
+            Map.entry("互质", "coprime"), Map.entry("互素", "coprime"),
             Map.entry("顶点", "vertex"), Map.entry("着色", "coloring"), Map.entry("染色", "coloring"),
             Map.entry("集券", "coupon collector"), Map.entry("集齐优惠券", "coupon collector"),
             Map.entry("概率", "probability"), Map.entry("机率", "probability"), Map.entry("反转", "reversal"),
@@ -43,14 +51,46 @@ final class PriorSimilarity {
 
     /** Sørensen–Dice score in [0,100]. A score of 45 prompts inspection, never automatic exclusion. */
     static int score(String left, String right) {
-        return overlap(features(left), features(right));
+        return compare(title(left), title(right)).points();
     }
 
     static int overlap(Set<String> a, Set<String> b) {
         return compare(a, b).points();
     }
 
-    record Match(int points, int commonTerms) { }
+    record Match(int points, int commonTerms, boolean mainTitle) {
+        Match(int points, int commonTerms) { this(points, commonTerms, false); }
+    }
+
+    record Field(Set<String> full, Set<String> heading) { }
+
+    static Field title(String input) {
+        var split = SUBTITLE.matcher(input == null ? "" : input);
+        return new Field(features(input), split.find() ? features(input.substring(0, split.start())) : Set.of());
+    }
+
+    // Long paragraphs share many letter fragments by chance. For abstracts compare
+    // distinct subject words and Han pairs, without spelling grams or common modifiers.
+    static Set<String> abstractTerms(String text) {
+        var terms = features(text);
+        terms.removeIf(key -> key.startsWith("#") || MODIFIERS.contains(key));
+        return terms;
+    }
+
+    static Match compare(Field a, Field b) {
+        Match whole = compare(a.full, b.full);
+        if (whole.points >= 90 || a.heading.isEmpty() && b.heading.isEmpty()) return whole;
+        var left = a.heading.isEmpty() ? a.full : a.heading;
+        var right = b.heading.isEmpty() ? b.full : b.heading;
+        Match shorter = compare(left, right);
+        // A lone shared word in two different headings is not enough. Preserve the full
+        // wording's priority over a match that drops the subtitle.
+        if (shorter.points <= whole.points || shorter.commonTerms == 0
+                || shorter.commonTerms == 1 && (!left.equals(right) || !a.heading.isEmpty() && !b.heading.isEmpty())) {
+            return whole;
+        }
+        return new Match(Math.min(90, shorter.points), shorter.commonTerms, true);
+    }
     private static final Match NONE = new Match(0, 0);
 
     // The query is reused for every row. Do not modify either set while scoring a pair.
@@ -75,6 +115,9 @@ final class PriorSimilarity {
         Set<String> keys = new HashSet<>();
         if (input == null) return keys;
         String text = Normalizer.normalize(input, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        text = INDEPENDENT.matcher(text).replaceAll("independent set");
+        text = COPRIME.matcher(text).replaceAll("coprime");
+        text = GCD.matcher(text).replaceAll("gcd");
         text = TERM.matcher(text).replaceAll(match -> " " + TERMS.get(match.group()) + " ");
         var tokens = WORD.matcher(FILLER.matcher(text).replaceAll(" "));
         while (tokens.find()) {
@@ -91,7 +134,8 @@ final class PriorSimilarity {
                     case "vertices" -> "vertex";
                     case "matrices" -> "matrix";
                     case "inequalities" -> "inequality";
-                    case "graphs", "bounds", "walks", "trees", "eigenvalues", "coupons", "paths", "edges" ->
+                    case "graphs", "bounds", "walks", "trees", "eigenvalues", "coupons", "paths", "edges",
+                            "sets", "matchings", "integers", "pairs" ->
                             word.substring(0, word.length() - 1);
                     default -> word;
                 };

@@ -93,6 +93,23 @@ class VenueReportTest {
         assertFalse(text.contains("本稿已使用期刊禁止"));
     }
 
+    @Test void aLegacyAssessmentCannotDisplayAnExpiryDateFromAnOutdatedCooldownPolicy() throws Exception {
+        var limits = new Limits(2, SOURCE, 14, "拒稿日", Applicability.APPLIES, DATE, SOURCE);
+        var req = request("article", candidate(FIRST, limits));
+        var stale = planner(DATE.plusDays(1)).compare(req);
+        var old = planner(DATE).compare(req);
+        assertTrue(old.comparison().getFirst().eligibleFrom().isPresent());
+        var earlier = old.comparison().getFirst();
+        var assessed = stale.comparison().getFirst();
+        var legacy = new Assessment(assessed.candidate(), assessed.occupied(), assessed.conflicts(),
+                assessed.risks(), earlier.estimate(), earlier.eligibleFrom());
+        var text = VenueReport.render(req, new Decision(stale.rulesDigest(), stale.projectLimit(), stale.date(),
+                List.of(legacy), stale.playerChoice(), stale.recommendation(), stale.registered(), stale.reason()));
+        assertTrue(text.contains("冷却依据待复核"));
+        assertFalse(text.contains("期满 2026-03-15"));
+        assertFalse(text.contains("20%–31%"));
+    }
+
     @Test void onlyProhibitedUsesActuallyRecordedOnThisManuscriptRequireAnotherJournal() throws Exception {
         var item = candidate(FIRST, new Limits(2, SOURCE, 0, "决定日", Applicability.DOES_NOT_APPLY, null, SOURCE));
         var policies = new EnumMap<>(item.policies());

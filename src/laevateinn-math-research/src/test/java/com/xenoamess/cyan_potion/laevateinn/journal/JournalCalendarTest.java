@@ -51,7 +51,7 @@ class JournalCalendarTest {
         var ledger = new SubmissionLedger(profile);
         var id = UUID.randomUUID();
         var source = new Evidence("synthetic", true);
-        ledger.open(new Registration(id, "previous", JOURNAL.journal().name(), "article"),
+        ledger.open(new Registration(id, id.toString(), JOURNAL.journal().name(), "article"),
                 new Event(UUID.randomUUID(), Type.SUBMITTED, at.minusDays(2), new Delivery(1, "", ""), null, source, null));
         ledger.record(id, Event.decision(UUID.randomUUID(), Type.REJECTED, at, source));
     }
@@ -72,6 +72,17 @@ class JournalCalendarTest {
         var result = assess("2024-02-29T15:00:00Z", ZoneOffset.UTC, at.toLocalDate().minusDays(2), 1, VALID);
         assertEquals(LocalDate.of(2024, 3, 1), result.eligibleFrom().orElseThrow());
         assertTrue(result.feasible());
+        assertTrue(assess("2024-02-29T15:00:00Z", ZoneOffset.UTC, at.toLocalDate(), 1, VALID).feasible());
+    }
+
+    @Test void everyMatchingCooldownMustExpireEvenWhenTheLastEventEndsItsWaitFirst() throws Exception {
+        // The second decision comes later but its local midnight occurs eight hours earlier.
+        rejection(ZonedDateTime.parse("2026-01-01T00:01:00Z"));
+        rejection(ZonedDateTime.parse("2026-01-01T11:00:00+08:00"));
+        var result = assess("2026-01-01T23:59:59Z", ZoneOffset.UTC, null, 1, VALID);
+        assertFalse(result.feasible());
+        assertEquals(LocalDate.of(2026, 1, 2), result.eligibleFrom().orElseThrow());
+        assertTrue(assess("2026-01-02T00:00:00Z", ZoneOffset.UTC, null, 1, VALID).feasible());
     }
 
     @Test void validityIsInclusiveButExpiryAndFutureChecksCannotPublishADate() throws Exception {

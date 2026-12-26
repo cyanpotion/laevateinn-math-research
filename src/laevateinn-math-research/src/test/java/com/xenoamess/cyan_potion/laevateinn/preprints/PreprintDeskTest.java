@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.preprints;
 
+import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -15,6 +16,39 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class PreprintDeskTest {
     @TempDir Path home;
+
+    @Test void samePdfWithReplacedSourceOrNewBylineRequiresAnotherReview() throws IOException {
+        Path profile = home.resolve("profile");
+        Notebook first = new Notebook(home, profile);
+        Notebook replaced = new Notebook(home, profile, home.resolve("restored"));
+        byte[] pdf = PaperPdf.draft("Test", "Same bytes");
+        first.store().create("paper", "Test");
+        first.store().saveDraft("paper", "Original source", pdf);
+        replaced.store().create("paper", "Test");
+        replaced.store().saveDraft("paper", "Different source", pdf);
+        String form = PreprintDesk.template(first, "paper", 1, home, profile)
+                .replace("英文题名=", "英文题名=Manually entered");
+        assertTrue(PreprintDesk.save(first, "paper", 1, home, profile, form).startsWith("已保存"));
+        String opened = PreprintDesk.template(first, "paper", 1, home, profile);
+        assertTrue(PreprintDesk.save(replaced, "paper", 1, home, profile, opened).startsWith("未保存"));
+        assertTrue(PreprintDesk.excerpt(replaced, "paper", 1, home, profile).isEmpty());
+        assertTrue(PreprintDesk.report(replaced, "paper", 1, home, profile).contains("重新核对"));
+        assertFalse(PreprintDesk.excerpt(first, "paper", 1, home, profile).isEmpty());
+
+        var book = new IdentityBook(profile);
+        book.save("别名=甲\n英文署名=Private Name");
+        assertEquals(opened, PreprintDesk.template(first, "paper", 1, home, profile));
+        book.bind("paper", 1, "作者=甲");
+        assertTrue(PreprintDesk.save(first, "paper", 1, home, profile, opened).startsWith("未保存"));
+        assertTrue(PreprintDesk.excerpt(first, "paper", 1, home, profile).isEmpty());
+        String review = PreprintDesk.template(first, "paper", 1, home, profile);
+        assertTrue(review.contains("重新核对") && review.contains("Manually entered"));
+        assertFalse(review.contains("Private Name"));
+        assertTrue(PreprintDesk.save(first, "paper", 1, home, profile, review).startsWith("已保存"));
+        book.save("别名=甲\n英文署名=New Name");
+        assertFalse(PreprintDesk.excerpt(first, "paper", 1, home, profile).isEmpty());
+        assertFalse(PreprintDesk.template(first, "paper", 1, home, profile).contains("New Name"));
+    }
 
     @Test void expandedEditorTextCannotReplaceAReadableDraftWithOneThatCannotReopen() throws IOException {
         var profile = home.resolve("profile");

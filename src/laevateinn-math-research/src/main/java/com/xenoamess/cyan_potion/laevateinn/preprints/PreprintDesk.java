@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.preprints;
 
+import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -18,6 +19,7 @@ public final class PreprintDesk {
     private static final String PREVIEW = "这是笔记生成的纯文本预览，需另行核对正式编译稿。\n";
     private static final String SITE = "站点=";
     private static final String ACCOUNT = "本机账号=";
+    private static final String REVIEW = "请重新核对本版正文、署名与公开字段后保存。";
     private static final String BLOCKED = "无法核对本版 PDF 或本机草稿，请检查所选存档、文件摘要和档案权限。";
     private static final String HEADING = "Zenodo 预印本 · 本次仅准备本机草稿，未上传或公开\n";
 
@@ -53,7 +55,9 @@ public final class PreprintDesk {
     }
 
     // A stale dialog must fail even for identical PDFs held by different papers.
-    private record Draft(String hash, String saved, String header) {
+    private record Draft(String hash, String saved, String stamp, String header) {
+        private static final String STAMP = "核对摘要=";
+
         static Draft load(Notebook notebook, String id, int edition, Path profile) throws IOException {
             if (edition < 1) throw new IOException(BLOCKED);
             Path local = profile.toAbsolutePath().normalize();
@@ -62,9 +66,24 @@ public final class PreprintDesk {
             }
             String hash = PreprintPdf.digest(notebook, id, edition);
             String saved = ReleaseDraft.read(local, id, edition, hash);
-            String binding = digest(local + "\0" + id + "\0" + edition + "\0" + hash + "\0" + saved);
-            return new Draft(hash, saved, "# 第 " + edition + " 版 · 本地草稿。站点填沙盒或正式站。本机账号只查历史，可留空。\n"
+            // The PDF can survive a source replacement. Only an explicit edition binding matters,
+            // never the live identity card. Keep all identity fields out of the editor and draft.
+            String source = digest(notebook.store().readVersion(id, edition));
+            String byline = new IdentityBook(local).snapshot(id, edition).preview();
+            String stamp = STAMP + digest(source + "\0" + byline) + "\n";
+            String binding = digest(local + "\0" + id + "\0" + edition + "\0" + hash + "\0" + stamp + saved);
+            String warning = saved.isEmpty() || saved.startsWith(stamp) ? "" : REVIEW;
+            return new Draft(hash, saved, stamp, "# 第 " + edition + " 版 · 本地草稿。" + warning
+                    + "站点填沙盒或正式站。本机账号只查历史，可留空。\n"
                     + "# 请保留本行和上一行。绑定 " + binding + "\n");
+        }
+
+        boolean needsReview() { return !saved.isEmpty() && !saved.startsWith(stamp); }
+
+        // Forms written before source binding remain recoverable in the private editor.
+        Entry entry() {
+            String form = saved.startsWith(STAMP) ? saved.substring(saved.indexOf('\n') + 1) : saved;
+            return Entry.parse(form, true);
         }
 
         @Override public String toString() { return "Draft[" + hash + "]"; }
@@ -75,7 +94,8 @@ public final class PreprintDesk {
             throws IOException {
         try {
             var draft = Draft.load(notebook, paperId, edition, profile);
-            return inspect(notebook, paperId, edition, gameHome, profile, draft, Entry.parse(draft.saved, true));
+            if (draft.needsReview()) return HEADING + REVIEW;
+            return inspect(notebook, paperId, edition, gameHome, profile, draft, draft.entry());
         } catch (IOException | IllegalArgumentException | SecurityException failure) {
             return HEADING + BLOCKED;
         }
@@ -98,8 +118,8 @@ public final class PreprintDesk {
         if (paperId == null || paperId.isBlank() || edition < 1) return "";
         try {
             var draft = Draft.load(notebook, paperId, edition, profile);
-            if (draft.saved.isEmpty()) return "";
-            var fields = Entry.parse(draft.saved, true).fields;
+            if (draft.saved.isEmpty() || draft.needsReview()) return "";
+            var fields = draft.entry().fields;
             if (fields.form().equals(ReleaseMetadata.blank())) return "";
             var pdf = inspectPdf(notebook, paperId, edition, draft, fields);
             return "预印本草稿 · 第 " + edition + " 版 · 仅本机预检，未核实公开状态。\n"
@@ -115,7 +135,7 @@ public final class PreprintDesk {
             throws IOException {
         try {
             var draft = Draft.load(notebook, paperId, edition, profile);
-            return draft.header + Entry.parse(draft.saved, true).format();
+            return draft.header + draft.entry().format();
         } catch (IOException | IllegalArgumentException | SecurityException failure) {
             throw new IOException(BLOCKED);
         }
@@ -137,7 +157,8 @@ public final class PreprintDesk {
                 return "未保存。" + invalid.getMessage();
             }
             String summary = inspect(notebook, paperId, edition, gameHome, profile, draft, entry);
-            ReleaseDraft.save(profile, paperId, edition, draft.hash, draft.saved, entry.format());
+            if (!draft.equals(Draft.load(notebook, paperId, edition, profile))) throw new IOException(BLOCKED);
+            ReleaseDraft.save(profile, paperId, edition, draft.hash, draft.saved, draft.stamp + entry.format());
             return "已保存本版预印本草稿。\n" + summary;
         } catch (IOException | IllegalArgumentException | SecurityException failure) {
             return "未保存。" + BLOCKED;

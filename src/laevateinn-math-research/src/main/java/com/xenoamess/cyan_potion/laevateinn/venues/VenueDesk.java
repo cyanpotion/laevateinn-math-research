@@ -27,7 +27,7 @@ public final class VenueDesk {
         if (text.isBlank()) return "";
         try {
             var form = VenueForm.parse(text, paperId, revision);
-            return VenueReport.excerpt(form.request(), edition, LocalDate.now());
+            return VenueReport.excerpt(form, edition, LocalDate.now());
         } catch (IllegalArgumentException invalid) {
             throw new IOException("选刊表内容无效，请先在本机核对。");
         }

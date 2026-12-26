@@ -106,6 +106,37 @@ class JournalConcurrencyTest {
         assertEquals(1, planner().compare(request("other", FULL, one)).comparison().getFirst().occupied().size());
     }
 
+    @Test void pendingWithdrawalHoldsCapacityAndUndatedConfirmationCannotReuseAnOlderExpiry() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var evidence = new Evidence("receipt", true);
+        var prior = manual("older", Type.SUBMITTED, TODAY.minusDays(25));
+        ledger.record(prior, Event.decision(UUID.randomUUID(), Type.WITHDRAWN,
+                TODAY.minusDays(20).atStartOfDay(ZoneOffset.UTC), evidence));
+        var active = manual("current", Type.SUBMITTED, TODAY.minusDays(5));
+        ledger.record(active, Event.decision(UUID.randomUUID(), Type.WITHDRAWAL_REQUESTED,
+                TODAY.minusDays(2).atStartOfDay(ZoneOffset.UTC), evidence));
+        var limits = new Limits(1, SOURCE, 14, "撤回日", Applicability.APPLIES, null, SOURCE);
+        var alternative = new Target(new Journal("Alternative", Set.of(), Set.of()), "regular");
+        var next = new Request("next", "r1", List.of(request("next", FULL, limits).options().getFirst(),
+                request("next", alternative, TWO).options().getFirst()), Set.of(Use.WRITING), Budget.standard());
+        var pending = planner().compare(next).comparison().getFirst();
+        assertEquals(1, pending.occupied().size());
+        assertFalse(pending.feasible());
+        var withdrawn = Event.decision(UUID.randomUUID(), Type.WITHDRAWN, null, evidence);
+        ledger.record(active, withdrawn);
+        var result = planner().compare(next);
+        var unknown = result.comparison().getFirst();
+        assertTrue(unknown.occupied().isEmpty());
+        assertTrue(unknown.eligibleFrom().isEmpty());
+        assertFalse(unknown.feasible());
+        assertEquals(alternative, result.recommendation().orElseThrow().candidate().target());
+        ledger.correct(active, withdrawn.id(), Event.decision(UUID.randomUUID(), Type.WITHDRAWN,
+                TODAY.minusDays(1).atStartOfDay(ZoneOffset.UTC), evidence), "补录确认日期");
+        var corrected = planner().compare(next).comparison().getFirst();
+        assertEquals(TODAY.plusDays(13), corrected.eligibleFrom().orElseThrow());
+        assertFalse(corrected.feasible());
+    }
+
     @Test void lateRecordedRejectionInvalidatesEarlierCooldownForEveryCompetingPaper() throws Exception {
         var previous = manual("rejected", Type.SUBMITTED, TODAY.minusDays(20));
         var ledger = new SubmissionLedger(profile);

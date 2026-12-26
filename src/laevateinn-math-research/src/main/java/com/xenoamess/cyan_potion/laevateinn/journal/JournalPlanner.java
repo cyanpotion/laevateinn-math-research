@@ -399,20 +399,17 @@ public final class JournalPlanner {
             risks.add("期刊冷却期或适用情形未查明");
         } else if (policy.cooldownSource().current(today)
                 && policy.applies() == Applicability.APPLIES && policy.cooldownDays() > 0) {
-            var event = latestTrigger(policy, keys, timelines, now.getZone());
-            if (event == null) {
-                gaps.add("缺少冷却期起算日期");
-            } else if (event.date().isAfter(now.withZoneSameInstant(event.zone()).toLocalDate())) {
-                gaps.add("冷却期起算日期在将来，请复核");
-            } else {
+            var event = limitingTrigger(policy, keys, timelines, now, gaps, risks);
+            if (event != null) {
                 if (policy.event() == null)
                     risks.add("起算日期留空，已按同刊投稿档案中核实的" + policy.trigger() + " "
                             + event.date() + "（" + event.zone() + "）计算，请核对是否还有更晚记录");
-                else if (event.date().isAfter(policy.event()))
-                    risks.add("已按同刊投稿档案中较晚的" + policy.trigger() + " " + event.date() + " 重新计算");
+                else if (!event.date().equals(policy.event()))
+                    risks.add("已按同刊投稿档案中冷却期较晚结束的" + policy.trigger() + " " + event.date()
+                            + "（" + event.zone() + "）重新计算");
                 // Count calendar days in the source zone, including short/long days at DST changes.
                 next = event.date().plusDays(policy.cooldownDays());
-                if (next.atStartOfDay(event.zone()).isAfter(now))
+                if (event.expires(policy).isAfter(now))
                     gaps.add("冷却期至 " + next + "（" + event.zone() + "）方可再投");
             }
         }
@@ -453,11 +450,16 @@ public final class JournalPlanner {
         return keys;
     }
 
-    private record Trigger(LocalDate date, ZoneId zone) {}
+    private record Trigger(LocalDate date, ZoneId zone) {
+        ZonedDateTime expires(Limits policy) {
+            return date.plusDays(policy.cooldownDays()).atStartOfDay(zone);
+        }
+    }
 
     // Only an exact, applicable trigger with confirmed evidence can extend the reviewed delay.
     // Use effective events so a corrected date supersedes its earlier audit entry.
-    private static Trigger latestTrigger(Limits policy, Set<String> keys, List<Timeline> timelines, ZoneId fallback) {
+    private static Trigger limitingTrigger(Limits policy, Set<String> keys, List<Timeline> timelines,
+                                           ZonedDateTime now, List<String> gaps, List<String> risks) {
         Type type = switch (policy.trigger().strip()) {
             case "投稿日" -> Type.SUBMITTED;
             case "拒稿日" -> Type.REJECTED;
@@ -466,18 +468,45 @@ public final class JournalPlanner {
             case "发表日" -> Type.PUBLISHED;
             default -> null;
         };
-        var declared = policy.event() == null ? null : new Trigger(policy.event(), fallback);
-        if (type == null) return declared;
-        ZonedDateTime latest = null;
+        var declared = policy.event() == null ? null : new Trigger(policy.event(), now.getZone());
+        Trigger latest = null;
+        boolean undated = false;
         for (var timeline : timelines) {
+            if (type == null) break;
             if (!keys.contains("name/" + normalize(timeline.registration().journal()))) continue;
             for (var event : timeline.events()) {
-                if (event.type() != type || !event.confirmed() || event.at() == null) continue;
-                if (policy.event() != null && event.at().toLocalDate().isBefore(policy.event())) continue;
-                if (latest == null || event.at().isAfter(latest)) latest = event.at();
+                if (event.type() != type || !event.confirmed()) continue;
+                if (event.at() == null) {
+                    undated = true;
+                    continue;
+                }
+                if (event.at().isAfter(now)) {
+                    gaps.add("冷却期起算日期在将来，请复核");
+                    return null;
+                }
+                var trigger = new Trigger(event.at().toLocalDate(), event.at().getZone());
+                // A manual date has no zone of its own if a matching record supplies one.
+                if (trigger.date().equals(policy.event())) declared = null;
+                // Across time zones the last decision may not have the last midnight.
+                if (latest == null || trigger.expires(policy).isAfter(latest.expires(policy))) latest = trigger;
             }
         }
-        return latest == null ? declared : new Trigger(latest.toLocalDate(), latest.getZone());
+        if (undated) {
+            if (policy.event() == null) {
+                gaps.add("同刊已核实的" + policy.trigger() + "有缺失，请补录冷却期起算日期");
+                return null;
+            }
+            risks.add("同刊档案有未登记日期的记录，请核对起算日期是否已涵盖该记录");
+        }
+        if (declared != null) {
+            if (declared.date().isAfter(now.toLocalDate())) {
+                gaps.add("冷却期起算日期在将来，请复核");
+                return null;
+            }
+            if (latest == null || declared.expires(policy).isAfter(latest.expires(policy))) return declared;
+        }
+        if (latest == null) gaps.add("缺少冷却期起算日期");
+        return latest;
     }
 
     private static boolean sameRoute(Target left, Target right) {

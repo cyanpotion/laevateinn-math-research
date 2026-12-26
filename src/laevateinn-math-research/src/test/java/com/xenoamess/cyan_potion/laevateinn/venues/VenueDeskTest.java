@@ -86,6 +86,8 @@ class VenueDeskTest {
         String changed = save(book, template(book).replace("只投免费\n要求", "优先免费\n要求"));
         assertTrue(changed.contains("已占计划名额  Synthetic Beta"), changed);
         assertTrue(changed.contains("首投理由  按玩家指定"));
+        assertTrue(changed.contains("本机计划已按玩家指定登记"));
+        assertFalse(changed.contains("首投建议"));
         assertFalse(changed.contains("没有可行的免费路线"));
         var ledger = new SubmissionLedger(profile);
         assertTrue(ledger.timelines().isEmpty());
@@ -244,13 +246,40 @@ class VenueDeskTest {
                 第 1 版选刊记录，共 2 条路线，按表单顺序列出。仅据本版手工记录，未核对实时政策或在投状态。
                 本稿登记的 AI 辅助  研究和写作
                 1. 主投，自评适配。AI 政策  研究禁止、写作缺记录、披露必需、署名禁止、自动代投禁止。与已用 AI 辅助方式冲突。
-                2. 主投，自评适配，分区或同类成果来源待复核。AI 政策  研究待复核、写作待复核、披露待复核、署名待复核、自动代投待复核。""", excerpt);
+                2. 主投，自评适配，分区或同类成果来源待复核。AI 政策  研究待复核、写作待复核、披露待复核、署名待复核、自动代投待复核。冷却依据待复核。""", excerpt);
         assertEquals(saved, template(book));
         assertEquals("", VenueDesk.excerpt(book, ID, 2, missingHome, profile));
         Path other = profile.resolve("another-profile");
         assertEquals("", VenueDesk.excerpt(book, ID, 1, missingHome, other));
         assertFalse(Files.exists(other));
         assertFalse(Files.exists(missingHome));
+    }
+
+    @Test void manualChoiceKeepsItsWarningsEvenBeyondTheExcerptLimit() throws IOException {
+        var book = start();
+        var input = new StringBuilder(form(book));
+        for (int i = 2; i < 50; i++) input.append(ROUTE.replace("Alpha", "Journal " + i));
+        assertTrue(save(book, input.toString()).contains("已占计划名额  Synthetic Alpha"));
+        String chosen = ROUTE.replace("Alpha", "Beta")
+                .replace("AI写作=允许", "AI写作=禁止")
+                .replace("冷却天数=0", "冷却天数=15").replace("冷却适用=否", "冷却适用=是")
+                + "AI写作来源=https://synthetic.invalid/policy | 单独写作政策 | 2001-02-03 | 2099-10-01\n"
+                + "冷却来源=https://synthetic.invalid/cool | 单独冷却政策 | 2001-02-03 | 2002-01-01\n";
+        String blocked = save(book, template(book).replace("首投=自动", "首投=Synthetic Beta | regular") + chosen);
+        assertTrue(blocked.contains("指定路线不可用"));
+        assertTrue(blocked.contains("本篇已占计划名额  Synthetic Alpha"));
+        assertTrue(blocked.contains("冷却依据待复核，核对日 2001-02-03，有效至 2002-01-01"));
+        assertTrue(blocked.contains("AI写作禁用依据  核对日 2001-02-03，有效至 2099-10-01"));
+        assertTrue(blocked.contains("本稿已使用期刊禁止"));
+        assertTrue(template(book).contains(chosen));
+        var excerpt = VenueDesk.excerpt(book, ID, 1, HOME, profile);
+        assertTrue(excerpt.length() <= 2000 && excerpt.contains("摘录不完整"));
+        String line = excerpt.lines().skip(2).findFirst().orElseThrow();
+        assertTrue(line.startsWith("50. 玩家指定"), line);
+        assertTrue(line.contains("与已用 AI 辅助方式冲突"));
+        assertTrue(line.contains("冷却依据待复核"));
+        assertFalse(line.contains("15 天"));
+        assertFalse(excerpt.contains("Synthetic") || excerpt.contains("单独写作政策") || excerpt.contains("https"));
     }
 
     @Test void excerptStopsBeforeAnIncompleteRouteAndReportsTheOmission() throws IOException {

@@ -15,21 +15,42 @@ final class VenueReport {
 
     // Only fixed labels and counts. Even apparently innocuous journal names and source labels are free text.
     static String excerpt(Request request, int edition, LocalDate today) {
+        return excerpt(new VenueForm(request, null, false), edition, today);
+    }
+
+    static String excerpt(VenueForm form, int edition, LocalDate today) {
+        var request = form.request();
         int total = request.options().size();
-        var out = new StringBuilder("第 ").append(edition).append(" 版选刊记录，共 ").append(total)
-                .append(" 条路线，按表单顺序列出。仅据本版手工记录，未核对实时政策或在投状态。\n")
-                .append("本稿登记的 AI 辅助  ").append(assistance(request));
+        var order = new ArrayList<Integer>(total);
         for (int i = 0; i < total; i++) {
+            if (request.options().get(i).target().equals(form.choice())) order.addFirst(i);
+            else order.add(i);
+        }
+        var out = new StringBuilder("第 ").append(edition).append(" 版选刊记录，共 ").append(total)
+                .append(" 条路线，").append(form.choice() == null ? "按表单顺序列出。" : "先列玩家指定路线，编号沿用表单。指定不代表已登记。")
+                .append(form.release() ? "表单选择取消计划。" : "")
+                .append("仅据本版手工记录，未核对实时政策或在投状态。\n")
+                .append("本稿登记的 AI 辅助  ").append(assistance(request));
+        for (int shown = 0; shown < total; shown++) {
+            int i = order.get(shown);
             var candidate = request.options().get(i);
-            var line = new StringBuilder("\n").append(i + 1).append(". ").append(tier(candidate))
+            var line = new StringBuilder("\n").append(i + 1).append(". ");
+            if (candidate.target().equals(form.choice())) line.append("玩家指定，");
+            line.append(tier(candidate))
                     .append(candidate.fits() ? "，自评适配" : "，自评不适配");
             if (!current(candidate.ranking().source(), today) || !current(candidate.comparableWork(), today))
                 line.append("，分区或同类成果来源待复核");
             line.append("。").append(policies(today, candidate, false));
             if (prohibited(request, candidate, today)) line.append("。与已用 AI 辅助方式冲突");
+            var limits = candidate.limits();
+            if (!current(limits.cooldownSource(), today)) line.append("。冷却依据待复核");
+            else if (limits.cooldownDays() == null || limits.applies() == Applicability.UNKNOWN)
+                line.append("。冷却期或适用情形未查明");
+            else if (limits.applies() == Applicability.APPLIES && limits.cooldownDays() > 0)
+                line.append("。冷却期 ").append(limits.cooldownDays()).append(" 天，须核对起算日与在投记录");
             line.append("。");
             if (out.length() + line.length() > 1960) {
-                out.append("\n摘录不完整，另有 ").append(total - i).append(" 条路线未列出。");
+                out.append("\n摘录不完整，另有 ").append(total - shown).append(" 条路线未列出。");
                 break;
             }
             out.append(line);
@@ -42,7 +63,12 @@ final class VenueReport {
         decision.playerChoice().ifPresent(target -> out.append("玩家指定  ").append(name(target)).append('\n'));
         if (decision.recommendation().isPresent()) {
             var recommended = decision.recommendation().get();
-            out.append("首投建议  ").append(name(recommended.candidate().target()));
+            if (decision.playerChoice().isPresent()) {
+                boolean registered = decision.registered().filter(slot -> !slot.submitted()
+                        && slot.target().equals(recommended.candidate().target())
+                        && slot.revision().equals(request.revision())).isPresent();
+                out.append(registered ? "本机计划已按玩家指定登记" : "指定路线可考虑，请核对本版计划是否已登记");
+            } else out.append("首投建议  ").append(name(recommended.candidate().target()));
             if (!recommended.risks().isEmpty()) out.append("  ·  仍需复核");
             out.append('\n');
             explain(out, request, decision, recommended);
@@ -156,6 +182,15 @@ final class VenueReport {
         }
         if (prohibited(request, candidate, today)) {
             out.append("\n本稿已使用期刊禁止的 AI 辅助方式。请保留真实使用记录，改选允许该用途的期刊。");
+            for (Use use : Use.values()) {
+                var policy = candidate.policies().get(use);
+                if (request.actualAssistance().contains(use) && policy != null
+                        && current(policy.source(), today) && policy.rule() == Rule.PROHIBITED) {
+                    out.append("\n").append(use == Use.RESEARCH ? "AI研究" : "AI写作")
+                            .append("禁用依据  核对日 ").append(policy.source().checked())
+                            .append("，有效至 ").append(policy.source().validThrough()).append("。来源见本段表单。");
+                }
+            }
         }
         long submitted = assessment.occupied().stream().filter(Slot::submitted).count();
         var limits = candidate.limits();
@@ -176,13 +211,15 @@ final class VenueReport {
                     case UNKNOWN -> "适用情形未查明";
                     case APPLIES -> limits.event() == null ? "本稿适用" : "起算日 " + limits.event();
                 });
-        if (!current(limits.cooldownSource(), today)) out.append("（冷却依据待复核）");
-        assessment.eligibleFrom().ifPresent(day -> out.append("  ·  期满 ").append(day));
+        if (!current(limits.cooldownSource(), today)) out.append("（冷却依据待复核，核对日 ")
+                .append(limits.cooldownSource().checked()).append("，有效至 ").append(limits.cooldownSource().validThrough()).append("）");
+        else assessment.eligibleFrom().ifPresent(day -> out.append("  ·  期满 ").append(day));
         var price = candidate.price();
         out.append("\n").append(price.openAccess() ? "开放获取" : "非开放获取").append("  ·  新增必付费用上限 ")
                 .append(price.maximum() == null ? "未查明" : price.maximum() + " " + label(price.currency()));
         budgetAdvice(out, request.budget(), price, today);
-        assessment.estimate().ifPresent(forecast -> out.append("\n本稿录用估计  ").append(forecast.low()).append("%–")
+        var estimate = assessment.estimate().filter(forecast -> current(forecast.basis(), today));
+        estimate.ifPresent(forecast -> out.append("\n本稿录用估计  ").append(forecast.low()).append("%–")
                 .append(forecast.high()).append("%（有不确定性，请复核表单中的估计依据）"));
         var sources = new ArrayList<Source>();
         sources.add(ranking.source());
@@ -191,7 +228,7 @@ final class VenueReport {
         sources.add(limits.cooldownSource());
         sources.add(price.source());
         candidate.policies().values().forEach(policy -> sources.add(policy.source()));
-        assessment.estimate().ifPresent(forecast -> sources.add(forecast.basis()));
+        estimate.ifPresent(forecast -> sources.add(forecast.basis()));
         var earliestExpiry = sources.stream().map(Source::validThrough).min(LocalDate::compareTo).orElseThrow();
         var dates = sources.stream().map(Source::checked).distinct().sorted().toList();
         out.append("\n核对日  ").append(dates.getFirst());

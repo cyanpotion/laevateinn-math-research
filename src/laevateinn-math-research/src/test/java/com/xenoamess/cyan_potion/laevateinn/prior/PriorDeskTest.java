@@ -201,4 +201,45 @@ class PriorDeskTest {
         assertTrue(report.contains("问题接近度 100"));
         assertFalse(report.contains("private"));
     }
+
+    @Test void reportsAMainTitleMatchWithoutClaimingThePapersAreEquivalent() throws IOException {
+        var current = new LocalTopic("current", "二部图的独立集", "", "", false);
+        var previous = new LocalTopic("earlier", "先前稿件", "",
+                "Stable sets in bipartite graphs: polynomial approximation algorithms with structural constraints "
+                        + "and experimental comparisons across different computational environments", false);
+        String report = PriorShelf.compare(current, java.util.List.of(previous));
+        assertTrue(report.contains("先前稿件"), report);
+        assertTrue(report.contains("按主标题比较"), report);
+        assertTrue(report.contains("分数只反映措辞"));
+        assertFalse(report.contains("已覆盖") || report.contains("首创"));
+    }
+
+    @Test void comparesOnlyTheChosenAndLatestExplicitAbstractsWithoutQuotingThem() throws IOException {
+        Path profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = start(notebook, "轨迹", "Heat kernel");
+        String other = start(notebook, "旧稿甲", "Forest growth");
+        String content = "We study stable sets and matchings in large bipartite graphs with bounded degree.";
+        notebook.saveDraft(id, "Entropy inequalities", "Abstract: " + content + "\nIntroduction\nFirst.");
+        notebook.saveDraft(id, "Entropy inequalities", "Abstract: Curves on elliptic surfaces.\nIntroduction\n" + content);
+        notebook.saveDraft(other, "Combinatorial polynomials",
+                "Abstract\nIndependent sets and matchings in bipartite graphs of bounded degree.\nIntroduction\nSecond.");
+        var before = notebook.run(id);
+        String report = PriorDesk.report(notebook, id, 1, home, profile);
+        assertTrue(report.contains("旧稿甲"), report);
+        assertTrue(report.contains("本篇笔记摘要 ↔ 对方笔记摘要"), report);
+        assertFalse(report.contains("bipartite") || report.contains("matchings"));
+        assertFalse(PriorDesk.report(notebook, id, 2, home, profile).contains("旧稿甲"));
+        notebook.saveDraft(other, "Combinatorial polynomials", "Introduction\n" + content);
+        assertFalse(PriorDesk.report(notebook, id, 1, home, profile).contains("旧稿甲"));
+        assertEquals(before, notebook.run(id));
+    }
+
+    @Test void aSingleWordAbstractCannotCreateAShelfHit() throws IOException {
+        var current = new LocalTopic("current", "轨迹", "", "", false, "Improved upper bounds for matrices.");
+        var previous = new LocalTopic("previous", "旧稿", "", "", false, "Sharp lower bounds for matrices.");
+        String report = PriorShelf.compare(current, java.util.List.of(previous));
+        assertTrue(report.contains("近似线索 0 项"), report);
+        assertFalse(report.contains("旧稿") || report.contains("matrices"));
+    }
 }

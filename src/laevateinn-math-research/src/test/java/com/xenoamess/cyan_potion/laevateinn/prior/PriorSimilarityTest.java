@@ -52,4 +52,32 @@ class PriorSimilarityTest {
         assertEquals(100, score("𠀀𠀁", "𠀀𠀁"));
         assertEquals(0, score("𠀀𠀁", "𠀀𠀂"));
     }
+
+    @Test void recognizesEquivalentSearchTermsAcrossLanguages() {
+        assertEquals(100, score("二部图的稳定集", "Independent sets in bipartite graphs"));
+        assertEquals(100, score("Stable sets in bipartite graphs", "二分图独立集"));
+        assertEquals(100, score("互质", "relatively prime"));
+        assertEquals(100, score("最大公约数", "Greatest common divisor"));
+    }
+
+    @Test void aLongSubtitleDoesNotBuryAnIdenticalMainTitle() {
+        String title = "Random walks";
+        String subtitle = "Boundary perturbations, stochastic processes and concentration phenomena in high dimensions";
+        for (String split : new String[] {": ", "：", " — ", " – ", " - ", " -- "}) {
+            String extended = title + split + subtitle;
+            assertTrue(score(title, extended) >= 45 && score(title, extended) < 100);
+            assertEquals(score(title, extended), score(extended, title));
+        }
+        assertTrue(score("Graph coloring: planar embeddings", "Graph coloring: stochastic processes") >= 45);
+        assertTrue(score("Graph: coloring", "Graph: connectivity") < 45);
+        assertTrue(score("Main results: spectral radii", "Main results: random walks") < 45);
+    }
+
+    @Test void paragraphSimilarityDoesNotTreatSharedSpellingFragmentsAsResearchSubjects() {
+        var left = PriorSimilarity.abstractTerms("We prove a sharp upper bound for combinatorial optimizations "
+                + "with polynomial concentration and perturbation.");
+        var right = PriorSimilarity.abstractTerms("We prove a sharp upper bound for combinatorial operations "
+                + "with polyhedral contractions and permutations.");
+        assertEquals(0, PriorSimilarity.overlap(left, right));
+    }
 }
