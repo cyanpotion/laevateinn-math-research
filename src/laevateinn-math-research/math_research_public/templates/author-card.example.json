@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "byline": {
+    "display_name_en": "",
+    "given_name": "",
+    "family_name": "",
+    "native_name": "",
+    "title": "",
+    "position": "",
+    "orcid": ""
+  },
+  "affiliations": [],
+  "contact": {
+    "corresponding_author": null,
+    "email": "",
+    "address_lines": [],
+    "city": "",
+    "region": "",
+    "postal_code": "",
+    "country": ""
+  },
+  "include_in_paper": [],
+  "declarations": {
+    "contributions": null,
+    "funding": null,
+    "external_support": null,
+    "patents": null,
+    "conflicts": null,
+    "acknowledgments": null,
+    "ai_use": null
+  }
+}

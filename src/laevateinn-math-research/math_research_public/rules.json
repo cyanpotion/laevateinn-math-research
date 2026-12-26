@@ -1,0 +1,65 @@
+{
+  "format": 1,
+  "name": "math_research_public",
+  "languages": {
+    "manuscript": "en",
+    "reports": "zh-CN"
+  },
+  "common": [
+    "AGENTS.md",
+    "MEMORY.md",
+    "README.md",
+    "docs/paper_lessons_learned/README.md",
+    "docs/paper_lessons_learned/paper_checklist.md"
+  ],
+  "steps": {
+    "0": [
+      "docs/research/TOPIC_REVIEW.md",
+      "docs/research/TOPIC_SELECTION.md",
+      "docs/research/Research_Scouting_Index.md",
+      "docs/research/JOURNAL_POOL.md",
+      "papers/INDEX.md",
+      "analysis/review_topics.py"
+    ],
+    "1": [
+      "docs/research/ITERATION_PROTOCOL.md",
+      "docs/research/LITERATURE_MONITORING.md",
+      "docs/research/REFERENCE_AUDIT.md",
+      "docs/research/Research_Storage.md"
+    ],
+    "2": [
+      "docs/research/TOPIC_SELECTION.md",
+      "docs/research/JOURNAL_POOL.md"
+    ],
+    "3": [
+      "docs/research/ITERATION_PROTOCOL.md",
+      "docs/research/REVIEW_RUBRIC.md",
+      "docs/research/RESEARCH_REVIEW_V2.json"
+    ],
+    "4": [
+      "docs/research/ITERATION_PROTOCOL.md",
+      "docs/research/PALOMAR_RELEASE_GUIDE.md",
+      "docs/research/Research_Storage.md"
+    ],
+    "5": [
+      "docs/research/ITERATION_PROTOCOL.md",
+      "docs/research/REVIEW_RUBRIC.md",
+      "docs/research/RESEARCH_REVIEW_V2.json",
+      "analysis/render_review_zh.py"
+    ],
+    "6": [
+      "docs/research/REFERENCE_AUDIT_PROMPT.md",
+      "docs/research/REFERENCE_AUDIT.md",
+      "docs/research/REFERENCE_AUDIT_TEMPLATE.md"
+    ],
+    "7": [
+      "docs/research/ITERATION_PROTOCOL.md"
+    ]
+  },
+  "sections": {
+    "6": {
+      "use": "自动修订并复核至通过",
+      "independent": "仅核验"
+    }
+  }
+}

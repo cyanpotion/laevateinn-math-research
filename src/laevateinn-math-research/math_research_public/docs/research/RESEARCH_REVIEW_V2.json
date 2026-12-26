@@ -1,0 +1,93 @@
+{
+  "schema_version": 2,
+  "rubric_version": "2.0",
+  "foundation": [
+    {
+      "key": "correctness",
+      "label_zh": "数学正确性",
+      "description_zh": "数学定义、证明和计算在声明范围内是否正确。"
+    },
+    {
+      "key": "novelty",
+      "label_zh": "研究新颖性",
+      "description_zh": "相对于已经核对的前人工作，成果增加的内容。"
+    },
+    {
+      "key": "depth",
+      "label_zh": "成果深度",
+      "description_zh": "已证结果的理论强度、解释力和适用范围。"
+    },
+    {
+      "key": "proof_completeness",
+      "label_zh": "证明完整度",
+      "description_zh": "核对核心证明链及其假设与剩余缺口。"
+    },
+    {
+      "key": "lean_quality",
+      "label_zh": "Lean 形式化质量",
+      "description_zh": "形式化覆盖、原语义、公理审计及实际验证。"
+    },
+    {
+      "key": "counterexamples",
+      "label_zh": "反例与边界分析",
+      "description_zh": "关键假设、边界情形、反例和失败路线的核查。"
+    },
+    {
+      "key": "literature",
+      "label_zh": "文献调查质量",
+      "description_zh": "初级材料、交叉检索及对前作重合的判断。"
+    },
+    {
+      "key": "efficiency",
+      "label_zh": "研究效率",
+      "description_zh": "对关键问题使用资源所形成的可核查推进。"
+    },
+    {
+      "key": "reproducibility",
+      "label_zh": "可复现性",
+      "description_zh": "凭固定工具链、数据与脚本能否重建成果。"
+    },
+    {
+      "key": "direction",
+      "label_zh": "研究方向价值",
+      "description_zh": "待证问题和解决路线的定义、意义和可检验性。"
+    }
+  ],
+  "composite": [
+    {
+      "key": "quality",
+      "label_zh": "数学成果质量",
+      "description_zh": "已证明结果的数学正确性、证明完整度和强度。",
+      "weights": {
+        "correctness": 30,
+        "depth": 25,
+        "proof_completeness": 25,
+        "lean_quality": 15,
+        "counterexamples": 5
+      }
+    },
+    {
+      "key": "credibility",
+      "label_zh": "研究可信度",
+      "description_zh": "证明、形式化、文献核查和复现的可信程度。",
+      "weights": {
+        "correctness": 15,
+        "proof_completeness": 15,
+        "lean_quality": 20,
+        "counterexamples": 10,
+        "literature": 15,
+        "reproducibility": 25
+      }
+    },
+    {
+      "key": "contribution",
+      "label_zh": "学术贡献增量",
+      "description_zh": "相对于同一已核查外部文献基准的已验证新增成果。",
+      "weights": {
+        "novelty": 55,
+        "depth": 45
+      },
+      "score_source": "verified_contribution"
+    }
+  ]
+}
