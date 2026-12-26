@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -19,6 +20,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
 final class ResponseTransport implements AutoCloseable {
@@ -36,18 +38,19 @@ final class ResponseTransport implements AutoCloseable {
 
     JsonNode models(String token) throws IOException, InterruptedException {
         HttpRequest request = request(token, "models").header("Accept", "application/json").GET().build();
-        return exchange(request, (body, receipt) -> {
+        return exchange(request, ignored -> { }, (body, receipt) -> {
             JsonNode catalog = JSON.readTree(body);
             if (catalog.hasNonNull("error")) throw receipt.serviceFailure(catalog, "error");
             return catalog;
         });
     }
 
-    JsonNode respond(String token, JsonNode body, ResponseBounds delta) throws IOException, InterruptedException {
+    JsonNode respond(String token, JsonNode body, ResponseBounds delta, Consumer<Progress> progress)
+            throws IOException, InterruptedException {
         HttpRequest request = request(token, "responses").header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(ResponseBounds.encode(body))).build();
-        return exchange(request, (stream, receipt) -> readStream(stream, receipt, delta));
+        return exchange(request, progress, (stream, receipt) -> readStream(stream, receipt, delta, progress));
     }
 
     private HttpRequest.Builder request(String token, String resource) throws Failure {
@@ -72,9 +75,11 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
-    private JsonNode exchange(HttpRequest request, Decoder decoder) throws IOException, InterruptedException {
+    private JsonNode exchange(HttpRequest request, Consumer<Progress> progress, Decoder decoder)
+            throws IOException, InterruptedException {
         checkActive();
         var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), 64L << 20);
+        progress.accept(Progress.SENDING);
         HttpResponse<InputStream> response = client.send(request, handler);
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
                 response.headers().firstValue("retry-after").orElse(""));
@@ -110,7 +115,7 @@ final class ResponseTransport implements AutoCloseable {
                 || item.has("status") && !"completed".equals(item.path("status").textValue());
     }
 
-    private JsonNode readStream(InputStream body, Receipt receipt, ResponseBounds delta)
+    private JsonNode readStream(InputStream body, Receipt receipt, ResponseBounds delta, Consumer<Progress> progress)
             throws IOException, InterruptedException {
         BufferedReader lines = ResponseBounds.lines(body);
         StringBuilder data = new StringBuilder();
@@ -119,6 +124,7 @@ final class ResponseTransport implements AutoCloseable {
         JsonNode completed = null;
         var calls = new StreamCalls();
         boolean done = false;
+        boolean accepted = false;
         long sequence = -1;
         String responseId = null;
         for (String line; (line = lines.readLine()) != null; ) {
@@ -170,6 +176,12 @@ final class ResponseTransport implements AutoCloseable {
                     }
                     sequence = number.longValue();
                 }
+                // Only a recognized response event establishes admission. Keep empty streams,
+                // proxy errors and unrecognized events unresolved until explicitly reconciled.
+                if (!accepted && acknowledged(type, event)) {
+                    accepted = true;
+                    progress.accept(Progress.ACCEPTED);
+                }
                 switch (type) {
                     case "response.output_text.delta" -> {
                         if (!event.path("delta").isTextual()) throw receipt.failure(Kind.INCOMPLETE, "invalid_delta");
@@ -216,6 +228,23 @@ final class ResponseTransport implements AutoCloseable {
             throw receipt.failure(Kind.INTERRUPTED, "missing_completion");
         }
         return completed;
+    }
+
+    private static boolean acknowledged(String type, JsonNode event) {
+        return switch (type) {
+            case "response.created", "response.queued", "response.in_progress", "response.completed",
+                    "response.incomplete", "response.cancelled", "response.canceled" -> event.path("response").isObject();
+            case "response.output_text.delta", "response.refusal.delta" -> event.path("delta").isTextual();
+            case "response.output_text.done" -> event.path("text").isTextual();
+            case "response.refusal.done" -> event.path("refusal").isTextual();
+            case "response.output_item.added", "response.output_item.done" -> event.path("item").isObject();
+            case "response.content_part.added", "response.content_part.done" -> event.path("part").isObject();
+            case "response.web_search_call.in_progress", "response.web_search_call.searching",
+                    "response.web_search_call.completed", "response.web_search_call.failed",
+                    "response.web_search_call.incomplete", "response.web_search_call.cancelled",
+                    "response.web_search_call.canceled" -> !event.path("item_id").asText("").isBlank();
+            default -> false;
+        };
     }
 
     // A service may send only the terminal output. If it also streamed a local tool call,

@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -185,7 +186,7 @@ public final class ResponsesClient implements AutoCloseable {
                           Consumer<String> delta, Consumer<String> onDocumentRead)
             throws IOException, InterruptedException {
         return respond(accessToken, slug, effort, instructions, prompt, webSearch ? Search.OPTIONAL : Search.DISABLED,
-                documents, maxRequests, delta, onDocumentRead);
+                documents, maxRequests, delta, onDocumentRead, ignored -> { });
     }
 
     /**
@@ -196,14 +197,29 @@ public final class ResponsesClient implements AutoCloseable {
     public Result respondWithSearch(String accessToken, String slug, String effort, String instructions,
                                     String prompt, Consumer<String> delta) throws IOException, InterruptedException {
         return respond(accessToken, slug, effort, instructions, prompt, Search.REQUIRED, Map.of(), 1,
-                delta, ignored -> { });
+                delta, ignored -> { }, ignored -> { });
     }
 
-    private enum Search { DISABLED, OPTIONAL, REQUIRED }
+    /** A request may be in flight without a server acknowledgment. HTTP 200 alone is insufficient. */
+    public enum Progress { SENDING, ACCEPTED }
+
+    /**
+     * One isolated main-task request. When required, search must return a source from the
+     * service's tool output or citation metadata. A model-authored URL alone cannot establish
+     * that a search found it. Checking the claims against the source is a separate step.
+     */
+    public Result respondRound(String token, String slug, String effort, String instructions, String input,
+                               boolean requireSearch, Consumer<String> delta, Consumer<Progress> progress)
+            throws IOException, InterruptedException {
+        return respond(token, slug, effort, instructions, input, requireSearch ? Search.SOURCED : Search.DISABLED,
+                Map.of(), 1, delta, ignored -> { }, Objects.requireNonNull(progress));
+    }
+
+    private enum Search { DISABLED, OPTIONAL, REQUIRED, SOURCED }
 
     private Result respond(String accessToken, String slug, String effort, String instructions, String prompt,
                            Search search, Map<String, String> documents, int maxRequests,
-                           Consumer<String> delta, Consumer<String> onDocumentRead)
+                           Consumer<String> delta, Consumer<String> onDocumentRead, Consumer<Progress> progress)
             throws IOException, InterruptedException {
         Objects.requireNonNull(delta);
         Objects.requireNonNull(onDocumentRead);
@@ -228,8 +244,11 @@ public final class ResponsesClient implements AutoCloseable {
             if (search != Search.DISABLED) {
                 tools.addObject().put("type", "web_search");
             }
-            if (search == Search.REQUIRED) {
+            if (search == Search.REQUIRED || search == Search.SOURCED) {
                 request.put("tool_choice", "required");
+            }
+            if (search == Search.SOURCED) {
+                request.putArray("include").add("web_search_call.action.sources");
             }
             if (!approved.isEmpty()) {
                 addReader(tools, approved.keySet());
@@ -241,7 +260,7 @@ public final class ResponsesClient implements AutoCloseable {
         long in = 0;
         long out = 0;
         for (int round = 1; ; round++) {
-            JsonNode response = transport.respond(accessToken, request, previews);
+            JsonNode response = transport.respond(accessToken, request, previews, progress);
             JsonNode usage = response.path("usage");
             in = addTokens(in, usage.path("input_tokens"));
             out = addTokens(out, usage.path("output_tokens"));
@@ -249,6 +268,7 @@ public final class ResponsesClient implements AutoCloseable {
             Set<String> requested = new HashSet<>();
             StringBuilder text = new StringBuilder();
             boolean searched = false;
+            boolean source = false;
             // Older models omit phase entirely. When present, only final_answer is a result.
             boolean phased = response.path("output").valueStream().anyMatch(item ->
                     "message".equals(item.path("type").asText()) && item.hasNonNull("phase"));
@@ -281,6 +301,7 @@ public final class ResponsesClient implements AutoCloseable {
                             }
                             // Non-final phases can be replayed during a read, so validate those too.
                             if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
+                            if (search == Search.SOURCED) source |= hasUrl(part.path("annotations"), "url_citation");
                             String value = part.path("text").textValue();
                             if (value.length() > ResponseBounds.TEXT_CHARS - text.length()) {
                                 throw new Failure(Kind.INCOMPLETE, "output_too_long");
@@ -295,7 +316,12 @@ public final class ResponsesClient implements AutoCloseable {
                         if (!item.has("status") || ResponseTransport.invalidItem(item)) {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
-                        searched = true;
+                        JsonNode action = item.path("action");
+                        if (search != Search.SOURCED || "search".equals(action.path("type").textValue())
+                                && !ResponseTransport.invalidItem(action)) {
+                            searched = true;
+                            if (search == Search.SOURCED) source |= hasUrl(action.path("sources"), "url");
+                        }
                     }
                     case "reasoning" -> {
                         if (ResponseTransport.invalidItem(item)) {
@@ -305,8 +331,11 @@ public final class ResponsesClient implements AutoCloseable {
                     default -> throw new Failure(Kind.UNSUPPORTED, "unknown_output_item");
                 }
             }
-            if (search == Search.REQUIRED && !searched) {
+            if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched) {
                 throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
+            }
+            if (search == Search.SOURCED && !source) {
+                throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
             }
             if (pending.isEmpty()) {
                 String answer = text.toString();
@@ -346,6 +375,27 @@ public final class ResponsesClient implements AutoCloseable {
         schema.putArray("required").add("id");
         ArrayNode allowed = schema.putObject("properties").putObject("id").put("type", "string").putArray("enum");
         ids.stream().sorted().forEach(allowed::add);
+    }
+
+    // Validate the shape locally. Never fetch model-supplied links or resolve their hosts.
+    private static boolean hasUrl(JsonNode entries, String type) {
+        if (!entries.isArray()) return false;
+        for (JsonNode entry : entries) {
+            if (!type.equals(entry.path("type").textValue()) || !entry.path("url").isTextual()
+                    || ResponseTransport.invalidItem(entry)) continue;
+            try {
+                URI url = URI.create(entry.path("url").textValue());
+                if (url.getHost() == null || url.getRawUserInfo() != null || url.getPort() == 0
+                        || url.getPort() > 65535) continue;
+                String host = url.getHost().toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
+                if (("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))
+                        && host.contains(".") && !host.endsWith(".localhost") && !host.endsWith(".local")
+                        && !host.matches("[0-9.]+") && !host.contains(":")) return true;
+            } catch (IllegalArgumentException malformed) {
+                // Look for a usable source among the remaining entries.
+            }
+        }
+        return false;
     }
 
     private record Read(String callId, String id) { }

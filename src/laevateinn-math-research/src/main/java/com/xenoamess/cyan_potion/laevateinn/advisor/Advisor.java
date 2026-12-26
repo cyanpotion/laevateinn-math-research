@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -441,17 +442,83 @@ public final class Advisor implements AutoCloseable {
         return turn(owner, step, questionAndApprovedDraft, delta);
     }
 
+    /** Release an unaccepted slot, retain an unresolved reservation, or count the accepted turn once. */
+    public enum Delivery { REJECTED, UNKNOWN, ACCEPTED }
+
+    /** Safe to show to the player. No server text, request body or credentials are retained. */
+    public static final class RoundFailure extends IOException {
+        private static final long serialVersionUID = 1L;
+        private final Delivery delivery;
+        private final boolean usageLimited;
+
+        private RoundFailure(Delivery delivery, boolean usageLimited, String text) {
+            super(text);
+            this.delivery = delivery;
+            this.usageLimited = usageLimited;
+        }
+
+        public Delivery delivery() { return delivery; }
+        public boolean usageLimited() { return usageLimited; }
+    }
+
+    private static final class RoundState {
+        Delivery delivery = Delivery.REJECTED;
+        boolean limited;
+
+        void progress(ResponsesClient.Progress event) {
+            delivery = event == ResponsesClient.Progress.SENDING ? Delivery.UNKNOWN : Delivery.ACCEPTED;
+        }
+
+        void failed(Failure failure) {
+            limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
+            // A refusal or a usage stop after an accepted event cannot refund the attempt.
+            if (delivery != Delivery.UNKNOWN) return;
+            boolean refused = switch (failure.status()) {
+                case 400, 401, 402, 403, 404, 405, 413, 415, 422, 429 -> true;
+                case 200 -> switch (failure.kind()) {
+                    case USAGE_LIMIT, AUTHORIZATION, MODEL, RATE_LIMIT, RESTRICTED, UNSUPPORTED -> true;
+                    default -> "context_length_exceeded".equals(failure.code());
+                };
+                default -> false;
+            };
+            if (refused) delivery = Delivery.REJECTED;
+        }
+    }
+
+    /**
+     * Exactly one previously authorized role. The scheduler supplies its complete instructions
+     * and input. Never append discussion prompts, history, local rules or a provenance banner.
+     * Only the returned body is final. An unresolved reservation must not be sent again.
+     */
+    public String executeRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
+                               Consumer<String> delta) throws IOException, InterruptedException {
+        if (owner == null || message == null || !readable(message.instructions()) || !readable(message.input())
+                || delta == null) {
+            throw new RoundFailure(Delivery.REJECTED, false, "本轮缺少注册账号、角色指令、资料或回复接收器。");
+        }
+        var round = new RoundState();
+        String fallback = "未取得完整的主任务回复，请先核对本轮受理状态。";
+        try {
+            return run(owner, true, fallback, () -> send(owner, message.instructions(), message.input(),
+                    requireSearch, delta, round));
+        } catch (InterruptedException cancelled) {
+            if (round.delivery == Delivery.UNKNOWN) throw cancelled;
+            Thread.currentThread().interrupt();
+            throw new RoundFailure(round.delivery, round.limited, "本轮主任务已中断。");
+        } catch (IOException error) {
+            boolean limited = round.limited || profiles().stream().anyMatch(p -> owner.equals(p.id()) && p.usageLimited());
+            String text = error instanceof Notice ? error.getMessage() : fallback;
+            if (round.delivery == Delivery.UNKNOWN) text = "本轮受理状态不明，请先核对，不能直接重发。";
+            else if (limited && !round.limited) text = "原账号已暂停请求，请在「管理用量」核对后恢复。";
+            throw new RoundFailure(round.delivery, limited, text);
+        }
+    }
+
     private String turn(UUID owner, int step, String input, Consumer<String> delta) throws IOException, InterruptedException {
         if (input == null || input.isBlank() || delta == null) {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
         return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () -> {
-            Choice selected;
-            Catalog snapshot;
-            synchronized (this) {
-                selected = resolveChoice();
-                snapshot = catalog;
-            }
             String instructions = CHAT;
             String header = "";
             boolean search = step == 0 || step == 1;
@@ -464,36 +531,60 @@ public final class Advisor implements AutoCloseable {
                     throw new Notice(error.getMessage());
                 }
             }
-            Request request = checkActive();
-            try {
-                String answer = service.apply(owner).reply(selected.slug(), selected.effort(), instructions, input, search, text -> {
-                    if (currentRequest() == request) delta.accept(text);
-                });
-                synchronized (this) {
-                    checkActive();
-                    if (!Objects.equals(owner, selectedId) || !planEnabled()) {
-                        throw new Notice("原账号的选择或授权已变化，本轮回复未采用。");
-                    }
-                }
-                // Check the body before adding a nonempty local provenance header. A completed
-                // transport can still contain an unfinished manuscript or only invisible text.
-                if (answer == null || answer.codePoints().noneMatch(cp -> !Character.isSpaceChar(cp)
-                        && !Character.isWhitespace(cp) && !Character.isIdentifierIgnorable(cp))) {
-                    throw new Notice("未取得可读的回复，本轮结果未采用。");
-                }
-                if (step > 0 && unfinishedDraft(answer)) {
-                    throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
-                }
-                return header + answer;
-            } catch (Failure failure) {
-                if (failure.kind() == ResponsesClient.Kind.MODEL) {
-                    synchronized (this) {
-                        if (catalog == snapshot && currentRequest() == request) rejected.add(selected);
-                    }
-                }
-                throw failure;
+            String answer = send(owner, instructions, input, search, delta, null);
+            if (step > 0 && unfinishedDraft(answer)) {
+                throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
             }
+            return header + answer;
         });
+    }
+
+    private String send(UUID owner, String instructions, String input, boolean search,
+                        Consumer<String> delta, RoundState round) throws IOException, InterruptedException {
+        Choice selected;
+        Catalog snapshot;
+        Request request;
+        synchronized (this) {
+            request = checkActive();
+            selected = resolveChoice();
+            snapshot = catalog;
+        }
+        Consumer<String> preview = text -> {
+            if (currentRequest() == request) delta.accept(text);
+        };
+        AdvisorService connection = service.apply(owner);
+        try {
+            String answer;
+            if (round == null) {
+                answer = connection.reply(selected.slug(), selected.effort(), instructions, input, search, preview);
+            } else if (connection instanceof AdvisorService.Registered registered && owner.equals(registered.owner())) {
+                answer = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
+                        round::progress);
+            } else {
+                throw new Notice("请先选择本轮绑定的注册账号。");
+            }
+            synchronized (this) {
+                checkActive();
+                if (!Objects.equals(owner, selectedId) || !planEnabled()) {
+                    throw new Notice("原账号的选择或授权已变化，本轮回复未采用。");
+                }
+            }
+            if (!readable(answer)) throw new Notice("未取得可读的回复，本轮结果未采用。");
+            return answer;
+        } catch (Failure failure) {
+            if (round != null) round.failed(failure);
+            if (failure.kind() == ResponsesClient.Kind.MODEL) {
+                synchronized (this) {
+                    if (catalog == snapshot && currentRequest() == request) rejected.add(selected);
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private static boolean readable(String text) {
+        return text != null && text.codePoints().anyMatch(cp -> !Character.isSpaceChar(cp)
+                && !Character.isWhitespace(cp) && !Character.isIdentifierIgnorable(cp));
     }
 
     private static boolean unfinishedDraft(String answer) {
@@ -621,6 +712,7 @@ public final class Advisor implements AutoCloseable {
             case MODEL -> "模型或推理强度不可用，请刷新目录并手动选择。";
             case INCOMPLETE -> switch (Objects.toString(failure.code(), "")) {
                 case "web_search_unverified" -> "未确认联网检索完成，本次结果未采用。";
+                case "web_search_no_source" -> "联网检索未返回可用的来源证据，本轮结果未采用。";
                 case "input_too_long", "context_length_exceeded" -> "提交内容过长，请按章节精简后再发送。";
                 case "output_too_long", "max_output_tokens" -> "回复过长或已截断，本次未采用。请分节请求。";
                 default -> "回复不完整，本次结果未采用。";

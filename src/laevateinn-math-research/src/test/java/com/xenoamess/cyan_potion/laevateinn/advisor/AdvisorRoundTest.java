@@ -1,0 +1,211 @@
+package com.xenoamess.cyan_potion.laevateinn.advisor;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.RoundFailure;
+import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(20)
+class AdvisorRoundTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String MODELS = """
+            {"models":[{"slug":"gpt-6-astra","display_name":"Default","visibility":"list","supported_reasoning_levels":["xhigh"]},
+                       {"slug":"selected","display_name":"Test","visibility":"list","supported_reasoning_levels":["high"]}]}
+            """;
+    private static final String PREVIEW = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"预览\"}\n\n";
+    private static final String SEARCH = """
+            {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
+            {"type":"url","url":"https://math.example.test/tree"}]}}""";
+    private static final String MESSAGE = """
+            {"type":"message","role":"assistant","status":"completed","content":[
+            {"type":"output_text","text":"{\\"result\\":1}"}]}""";
+    private static final String LIMIT = """
+            {"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"PRIVATE"}}
+            """;
+    private static final Message COORDINATOR = new Message("规范原文\n主任务", "仅协调者可见的合成资料");
+    private record Reply(int status, String body) { }
+    private record Request(String auth, JsonNode body) { }
+
+    private final Queue<Reply> replies = new ConcurrentLinkedQueue<>();
+    private final Queue<Request> requests = new ConcurrentLinkedQueue<>();
+    private final List<String> previews = new ArrayList<>();
+    @TempDir Path home;
+    private HttpServer server;
+    private Advisor advisor;
+    private UUID owner;
+
+    @BeforeEach void start() throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/", exchange -> {
+            try (exchange) {
+                Reply reply;
+                if ("GET".equals(exchange.getRequestMethod()) && "/v1/models".equals(exchange.getRequestURI().getPath())) {
+                    reply = new Reply(200, MODELS);
+                } else {
+                    requests.add(new Request(exchange.getRequestHeaders().getFirst("Authorization"),
+                            JSON.readTree(exchange.getRequestBody())));
+                    reply = replies.poll();
+                    if (reply == null) reply = new Reply(500, "{}");
+                }
+                byte[] bytes = reply.body().getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(reply.status(), bytes.length);
+                exchange.getResponseBody().write(bytes);
+            }
+        });
+        server.start();
+        var client = LoopbackResponses.open(server.getAddress().getPort());
+        var accounts = SyntheticAccounts.open(home);
+        advisor = new Advisor(home, accounts, id -> new AdvisorService.Registered(accounts, id, client));
+        owner = advisor.addAccount("甲");
+        advisor.login(owner);
+        advisor.selectAccount(owner);
+        advisor.select("selected", "high");
+    }
+
+    @AfterEach void stop() {
+        if (advisor != null) advisor.close();
+        server.stop(0);
+    }
+
+    private static Reply completed(String items) {
+        return new Reply(200, PREVIEW + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
+                + "\"output\":[" + items.replace("\n", "") + "]}}\n\n");
+    }
+
+    private RoundFailure failure(boolean search) {
+        RoundFailure result = assertThrows(RoundFailure.class,
+                () -> advisor.executeRound(owner, COORDINATOR, search, previews::add));
+        assertNull(result.getCause());
+        assertFalse(result.getMessage().contains("PRIVATE"));
+        return result;
+    }
+
+    @Test void eachRoleGetsExactlyItsOwnMessageAndOneRequestOnTheChosenRegistration() throws Exception {
+        Message blind = new Message("独立复核", "Frozen tree example");
+        replies.add(completed(SEARCH + "," + MESSAGE));
+        replies.add(completed(MESSAGE));
+        assertEquals("{\"result\":1}", advisor.executeRound(owner, COORDINATOR, true, previews::add));
+        assertEquals("{\"result\":1}", advisor.executeRound(owner, blind, false, previews::add));
+        assertEquals(List.of("预览", "预览"), previews);
+        for (var message : List.of(COORDINATOR, blind)) {
+            var request = requests.remove();
+            assertEquals("Bearer synthetic-" + owner, request.auth());
+            var expected = JSON.createObjectNode().put("model", "selected").put("store", false).put("stream", true)
+                    .put("instructions", message.instructions());
+            expected.putObject("reasoning").put("effort", "high");
+            expected.putArray("input").addObject().put("role", "user").put("content", message.input());
+            if (message == COORDINATOR) {
+                expected.putArray("tools").addObject().put("type", "web_search");
+                expected.put("tool_choice", "required");
+                expected.putArray("include").add("web_search_call.action.sources");
+            }
+            assertEquals(expected, request.body());
+        }
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test void aSearchNeedsRealToolOrFinalCitationMetadataEvenWithALinkInTheAnswer() throws Exception {
+        String empty = SEARCH.replace("https://math.example.test/tree", "file:///private");
+        String claim = MESSAGE.replace("result", "https://math.example.test/tree");
+        for (String items : List.of(claim, SEARCH.replace("completed", "failed") + "," + claim,
+                SEARCH.replace("\"search\"", "\"open_page\"") + "," + claim, empty + "," + claim,
+                SEARCH.replace("math.example.test", "127.0.0.1") + "," + claim,
+                SEARCH.replace("math.example.test", "user@math.example.test") + "," + claim)) {
+            replies.add(completed(items));
+            var failure = failure(true);
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertTrue(failure.getMessage().contains("检索"));
+        }
+        String annotated = MESSAGE.replace("\"text\":", """
+                "annotations":[{"type":"url_citation","url":"https://math.example.test/tree"}],"text":""");
+        replies.add(completed(empty + "," + annotated));
+        assertEquals("{\"result\":1}", advisor.executeRound(owner, COORDINATOR, true, previews::add));
+        assertEquals(7, requests.size());
+    }
+
+    @Test void uncertainDeliveryNeverReplaysAndAConfirmedStreamCountsEvenWithoutFinalText() {
+        replies.add(new Reply(502, "{\"error\":{\"message\":\"PRIVATE\"}}"));
+        replies.add(new Reply(200, ": keep-alive\n\n"));
+        replies.add(new Reply(200, "data: {\"type\":\"response.output_text.unrecognized\"}\n\n"));
+        replies.add(new Reply(200, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"a\"}}\n\n"));
+        replies.add(new Reply(200, PREVIEW));
+        assertEquals(Delivery.UNKNOWN, failure(false).delivery());
+        assertEquals(Delivery.UNKNOWN, failure(false).delivery());
+        assertEquals(Delivery.UNKNOWN, failure(false).delivery());
+        assertEquals(Delivery.ACCEPTED, failure(false).delivery());
+        assertEquals(Delivery.ACCEPTED, failure(false).delivery());
+        assertEquals(List.of("预览"), previews);
+        assertEquals(5, requests.size());
+    }
+
+    @Test void cancellingFromTheFirstPreviewCannotReturnACompleteAnswerOrRefundTheTurn() {
+        replies.add(completed(MESSAGE));
+        boolean cancelled;
+        RoundFailure failure;
+        try {
+            failure = assertThrows(RoundFailure.class, () -> advisor.executeRound(owner, COORDINATOR, false,
+                    text -> Thread.currentThread().interrupt()));
+        } finally {
+            cancelled = Thread.interrupted();
+        }
+        assertTrue(cancelled);
+        assertEquals(Delivery.ACCEPTED, failure.delivery());
+        assertEquals(1, requests.size());
+    }
+
+    @Test void explicitRejectionBlocksTheChoiceAndACrossAccountRetryNeverSends() throws Exception {
+        replies.add(new Reply(400, "{\"error\":{\"code\":\"model_not_found\",\"message\":\"PRIVATE\"}}"));
+        assertEquals(Delivery.REJECTED, failure(false).delivery());
+        assertEquals(Delivery.REJECTED, failure(false).delivery());
+        UUID other = advisor.addAccount("乙");
+        advisor.login(other);
+        advisor.selectAccount(other);
+        assertEquals(Delivery.REJECTED, failure(false).delivery());
+        assertEquals(1, requests.size());
+    }
+
+    @Test void aPlanStopIsDistinctFromThrottlingAndOnlyPausesThisRegistration() throws Exception {
+        replies.add(new Reply(429, "{\"error\":{\"code\":\"rate_limit_exceeded\"}}"));
+        replies.add(new Reply(429, LIMIT));
+        assertFalse(failure(false).usageLimited());
+        var stop = failure(false);
+        assertEquals(Delivery.REJECTED, stop.delivery());
+        assertTrue(stop.usageLimited());
+        assertTrue(failure(false).usageLimited());
+        assertTrue(advisor.usageLimited());
+        UUID other = advisor.addAccount("乙");
+        advisor.login(other);
+        advisor.selectAccount(other);
+        assertFalse(advisor.usageLimited());
+        assertEquals(2, requests.size());
+    }
+
+    @Test void aLatePlanStopStillCountsAnAlreadyAcceptedTurn() {
+        replies.add(new Reply(200, PREVIEW + "data: " + LIMIT + "\n"));
+        var stop = failure(false);
+        assertTrue(stop.usageLimited());
+        assertEquals(Delivery.ACCEPTED, stop.delivery());
+        assertEquals(List.of("预览"), previews);
+        assertTrue(advisor.usageLimited());
+    }
+}
