@@ -177,5 +177,133 @@ class SyncRulesTest(unittest.TestCase):
         self.invoke(expected=2)
 
 
+class SyncConcurrencyTest(unittest.TestCase):
+    """Exercise disk races independently of the real bundled policy or validator."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.source = self.root / PRIVATE
+        self.other = self.root / "second-source"
+        self.public = self.root / "synthetic-public"
+        self.target = self.public / sync.POLICY
+        for tree, amount in ((self.source, 40), (self.other, 35), (self.public, 55)):
+            for name in sync.FILES:
+                path = tree / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"synthetic")
+            policy = {"composite": [{"key": "score", "weights": {"x": amount, "y": 100 - amount}}]}
+            (tree / sync.POLICY).write_text(json.dumps(policy), encoding="utf-8")
+        self.original = self.target.read_bytes()
+        self.names = set(self.target.parent.iterdir())
+        self.enterContext(patch.object(sync, "read_policy", json.loads))
+
+    def invoke(self, *options):
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = sync.main(["--source", str(self.source), "--public", str(self.public), *options])
+        self.assertNotIn(PRIVATE, out.getvalue())
+        self.assertNotIn(str(self.root), out.getvalue())
+        return code, out.getvalue()
+
+    def test_snapshot_never_approves_a_mixture_of_two_revisions(self):
+        read = sync.read_file
+        for root in (self.source, self.public):
+            with self.subTest(upstream=root == self.source):
+                def edit_during_scan(path):
+                    value = read(path)
+                    if path == root / GUIDE:
+                        (root / sync.FILES[0]).write_bytes(b"revised first")
+                        (root / sync.FILES[-1]).write_bytes(b"revised last")
+                    return value
+
+                with patch.object(sync, "read_file", side_effect=edit_during_scan):
+                    code, text = self.invoke("--snapshot")
+                self.assertEqual(code, 2)
+                self.assertNotIn("--apply-weights", text)
+                self.assertNotIn("revised", text)
+                self.assertEqual(self.target.read_bytes(), self.original)
+
+    def test_drift_during_staging_never_overwrites_local_edits(self):
+        read = sync.read_file
+        for changed in (self.source / GUIDE, self.target):
+            with self.subTest(upstream=changed != self.target):
+                self.target.write_bytes(self.original)
+                code, preview = self.invoke()
+                self.assertEqual(code, 1)
+                token = preview.split("--apply-weights ")[1].strip()
+                replacement = json.dumps({"private": PRIVATE}).encode()
+
+                def edit_during_staging(path):
+                    value = read(path)
+                    if path.parent == self.target.parent and path not in self.names:
+                        changed.write_bytes(replacement)
+                    return value
+
+                with patch.object(sync, "read_file", side_effect=edit_during_staging):
+                    code, _ = self.invoke("--apply-weights", token)
+                self.assertEqual(code, 2)
+                self.assertEqual(changed.read_bytes(), replacement)
+                if changed != self.target:
+                    self.assertEqual(self.target.read_bytes(), self.original)
+                self.assertEqual(set(self.target.parent.iterdir()), self.names)
+
+    def test_different_approved_sources_cannot_publish_against_the_same_base(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        first, candidate, _ = sync.scan(self.source, self.public)
+        second, other, _ = sync.scan(self.other, self.public)
+        ready, finish = Event(), Event()
+        replace = sync.os.replace
+
+        def hold_first(temp, target):
+            if not ready.is_set():
+                ready.set()
+                self.assertTrue(finish.wait(10))
+            replace(temp, target)
+
+        with patch.object(sync.os, "replace", side_effect=hold_first), ThreadPoolExecutor(1) as worker:
+            pending = worker.submit(sync.apply_weights, self.source, self.public, candidate, first)
+            try:
+                self.assertTrue(ready.wait(10))
+                self.assertEqual(sync.scan(self.source, self.public)[0], first)
+                self.assertEqual(self.target.read_bytes(), self.original)
+                with self.assertRaises((ValueError, OSError, sync.InvalidEntry)):
+                    sync.apply_weights(self.other, self.public, other, second)
+            finally:
+                finish.set()
+            pending.result(timeout=10)
+        self.assertEqual(self.target.read_bytes(), candidate)
+        self.assertIsNone(sync.scan(self.source, self.public)[1])
+        self.assertEqual(set(self.target.parent.iterdir()), self.names)
+
+    def test_bad_policy_shape_does_not_echo_untrusted_keys(self):
+        self.target.write_text(json.dumps({"composite": [{"key": PRIVATE, "weights": {"x": 1}}]}),
+                               encoding="utf-8")
+        code, output = self.invoke("--snapshot")
+        self.assertEqual(code, 2)
+        self.assertIn(sync.POLICY, output)
+
+    def test_existing_writer_lock_is_not_removed_on_failure(self):
+        _, preview = self.invoke()
+        token = preview.split("--apply-weights ")[1].strip()
+        lock = self.target.with_name(".sync-public-rules.lock")
+        lock.mkdir()
+        code, output = self.invoke("--apply-weights", token)
+        self.assertEqual(code, 2)
+        self.assertIn("locked", output)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(self.target.read_bytes(), self.original)
+
+    def test_forged_candidate_does_not_reach_staging(self):
+        pairs, _, _ = sync.scan(self.source, self.public)
+        with patch.object(sync, "NamedTemporaryFile", wraps=sync.NamedTemporaryFile) as stage:
+            with self.assertRaises((ValueError, sync.InvalidEntry)):
+                sync.apply_weights(self.source, self.public, PRIVATE.encode(), pairs)
+            stage.assert_not_called()
+        self.assertEqual(self.target.read_bytes(), self.original)
+
+
 if __name__ == "__main__":
     unittest.main()

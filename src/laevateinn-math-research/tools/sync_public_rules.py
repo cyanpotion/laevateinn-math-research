@@ -34,7 +34,7 @@ FILES = (
     "docs/research/ZENODO_RELEASE_GUIDE.md",
 )
 MAX_BYTES = 2 * 1024 * 1024
-INVALID = (OSError, ValueError, ArithmeticError, RecursionError)
+INVALID = (OSError, ValueError, ArithmeticError, RecursionError, LookupError, TypeError, ImportError, SyntaxError)
 
 
 class InvalidEntry(Exception):
@@ -56,15 +56,22 @@ def checked_path(path, *, directory=False):
                 raise ValueError()
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError()
-    return path.resolve(strict=True)
+    if path.resolve(strict=True) != path:
+        raise ValueError()
+    return path
 
 
 def read_file(path):
     path = checked_path(path)
     with path.open("rb") as stream:
-        if not os.path.samestat(path.lstat(), os.fstat(stream.fileno())):
+        before = os.fstat(stream.fileno())
+        if not os.path.samestat(path.lstat(), before) or before.st_nlink != 1:
             raise ValueError()
         data = stream.read(MAX_BYTES + 1)
+        after = checked_path(path).lstat()
+        if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+                or before.st_size != after.st_size or len(data) != before.st_size):
+            raise ValueError()
     if not data or len(data) > MAX_BYTES:
         raise ValueError()
     return data
@@ -109,6 +116,8 @@ def weight_update(upstream, public):
         key = metric["key"]
         for name, before in metric["weights"].items():
             after = source_weights[key][name]
+            if type(before) not in (int, float) or type(after) not in (int, float):
+                raise ValueError()
             if before != after:
                 changes.append(f"{key}.{name}  {before} -> {after}")
                 metric["weights"][name] = after
@@ -117,6 +126,18 @@ def weight_update(upstream, public):
     result = (json.dumps(candidate, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
     read_policy(result)
     return result, changes
+
+
+def verify(source, public, pairs):
+    # Verify a complete second pass before producing a baseline or replacing a policy.
+    # Check the destination last, after the other dependencies and the staged payload.
+    for name in sorted(FILES, key=lambda entry: entry == POLICY):
+        try:
+            for root, expected in zip((source, public), pairs[name]):
+                if sha256(read_file(root / name)).hexdigest() != expected:
+                    raise ValueError()
+        except INVALID:
+            raise InvalidEntry(name) from None
 
 
 def scan(source, public):
@@ -130,6 +151,7 @@ def scan(source, public):
                 candidate, changes = weight_update(upstream, bundled)
         except INVALID:
             raise InvalidEntry(name) from None
+    verify(source, public, pairs)
     return pairs, candidate, changes
 
 
@@ -162,16 +184,29 @@ def report(pairs, baseline):
 
 def apply_weights(source, public, candidate, pairs):
     target = checked_path(public / POLICY)
-    staged = NamedTemporaryFile(dir=target.parent, delete=False)
-    temp = Path(staged.name)
+    # All writers for this public checkout compete for the same exclusive directory.
+    # Readers need no lock: they see an old or new complete file and verify their scan.
+    lock = target.with_name(".sync-public-rules.lock")
+    lock.mkdir(mode=0o700)
     try:
-        with staged:
-            staged.write(candidate)
-        if scan(source, public)[0] != pairs or read_file(temp) != candidate:
+        current, reviewed, _ = scan(source, public)
+        if current != pairs or reviewed is None or reviewed != candidate:
             raise ValueError()
-        os.replace(temp, target)
+        staged = NamedTemporaryFile(dir=target.parent, delete=False)
+        temp = Path(staged.name)
+        try:
+            with staged:
+                staged.write(reviewed)
+                staged.flush()
+                os.fsync(staged.fileno())
+            if read_file(temp) != reviewed:
+                raise ValueError()
+            verify(source, public, current)
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
     finally:
-        temp.unlink(missing_ok=True)
+        lock.rmdir()
 
 
 def main(argv=None):
@@ -208,6 +243,10 @@ def main(argv=None):
             print("Updated public weights only. Recheck remaining differences.")
             return 0
         return int(changed)
+    except FileExistsError:
+        print("Public checkout is locked. Retry after the current sync finishes. "
+              "If interrupted, check .sync-public-rules.lock before retrying.", file=sys.stderr)
+        return 2
     except InvalidEntry as error:
         print(f"Missing, unsafe or invalid file: {error}", file=sys.stderr)
         return 2
