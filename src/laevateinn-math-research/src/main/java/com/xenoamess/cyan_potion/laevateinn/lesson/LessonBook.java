@@ -1,0 +1,259 @@
+package com.xenoamess.cyan_potion.laevateinn.lesson;
+
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
+import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
+import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/**
+ * Step 7's shared, local Markdown library. Saving and selecting are explicit operations.
+ * Neither operation adds text to a prompt or contacts a service.
+ */
+public final class LessonBook {
+    private static final String DIRECTORY = "paper_lessons_learned";
+    private static final String INDEX = "README.md";
+    private static final String CHECKLIST = "paper_checklist.md";
+    private static final String HEADER = "# 研究经验\n";
+    private static final int LIMIT = 8 * 1024 * 1024;
+    private static final Pattern RESERVED = Pattern.compile(
+            "(?i)README|paper_checklist|AGENTS|MEMORY|AUTHOR_PROFILE|acknowledgments|CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]");
+    private static final Pattern MARKER = Pattern.compile(
+            "<!-- lesson-v1 (v[1-9][0-9]*-[a-f0-9]{64}) ([a-f0-9,]+) [a-f0-9]{64} -->");
+    private final Path gameHome;
+
+    /** The game installation directory is independent of the active paper collection. */
+    public LessonBook(Path gameHome) {
+        this.gameHome = gameHome.toAbsolutePath().normalize();
+    }
+
+    /**
+     * Freeze the current registered source for a step-7 dispatch. A missing PDF is allowed.
+     * The editable source must still match the verified archive.
+     */
+    public static String revision(PaperStore papers, String paperId) throws IOException {
+        validateId(paperId);
+        int edition = papers.open(paperId).versions().size();
+        require(edition > 0, "请先保存可核对的稿件版本");
+        String archived = papers.readVersion(paperId, edition);
+        require(!archived.isBlank() && archived.equals(papers.readDraft(paperId)), "当前稿件与存档不一致");
+        return "v" + edition + "-" + digest(paperId + "\n" + archived);
+    }
+
+    /**
+     * Save an explicitly reviewed lesson for a pending step-7 request. Receipts are issued
+     * only after all three files and the source revision have been rechecked. Retrying a
+     * partial write with the same request repairs missing index or checklist entries.
+     */
+    public List<Receipt> save(PaperStore papers, ResearchRun run, Lesson lesson) throws IOException {
+        Objects.requireNonNull(lesson);
+        require(run.step() == 7 && run.status() == ResearchRun.Status.PENDING
+                && run.pending().instructionCount() == run.instructions().size(), "需要当前第 7 步的有效请求");
+        String id = run.id();
+        String version = run.pending().revision();
+        require(version.equals(revision(papers, id)), "论文版本已变化，请重新整理");
+        String request = digest(run.pending().id());
+        Files.createDirectories(gameHome);
+        Path root = directory(true);
+        try (var channel = FileChannel.open(root.resolve(".writer.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+             var lock = channel.tryLock()) {
+            require(lock != null, "经验库正在更新，请稍后重试");
+            Path article = root.resolve(id + ".md");
+            Path index = root.resolve(INDEX);
+            Path checklist = root.resolve(CHECKLIST);
+            String previous = read(article);
+            String previousIndex = read(index);
+            String previousList = read(checklist);
+            var entries = parse(id, previous);
+            merge(entries, version, request, lesson);
+            String updated = render(id, entries);
+            String links = append(previousIndex, "# 研究经验索引", link(id));
+            String checks = previousList;
+            for (Entry entry : entries) {
+                checks = append(checks, "# 下一篇论文检查表", check(entry.lesson()));
+            }
+            require(version.equals(revision(papers, id)), "论文版本已变化，请重新整理");
+            replace(article, previous, updated);
+            replace(index, previousIndex, links);
+            replace(checklist, previousList, checks);
+            require(updated.equals(read(article)) && links.equals(read(index)) && checks.equals(read(checklist))
+                    && version.equals(revision(papers, id)), "经验或稿件已变更，请重新核对");
+            return List.of(receipt(Check.LESSON, version, article), receipt(Check.INDEX, version, index),
+                    receipt(Check.CHECKLIST, version, checklist));
+        } catch (OverlappingFileLockException busy) {
+            throw new IOException("经验库正在更新，请稍后重试");
+        }
+    }
+
+    /**
+     * Load only the requested paper entries, with no filenames, request IDs or manuscripts
+     * in the returned lessons. Empty selection does no I/O. No directory or lock is created.
+     */
+    public List<Lesson> select(Collection<String> paperIds) throws IOException {
+        if (paperIds.isEmpty()) return List.of();
+        for (String id : paperIds) validateId(id);
+        Path root = directory(false);
+        String index = read(root.resolve(INDEX));
+        String checklist = read(root.resolve(CHECKLIST));
+        var selected = new LinkedHashSet<Lesson>();
+        for (String id : new LinkedHashSet<>(paperIds)) {
+            var entries = parse(id, read(root.resolve(id + ".md")));
+            require(!entries.isEmpty() && index.lines().anyMatch(link(id)::equals), "所选经验或索引缺失");
+            for (Entry entry : entries) {
+                require(checklist.lines().anyMatch(check(entry.lesson())::equals), "经验检查表尚未写入");
+                selected.add(entry.lesson());
+            }
+        }
+        return List.copyOf(selected);
+    }
+
+    private static Receipt receipt(Check check, String version, Path file) {
+        return new Receipt(check, version, "lesson-book", DIRECTORY + "/" + file.getFileName());
+    }
+
+    private static String link(String id) {
+        return "- [" + id + "](" + id + ".md)";
+    }
+
+    private static String check(Lesson lesson) {
+        return "- [ ] " + lesson.scope() + " · " + lesson.nextCheck();
+    }
+
+    private static String append(String current, String header, String line) {
+        if (current.lines().anyMatch(line::equals)) return current;
+        if (current.isEmpty()) current = header + "\n\n";
+        return current + (current.endsWith("\n") ? "" : "\n") + line + "\n";
+    }
+
+    private record Entry(String revision, List<String> requests, Lesson lesson) {
+        String block(String id) {
+            String keys = String.join(",", requests);
+            String body = String.join("\n", lesson.lines());
+            String hash = digest(id + "\n" + revision + "\n" + keys + "\n" + body);
+            return "## 第 " + revision.substring(1, revision.indexOf('-')) + " 版\n"
+                    + "<!-- lesson-v1 " + revision + " " + keys + " " + hash + " -->\n" + body + "\n";
+        }
+    }
+
+    private static void merge(List<Entry> entries, String revision, String request, Lesson lesson) throws IOException {
+        int match = -1;
+        for (int i = 0; i < entries.size(); i++) {
+            Entry entry = entries.get(i);
+            boolean same = entry.revision().equals(revision) && entry.lesson().equals(lesson);
+            if (entry.requests().contains(request)) {
+                require(same, "请求已关联另一版本或经验");
+                return;
+            }
+            if (same) match = i;
+        }
+        if (match < 0) {
+            entries.add(new Entry(revision, List.of(request), lesson));
+        } else {
+            var requests = new ArrayList<>(entries.get(match).requests());
+            requests.add(request);
+            entries.set(match, new Entry(revision, requests, lesson));
+        }
+    }
+
+    private static String render(String id, List<Entry> entries) {
+        var out = new StringBuilder(HEADER);
+        for (Entry entry : entries) out.append('\n').append(entry.block(id));
+        return out.toString();
+    }
+
+    private static List<Entry> parse(String id, String content) throws IOException {
+        var entries = new ArrayList<Entry>();
+        if (content.isEmpty()) return entries;
+        String error = "经验已在外部更改或格式无法识别，请先核对";
+        var requests = new HashSet<String>();
+        var lines = content.lines().toList();
+        require(lines.size() >= 9 && (lines.size() - 1) % 8 == 0, error);
+        for (int i = 1; i < lines.size(); i += 8) {
+            var marker = MARKER.matcher(lines.get(i + 2));
+            require(marker.matches(), error);
+            List<String> keys = List.of(marker.group(2).split(",", -1));
+            for (String key : keys) require(key.length() == 64 && requests.add(key), error);
+            try {
+                entries.add(new Entry(marker.group(1), keys, Lesson.parse(lines.subList(i + 3, i + 8))));
+            } catch (IllegalArgumentException invalid) {
+                throw new IOException(error);
+            }
+        }
+        require(content.equals(render(id, entries)), error);
+        return entries;
+    }
+
+    private Path directory(boolean create) throws IOException {
+        Path root = gameHome.toRealPath().resolve(DIRECTORY);
+        if (create && Files.notExists(root, NOFOLLOW_LINKS)) Files.createDirectories(root);
+        var attrs = Files.readAttributes(root, BasicFileAttributes.class, NOFOLLOW_LINKS);
+        require(attrs.isDirectory() && !attrs.isOther() && root.toRealPath().equals(root), "经验目录不可用");
+        return root;
+    }
+
+    private static void validateId(String id) throws IOException {
+        require(id != null && id.matches("[a-zA-Z0-9_-]{1,96}") && !RESERVED.matcher(id).matches(),
+                "论文编号无效或与经验库保留文件冲突");
+    }
+
+    private static String read(Path path) throws IOException {
+        if (Files.notExists(path, NOFOLLOW_LINKS)) return "";
+        require(Files.isRegularFile(path, NOFOLLOW_LINKS) && path.toRealPath().equals(path)
+                && Files.size(path) <= LIMIT, "经验文件不安全或过大");
+        try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
+            byte[] data = input.readNBytes(LIMIT + 1);
+            require(data.length <= LIMIT, "经验文件过大");
+            return UTF_8.newDecoder().decode(ByteBuffer.wrap(data)).toString();
+        }
+    }
+
+    private static void replace(Path target, String expected, String updated) throws IOException {
+        if (expected.equals(updated)) return;
+        byte[] bytes = updated.getBytes(UTF_8);
+        require(bytes.length <= LIMIT, "经验文件过大");
+        Path temp = Files.createTempFile(target.getParent(), ".lesson-", ".tmp");
+        try {
+            Files.write(temp, bytes);
+            require(read(target).equals(expected), "经验已被其他写入者更新，请重读");
+            Files.move(temp, target, ATOMIC_MOVE, REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    private static String digest(String value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8)));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    private static void require(boolean condition, String message) throws IOException {
+        if (!condition) throw new IOException(message);
+    }
+}
