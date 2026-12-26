@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -21,6 +22,8 @@ import java.util.regex.Pattern;
  */
 public final class ReferenceAudit {
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
+
+    private static final Pattern ISSUE_ID = Pattern.compile("[RC][0-9]{1,9}(?:#[0-9]{1,9})?");
 
     private ReferenceAudit() { }
 
@@ -69,8 +72,8 @@ public final class ReferenceAudit {
 
     /** SHA-256 of a retained local evidence record and the exact location within that record. */
     public record Finding(Verdict verdict, String evidenceSha256, String locator) {
-        private boolean documented() {
-            return verdict != null && digest(evidenceSha256) && present(locator);
+        private boolean documented(Set<String> summaries) {
+            return verdict != null && digest(evidenceSha256) && !summaries.contains(evidenceSha256) && present(locator);
         }
     }
 
@@ -123,13 +126,26 @@ public final class ReferenceAudit {
 
         /** Display a percentage without rounding partial coverage to 100%. */
         public String summary() {
-            if (!denominatorKnown) return "待核定";
+            if (!denominatorKnown) {
+                // A partial inventory can already identify broken links. Never quote manuscript keys.
+                if (failed.isEmpty() || !failed.stream().allMatch(id -> ISSUE_ID.matcher(id).matches())) {
+                    return "待核定";
+                }
+                var shown = failed.stream().sorted(Comparator.comparingInt(String::length)
+                        .thenComparing(Comparator.naturalOrder())).limit(6).toList();
+                return "待核定，已知缺项 " + String.join("、", shown)
+                        + (failed.size() > shown.size() ? " 等 " + failed.size() + " 项" : "");
+            }
             if (counted == 0) return complete() ? "不适用（0/0） " + basis : "0/0 缺少依据";
             return passed + "/" + counted + "（" + 100L * passed / counted + "%）";
         }
     }
 
-    /** Gaps and receipts are ready to attach to a separately assessed main-task reply. */
+    /**
+     * Gaps and receipts are ready to attach to a separately assessed main-task reply.
+     * Open faults list confirmed IDs, even if other disputes in that category are pending.
+     * A missing category is unknown. Only an explicitly empty category is clear.
+     */
     public record Result(Verdict verdict, Map<Metric, Rate> rates, Map<Fault, Set<String>> openFaults,
                          List<String> gaps, List<Receipt> receipts) {
         public Result {
@@ -173,8 +189,20 @@ public final class ReferenceAudit {
                 broken.add(r.id);
             }
         }
-        boolean first = accepts(initial, freeze, cells, "初核", gaps);
-        boolean second = accepts(blind, freeze, cells, "盲核", gaps);
+        // A placeholder counts as an R, but a citation cannot locate an actual entry there.
+        // Keep each affected C pending separately from the single failed bibliography row.
+        var unlinked = new HashSet<String>();
+        for (Citation c : inventory.citations) {
+            if (broken.contains(c.reference)) unlinked.add(c.id);
+        }
+        // A table, inventory or comparison is an audit output, not a source for its own decisions.
+        var summaries = new HashSet<String>();
+        summaries.add(freeze.manifestSha256);
+        if (initial != null) summaries.add(initial.tableSha256);
+        if (blind != null) summaries.add(blind.tableSha256);
+        if (comparison != null) summaries.add(comparison.recordSha256);
+        boolean first = accepts(initial, freeze, cells, summaries, "初核", gaps);
+        boolean second = accepts(blind, freeze, cells, summaries, "盲核", gaps);
         boolean independent = first && second && blind.blindReadOnly
                 && !initial.session.equals(blind.session) && !initial.tableSha256.equals(blind.tableSha256)
                 && !blind.started.isBefore(initial.submitted);
@@ -182,13 +210,16 @@ public final class ReferenceAudit {
         boolean aligned = independent && comparison != null && freeze.equals(comparison.freeze)
                 && initial.tableSha256.equals(comparison.initialSha256)
                 && blind.tableSha256.equals(comparison.blindSha256)
-                && present(comparison.session) && digest(comparison.recordSha256)
+                && sessionId(comparison.session) && digest(comparison.recordSha256)
+                && !comparison.recordSha256.equals(initial.tableSha256)
+                && !comparison.recordSha256.equals(blind.tableSha256)
+                && !comparison.recordSha256.equals(freeze.manifestSha256)
                 && comparison.completed != null && !comparison.completed.isBefore(blind.submitted);
         if (!aligned) gaps.add("缺少与本轮两份核验表对应的裁定记录");
-        if (known && first && complete(initial, cells)) {
+        if (known && first && complete(initial, cells, summaries)) {
             receipts.add(receipt(Check.INITIAL, freeze, initial.session, initial.tableSha256));
         }
-        if (known && independent && complete(blind, cells)) {
+        if (known && independent && complete(blind, cells, summaries)) {
             receipts.add(receipt(Check.BLIND, freeze, blind.session, blind.tableSha256));
         }
 
@@ -203,7 +234,7 @@ public final class ReferenceAudit {
                 Finding a = first ? initial.findings.get(cell) : null;
                 Finding b = independent ? blind.findings.get(cell) : null;
                 Verdict outcome = Verdict.PENDING;
-                if (a != null && b != null && a.documented() && b.documented()) {
+                if (a != null && b != null && a.documented(summaries) && b.documented(summaries)) {
                     if (a.verdict == b.verdict) outcome = a.verdict;
                     else if (a.verdict == Verdict.PENDING || b.verdict == Verdict.PENDING) {
                         // A ruling on a disagreement cannot substitute for a missing independent source check.
@@ -211,14 +242,17 @@ public final class ReferenceAudit {
                     } else {
                         disputes.add(cell);
                         Finding ruling = aligned ? comparison.rulings.get(cell) : null;
-                        if (ruling != null && ruling.documented()) outcome = ruling.verdict;
+                        if (ruling != null && ruling.documented(summaries)) outcome = ruling.verdict;
                         else gaps.add(cell.subject + " · " + metric + " 缺少原文裁定");
                     }
-                } else if ((a != null && a.documented() && a.verdict == Verdict.FAIL)
-                        || (b != null && b.documented() && b.verdict == Verdict.FAIL)) {
+                } else if ((a != null && a.documented(summaries) && a.verdict == Verdict.FAIL)
+                        || (b != null && b.documented(summaries) && b.verdict == Verdict.FAIL)) {
                     outcome = Verdict.FAIL;
                 }
-                if (metric == Metric.CORRESPONDENCE && broken.contains(cell.subject)) outcome = Verdict.FAIL;
+                if (metric == Metric.CORRESPONDENCE) {
+                    if (broken.contains(cell.subject)) outcome = Verdict.FAIL;
+                    else if (outcome == Verdict.PASS && unlinked.contains(cell.subject)) outcome = Verdict.PENDING;
+                }
                 switch (outcome) {
                     case PASS -> passed++;
                     case FAIL -> errors.add(cell.subject);
@@ -234,10 +268,12 @@ public final class ReferenceAudit {
             if (rate.counted > 0 && inventory.notApplicable.containsKey(metric)) gaps.add(metric + " 错列为不适用");
             failed |= !errors.isEmpty();
         }
+        if (independent) {
+            failed |= checkIssues(inventory, initial, blind, aligned ? comparison : null, summaries, faults, gaps);
+        }
         if (aligned) {
             if (!disputes.equals(comparison.rulings.keySet())) gaps.add("裁定范围与两表分歧不符");
             for (String item : comparison.pending) gaps.add("裁定待核 · " + item);
-            failed |= checkIssues(inventory, initial, blind, comparison, faults, gaps);
             if (gaps.isEmpty()) {
                 for (Check check : List.of(Check.ALIGNED, Check.METRICS, Check.ZERO_ERRORS)) {
                     receipts.add(receipt(check, freeze, comparison.session, comparison.recordSha256));
@@ -291,13 +327,16 @@ public final class ReferenceAudit {
         return cells;
     }
 
-    private static boolean complete(Table table, Set<Cell> cells) {
-        return table.findings.keySet().equals(cells) && table.findings.values().stream().allMatch(Finding::documented)
+    private static boolean complete(Table table, Set<Cell> cells, Set<String> summaries) {
+        return table.pending.isEmpty() && table.findings.keySet().equals(cells)
+                && table.findings.values().stream().allMatch(f -> f.verdict != Verdict.PENDING && f.documented(summaries))
                 && table.faults.size() == Fault.values().length;
     }
 
-    private static boolean accepts(Table table, Freeze freeze, Set<Cell> cells, String stage, Set<String> gaps) {
-        if (table == null || !freeze.equals(table.freeze) || !present(table.session) || !digest(table.tableSha256)
+    private static boolean accepts(Table table, Freeze freeze, Set<Cell> cells, Set<String> summaries,
+                                   String stage, Set<String> gaps) {
+        if (table == null || !freeze.equals(table.freeze) || !sessionId(table.session) || !digest(table.tableSha256)
+                || table.tableSha256.equals(freeze.manifestSha256)
                 || table.started == null || table.submitted == null || table.submitted.isBefore(table.started)) {
             gaps.add(stage + " · 缺少同一冻结版本和轮次的有效核验表");
             return false;
@@ -308,7 +347,7 @@ public final class ReferenceAudit {
         }
         for (Cell cell : cells) {
             Finding finding = table.findings.get(cell);
-            if (finding == null || !finding.documented()) gaps.add(stage + " · 缺少逐项证据 " + cell);
+            if (finding == null || !finding.documented(summaries)) gaps.add(stage + " · 缺少逐项证据 " + cell);
         }
         for (Fault fault : Fault.values()) {
             if (!table.faults.containsKey(fault)) gaps.add(stage + " · 问题数未查清 " + fault);
@@ -317,7 +356,7 @@ public final class ReferenceAudit {
     }
 
     private static boolean checkIssues(Inventory inventory, Table initial, Table blind, Comparison comparison,
-                                       Map<Fault, Set<String>> faults, Set<String> gaps) {
+                                       Set<String> summaries, Map<Fault, Set<String>> faults, Set<String> gaps) {
         boolean failed = false;
         var required = new HashSet<>(inventory.priorIssues);
         for (Fault kind : Fault.values()) {
@@ -331,20 +370,27 @@ public final class ReferenceAudit {
                 gaps.add(kind + " · 双方确认仍未修正 " + confirmed);
                 failed = true;
             }
+            if (comparison == null) {
+                // Two independently confirmed errors remain failures even before reconciliation.
+                if (!confirmed.isEmpty()) faults.put(kind, confirmed);
+                continue;
+            }
             disputed.removeAll(confirmed);
             required.addAll(disputed);
             boolean known = initial.faults.containsKey(kind) && blind.faults.containsKey(kind);
             for (String id : disputed) {
                 Finding finding = comparison.issueRechecks.get(id);
-                if (finding == null || !finding.documented() || finding.verdict == Verdict.PENDING) known = false;
+                if (finding == null || !finding.documented(summaries) || finding.verdict == Verdict.PENDING) known = false;
                 else if (finding.verdict == Verdict.FAIL) confirmed.add(id);
             }
-            if (known) faults.put(kind, confirmed);
+            // Partial arbitration must retain both agreed errors and already rejected challenges.
+            if (known || !confirmed.isEmpty()) faults.put(kind, confirmed);
         }
+        if (comparison == null) return failed;
         if (!required.equals(comparison.issueRechecks.keySet())) gaps.add("旧问题与本轮分歧未逐项对应复查");
         for (String id : required) {
             Finding finding = comparison.issueRechecks.get(id);
-            if (!present(id) || finding == null || !finding.documented() || finding.verdict == Verdict.PENDING) {
+            if (!present(id) || finding == null || !finding.documented(summaries) || finding.verdict == Verdict.PENDING) {
                 gaps.add("问题 " + id + " · 缺少本版复查证据");
             } else if (finding.verdict == Verdict.FAIL) {
                 gaps.add("问题 " + id + " · 仍未解决");
@@ -358,11 +404,18 @@ public final class ReferenceAudit {
         return new Receipt(check, freeze.revision, session, "sha256:" + sha256);
     }
 
+    private static boolean sessionId(String value) {
+        return present(value) && value.equals(value.strip()) && !Character.isSpaceChar(value.codePointAt(0))
+                && !Character.isSpaceChar(value.codePointBefore(value.length()))
+                && value.codePoints().noneMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT);
+    }
+
     private static boolean digest(String value) {
         return value != null && SHA256.matcher(value).matches();
     }
 
     private static boolean present(String value) {
-        return value != null && !value.isBlank();
+        return value != null && value.codePoints().anyMatch(c -> !Character.isWhitespace(c)
+                && !Character.isSpaceChar(c) && !Character.isISOControl(c) && Character.getType(c) != Character.FORMAT);
     }
 }

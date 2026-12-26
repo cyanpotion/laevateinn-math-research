@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.references;
 
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
@@ -187,6 +188,84 @@ class ReferenceAuditTest {
         assertEquals(Set.of("C003"), result.rates().get(Metric.MATHEMATICS).pending());
     }
 
+    @Test void blindPendingOrSelfReferentialEvidenceCannotSignOffOnCoverage() {
+        for (var finding : List.of(new Finding(Verdict.PENDING, GOOD.evidenceSha256(), "原文暂时不可见"),
+                new Finding(Verdict.PASS, initial.tableSha256(), "见初核表"),
+                new Finding(Verdict.PASS, GOOD.evidenceSha256(), "\u00a0\u200b"),
+                new Finding(Verdict.PASS, blind.tableSha256(), "见本表"),
+                new Finding(Verdict.PASS, CURRENT.manifestSha256(), "见清单"))) {
+            var partial = findings();
+            partial.put(MATH, finding);
+            var result = verify(inventory, initial, sheet(true, partial), comparison, LOCAL);
+            assertFalse(result.passed());
+            assertTrue(result.receipts().stream().noneMatch(r -> r.check() == Check.BLIND));
+            assertEquals(Set.of("C003"), result.rates().get(Metric.MATHEMATICS).pending());
+        }
+    }
+
+    @Test void neitherSealedTableNorTheComparisonItselfCanSupplySourceArbitration() {
+        var mismatch = findings();
+        mismatch.put(MATH, BAD);
+        var rejection = sheet(true, mismatch);
+        for (String hash : List.of(initial.tableSha256(), blind.tableSha256(), comparison.recordSha256())) {
+            var circular = new Finding(Verdict.PASS, hash, "核验结论");
+            var result = verify(inventory, initial, rejection, compare(Map.of(MATH, circular), Map.of()), LOCAL);
+            assertFalse(result.passed());
+            assertTrue(result.receipts().stream().noneMatch(r -> r.check() == Check.ALIGNED));
+            var prior = new Inventory(CURRENT, true, inventory.references(), inventory.citations(), Map.of(), Set.of("P1"));
+            assertFalse(verify(prior, initial, blind, compare(Map.of(), Map.of("P1", circular)), LOCAL).passed());
+        }
+    }
+
+    @Test void whitespaceAliasesAndReusedComparisonHashesDoNotProveIndependence() {
+        for (String suffix : List.of(" ", "\u00a0", "\u200b")) {
+            var alias = new Table(CURRENT, initial.session() + suffix, blind.tableSha256(), blind.started(),
+                    blind.submitted(), true, findings(), ZERO, List.of());
+            assertFalse(verify(inventory, initial, alias, comparison, LOCAL).passed());
+        }
+        var reused = new Comparison(CURRENT, "checker", blind.tableSha256(), NOW.plusSeconds(60),
+                initial.tableSha256(), blind.tableSha256(), Map.of(), Map.of(), List.of());
+        assertFalse(verify(inventory, initial, blind, reused, LOCAL).passed());
+    }
+
+    @Test void confirmedFaultsRemainFailuresWhenComparisonIsMissing() {
+        var faults = new HashMap<>(ZERO);
+        faults.put(Fault.SUBSTANTIVE_ERROR, Set.of("P2"));
+        var a = new Table(CURRENT, initial.session(), initial.tableSha256(), initial.started(), initial.submitted(),
+                false, findings(), faults, List.of());
+        var b = new Table(CURRENT, blind.session(), blind.tableSha256(), blind.started(), blind.submitted(),
+                true, findings(), faults, List.of());
+        var result = verify(inventory, a, b, null, LOCAL);
+        assertEquals(Verdict.FAIL, result.verdict());
+        assertEquals(Set.of("P2"), result.openFaults().get(Fault.SUBSTANTIVE_ERROR));
+        assertFalse(result.openFaults().containsKey(Fault.UNDISCLOSED_SECONDARY));
+    }
+
+    @Test void partialArbitrationCannotHideConfirmedOrRecheckedErrorsFromTheNextRound() {
+        var first = new HashMap<>(ZERO);
+        first.put(Fault.SUBSTANTIVE_ERROR, Set.of("P1"));
+        var second = new HashMap<>(ZERO);
+        second.put(Fault.SUBSTANTIVE_ERROR, Set.of("P1", "P2", "P3"));
+        var a = new Table(CURRENT, initial.session(), initial.tableSha256(), initial.started(), initial.submitted(),
+                false, findings(), first, List.of());
+        var b = new Table(CURRENT, blind.session(), blind.tableSha256(), blind.started(), blind.submitted(),
+                true, findings(), second, List.of());
+        var pending = new Finding(Verdict.PENDING, GOOD.evidenceSha256(), "waiting for erratum");
+        var partial = compare(Map.of(), Map.of("P2", BAD, "P3", pending));
+        var result = verify(inventory, a, b, partial, LOCAL);
+        assertEquals(Verdict.FAIL, result.verdict());
+        assertEquals(Set.of("P1", "P2"), result.openFaults().get(Fault.SUBSTANTIVE_ERROR));
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("P3")));
+        assertTrue(result.receipts().stream().noneMatch(receipt -> receipt.check() == Check.ZERO_ERRORS));
+
+        var report = new StepReport(CURRENT.revision(), "全部完成", StepReport.Meaning.COMPLETE,
+                "全部完成", result.gaps(), result.receipts());
+        var run = ResearchRun.start(CURRENT.paperId(), 6).dispatch(CURRENT.revision(), "rules");
+        var next = run.finish(run.pending().id(), report);
+        assertEquals(6, next.step());
+        assertEquals(1, next.used());
+    }
+
     @Test void auxiliaryReceiptsRequireSameRevisionExactlyOnce() {
         var invalid = new java.util.ArrayList<>(LOCAL);
         invalid.add(LOCAL.getFirst());
@@ -215,5 +294,21 @@ class ReferenceAuditTest {
         assertEquals(Verdict.FAIL, result.verdict());
         assertEquals(5, result.rates().get(Metric.CORRESPONDENCE).counted());
         assertEquals(Set.of("R001"), result.rates().get(Metric.CORRESPONDENCE).failed());
+        assertEquals(Set.of("C001"), result.rates().get(Metric.CORRESPONDENCE).pending());
+        assertEquals(3, result.rates().get(Metric.CORRESPONDENCE).passed());
+    }
+
+    @Test void draftPreviewShowsOnlyBoundedIssueIdsBeforeDenominatorsAreKnown() {
+        var draft = new Inventory(CURRENT, false,
+                java.util.stream.IntStream.rangeClosed(1, 12).mapToObj(n ->
+                        new Reference("R" + n, false, List.of(), "")).toList(),
+                List.of(), Map.of(), Set.of());
+        var rate = verify(draft, null, null, null, List.of()).rates().get(Metric.CORRESPONDENCE);
+        assertEquals(12, rate.failed().size());
+        assertTrue(rate.summary().startsWith("待核定"));
+        assertTrue(rate.summary().contains("R1、R2、R3"));
+        assertTrue(rate.summary().contains("12 项"));
+        assertFalse(rate.summary().contains("R12") || rate.summary().contains("%"));
+        assertEquals("待核定", new Rate(0, 1, false, "", Set.of("private"), Set.of()).summary());
     }
 }
