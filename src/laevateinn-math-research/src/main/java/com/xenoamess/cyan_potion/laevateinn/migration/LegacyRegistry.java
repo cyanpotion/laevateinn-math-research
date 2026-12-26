@@ -2,7 +2,9 @@ package com.xenoamess.cyan_potion.laevateinn.migration;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -18,6 +20,8 @@ final class LegacyRegistry {
     final Set<String> modules = new HashSet<>();
     final Set<String> ids = new HashSet<>();
     final Set<String> paths = new HashSet<>();
+    // Only explicit ID columns paired with an unambiguous local link can corroborate state.json.
+    final Map<String, String> listedIds = new HashMap<>();
     private final Set<Issue> issues;
     private final int cap;
 
@@ -57,13 +61,13 @@ final class LegacyRegistry {
         boolean idTable = false;
         for (String line : read(file).lines().toList()) {
             String row = line.strip();
-            boolean linked = false;
+            var directories = new HashSet<String>();
             var link = LINK.matcher(row);
             while (link.find()) {
                 String target = link.group(1);
                 if (target.startsWith("#")) continue;
-                linked = true;
-                path(target);
+                String directory = path(target);
+                if (directory != null) directories.add(directory);
             }
             if (!row.startsWith("|")) {
                 idTable = false;
@@ -76,13 +80,21 @@ final class LegacyRegistry {
                 idTable = true;
                 continue;
             }
-            if (!idTable || linked || column.matches(":?-+:?")) continue;
-            if (column.contains("/")) path(column);
-            else add(ids, column);
+            if (!idTable || column.matches(":?-+:?")) continue;
+            if (column.startsWith("[") && column.contains("](")) {
+                if (directories.isEmpty()) continue;
+                column = column.substring(1, column.indexOf("](")).strip();
+            }
+            if (directories.isEmpty()) {
+                if (column.contains("/")) path(column);
+                else add(ids, column);
+            } else if (directories.size() == 1 && safe(column)) {
+                listedIds.merge(directories.iterator().next(), column, (a, b) -> a.equals(b) ? a : "");
+            }
         }
     }
 
-    private void path(String path) {
+    private String path(String path) {
         if (path.startsWith("<") && path.endsWith(">")) path = path.substring(1, path.length() - 1);
         if (path.startsWith("./")) path = path.substring(2);
         if (path.startsWith("papers/")) path = path.substring(7);
@@ -91,10 +103,11 @@ final class LegacyRegistry {
         for (String segment : segments) {
             if (!safe(segment)) {
                 issues.add(Issue.BAD_REFERENCE);
-                return;
+                return null;
             }
         }
         add(paths, segments[0]);
+        return paths.contains(segments[0]) ? segments[0] : null;
     }
 
     private void add(Set<String> target, String entry) {

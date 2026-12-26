@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.migration;
 
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -9,6 +11,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
@@ -18,6 +21,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 /** All reads stay on the explicitly selected local tree. Never consult Git or launch a process. */
 final class PreviewFiles {
     static final int MAX_METADATA = 1 << 20;
+    private static final int OVERLAP = 512;
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)\\\\(?:author|affil|thanks|address|email|institute)\\b|orcid|pdfauthor|"
@@ -77,7 +81,20 @@ final class PreviewFiles {
 
     record Snapshot(String prefix, String digest, boolean possibleIdentity) {}
 
+    // A Windows hard link is not a reparse point. Check the native link count before
+    // reading any content (including INDEX.md and .gitmodules) and again on completion.
+    private static Object singleLinkKey(Path path) throws IOException {
+        try {
+            return RecoveryFiles.fileKey(path);
+        } catch (java.nio.file.NoSuchFileException changed) {
+            throw new Rejected(Issue.FILE_CHANGED);
+        } catch (IOException unsafe) {
+            throw new Rejected(Issue.LINK_OR_SPECIAL);
+        }
+    }
+
     static Snapshot snapshot(Path path, BasicFileAttributes before, int maxPrefix) throws IOException {
+        Object key = singleLinkKey(path);
         MessageDigest digest;
         try {
             digest = MessageDigest.getInstance("SHA-256");
@@ -85,29 +102,44 @@ final class PreviewFiles {
             throw new AssertionError(missing);
         }
         byte[] prefix = new byte[(int) Math.min(before.size(), maxPrefix)];
+        String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
+        boolean scanText = !(name.endsWith(".pdf") || name.endsWith(".png")
+                || name.endsWith(".jpg") || name.endsWith(".jpeg"));
+        boolean sensitiveTail = false;
         try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             if (input.readNBytes(prefix, 0, prefix.length) != prefix.length) throw new Rejected(Issue.FILE_CHANGED);
             digest.update(prefix);
             long left = before.size() - prefix.length;
             if (left > 0) {
-                byte[] buffer = new byte[32 * 1024];
+                // Keep a short overlap so a declaration split across two reads is still visible.
+                byte[] buffer = new byte[OVERLAP + 32 * 1024];
+                int carry = scanText ? Math.min(prefix.length, OVERLAP) : 0;
+                System.arraycopy(prefix, prefix.length - carry, buffer, 0, carry);
                 while (left > 0) {
-                    int n = input.read(buffer, 0, (int) Math.min(left, buffer.length));
+                    int n = input.read(buffer, carry, (int) Math.min(left, buffer.length - carry));
                     if (n < 0) throw new Rejected(Issue.FILE_CHANGED);
-                    digest.update(buffer, 0, n);
+                    digest.update(buffer, carry, n);
                     left -= n;
+                    if (scanText && !sensitiveTail) {
+                        int end = carry + n;
+                        sensitiveTail = SENSITIVE.matcher(new String(buffer, 0, end, StandardCharsets.UTF_8)).find();
+                        carry = Math.min(end, OVERLAP);
+                        System.arraycopy(buffer, end - carry, buffer, 0, carry);
+                    }
                 }
             }
             if (input.read() != -1) throw new Rejected(Issue.FILE_CHANGED);
         }
         var after = inspect(path);
-        if (!Objects.equals(before.fileKey(), after.fileKey()) || before.size() != after.size()
+        if (!key.equals(singleLinkKey(path)) || !Objects.equals(before.fileKey(), after.fileKey())
+                || before.size() != after.size()
                 || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
             throw new Rejected(Issue.FILE_CHANGED);
         }
         String text = maxPrefix == MAX_METADATA
                 ? StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(prefix)).toString()
                 : new String(prefix, StandardCharsets.UTF_8);
-        return new Snapshot(text, HexFormat.of().formatHex(digest.digest()), SENSITIVE.matcher(text).find());
+        return new Snapshot(text, HexFormat.of().formatHex(digest.digest()),
+                sensitiveTail || SENSITIVE.matcher(text).find());
     }
 }

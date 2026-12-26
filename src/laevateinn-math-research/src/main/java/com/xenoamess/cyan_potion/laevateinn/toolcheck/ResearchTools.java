@@ -16,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.regex.Pattern;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -41,7 +42,8 @@ public final class ResearchTools {
         BIBER("Biber", "biber"),
         LEAN("Lean", "lean"),
         LAKE("Lake", "lake"),
-        COMPARATOR("Comparator", "comparator");
+        COMPARATOR("Comparator", "comparator"),
+        LEAN_EXPORT("leanexport", "leanexport");
 
         private final String label;
         private final List<String> names;
@@ -112,6 +114,10 @@ public final class ResearchTools {
         }
     }
 
+    private static void checkCancellation() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException("已取消本机工具检查。");
+    }
+
     /** Scan known local installation directories and actual Elan installations. */
     public static List<Finding> discover() {
         return discover(null, null, Map.of(), Map.of());
@@ -121,9 +127,11 @@ public final class ResearchTools {
      * Exclude the research collection. An optional managed bin directory and explicitly chosen
      * executable files are trusted settings supplied by the player. Paper paths never extend the
      * search roots. Missing or invalid preferences leave other alternatives visible.
+     * @throws CancellationException if interrupted before the complete inventory is available
      */
     public static List<Finding> discover(Path collection, Path managedBin,
                                          Map<Tool, Path> chosen, Map<Tool, Path> paper) {
+        checkCancellation();
         var excluded = new ArrayList<Path>();
         Path working = Path.of("").toAbsolutePath().normalize();
         if (working.getParent() != null) {
@@ -132,6 +140,7 @@ public final class ResearchTools {
         if (collection != null) {
             excluded.add(collection.toAbsolutePath().normalize());
         }
+        Path programs = null;
         var roots = new LinkedHashSet<Path>();
         var bins = new LinkedHashSet<Path>();
         if (WINDOWS) {
@@ -145,8 +154,9 @@ public final class ResearchTools {
             }
             Path apps = path(System.getenv("LOCALAPPDATA"));
             if (apps != null) {
+                programs = apps.resolve("Programs");
                 for (String product : List.of("Python", "MiKTeX", "Git")) {
-                    roots.add(apps.resolve("Programs").resolve(product));
+                    roots.add(programs.resolve(product));
                 }
             }
             Path windows = path(System.getenv("SystemRoot"));
@@ -161,20 +171,41 @@ public final class ResearchTools {
         // Windows may expose the spelling Path in the environment map.
         String searchPath = System.getenv("PATH");
         for (String value : (searchPath == null ? "" : searchPath).split(File.pathSeparator)) {
-            Path folder = path(value);
+            Path folder = searchDirectory(value);
             if (folder != null && roots.stream().anyMatch(folder::startsWith)) {
                 bins.add(folder);
             }
         }
         var plan = new Search(List.copyOf(roots), List.copyOf(bins), excluded, managedBin);
+        if (programs != null) plan = plan.withUserInstalls(programs);
         Path home = path(System.getProperty("user.home"));
         String override = System.getenv("ELAN_HOME");
         Path elan = override == null || override.isBlank() ? (home == null ? null : home.resolve(".elan")) : path(override);
         List<LeanToolchains.Selection> installed = List.of();
         if (elan != null && plan.safe(elan.resolve("toolchains")) && !Files.isSymbolicLink(elan.resolve("toolchains"))) {
+            checkCancellation();
             installed = LeanToolchains.installed();
         }
+        // TopicReview and ReviewTool both honor this explicit local interpreter. Include the same
+        // choice in discovery without bypassing executable checks or the collection exclusion.
+        Path interpreter = path(System.getProperty("laevateinn.python"));
+        if (interpreter != null && !chosen.containsKey(Tool.PYTHON)) {
+            chosen = new LinkedHashMap<>(chosen);
+            chosen.put(Tool.PYTHON, interpreter);
+        }
         return plan.collect(chosen, paper, installed);
+    }
+
+    // Windows PATH entries may quote a whole directory. Never split on spaces,
+    // interpret arguments, or resolve empty or relative entries against the working directory.
+    static Path searchDirectory(String value) {
+        if (WINDOWS) {
+            value = value.strip();
+            if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                value = value.substring(1, value.length() - 1);
+            }
+        }
+        return path(value);
     }
 
     private static Path path(String raw) {
@@ -195,8 +226,46 @@ public final class ResearchTools {
     }
 
     record Search(List<Path> systemRoots, List<Path> bins, List<Path> excluded, Path managedBin) {
+        Search {
+            // The collection itself may have been opened through a directory alias.
+            var blocked = new LinkedHashSet<>(excluded);
+            for (Path directory : excluded) {
+                if (local(directory)) {
+                    try {
+                        blocked.add(directory.toRealPath());
+                    } catch (IOException ignored) {
+                        // Keep its lexical exclusion even when it does not yet exist.
+                    }
+                }
+            }
+            excluded = List.copyOf(blocked);
+        }
+
+        // A desktop client may have started before the user's PATH was updated. Keep all PATH
+        // entries ahead of these default per-user installation locations. Never walk a project.
+        Search withUserInstalls(Path programs) {
+            var all = new LinkedHashSet<>(bins);
+            all.add(programs.resolve("Git/cmd"));
+            all.add(programs.resolve("MiKTeX/miktex/bin/x64"));
+            Path python = programs.resolve("Python");
+            if (system(python) && safe(python) && Files.isDirectory(python, NOFOLLOW_LINKS)) {
+                try (var entries = Files.newDirectoryStream(python)) {
+                    int examined = 0;
+                    for (Path child : entries) {
+                        checkCancellation();
+                        if (++examined > 64) break;
+                        if (child.getFileName().toString().matches("Python3[0-9]{1,2}(?:-32)?")) all.add(child);
+                    }
+                } catch (IOException | java.nio.file.DirectoryIteratorException ignored) {
+                    // A missing interpreter must not hide Git or a LaTeX engine.
+                }
+            }
+            return new Search(systemRoots, List.copyOf(all), excluded, managedBin);
+        }
+
         List<Finding> collect(Map<Tool, Path> chosen, Map<Tool, Path> paper, List<LeanToolchains.Selection> elan) {
-            return Arrays.stream(Tool.values()).map(tool -> {
+            var inventory = Arrays.stream(Tool.values()).map(tool -> {
+                checkCancellation();
                 var found = new LinkedHashMap<Path, Candidate>();
                 add(found, tool, chosen.get(tool), Origin.PLAYER, "");
                 Path pinned = paper.get(tool);
@@ -207,7 +276,7 @@ public final class ResearchTools {
                     if (local(managedBin)) {
                         add(found, tool, managedBin.resolve(name), Origin.MANAGED, "");
                     }
-                    if (tool == Tool.LEAN || tool == Tool.LAKE) {
+                    if (tool == Tool.LEAN || tool == Tool.LAKE || tool == Tool.LEAN_EXPORT) {
                         for (var selection : elan) {
                             Path exe = Path.of(selection.localRoot()).resolve("bin").resolve(name);
                             add(found, tool, exe, exe.equals(pinned) ? Origin.PAPER : Origin.ELAN, selection.version());
@@ -223,6 +292,9 @@ public final class ResearchTools {
                 }
                 return new Finding(tool, found.values().stream().sorted(Comparator.comparing(Candidate::origin)).toList());
             }).toList();
+            // FileChannel may have treated the final interrupted read like an unreadable image.
+            checkCancellation();
+            return inventory;
         }
 
         private boolean system(Path path) {
@@ -255,6 +327,7 @@ public final class ResearchTools {
         }
 
         private void add(Map<Path, Candidate> found, Tool tool, Path file, Origin origin, String elanVersion) {
+            checkCancellation();
             if (!local(file) || found.containsKey(file) || !tool.accepts(file) || !safe(file)) {
                 return;
             }
@@ -266,6 +339,17 @@ public final class ResearchTools {
                 }
                 if (!Files.isRegularFile(real, NOFOLLOW_LINKS) || !Files.isExecutable(real)) {
                     return;
+                }
+                // Keep distinct installations, and distinct command names (e.g. TeX formats).
+                // Prefer the first origin when the same command is linked into several bins.
+                for (Path known : found.keySet()) {
+                    if (file.getFileName().equals(known.getFileName())) {
+                        try {
+                            if (Files.isSameFile(known, real)) return;
+                        } catch (IOException ignored) {
+                            // A previously discovered installation may have disappeared.
+                        }
+                    }
                 }
                 BinaryInfo.inspect(real, WINDOWS).ifPresent(version -> found.put(file,
                         candidate(tool, file, real, origin, version, elanVersion)));

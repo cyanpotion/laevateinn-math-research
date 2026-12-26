@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.toolcheck;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.File;
 import java.io.IOException;
@@ -98,6 +100,63 @@ class ResearchToolsTest {
     }
 
     @Test
+    void quotedPathEntriesKeepSpacesWithoutFallingBackToTheWorkingDirectory() throws IOException {
+        Path bin = root.resolve("system/Python Tools/Native 3");
+        Path python = binary(bin, "python");
+        String entry = WINDOWS ? "  \"" + bin + "\"  " : bin.toString();
+        assertEquals(bin, searchDirectory(entry));
+        assertEquals(python, find(search(searchDirectory(entry)).collect(Map.of(), Map.of(), List.of()),
+                Tool.PYTHON).candidates().getFirst().path());
+        for (String invalid : List.of("", ".", "bin path", "\"\"", "\".\"", "\"bin path\"",
+                "\"" + bin + "\" --option", bin + "/../other")) {
+            assertNull(searchDirectory(invalid));
+        }
+    }
+
+    @Test
+    void sameNamedLinksPreferExplicitSelectionButDistinctInstallsRemainVisible() throws IOException {
+        Path chosen = binary(root.resolve("selected tools"), "git");
+        Path copy = binary(root.resolve("system/other tools"), "git");
+        Path aliasBin = Files.createDirectories(root.resolve("system/linked tools"));
+        Path alias = Files.createLink(aliasBin.resolve(chosen.getFileName()), chosen);
+        var inventory = search(aliasBin, copy.getParent()).collect(
+                Map.of(Tool.GIT, chosen), Map.of(Tool.GIT, alias), List.of());
+        var candidates = find(inventory, Tool.GIT).candidates();
+        assertEquals(List.of(chosen, copy), candidates.stream().map(Candidate::path).toList());
+        assertEquals(Origin.PLAYER, candidates.getFirst().origin());
+    }
+
+    @Test
+    void exclusionWinsInsideSystemRootEvenWithChosenManagedAndPinnedPaths() throws IOException {
+        Path working = root.resolve("system/working area");
+        Path bin = working.resolve("bin");
+        Path git = binary(bin, "git");
+        Path other = binary(root.resolve("system/working area tools"), "git");
+        var plan = new Search(List.of(root.resolve("system")), List.of(bin, other.getParent()), List.of(working), bin);
+        var inventory = plan.collect(Map.of(Tool.GIT, git), Map.of(Tool.GIT, git), List.of());
+        var candidates = find(inventory, Tool.GIT).candidates();
+        assertEquals(List.of(other), candidates.stream().map(Candidate::path).toList());
+    }
+
+    @Test
+    void realCollectionRemainsExcludedWhenOpenedThroughAnAlias() throws Exception {
+        Path working = root.resolve("system/working area");
+        Path git = binary(working.resolve("bin"), "git");
+        Path alias = root.resolve("collection alias");
+        if (WINDOWS) {
+            var process = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J",
+                    alias.toString(), working.toString()).start();
+            assertEquals(0, process.waitFor());
+        } else Files.createSymbolicLink(alias, working);
+        try {
+            var plan = new Search(List.of(root.resolve("system")), List.of(git.getParent()), List.of(alias), null);
+            assertFalse(find(plan.collect(Map.of(), Map.of(), List.of()), Tool.GIT).found());
+        } finally {
+            Files.delete(alias);
+        }
+    }
+
+    @Test
     void pathInjectionPaperPathsScriptsAndWorkspaceNeverAuthorizeDiscovery() throws IOException {
         Path workspace = root.resolve("workspace");
         Path python = binary(workspace, "python");
@@ -147,6 +206,33 @@ class ResearchToolsTest {
     }
 
     @Test
+    void cancellingAnInventoryCannotTurnUnfinishedChecksIntoMissingTools() throws IOException {
+        Path bin = root.resolve("system/bin");
+        binary(bin, "git");
+        binary(bin, "comparator");
+        Search plan = search(bin);
+        // The player cancels after the earlier tools have been examined, just before the final header read.
+        Map<Tool, Path> preferences = new java.util.AbstractMap<>() {
+            @Override public java.util.Set<Entry<Tool, Path>> entrySet() { return java.util.Set.of(); }
+            @Override public Path get(Object key) {
+                if (key == Tool.COMPARATOR) Thread.currentThread().interrupt();
+                return null;
+            }
+        };
+        try {
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> plan.collect(preferences, Map.of(), List.of()));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertThrows(java.util.concurrent.CancellationException.class, ResearchTools::discover);
+        } finally {
+            Thread.interrupted();
+        }
+        var inventory = plan.collect(Map.of(), Map.of(), List.of());
+        assertTrue(find(inventory, Tool.GIT).found());
+        assertTrue(find(inventory, Tool.COMPARATOR).found());
+    }
+
+    @Test
     void versionedPythonNameIsExplicitlyOnlyAHint() throws IOException {
         Path python = binary(root.resolve("chosen"), "python3.13");
         var inventory = search().collect(Map.of(Tool.PYTHON, python), Map.of(), List.of());
@@ -154,5 +240,60 @@ class ResearchToolsTest {
         assertEquals("3.13", finding.candidates().getFirst().version());
         assertTrue(finding.description().contains("文件名推测"));
         assertTrue(finding.description().contains("未验证"));
+    }
+
+    @Test
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void reviewInterpreterPropertyIsVisibleButCannotOverrideTheCollectionExclusion() throws IOException {
+        Path configured = binary(root.resolve("selected tools"), "python");
+        Path explicit = binary(root.resolve("another"), "python");
+        String previous = System.setProperty("laevateinn.python", configured.toString());
+        try {
+            var discovered = find(discover(), Tool.PYTHON);
+            assertEquals(configured, discovered.candidates().getFirst().path());
+            assertEquals(Origin.PLAYER, discovered.candidates().getFirst().origin());
+            var preferred = discover(null, null, Map.of(Tool.PYTHON, explicit), Map.of());
+            assertEquals(explicit, find(preferred, Tool.PYTHON).candidates().getFirst().path());
+            var blocked = discover(root, null, Map.of(), Map.of());
+            assertTrue(find(blocked, Tool.PYTHON).candidates().stream()
+                    .noneMatch(candidate -> candidate.path().startsWith(root)));
+        } finally {
+            if (previous == null) System.clearProperty("laevateinn.python");
+            else System.setProperty("laevateinn.python", previous);
+        }
+    }
+
+    @Test
+    void userInstallsOutsidePathAreRecognizedOnlyAtExpectedLocations() throws IOException {
+        Path programs = root.resolve("system/Programs");
+        Path git = binary(programs.resolve("Git/cmd"), "git");
+        Path tex = binary(programs.resolve("MiKTeX/miktex/bin/x64"), "xelatex");
+        Path python = binary(programs.resolve("Python/Python312"), "python");
+        binary(programs.resolve("Python/other-project"), "python");
+        Path onPath = binary(root.resolve("system/bin"), "python");
+        var plan = search(onPath.getParent()).withUserInstalls(programs);
+        var found = plan.collect(Map.of(), Map.of(), List.of());
+        assertEquals(git, find(found, Tool.GIT).candidates().getFirst().path());
+        assertEquals(tex, find(found, Tool.TEX).candidates().getFirst().path());
+        assertEquals(List.of(onPath, python),
+                find(found, Tool.PYTHON).candidates().stream().map(Candidate::path).toList());
+        var hidden = new Search(plan.systemRoots(), List.of(), List.of(programs), null).withUserInstalls(programs);
+        assertTrue(hidden.collect(Map.of(), Map.of(), List.of()).stream().noneMatch(Finding::found));
+    }
+
+    @Test
+    void installedLeanDoesNotPromiseTheExportHelperOrLocalComparison() throws IOException {
+        Path directory = root.resolve("elan/selected");
+        binary(directory.resolve("bin"), "lean");
+        var local = List.of(LeanToolchains.local("4.24.0", directory));
+        var plan = search();
+        assertFalse(find(plan.collect(Map.of(), Map.of(), local), Tool.LEAN_EXPORT).found());
+        Path export = binary(directory.resolve("bin"), "leanexport");
+        var found = plan.collect(Map.of(), Map.of(), local);
+        var helper = find(found, Tool.LEAN_EXPORT).candidates().getFirst();
+        assertEquals(export, helper.path());
+        assertEquals("v4.24.0", helper.version());
+        assertEquals(Origin.ELAN, helper.origin());
+        assertFalse(find(found, Tool.COMPARATOR).found());
     }
 }

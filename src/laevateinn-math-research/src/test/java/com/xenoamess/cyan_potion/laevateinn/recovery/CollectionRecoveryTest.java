@@ -50,6 +50,7 @@ class CollectionRecoveryTest {
         assertTrue(report.findings().isEmpty());
         assertEquals(0, report.recognized());
         assertTrue(report.chinese().contains("只读自检"));
+        assertTrue(report.chinese().contains("核对盘符"));
     }
 
     @Test void intactNotebookAndReadOnlyImportRemainUnchanged() throws Exception {
@@ -124,6 +125,46 @@ class CollectionRecoveryTest {
                 Issue.MISSING_PAPER);
     }
 
+    @Test void identifiesInterruptedMovesAndWrongCollectionLevelWithoutRestoringAnything() throws Exception {
+        Path root = Files.createDirectory(shelf());
+        Files.createDirectories(root.resolve("renamed/manuscript"));
+        Files.writeString(root.resolve("renamed/manuscript/main.tex"), "private manuscript");
+        Files.writeString(root.resolve("paper.json"), "private metadata");
+        Files.writeString(root.resolve("loose.pdf"), "private file");
+        var before = contents(root);
+        var report = CollectionRecovery.inspectPassive(root);
+        contains(report, Issue.PARTIAL_PAPER, Issue.WRONG_LEVEL, Issue.LOOSE_FILE);
+        assertEquals(0, report.recognized());
+        assertTrue(report.chinese().contains("上一级"));
+        assertTrue(report.chinese().contains("备份"));
+        assertFalse(report.chinese().contains("private"));
+        assertEquals(before, contents(root));
+    }
+
+    @Test void suggestsOnlyDigestMatchedCounterpartsAfterManualDeletion() throws Exception {
+        var notebook = notes();
+        var book = notebook.start(notebook.topics().add("Title", "Example?").id(), "");
+        notebook.saveDraft(book.id(), "Draft", "Example");
+        Path dir = book.directory();
+        Files.delete(dir.resolve("manuscript/main.tex"));
+        Files.delete(dir.resolve("editions/v001/main.pdf"));
+        var before = contents(dir);
+        var report = CollectionRecovery.inspectPassive(shelf());
+        contains(report, Issue.MISSING_EDITION, Issue.WORKING_COPY, Issue.MATCHING_ARCHIVE, Issue.MATCHING_WORKING);
+        assertEquals(0, report.intactEditions());
+        assertTrue(report.findings().stream().anyMatch(f -> f.issue() == Issue.MATCHING_ARCHIVE
+                && f.location().endsWith("editions/v001/main.tex")));
+        assertTrue(report.findings().stream().anyMatch(f -> f.issue() == Issue.MATCHING_WORKING
+                && f.location().endsWith("manuscript/main.pdf")));
+        assertEquals(before, contents(dir));
+
+        Files.writeString(dir.resolve("manuscript/main.pdf"), "changed");
+        Files.writeString(dir.resolve("editions/v001/main.tex"), "changed");
+        var damaged = CollectionRecovery.inspectPassive(shelf());
+        assertFalse(damaged.findings().stream().anyMatch(f -> f.issue() == Issue.MATCHING_ARCHIVE
+                || f.issue() == Issue.MATCHING_WORKING));
+    }
+
     @Test void missingBranchAndOversizeCheckpointsDoNotHideReadableEditions() throws Exception {
         var notebook = notes();
         var book = notebook.start(notebook.topics().add("T", "Test").id(), "");
@@ -138,6 +179,79 @@ class CollectionRecoveryTest {
         assertEquals(1, report.intactEditions());
         contains(report, Issue.MISSING_GIT, Issue.TOO_LARGE);
         assertFalse(Files.exists(book.directory().resolve(".git/refs/heads/master")));
+    }
+
+    @Test void aPackedTagDoesNotRestoreAMissingMasterAfterCopyingTheLibrary() throws Exception {
+        var notebook = notes();
+        var book = notebook.start(notebook.topics().add("Counting", "How many pairs?").id(), "");
+        notebook.store().saveDraft(book.id(), "Pairs", null);
+        Path git = book.directory().resolve(".git");
+        Path master = git.resolve("refs/heads/master");
+        String commit = Files.readString(master).strip();
+        Files.delete(master);
+        Path packed = git.resolve("packed-refs");
+        String header = "# pack-refs with: peeled fully-peeled sorted \n";
+        Files.writeString(packed, header + commit + " refs/tags/master\n");
+        var before = contents(shelf());
+        var missing = CollectionRecovery.inspectPassive(shelf());
+        contains(missing, Issue.MISSING_GIT);
+        assertEquals(1, missing.intactEditions());
+        assertEquals(before, contents(shelf()));
+
+        Files.writeString(packed, header + commit + " refs/heads/master\n");
+        var restored = CollectionRecovery.inspectPassive(shelf());
+        assertTrue(restored.findings().isEmpty(), restored::chinese);
+        assertTrue(Files.notExists(master));
+
+        // A torn loose reference shadows an older packed one.
+        Files.writeString(master, commit.substring(0, 8));
+        contains(CollectionRecovery.inspectPassive(shelf()), Issue.GIT_CONFLICT);
+        assertEquals(commit.substring(0, 8), Files.readString(master));
+    }
+
+    @Test void flagsRemoteAndIncludedConfigWithoutRevealingOrFollowingThem() throws Exception {
+        var notebook = notes();
+        var book = notebook.start(notebook.topics().add("Synthetic", "Trees?").id(), "stable");
+        notebook.store().saveDraft(book.id(), "Proof", null);
+        Path config = book.directory().resolve(".git/config");
+        String local = Files.readString(config) + "# [remote \"example\"]\n[remotehelper]\n";
+        Files.writeString(config, local);
+        assertTrue(CollectionRecovery.inspectPassive(shelf()).findings().isEmpty());
+
+        Files.writeString(config, local + """
+                [REMOTE "private-origin"]
+                    url = https://example.invalid/private-project
+                [remote.another]
+                [includeIf "gitdir:private-location"]
+                    path = ../private-config
+                [include]
+                    path = private-config
+                """);
+        var before = contents(shelf());
+        var report = CollectionRecovery.inspectPassive(shelf());
+        contains(report, Issue.REMOTE_GIT, Issue.INCLUDED_GIT);
+        assertEquals(2, report.findings().size(), report::chinese);
+        assertEquals(1, report.intactEditions());
+        assertFalse(report.chinese().contains("private"));
+        assertFalse(report.chinese().contains("example.invalid"));
+        assertEquals(before, contents(shelf()));
+    }
+
+    @Test void detectsCollectionGitMarkersAndPerPaperWorktreePointers() throws Exception {
+        Path root = Files.createDirectory(shelf());
+        Files.createDirectory(root.resolve(".git"));
+        Files.writeString(root.resolve(".gitmodules"), "[submodule \"private\"]");
+        Path paper = Files.createDirectory(root.resolve("paper-copy"));
+        Files.writeString(paper.resolve("paper.json"),
+                "{\"schema\":1,\"title\":\"Data\",\"paper_id\":\"draft\",\"versions\":[]}");
+        Files.writeString(paper.resolve(".git"), "gitdir: ../../private");
+        var before = contents(root);
+        var report = CollectionRecovery.inspectPassive(root);
+        contains(report, Issue.ROOT_GIT, Issue.LINKED_GIT, Issue.NO_CHECKPOINT);
+        assertEquals(2, report.findings().stream().filter(f -> f.issue() == Issue.ROOT_GIT).count());
+        assertFalse(report.chinese().contains("private"));
+        assertFalse(report.findings().stream().anyMatch(f -> f.issue() == Issue.UNRECOGNIZED));
+        assertEquals(before, contents(root));
     }
 
     @Test void hardLinksAndDirectoryAliasesAreSkipped() throws Exception {

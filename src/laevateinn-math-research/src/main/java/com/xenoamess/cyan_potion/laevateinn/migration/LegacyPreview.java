@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 
 import java.io.IOException;
 import java.nio.file.DirectoryIteratorException;
@@ -63,6 +64,30 @@ public final class LegacyPreview {
             issues = Set.copyOf(issues);
         }
 
+        /** Recovery checks. Never repeat a path or URL supplied by a registry. */
+        public List<String> recoveryHints() {
+            if (registered && (issues.contains(Issue.EMPTY) || issues.contains(Issue.MISSING))) {
+                return List.of("子模块未检出，请定位本机已检出的副本再预检");
+            }
+            if (issues.contains(Issue.EMPTY)) return List.of("请定位含原稿的本机副本");
+            if (indexed && issues.contains(Issue.MISSING)) {
+                return List.of("仅有索引，请从本机备份找回对应原稿再预检");
+            }
+            var hints = new ArrayList<String>();
+            if (issues.contains(Issue.BAD_METADATA)) {
+                hints.add("请核对 papers/INDEX.md 与 research/state.json 的论文编号和格式");
+            }
+            if (items.stream().anyMatch(item -> item.kind() == Kind.MAIN && item.path().endsWith(".tex"))) {
+                if (issues.contains(Issue.UNREADABLE) || issues.contains(Issue.BAD_REFERENCE)) {
+                    hints.add("请核对 TeX 主稿引用的分章、插图和外部依赖");
+                }
+                if (issues.contains(Issue.TOO_LARGE)) {
+                    hints.add("本篇 TeX 依赖预检最多读取 4 MiB 源码，超限部分需人工核对");
+                }
+            }
+            return List.copyOf(hints);
+        }
+
         /** Combined size of stable, recognized candidate files, excluding omitted entries. */
         public long bytes() {
             return items.stream().mapToLong(Item::bytes).sum();
@@ -74,6 +99,20 @@ public final class LegacyPreview {
         public Report {
             papers = List.copyOf(papers);
             issues = Set.copyOf(issues);
+        }
+
+        /** Missing registration never prevents a read-only scan of actual local directories. */
+        public List<String> recoveryHints() {
+            if (issues.contains(Issue.ENTRY_LIMIT)) {
+                return List.of("目录扫描未完成，请缩小预检范围后重试，暂不判定哪些原件缺失。");
+            }
+            if (issues.contains(Issue.MISSING)) {
+                return List.of("请重新选择包含 papers 目录的旧工作区根目录。");
+            }
+            if (papers.stream().noneMatch(Candidate::indexed)) {
+                return List.of("未识别到 papers/INDEX.md 的索引条目。仍可按本机目录预览，请逐篇核对编号和主稿。");
+            }
+            return List.of();
         }
 
         /** Only an estimate for the reviewed files, excluding any Git or staging overhead. */
@@ -137,7 +176,13 @@ public final class LegacyPreview {
                         if (PreviewFiles.inspect(path).isDirectory()) {
                             Paper paper = papers.computeIfAbsent(name, Paper::new);
                             paper.present = true;
-                            visit(path, paper, "", 1);
+                            // Release snapshots after each paper, even if a directory becomes unreadable.
+                            try {
+                                visit(path, paper, "", 1);
+                                paper.dependencies();
+                            } finally {
+                                paper.tex.clear();
+                            }
                         }
                     } catch (IOException | DirectoryIteratorException problem) {
                         papers.computeIfAbsent(name, Paper::new).issues.add(PreviewFiles.reason(problem));
@@ -153,6 +198,10 @@ public final class LegacyPreview {
         var unmatched = new HashSet<>(registry.ids);
         for (Paper paper : papers.values()) {
             paper.indexed |= registry.ids.contains(paper.id) || registry.ids.contains(paper.directory);
+            String listed = registry.listedIds.get(paper.directory);
+            if (listed != null && (listed.isEmpty() || !paper.id.isEmpty() && !listed.equals(paper.id))) {
+                paper.issues.add(Issue.BAD_METADATA);
+            }
             unmatched.remove(paper.id);
             unmatched.remove(paper.directory);
         }
@@ -173,7 +222,8 @@ public final class LegacyPreview {
                 }
             }
         }
-        return new Report(papers.values().stream().map(Paper::freeze).toList(), issues);
+        boolean complete = !issues.contains(Issue.ENTRY_LIMIT);
+        return new Report(papers.values().stream().map(p -> p.freeze(complete)).toList(), issues);
     }
 
     private List<Path> children(Path folder) throws IOException {
@@ -242,7 +292,16 @@ public final class LegacyPreview {
             return;
         }
         remaining -= attrs.size();
-        var snapshot = PreviewFiles.snapshot(path, attrs, state ? PreviewFiles.MAX_METADATA : 8192);
+        boolean tex = (type == Kind.MAIN || type == Kind.SOURCE) && relative.endsWith(".tex");
+        boolean keepSource = tex && attrs.size() <= paper.texRemaining;
+        int prefix = state ? PreviewFiles.MAX_METADATA : keepSource ? Paper.TEX_LIMIT : 8192;
+        var snapshot = PreviewFiles.snapshot(path, attrs, prefix);
+        if (keepSource) {
+            paper.tex.put(relative, snapshot.prefix());
+            paper.texRemaining -= (int) attrs.size();
+        } else if (tex) {
+            paper.issues.add(Issue.TOO_LARGE);
+        }
         if (type == Kind.PDF && !snapshot.prefix().startsWith("%PDF-")) {
             paper.issues.add(Issue.BAD_PDF_HEADER);
             return;
@@ -280,6 +339,9 @@ public final class LegacyPreview {
     }
 
     private static final class Paper {
+        static final int TEX_LIMIT = 4 * 1024 * 1024;
+        int texRemaining = TEX_LIMIT;
+        final Map<String, String> tex = new HashMap<>();
         final String directory;
         final Set<Issue> issues = new HashSet<>();
         final List<Item> items = new ArrayList<>();
@@ -288,6 +350,27 @@ public final class LegacyPreview {
 
         Paper(String directory) {
             this.directory = directory;
+        }
+
+        // Static preflight only. Never resolve a manuscript-supplied path against the filesystem.
+        void dependencies() {
+            if (tex.isEmpty()) return;
+            var mains = items.stream().filter(i -> i.kind() == Kind.MAIN).toList();
+            if (mains.size() != 1 || !tex.containsKey(mains.getFirst().path())) return;
+            var assets = new HashSet<String>();
+            for (var item : items) {
+                if (item.bytes() > 0 && (item.kind() == Kind.ATTACHMENT || item.kind() == Kind.PDF)) {
+                    assets.add(item.path());
+                }
+            }
+            var report = TexPreflight.inspect(mains.getFirst().path(), tex, assets);
+            for (var issue : report.issues()) {
+                switch (issue.kind()) {
+                    case MISSING_FILE, LIMIT -> issues.add(Issue.UNREADABLE);
+                    case INVALID_PATH, EXTERNAL_ACTION, INCLUDE_CYCLE -> issues.add(Issue.BAD_REFERENCE);
+                    default -> { /* Editorial and formatting checks belong to the research desk. */ }
+                }
+            }
         }
 
         void match(Map<String, Paper> seen, Issue reason, String key) {
@@ -328,12 +411,12 @@ public final class LegacyPreview {
             }
         }
 
-        Candidate freeze() {
-            if (!present && !issues.contains(Issue.LINK_OR_SPECIAL) && !issues.contains(Issue.UNREADABLE)) {
+        Candidate freeze(boolean complete) {
+            if (complete && !present && !issues.contains(Issue.LINK_OR_SPECIAL) && !issues.contains(Issue.UNREADABLE)) {
                 issues.add(Issue.MISSING);
             }
             if (present && !registered && !indexed) issues.add(Issue.UNREGISTERED);
-            if (present && !hasEntries && !issues.contains(Issue.UNREADABLE)) issues.add(Issue.EMPTY);
+            if (complete && present && !hasEntries && !issues.contains(Issue.UNREADABLE)) issues.add(Issue.EMPTY);
             long main = items.stream().filter(item -> item.kind() == Kind.MAIN).count();
             if (main > 1) issues.add(Issue.AMBIGUOUS_MAIN);
             else if (main == 0 && present && !items.isEmpty()) {

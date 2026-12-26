@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles.*;
 
@@ -31,19 +32,28 @@ import static com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles.*;
 public final class CollectionRecovery {
     /** A fixed diagnosis with a suggested manual action. */
     public enum Issue {
-        UNAVAILABLE("集合不可访问，请核对位置与权限，保留旧索引"),
+        UNAVAILABLE("集合不可访问，请核对盘符、权限和设置中的论文目录，勿用空目录替代原库"),
         UNRECOGNIZED("没有论文清单，待识别，请核对目录来源"),
-        PARTIAL_CREATE("开题临时目录，请核对是否已有正式副本"),
+        WRONG_LEVEL("集合根目录有论文清单。若选成了单篇目录，请切回其上一级集合再自检"),
+        LOOSE_FILE("集合根目录有独立稿件。单份 PDF 可用书架导入，迁移论文请从原库复制完整目录"),
+        PARTIAL_PAPER("发现论文材料但缺少 paper.json。先保留现状，从旧库或备份找回含 .git 和清单的整篇目录"),
+        PARTIAL_CREATE("开题临时目录，请先核对对应的正式副本，保留未完成内容，勿直接改名上架"),
         BAD_METADATA("论文清单损坏或格式不受支持，请比对备份"),
         DUPLICATE("有多个副本共用论文编号，请先选定工作副本"),
         MISSING_GIT("缺少独立本地 Git 或必要文件，请先找回历史"),
+        ROOT_GIT("集合根目录发现 Git 标记，请确认没有将整个论文库纳入同一仓库或子模块"),
+        LINKED_GIT("本篇 .git 是文件，可能来自子模块或共享工作区。请核对独立的本地历史，未读取其指向位置"),
+        REMOTE_GIT("本篇 Git 配置含远端段。请核对是否误用了外部仓库，研究室不会推送论文"),
+        INCLUDED_GIT("本篇 Git 配置含外部配置引用。请核对独立仓库的来源，未加载被引用文件"),
         GIT_CONFLICT("Git 分支、锁或操作状态异常，请先核对本地历史"),
         NO_CHECKPOINT("缺少开题记录，请核对关联题卡或导入记录"),
         BAD_CHECKPOINT("研究进度损坏或编号不符，勿直接重置"),
         PENDING("上次请求的结果未确定，请先核对回执，勿重复派发"),
         UNLINKED("题卡与本篇关联不一致，请核对原来的论文集合"),
-        MISSING_PAPER("已开题的题卡在当前集合中找不到论文，请核对原目录"),
-        MISSING_EDITION("存档文件缺失，请从备份或历史中查找"),
+        MISSING_PAPER("题卡关联的论文未被识别。先切回原集合，若是误删，请从回收站或备份找回整篇目录再自检"),
+        MISSING_EDITION("存档文件缺失，请从同版备份或本机历史中找回，勿用其他版补齐"),
+        MATCHING_ARCHIVE("最新存档与登记摘要相符。先备份工作稿，再另存该存档作恢复比对，勿直接覆盖"),
+        MATCHING_WORKING("工作文件与最新登记摘要相符。请先另存该文件，再与缺损存档及备份核对"),
         ALTERED_EDITION("存档内容与登记摘要不符，请保留并比对两版"),
         WORKING_COPY("工作稿缺失或与最新存档不同，请比对后再保存"),
         ORPHAN("发现未登记的版本或文件，请先核对清单和内容"),
@@ -71,7 +81,9 @@ public final class CollectionRecovery {
         public String chinese() {
             var text = new StringBuilder("论文集合只读自检\n已识别 ").append(recognized)
                     .append(" 篇，存档摘要一致 ").append(intactEditions).append(" 版。未修改文件。");
-            if (findings.isEmpty()) text.append("\n本次检查未发现异常。");
+            if (findings.isEmpty()) text.append(recognized == 0
+                    ? "\n集合为空。若原先有论文，请核对盘符和设置中的论文目录，勿据此清空旧记录。"
+                    : "\n本次检查未发现异常。");
             for (Finding f : findings) text.append('\n').append(f.location()).append(" · ").append(f.issue().advice());
             return text.toString();
         }
@@ -88,6 +100,8 @@ public final class CollectionRecovery {
             .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT).build();
     private static final int MAX_ENTRIES = 4096;
+    // Only recognize section headers. Never expand URLs, includes or repository pointers.
+    private static final Pattern EXTERNAL = Pattern.compile("(?im)^\\h*\\[\\h*(remote|includeif|include)(?=[.\\h\\]])");
     private final Path root;
     private final List<Finding> findings = new ArrayList<>();
     private final Map<String, List<Path>> byId = new HashMap<>();
@@ -126,8 +140,15 @@ public final class CollectionRecovery {
             if (!attributes(root).isDirectory()) throw new IOException();
             for (Path entry : children(root)) {
                 check(entry, () -> {
-                    if (attributes(entry).isDirectory()) inspectDirectory(entry);
-                    else if (entry.getFileName().toString().startsWith("paper-")) add(entry, Issue.UNRECOGNIZED);
+                    String name = entry.getFileName().toString().toLowerCase(Locale.ROOT);
+                    var info = attributes(entry);
+                    if (name.equals(".git") || name.equals(".gitmodules")) add(entry, Issue.ROOT_GIT);
+                    else if (info.isDirectory()) inspectDirectory(entry);
+                    else {
+                        if (name.equals("paper.json")) add(entry, Issue.WRONG_LEVEL);
+                        else if (name.endsWith(".tex") || name.endsWith(".pdf")) add(entry, Issue.LOOSE_FILE);
+                        else if (name.startsWith("paper-")) add(entry, Issue.UNRECOGNIZED);
+                    }
                 });
             }
             for (var group : byId.values()) {
@@ -206,7 +227,11 @@ public final class CollectionRecovery {
 
     private Manifest metadata(Path path) throws IOException {
         if (!present(path)) {
-            add(path.getParent(), Issue.UNRECOGNIZED);
+            Path directory = path.getParent();
+            boolean partial = directory.getFileName().toString().startsWith("paper-")
+                    || present(directory.resolve("editions")) || present(directory.resolve("manuscript"))
+                    || present(directory.resolve("research/workflow"));
+            add(directory, partial ? Issue.PARTIAL_PAPER : Issue.UNRECOGNIZED);
             return null;
         }
         byte[] contents = read(path, 8 * 1024 * 1024);
@@ -228,8 +253,12 @@ public final class CollectionRecovery {
     }
 
     private void git(Path git) throws IOException {
-        if (!present(git) || !attributes(git).isDirectory()) {
+        if (!present(git)) {
             add(git, Issue.MISSING_GIT);
+            return;
+        }
+        if (!attributes(git).isDirectory()) {
+            add(git, Issue.LINKED_GIT);
             return;
         }
         for (String needed : List.of("HEAD", "index", "config", "objects")) {
@@ -238,6 +267,8 @@ public final class CollectionRecovery {
                 var info = attributes(path);
                 if (needed.equals("objects") ? !info.isDirectory() : !info.isRegularFile() || info.size() == 0) {
                     add(path, Issue.MISSING_GIT);
+                } else if (needed.equals("config")) {
+                    check(path, () -> inspectConfig(path));
                 }
             } catch (NoSuchFileException missing) {
                 add(path, Issue.MISSING_GIT);
@@ -249,11 +280,47 @@ public final class CollectionRecovery {
             add(head, Issue.GIT_CONFLICT);
         }
         Path branch = git.resolve("refs/heads/master");
-        if (!present(branch) && !present(git.resolve("packed-refs"))) add(branch, Issue.MISSING_GIT);
+        if (present(branch)) {
+            check(branch, () -> {
+                String id = new String(read(branch, 1024), StandardCharsets.US_ASCII).stripTrailing();
+                if (!objectId(id)) add(branch, Issue.GIT_CONFLICT);
+            });
+        } else {
+            Path packed = git.resolve("packed-refs");
+            check(packed, () -> inspectPackedMaster(packed, branch));
+        }
         for (String name : List.of("index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
                 "rebase-apply", "rebase-merge", "sequencer", "objects/info/alternates", "commondir")) {
             if (present(git.resolve(name))) add(git.resolve(name), Issue.GIT_CONFLICT);
         }
+    }
+
+    private void inspectConfig(Path path) throws IOException {
+        String text = new String(read(path, 256 * 1024), StandardCharsets.UTF_8).replaceFirst("^\uFEFF", "");
+        var sections = EXTERNAL.matcher(text);
+        var seen = new HashSet<Issue>();
+        while (sections.find()) {
+            Issue issue = sections.group(1).equalsIgnoreCase("remote") ? Issue.REMOTE_GIT : Issue.INCLUDED_GIT;
+            if (seen.add(issue)) add(path, issue);
+        }
+    }
+
+    // Check the expected branch name without following references or opening Git objects.
+    private void inspectPackedMaster(Path packed, Path branch) throws IOException {
+        if (!present(packed)) {
+            add(branch, Issue.MISSING_GIT);
+            return;
+        }
+        String entries = new String(read(packed, 4 * 1024 * 1024), StandardCharsets.US_ASCII);
+        String suffix = " refs/heads/master";
+        var ids = entries.lines().filter(line -> !line.startsWith("#") && line.endsWith(suffix))
+                .map(line -> line.substring(0, line.length() - suffix.length())).limit(2).toList();
+        if (ids.isEmpty()) add(branch, Issue.MISSING_GIT);
+        else if (ids.size() != 1 || !objectId(ids.getFirst())) add(packed, Issue.GIT_CONFLICT);
+    }
+
+    private static boolean objectId(String value) {
+        return value.matches("[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?") && !value.matches("0+");
     }
 
     private void checkpoint(Path file, Manifest m) throws IOException {
@@ -288,15 +355,21 @@ public final class CollectionRecovery {
             add(editions, Issue.TOO_LARGE);
             return;
         }
+        Path current = dir.resolve("manuscript");
         for (Edition e : versions) {
             String name = String.format(Locale.ROOT, "v%03d", e.number);
             registered.add(name);
             Path saved = editions.resolve(name);
             int before = findings.size();
-            compare(saved.resolve("main.tex"), e.sourceSha256, false);
-            if (e.pdfSha256 != null) compare(saved.resolve("main.pdf"), e.pdfSha256, false);
-            else unexpected(saved.resolve("main.pdf"));
+            boolean sourceIntact = compare(saved.resolve("main.tex"), e.sourceSha256, false);
+            boolean pdfIntact = e.pdfSha256 != null && compare(saved.resolve("main.pdf"), e.pdfSha256, false);
+            if (e.pdfSha256 == null) unexpected(saved.resolve("main.pdf"));
             if (before == findings.size()) intact++;
+            if (e.number == versions.size()) {
+                checkPair(saved, current, "main.tex", e.sourceSha256, sourceIntact);
+                // A source-only save can leave an older preview in the working folder.
+                if (e.pdfSha256 != null) checkPair(saved, current, "main.pdf", e.pdfSha256, pdfIntact);
+            }
         }
         check(editions, () -> {
             if (present(editions)) for (Path child : children(editions)) {
@@ -304,16 +377,16 @@ public final class CollectionRecovery {
             }
         });
 
-        Path current = dir.resolve("manuscript");
         if (versions.isEmpty()) {
             unexpected(current.resolve("main.tex"));
             unexpected(current.resolve("main.pdf"));
-        } else {
-            Edition latest = versions.getLast();
-            compare(current.resolve("main.tex"), latest.sourceSha256, true);
-            // Saving a source-only draft does not remove an older preview from the working folder.
-            if (latest.pdfSha256 != null) compare(current.resolve("main.pdf"), latest.pdfSha256, true);
         }
+    }
+
+    private void checkPair(Path archive, Path current, String name, String expected, boolean archived) {
+        boolean working = compare(current.resolve(name), expected, true);
+        if (archived && !working) add(archive.resolve(name), Issue.MATCHING_ARCHIVE);
+        if (!archived && working) add(current.resolve(name), Issue.MATCHING_WORKING);
     }
 
     private void unexpected(Path file) {
@@ -322,7 +395,8 @@ public final class CollectionRecovery {
         });
     }
 
-    private void compare(Path file, String expected, boolean working) {
+    private boolean compare(Path file, String expected, boolean working) {
+        int before = findings.size();
         check(file, () -> {
             try {
                 if (!digest(file).equals(expected)) add(file, working ? Issue.WORKING_COPY : Issue.ALTERED_EDITION);
@@ -330,5 +404,6 @@ public final class CollectionRecovery {
                 add(file, working ? Issue.WORKING_COPY : Issue.MISSING_EDITION);
             }
         });
+        return before == findings.size();
     }
 }

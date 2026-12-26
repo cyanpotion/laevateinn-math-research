@@ -69,7 +69,10 @@ class LegacyPreviewTest {
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
                 source.items().stream().filter(i -> i.kind() == MAIN).findFirst().orElseThrow().sha256());
         assertTrue(papers.get("missing").issues().contains(MISSING));
+        assertTrue(papers.get("missing").recoveryHints().getFirst().contains("仅有索引"));
         var empty = papers.get("empty");
+        assertTrue(empty.recoveryHints().getFirst().contains("未检出"));
+        assertTrue(report.recoveryHints().isEmpty());
         assertTrue(empty.present() && empty.registered() && empty.indexed() && empty.issues().contains(EMPTY));
         assertTrue(papers.get("unknown").issues().containsAll(Set.of(PDF_ONLY, UNREGISTERED)));
         assertFalse(report.toString().contains("private.example.invalid"));
@@ -166,6 +169,88 @@ class LegacyPreviewTest {
         assertEquals("v4.23.0", papers.get("a").leanVersion());
         assertTrue(papers.get("b").leanVersion().isEmpty());
         assertTrue(papers.get("b").issues().contains(CONFLICTING_LEAN));
+    }
+
+    @Test void missingIndexAndSubmoduleHintsNeverRevealPrivateRegistration() throws IOException {
+        put(".gitmodules", "path = papers/unavailable\nurl = https://invalid.example/hidden");
+        put("papers/local/main.tex", "draft");
+        Report report = LegacyPreview.scan(source());
+        assertTrue(report.recoveryHints().getFirst().contains("INDEX.md"));
+        var papers = byName(report);
+        assertTrue(papers.get("local").recoveryHints().isEmpty());
+        var missing = papers.get("unavailable");
+        assertTrue(missing.registered() && !missing.present() && missing.issues().contains(MISSING));
+        String hint = missing.recoveryHints().getFirst();
+        assertTrue(hint.contains("本机已检出的副本"));
+        assertFalse(hint.contains("unavailable") || hint.contains("invalid.example"));
+        assertFalse(Files.exists(source().resolve("papers/unavailable")));
+
+        Report capped = LegacyPreview.scan(source(), null, new Limits(1, 3, 100, 200));
+        assertTrue(capped.issues().contains(ENTRY_LIMIT));
+        assertTrue(capped.recoveryHints().getFirst().contains("扫描未完成"));
+        assertTrue(capped.papers().stream().allMatch(c -> c.recoveryHints().isEmpty()));
+    }
+
+    @Test void linkedIdColumnMustAgreeWithTheLocalResearchRecord() throws IOException {
+        put("papers/INDEX.md", """
+                | paper_id | manuscript |
+                | --- | --- |
+                | original | [TeX](./first/main.tex) |
+                | [matching](./second/) | [TeX](./second/main.tex) |
+                | [outside](https://invalid.example) | ignored |
+                | mixed | [TeX](./third/main.tex) |
+                | different | [TeX](./third/main.tex) |
+                """);
+        for (String folder : List.of("first", "second", "third")) {
+            put("papers/" + folder + "/main.tex", folder);
+            put("papers/" + folder + "/research/state.json",
+                    "{\"paper_id\":\"" + (folder.equals("second") ? "matching" : folder) + "\"}");
+        }
+        var papers = byName(LegacyPreview.scan(source()));
+        assertEquals(Set.of("first", "second", "third"), papers.keySet());
+        assertTrue(papers.values().stream().allMatch(Candidate::indexed));
+        assertTrue(papers.get("first").issues().contains(BAD_METADATA));
+        assertEquals("first", papers.get("first").paperId());
+        assertTrue(papers.get("first").recoveryHints().getFirst().contains("INDEX.md"));
+        assertFalse(papers.get("first").recoveryHints().getFirst().contains("original"));
+        assertTrue(papers.get("third").issues().contains(BAD_METADATA));
+        assertFalse(papers.get("second").issues().contains(BAD_METADATA));
+    }
+
+    @Test void preflightUsesOnlyTheScannedTexChaptersAndFigureSnapshots() throws IOException {
+        put("papers/demo/src/main.tex", " ".repeat(9000) + """
+                \\documentclass{article}
+                \\begin{document}
+                % \\input{unused}
+                \\input{chapter}
+                \\end{document}
+                """);
+        put("papers/demo/src/chapter.tex", "\\includegraphics{figures/plot}");
+        var paper = LegacyPreview.scan(source()).papers().getFirst();
+        assertTrue(paper.issues().contains(UNREADABLE));
+        assertTrue(paper.recoveryHints().getFirst().contains("插图"));
+        assertFalse(paper.recoveryHints().getFirst().contains("plot"));
+        put("papers/demo/src/figures/plot.png", "synthetic file");
+        assertEquals(Set.of(UNREGISTERED), LegacyPreview.scan(source()).papers().getFirst().issues());
+        put("papers/demo/src/chapter.tex", "\\input{../unapproved}");
+        assertTrue(LegacyPreview.scan(source()).papers().getFirst().issues().contains(BAD_REFERENCE));
+        put("papers/demo/src/chapter.tex", "\\input{main}");
+        assertTrue(LegacyPreview.scan(source()).papers().getFirst().issues().contains(BAD_REFERENCE));
+        put("papers/demo/src/chapter.tex", "a".repeat(4 * 1024 * 1024));
+        var capped = LegacyPreview.scan(source()).papers().getFirst();
+        assertTrue(capped.issues().contains(TOO_LARGE));
+        assertTrue(capped.recoveryHints().stream().anyMatch(hint -> hint.contains("4 MiB")));
+    }
+
+    @Test void lateIdentityMarkersSpanningReadBoundariesAreFlaggedWithoutRetainingProse() throws Exception {
+        for (int position : List.of(8192, 8192 + 32768)) {
+            var path = put("papers/test/main.md", "x".repeat(position - 4) + "\\author{Private Example}");
+            var paper = LegacyPreview.scan(source()).papers().getFirst();
+            assertTrue(paper.issues().contains(POSSIBLE_IDENTITY));
+            assertFalse(paper.toString().contains("Private Example"));
+            assertEquals(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(Files.readAllBytes(path))), paper.items().getFirst().sha256());
+        }
     }
 
     @Test void detectsChangedFileDuringPreview() throws IOException {
