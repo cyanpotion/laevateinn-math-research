@@ -57,6 +57,11 @@
     ]
   },
   "optional": {
+    "publication_watch": [
+      "docs/research/LITERATURE_MONITORING.md",
+      "docs/research/REFERENCE_AUDIT.md",
+      "docs/research/ITERATION_PROTOCOL.md"
+    ],
     "journal_delivery": [
       "docs/research/TOPIC_SELECTION.md",
       "docs/research/JOURNAL_POOL.md",

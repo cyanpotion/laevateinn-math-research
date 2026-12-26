@@ -49,6 +49,12 @@
 
 [批量迁入](getting-started.md)时，区分玩家选定的旧数据来源和当前生效的规范库。读取现行 `R/Research_Storage.md`、`R/ITERATION_PROTOCOL.md` 的迁移、依赖与历史证据要求，另按旧数据实际格式解释 `papers/INDEX.md`、旧版本记录和本地文件。来源脚本不参与执行。接续研究重新读取所选步骤入口。Zotero 提供的文献只作为候选证据，按第 6 步原文和回执要求核实。
 
+## 领域偏好和发表后追踪
+
+[领域权重](thought-pool.md)只分配候选检索工作与目标张数。第 0 步仍读取原选题入口、交叉领域文献、项目级去重与量表，按全部领域统一核对已写问题。检索范围、各方向缺额和证据加入批次报告。
+
+[发表后追踪](career.md)在公共模式按 `optional.publication_watch` 加载，私人模式读 `R/LITERATURE_MONITORING.md`、`R/REFERENCE_AUDIT.md` 和 `R/ITERATION_PROTOCOL.md` 的检索、版本、引用和依赖核对条款。另取本机选中的发表记录和上次成功时间。每次续查都重读规范。按玩家开启的周期跟踪已发表论文，保留在研论文自己的检查周期。
+
 ## 投稿和返修时重读哪些资料
 
 [投稿与返修](submission.md)的公共入口为 `optional.journal_delivery`。私人模式使用同一组相对路径。每次生成、改投、修回或重新导出前读 `R/TOPIC_SELECTION.md`、`R/JOURNAL_POOL.md`、`L/paper_checklist.md`、`R/REFERENCE_AUDIT.md` 和 `R/Research_Storage.md`，逐项对照作者指南及实际在投记录。按检查表把投稿信、摘要和亮点逐句对照定理的最强可证表述。
