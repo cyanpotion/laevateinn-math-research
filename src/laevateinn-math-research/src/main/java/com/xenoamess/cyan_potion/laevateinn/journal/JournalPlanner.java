@@ -13,6 +13,8 @@ import java.nio.file.Path;
 import java.text.Normalizer;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -24,6 +26,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -307,7 +310,8 @@ public final class JournalPlanner {
         return ledger.update(write, state -> {
             var snapshot = rules.snapshot(2, RuleLoader.Role.COORDINATOR);
             int limit = projectLimit(snapshot.text());
-            LocalDate date = LocalDate.now(clock);
+            var historical = historicalIssns(snapshot.text());
+            ZonedDateTime now = ZonedDateTime.now(clock);
             String id = req.paperId();
             Map<String, Timeline> history = new HashMap<>();
             var timelines = submissions.timelines();
@@ -316,7 +320,7 @@ public final class JournalPlanner {
             if (choice != null) state.choices().put(id, choice);
             Target desired = state.choices().get(id);
             var reviews = req.options().stream().map(candidate ->
-                    assess(req, candidate, date, limit, live, history.get(id), timelines)).toList();
+                    assess(req, candidate, now, limit, live, history.get(id), timelines, historical)).toList();
             boolean preferFree = req.budget().preference() == Preference.PREFER_FREE;
             // Preserve the expert's input ordering among equally available, equally priced classes.
             var priority = Comparator.comparing((Assessment a) -> preferFree && !a.candidate().price().free())
@@ -339,13 +343,15 @@ public final class JournalPlanner {
                 }
             }
             if (write && !timelines.equals(submissions.timelines())) throw new IOException("投稿档案已更新，请重新核对名额及冷却期");
-            return new Decision(snapshot.digest(), limit, date, reviews, Optional.ofNullable(desired),
+            return new Decision(snapshot.digest(), limit, now.toLocalDate(), reviews, Optional.ofNullable(desired),
                     recommendation, Optional.ofNullable(live.get(id)), reason);
         });
     }
 
-    private static Assessment assess(Request request, Candidate candidate, LocalDate today, int limit,
-                                     Map<String, Slot> slots, Timeline timeline, List<Timeline> timelines) {
+    private static Assessment assess(Request request, Candidate candidate, ZonedDateTime now, int limit,
+                                     Map<String, Slot> slots, Timeline timeline, List<Timeline> timelines,
+                                     Map<String, Set<String>> historical) {
+        LocalDate today = now.toLocalDate();
         var gaps = new ArrayList<String>();
         var risks = new ArrayList<String>();
         var keys = journalKeys(candidate.target().journal(), slots, request.options());
@@ -356,6 +362,15 @@ public final class JournalPlanner {
             if (timeline.status() == Type.ACCEPTED || timeline.status() == Type.PUBLISHED) gaps.add("本篇已录用");
         }
         if (!candidate.fits()) gaps.add("稿型或学科不符");
+        var journal = candidate.target().journal();
+        var identities = journal.keys();
+        var leads = new TreeSet<String>();
+        for (String key : identities) leads.addAll(historical.getOrDefault(key, Set.of()));
+        if (!leads.isEmpty() && leads.stream().noneMatch(id -> identities.contains("issn/" + normalize(id)))) {
+            String action = journal.issns().isEmpty() ? "请核实后补填" : "与所填编号不同，请复核纸本和电子版编号";
+            risks.add("历史期刊池同名条目的 ISSN 线索 " + String.join("、", leads.stream().limit(4).toList())
+                    + "，" + action + "。未据此合并名额或更新本稿分区");
+        }
         if (!candidate.ranking().source().current(today) || !candidate.comparableWork().current(today))
             gaps.add("分区或近期工作来源需复核");
         for (Use use : Use.values()) {
@@ -378,17 +393,27 @@ public final class JournalPlanner {
             gaps.add("名额或冷却期来源需复核");
         if (occupied.size() >= limit) gaps.add("项目同刊名额已满");
         if (policy.waiting() == null) risks.add("期刊同时等待上限未查明");
-        else if (occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
+        else if (policy.waitingSource().current(today) && occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
         LocalDate next = null;
         if (policy.cooldownDays() == null || policy.applies() == Applicability.UNKNOWN) {
             risks.add("期刊冷却期或适用情形未查明");
-        } else if (policy.applies() == Applicability.APPLIES && policy.cooldownDays() > 0) {
-            if (policy.event() == null) gaps.add("缺少冷却期起算日期");
-            else {
-                var event = latestTrigger(policy, keys, timelines);
-                if (event.isAfter(policy.event())) risks.add("已按同刊投稿档案中较晚的" + policy.trigger() + " " + event + " 重新计算");
-                next = event.plusDays(policy.cooldownDays());
-                if (next.isAfter(today)) gaps.add("冷却期至 " + next + " 方可再投");
+        } else if (policy.cooldownSource().current(today)
+                && policy.applies() == Applicability.APPLIES && policy.cooldownDays() > 0) {
+            var event = latestTrigger(policy, keys, timelines, now.getZone());
+            if (event == null) {
+                gaps.add("缺少冷却期起算日期");
+            } else if (event.date().isAfter(now.withZoneSameInstant(event.zone()).toLocalDate())) {
+                gaps.add("冷却期起算日期在将来，请复核");
+            } else {
+                if (policy.event() == null)
+                    risks.add("起算日期留空，已按同刊投稿档案中核实的" + policy.trigger() + " "
+                            + event.date() + "（" + event.zone() + "）计算，请核对是否还有更晚记录");
+                else if (event.date().isAfter(policy.event()))
+                    risks.add("已按同刊投稿档案中较晚的" + policy.trigger() + " " + event.date() + " 重新计算");
+                // Count calendar days in the source zone, including short/long days at DST changes.
+                next = event.date().plusDays(policy.cooldownDays());
+                if (next.atStartOfDay(event.zone()).isAfter(now))
+                    gaps.add("冷却期至 " + next + "（" + event.zone() + "）方可再投");
             }
         }
 
@@ -428,9 +453,11 @@ public final class JournalPlanner {
         return keys;
     }
 
+    private record Trigger(LocalDate date, ZoneId zone) {}
+
     // Only an exact, applicable trigger with confirmed evidence can extend the reviewed delay.
     // Use effective events so a corrected date supersedes its earlier audit entry.
-    private static LocalDate latestTrigger(Limits policy, Set<String> keys, List<Timeline> timelines) {
+    private static Trigger latestTrigger(Limits policy, Set<String> keys, List<Timeline> timelines, ZoneId fallback) {
         Type type = switch (policy.trigger().strip()) {
             case "投稿日" -> Type.SUBMITTED;
             case "拒稿日" -> Type.REJECTED;
@@ -439,20 +466,44 @@ public final class JournalPlanner {
             case "发表日" -> Type.PUBLISHED;
             default -> null;
         };
-        if (type == null) return policy.event();
-        LocalDate latest = policy.event();
+        var declared = policy.event() == null ? null : new Trigger(policy.event(), fallback);
+        if (type == null) return declared;
+        ZonedDateTime latest = null;
         for (var timeline : timelines) {
             if (!keys.contains("name/" + normalize(timeline.registration().journal()))) continue;
             for (var event : timeline.events()) {
-                if (event.type() == type && event.confirmed() && event.at() != null
-                        && event.at().toLocalDate().isAfter(latest)) latest = event.at().toLocalDate();
+                if (event.type() != type || !event.confirmed() || event.at() == null) continue;
+                if (policy.event() != null && event.at().toLocalDate().isBefore(policy.event())) continue;
+                if (latest == null || event.at().isAfter(latest)) latest = event.at();
             }
         }
-        return latest;
+        return latest == null ? declared : new Trigger(latest.toLocalDate(), latest.getZone());
     }
 
     private static boolean sameRoute(Target left, Target right) {
         return left.routeId().equals(right.routeId()) && left.journal().matches(right.journal());
+    }
+
+    // Only offer a lookup clue from the current public table. Never infer policy, ranking or
+    // identity from a historical entry. A private excerpt carries no public document marker.
+    private static Map<String, Set<String>> historicalIssns(String text) {
+        var hints = new HashMap<String, Set<String>>();
+        boolean pool = false;
+        for (var lines = text.lines().iterator(); lines.hasNext();) {
+            String line = lines.next();
+            if (line.equals("--- 已核准摘录 ---")) return Map.of();
+            if (line.startsWith("--- ") && line.endsWith(" ---")) {
+                pool = line.equals("--- docs/research/JOURNAL_POOL.md ---");
+            } else if (pool && line.startsWith("|")) {
+                String[] columns = line.split("\\|", 6);
+                if (columns.length != 6 || !columns[5].isBlank()) continue;
+                String issn = columns[4].strip().toUpperCase(Locale.ROOT);
+                String title = columns[2].strip();
+                if (issn.matches("[0-9]{4}-[0-9]{3}[0-9X]") && title.codePoints().anyMatch(Character::isLetterOrDigit))
+                    hints.computeIfAbsent("name/" + normalize(title), ignored -> new HashSet<>()).add(issn);
+            }
+        }
+        return hints;
     }
 
     private static final Pattern LIMIT = Pattern.compile(

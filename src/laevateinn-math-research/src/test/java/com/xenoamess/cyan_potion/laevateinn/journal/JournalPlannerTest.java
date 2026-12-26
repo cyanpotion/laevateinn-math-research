@@ -250,4 +250,39 @@ class JournalPlannerTest {
         assertThrows(IOException.class, () -> planner.select(request("two", normal(B))));
         assertEquals("{}", Files.readString(path));
     }
+
+    @Test void privateOrInconsistentRecoveryInputDoesNotLeakOrReplaceAnyPlan() throws Exception {
+        var req = request("one", normal(A));
+        var enrolled = planner().select(req).registered().orElseThrow();
+        Path file = profile.resolve("journal/plans.json");
+        String saved = Files.readString(file);
+        for (String broken : List.of(saved.replace("\"submitted\":false", "\"submitted\":true"),
+                saved.replace("\"paperId\":\"one\"", "\"paperId\":\"private-paper\""),
+                saved.replace("\"choices\":{}", "\"choices\":{\"private-paper\":null}"),
+                saved.substring(0, saved.length() - 1) + ",\"private-editor-field\":true}")) {
+            assertNotEquals(saved, broken);
+            Files.writeString(file, broken);
+            var error = assertThrows(IOException.class, () -> planner().select(request("two", normal(B))));
+            assertFalse(error.getMessage().contains("private"));
+            assertNull(error.getCause());
+            assertEquals(broken, Files.readString(file));
+        }
+        Files.writeString(file, saved);
+        assertEquals(enrolled, planner().compare(req).registered().orElseThrow());
+    }
+
+    @Test void restoringASecondLinkToAnotherPlayersPlansCannotImportOrEditThem() throws Exception {
+        var req = request("one", normal(A));
+        var enrolled = planner().select(req).registered().orElseThrow();
+        var other = profile.resolve("another-profile");
+        var second = new JournalPlanner(other, new RuleLoader(PUBLIC), CLOCK);
+        Path original = profile.resolve("journal/plans.json");
+        var linked = Files.createDirectories(other.resolve("journal")).resolve("plans.json");
+        Files.createLink(linked, original);
+        assertThrows(IOException.class, () -> second.compare(req));
+        assertThrows(IOException.class, () -> second.release(enrolled));
+        assertTrue(Files.isSameFile(linked, original));
+        Files.delete(linked);
+        assertEquals(enrolled, planner().compare(req).registered().orElseThrow());
+    }
 }

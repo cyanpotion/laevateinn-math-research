@@ -14,11 +14,14 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** A Chinese editor with one budget and one or more independently sourced publication routes. */
 record VenueForm(Request request, Target choice, boolean release) {
     private static final Set<String> HEADER = Set.of("首投", "实际AI辅助", "费用偏好", "要求开放获取",
             "已付", "预算上限", "预算币种");
+    private static final Set<String> INSTRUCTIONS = template().lines().filter(line -> line.startsWith("#"))
+            .collect(Collectors.toUnmodifiableSet());
 
     static String template() {
         return """
@@ -38,6 +41,15 @@ record VenueForm(Request request, Target choice, boolean release) {
                 # 按本稿学术适配度从高到低排列。每条路线复制一整段，含 [期刊] 标题和来源栏。
                 [期刊]
                 """ + VenueCandidate.template();
+    }
+
+    // The store preserves comments verbatim. Check them on write so old forms remain readable and repairable.
+    static VenueForm parseForSave(String text, String paperId, String revision) {
+        if (text.lines().map(String::strip).anyMatch(line -> line.startsWith("#")
+                && !INSTRUCTIONS.contains(line) && !VenueSources.safe(line))) {
+            throw new IllegalArgumentException("请移除注释中的身份信息、私人路径或凭据");
+        }
+        return parse(text, paperId, revision);
     }
 
     static VenueForm parse(String text, String paperId, String revision) {

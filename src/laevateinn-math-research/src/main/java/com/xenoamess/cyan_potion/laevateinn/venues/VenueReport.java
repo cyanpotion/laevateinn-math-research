@@ -13,25 +13,46 @@ final class VenueReport {
 
     private VenueReport() {}
 
+    // Only fixed labels and counts. Even apparently innocuous journal names and source labels are free text.
+    static String excerpt(Request request, int edition, LocalDate today) {
+        int total = request.options().size();
+        var out = new StringBuilder("第 ").append(edition).append(" 版选刊记录，共 ").append(total)
+                .append(" 条路线，按表单顺序列出。仅据本版手工记录，未核对实时政策或在投状态。\n")
+                .append("本稿登记的 AI 辅助  ").append(assistance(request));
+        for (int i = 0; i < total; i++) {
+            var candidate = request.options().get(i);
+            var line = new StringBuilder("\n").append(i + 1).append(". ").append(tier(candidate))
+                    .append(candidate.fits() ? "，自评适配" : "，自评不适配");
+            if (!current(candidate.ranking().source(), today) || !current(candidate.comparableWork(), today))
+                line.append("，分区或同类成果来源待复核");
+            line.append("。").append(policies(today, candidate, false));
+            if (prohibited(request, candidate, today)) line.append("。与已用 AI 辅助方式冲突");
+            line.append("。");
+            if (out.length() + line.length() > 1960) {
+                out.append("\n摘录不完整，另有 ").append(total - i).append(" 条路线未列出。");
+                break;
+            }
+            out.append(line);
+        }
+        return out.toString();
+    }
+
     static String render(Request request, Decision decision) {
         var out = new StringBuilder("选刊比较  ·  ").append(decision.date()).append("  ·  仅据本机记录\n");
         decision.playerChoice().ifPresent(target -> out.append("玩家指定  ").append(name(target)).append('\n'));
         if (decision.recommendation().isPresent()) {
             var recommended = decision.recommendation().get();
             out.append("首投建议  ").append(name(recommended.candidate().target()));
-            if (decision.playerChoice().isEmpty()) out.append("（综合费用偏好、空刊与适配顺序）");
             if (!recommended.risks().isEmpty()) out.append("  ·  仍需复核");
             out.append('\n');
+            explain(out, request, decision, recommended);
         } else if (decision.playerChoice().isPresent()) {
             out.append("指定路线不可用，暂不另荐。请核对候选、等待或改选。\n");
         } else {
             out.append("暂无首投建议，请补充候选或核对下方冲突。\n");
         }
-        decision.registered().ifPresent(slot -> out.append(slot.submitted() ? "本篇在投  " : "本篇已占计划名额  ")
-                .append(name(slot.target())).append('\n'));
-        var assistance = request.actualAssistance();
-        out.append("本稿登记的 AI 辅助  ").append(assistance.isEmpty() ? "无" : assistance.size() == 2
-                ? "研究和写作" : assistance.contains(Use.RESEARCH) ? "仅研究" : "仅写作").append('\n');
+        decision.registered().ifPresent(slot -> reservation(out, request, decision, slot));
+        out.append("本稿登记的 AI 辅助  ").append(assistance(request)).append('\n');
         var budget = request.budget();
         out.append("费用偏好  ").append(switch (budget.preference()) {
             case PREFER_FREE -> "优先免费";
@@ -44,42 +65,123 @@ final class VenueReport {
         int index = 0;
         for (var assessment : decision.comparison()) {
             out.append("\n\n").append(++index).append(". ");
-            describe(out, assessment, decision.date());
+            describe(out, assessment, decision.date(), request, decision.projectLimit());
         }
         return out.toString();
     }
 
-    private static void describe(StringBuilder out, Assessment assessment, LocalDate today) {
-        var candidate = assessment.candidate();
-        out.append(switch (candidate.tier()) {
+    // Never print Decision.reason(). It contains the player's free-text fit notes.
+    private static void explain(StringBuilder out, Request request, Decision decision, Assessment selected) {
+        Candidate candidate = selected.candidate();
+        boolean manual = decision.playerChoice().isPresent();
+        out.append("首投理由  ").append(manual ? "按玩家指定" : "自动比较")
+                .append("，选中表中第 ").append(request.options().indexOf(candidate) + 1)
+                .append(" 条").append(tier(candidate)).append("路线，稿型与学科匹配。");
+        var price = candidate.price();
+        boolean paid = price.maximum().signum() > 0;
+        if (!manual) {
+            if (request.budget().preference() == Preference.PREFER_FREE)
+                out.append(paid ? "没有可行的免费路线。" : "优先选择免费路线。");
+            out.append(selected.occupied().isEmpty() ? "同刊暂无其他在投或计划。" : "同刊已有其他稿件。")
+                    .append("同等条件按表内适配顺序选择。");
+        }
+        if (paid) out.append("新增必付费用最高 ").append(price.maximum()).append(' ')
+                .append(label(price.currency())).append("，请核对费用和适配理由。");
+        out.append('\n');
+    }
+
+    private static void reservation(StringBuilder out, Request request, Decision decision, Slot slot) {
+        out.append(slot.submitted() ? "本篇在投  " : "本篇已占计划名额  ").append(name(slot.target())).append('\n');
+        // Manual submission entries have an edition number in this field and their own provenance.
+        if (slot.submitted() || !slot.revision().matches("v[1-9][0-9]*-[0-9a-f]{64}")) return;
+        boolean changed = false;
+        if (!slot.revision().equals(request.revision())) {
+            out.append("已占名额对应另一版稿件。");
+            changed = true;
+        }
+        if (!slot.evidence().equals(decision.rulesDigest())
+                && !slot.evidence().startsWith(decision.rulesDigest() + "#")) {
+            out.append("登记名额后第 2 步规范已变化。");
+            changed = true;
+        }
+        if (decision.recommendation().isEmpty()) {
+            out.append("当前没有可用建议，原计划仍保留。");
+            changed = true;
+        } else if (!decision.recommendation().get().candidate().target().equals(slot.target())) {
+            out.append("当前建议与原计划不同，名额尚未切换。");
+            changed = true;
+        }
+        if (changed) out.append("请在最新稿复核后重新保存选刊表，或取消计划。\n");
+    }
+
+    private static String assistance(Request request) {
+        var assistance = request.actualAssistance();
+        return assistance.isEmpty() ? "无" : assistance.size() == 2
+                ? "研究和写作" : assistance.contains(Use.RESEARCH) ? "仅研究" : "仅写作";
+    }
+
+    private static String tier(Candidate candidate) {
+        return switch (candidate.tier()) {
             case STRETCH -> "冲刺";
             case MAIN -> "主投";
             case BACKUP -> "备选";
-        }).append("  ·  ").append(name(candidate.target()))
+        };
+    }
+
+    private static String policies(LocalDate today, Candidate candidate, boolean includeDates) {
+        return "AI 政策  研究" + rule(today, candidate, Use.RESEARCH, includeDates)
+                + "、写作" + rule(today, candidate, Use.WRITING, includeDates)
+                + "、披露" + rule(today, candidate, Use.DISCLOSURE, includeDates)
+                + "、署名" + rule(today, candidate, Use.AUTHORSHIP, includeDates)
+                + "、自动代投" + rule(today, candidate, Use.AUTOMATIC_SUBMISSION, includeDates);
+    }
+
+    private static boolean prohibited(Request request, Candidate candidate, LocalDate today) {
+        return request.actualAssistance().stream().map(candidate.policies()::get)
+                .anyMatch(c -> c != null && current(c.source(), today) && c.rule() == Rule.PROHIBITED);
+    }
+
+    private static void describe(StringBuilder out, Assessment assessment, LocalDate today, Request request,
+                                 int projectLimit) {
+        var candidate = assessment.candidate();
+        out.append(tier(candidate)).append("  ·  ").append(name(candidate.target()))
                 .append(assessment.feasible() ? "  ·  可考虑" : "  ·  有冲突");
         var ranking = candidate.ranking();
         out.append("\n分区  ").append(label(ranking.system())).append("  ").append(label(ranking.edition()))
                 .append("  ").append(label(ranking.subject())).append("  ").append(label(ranking.division()));
-        out.append("\nAI 政策  研究").append(rule(today, candidate, Use.RESEARCH))
-                .append("、写作").append(rule(today, candidate, Use.WRITING))
-                .append("、披露").append(rule(today, candidate, Use.DISCLOSURE))
-                .append("、署名").append(rule(today, candidate, Use.AUTHORSHIP))
-                .append("、自动代投").append(rule(today, candidate, Use.AUTOMATIC_SUBMISSION));
+        out.append('\n').append(policies(today, candidate, true));
+        if (candidate.policies().size() != Use.values().length ||
+                candidate.policies().values().stream().anyMatch(clause -> !current(clause.source(), today))) {
+            out.append("\n请核对期刊最新 AI 政策，补全相应条款的来源、核对日与有效期后重新比较。");
+        }
+        if (prohibited(request, candidate, today)) {
+            out.append("\n本稿已使用期刊禁止的 AI 辅助方式。请保留真实使用记录，改选允许该用途的期刊。");
+        }
         long submitted = assessment.occupied().stream().filter(Slot::submitted).count();
         var limits = candidate.limits();
         out.append("\n同刊其他稿件  在投 ").append(submitted).append(" 篇，计划 ")
                 .append(assessment.occupied().size() - submitted).append(" 篇。期刊等待上限")
                 .append(limits.waiting() == null ? "未查明" : " " + limits.waiting() + " 篇");
+        if (!current(limits.waitingSource(), today)) {
+            out.append("（名额依据待复核，暂不计算余量）");
+        } else if (limits.waiting() != null) {
+            int cap = Math.min(projectLimit, limits.waiting());
+            int remaining = Math.max(0, cap - assessment.occupied().size());
+            out.append("。按较严上限 ").append(cap).append(" 篇，扣除其他稿件后剩 ")
+                    .append(remaining).append(" 个名额（含本篇可能已占名额）");
+        }
         out.append("\n冷却期  ").append(limits.cooldownDays() == null ? "未查明" : limits.cooldownDays() + " 天")
                 .append("  ·  起算点 ").append(label(limits.trigger())).append("  ·  ").append(switch (limits.applies()) {
                     case DOES_NOT_APPLY -> "本稿不适用";
                     case UNKNOWN -> "适用情形未查明";
                     case APPLIES -> limits.event() == null ? "本稿适用" : "起算日 " + limits.event();
                 });
+        if (!current(limits.cooldownSource(), today)) out.append("（冷却依据待复核）");
         assessment.eligibleFrom().ifPresent(day -> out.append("  ·  期满 ").append(day));
         var price = candidate.price();
         out.append("\n").append(price.openAccess() ? "开放获取" : "非开放获取").append("  ·  新增必付费用上限 ")
                 .append(price.maximum() == null ? "未查明" : price.maximum() + " " + label(price.currency()));
+        budgetAdvice(out, request.budget(), price, today);
         assessment.estimate().ifPresent(forecast -> out.append("\n本稿录用估计  ").append(forecast.low()).append("%–")
                 .append(forecast.high()).append("%（有不确定性，请复核表单中的估计依据）"));
         var sources = new ArrayList<Source>();
@@ -101,10 +203,36 @@ final class VenueReport {
         if (!assessment.risks().isEmpty()) out.append("\n待核对  ").append(String.join("。", assessment.risks()));
     }
 
-    private static String rule(LocalDate today, Candidate candidate, Use use) {
+    private static void budgetAdvice(StringBuilder out, Budget budget, Price price, LocalDate today) {
+        if (!current(price.source(), today) || price.maximum() == null) {
+            out.append("\n请核实期刊收费标准与减免条件，更新新增必付费用上限。");
+        } else if (budget.preference() == Preference.FREE_ONLY && price.maximum().signum() > 0) {
+            out.append("\n请选择免费路线，或在确认全额减免后更新费用。");
+        } else if (budget.preference() == Preference.CAP) {
+            if (price.maximum().signum() > 0 && !budget.currency().equalsIgnoreCase(price.currency())) {
+                out.append("\n请先核实换算依据，将费用统一为预算币种后重新比较。");
+                return;
+            }
+            var total = budget.paid().add(price.maximum());
+            var excess = total.subtract(budget.cap());
+            if (excess.signum() > 0) {
+                out.append("\n含已付费用合计最高 ").append(total).append(" ").append(label(budget.currency()))
+                        .append("，超出预算 ").append(excess).append(" ").append(label(budget.currency()))
+                        .append("。请核对预算与减免条件。");
+            }
+        }
+    }
+
+    private static boolean current(Source source, LocalDate today) {
+        return !source.checked().isAfter(today) && !source.validThrough().isBefore(today);
+    }
+
+    private static String rule(LocalDate today, Candidate candidate, Use use, boolean includeDates) {
         var clause = candidate.policies().get(use);
         if (clause == null) return "缺记录";
-        if (clause.source().checked().isAfter(today) || clause.source().validThrough().isBefore(today)) return "待复核";
+        if (!includeDates && !current(clause.source(), today)) return "待复核";
+        if (clause.source().checked().isAfter(today)) return "待复核（核对日在未来）";
+        if (clause.source().validThrough().isBefore(today)) return "待复核（已于 " + clause.source().validThrough() + " 到期）";
         return switch (clause.rule()) {
             case PERMITTED -> "允许";
             case REQUIRED -> "必需";

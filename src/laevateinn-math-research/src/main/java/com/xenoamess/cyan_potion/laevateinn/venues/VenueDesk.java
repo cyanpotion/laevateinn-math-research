@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.LocalDate;
 import java.util.HexFormat;
 import java.util.Optional;
 
@@ -17,6 +18,20 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Local, edition-bound journal comparison. No network, payment or submission authority. */
 public final class VenueDesk {
     private VenueDesk() {}
+
+    /** Review-only discussion material from this edition. Never consult the shared submission ledger. */
+    public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
+            throws IOException {
+        String revision = revision(notebook, paperId, edition);
+        String text = new VenueStore(profile, paperId, revision).read().form();
+        if (text.isBlank()) return "";
+        try {
+            var form = VenueForm.parse(text, paperId, revision);
+            return VenueReport.excerpt(form.request(), edition, LocalDate.now());
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("选刊表内容无效，请先在本机核对。");
+        }
+    }
 
     /** Re-evaluate the evidence against today's rules and plans. Never reserve a place. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
@@ -61,7 +76,7 @@ public final class VenueDesk {
         if (edition != notebook.store().open(paperId).versions().size()) return "未保存。请从最新稿打开选刊表。";
         VenueForm input;
         try {
-            input = VenueForm.parse(parts[1], paperId, revision);
+            input = VenueForm.parseForSave(parts[1], paperId, revision);
         } catch (IllegalArgumentException invalid) {
             return "未保存。" + invalid.getMessage() + "。";
         }

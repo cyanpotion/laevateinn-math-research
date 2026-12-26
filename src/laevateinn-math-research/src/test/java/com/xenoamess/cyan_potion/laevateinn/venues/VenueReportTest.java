@@ -52,6 +52,7 @@ class VenueReportTest {
         String text = VenueReport.render(req, planner(DATE).compare(req));
         for (String part : List.of("首投建议  Alpha", "仅研究", "二区", "10 CNY", "20%–31%", "披露必需", "自动代投禁止",
                 "等待上限未查明", "冷却期  未查明")) assertTrue(text.contains(part), text);
+        assertFalse(text.contains("按较严上限"), "Unknown capacity cannot be inferred from the project cap");
         for (String hidden : List.of("隐藏资料", "article", "https", "private", "hidden")) assertFalse(text.contains(hidden));
     }
 
@@ -76,13 +77,56 @@ class VenueReportTest {
         var limits = new Limits(2, SOURCE, 14, "拒稿日", Applicability.APPLIES, DATE, SOURCE);
         var req = request("article", candidate(FIRST, limits));
         String text = VenueReport.render(req, planner(DATE.plusDays(1)).compare(req));
-        assertTrue(text.contains("期满 2026-03-15"));
+        assertFalse(text.contains("期满 2026-03-15"), "An expired policy must not imply an eligible date");
         assertTrue(text.contains("暂无首投建议"));
         assertTrue(text.contains("已过期"));
+        assertTrue(text.contains("名额依据待复核，暂不计算余量"));
+        assertTrue(text.contains("冷却依据待复核"));
+        assertFalse(text.contains("按较严上限"));
         assertTrue(text.contains("核对日  2026-03-01"));
         assertTrue(text.contains("写作待复核"));
         assertFalse(text.contains("写作允许"));
         assertTrue(text.contains("无法估计"));
         assertFalse(text.contains("20%"));
+        assertTrue(text.contains("写作待复核（已于 2026-03-01 到期）"));
+        assertTrue(text.contains("核对期刊最新 AI 政策"));
+        assertFalse(text.contains("本稿已使用期刊禁止"));
+    }
+
+    @Test void onlyProhibitedUsesActuallyRecordedOnThisManuscriptRequireAnotherJournal() throws Exception {
+        var item = candidate(FIRST, new Limits(2, SOURCE, 0, "决定日", Applicability.DOES_NOT_APPLY, null, SOURCE));
+        var policies = new EnumMap<>(item.policies());
+        policies.put(Use.WRITING, new Clause(Rule.PROHIBITED, SOURCE));
+        var revised = new Candidate(FIRST, item.tier(), item.ranking(), SOURCE, item.rationale(), true,
+                policies, item.limits(), item.price(), item.forecast());
+        var planner = planner(DATE);
+        var research = request("article", revised);
+        String allowed = VenueReport.render(research, planner.compare(research));
+        assertTrue(allowed.contains("首投建议  Alpha"));
+        assertFalse(allowed.contains("改选允许该用途"));
+        assertFalse(allowed.contains("核对期刊最新 AI 政策"));
+        var writing = new Request("article", "v1", List.of(revised), Set.of(Use.WRITING), Budget.standard());
+        String blocked = VenueReport.render(writing, planner.compare(writing));
+        assertTrue(blocked.contains("暂无首投建议"));
+        assertTrue(blocked.contains("保留真实使用记录，改选允许该用途的期刊"));
+    }
+
+    @Test void showsExactShortfallOnlyForComparableCostsExceedingBudget() throws Exception {
+        var item = candidate(FIRST, new Limits(2, SOURCE, 0, "决定日", Applicability.DOES_NOT_APPLY, null, SOURCE));
+        var planner = planner(DATE);
+        var paid = new BigDecimal("2.35");
+        for (var currency : List.of("cny", "EUR")) {
+            var req = new Request("article", "v1", List.of(item), Set.of(),
+                    new Budget(Preference.CAP, false, paid, BigDecimal.TEN, currency));
+            String report = VenueReport.render(req, planner.compare(req));
+            assertTrue(report.contains("暂无首投建议"));
+            assertEquals(currency.equals("cny"), report.contains("合计最高 12.35 cny，超出预算 2.35 cny"));
+            assertEquals(currency.equals("EUR"), report.contains("统一为预算币种"));
+        }
+        var exact = new Request("article", "v1", List.of(item), Set.of(),
+                new Budget(Preference.CAP, false, paid, new BigDecimal("12.35"), "CNY"));
+        String report = VenueReport.render(exact, planner.compare(exact));
+        assertTrue(report.contains("首投建议  Alpha"));
+        assertFalse(report.contains("超出预算"));
     }
 }
