@@ -57,6 +57,13 @@
     ]
   },
   "optional": {
+    "journal_delivery": [
+      "docs/research/TOPIC_SELECTION.md",
+      "docs/research/JOURNAL_POOL.md",
+      "docs/paper_lessons_learned/paper_checklist.md",
+      "docs/research/REFERENCE_AUDIT.md",
+      "docs/research/Research_Storage.md"
+    ],
     "zenodo_preprint": [
       "docs/research/ZENODO_RELEASE_GUIDE.md",
       "docs/research/REFERENCE_AUDIT.md"

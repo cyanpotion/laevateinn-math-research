@@ -8,6 +8,8 @@
 | 研究、审阅 | [研究协议](docs/research/ITERATION_PROTOCOL.md) · [评分说明](docs/research/REVIEW_RUBRIC.md) · [量表](docs/research/RESEARCH_REVIEW_V2.json) |
 | 验证、引用 | [本机形式化](docs/research/PALOMAR_RELEASE_GUIDE.md) · [自动修订和只读复核](docs/research/REFERENCE_AUDIT_PROMPT.md) · [空白核验表](docs/research/REFERENCE_AUDIT_TEMPLATE.md) |
 
+投稿和修回按需加载 `optional.journal_delivery`，读取目标期刊的当期指南和作者提供的实际记录。返修按改动范围复用第 3 至 6 步的检查，交付前对本版全文及附件执行[全量核验](docs/research/REFERENCE_AUDIT.md)。仅作者决定并实际递交。
+
 [Zenodo 预印本核对清单](docs/research/ZENODO_RELEASE_GUIDE.md)属于 `optional.zenodo_preprint`，仅在玩家主动准备发布时按需读取，不加入常规研究步骤。
 
 ## 数据来自调用方
