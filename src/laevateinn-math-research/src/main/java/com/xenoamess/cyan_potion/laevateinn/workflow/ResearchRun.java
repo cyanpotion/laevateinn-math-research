@@ -64,9 +64,37 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 || phase == Status.READY && used >= limit || phase == Status.LIMIT && used != limit
                 || (phase == Status.PENDING || phase == Status.UNKNOWN) != (pending != null)
                 || pending != null && (pending.step != step || pending.group != group || used >= limit
-                || pending.number != used + 1 || !pending.id.startsWith(id + "-attempt-"))) {
+                || pending.number != used + 1)
+                || !matchesDispatch(id, phase, pending, history)) {
             throw new IllegalArgumentException("研究进度与请求记录不符");
         }
+    }
+
+    // A refusal releases the slot, so its retry may share every key except the dispatch ID.
+    // A damaged checkpoint must not revive an old reservation or resend a live one as READY.
+    private static boolean matchesDispatch(String id, Status phase, Attempt pending, List<Event> history) {
+        boolean unknown = false;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            var event = history.get(i);
+            switch (event.action) {
+                case PAUSE, STOP, RESUME, INSTRUCT -> { } // Do not settle an in-flight request.
+                case UNKNOWN -> {
+                    if (pending == null || unknown) return false;
+                    unknown = true;
+                }
+                case DISPATCH -> {
+                    return pending != null && pending.equals(event.attempt)
+                            && pending.step == event.step && pending.group == event.group
+                            && pending.id.equals(id + "-attempt-" + (i + 1))
+                            && unknown == (phase == Status.UNKNOWN)
+                            && pending.instructionCount == history.subList(0, i).stream()
+                                    .filter(e -> e.action == Action.INSTRUCT).count();
+                }
+                default -> { return pending == null; }
+            }
+            if (!Objects.equals(event.attempt, pending)) return false;
+        }
+        return pending == null;
     }
 
     /** Start with the default group of ten attempts. */
@@ -185,7 +213,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         }
         var missing = new ArrayList<>(report.gaps(step));
         if (step == 1 && history.stream().anyMatch(e -> e.action == Action.DERIVE)
-                && report.receipts().stream().noneMatch(r -> r.check() == StepReport.Check.DERIVATIVE)) {
+                && report.uniqueCurrent(StepReport.Check.DERIVATIVE) == null) {
             missing.add("请另存衍生目标并重新查重");
             if (count == limit || report.meaning() == StepReport.Meaning.BLOCKED) {
                 return change(Action.COLLISION, Status.COLLISION, count, null, missing, report);
@@ -200,7 +228,9 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                     : change(Action.PASS, Status.PAUSED, count, null, List.of(), report);
         }
         if (report.meaning() == StepReport.Meaning.BLOCKED) {
-            return change(Action.BLOCK, Status.BLOCKED, count, null, missing, report);
+            // A settled blocked answer still spent the last request. Expose the three
+            // end-of-group choices immediately, without forcing a fictitious recovery.
+            return change(Action.BLOCK, count == limit ? Status.LIMIT : Status.BLOCKED, count, null, missing, report);
         }
         return change(Action.RETRY, next(count), count, null, missing, report);
     }
@@ -213,8 +243,11 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
             }
             if (event.report != null) {
                 var prior = event.report.review();
-                return prior != null && current.review() != null
-                        && !prior.location().equals(current.review().location());
+                var latest = current.review();
+                return prior != null && latest != null && event.attempt != null
+                        && event.attempt.rulesVersion.equals(pending.rulesVersion)
+                        && !prior.source().equals(latest.source())
+                        && !prior.location().equals(latest.location());
             }
         }
         return false;

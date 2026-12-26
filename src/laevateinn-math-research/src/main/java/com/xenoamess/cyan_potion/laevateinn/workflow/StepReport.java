@@ -92,15 +92,44 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     // A second, conservative veto for obvious contradictions in a purported completion.
     // The absence of a match never establishes completion.
     private static final Pattern CONTRADICTION = Pattern.compile(
-            "如果|假如|倘若|等到|下次|尚未|还没|并没有|未能|未完成|未通过|没做完|没有完全|没有做完|"
-            + "只(?:是|完成了?)(?:提纲|立项|部分)|仍需|仍待|待核|拿不到|未解决|"
-            + "(?i:\\b(?:if|unless|incomplete|unfinished|pending|not (?:yet|complete|done|finished))\\b)");
+            "如果|假如|倘若|等到|下次|尚未|还没|并没有|未能|没做完|没有完全|没有做完|"
+            + "(?:未|没(?:有)?)(?:全部|完全|彻底|正式)?(?:完成|通过|解决|修复|修完|修好|查完|核完|覆盖|核实|核验|做完|写完|跑完|验证)|"
+            + "(?:只|仅)(?:是|完成了?|做了?)?(?:提纲|立项|部分|一半)|先停在|暂时停|"
+            + "仍需|还需|仍待|尚需|有待|待核|待修|拿不到|无法(?:完成|核验|获取|访问|继续)|"
+            + "(?:未|没有)(?:全部|完全|彻底)(?:做好|写好|结束)|还剩[^。！？；，\\n]{0,20}(?:处|条|项|篇|个)|"
+            + "(?:仍|还|尚)有[^。！？；，\\n]{0,24}(?:遗漏|缺口|问题|错误|失败|需|待)|"
+            + "(?i:\\b(?:if|unless|incomplete|unfinished|pending|unresolved|partially|"
+            + "(?:not|never)\\s+(?:(?:fully|completely|all)\\s+)?(?:yet|completed?|done|finish(?:ed)?|fixed|verified|passed)|"
+            + "still\\s+(?:needs?|remains?|open|missing))\\b)");
 
-    private static final Pattern QUOTED = Pattern.compile("“[^”]*”|「[^」]*」|\"[^\"]*\"|《[^》]*》");
+    private static final Pattern QUOTED = Pattern.compile(
+            "“[^”]*”|「[^」]*」|‘[^’]*’|\"[^\"]*\"|《[^》]*》|`[^`]*`|(?m:^\\h*>.*$)");
+    private static final Pattern RESOLVED = Pattern.compile(
+            "(?:无|没有|不存在|不再有|零)(?:任何)?(?:未解决|未完成|待核|待修)的?(?:事项|项|问题|意见|错误)");
+    private static final Pattern OPTIONAL_OFFICIAL = Pattern.compile(
+            "(?:官方(?:核验|验证|检查)(?:尚未|未能|未)(?:执行|完成|进行)|"
+            + "(?:尚未|未能|未)(?:执行|完成|进行)\\s*(?:Palomar\\s*)?官方(?:核验|验证|检查))");
+
+    private boolean contradictsCompletion(int step) {
+        String text = RESOLVED.matcher(reply.replaceAll("[*_~\\p{Cf}]", "")).replaceAll(" ");
+        if (step == 4) text = OPTIONAL_OFFICIAL.matcher(text).replaceAll(" ");
+        return CONTRADICTION.matcher(text).find();
+    }
+
+    // A later decision may reuse a single check from a round that otherwise needed more work.
+    // Never choose one of several incompatible records just because it happens to come first.
+    Receipt uniqueCurrent(Check check) {
+        Receipt match = null;
+        for (var receipt : receipts) {
+            if (receipt.check != check) continue;
+            if (match != null || !revision.equals(receipt.revision)) return null;
+            match = receipt;
+        }
+        return match;
+    }
 
     Receipt review() {
-        return receipts.stream().filter(r -> r.check == Check.REVIEW && revision.equals(r.revision))
-                .findFirst().orElse(null);
+        return uniqueCurrent(Check.REVIEW);
     }
 
     boolean confirmedCollision() {
@@ -120,7 +149,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         var gaps = new ArrayList<>(unresolved);
         if (meaning != Meaning.COMPLETE || !hasQuote()) {
             gaps.add("主任务尚无明确完成结论及原句");
-        } else if (CONTRADICTION.matcher(reply).find()) {
+        } else if (contradictsCompletion(step)) {
             gaps.add("回复仍含条件或未完成事项，请核对全文");
         }
         var verified = new EnumMap<Check, Receipt>(Check.class);

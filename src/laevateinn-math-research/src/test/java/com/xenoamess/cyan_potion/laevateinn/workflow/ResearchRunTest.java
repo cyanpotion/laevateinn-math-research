@@ -53,6 +53,62 @@ class ResearchRunTest {
     }
 
     @Test
+    void prematureStopAndQuotedConclusionsDoNotCountAsPassesEvenAtTheLimit() {
+        var run = after(6, 9);
+        for (String text : List.of("已完成，但仍有两处错误。", "已完成初核。还需要跑盲核。", "已完成，实际只做了一半。",
+                "已完成！引用证明未**完全**修复。", "已完成本轮。先停在这里。", "已完成。还剩 2 条引用。",
+                "已完成。Two issues remain unresolved.", "已完成。Not fully verified.", "已完成。This is only partially fixed.",
+                "> 已完成\n以上为上轮回复。", "报告写着‘已完成’。", "状态值示例 `已完成`。")) {
+            var report = new StepReport("v1", text, Meaning.COMPLETE, "已完成", List.of(), verified(6));
+            var capped = send(run, report);
+            assertEquals(Status.LIMIT, capped.status(), text);
+            assertEquals(6, capped.step());
+            assertEquals(10, capped.total());
+            assertFalse(capped.gaps().isEmpty());
+            assertThrows(IllegalStateException.class, () -> capped.dispatch("v1", "rules"));
+            assertEquals(Status.LIMIT, capped.stop().resume().status());
+            assertEquals(6, capped.extend().step());
+            assertEquals(Set.of(6), capped.skip().skipped());
+        }
+        assertEquals(7, send(run, assessed("全篇复核已完成，没有待核项，无未解决的问题。", verified(6))).step());
+    }
+
+    @Test
+    void optionalOfficialVerificationDoesNotMaskLocalShortfalls() {
+        var run = ResearchRun.start("paper", 4, 1);
+        String report = "本机两项已完成，尚未进行 Palomar 官方核验。";
+        assertEquals(5, send(run, assessed(report, verified(4))).step());
+        assertEquals(Status.LIMIT, send(run, assessed(report + "有三个本机目标未通过。", verified(4))).status());
+    }
+
+    @Test
+    void settledBlockedAnswerAtLimitOffersDecisionWithoutFakeRecovery() {
+        var blocked = new StepReport("v1", "需要原件", Meaning.BLOCKED, "需要原件", List.of("R1"), List.of());
+        var first = send(ResearchRun.start("p", 6, 2), blocked);
+        assertEquals(Status.BLOCKED, first.status());
+        var last = send(first.recover(), blocked);
+        assertEquals(Status.LIMIT, last.status());
+        assertTrue(last.gaps().contains("R1"));
+        assertSame(last, last.recover());
+        assertEquals(2, last.total());
+        assertEquals(2, last.extend().group());
+        assertEquals(7, last.skip().step());
+    }
+
+    @Test
+    void copiedReviewSessionOrChangedRulesCannotCompleteAnAudit() {
+        var first = send(ResearchRun.start("p", 5, 2), assessed("已完成", verified(5)));
+        for (String source : List.of("REVIEW", "fresh")) {
+            var receipts = StepReport.required(5).stream().map(c ->
+                    new Receipt(c, "v1", c == Check.REVIEW ? source : c.name(), "second/" + c)).toList();
+            var next = assessed("已完成", receipts);
+            var pending = first.dispatch("v1", "rules-2");
+            assertEquals(Status.LIMIT, pending.finish(pending.pending().id(), next).status());
+            assertEquals(source.equals("fresh") ? 6 : 5, send(first, next).step());
+        }
+    }
+
+    @Test
     void ninthAndTenthAreAssessedBeforeApplyingLimit() throws Exception {
         var tables = new ArrayList<>(verified(6));
         tables.removeIf(r -> r.check() == Check.BLIND);
@@ -132,6 +188,19 @@ class ResearchRunTest {
     }
 
     @Test
+    void ambiguousReviewCannotServeAsTheFirstOfTwoIndependentAuditsAfterRestart() throws Exception {
+        var duplicate = new ArrayList<>(verified(5));
+        duplicate.add(new Receipt(Check.REVIEW, "v1", "reviewer-2", "records/second"));
+        var second = verified(5).stream().map(r -> r.check() == Check.REVIEW
+                ? new Receipt(Check.REVIEW, "v1", "reviewer-2", "records/second") : r).toList();
+        var first = send(ResearchRun.start("p", 5), assessed("第一轮审稿完成", duplicate));
+        var retry = send(reload(first), assessed("第二轮审稿完成", second));
+        assertEquals(5, retry.step());
+        assertTrue(retry.gaps().contains("须在两次独立轮次分别提交审稿记录"));
+        assertEquals(6, send(retry, assessed("第三轮审稿完成", verified(5))).step());
+    }
+
+    @Test
     void aLatePassWaitsForResumeAndCanBeSuperseded() throws Exception {
         var queued = after(7, 9).dispatch("v1", "rules");
         var stopped = reload(queued.stop().finish(queued.pending().id(), assessed("已整理", verified(7))));
@@ -169,6 +238,27 @@ class ResearchRunTest {
         assertEquals(0, derived.used());
         assertEquals(10, derived.total());
         assertEquals(1, send(derived, assessed("写完了", verified(1))).step());
+    }
+
+    @Test
+    void staleOrAmbiguousDerivativeEvidenceCannotUnlockSkippingTheCollision() throws Exception {
+        var overlap = new Receipt(Check.OVERLAP, "v1", "reader", "theorem-4");
+        var collision = send(ResearchRun.start("p", 1, 1), new StepReport("v1", "前作已覆盖",
+                Meaning.COLLISION, "前作已覆盖", List.of(), List.of(overlap)));
+        var derived = reload(collision.derive());
+        var saved = new Receipt(Check.DERIVATIVE, "v1", "editor", "new-goal");
+        var old = new Receipt(Check.DERIVATIVE, "v0", "editor", "old-goal");
+        for (var invalid : List.of(List.of(old), List.of(saved, saved), List.of(old, saved))) {
+            var evidence = new ArrayList<>(verified(1));
+            evidence.addAll(invalid);
+            var decision = send(derived, assessed("新目标已保存", evidence));
+            assertEquals(Status.COLLISION, decision.status());
+            assertThrows(IllegalStateException.class, decision::skip);
+            assertEquals(2, decision.total());
+        }
+        var complete = new ArrayList<>(verified(1));
+        complete.add(saved);
+        assertEquals(2, send(derived, assessed("新目标已保存", complete)).step());
     }
 
     @Test

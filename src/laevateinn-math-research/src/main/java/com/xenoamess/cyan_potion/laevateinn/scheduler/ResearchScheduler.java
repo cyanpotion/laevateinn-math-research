@@ -7,10 +7,13 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -118,12 +121,27 @@ public final class ResearchScheduler implements AutoCloseable {
     private final Planner planner;
     private final ThreadPoolExecutor pool;
     private final Map<String, Job> scheduled = new HashMap<>();
+    private final CountDownLatch queueDrained = new CountDownLatch(1);
     private volatile boolean closed;
+
+    private record Turn(ResearchScheduler owner, String id, Job job) implements Runnable {
+        @Override public void run() {
+            owner.turn(id, job);
+        }
+    }
 
     private static final class Job {
         final CompletableFuture<ResearchRun> completion = new CompletableFuture<>();
         Object key;
         boolean recheck;
+        long requests;
+        volatile boolean withdrawn;
+
+        void requestAgain() {
+            requests++;
+            recheck = true;
+            withdrawn = false;
+        }
 
         void complete(ResearchRun state, Throwable failure) {
             // A listener may wait for another paper, even when the queue has just one slot.
@@ -157,22 +175,72 @@ public final class ResearchScheduler implements AutoCloseable {
             var existing = scheduled.get(paperId);
             if (existing != null) {
                 // A manual decision can race with a turn which has just saved a parked state.
-                existing.recheck = true;
+                existing.requestAgain();
                 return existing.completion.minimalCompletionStage();
             }
             var job = new Job();
             scheduled.put(paperId, job);
-            pool.execute(() -> turn(paperId, job));
+            pool.execute(new Turn(this, paperId, job));
             return job.completion.minimalCompletionStage();
         }
     }
 
     /** Save one explicit player action or reconciled receipt. Call schedule separately to run again. */
     public ResearchRun change(String paperId, UnaryOperator<ResearchRun> action) throws IOException {
-        if (closed) {
-            throw new IllegalStateException("调度器已关闭");
+        // A second window may be editing the checkpoint of another scheduler's live job.
+        // Resolving a paper's real path can touch disk, so do it outside the queue lock.
+        boolean checkOwner;
+        synchronized (CLAIMS) {
+            if (closed) throw new IllegalStateException("调度器已关闭");
+            var local = scheduled.get(paperId);
+            checkOwner = (local == null || local.key == null) && !CLAIMS.isEmpty();
         }
-        return checkpoints.update(paperId, action);
+        Object key = checkOwner ? checkpoints.key(paperId) : null;
+        Job job, owner;
+        long requests, ownerRequests;
+        synchronized (CLAIMS) {
+            if (closed) throw new IllegalStateException("调度器已关闭");
+            job = scheduled.get(paperId);
+            requests = job == null ? 0 : job.requests;
+            owner = key == null ? null : CLAIMS.get(key);
+            ownerRequests = owner == null ? 0 : owner.requests;
+        }
+        var next = checkpoints.update(paperId, action);
+        // A queued stop must not run later just because the player cleared the hold.
+        // A fresh schedule during the write is a separate decision. Never detach it.
+        if (next.status() == Status.PAUSED || next.status() == Status.STOPPED) {
+            synchronized (CLAIMS) {
+                // Let already sent work settle once. Clearing the hold on disk alone
+                // must not revive this request during preparation or after a reply.
+                if (owner != null && owner.requests == ownerRequests) owner.withdrawn = true;
+                if (job == null || job.requests != requests) return next;
+                job.withdrawn = true;
+                if (!detach(paperId, job)) return next;
+            }
+            job.complete(next, null);
+        }
+        return next;
+    }
+
+    /**
+     * Withdraw a waiting turn, including a continuation. No checkpoint is changed and no
+     * in-flight call is interrupted. All callers joined to that turn observe cancellation.
+     */
+    public boolean cancelQueued(String paperId) {
+        Objects.requireNonNull(paperId);
+        Job job;
+        synchronized (CLAIMS) {
+            job = scheduled.get(paperId);
+            if (job == null || !detach(paperId, job)) return false;
+        }
+        job.complete(null, new CancellationException("已取消本篇排队"));
+        return true;
+    }
+
+    private boolean detach(String id, Job job) {
+        if (!pool.remove(new Turn(this, id, job))) return false;
+        release(id, job);
+        return true;
     }
 
     /** Apply the new limit to all papers. Active workers can finish when capacity decreases. */
@@ -191,13 +259,16 @@ public final class ResearchScheduler implements AutoCloseable {
         var key = checkpoints.key(id);
         Job owner;
         synchronized (CLAIMS) {
+            // A worker may have dequeued its first turn just before shutdown. It may read
+            // a snapshot, but must not join or wake a newly opened scheduler's worker.
+            if (closed) return true;
             owner = CLAIMS.putIfAbsent(key, job);
             if (owner == null) {
                 job.key = key;
                 return true;
             }
             // Join without holding a worker or mistaking the live reservation for a crash.
-            owner.recheck = true;
+            if (!job.withdrawn) owner.requestAgain();
             scheduled.remove(id);
         }
         owner.completion.whenComplete(job::complete);
@@ -208,7 +279,7 @@ public final class ResearchScheduler implements AutoCloseable {
         ResearchRun state;
         try {
             if (job.key == null && !claim(id, job)) return;
-            state = execute(id);
+            state = execute(id, job);
         } catch (Exception | Error failure) {
             synchronized (CLAIMS) {
                 release(id, job);
@@ -218,10 +289,10 @@ public final class ResearchScheduler implements AutoCloseable {
             return;
         }
         synchronized (CLAIMS) {
-            if (!closed && (state.status() == Status.READY || job.recheck)) {
+            if (!closed && !job.withdrawn && (state.status() == Status.READY || job.recheck)) {
                 // Place a continuation behind other papers already waiting for a slot.
                 job.recheck = false;
-                pool.execute(() -> turn(id, job));
+                pool.execute(new Turn(this, id, job));
                 return;
             }
             release(id, job);
@@ -234,9 +305,10 @@ public final class ResearchScheduler implements AutoCloseable {
         CLAIMS.remove(job.key, job);
     }
 
-    private ResearchRun execute(String id) throws IOException, InterruptedException {
-        var ready = checkpoints.update(id, run -> run.phase() == Status.PENDING ? run.recover() : run);
-        if (closed || ready.status() != Status.READY) {
+    private ResearchRun execute(String id, Job job) throws IOException, InterruptedException {
+        var ready = checkpoints.update(id, run -> !closed && !job.withdrawn && run.phase() == Status.PENDING
+                ? run.recover() : run);
+        if (closed || job.withdrawn || ready.status() != Status.READY) {
             return ready;
         }
 
@@ -244,11 +316,17 @@ public final class ResearchScheduler implements AutoCloseable {
         var reservation = ready.dispatch(prepared.revision(), prepared.rulesVersion());
         // A player may have paused or changed the instructions during preparation. Only
         // the writer that installed this particular reservation is allowed to send it.
-        var actual = checkpoints.update(id, run -> !closed && ready.equals(run) ? reservation : run);
+        var actual = checkpoints.update(id, run -> !closed && !job.withdrawn && ready.equals(run) ? reservation : run);
         if (actual != reservation) {
             return actual;
         }
-        var result = invoke(prepared, reservation);
+        // Returning from the write can race another writer after the durable reservation.
+        // Re-read under the checkpoint lock at the transport boundary. Retire only our
+        // still-unsent attempt, retaining any player hold, instruction or newer receipt.
+        var current = checkpoints.update(id, run -> reservation.equals(run) ? run
+                : run.reject(reservation.pending().id(), "预留后研究状态已变化，本次尚未发送，请核对后恢复"));
+        if (!reservation.equals(current)) return current;
+        var result = job.withdrawn ? Result.rejected("暂停前尚未发出请求") : invoke(prepared, reservation);
         // A cancelled transport can leave the thread interrupted. Let the checkpoint writer
         // record the receipt before restoring the flag, or interruptible I/O can lose it.
         boolean interrupted = Thread.interrupted();
@@ -285,14 +363,44 @@ public final class ResearchScheduler implements AutoCloseable {
     /** Stop new sends. In-flight calls settle against the latest checkpoint before exiting. */
     @Override
     public void close() {
+        var waiting = new ArrayList<Runnable>();
         synchronized (CLAIMS) {
+            if (closed) return;
             closed = true;
+            pool.getQueue().drainTo(waiting);
+            for (Runnable item : waiting) {
+                Turn turn = (Turn) item;
+                release(turn.id(), turn.job());
+            }
             pool.shutdown();
         }
+        if (waiting.isEmpty()) {
+            queueDrained.countDown();
+            return;
+        }
+        // Queued continuations must release their claims even when an unrelated worker
+        // is slow. Read only: a restored PENDING is reconciled by its next live owner.
+        Thread.startVirtualThread(() -> {
+            try {
+                for (Runnable item : waiting) {
+                    Turn turn = (Turn) item;
+                    try {
+                        turn.job().complete(checkpoints.update(turn.id(), UnaryOperator.identity()), null);
+                    } catch (IOException | RuntimeException failure) {
+                        turn.job().complete(null, failure);
+                    }
+                }
+            } finally {
+                queueDrained.countDown();
+            }
+        });
     }
 
     /** Wait for a graceful stop before reopening the same notebook. */
     public boolean awaitTermination(Duration timeout) throws InterruptedException {
-        return pool.awaitTermination(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        long budget = TimeUnit.NANOSECONDS.convert(timeout);
+        long start = System.nanoTime();
+        return pool.awaitTermination(budget, TimeUnit.NANOSECONDS)
+                && queueDrained.await(budget - (System.nanoTime() - start), TimeUnit.NANOSECONDS);
     }
 }
