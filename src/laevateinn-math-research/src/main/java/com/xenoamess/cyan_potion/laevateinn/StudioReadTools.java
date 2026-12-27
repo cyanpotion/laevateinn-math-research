@@ -133,7 +133,8 @@ final class StudioReadTools {
             return;
         }
         try {
-            setMarks(s, StudioPageMarks.toggle(s.profile, s.collection, current.paper(), s.edition, current.hash(), s.page));
+            setMarks(s, StudioPageMarks.toggle(s.profile, s.collection, current.paper(), s.edition, current.hash(),
+                    s.page, s.pages));
             s.message = "第 " + (s.page + 1) + " 页" + (marked(s.page) ? "已加入书签。" : "已移除书签。");
         } catch (IOException | SecurityException failed) {
             marksReady = false;
@@ -144,6 +145,7 @@ final class StudioReadTools {
 
     private void search(ResearchSession s, String query) {
         if (!s.progress.isEmpty()) return;
+        result = null;
         if (query.length() > 160 || query.isBlank() || query.codePointCount(0, query.length()) > 80) {
             s.message = "请填写 1 至 80 个字符的查找内容。";
             return;
@@ -151,7 +153,6 @@ final class StudioReadTools {
         var key = current;
         var book = s.notebook;
         int start = s.page;
-        result = null;
         s.async("正在本机查找本版 PDF 的文字…", () -> {
             StudioReaderIndex.Result found;
             try {

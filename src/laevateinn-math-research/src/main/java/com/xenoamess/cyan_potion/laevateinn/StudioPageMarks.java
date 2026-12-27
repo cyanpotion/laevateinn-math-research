@@ -17,7 +17,7 @@ import java.util.Optional;
 import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Private bookmarks, independent of the last reading position. The reader checks the actual page count. */
+/** Private bookmarks, independent of the last reading position. */
 final class StudioPageMarks {
     private static final String DIRECTORY = "reading-bookmarks";
     private static final int LIMIT = 4096;
@@ -32,14 +32,21 @@ final class StudioPageMarks {
         return decode(file, ProfileFiles.read(absolute(profile), DIRECTORY, file, LIMIT));
     }
 
-    /** Apply one toggle to the latest on-disk set while holding the profile lock across the entire edit. */
     static List<Integer> toggle(Path profile, Path collection, String paper, int edition, String pdfHash, int page)
             throws IOException {
+        return toggle(profile, collection, paper, edition, pdfHash, page, Long.MAX_VALUE);
+    }
+
+    /** Check the latest on-disk pages against the open PDF before applying the edit under the profile lock. */
+    static List<Integer> toggle(Path profile, Path collection, String paper, int edition, String pdfHash, int page,
+                                long pageCount) throws IOException {
         if (page < 0) throw new IOException("请核对书签页码。");
         String file = filename(collection, paper, edition, pdfHash);
         var result = new ArrayList<Integer>();
         ProfileFiles.update(absolute(profile), DIRECTORY, file, current -> {
-            result.addAll(decode(file, current));
+            var pages = decode(file, current);
+            if (page >= pageCount || !pages.isEmpty() && pages.getLast() >= pageCount) throw new IOException(INVALID);
+            result.addAll(pages);
             int position = Collections.binarySearch(result, page);
             if (position < 0) result.add(-position - 1, page);
             else result.remove(position);
