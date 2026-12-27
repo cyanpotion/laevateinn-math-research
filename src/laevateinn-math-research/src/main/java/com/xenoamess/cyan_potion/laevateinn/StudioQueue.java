@@ -104,10 +104,24 @@ final class StudioQueue implements AutoCloseable {
         var current = store.read();
         if (active() && !current.equals(snapshot)) pause();
         if (!current.equals(snapshot)) status.clear();
+        var pool = room.notebook.topics().cards();
         snapshot = current;
         cards.clear();
-        for (var c : room.notebook.topics().cards()) cards.put(c.id(), c);
-        if (page >= 0) page = Math.min(page, Math.max(0, (size() - 1) / 5));
+        for (var c : pool) cards.put(c.id(), c);
+        clampPage();
+    }
+
+    private void clampPage() {
+        if (page >= 0) page = Math.min(page, Math.max(0, size() - 1) / StudioQueueView.PAGE_SIZE);
+    }
+
+    private boolean reloadForEdit() throws IOException {
+        var before = snapshot;
+        reload();
+        if (room.cards.stream().anyMatch(c -> !c.equals(cards.get(c.id())))) room.refreshQueueCards();
+        if (snapshot.equals(before)) return true;
+        room.message = "其他窗口改过队列。已重新读取，请核对后再操作。";
+        return false;
     }
 
     void act(String id) throws IOException {
@@ -130,7 +144,7 @@ final class StudioQueue implements AutoCloseable {
             case "queue_pause" -> pause();
             default -> {
                 if (!id.matches("queue_paper_[0-4]")) throw new IllegalArgumentException();
-                int index = page * 5 + id.charAt(id.length() - 1) - '0';
+                int index = page * StudioQueueView.PAGE_SIZE + id.charAt(id.length() - 1) - '0';
                 var c = cards.get(entries().get(index).cardId());
                 if (c == null || !c.started()) throw new IOException();
                 room.openQueued(c.paperId());
@@ -143,7 +157,7 @@ final class StudioQueue implements AutoCloseable {
             room.message = "这一批正在递补，请先暂停递补再添加。";
             return;
         }
-        reload();
+        if (!reloadForEdit()) return;
         var list = new ArrayList<>(entries());
         int before = list.size();
         for (var item : chosen) {
@@ -159,14 +173,16 @@ final class StudioQueue implements AutoCloseable {
         if (active()) throw new IllegalStateException();
         reload();
         var before = snapshot;
-        var shown = Map.copyOf(cards);
+        long visit = ticket;
         room.edit("队列排序与逐篇目标  ·  移出不会删除原卡或论文",
-                StudioQueueEditor.template(entries(), shown), value -> {
-                    if (!showing() || active() || !before.equals(snapshot)) throw new IOException();
+                StudioQueueEditor.template(entries(), cards), value -> {
+                    if (!showing() || active() || visit != ticket || !before.equals(snapshot)) throw new IOException();
+                    // A second window can open or reappraise a card without changing the queue revision.
+                    if (!reloadForEdit()) return;
                     try {
-                        var edited = StudioQueueEditor.parse(before.entries(), shown, value);
+                        var edited = StudioQueueEditor.parse(before.entries(), cards, value);
                         snapshot = store.replace(before, edited);
-                        reload();
+                        clampPage();
                         room.message = "已保存 " + size() + " 项，未开始研究。";
                     } catch (IllegalArgumentException invalid) {
                         room.message = "未更新。请核对编号、目标、已变更的题卡及清空确认。";
@@ -214,6 +230,7 @@ final class StudioQueue implements AutoCloseable {
         String lean = version();
         String policy = policy();
         var schedule = room.schedule;
+        var budgets = room.budget.summaries();
         int skipped = 0;
         for (var entry : entries()) {
             if (!eligible(entry)) continue;
@@ -233,7 +250,7 @@ final class StudioQueue implements AutoCloseable {
             ids.add(id);
             preview.append("\n\n【第 ").append(list.size()).append(" 篇】  目标 ").append(entry.goal())
                     .append("%  ·  ").append(card.manual() ? "手录" : "抽取")
-                    .append("\n").append(channel.description()).append("\n").append(room.budget.summary(id))
+                    .append("\n").append(channel.description()).append("\n").append(budgets.apply(id))
                     .append("\n题名\n").append(card.title()).append("\n题面\n").append(card.question());
         }
         if (list.isEmpty()) {
@@ -250,7 +267,7 @@ final class StudioQueue implements AutoCloseable {
                 编译 PDF、准备证明并对经核定的材料进行受限的本机检查。允许记录本机经验并上架。
                 不授予任意 Shell 权限，不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
                 已委托的论文可单独插话或暂停。退出后待开题项须重新授权。请逐篇核对题目，原样确认。"""
-                .formatted(list.size(), schedule.parallel(), schedule.attempts(), skipped, room.budget.summary(null), lean)
+                .formatted(list.size(), schedule.parallel(), schedule.attempts(), skipped, budgets.apply(null), lean)
                 + preview;
         long permission = ++ticket;
         consent.requestBatch(room.advisor::profiles, room::edit, text -> room.message = text, ids, payload, value -> {

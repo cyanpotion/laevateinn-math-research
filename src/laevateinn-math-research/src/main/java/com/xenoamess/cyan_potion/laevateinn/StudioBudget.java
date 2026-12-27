@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import static com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog.UNLIMITED;
 import static com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.*;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -244,31 +245,44 @@ final class StudioBudget {
         }
     }
 
-    private static String line(String label, Summary s, Limits limits) {
+    private static String line(String paper, Summary s, BudgetLog policy) {
+        String label = paper == null ? "全室" : "本篇";
+        Limits limits = paper == null ? policy.room() : policy.papers().getOrDefault(paper, UNLIMITED);
         return label + "同时 " + s.concurrent() + "/" + value(limits.concurrent())
                 + " · 累计 " + s.requests() + "/" + value(limits.requests())
                 + " 次 · 活跃 " + s.activeTime().toSeconds() + " 秒（上限 "
                 + (limits.time().equals(UNLIMITED.time()) ? "不限" : limits.time().toMinutes() + " 分钟") + "）";
     }
 
-    synchronized String summary(String paper) {
-        if (blocked) return DAMAGED;
-        return paper == null ? line("全室", meter.summary(Scope.ROOM), log.room())
-                : line("本篇", meter.summary(Scope.paper(paper)), paperLimit(paper));
+    // Read other windows' changes once per authorization preview, including a batch of papers.
+    synchronized Function<String, String> summaries() {
+        refresh();
+        if (blocked) return paper -> DAMAGED;
+        var policy = log;
+        var usage = meter;
+        return paper -> line(paper, usage.summary(paper == null ? Scope.ROOM : Scope.paper(paper)), policy);
     }
 
-    private static String tokens(long known, int missing) {
-        if (known < 0) return "总量未知";
-        return missing == 0 ? String.valueOf(known) : (known == 0 ? "" : "已报 " + known + "，") + missing + " 次未知";
+    synchronized String summary(String paper) {
+        return summaries().apply(paper);
+    }
+
+    private static String tokens(long known, int missing, int ended) {
+        String total = known < 0 ? "总量未知" : String.valueOf(known);
+        if (missing == 0) return total;
+        String unknown = missing + " 次未知";
+        if (missing == ended) return unknown;
+        return (known < 0 ? total : "已报 " + total) + "，" + unknown;
     }
 
     private void append(StringBuilder out, String paper) {
         var s = meter.summary(paper == null ? Scope.ROOM : Scope.paper(paper));
-        out.append(summary(paper)).append("\n失败或拒绝 ").append(s.failed()).append(" 次，结果未知 ")
+        out.append(line(paper, s, log)).append("\n失败或拒绝 ").append(s.failed()).append(" 次，结果未知 ")
                 .append(s.unresolved()).append(" 次。\n");
-        if (s.requests() > s.concurrent()) {
-            out.append("已结束请求的 token 用量中，输入 ").append(tokens(s.inputTokens(), s.missingInputs()))
-                    .append("，输出 ").append(tokens(s.outputTokens(), s.missingOutputs())).append("。\n");
+        int ended = s.requests() - s.concurrent();
+        if (ended > 0) {
+            out.append("已结束请求的 token 用量中，输入 ").append(tokens(s.inputTokens(), s.missingInputs(), ended))
+                    .append("，输出 ").append(tokens(s.outputTokens(), s.missingOutputs(), ended)).append("。\n");
         }
     }
 
