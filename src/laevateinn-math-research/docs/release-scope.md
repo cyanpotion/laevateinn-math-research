@@ -117,6 +117,26 @@ Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认
 
 [抽卡与研究](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawResearchOverlapTest.java)（`f2cd46228`）、[抽卡与 PDF 翻页](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawPdfOverlapTest.java)（`8e596e44e`）、[后台抽卡与聊天](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioBackgroundChatOverlapTest.java)（`2e2e502eb`）分别核对了两种先后顺序，6 项全部通过。这些测试只连接本机回环服务，未调用真实订阅服务。
 
+## 2026 年 12 月 27 日单次请求抽卡与全流程复测
+
+### 真实订阅抽卡
+
+**三次检索都完成了本机审核，均收录 0 张。** 在 Windows 无窗口模式下，三个独立档案分别通过原版 Codex 发起一次抽卡。每次只确认一次，核对到一份生成请求回执和一份完整审核记录。两次十连分别授权，第二次没有沿用第一次的请求。下表按各批的审核记录统计，耗时从确认发送算到显示结果。
+
+| 样例 | 登记 | 与前作的重合情况待核 | 冻结 | 实际收录 | 耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 单抽 | 2 题 | 1 题 | 1 题 | 0 张 | 66.7 秒 |
+| 第一次十连 | 10 题 | 7 题 | 3 题 | 0 张 | 159.6 秒 |
+| 第二次十连 | 10 题 | 6 题 | 4 题 | 0 张 | 152.7 秒 |
+
+三批均未超时。因收录为零，游戏未播放揭牌动画。重开后仍能核对原回执，均无题卡可重播，也没有补抽。**现行流程在真实订阅下有卡入池后的揭牌与重播仍待验证。** 为控制额外用量，本轮主动暂停三十连和一百连，两档均未发起请求。
+
+**断线时的未确认状态另做合成测试。** [Codex 管道中断](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioNativeDrawReceiptTest.java)和 [Responses 直连断流](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseReceiptTest.java)后，游戏保留已取得的标识，未重发生成请求。缺少完整审核记录时，收录数仍未知。详见[抽卡请求与恢复边界](access-inventory.md#抽卡请求与恢复边界)。
+
+### 两条通道的合成研究样例
+
+独立编译 `15eec6c0a` 后，在 Windows 无窗口模式下分别从单抽走完第 0 至 7 步，上架后重开同一篇论文，全程无跳步。[原版 Codex 通道](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/CodexFullJourneyTest.java)用协议替身模拟 App Server，耗时 127.3 秒。[Responses 直连抽卡](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java)使用本机回环服务，整套样例耗时 109 秒。两次均实际运行 MiKTeX、Lean 4.37.1 和本机 Comparator，排版与证明核对均通过。题目、检索结果、模型答复和稿件均为合成材料，真实订阅下的整篇研究仍待验收。
+
 ## Windows 验收清单
 
 首版游戏的规则测试、脚本测试、真实引擎窗口测试与人工验收都在 Windows 开展。按运行方式分别留证。打包阶段可以检查发行文件清单，不能据此填写 Linux 运行结果。下列清单包含上表尚未覆盖的人工验收场景。
