@@ -11,12 +11,12 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
+
+import static com.xenoamess.cyan_potion.laevateinn.migration.LegacyRegistry.key;
 
 /** Private binding behind a numbered row. No path, fingerprint or source metadata is accepted from the UI. */
 record LegacyImportReview(Candidate candidate, String fingerprint, Row row) {
@@ -135,10 +135,6 @@ record LegacyImportReview(Candidate candidate, String fingerprint, Row row) {
             return "本机目录";
         }
         return name;
-    }
-
-    private static String key(String text) {
-        return Normalizer.normalize(text.strip(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
     }
 
     @Override public String toString() { return "LegacyImportReview[#" + row.number() + ", " + row.status() + "]"; }

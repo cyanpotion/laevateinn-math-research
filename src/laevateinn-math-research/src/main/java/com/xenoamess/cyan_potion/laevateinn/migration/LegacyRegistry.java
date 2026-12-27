@@ -2,8 +2,10 @@ package com.xenoamess.cyan_potion.laevateinn.migration;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -18,7 +20,7 @@ final class LegacyRegistry {
             "(?i)^(?:con|prn|aux|nul|com\\d|lpt\\d)(?:\\..*)?$|[\\\\/:*?\"<>|%\\p{Cc}\\p{Cf}]");
 
     final Set<String> modules = new HashSet<>();
-    final Set<String> ids = new HashSet<>();
+    final Map<String, String> ids = new HashMap<>();
     final Set<String> paths = new HashSet<>();
     // Only explicit ID columns paired with an unambiguous local link can corroborate state.json.
     final Map<String, String> listedIds = new HashMap<>();
@@ -28,6 +30,11 @@ final class LegacyRegistry {
     LegacyRegistry(Set<Issue> issues, int cap) {
         this.issues = issues;
         this.cap = cap;
+    }
+
+    // Compare old and current shelf labels alike. Never use a folded key as a path or archived ID.
+    static String key(String text) {
+        return Normalizer.normalize(text.strip(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
     }
 
     static boolean safe(String name) {
@@ -91,9 +98,9 @@ final class LegacyRegistry {
             }
             if (directories.isEmpty()) {
                 if (column.contains("/")) path(column);
-                else add(ids, column);
+                else if (accept(ids.size(), column)) ids.putIfAbsent(key(column), column);
             } else if (directories.size() == 1 && safe(column)) {
-                listedIds.merge(directories.iterator().next(), column, (a, b) -> a.equals(b) ? a : "");
+                listedIds.merge(directories.iterator().next(), key(column), (a, b) -> a.equals(b) ? a : "");
             }
         }
     }
@@ -115,8 +122,13 @@ final class LegacyRegistry {
     }
 
     private void add(Set<String> target, String entry) {
+        if (accept(target.size(), entry)) target.add(entry);
+    }
+
+    private boolean accept(int count, String entry) {
         if (!safe(entry)) issues.add(Issue.BAD_REFERENCE);
-        else if (target.size() >= cap) issues.add(Issue.ENTRY_LIMIT);
-        else target.add(entry);
+        else if (count >= cap) issues.add(Issue.ENTRY_LIMIT);
+        else return true;
+        return false;
     }
 }

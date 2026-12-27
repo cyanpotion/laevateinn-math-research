@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
+import static com.xenoamess.cyan_potion.laevateinn.migration.LegacyRegistry.key;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /**
@@ -215,26 +216,30 @@ public final class LegacyPreview {
 
         for (String directory : registry.modules) papers.computeIfAbsent(directory, Paper::new).registered = true;
         for (String directory : registry.paths) papers.computeIfAbsent(directory, Paper::new).indexed = true;
-        var unmatched = new HashSet<>(registry.ids);
+        var unmatched = new HashMap<>(registry.ids);
+        var conflicts = new HashMap<String, Paper>();
         for (Paper paper : papers.values()) {
-            paper.indexed |= registry.ids.contains(paper.id) || registry.ids.contains(paper.directory);
+            String id = key(paper.id);
+            String directory = key(paper.directory);
+            paper.indexed |= registry.ids.containsKey(id) || registry.ids.containsKey(directory);
             String listed = registry.listedIds.get(paper.directory);
-            if (listed != null && (listed.isEmpty() || !paper.id.isEmpty() && !listed.equals(paper.id))) {
-                paper.issues.add(Issue.BAD_METADATA);
+            if (listed != null) {
+                if (listed.isEmpty() || !id.isEmpty() && !listed.equals(id)) paper.issues.add(Issue.BAD_METADATA);
+                // A linked ID can reveal a collision even without state.json. Keep it out of the archive.
+                if (id.isEmpty()) id = listed;
             }
-            unmatched.remove(paper.id);
-            unmatched.remove(paper.directory);
+            paper.match(conflicts, Issue.DUPLICATE_ID, id);
+            unmatched.remove(id);
+            unmatched.remove(directory);
         }
-        for (String id : unmatched) {
+        for (String id : unmatched.values()) {
             var missing = new Paper(id);
             missing.id = id;
             missing.indexed = true;
             papers.put(id, missing);
         }
-        var conflicts = new HashMap<String, Paper>();
         for (Paper p : papers.values()) {
             p.match(conflicts, Issue.NAME_COLLISION, p.directory);
-            p.match(conflicts, Issue.DUPLICATE_ID, p.id);
             p.match(conflicts, Issue.DUPLICATE_TITLE, p.title);
             for (Item item : p.items) {
                 if (item.kind() == Kind.MAIN && item.bytes() > 0 || item.kind() == Kind.PDF) {
@@ -399,9 +404,9 @@ public final class LegacyPreview {
             }
         }
 
-        void match(Map<String, Paper> seen, Issue reason, String key) {
-            if (key.isBlank()) return;
-            var other = seen.putIfAbsent(reason + "/" + key.strip().toLowerCase(Locale.ROOT), this);
+        void match(Map<String, Paper> seen, Issue reason, String value) {
+            if (value.isBlank()) return;
+            var other = seen.putIfAbsent(reason + "/" + key(value), this);
             if (other != null && other != this) {
                 issues.add(reason);
                 other.issues.add(reason);
