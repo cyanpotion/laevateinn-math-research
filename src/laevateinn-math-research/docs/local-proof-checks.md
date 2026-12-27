@@ -10,7 +10,7 @@
 
 1. 打开本篇最新的可编辑英文稿。在研究桌点「正式排版」可以编译最新笔记。已有正式稿时点「编辑正式稿」。见[排版与版本说明](manual/desk-and-chat.md)。
 2. 独立核对全文结论。改稿后请按新版重新核定。
-3. 备好与本篇版本锁一致的可信工具链。研究记录中的「形式化准备」只做盘点。真正的重放由第 4 步调用。第 5、6 步发现同版通过记录失效时也可能重新调用。
+3. 备好与本篇版本锁一致的可信工具链。研究记录中的「形式化准备」只读盘点，并回读当前工作区最新稿的本机回执。真正的重放由第 4 步调用。第 5、6 步发现同版通过记录失效时也可能重新调用。
 
 开发版的实测范围见[本机联测记录](release-scope.md#已做的本机联测)。启动入口见[Windows x64 和 Linux x64 发行目录说明](getting-started.md#已有打包好的游戏目录)。
 
@@ -20,7 +20,7 @@
 
 原生核对不使用系统沙箱。游戏从本版解答中读取目标、声明和证明策略，按[受限语法](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)重新生成题面、解答、依赖清单和比较配置。只有重建结果与核定的四份材料逐字节相同，且输入摘要、公理检查和目标都相符，才把重建的内容交给可信工具链。游戏不会执行论文目录中的脚本、插件或任意 Lean 工程，也不接受外部导出文件代替本次重放。
 
-「研究记录 → 形式化准备」列出工具和配置。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
+「研究记录 → 形式化准备」列出工具和配置。有可核实的同版结果时，页首显示稿次、Lean 和 Comparator 的覆盖数量、两项交集与实际隔离状态。若本版、核定记录、证明文件、规则或回执发生变化，页面不再沿用原有结论。切换下次运行的环境不会改写上次结果。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
 
 ### 开发者复测固定样例
 
@@ -31,6 +31,12 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 ```
 
 2026 年 12 月 27 日在 Windows 11 使用[官方 4.37.1 Windows 包](https://github.com/leanprover/lean4/releases/tag/v4.37.1)中的真实程序与 Init 库跑过。算术命题 `2 + 2 = 4` 编译、导出和独立重放都成功。默认隔离尝试退出码为 2，提示需要 Linux 命名空间。仅对固定样例直接比对导出文件时，正确解得到 `accepted`。把声明换成同样为真的 `3 + 1 = 4` 后，比对器报告声明不一致。`sandboxed=false` 表示这次比对未隔离。这个诊断脚本没有核对任何论文的同版清单，不能用其输出给论文补签回执。
+
+### 游戏第 4 步实测
+
+2026 年 12 月 27 日，Windows 无窗口集成测试使用上述真实工具链和合成稿件，从核定游戏生成的证明草案开始，完成本机重放、发出两项回执、进入第 5 步并重开档案。记录为未隔离。修改证明或改变回执字节后，原有记录失效。另一次用 `2 + 2 = 5` 和 `rfl` 构造的错误证明在 Lean 检查时失败，仅保留清点回执。以上均未使用真实论文或 Palomar 官方服务。
+
+在运行本模块的 JUnit 测试时，将 `laevateinn.test.nativeLean` 设为可信原生工具链根目录。若使用其他版本，同步指定 `laevateinn.test.nativeVersion`。测试入口见 [NativeProofStageTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeProofStageTest.java) 和 [LocalProofVerifierTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifierTest.java)。测试仅在临时目录内生成合成论文。
 
 ## 选择版本和运行环境
 

@@ -288,23 +288,31 @@ public final class ProofStage implements Stage {
                 load(c, pin.inventory()), load(c, pin.replay()));
     }
 
-    /** Read-only revalidation against the same edition, reviewed statement bytes, policy and local files. */
     public static boolean current(Context c) throws IOException {
-        if (c.edition() < 1) return false;
+        return currentSummary(c).isPresent();
+    }
+
+    /** Read-only revalidation against the same edition, reviewed statement bytes, policy and local files. */
+    public static Optional<String> currentSummary(Context c) {
+        if (c.edition() < 1) return Optional.empty();
         try {
-            if (!c.revision().equals(c.currentRevision())) return false;
+            if (!c.revision().equals(c.currentRevision())) return Optional.empty();
             var profile = c.profile().toAbsolutePath().normalize();
             var bytes = ProfileFiles.read(profile, "proof-checks", key(c) + ".json", 4096);
-            if (bytes.isEmpty()) return false;
+            if (bytes.isEmpty()) return Optional.empty();
             var pin = JSON.readValue(bytes.get(), Pin.class);
             var approved = review(c);
             if (approved.isEmpty() || !pin.policy().equals(rules(c))
-                    || !pin.review().equals(hash(JSON.writeValueAsBytes(approved.get())))) return false;
+                    || !pin.review().equals(hash(JSON.writeValueAsBytes(approved.get())))) return Optional.empty();
             var inventory = read(c, approved.get(), pin.session(), false);
-            return inventory.equals(JSON.readValue(load(c, pin.inventory()), Formalization.Inventory.class))
-                    && verify(c, pin).passed() && c.revision().equals(c.currentRevision());
+            if (!inventory.equals(JSON.readValue(load(c, pin.inventory()), Formalization.Inventory.class))) {
+                return Optional.empty();
+            }
+            var checked = verify(c, pin);
+            return checked.passed() && c.revision().equals(c.currentRevision())
+                    ? Optional.of(checked.summary()) : Optional.empty();
         } catch (IllegalArgumentException | IOException damaged) {
-            return false;
+            return Optional.empty();
         }
     }
 }

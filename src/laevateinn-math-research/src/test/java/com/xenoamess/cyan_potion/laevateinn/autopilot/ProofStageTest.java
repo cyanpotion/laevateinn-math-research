@@ -261,6 +261,7 @@ class ProofStageTest {
                 "本机检查通过", evidence.gaps(), evidence.receipts());
         assertEquals(5, c.run().finish(c.run().pending().id(), report).step());
         assertTrue(ProofStage.current(c));
+        assertTrue(ProofStage.currentSummary(c).orElseThrow().contains("已隔离"));
         assertTrue(stage.context(c).contains("本机 Comparator"));
         assertFalse(stage.context(c).contains("private-place"));
         save(c, "lean/Solution.lean", CHALLENGE);

@@ -91,6 +91,9 @@ class NativeProofStageTest {
         assertEquals(report, saved.history().getLast().report());
         var restored = new Stage.Context(reopened, GAME, profile, saved, 1, 70, Stage.revisionOf(reopened, id));
         assertTrue(ProofStage.current(restored));
+        var summary = ProofStage.currentSummary(restored).orElseThrow();
+        assertTrue(summary.contains("两项同时通过 1/1") && summary.contains("未隔离") && summary.contains("官方核验未执行"));
+        assertFalse(summary.contains(tools.toString()) || summary.contains(TARGET));
         var receipts = saved.history().getLast().report().receipts().stream()
                 .collect(Collectors.toMap(StepReport.Receipt::check, receipt -> receipt));
         var receipt = receipts.get(StepReport.Check.LOCAL_PROOFS);

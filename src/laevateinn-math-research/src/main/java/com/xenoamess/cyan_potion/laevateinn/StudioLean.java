@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
@@ -37,6 +39,11 @@ final class StudioLean {
     }
 
     static String report(Notebook notebook, String paperId, Selection preference, Path profile) throws IOException {
+        return report(notebook, paperId, preference, profile, null);
+    }
+
+    static String report(Notebook notebook, String paperId, Selection preference, Path profile, Path home)
+            throws IOException {
         Path paper;
         int latest;
         try {
@@ -47,6 +54,11 @@ final class StudioLean {
             throw new IOException("请先在书架选择可读取的论文。");
         }
         var text = new StringBuilder("Lean 与 Palomar  ·  本篇当前工作区，只读盘点");
+        var receipt = currentReceipt(notebook, paperId, latest, profile, home);
+        if (latest > 0 && home != null) {
+            text.append("\n第 ").append(latest).append(" 版回执  ·  ")
+                    .append(receipt.orElse("暂无可核实的同版结果。"));
+        }
         text.append("\n新论文偏好  ·  ");
         if (preference.version().equals("stable")) {
             text.append("stable 跟随最新正式版，排除 RC 和 nightly。本次盘点未联网核对发行版本。");
@@ -69,11 +81,26 @@ final class StudioLean {
         text.append("\n原生运行没有沙箱，仅限本版受限证明草案。请使用你信任且与本篇锁一致的工具链。");
         if (File.separatorChar == '\\') text.append("\n比较隔离  ·  未启动 WSL，未探测发行版内的程序。");
         environment(text, paper, preference, nativeRoot);
+        if (receipt.isPresent()) return text.append("\n本次只回读本版已有结果，未启动工具，未重新签发回执。").toString();
         draft(text, paper, latest);
         materials(text, paper);
         return text.append("\n本次盘点不出具核验回执。是否隔离按实际重放记录。")
                 .append("\n本次未运行程序。Lean 证明未重放，Palomar 本机 Comparator 未执行。")
                 .append("\n全文覆盖、公理和同版证明仍需逐项核对。官方核验未执行。").toString();
+    }
+
+    // Show only revalidated coverage, never infer it from the current settings or display process output.
+    private static Optional<String> currentReceipt(Notebook notebook, String id, int latest, Path profile, Path home) {
+        if (home == null || profile == null || latest < 1) return Optional.empty();
+        try {
+            var run = notebook.run(id);
+            if (run.isEmpty()) return Optional.empty();
+            var context = new Stage.Context(notebook, home, profile, run.get(), latest,
+                    StudioGoal.target(profile, id), Stage.revisionOf(notebook, id));
+            return ProofStage.currentSummary(context);
+        } catch (IOException | IllegalArgumentException unavailable) {
+            return Optional.empty();
+        }
     }
 
     private static String label(Selection choice) {
