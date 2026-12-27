@@ -20,6 +20,15 @@ interface AdvisorService extends AutoCloseable {
     default void login(ChatGptAuth.Browser browser) throws IOException, InterruptedException { login(); }
     boolean logout();
     List<Model> models() throws IOException, InterruptedException;
+
+    /** Inspect only the login captured for this catalog and usage check. */
+    default List<Model> inspectModels(ChatGptAuth.Account expected) throws IOException, InterruptedException {
+        if (expected == null || account().orElse(null) != expected) {
+            throw new IOException("账号登录状态已变更，请重新核对。");
+        }
+        return models();
+    }
+
     String reply(String slug, String effort, String instructions, String input, boolean search,
                  Consumer<String> delta) throws IOException, InterruptedException;
 
@@ -99,6 +108,16 @@ interface AdvisorService extends AutoCloseable {
         @Override public List<Model> models() throws IOException, InterruptedException {
             var observer = meter();
             return responses.models(accounts.accessToken(owner), observer);
+        }
+
+        @Override public List<Model> inspectModels(ChatGptAuth.Account expected)
+                throws IOException, InterruptedException {
+            var catalog = responses.models(accounts.meterToken(owner, expected),
+                    windows -> accounts.observeWindows(owner, expected, windows));
+            if (account().orElse(null) != expected) {
+                throw new IOException("账号登录状态已变更，本次模型目录未采用。");
+            }
+            return catalog;
         }
 
         @Override public String reply(String slug, String effort, String instructions, String input,
