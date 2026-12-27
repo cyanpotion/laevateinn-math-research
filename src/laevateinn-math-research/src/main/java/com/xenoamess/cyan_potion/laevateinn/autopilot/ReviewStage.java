@@ -103,10 +103,16 @@ public final class ReviewStage implements Stage {
                 resolutions 仅处理上下文中有编号的旧意见。每项含 id、change（单行中文修改说明）、
                 excerpt（当前冻结稿中能核实处理结果且在提出意见时的旧版里没有的英文原句）。
                 本版新增意见或本轮拟改的留到新版处理。尚未修完或未复核的意见保留原编号，不列入 resolutions。
-                无需改稿时 replacement 为 null。需修改时给出含 title 和 body 的完整英文新稿，
-                保留主线、参考文献和必要证明。正文用普通英文段落，# 至 ### 引导节标题，公式用美元符号包围，
-                禁止代码、文档外壳、文件操作与自定义宏。修改后须在新版重新独立审阅。
-                """;
+                每个 excerpt 均取自当前冻结稿的连续单行原文，长度为 8 至 2048 个字符。
+                无需改稿时 replacement 为 null。修稿时 clear 必须为 false，replacement 对象只含 title（单行英文标题）
+                和 body（修改后的完整英文正文）。保留主线和必要证明，原稿已有的 # Abstract、# Introduction、
+                Proof 和 # References 不可删去。引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
+                保留连续编号的书目，每条都要引用，每行一条，含作者、题名、四位年份，末尾附唯一公开 HTTPS 来源。
+                正文用普通英文段落，# 至 ### 引导节标题。禁止代码、文档外壳、文件操作、环境与自定义宏。
+                修改后须在新版重新独立审阅。以下为 replacement 的公式格式要求。
+                区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
+                JSON 字符串中每个反斜杠写两次，例如 "$\\\\frac{1}{n}$"。提交前逐个核对命令，未列出的改用基本符号或英文说明。
+                """ + ArticleSource.formulaSyntax();
     }
 
     @Override public String context(Context c) throws IOException {

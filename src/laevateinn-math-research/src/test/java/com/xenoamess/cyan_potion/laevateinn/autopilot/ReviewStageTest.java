@@ -8,9 +8,11 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -201,6 +203,46 @@ class ReviewStageTest {
         assertFalse(ReviewStage.current(replay));
         choice.useBundled();
         assertFalse(ReviewStage.current(replay));
+    }
+
+    @Test void onlyTheCoordinatorReceivesTheRendererSyntaxForReplacements() throws Exception {
+        var c = start(false, 10, CITED);
+        String prompt = StageReply.instruction(stage.format(c, false));
+        String syntax = ArticleSource.formulaSyntax();
+        assertTrue(prompt.contains(syntax));
+        assertEquals(prompt.indexOf(syntax), prompt.lastIndexOf(syntax));
+        String blind = StageReply.instruction(stage.format(c, true));
+        assertTrue(blind.contains("只读独立评审"));
+        assertFalse(blind.contains(syntax));
+        assertFalse(blind.contains("replacement"));
+        assertFalse(blind.contains("resolutions"));
+
+        String formula = "$\\frac{1}{n}$";
+        String example = JSON.writeValueAsString(formula);
+        assertTrue(prompt.contains(example));
+        assertFalse(blind.contains(example));
+        var main = coordination(SECOND).put("clear", false);
+        String body = CITED.replace(SECOND, SECOND + " Assign each vertex weight " + formula + ".");
+        main.putObject("replacement").put("title", TITLE).put("body", body);
+        var reply = StageReply.parse("""
+                {"status":"INCOMPLETE","summary":"仍需复审。","quote":"仍需复审。","gaps":["复审"],"data":%s}
+                """.formatted(main));
+        var edit = reply.data().path("replacement");
+        String source = ArticleSource.write(edit.path("title").textValue(), edit.path("body").textValue());
+        assertTrue(TexPreflight.inspect(source).issues().isEmpty());
+        assertEquals(new Notebook.Draft(TITLE, body), ArticleSource.read(source).orElseThrow());
+    }
+
+    @Test void anUnsupportedReplacementCommandCannotArchiveAReviewOrAlterTheDraft() throws Exception {
+        var c = start(false, 10, CITED);
+        var main = coordination(SECOND).put("clear", false);
+        main.putObject("replacement").put("title", TITLE)
+                .put("body", CITED.replace(SECOND, SECOND + " Assign weight $\\boxed{x}$."));
+        var blind = review(c, SENTENCE);
+        var error = assertThrows(IOException.class, () -> submit(c, blind, main));
+        assertTrue(error.getMessage().contains("未支持的命令"));
+        assertFalse(Files.exists(root.resolve("reviews")));
+        assertEquals(CITED, c.notebook().draft(c.id()).orElseThrow().body());
     }
 
     @Test void rejectsNonBlindReusedRequestsTamperedAnchorsAndInvalidFormsBeforeArchival() throws Exception {
