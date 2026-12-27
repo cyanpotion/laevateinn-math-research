@@ -1,0 +1,68 @@
+* { box-sizing:border-box }
+:root { --serif:"Source Han Serif SC","Noto Serif CJK SC",SimSun,serif; --roman:"Baskerville","Times New Roman",serif }
+body { margin:0; color:#f6eede; background:radial-gradient(ellipse at 50% 30%,#1b463e,#0a2425 76%) fixed;
+  font:15px "Microsoft YaHei","Noto Sans CJK SC",sans-serif }
+header,main { max-width:1232px; width:calc(100% - 48px); margin:auto }
+header { padding:36px 0 10px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px }
+h1,h2,p { margin:0 }
+h1 { font:bold 30px var(--serif); letter-spacing:2px }
+h2 { font:bold 22px var(--serif); letter-spacing:2px; display:flex; align-items:center; gap:16px; margin:0 0 17px }
+h2::after { content:""; flex:1; height:1px; background:linear-gradient(90deg,#bda57166,#bda57118) }
+h2 small { font:italic 24px var(--roman); color:#f7d59a }
+h2 span { font:14px "Microsoft YaHei",sans-serif; color:#bfccc4; letter-spacing:.5px }
+nav { display:flex; gap:10px; flex-wrap:wrap }
+button { cursor:pointer; font:inherit; color:inherit; background:none; border:1px solid #e2cb974d; border-radius:4px; padding:8px 15px }
+nav button:hover,button[aria-pressed=true] { color:#143c36; background:#eed7a4 }
+button:focus-visible { outline:3px solid #ffe298; outline-offset:4px }
+section { margin:30px 0 40px }
+.deck { display:grid; grid-template-columns:repeat(5,224px); justify-content:space-between; gap:16px }
+.card { width:224px; height:278px; position:relative; isolation:isolate; display:block; padding:0; border:none; overflow:hidden;
+  border-radius:10px; box-shadow:0 2px 2px #0006,0 11px 12px -6px #00100eb0; transition:transform .24s }
+.card:hover { transform:translateY(-5px) }
+.card > svg,.art,.card::before { position:absolute; inset:0; pointer-events:none; z-index:-1 }
+.card > svg { width:100%; height:100% }
+.letter { position:absolute; font:bold 27px var(--roman); left:15px; top:12px; width:34px }
+.copy { position:absolute; inset:auto 14px 0; height:134px; display:flex; align-items:center; flex-direction:column }
+b { font:bold 19px/1.26 var(--serif); width:100%; text-wrap:balance }
+.copy em { font:14px/1.5 "Microsoft YaHei",sans-serif; padding-top:9px; opacity:.86 }
+.copy span { position:absolute; bottom:15px; letter-spacing:3px; font:14px var(--serif); padding-left:3px }
+.long b { font-size:16px }
+.long .copy em { padding-top:4px; font-size:13px }
+.view { font-size:14px; color:#b7d3c5; line-height:1.9; margin:2px auto 36px }
+.scene .card { background:var(--d); color:#fff9e6 }
+.scene .art { background:url(campus.png) 0 0 / 300% 200%; width:228px; height:228px; top:-2px; left:-2px; z-index:-3 }
+.scene .card:not(.back)::before { content:""; background:linear-gradient(transparent 29%,var(--d) 60%); z-index:-2 }
+.scene .letter { color:var(--d); top:13px; left:13px }
+.scene .copy { height:125px }
+.scene .copy span,.orbit .copy span { color:var(--l) }
+.orbit .card { background:radial-gradient(circle at 50% 29%,var(--d),#08121d 63%); color:#faffff;
+  border-radius:6px; clip-path:polygon(0 10px,10px 0,214px 0,100% 10px,100% 268px,214px 100%,10px 100%,0 268px) }
+.orbit .letter { left:9px; top:10px; color:var(--l); font-weight:normal }
+.orbit .copy { height:126px }
+.paper .card { background:linear-gradient(107deg,#fff9e9,#faf4e8 50%,#efe5ca); color:#222f2b; border-radius:3px }
+.paper .letter { top:17px; left:11px; font:italic 34px var(--roman); color:var(--h) }
+.paper .copy { height:129px }
+.paper .copy span { color:var(--h); bottom:13px }
+.print .card { background:var(--p); color:var(--fg); text-align:left; border-radius:3px }
+.print .letter { font:700 58px/1 Arial,sans-serif; letter-spacing:-3px; top:8px; left:13px }
+.print .copy { align-items:start; height:126px; inset-inline:16px }
+.print b { font-family:"Microsoft YaHei",sans-serif; letter-spacing:.25px }
+.print .copy span { letter-spacing:1px; padding-left:0; font-family:"Microsoft YaHei",sans-serif; font-size:13px }
+.print .copy em { opacity:1 }
+.card.back { background:#0e282a; --d:#0c1723!important }
+.paper .back { background:#f6f0db }
+.print .back { background:#293f47 }
+.orbit .back { background:#0c1723 }
+.scene .back .art { height:282px; width:282px; left:-30px; background-position:100% 100% }
+dialog { color:#1b342f; background:#f6edd8; max-width:min(500px,92vw); border:1px solid #ba9860; border-radius:12px; padding:30px }
+dialog::backdrop { background:#010e13b3 }
+dialog h3 { font:bold 23px/1.4 var(--serif); margin:16px 0 }
+dialog p { margin:14px 0; line-height:1.8 }
+dialog button { border-color:#886635; float:right }
+@media(max-width:1247px) { .deck { grid-template-columns:repeat(auto-fit,224px); justify-content:center } }
+@media(max-width:720px) { h2 { flex-wrap:wrap; gap:9px } h2 span { flex-basis:100% } header,main { width:calc(100% - 24px) } }
+@media(prefers-reduced-motion:no-preference) {
+  .drawing .card { animation:turn .64s cubic-bezier(.2,.76,.22,1) both; animation-delay:calc(var(--order) * .15s) }
+  @keyframes turn { 0% { transform:perspective(600px) rotateY(90deg) translateY(16px); opacity:.15 }
+    75% { transform:perspective(600px) rotateY(-5deg) translateY(-3px) } 100% { transform:none; opacity:1 } }
+}

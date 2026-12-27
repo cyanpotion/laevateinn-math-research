@@ -162,6 +162,8 @@
 
 ### 五种卡面
 
+[四套视觉试样](art/topic-cards/README.md)提供[正面](art/topic-cards/compare.png)、[牌背](art/topic-cards/backs.png)和交互预览。以下约定适用于所有方案。
+
 | 标记 | 卡面和辨认方式 | 含义 |
 | --- | --- | --- |
 | A | 层叠金箔、双重几何花边、凸起 A 印章 | 按量表优先审议，展示最有价值的数学后果 |
