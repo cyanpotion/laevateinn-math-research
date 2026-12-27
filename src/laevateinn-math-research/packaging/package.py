@@ -98,6 +98,24 @@ def public_assets(stage):
         copy(ENGINE / "licenses" / path, stage / "licenses" / path)
 
 
+def check_music(stream, track):
+    try:
+        with wave.open(stream, "rb") as audio:
+            if (audio.getnchannels() != 2 or audio.getsampwidth() != 2 or not audio.getnframes()
+                    or not 8000 <= audio.getframerate() <= 192000 or audio.getcomptype() != "NONE"):
+                raise ValueError(f"Expected stereo 16-bit PCM: {track}")
+            # A WAV truncated before archiving still has a valid ZIP CRC. Count bytes
+            # through EOF so a partial last frame cannot be rounded down unnoticed.
+            expected = audio.getnframes() * audio.getnchannels() * audio.getsampwidth()
+            actual = 0
+            while block := audio.readframes(16384):
+                actual += len(block)
+            if actual != expected:
+                raise ValueError(f"Incomplete PCM frames in {track}: expected {expected} bytes, read {actual}.")
+    except (wave.Error, EOFError, struct.error) as error:
+        raise ValueError(f"Invalid WAV file: {track}") from error
+
+
 def game_jar(source, stage, platform):
     name = "app/laevateinn.jar"
     with ZipFile(copy(source, stage / name)) as jar:
@@ -119,10 +137,8 @@ def game_jar(source, stage, platform):
                 for entry in files):
             raise ValueError("Unexpected game jar contents. Rebuild from clean sources.")
         for track in MUSIC:
-            with jar.open(track) as stream, wave.open(stream, "rb") as audio:
-                if (audio.getnchannels() != 2 or audio.getsampwidth() != 2 or not audio.getnframes()
-                        or not 8000 <= audio.getframerate() <= 192000 or audio.getcomptype() != "NONE"):
-                    raise ValueError(f"Expected stereo 16-bit PCM: {track}")
+            with jar.open(track) as stream:
+                check_music(stream, track)
         for image in {"art/studio.png", *EXPRESSIONS, *TOPIC_CARDS, *DISCARD_CARDS}:
             with jar.open(image) as stream:
                 if stream.read(8) != b"\x89PNG\r\n\x1a\n":

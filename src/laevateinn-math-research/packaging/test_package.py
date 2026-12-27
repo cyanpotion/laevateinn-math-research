@@ -142,20 +142,24 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "six WAV files"):
             package.game_jar(legacy, self.root / "stage", "windows")
 
+    @staticmethod
+    def silent_wav(frames):
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as stream:
+            stream.setparams((2, 2, 8000, 0, "NONE", "not compressed"))
+            stream.writeframes(bytes(4 * frames))
+        return audio.getvalue()
+
     def game_jar(self, *, omit=None, override=None):
         """A minimal local release fixture with the real built-in artwork and one frame of silence."""
         source = self.root / "desktop.jar"
         resources = package.GAME / "src/main/resources"
         metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{package.MODULE}"
-        audio = io.BytesIO()
-        with wave.open(audio, "wb") as stream:
-            stream.setparams((2, 2, 8000, 0, "NONE", "not compressed"))
-            stream.writeframes(bytes(4))
         files = {package.MAIN.replace(".", "/") + ".class": b"", "META-INF/MANIFEST.MF": b"",
                  "META-INF/LICENSE": b"", metadata + "/pom.properties": b"version=1",
                  metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
                  package.PINS: "windows-x64=" + package.codex.PACKAGES["windows-x64"].executable_sha256}
-        files.update({track: audio.getvalue() for track in package.MUSIC})
+        files.update(dict.fromkeys(package.MUSIC, self.silent_wav(1)))
         for image in {"art/studio.png", *package.EXPRESSIONS, *package.TOPIC_CARDS, *package.DISCARD_CARDS}:
             files[image] = (resources / image).read_bytes()
         files.update(override or {})
@@ -164,6 +168,35 @@ class PackageTest(unittest.TestCase):
                 if name != omit:
                     jar.writestr(name, data)
         return source
+
+    def test_checks_all_six_builtin_wav_files(self):
+        for track in package.MUSIC:
+            with self.subTest(track=track), (package.GAME / "src/main/resources" / track).open("rb") as stream:
+                package.check_music(stream, track)
+
+    def test_rejects_truncated_wav_even_with_valid_jar_crc(self):
+        track = "laevateinn/music/bells.wav"
+        audio = self.silent_wav(16385)
+        for missing in (4, 2):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory(dir=self.root) as stage:
+                source = self.game_jar(override={track: audio[:-missing]})
+                with ZipFile(source) as jar:
+                    self.assertIsNone(jar.testzip())
+                with self.assertRaisesRegex(ValueError, "PCM frame") as error:
+                    package.game_jar(source, Path(stage), "windows")
+                self.assertIn(track, str(error.exception))
+
+    def test_rejects_partial_frame_even_if_wav_chunk_sizes_match(self):
+        # The header's reported frame count rounds a six-byte data chunk down to one frame.
+        short = bytearray(self.silent_wav(2)[:-2])
+        struct.pack_into("<I", short, 4, len(short) - 8)
+        struct.pack_into("<I", short, 40, 6)
+        with self.assertRaisesRegex(ValueError, r"PCM frames.*partial\.wav"):
+            package.check_music(io.BytesIO(short), "partial.wav")
+
+    def test_names_the_track_with_a_broken_header(self):
+        with self.assertRaisesRegex(ValueError, r"Invalid WAV file: short\.wav"):
+            package.check_music(io.BytesIO(b"RIFF"), "short.wav")
 
     def test_accepts_all_ten_builtin_topic_card_sheets(self):
         cards = package.GAME / "src/main/resources/art/topic-cards"
