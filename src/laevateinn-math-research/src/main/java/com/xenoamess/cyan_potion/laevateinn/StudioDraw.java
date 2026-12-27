@@ -18,9 +18,9 @@ import java.util.function.Consumer;
 final class StudioDraw {
     /** Live ticks and the one-time transcript share a bounded suffix of the public stream. */
     static final class Output implements ResponseActivity {
-        private Phase phase;
+        private Phase phase, pendingSearch;
         private Long pendingAcceptance, pendingRetry;
-        private long lastEvent, lastPhase;
+        private long lastEvent, lastPhase, searchAt;
         private boolean stalled;
         private String requestId = "";
 
@@ -35,7 +35,12 @@ final class StudioDraw {
         synchronized void activity(Phase event, long now) {
             if (finished) return;
             if (event == Phase.CONNECTING || event == Phase.CONNECTED) pendingAcceptance = null;
+            if (event == Phase.CONNECTING || event == Phase.CONNECTED || event == Phase.RETRYING) pendingSearch = null;
             if (event == Phase.ACCEPTED && pendingAcceptance == null) pendingAcceptance = now;
+            if (event == Phase.SEARCHING || event == Phase.SEARCHED) {
+                pendingSearch = event;
+                searchAt = now;
+            }
             if (event == Phase.RETRYING) {
                 pendingRetry = now;
                 lastEvent = 0;
@@ -58,6 +63,8 @@ final class StudioDraw {
                 panel.activity(Phase.ACCEPTED, pendingAcceptance);
             }
             if (pendingRetry != null && phase != Phase.RETRYING) panel.activity(Phase.RETRYING, pendingRetry);
+            // Search and text can arrive in one tick. Neither a blank delta nor a heartbeat proves a search.
+            if (pendingSearch != null && pendingSearch != phase) panel.activity(pendingSearch, searchAt);
             if (phase != null) panel.activity(phase, lastPhase);
             if (lastEvent != 0 && lastEvent != lastPhase) panel.activity(Phase.HEARTBEAT, lastEvent);
             clearActivity();
@@ -65,7 +72,7 @@ final class StudioDraw {
 
         private void clearActivity() {
             pendingAcceptance = pendingRetry = null;
-            phase = null;
+            phase = pendingSearch = null;
             lastEvent = lastPhase = 0;
         }
 

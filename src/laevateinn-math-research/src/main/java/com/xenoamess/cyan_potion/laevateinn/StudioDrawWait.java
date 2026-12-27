@@ -47,9 +47,21 @@ final class StudioDrawWait {
     }
 
     String status() {
-        if (cancelling || phase != Phase.RETRYING) return progress;
+        if (cancelling) return progress;
+        // Only report public milestones in the background tray. A heartbeat has no payload or stage.
+        Phase visible = phase == Phase.GENERATING && textAt == null ? lastSearch : phase;
+        String milestone = switch (visible) {
+            case RETRYING -> RETRY;
+            case SEARCHING -> "正在检索网页";
+            case SEARCHED -> "已完成一次网页检索";
+            case GENERATING -> "正在接收公开正文";
+            case COMPLETED -> "已收到回复，等待审核结果";
+            case STALLED -> "等待服务进展超时";
+            case null, default -> acceptedAt == null ? null : "服务已受理，等待检索进度";
+        };
+        if (milestone == null) return progress;
         int request = progress.lastIndexOf(" · 请求");
-        return request < 0 ? RETRY : RETRY + progress.substring(request);
+        return request < 0 ? milestone : milestone + progress.substring(request);
     }
 
     private void resetActivity() {

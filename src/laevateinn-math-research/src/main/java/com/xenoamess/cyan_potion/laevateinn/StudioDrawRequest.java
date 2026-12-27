@@ -132,7 +132,7 @@ final class StudioDrawRequest implements ResponseActivity, DrawSources {
                     saveFailed = true;
                 }
             }
-            return end.summary();
+            return end.summary(sequence);
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
         }
@@ -172,7 +172,10 @@ final class StudioDrawRequest implements ResponseActivity, DrawSources {
             if (codes.length != 4) return UNKNOWN;
             var stop = new Stop(Stage.valueOf(codes[2]), DrawProblem.valueOf(codes[3]));
             var terminal = new Terminal(codes[0].equals("ACCEPTED"), Phase.valueOf(codes[1]), stop);
-            return MessageDigest.isEqual(bytes, terminal.encode(id, receipt)) ? terminal.summary() : UNKNOWN;
+            if (!MessageDigest.isEqual(bytes, terminal.encode(id, receipt))) return UNKNOWN;
+            long sequence = Long.parseLong(fields[5]);
+            if (sequence < -1 || !Long.toString(sequence).equals(fields[5])) return UNKNOWN;
+            return terminal.summary(sequence);
         } catch (IOException | RuntimeException unavailable) {
             return UNKNOWN;
         }
@@ -192,18 +195,24 @@ final class StudioDrawRequest implements ResponseActivity, DrawSources {
             }
         }
 
-        String summary() {
+        String summary(long sequence) {
             String where = stop.stage() == Stage.REVIEW ? "本机审核" : switch (phase) {
                 case CONNECTING -> "连接服务";
                 case CONNECTED -> "等待受理";
                 case SEARCHING -> "检索网页";
-                case SEARCHED -> "检索结束";
+                case SEARCHED -> "完成一次网页检索";
                 case GENERATING -> "接收正文";
                 case COMPLETED -> "接收完毕";
                 default -> "等待检索回复";
             };
+            // The saved cursor is the last recorded position, never the offending event's payload.
+            String cursor = switch (stop.problem()) {
+                case SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP ->
+                        sequence >= 0 ? "，最后记录的事件序号为 " + sequence : "";
+                default -> "";
+            };
             return (accepted ? "服务已受理" : "受理情况未知") + "，" + where + "时停止。"
-                    + stop.problem().description();
+                    + stop.problem().description() + cursor;
         }
     }
 }

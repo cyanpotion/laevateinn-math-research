@@ -738,10 +738,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
+        String previous = drawBackground && screen == Screen.POOL ? drawWait.status() : null;
         String text = output == null ? "" : output.drainTo(drawWait);
         if (!text.isEmpty()) drawWait.append(text);
         // Retain deltas in the tray without painting a hidden transcript on each token.
         if (drawBackground || nativeMode && !attentive) {
+            if (previous != null && !previous.equals(drawWait.status())) revision++;
             drawFrame = Long.MIN_VALUE;
             return;
         }

@@ -9,6 +9,8 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.Stage;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.Stop;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -187,6 +189,44 @@ final class StudioDrawRequestTest {
         assertTrue(message.contains("未收到完成信号"), message);
         assertFalse(message.contains("已受理"));
         assertEquals(List.of(id.toString(), "DIRECT", "1", "req_one", "resp_one", "1", "", ""), fields());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DrawProblem.class, names = {
+            "INVALID_STREAM", "MALFORMED_JSON", "CONFLICTING_EVENT", "MISSING_EVENT_DATA", "CONFLICTING_RESPONSE",
+            "SEQUENCE_MISSING", "SEQUENCE_INVALID", "SEQUENCE_REPEATED", "SEQUENCE_REVERSED", "SEQUENCE_GAP",
+            "INVALID_DELTA", "INVALID_MESSAGE", "INVALID_TEXT_PART", "INVALID_COMPLETION", "INVALID_TOOL_CALL"
+    })
+    void protocolStopsReopenFromV1CodesWithoutSavingTheStream(DrawProblem problem) throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.ACCEPTED);
+        request.activity(Phase.SEARCHED);
+        request.receipt(new Receipt(id, "req_one", "resp_one", 74));
+        request.accept(BODY);
+        request.activity(Phase.HEARTBEAT);
+        String summary = request.finish(new Stop(Stage.SEARCH, problem));
+        assertEquals(summary, StudioDrawRequest.previous(profile, id, 1));
+        assertTrue(summary.contains("服务已受理，完成一次网页检索时停止。") && summary.contains(problem.description()));
+        assertEquals(problem.name().startsWith("SEQUENCE_"), summary.contains("最后记录的事件序号为 74"));
+        assertFalse(summary.contains("private-output"));
+        assertFalse(summary.contains("resp_one"));
+        assertEquals(List.of(id.toString(), "DIRECT", "1", "req_one", "resp_one", "74", "", ""), fields());
+        String file = Files.readString(profile.resolve("draw-stops").resolve(id.toString()));
+        assertTrue(file.matches("v1\t" + id + "\tACCEPTED:SEARCHED:SEARCH:" + problem + "\t[0-9a-f]{64}"));
+        if (problem == DrawProblem.INVALID_STREAM) assertTrue(summary.contains("事件格式或顺序异常"));
+    }
+
+    @Test void aBadFirstSequenceCannotImplyAdmissionOrInventAPreviousEvent() {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.CONNECTED);
+        request.activity(Phase.HEARTBEAT);
+        String summary = request.finish(new Stop(Stage.SEARCH, DrawProblem.SEQUENCE_INVALID));
+        assertEquals("受理情况未知，等待受理时停止。检索回复的事件序号无效", summary);
+        assertEquals(summary, StudioDrawRequest.previous(profile, id, 1));
     }
 
     @Test void anInterruptedWorkerFlushesTheActualPhaseAndKeepsItsInterruptFlag() throws Exception {

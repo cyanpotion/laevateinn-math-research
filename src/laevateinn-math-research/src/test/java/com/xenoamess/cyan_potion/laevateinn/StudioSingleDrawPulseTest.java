@@ -35,6 +35,62 @@ final class StudioSingleDrawPulseTest {
         assertEquals("最近一次服务事件 · 49 秒前", panel.eventAge(50 * SECOND));
     }
 
+    @Test void oneTickPreservesSearchProgressEvenWhenTheFirstDeltaIsBlank() {
+        var output = new StudioDraw.Output();
+        output.activity(Phase.ACCEPTED, SECOND);
+        output.activity(Phase.SEARCHED, 5 * SECOND);
+        output.activity(Phase.GENERATING, 6 * SECOND);
+        output.accept("  \n");
+        output.activity(Phase.HEARTBEAT, 7 * SECOND);
+        panel.append(output.drainTo(panel));
+        assertEquals("已完成一次网页检索", panel.status());
+        assertEquals("检索完成于 5 秒前  ·  等待公开正文  ·  上次保活 3 秒前", panel.activityDetail(10 * SECOND));
+        assertFalse(panel.stage().contains("已收到公开正文"));
+        output.activity(Phase.GENERATING, 12 * SECOND);
+        output.accept("公开正文");
+        panel.append(output.drainTo(panel));
+        assertEquals("检索完成于 10 秒前  ·  上次公开正文 3 秒前", panel.activityDetail(15 * SECOND));
+    }
+
+    @Test void thePoolRefreshesOnlyForPublicMilestonesAndKeepsTheRequestNumber(@TempDir Path home) throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.screen = ResearchSession.Screen.POOL;
+            room.drawWait = panel;
+            room.drawBackground = true;
+            String number = " · 请求 23ecd5f5-67dd-4026-82dd-34198a7b28da";
+            panel.progress("正在检索 1 张" + number);
+            var output = new StudioDraw.Output();
+            long start = room.revision();
+            output.activity(Phase.HEARTBEAT, SECOND);
+            room.tickDraw(SECOND, output);
+            assertEquals(start, room.revision());
+            assertEquals("正在检索 1 张" + number, room.drawStatus());
+            output.activity(Phase.ACCEPTED, 2 * SECOND);
+            room.tickDraw(2 * SECOND, output);
+            assertEquals("服务已受理，等待检索进度" + number, room.drawStatus());
+            output.activity(Phase.SEARCHING, 3 * SECOND);
+            room.tickDraw(3 * SECOND, output);
+            assertEquals("正在检索网页" + number, room.drawStatus());
+            output.activity(Phase.HEARTBEAT, 4 * SECOND);
+            room.tickDraw(4 * SECOND, output);
+            assertEquals(start + 2, room.revision());
+            output.activity(Phase.SEARCHED, 5 * SECOND);
+            room.tickDraw(5 * SECOND, output);
+            assertEquals("已完成一次网页检索" + number, room.drawStatus());
+            for (int i = 6; i < 10; i++) {
+                output.activity(Phase.GENERATING, i * SECOND);
+                output.accept("SYNTHETIC-CANDIDATE");
+                room.tickDraw(i * SECOND, output);
+                assertEquals("正在接收公开正文" + number, room.drawStatus());
+            }
+            assertEquals(start + 4, room.revision());
+            output.activity(Phase.COMPLETED, 10 * SECOND);
+            room.tickDraw(10 * SECOND, output);
+            assertEquals("已收到回复，等待审核结果" + number, room.drawStatus());
+            assertEquals(start + 5, room.revision());
+        }
+    }
+
     @Test void heartbeatsRefreshOnlyTheLastEventAndCannotEstablishAcceptance() {
         panel.activity(Phase.CONNECTED, SECOND);
         assertEquals("尚未收到服务事件", panel.eventAge(2 * SECOND));
