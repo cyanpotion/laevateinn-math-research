@@ -10,7 +10,7 @@
 
 1. [桌面启动器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntime.java)检查文件的真实路径和[对应平台的 SHA-256](../src/main/resources/codex-0.180.0.properties)。找不到或不匹配时停止，不从系统 PATH 寻找替代品。该检查覆盖主程序文件，不能证明系统沙箱生效。
 2. [进程适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)先移除 `ACCESS_TOKEN`，运行 `--version`，要求返回 `codex-cli 0.180.0`。随后以占位令牌启动标准输入输出模式的 App Server。[握手](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)核对应用名、版本、独立主目录及 `config/read` 返回的配置。
-3. 启动前要求工作目录为空，拒绝带有 `config.toml`、`auth.json`、`AGENTS.md` 等预设文件的 Codex 主目录。启动命令指定 `--strict-config` 和 `stdio://`。游戏核对模型服务配置，要求请求重试和流式重试均为 0。是否续发由游戏根据已记录的受理状态和本轮结果决定。
+3. 启动前要求工作目录为空，拒绝带有 `config.toml`、`auth.json`、`AGENTS.md` 等预设文件的 Codex 主目录。启动命令指定 `--strict-config` 和 `stdio://`。游戏核对模型服务配置，所有内置 Codex 会话统一使用[原版重试设置](agent-runtime.md#原版-codex-如何重试)，即 `request_max_retries=4` 和 `stream_max_retries=5`。游戏核对原轮次的结果，原版进程可在这一轮内重试。
 
 「检查 Codex」不会发送 `windowsSandbox/readiness`。上面的 `notConfigured` 来自单独诊断。探测成功只表示本地握手和配置符合当前只读会话要求，未测试登录、额度、模型可用性或操作系统隔离，也不会启用 Shell。
 
@@ -50,11 +50,24 @@
 | 用例 | 操作 | 通过条件 |
 | --- | --- | --- |
 | 桌面入口 | 设置 `-Dlaevateinn.codex.game=<游戏模块绝对路径>`，运行 [CodexRuntimeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntimeTest.java) | 无窗口模拟本机点击检查，未登录且 `shellEnabled=false`。另测拒绝被替换的主程序和自动化请求 |
-| 版本与配置 | 给 JUnit 设置 `-Dlaevateinn.codex.executable=<原生程序绝对路径>`，运行 [CodexAppServerProbeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerProbeTest.java) | 版本、握手、独立主目录、只读配置、禁用工具及两份协议摘要均匹配，[请求和流重试次数](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/model-provider-info/src/lib.rs#L522-L533)均回读为整数 0 |
+| 版本与配置 | 给 JUnit 设置 `-Dlaevateinn.codex.executable=<原生程序绝对路径>`，运行 [CodexAppServerProbeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerProbeTest.java) | 版本、握手、独立主目录、只读配置、禁用工具及两份协议摘要均匹配，[请求重试和流式重试](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/model-provider-info/src/lib.rs#L75-L77)分别回读为整数 4、5 |
 | 并行握手 | 同时设置上述 `laevateinn.codex.executable` 和 `-Dlaevateinn.codex.parallel=true`，运行 [CodexParallelProbeTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexParallelProbeTest.java) | 8 次探测调用同时在途，各自目录独立，采样确认至少两个原生 Codex 进程重叠，结束后未见被采样的进程存活。采样包含短暂的版本检查进程，不能据此推算模型并发量 |
 | Windows 就绪检查 | 在同配置的独立离线 stdio 会话完成握手和配置回读后，发送一行 `{"id":3,"method":"windowsSandbox/readiness","params":null}` | 仅记录状态。`notConfigured`、`updateRequired`、无响应均阻止启用，不发 `setupStart`。即使 `ready` 也继续核验实现和实际隔离 |
 | 拒绝请求与环境检查 | 运行 [CodexAppServerTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServerTest.java)，检查模拟审批、弱化沙箱及进程构造测试 | 命令和文件均拒绝，权限为空，弱化沙箱时关闭会话，版本检查进程环境与启动命令行均无令牌 |
 
 上述可选测试缺少对应系统属性时会跳过。直接传入 `laevateinn.codex.executable` 的测试绕过桌面文件摘要校验，应当先按发行记录核对该程序。
 
-**仍待验证。** 以上测试覆盖协议、配置与模拟拒绝。尚未在真实工具进程及其后代中验证凭据不可见、越界读写和网络被阻断、拒绝后无副作用、取消后无残留进程。开放前须在专用隔离环境中用合成样稿和无价值标记逐项验证，另行验收真实订阅推理和断线行为。
+### 同一轮内的断流重试
+
+恢复原版默认重试参数后，已用原版 Codex 0.180.0 完成握手。配置回读为 `request_max_retries=4`、`stream_max_retries=5`、`supports_websockets=false`。另用本机合成 HTTP 服务在首段文字后断流，记录原版进程的重连行为。此次未连接真实订阅服务。
+
+| 核对项 | 本机记录 |
+| --- | --- |
+| 线程和轮次 | 只有一次 `thread/start` 和一次 `turn/start`。原版报告 `responseStreamDisconnected` 和 `willRetry=true`，随后同一轮收到 `turn/completed`，状态为 `completed` |
+| HTTP 请求 | 本机服务收到两次 `POST /v1/responses`。两次请求的 `X-Client-Request-Id` 相同，`input` 的哈希相同，完整请求体的哈希不同 |
+| 续读位置 | 两次请求都没有游标，未见 `starting_after` 或 `previous_response_id`。第二次请求也未带上首段文字的测试标记 |
+| 返回文字 | 第一次只收到 `ALPHA-`，第二次又收到 `ALPHA-`，随后收到 `OMEGA`。最终消息为 `ALPHA-OMEGA`。两次回复共用消息 ID 是模拟服务的预设 |
+
+这次记录证明原版进程能在同一轮内重新发送 HTTP 请求。首段文字重复出现，不能据此认定能从断点逐字续写。也不能凭相同的客户端请求编号推断服务端会去重或只计费一次。真实计费情况未知。[真实订阅十连记录](release-scope.md#十连实收与直连中断)来自恢复默认重试参数之前。
+
+**仍待验证。** 以上测试覆盖协议、配置、模拟拒绝和本机断流重试。尚未在真实工具进程及其后代中验证凭据不可见、越界读写和网络被阻断、拒绝后无副作用、取消后无残留进程。开放前须在专用隔离环境中用合成样稿和无价值标记逐项验证，另行验收真实订阅推理和断线行为。
