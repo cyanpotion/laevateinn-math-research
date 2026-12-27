@@ -56,6 +56,10 @@ final class StudioOpeningDraftTest {
     }
 
     private void keep(String title, String body) throws Exception {
+        keep(title, body, StepReport.Meaning.INCOMPLETE);
+    }
+
+    private void keep(String title, String body, StepReport.Meaning meaning) throws Exception {
         var revision = Stage.revisionOf(book, id);
         var rules = book.rules().snapshot(1, RuleLoader.Role.COORDINATOR);
         var run = book.run(id).orElseThrow().dispatch(revision, rules.digest());
@@ -65,9 +69,10 @@ final class StudioOpeningDraftTest {
         if (title != null) data.put("title", title);
         var now = Instant.now();
         var answer = new Stage.Answer(data, UUID.randomUUID().toString(), true, now, now, false,
-                StepReport.Meaning.INCOMPLETE, List.of("https://example.invalid/paths"));
+                meaning, List.of("https://example.invalid/paths"));
         var result = new OpeningStage().apply(context, answer, null);
-        var report = new StepReport(result.revision(), "尚未完成。", answer.meaning(), "尚未完成。",
+        var quote = meaning == StepReport.Meaning.COMPLETE ? "已写完初稿。" : "尚未完成。";
+        var report = new StepReport(result.revision(), quote, answer.meaning(), quote,
                 result.gaps(), result.receipts(), result.gaps().size());
         book.saveRun(id, run.finish(run.pending().id(), report));
     }
@@ -135,6 +140,17 @@ final class StudioOpeningDraftTest {
         var other = book.start(book.topics().add("Trees", "How many leaves are there?").id(), "stable").id();
         records(other);
         assertNull(button("opening_draft"));
+    }
+
+    @Test void distinguishesARejectedProposalFromAnUnfinishedOne() throws Exception {
+        keep(TITLE, BODY, StepReport.Meaning.COMPLETE); // no prior-work comparison
+        records(id);
+        view();
+        assertTrue(room.report.contains("本机核验未通过"));
+        assertFalse(room.report.contains("记录摘要"));
+        assertTrue(room.report.contains(BODY));
+        assertTrue(book.store().open(id).versions().isEmpty());
+        assertEquals(1, book.run(id).orElseThrow().step());
     }
 
     @Test void untitledTextNeverReplacesTheCurrentManuscriptOrEntersTheNextApproval() throws Exception {

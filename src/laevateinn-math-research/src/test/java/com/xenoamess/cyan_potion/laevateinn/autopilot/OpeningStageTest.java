@@ -226,6 +226,95 @@ final class OpeningStageTest {
         assertEquals(changed, context.notebook().run(context.id()).orElseThrow());
     }
 
+    @Test void rejectedCompleteProposalsKeepTheirOriginalGapsAndOnlyTheirEnglishText() throws Exception {
+        var context = pending(false);
+        var book = context.notebook();
+        var unlocated = proposal();
+        ((ObjectNode) unlocated.at("/prior/0")).remove("locator");
+        var badStructure = proposal().put("body", BODY.replace("# Introduction", "# Background"));
+        for (var data : List.of(unlocated, badStructure)) {
+            var result = stage.apply(context, answer(data, Meaning.COMPLETE), null);
+            String reason = data == unlocated ? "请核对开题资料的 locator 栏，须用一行实质内容填写。"
+                    : "请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。";
+            assertEquals(1, result.gaps().size());
+            assertEquals(reason, result.gaps().getFirst().lines().findFirst().orElseThrow());
+            assertTrue(result.receipts().isEmpty());
+            assertFalse(result.requiresPlayer());
+            var report = new StepReport(context.revision(), "初稿已完成。", Meaning.COMPLETE, "初稿已完成。",
+                    result.gaps(), result.receipts(), 1);
+            var run = context.run();
+            var next = book.saveRun(run.id(), run.finish(run.pending().id(), report));
+            assertEquals(1, next.step());
+            assertEquals(ResearchRun.Action.RETRY, next.history().getLast().action());
+            assertEquals(Meaning.COMPLETE, next.history().getLast().report().meaning());
+            assertEquals(1 + StepReport.required(1).size(), next.gaps().size());
+            int index = OpeningDraft.latestIndex(next);
+            assertEquals(run.history().size(), index);
+            var reopened = new Notebook(home, home.resolve("profile"));
+            var saved = OpeningDraft.read(reopened, reopened.run(run.id()).orElseThrow(), index).orElseThrow();
+            assertEquals(data.path("body").textValue(), saved.body());
+            assertEquals(data.path("title").textValue(), saved.title());
+            assertTrue(book.store().open(run.id()).versions().isEmpty());
+            assertTrue(book.draft(run.id()).isEmpty());
+            assertTrue(book.store().readEvidence(run.id(), "research/opening/attempt-" + index + "-prior.txt").isEmpty());
+            if (data == unlocated) context = reserve(book, next);
+        }
+    }
+
+    @Test void rejectedCompleteCannotKeepCoveredRetargetedPrivateOrUnauthorisedText() throws Exception {
+        var context = pending(false);
+        var book = context.notebook();
+        var invalid = proposal();
+        invalid.remove("channels"); // Fails before the parser even examines the prior-work list.
+        var covered = invalid.deepCopy();
+        covered.withArray("prior").addObject().put("relation", "covered");
+        for (var data : List.of(covered, invalid.deepCopy().put("derivative", "An alternate topic."),
+                invalid.deepCopy().put("body", "Contact private@synthetic.invalid."))) {
+            assertTrue(stage.apply(context, answer(data, Meaning.COMPLETE), null).receipts().isEmpty());
+        }
+        var reply = answer(invalid, Meaning.COMPLETE);
+        assertTrue(stage.apply(context, new Stage.Answer(invalid, "denied", false), null).receipts().isEmpty());
+        assertTrue(stage.apply(context, reply, reply).receipts().isEmpty());
+        var run = context.run();
+        // An interrupted formal save may have committed its comparison but no edition yet.
+        String prior = "research/opening/attempt-1-prior.txt";
+        byte[] comparison = "Existing comparison".getBytes(UTF_8);
+        book.store().saveEvidence(run.id(), prior, comparison);
+        assertEquals(List.of("请核对开题资料的 channels 栏，须用一行实质内容填写。"), stage.apply(context, reply, null).gaps());
+        assertArrayEquals(comparison, book.store().readCommittedEvidence(run.id(), prior, 4096).orElseThrow());
+        var resumed = book.saveRun(run.id(), run.pause().resume());
+        assertThrows(IOException.class, () -> stage.apply(context, reply, null));
+        var held = new Stage.Context(book, home, context.profile(), resumed, 0, 70, context.revision());
+        assertTrue(stage.apply(held, reply, null).receipts().isEmpty());
+        book.saveRun(run.id(), resumed.instruct("changed", "请重新核对。"));
+        assertThrows(IOException.class, () -> stage.apply(held, reply, null));
+        assertTrue(book.store().readEvidence(run.id(), "research/opening/attempt-1-partial.txt").isEmpty());
+        assertTrue(book.store().readEvidence(run.id(), "research/opening/attempt-3-partial.txt").isEmpty());
+    }
+
+    @Test void aRejectedCompleteProposalNeverUsesTheFallbackAfterAnEdition() throws Exception {
+        var context = pending(true);
+        var data = proposal();
+        data.remove("channels");
+        var result = stage.apply(context, answer(data, Meaning.COMPLETE), null);
+        assertEquals(List.of("请核对开题资料的 channels 栏，须用一行实质内容填写。"), result.gaps());
+        var book = context.notebook();
+        assertEquals("Earlier discussion.", book.draft(context.id()).orElseThrow().body());
+        assertTrue(book.store().readEvidence(context.id(), "research/opening/attempt-1-partial.txt").isEmpty());
+    }
+
+    @Test void aRejectedCompleteProposalCannotLeaveADraftOfAnUnverifiedDerivative() throws Exception {
+        var context = pending(false);
+        var book = context.notebook();
+        var next = reserve(book, collide(context).derive());
+        var candidate = proposal().put("derivative", "Compare degree sums instead.");
+        candidate.remove("channels");
+        var result = stage.apply(next, answer(candidate, Meaning.COMPLETE), null);
+        assertEquals(List.of("请核对开题资料的 channels 栏，须用一行实质内容填写。"), result.gaps());
+        assertTrue(book.store().readEvidence(context.id(),
+                "research/opening/attempt-" + next.run().history().size() + "-partial.txt").isEmpty());
+    }
+
     @Test void aDerivedTargetRequiresFreshSearchAndAnActualBuildBeforeTheJournalStep() throws Exception {
         assumeTrue(TexCompiler.available(), "A supported local TeX installation is required.");
         var before = pending(true);

@@ -31,10 +31,10 @@ public record OpeningDraft(String title, String body) {
     }
 
     // Only a digest enters the verifier's local gap. The coordinator gets neither the text nor this marker.
-    private static String mark(ResearchRun.Attempt attempt, byte[] bytes) {
-        return SAVED + sha((attempt.id() + "\n" + attempt.revision() + "\n" + attempt.rulesVersion()
+    private static String mark(ResearchRun.Attempt attempt, byte[] bytes, String prefix) {
+        return prefix + SAVED + sha((attempt.id() + "\n" + attempt.revision() + "\n" + attempt.rulesVersion()
                 + "\n" + attempt.group() + "\n" + attempt.number() + "\n" + attempt.instructionCount()
-                + "\n" + sha(bytes)).getBytes(UTF_8));
+                + "\n" + prefix + sha(bytes)).getBytes(UTF_8));
     }
 
     private static OpeningDraft checked(String title, String body) throws IOException {
@@ -48,13 +48,22 @@ public record OpeningDraft(String title, String body) {
     }
 
     static Stage.Evidence keep(Stage.Context context, JsonNode data) throws IOException, InterruptedException {
+        return keep(context, data, "");
+    }
+
+    static Stage.Evidence keep(Stage.Context context, JsonNode data, String failure)
+            throws IOException, InterruptedException {
+        var missing = Stage.Evidence.missing(context, failure.isEmpty() ? PENDING : failure);
         var run = context.run();
         int dispatch = run.history().size();
         if (run.history().getLast().action() != ResearchRun.Action.DISPATCH || !data.path("body").isTextual()) {
-            return Stage.Evidence.missing(context, PENDING);
+            return missing;
         }
-        for (var work : data.path("prior")) {
-            if ("covered".equals(work.path("relation").asText().strip())) return Stage.Evidence.missing(context, PENDING);
+        // Parsing can stop on an earlier missing field before reaching a later coverage declaration.
+        var prior = data.path("prior");
+        if (data.hasNonNull("prior") && !prior.isArray()) return missing;
+        for (var work : prior) {
+            if ("covered".equalsIgnoreCase(work.path("relation").asText().strip())) return missing;
         }
         byte[] bytes;
         try {
@@ -63,9 +72,9 @@ public record OpeningDraft(String title, String body) {
                     ? "" : OpeningStageSearch.field(data, "title");
             var draft = checked(title, data.path("body").textValue());
             bytes = (HEADER + draft.title + "\n" + draft.body).getBytes(UTF_8);
-            if (bytes.length > MAX_BYTES) return Stage.Evidence.missing(context, PENDING);
+            if (bytes.length > MAX_BYTES) return missing;
         } catch (IOException invalid) {
-            return Stage.Evidence.missing(context, PENDING);
+            return missing;
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         var store = context.notebook().store();
@@ -73,7 +82,9 @@ public record OpeningDraft(String title, String body) {
         try {
             store.saveEvidenceIf(context.id(), file, Optional.empty(), bytes, () -> {
                 context.ensureCurrent();
-                return !Thread.currentThread().isInterrupted();
+                // A prior comparison means this dispatch already entered the formal write path.
+                return !Thread.currentThread().isInterrupted()
+                        && store.readEvidence(context.id(), OpeningStage.priorPath(dispatch), MAX_BYTES).isEmpty();
             });
             if (!Arrays.equals(bytes, store.readCommittedEvidence(context.id(), file, MAX_BYTES).orElse(null))) {
                 throw new IOException();
@@ -82,11 +93,13 @@ public record OpeningDraft(String title, String body) {
             // A failed optional copy must not erase the received conclusion or claim an existing file.
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             context.ensureCurrent();
-            return Stage.Evidence.missing(context, PENDING);
+            return missing;
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         context.ensureCurrent();
-        return Stage.Evidence.missing(context, mark(run.pending(), bytes));
+        // Preserve the original diagnostic in its one existing local gap. Empty prefix keeps older
+        // INCOMPLETE records byte-compatible. A rejected COMPLETE binds the reason into its digest.
+        return Stage.Evidence.missing(context, mark(run.pending(), bytes, failure.isEmpty() ? "" : failure + "\n"));
     }
 
     /** Zero-based result event for the latest retained copy on this target, or -1. No disk access. */
@@ -109,9 +122,17 @@ public record OpeningDraft(String title, String body) {
                 && attempt != null && attempt.equals(dispatch.attempt()) && attempt.step() == 1
                 && attempt.group() == event.group() && attempt.group() == dispatch.group()
                 && attempt.id().equals(run.id() + "-attempt-" + index)
-                && report != null && report.meaning() == StepReport.Meaning.INCOMPLETE
+                && report != null && report.localGapCount() == 1
                 && report.revision().equals(attempt.revision()) && report.receipts().isEmpty()
-                && report.localGapCount() == 1 && MARK.matcher(report.localGaps().getFirst()).matches();
+                && marked(report, run.id());
+    }
+
+    private static boolean marked(StepReport report, String id) {
+        String gap = report.localGaps().getFirst();
+        if (report.meaning() == StepReport.Meaning.INCOMPLETE) return MARK.matcher(gap).matches();
+        int end = gap.indexOf('\n');
+        return report.meaning() == StepReport.Meaning.COMPLETE && report.revision().equals("opening-" + id)
+                && end > 0 && MARK.matcher(gap.substring(end + 1)).matches();
     }
 
     /** Verify a specific historical result, never a nearby file or an orphan from an interrupted save. */
@@ -123,7 +144,9 @@ public record OpeningDraft(String title, String body) {
             throw new IOException();
         }
         byte[] bytes = store.readCommittedEvidence(run.id(), path(eventIndex), MAX_BYTES).orElseThrow(IOException::new);
-        if (!event.report().localGaps().getFirst().equals(mark(event.attempt(), bytes))
+        String gap = event.report().localGaps().getFirst();
+        String prefix = gap.substring(0, gap.indexOf('\n') + 1);
+        if (!gap.equals(mark(event.attempt(), bytes, prefix))
                 || book.run(run.id()).filter(run::equals).isEmpty()) throw new IOException();
         String text = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         int end = text.indexOf('\n', HEADER.length());

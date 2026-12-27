@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningDraft;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
 
@@ -25,7 +26,8 @@ final class StudioOpeningDraft {
             if (result.isEmpty()) return UNAVAILABLE;
             var draft = result.orElseThrow();
             var event = run.history().get(index);
-            return "第 1 步 · 第 " + event.group() + " 组 · 第 " + event.attempt().number() + " 轮 · 未完成\n"
+            String status = event.report().meaning() == StepReport.Meaning.COMPLETE ? "本机核验未通过" : "未完成";
+            return "第 1 步 · 第 " + event.group() + " 组 · 第 " + event.attempt().number() + " 轮 · " + status + "\n"
                     + "此稿仅供本机查看，未计入正式版本，不随研究请求发送。\n\n"
                     + (draft.title().isBlank() ? "" : draft.title() + "\n\n") + draft.body();
         } catch (IOException | SecurityException unavailable) {

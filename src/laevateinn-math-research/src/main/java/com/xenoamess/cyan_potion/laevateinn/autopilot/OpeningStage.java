@@ -81,6 +81,10 @@ public final class OpeningStage implements Stage {
 
     @Override public boolean needsIndependent(Context context) { return false; }
 
+    static String priorPath(int dispatch) {
+        return "research/opening/attempt-" + dispatch + "-prior.txt";
+    }
+
     @Override public Evidence apply(Context context, Answer coordinator, Answer independent)
             throws IOException, InterruptedException {
         var run = context.run();
@@ -123,6 +127,11 @@ public final class OpeningStage implements Stage {
                 article = manuscript(data, search);
             }
         } catch (IOException invalid) {
+            // Only the original, still-empty opening can keep a rejected candidate. Never use this
+            // fallback once writing the prior comparison, compiling or saving a version has begun.
+            if (coordinator.meaning() == Meaning.COMPLETE && !deriving && context.edition() == 0) {
+                return OpeningDraft.keep(context, data, invalid.getMessage());
+            }
             return Evidence.missing(context, invalid.getMessage());
         }
 
@@ -133,8 +142,7 @@ public final class OpeningStage implements Stage {
                 return Evidence.missing(context, "衍生目标仍是原问题，请另找有价值的差异并重新查重。");
             }
         }
-        String base = "research/opening/attempt-" + run.history().size();
-        String prior = base + "-prior.txt";
+        String prior = priorPath(run.history().size());
         String target = OpeningGoal.text(derivative);
         String goal = OpeningGoal.path(context.id(), coordinator.requestId(), target);
         byte[] goalBytes = target.getBytes(UTF_8);
