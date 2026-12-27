@@ -217,7 +217,7 @@ class ChatGptAuthTest {
         tokenFailure = Map.of("error", Map.of("code", "subscription_sharing_user_not_eligible",
                 "message", "private-receipt"));
         var failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
-        assertEquals(restriction.getMessage(), failure.getMessage());
+        assertEquals("交换授权码失败（HTTP 403）。" + restriction.getMessage(), failure.getMessage());
         assertNull(failure.getCause());
         assertEquals(1, grants.size());
         tokenStatus = 400;
@@ -377,6 +377,30 @@ class ChatGptAuthTest {
     }
 
     @Test
+    void tellsCallbackExchangeAndPublicKeyRejectionApartWithoutPrintingSecrets() throws Exception {
+        callback = "error=untrusted-private-error";
+        var callbackError = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertTrue(callbackError.getMessage().contains("浏览器"));
+        assertFalse(callbackError.getMessage().contains("private"));
+        assertTrue(grants.isEmpty());
+        callback = "code=private-code&client_id=" + CLIENT;
+        tokenStatus = 403;
+        tokenFailure = Map.of("error", Map.of("code", "private-provider-code", "message", "private-code"));
+        var grantError = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertTrue(grantError.getMessage().contains("交换授权码失败（HTTP 403）"));
+        assertFalse(grantError.getMessage().contains("private"));
+        assertNull(grantError.getCause());
+        assertEquals(1, grants.size());
+        tokenFailure = null;
+        server.removeContext("/.well-known/jwks.json");
+        server.createContext("/.well-known/jwks.json", e -> reply(e, 403, Map.of("detail", "private-details")));
+        var keysError = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+        assertTrue(keysError.getMessage().contains("获取登录公钥失败（HTTP 403）"));
+        assertFalse(keysError.getMessage().contains("private"));
+        assertTrue(auth.account().isEmpty());
+    }
+
+    @Test
     void onlyInvalidGrantRestartsTheAuthorizationCodeFlow() {
         tokenStatus = 400;
         tokenFailure = Map.of("error", "refresh_token_reused");
@@ -512,7 +536,7 @@ class ChatGptAuthTest {
 
     private void assertListenerClosed() throws IOException {
         var redirect = URI.create(params.get("redirect_uri"));
-        try (var socket = new java.net.Socket()) {
+        try (var socket = new java.net.Socket(java.net.Proxy.NO_PROXY)) {
             assertThrows(IOException.class, () -> socket.connect(new InetSocketAddress("127.0.0.1", redirect.getPort()), 1000));
         }
     }

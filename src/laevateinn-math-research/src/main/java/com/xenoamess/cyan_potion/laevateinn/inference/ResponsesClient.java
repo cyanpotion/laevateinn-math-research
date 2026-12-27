@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.text.Normalizer;
 import java.util.ArrayList;
@@ -32,11 +33,20 @@ public final class ResponsesClient implements AutoCloseable {
 
     /** Connects exclusively to the public API. */
     public ResponsesClient() {
-        this(URI.create("https://api.openai.com/v1/"));
+        this((ProxySelector) null);
+    }
+
+    /** Use the player session's live proxy selector with the same public API origin. */
+    public ResponsesClient(ProxySelector proxy) {
+        this(URI.create("https://api.openai.com/v1/"), proxy);
     }
 
     ResponsesClient(URI base) {
-        transport = new ResponseTransport(base);
+        this(base, null);
+    }
+
+    ResponsesClient(URI base, ProxySelector proxy) {
+        transport = new ResponseTransport(base, proxy);
     }
 
     /** A visible model. An empty effort list means no advertised settings are known. */

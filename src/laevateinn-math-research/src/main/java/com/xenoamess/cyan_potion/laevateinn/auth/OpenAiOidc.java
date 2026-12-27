@@ -7,7 +7,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.ProxySelector;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -28,12 +30,16 @@ final class OpenAiOidc {
             "invalid_grant", "invalid_refresh_token", "token_expired",
             "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused");
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final HttpClient HTTP = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NEVER).build();
+    private final ProxySelector proxy;
     private final URI server;
 
     OpenAiOidc(URI server) {
+        this(server, ProxySelector.getDefault());
+    }
+
+    OpenAiOidc(URI server, ProxySelector proxy) {
         this.server = server;
+        this.proxy = proxy == null ? HttpClient.Builder.NO_PROXY : proxy;
     }
 
     static final class InvalidGrant extends ChatGptAuth.LoginFailure {
@@ -52,14 +58,32 @@ final class OpenAiOidc {
             builder.header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(LoopbackLogin.encode(form)));
         }
-        return HTTP.send(builder.build(), HttpResponse.BodyHandlers.limiting(
-                HttpResponse.BodyHandlers.ofByteArray(), 1_048_576));
+        // Each OAuth exchange uses the selected route, even after the player changed settings.
+        try (var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).proxy(proxy)
+                .followRedirects(HttpClient.Redirect.NEVER).build()) {
+            return http.send(builder.build(), HttpResponse.BodyHandlers.limiting(
+                    HttpResponse.BodyHandlers.ofByteArray(), 1_048_576));
+        } catch (HttpTimeoutException timeout) {
+            throw new ChatGptAuth.LoginFailure(stage(path, form) + "超时，请在研究设置中测试网络代理。");
+        } catch (javax.net.ssl.SSLException ssl) {
+            throw new ChatGptAuth.LoginFailure(stage(path, form) + "的安全连接未通过，请检查证书及系统时间。");
+        } catch (IOException | IllegalArgumentException | IllegalStateException unavailable) {
+            throw new ChatGptAuth.LoginFailure(stage(path, form) + "未能连接，请在研究设置中测试网络代理。");
+        }
+    }
+
+    private static String stage(String path, Map<String, String> form) {
+        if (path.endsWith("/jwks.json")) return "获取登录公钥";
+        if (path.endsWith("/revoke")) return "撤销授权";
+        if (path.endsWith("/openid-configuration")) return "查询登录配置";
+        return "refresh_token".equals(form.get("grant_type")) ? "刷新登录" : "交换授权码";
     }
 
     private JsonNode json(String path, Map<String, String> form) throws IOException, InterruptedException {
         var response = request(path, form);
+        String label = stage(path, form) + "失败（HTTP " + response.statusCode() + "）。";
         if (response.statusCode() >= 500) {
-            throw ChatGptAuth.LoginFailure.authorization("temporarily_unavailable");
+            throw new ChatGptAuth.LoginFailure(label + "服务暂时不可用，请稍后重试。");
         }
         if (response.statusCode() == 429) {
             throw new ChatGptAuth.LoginFailure("ChatGPT 授权请求过于频繁，请稍后重试。");
@@ -69,7 +93,7 @@ final class OpenAiOidc {
             body = JSON.readTree(response.body());
         } catch (IOException e) {
             // Parser diagnostics can contain credentials.
-            throw new IOException("无法读取 ChatGPT 登录响应。");
+            throw new ChatGptAuth.LoginFailure(label + "无法读取响应，请在研究设置中测试网络代理。");
         }
         if (response.statusCode() >= 400 && response.statusCode() < 500 && form.containsKey("grant_type")) {
             // OAuth may use a string error or a structured code. Never infer revocation from message text.
@@ -79,10 +103,11 @@ final class OpenAiOidc {
             if (refresh ? TERMINAL_REFRESH_ERRORS.contains(code) : "invalid_grant".equals(code)) {
                 throw new InvalidGrant();
             }
-            throw ChatGptAuth.LoginFailure.authorization(code);
+            var reason = ChatGptAuth.LoginFailure.authorization(code, "请测试网络代理并核对账号权限。");
+            throw new ChatGptAuth.LoginFailure(label + reason.getMessage());
         }
         if (response.statusCode() != 200 || !body.isObject()) {
-            throw new IOException("ChatGPT 登录服务返回 HTTP " + response.statusCode());
+            throw new ChatGptAuth.LoginFailure(label + "请在研究设置中测试网络代理。");
         }
         return body;
     }
@@ -115,7 +140,7 @@ final class OpenAiOidc {
             }
             return new Identity(subject, jwt.getClaim("email").asString());
         } catch (GeneralSecurityException | RuntimeException e) {
-            throw new IOException("ChatGPT 身份验证失败。");
+            throw new ChatGptAuth.LoginFailure("ChatGPT 身份验证失败，请核对系统时间和登录账号。");
         }
     }
 

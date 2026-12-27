@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -33,6 +34,10 @@ public final class ChatGptAuth {
         }
 
         static LoginFailure authorization(String code) {
+            return authorization(code, "浏览器未授予有效权限，请核对账号及工作区。");
+        }
+
+        static LoginFailure authorization(String code, String fallback) {
             return new LoginFailure(switch (code) {
                 case "access_denied" -> "已取消 ChatGPT 授权。需要时可重新登录。";
                 case "subscription_sharing_user_not_eligible" ->
@@ -42,7 +47,11 @@ public final class ChatGptAuth {
                 case "invalid_client", "unauthorized_client" -> "请检查 ChatGPT 客户端的注册配置。";
                 case "server_error", "temporarily_unavailable", "subscription_sharing_user_unavailable" ->
                         "ChatGPT 授权服务暂时不可用，请稍后重试。";
-                default -> "未能完成 ChatGPT 授权，请重新登录。";
+                case "invalid_request", "invalid_target", "unsupported_grant_type" ->
+                        "授权请求格式或资源地址未获接受，请检查客户端配置。";
+                case "unsupported_country_region_territory" -> "服务在当前地区不可用，请核对支持范围。";
+                case "chatpass_v2_invalid_authorization_context" -> "当前授权上下文无效，请核对账号及工作区。";
+                default -> fallback;
             });
         }
     }
@@ -67,13 +76,22 @@ public final class ChatGptAuth {
 
     /** Use a private local state directory outside the research library. No I/O until login. */
     public ChatGptAuth(Path stateDirectory) {
-        this(stateDirectory, LoopbackLogin::browse, URI.create(OpenAiOidc.ISSUER));
+        this(stateDirectory, null);
+    }
+
+    /** Routes OIDC requests through the session selector. The browser and loopback listener remain separate. */
+    public ChatGptAuth(Path stateDirectory, ProxySelector proxy) {
+        this(stateDirectory, LoopbackLogin::browse, URI.create(OpenAiOidc.ISSUER), proxy);
     }
 
     ChatGptAuth(Path directory, LoopbackLogin.Browser browser, URI server) {
+        this(directory, browser, server, null);
+    }
+
+    ChatGptAuth(Path directory, LoopbackLogin.Browser browser, URI server, ProxySelector proxy) {
         registration = directory.toAbsolutePath().resolve("chatgpt-registration.json");
         this.browser = browser;
-        oidc = new OpenAiOidc(server);
+        oidc = proxy == null ? new OpenAiOidc(server) : new OpenAiOidc(server, proxy);
     }
 
     /** Reads the current sign-in state without blocking the UI on a network request. */

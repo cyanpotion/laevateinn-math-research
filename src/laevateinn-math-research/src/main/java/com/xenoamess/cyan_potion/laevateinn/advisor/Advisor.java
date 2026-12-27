@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
+import java.net.ProxySelector;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
@@ -94,13 +95,18 @@ public final class Advisor implements AutoCloseable {
 
     /** Opens the account picker in the former single-registration directory, importing it once. */
     public static Advisor withAccounts(Path gameHome, Path profile) throws IOException {
+        return withAccounts(gameHome, profile, null);
+    }
+
+    /** Share the session's live route between authorization and inference without changing JVM defaults. */
+    public static Advisor withAccounts(Path gameHome, Path profile, ProxySelector proxy) throws IOException {
         ChatGptAccounts accounts;
         try {
-            accounts = new ChatGptAccounts(profile);
+            accounts = new ChatGptAccounts(profile, proxy);
         } catch (IOException | RuntimeException error) {
             throw new Notice("无法读取 ChatGPT 注册列表，请检查本机账号档案。");
         }
-        var responses = new ResponsesClient();
+        var responses = new ResponsesClient(proxy);
         return new Advisor(gameHome, accounts, id -> new AdvisorService.Registered(accounts, id, responses));
     }
 
@@ -852,6 +858,9 @@ public final class Advisor implements AutoCloseable {
     }
 
     private static String diagnostic(Failure failure) {
+        if (failure.shape().equals("local") && failure.code().equals("proxy_unavailable")) {
+            return "未能选择网络路线，请在研究设置中测试网络代理。";
+        }
         return switch (failure.kind()) {
             case USAGE_LIMIT -> "已达到 ChatGPT 方案或应用用量上限，请查看「管理用量」。";
             case RATE_LIMIT -> "请求过于频繁，请稍后重试。";

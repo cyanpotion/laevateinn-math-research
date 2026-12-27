@@ -11,6 +11,9 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,6 +23,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
@@ -27,13 +31,44 @@ final class ResponseTransport implements AutoCloseable {
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20))
-            .followRedirects(HttpClient.Redirect.NEVER).build();
+    private final ProxySelector proxy;
+    private final HttpClient shared;
+    private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
     private final URI base;
     private volatile boolean closed;
 
     ResponseTransport(URI base) {
+        this(base, null);
+    }
+
+    ResponseTransport(URI base, ProxySelector proxy) {
         this.base = base;
+        this.proxy = proxy;
+        shared = proxy == null ? builder().build() : null;
+    }
+
+    private static HttpClient.Builder builder() {
+        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20))
+                .followRedirects(HttpClient.Redirect.NEVER);
+    }
+
+    // Pin the live selector's decision before marking a turn as sent. A new exchange must
+    // never inherit an earlier connection or fall back to direct access after a route error.
+    private HttpClient routedClient(URI destination) throws Failure {
+        try {
+            var routes = proxy.select(destination);
+            if (routes != null && !routes.isEmpty()) {
+                Proxy first = routes.getFirst();
+                if (first == Proxy.NO_PROXY) return builder().proxy(HttpClient.Builder.NO_PROXY).build();
+                if (first != null && first.type() == Proxy.Type.HTTP
+                        && first.address() instanceof InetSocketAddress address) {
+                    return builder().proxy(ProxySelector.of(address)).build();
+                }
+            }
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException unavailable) {
+            // A selector diagnostic may include private configuration.
+        }
+        throw new Failure(Kind.TEMPORARY, "proxy_unavailable");
     }
 
     JsonNode models(String token) throws IOException, InterruptedException {
@@ -78,6 +113,20 @@ final class ResponseTransport implements AutoCloseable {
     private JsonNode exchange(HttpRequest request, Consumer<Progress> progress, Decoder decoder)
             throws IOException, InterruptedException {
         checkActive();
+        if (shared != null) return exchange(shared, request, progress, decoder);
+        var client = routedClient(request.uri());
+        active.add(client);
+        try {
+            checkActive();
+            return exchange(client, request, progress, decoder);
+        } finally {
+            client.shutdownNow();
+            active.remove(client);
+        }
+    }
+
+    private JsonNode exchange(HttpClient client, HttpRequest request, Consumer<Progress> progress, Decoder decoder)
+            throws IOException, InterruptedException {
         var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), 64L << 20);
         progress.accept(Progress.SENDING);
         HttpResponse<InputStream> response = client.send(request, handler);
@@ -368,6 +417,7 @@ final class ResponseTransport implements AutoCloseable {
     @Override
     public void close() {
         closed = true;
-        client.shutdownNow();
+        if (shared != null) shared.shutdownNow();
+        active.forEach(HttpClient::shutdownNow);
     }
 }

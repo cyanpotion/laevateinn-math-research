@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 
 import java.io.IOException;
+import java.net.ProxySelector;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.HashMap;
@@ -102,7 +103,12 @@ public final class ChatGptAccounts {
 
     /** Uses the original ChatGptAuth state directory, importing a previous registration if present. */
     public ChatGptAccounts(Path stateDirectory) throws IOException {
-        this(stateDirectory, path -> new OAuth(new ChatGptAuth(path)));
+        this(stateDirectory, (ProxySelector) null);
+    }
+
+    /** Use this session's proxy selector for both restored and newly added registrations. */
+    public ChatGptAccounts(Path stateDirectory, ProxySelector proxy) throws IOException {
+        this(stateDirectory, path -> new OAuth(new ChatGptAuth(path, proxy)));
     }
 
     ChatGptAccounts(Path directory, Function<Path, Session> factory) throws IOException {
