@@ -39,7 +39,7 @@ final class TopicReview {
                     print(key, band, sep='\\t', file=out)
             """;
     private static final Pattern GRADE = Pattern.compile(
-            "^\\| (T\\d+) \\| [^|]* \\| (\\d+|—) \\| ([ABCDX]|待补) \\| (\\d+ [ABCDX]|—) \\| .*");
+            "^\\| (T\\d+) \\| [^|]* \\| (\\d+|—) \\| ([ABCDX]|待补) \\| (\\d+ [ABCDX]|—) \\| .*", Pattern.DOTALL);
     private static final List<String> DIMENSIONS = List.of(
             "问题动机", "新增内容", "数学后果", "适用范围", "文献排查", "先导证据", "证明路线", "形式化可行性");
     private static final Pattern SOURCE = Pattern.compile("https?://[^/\\s]+/\\S+", Pattern.CASE_INSENSITIVE);
@@ -186,7 +186,17 @@ final class TopicReview {
         if (!node.isTextual() || node.textValue().length() > 8192 || node.textValue().contains("\0")) {
             throw new IllegalArgumentException("字段无效 " + field);
         }
-        return node.textValue().strip();
+        // Match the Python reviewer's str.strip(), including non-breaking spaces and NEL.
+        // Otherwise one padded placeholder can invalidate the whole TSV, or a blank veto can freeze a card.
+        String value = node.textValue();
+        int start = 0, end = value.length();
+        while (start < end && reviewSpace(value.charAt(start))) start++;
+        while (end > start && reviewSpace(value.charAt(end - 1))) end--;
+        return value.substring(start, end);
+    }
+
+    private static boolean reviewSpace(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '\u0085';
     }
 
     static String text(JsonNode item, String field) {

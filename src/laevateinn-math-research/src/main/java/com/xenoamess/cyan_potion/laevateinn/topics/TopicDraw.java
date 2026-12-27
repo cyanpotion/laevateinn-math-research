@@ -180,13 +180,23 @@ public final class TopicDraw {
         var checkpoint = expected == null ? fresh : expected;
         Batch summary = empty(checkpoint.id, target, focus, distribution, targets);
         if (expected != null) {
-            Map<String, Batch> archived = new HashMap<>();
-            snapshot.batches.forEach(batch -> archived.put(batch.id(), batch));
-            Set<String> seen = new HashSet<>();
+            Map<String, Integer> archived = new HashMap<>();
+            for (int i = 0; i < snapshot.batches.size(); i++) {
+                if (archived.put(snapshot.batches.get(i).id(), i) != null) throw new IOException("选题审核批次重复。");
+            }
+            int previous = -1;
             for (Turn turn : expected.turns) {
                 if (turn.batch.isEmpty()) continue;
-                var part = archived.get(turn.batch);
-                if (part == null || !seen.add(part.id())) throw new IOException("选题断点与审核批次不符。");
+                Integer index = archived.get(turn.batch);
+                if (index == null || index <= previous) throw new IOException("选题断点与审核批次不符。");
+                previous = index;
+                var part = snapshot.batches.get(index);
+                // A resumed review must be as trustworthy as a replay before it reduces a paid search's deficit.
+                try {
+                    checkRevealPart(part);
+                } catch (IOException | RuntimeException invalid) {
+                    throw new IOException("选题断点的审核记录无效。请检查 pool.json 或从备份恢复。");
+                }
                 summary = merge(summary, part);
             }
             if (summary.deficit() == 0) {
@@ -343,8 +353,6 @@ public final class TopicDraw {
                 TopicPool.validateCount(part.target());
                 summary = empty(owner.id, part.target(), part.focus(), part.weights(), part.targets());
             }
-            if (!List.copyOf(summary.weights().keySet()).equals(List.copyOf(part.weights().keySet()))
-                    || part.registered() > Integer.MAX_VALUE - summary.registered()) throw new IOException();
             summary = merge(summary, part);
         }
         return Optional.of(summary);
@@ -391,6 +399,8 @@ public final class TopicDraw {
     private static Batch merge(Batch previous, Batch part) throws IOException {
         if (part.target() != previous.deficit() || !part.focus().equals(previous.focus())
                 || !part.targets().equals(previous.remaining()) || !part.weights().equals(previous.weights())
+                || !List.copyOf(previous.weights().keySet()).equals(List.copyOf(part.weights().keySet()))
+                || part.registered() > Integer.MAX_VALUE - previous.registered()
                 || part.cards().size() > part.target() || part.registered() < part.cards().size()) {
             throw new IOException("选题断点与领域配比不符。");
         }

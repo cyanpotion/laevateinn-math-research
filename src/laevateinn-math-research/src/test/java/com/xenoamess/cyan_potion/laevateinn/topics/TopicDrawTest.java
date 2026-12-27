@@ -341,6 +341,45 @@ class TopicDrawTest {
         }
     }
 
+    @Test void invalidRowsNeverLoseValidCardsOrOccupyADeficitSlot() throws Exception {
+        for (int n : new int[] {10, 30, 100}) {
+            Path root = Files.createDirectory(profile.resolve("mixed-" + n));
+            var candidates = rows(n, "Trees");
+            candidates.getFirst().put("reason", "\u00a0待填\u202f");
+            candidates.get(1).put("freeze", "\u2007").put("reason", "先核对\u2028原文").put("grade", "A");
+            candidates.get(2).withArray("points").set(0, JSON.getNodeFactory().numberNode(6));
+            var pool = new TopicPool(root, RULES);
+            var attempts = new AtomicInteger();
+            var draw = new TopicDraw(pool, owner, root, n, "graphs", Map.of(),
+                    List::of, () -> true, request -> {
+                        if (attempts.incrementAndGet() == 1) return response(candidates);
+                        assertTrue(request.contains("目标 2 张"), request);
+                        return response(rows(3, "Paths"));
+                    }, 2);
+            var result = draw.run(draw.preview(), ignore -> { });
+            var batch = result.batch();
+            assertEquals(n, batch.cards().size(), result.message());
+            assertEquals(2, attempts.get());
+            assertEquals(n + 3, batch.registered());
+            assertEquals(List.of("T1 缺少 reason", "T3 原分须为 0–5 的整数或 null", "T" + (n + 3) + " 超出本批名额"),
+                    batch.issues());
+            assertTrue(batch.cards().stream().allMatch(card -> card.grade().equals("B")));
+            assertEquals(batch, pool.latestReveal().orElseThrow());
+        }
+    }
+
+    @Test void aCorruptReviewCannotOccupyAPlaceWhenResuming() throws Exception {
+        var draw = plan(1, request -> response(rows(1, "Trees")));
+        assertEquals(1, draw.run(draw.preview(), ignore -> { }).batch().cards().size());
+        Path file = profile.resolve("topics/pool.json");
+        var state = JSON.readTree(Files.readString(file));
+        var archived = (ObjectNode) state.path("batches").path(0).path("cards").path(0);
+        archived.put("grade", "X");
+        Files.writeString(file, state.toString());
+        assertThrows(IOException.class, () -> plan(request -> fail("invalid archived grade")));
+        assertEquals(state, JSON.readTree(Files.readString(file)));
+    }
+
     private Path testRules() throws IOException {
         var root = Files.createDirectory(profile.resolve("math_research_public"));
         Files.createDirectory(root.resolve("analysis"));
