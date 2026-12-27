@@ -5,7 +5,11 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.type.LogicalType;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
@@ -30,6 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -41,6 +46,14 @@ public final class TopicPool {
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .build();
+    private static final JsonMapper REVEAL_JSON = JSON.rebuild()
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .withCoercionConfig(LogicalType.Textual, config -> {
+                for (var type : List.of(CoercionInputShape.Boolean, CoercionInputShape.Float, CoercionInputShape.Integer)) {
+                    config.setCoercion(type, CoercionAction.Fail);
+                }
+            }).build();
     private static final Map<Path, Object> PROFILE_LOCKS = new ConcurrentHashMap<>();
     private static final Pattern SEPARATORS = Pattern.compile("[\\s\\p{Z}\\p{P}]+");
     private final Object profileLock;
@@ -181,6 +194,37 @@ public final class TopicPool {
     /** All recorded draws in chronological order. */
     public List<Batch> batches() throws IOException {
         return List.copyOf(locked(this::read).batches);
+    }
+
+    /**
+     * Last reveal that actually added cards. Use its saved draw, or only the last reviewed
+     * part if its checkpoint has been superseded. Never request, rescore or update the pool.
+     */
+    public Optional<Batch> latestReveal() throws IOException {
+        try {
+            State snapshot;
+            synchronized (profileLock) {
+                checkFolder();
+                Path lock = folder.resolve("pool.lock");
+                if (Files.notExists(lock, LinkOption.NOFOLLOW_LINKS)) {
+                    // A fresh profile or a restored archive may have no lock. Do not create one.
+                    snapshot = read(REVEAL_JSON);
+                } else {
+                    Object key = RecoveryFiles.fileKey(lock);
+                    try (var channel = FileChannel.open(lock, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                         var lease = channel.lock(0, Long.MAX_VALUE, true)) {
+                        if (!lease.isValid() || !key.equals(RecoveryFiles.fileKey(lock))) throw new IOException();
+                        checkFolder();
+                        snapshot = read(REVEAL_JSON);
+                    }
+                }
+                checkFolder();
+            }
+            return TopicDraw.latestReveal(snapshot.batches, snapshot.draws.values());
+        } catch (IOException | RuntimeException invalid) {
+            // Neither private card text nor the local path belongs in a replay error.
+            throw new IOException("无法核对思维池的揭牌记录。请检查 pool.json 或从备份恢复，原记录已保留。");
+        }
     }
 
     /** Store a handwritten question, preserving the player's wording. */
@@ -523,7 +567,7 @@ public final class TopicPool {
         }
     }
 
-    private static void validateCount(int count) {
+    static void validateCount(int count) {
         if (count != 10 && count != 30 && count != 100) {
             throw new IllegalArgumentException("抽取目标须为 10、30 或 100");
         }
@@ -576,13 +620,17 @@ public final class TopicPool {
     }
 
     private State read() throws IOException {
+        return read(JSON);
+    }
+
+    private State read(JsonMapper reader) throws IOException {
         if (Files.notExists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
             return new State(new ArrayList<>(), new ArrayList<>(), new HashSet<>());
         }
         Object key = RecoveryFiles.fileKey(stateFile);
         State state;
         try (var stream = Files.newInputStream(stateFile, LinkOption.NOFOLLOW_LINKS)) {
-            state = JSON.readerFor(State.class)
+            state = reader.readerFor(State.class)
                     .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                     .with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                             DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,

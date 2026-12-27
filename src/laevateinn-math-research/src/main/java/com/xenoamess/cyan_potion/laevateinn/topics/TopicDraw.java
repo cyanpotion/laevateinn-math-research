@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -19,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -278,6 +281,87 @@ public final class TopicDraw {
     private static Batch empty(String id, int target, String focus, Map<String, Integer> weights,
                                Map<String, Integer> targets) {
         return new Batch(id, target, focus, "", 0, List.of(), List.of(), "", weights, targets);
+    }
+
+    /** Only a persisted checkpoint associates separate review rounds with the same draw. */
+    static Optional<Batch> latestReveal(List<Batch> batches, Collection<Checkpoint> draws) throws IOException {
+        var positions = new HashMap<String, Integer>();
+        Batch latest = null;
+        for (int i = 0; i < batches.size(); i++) {
+            Batch part = batches.get(i);
+            if (positions.put(part.id(), i) != null) throw new IOException();
+            checkRevealPart(part);
+            if (!part.cards().isEmpty()) latest = part;
+        }
+
+        var claimed = new HashSet<String>();
+        var drawIds = new HashSet<String>();
+        Checkpoint owner = null;
+        for (Checkpoint draw : draws) {
+            if (positions.containsKey(draw.id) || !drawIds.add(draw.id)) throw new IOException();
+            int previous = -1;
+            for (Turn turn : draw.turns) {
+                if (turn.batch.isEmpty()) continue; // A reservation without a durable review.
+                Integer index = positions.get(turn.batch);
+                if (index == null || index <= previous || !claimed.add(turn.batch)) throw new IOException();
+                previous = index;
+                if (batches.get(index) == latest) owner = draw;
+            }
+        }
+        // An older profile, a direct review or a later empty draw may have no checkpoint
+        // for this part. Never guess ownership from adjacent timestamps, fields or titles.
+        if (owner == null) return Optional.ofNullable(latest);
+        Batch summary = null;
+        for (Turn turn : owner.turns) {
+            if (turn.batch.isEmpty()) continue;
+            Batch part = batches.get(positions.get(turn.batch));
+            if (summary == null) {
+                TopicPool.validateCount(part.target());
+                summary = empty(owner.id, part.target(), part.focus(), part.weights(), part.targets());
+            }
+            if (!List.copyOf(summary.weights().keySet()).equals(List.copyOf(part.weights().keySet()))
+                    || part.registered() > Integer.MAX_VALUE - summary.registered()) throw new IOException();
+            summary = merge(summary, part);
+        }
+        return Optional.of(summary);
+    }
+
+    // Validate even standalone/deficit rounds before handing their immutable faces to the renderer.
+    // Do not consult the live card list, today's scoring algorithm or a new field allocation.
+    private static void checkRevealPart(Batch part) throws IOException {
+        if (!UUID.fromString(part.id()).toString().equals(part.id()) || part.target() < 1 || part.target() > 100
+                || part.cards().size() > part.target() || part.registered() > 1000
+                || part.registered() - part.cards().size() != part.issues().size()) throw new IOException();
+        LocalDate.parse(part.cutoff());
+        var weights = part.weights();
+        var targets = part.targets();
+        if (!List.copyOf(weights.keySet()).equals(List.copyOf(targets.keySet()))
+                || weights.keySet().stream().anyMatch(String::isBlank)
+                || weights.values().stream().anyMatch(n -> n < 0)
+                || !weights.isEmpty() && weights.values().stream().noneMatch(n -> n > 0)
+                || targets.values().stream().anyMatch(n -> n < 0)
+                || !targets.isEmpty() && targets.values().stream().mapToLong(Integer::longValue).sum() != part.target()) {
+            throw new IOException();
+        }
+        var ids = new HashSet<String>();
+        for (Card card : part.cards()) {
+            if (!UUID.fromString(card.id()).toString().equals(card.id()) || !ids.add(card.id())
+                    || !part.id().equals(card.batchId()) || card.trashed() || !card.paperId().isEmpty()
+                    || !Set.of("A", "B", "C", "D").contains(card.grade())
+                    || card.title().isBlank() || card.question().isBlank() || card.field().isBlank()
+                    || card.reason().isBlank() || card.condition().isBlank() || card.evidence().isBlank()
+                    || !targets.isEmpty() && !targets.containsKey(card.field())) throw new IOException();
+        }
+        if (part.remaining().values().stream().anyMatch(n -> n < 0)) throw new IOException();
+        int prior = 0;
+        for (String issue : part.issues()) {
+            int split = issue.indexOf(' ');
+            if (split < 2 || !issue.substring(0, split).matches("T[1-9][0-9]{0,3}")
+                    || issue.substring(split).isBlank()) throw new IOException();
+            int number = Integer.parseInt(issue, 1, split, 10);
+            if (number <= prior || number > part.registered()) throw new IOException();
+            prior = number;
+        }
     }
 
     private static Batch merge(Batch previous, Batch part) throws IOException {
