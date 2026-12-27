@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -40,6 +43,26 @@ class SingleDrawRubricTest {
         assertEquals(1, result.batch().target());
         assertEquals(1, result.batch().registered(), result::message);
         return result.batch();
+    }
+
+    @Test void onePlaceReviewsEveryReportedCandidateWithoutPromotingAnUncertainOne() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var request = pool.request(1, "图论", List.of());
+        assertTrue(request.contains("逐项列入 candidates"));
+        assertTrue(request.contains("未能排除重合填 uncertain"));
+        var response = new JsonMapper().readTree(CANDIDATE.formatted("未入选"));
+        var candidates = (ArrayNode) response.get("candidates");
+        var uncertain = ((ObjectNode) candidates.get(0)).deepCopy()
+                .put("title", "Cycles in a graph").put("question", "Which graphs have no odd cycle?")
+                .put("overlap", "uncertain");
+        candidates.insert(0, uncertain);
+        var batch = pool.accept(1, "图论", List.of(), response.toString());
+        assertEquals(2, batch.registered());
+        assertEquals(List.of("T1 与前作的重合情况待核"), batch.issues());
+        assertEquals(0, batch.deficit());
+        assertEquals(1, batch.cards().size());
+        assertEquals("Parity of shortest paths in a graph", batch.cards().getFirst().title());
+        assertEquals(batch, new TopicPool(profile, RULES).latestReveal().orElseThrow());
     }
 
     @Test void conditionalResearchCannotPromoteAGradeCProposal() throws IOException {

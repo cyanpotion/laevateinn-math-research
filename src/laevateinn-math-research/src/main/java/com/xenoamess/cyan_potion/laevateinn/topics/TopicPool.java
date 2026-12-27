@@ -433,7 +433,10 @@ public final class TopicPool {
         context.put("history", approved);
         context.put("targets", targets);
         if (!taken.isEmpty()) context.put("taken", taken);
-        String scope = count == 1 ? "本轮仅一个名额，按实际检索结果登记候选。" : "十张通常先查 40–60 题。";
+        String scope = count == 1
+                ? "本轮只收录一张，候选数不限于一项。尽量比较多个不同问题，将实际核查的候选逐项列入 candidates，"
+                + "包括排除项，由本机审核后选出至多一张。"
+                : "十张通常先查 40–60 题。";
         return """
                 在中科院数学大类二区至四区做真实选题检索，目标 %d 张，按本轮第 0 步规范登记和审核全部候选。
                 %s尊重方向和排除条件，按核心问题分主领域。核查前作、预印本、别名和更强结果。
@@ -443,7 +446,9 @@ public final class TopicPool {
                 资料不足时保留缺额，不得虚构检索、来源或复核。本轮是初评，每题只交一行，独立复核另行核对。
                 只返回 JSON 对象，cutoff 为实际检索截止日 YYYY-MM-DD，candidates 为数组，每项字段如下。
                 title 题名，question 精确问题，field 主领域，source 前作原文 URL，evidence 实读位置、差异、证据、风险与未查范围，
-                overlap 取 clear、duplicate 或 uncertain，points 为问题动机、新增内容、数学后果、适用范围、文献排查、先导证据、
+                overlap 仅判定与已有结果的重合。查到已被覆盖填 duplicate，未能排除重合填 uncertain。
+                只有实查前作、别名和更强结果，能具体说明未覆盖的差异时才填 clear。证明难度与可行性另记入证据和评分。
+                points 为问题动机、新增内容、数学后果、适用范围、文献排查、先导证据、
                 证明路线、形式化可行性八项 0–5 整数的数组，缺项用 null。confidence 取高、中、低，freeze 冻结理由或空串，
                 decision 按八项原分自检，优先审议仅限 A，条件预研仅限 A 或 B，未入选适用于所有档。
                 C 档的有限预研也填未入选。冻结、缺项或无法确认推荐条件时填未入选，仍须如实登记候选。
