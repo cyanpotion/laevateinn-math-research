@@ -191,6 +191,14 @@ public final class ClaimDesk {
         return text.toString();
     }
 
+    private static Optional<List<Entry>> proposedRows(Path profile, Page page) throws IOException {
+        var candidate = ProfileFiles.read(profile.toAbsolutePath().normalize(), "claim-candidates",
+                digest(page.key) + ".txt", MAX_FORM);
+        if (candidate.isEmpty()) return Optional.empty();
+        var content = UTF_8.newDecoder().decode(ByteBuffer.wrap(candidate.get())).toString();
+        return Optional.of(ClaimForm.parse(content, page.lines));
+    }
+
     /** Candidates are suggested only when no annotations exist for this edition. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
@@ -200,10 +208,9 @@ public final class ClaimDesk {
         if (edition > 1 && !page.saved()) warning += "# " + REVISED + "\n";
         if (!page.saved() && !page.priorUnavailable) {
             try {
-                var candidate = ProfileFiles.read(profile.toAbsolutePath().normalize(), "claim-candidates",
-                        digest(page.key) + ".txt", MAX_FORM);
+                var candidate = proposedRows(profile, page);
                 if (candidate.isPresent()) {
-                    rows = ClaimForm.parse(UTF_8.newDecoder().decode(ByteBuffer.wrap(candidate.get())).toString(), page.lines);
+                    rows = candidate.get();
                     warning += "# 以下是待审候选。请逐项核对正文，删误报、补漏项并填写证据位置。保存不代表证明通过。\n";
                 }
             } catch (IOException | IllegalArgumentException unavailable) {
@@ -435,11 +442,28 @@ public final class ClaimDesk {
         return rows;
     }
 
+    // Match the editor's precedence. A heading count cannot tell a player how many proposals arrived.
+    private static void pending(StringBuilder text, Notebook notebook, Path profile, Page page) {
+        if (page.saved() || page.priorUnavailable) return;
+        try {
+            var proof = ClaimDeskDraft.read(notebook, profile, page.id, page.edition, page.key, page.lines);
+            var rows = proof.isPresent() ? proof.get().rows() : proposedRows(profile, page).orElse(List.of());
+            if (rows.isEmpty()) return;
+            text.append("\n自动研究待审 ").append(rows.size()).append(" 项，尚未核定。");
+            if (notebook.kind(page.id) == Notebook.Kind.NOTES && matchesWorkingCopy(notebook, page)) {
+                text.append("请在「整理结论」逐项核对前提、原句和证明位置。");
+            }
+        } catch (IOException | IllegalArgumentException unreadable) {
+            text.append("\n无法读取待审候选。仍可查看本机扫描结果。");
+        }
+    }
+
     private static String describe(Notebook notebook, Path gameHome, Path profile, Page page) {
         var entries = page.entries;
         var text = new StringBuilder("数学结论清单 · 第 " + page.edition + " 版 · 正文 " + page.lines + " 行\n");
         var missed = page.unmarked();
-        text.append("候选 ").append(page.candidates.size()).append(" 行，已标注 ").append(entries.size()).append(" 项。");
+        text.append("本机扫描候选 ").append(page.candidates.size()).append(" 行，已标注 ").append(entries.size()).append(" 项。");
+        pending(text, notebook, profile, page);
         if (!missed.isEmpty()) {
             text.append("\n尚未标注的候选行 ").append(list(missed)).append("。");
         }
