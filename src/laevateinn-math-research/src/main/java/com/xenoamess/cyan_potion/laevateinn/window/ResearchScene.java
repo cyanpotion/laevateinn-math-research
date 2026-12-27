@@ -136,7 +136,13 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                                 && (mods & GLFW_MOD_ALT) == 0;
                 default -> false;
             };
-            if (accepted) queue(key == GLFW_KEY_ESCAPE, () -> edit.accept(key, mods));
+            if (!accepted) return;
+            boolean historyKey = switch (key) {
+                case GLFW_KEY_ESCAPE, GLFW_KEY_UP, GLFW_KEY_DOWN, GLFW_KEY_HOME, GLFW_KEY_END,
+                     GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER -> true;
+                default -> false;
+            };
+            queue(historyKey, () -> edit.accept(key, mods));
         }
 
         private void queue(boolean allowHistory, Runnable action) {
@@ -248,6 +254,8 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         tray.update();
         boolean drawable = window.isFramebufferDrawable();
         boolean editing = editor.editing();
+        boolean active = drawable && roomFocused(editing, glfwGetWindowAttrib(window.getWindow(), GLFW_FOCUSED));
+        if (!active) session.cancelChatDrag();
         if (drawable) {
             if (!editing) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());
         } else {
@@ -256,8 +264,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         }
         // A visible room behind another app can keep its music but must not claim today's bells.
         boolean visible = bridge == null && drawable;
-        boolean focused = visible && roomFocused(editing, glfwGetWindowAttrib(window.getWindow(), GLFW_FOCUSED));
-        session.audioVisible(visible, focused);
+        session.audioVisible(visible, visible && active);
         session.tick();
         return true;
     }

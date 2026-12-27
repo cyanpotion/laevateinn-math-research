@@ -248,18 +248,24 @@ final class StudioChatInput {
     }
 
     /** The composer has already accepted the click, including its padding. */
-    void clickInComposer(int x, int y) {
-        if (width > 0 && height > 0) {
-            click(Math.clamp(x, left, left + width - 1), Math.clamp(y, top, top + height - 1));
-        }
-    }
+    void clickInComposer(int x, int y) { point(x, y, false); }
+
+    void drag(int x, int y) { point(x, y, true); }
+
+    void deselect() { anchor = caret; }
 
     void click(int x, int y) {
         if (x < left || x >= left + width || y < top || y >= top + height) return;
+        clickInComposer(x, y);
+    }
+
+    private void point(int x, int y, boolean selecting) {
+        if (width <= 0 || height <= 0) return;
         measure();
-        int index = first + Math.min(visible() - 1, (y - top) / LINE_HEIGHT);
-        if (index >= lines.size()) move(text.length(), false, false);
-        else hit(lines.get(index), x - left, false);
+        int dy = Math.clamp(y, top, top + height - 1) - top;
+        int index = first + Math.min(visible() - 1, dy / LINE_HEIGHT);
+        if (index >= lines.size()) move(text.length(), selecting, false);
+        else hit(lines.get(index), Math.clamp(x, left, left + width - 1) - left, selecting);
     }
 
     private int visible() { return Math.max(1, height / LINE_HEIGHT); }

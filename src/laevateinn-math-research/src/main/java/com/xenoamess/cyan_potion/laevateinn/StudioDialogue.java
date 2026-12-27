@@ -32,6 +32,7 @@ final class StudioDialogue {
         final int id;
         String title = "新对话";
         String draft = "";
+        double reading = -1;
         boolean includeHistory = true;
         List<Turn> turns = List.of();
         List<Turn> context = List.of();
@@ -171,6 +172,17 @@ final class StudioDialogue {
     }
 
     int current() { return current.id; }
+
+    /** Save the old viewport only if its conversation survived the switch. -1 follows the latest reply. */
+    double switchReading(int previousThread, double offset) {
+        for (var thread : threads) {
+            if (thread.id == previousThread) {
+                thread.reading = offset;
+                break;
+            }
+        }
+        return current.reading;
+    }
 
     void remove() {
         cancel();

@@ -132,23 +132,33 @@ final class StudioChatPage {
     private void history() {
         c.title("历史对话", 80, 194, 29, INK);
         c.text("仅本次运行保留   ·   最多 8 段", 258, 192, 18, MUTE);
+        var rows = chat.dialogue.threads();
+        int focus = chat.historyKeys.focused(chat.dialogue);
         int i = 0;
-        for (var item : chat.dialogue.threads()) {
+        for (var item : rows) {
             String id = "chat_pick_" + item.id();
             int y = 226 + i * 61;
             boolean selected = item.id() == chat.dialogue.current();
             c.area(id, 73, y, 738, 54, false);
             g.setColor(selected ? MINT : hover.equals(id) ? Color.WHITE : LIGHT);
             g.fillRoundRect(73, y, 738, 54, 18, 18);
+            if (item.id() == focus) {
+                var stroke = g.getStroke();
+                g.setStroke(new BasicStroke(2));
+                g.setColor(WARM);
+                g.drawRoundRect(74, y + 1, 736, 52, 18, 18);
+                g.setStroke(stroke);
+            }
             c.text("0" + (++i), 94, y + 34, 18, WARM);
             c.lines(item.title(), 143, y + 35, 552, 20, 1, INK);
             if (selected) c.text("当前", 734, y + 34, 18, MUTE);
         }
         c.lines(chat.confirm ? "再点一次确认删除，包括这段对话的草稿。" :
-                chat.dialogue.threads().size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
+                rows.size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
                 "更换登录、模型、推理强度、论文或版本会清空对话。", 80, 757, 525, 19, 1, MUTE);
         chip("chat_delete", chat.confirm ? "确认删除" : "删除当前对话", 613, 727, 193, 46, false, true);
-        c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 827, 18, WARM);
+        c.text("↑ ↓ 选择    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
+        c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 842, 18, WARM);
     }
 
     private void composer(ResearchSession s) {
@@ -158,6 +168,7 @@ final class StudioChatPage {
         else c.text(chat.busy() ? "可先写下一问" : label, 77, 672, 18, MUTE);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isEmpty();
         if (!chat.hint.isEmpty()) c.lines(chat.hint, 244, 672, retry ? 450 : 586, 18, 1, WARM);
+        else if (chat.transcript.hasSelection()) c.text("按 Ctrl+C 复制所选回复", 246, 672, 17, MUTE);
         else c.text("对话仅暂存，发送不附论文", 246, 672, 17, MUTE);
         if (retry) {
             chip("chat_retry", "取回问题", 711, 647, 112, 36, false, true);

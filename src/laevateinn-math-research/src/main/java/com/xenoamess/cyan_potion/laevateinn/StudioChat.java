@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.awt.Toolkit;
+import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.StringSelection;
 import java.util.List;
 
@@ -12,7 +13,12 @@ import static org.lwjgl.glfw.GLFW.*;
 final class StudioChat {
     static final List<String> EXAMPLES = List.of("一张三行四列的棋盘，有多少个长方形？", "陪我从一个小例子开始，练习怎么找反例。");
     final StudioDialogue dialogue = new StudioDialogue();
-    final StudioChatInput input = new StudioChatInput();
+    final StudioChatHistoryKeys historyKeys = new StudioChatHistoryKeys();
+    final StudioChatInput input;
+    private final Clipboard clipboard;
+    private enum Drag { NONE, DRAFT, REPLY }
+    private Drag drag = Drag.NONE;
+    private int pointerX, pointerY;
     final StudioChatTranscript transcript = new StudioChatTranscript();
     private ResearchSession.Screen origin;
     private int thread;
@@ -23,7 +29,15 @@ final class StudioChat {
     String question = "", hint = "";
     final StringBuilder partial = new StringBuilder();
 
+    StudioChat() { this(null); }
+
+    StudioChat(Clipboard clipboard) {
+        this.clipboard = clipboard;
+        input = new StudioChatInput(clipboard);
+    }
+
     void open(ResearchSession s) {
+        deselect();
         origin = s.screen;
         s.screen = ResearchSession.Screen.CHAT;
         sync(s);
@@ -40,12 +54,16 @@ final class StudioChat {
     }
 
     private void reset() {
+        double reading = dialogue.switchReading(thread, transcript.reading());
         thread = dialogue.current();
+        historyKeys.reset();
+        cancelDrag();
         ticket = null;
         history = confirm = stopped = false;
         question = hint = "";
         partial.setLength(0);
         transcript.clear();
+        transcript.restore(reading);
         input.replace(dialogue.draft());
         wake();
     }
@@ -73,21 +91,55 @@ final class StudioChat {
     }
 
     void escape(ResearchSession s) {
+        deselect();
         if (history) history = confirm = false;
         else s.screen = origin;
     }
 
     void scroll(double offset) {
-        if (!history) transcript.scroll(offset);
+        if (history) return;
+        transcript.scroll(offset);
+        if (drag == Drag.REPLY) transcript.drag(pointerX, pointerY);
     }
 
-    void click(int x, int y) {
-        input.clickInComposer(x, y);
-        wake();
+    void click(boolean draft, int x, int y) {
+        if (history) return;
+        deselect();
+        pointerX = x;
+        pointerY = y;
+        if (draft) {
+            input.clickInComposer(x, y);
+            drag = Drag.DRAFT;
+            wake();
+        } else if (transcript.beginSelection(x, y)) {
+            drag = Drag.REPLY;
+            hint = "";
+        }
+    }
+
+    boolean drag(int x, int y) {
+        if (drag == Drag.NONE || pointerX == x && pointerY == y) return false;
+        pointerX = x;
+        pointerY = y;
+        if (drag == Drag.DRAFT) {
+            input.drag(x, y);
+            wake();
+        } else transcript.drag(x, y);
+        return true;
+    }
+
+    void cancelDrag() { drag = Drag.NONE; }
+
+    void deselect() {
+        cancelDrag();
+        transcript.deselect();
+        input.deselect();
     }
 
     void type(ResearchSession s, String committed) {
         if (history || sync(s)) return;
+        cancelDrag();
+        transcript.deselect();
         input.type(committed);
         edited();
     }
@@ -100,27 +152,49 @@ final class StudioChat {
 
     void key(ResearchSession s, int key, int mods) {
         if (key == GLFW_KEY_ESCAPE) { escape(s); return; }
-        if (history || sync(s)) return;
+        if (sync(s)) return;
+        int modifiers = mods & (GLFW_MOD_CONTROL | GLFW_MOD_SHIFT | GLFW_MOD_ALT | GLFW_MOD_SUPER);
+        if (history) {
+            if (modifiers != 0) return;
+            if (historyKeys.move(dialogue, key)) confirm = false;
+            else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) select(historyKeys.focused(dialogue));
+            return;
+        }
+        cancelDrag();
+        if (key == GLFW_KEY_C && modifiers == GLFW_MOD_CONTROL && transcript.hasSelection()) {
+            copy(transcript.selectedText(), "已复制所选回复。");
+            return;
+        }
         if (key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN) {
             scroll(key == GLFW_KEY_PAGE_UP ? 5 : -5);
-        } else if (input.key(key, mods)) edited();
-        else if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)
+        } else if (input.key(key, mods)) {
+            transcript.deselect();
+            edited();
+        } else if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER)
                 && (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER | GLFW_MOD_SHIFT)) == 0) send(s);
+    }
+
+    private void select(int id) {
+        if (!dialogue.select(id)) throw new IllegalArgumentException();
+        if (thread != id) reset();
+        history = confirm = false;
     }
 
     boolean busy() { return ticket != null; }
 
     void press(ResearchSession s, String id) {
         if (sync(s)) return;
+        deselect();
         switch (id) {
             case "chat_input" -> wake();
             case "chat_bottom" -> transcript.bottom();
             case "chat_close" -> s.screen = origin;
-            case "chat_history" -> { history = !history; confirm = false; }
+            case "chat_history" -> { historyKeys.reset(); history = !history; confirm = false; }
             case "chat_context" -> dialogue.toggleHistory();
             case "chat_send" -> send(s);
             case "chat_new" -> {
                 if (dialogue.threads().size() == dialogue.limit()) {
+                    historyKeys.reset();
                     history = true;
                     hint = "已满 8 段，请先删除一段对话。";
                 } else {
@@ -130,17 +204,15 @@ final class StudioChat {
             }
             case "chat_delete" -> {
                 if (confirm) { dialogue.remove(); reset(); }
-                else confirm = true;
+                else { historyKeys.reset(); confirm = true; }
             }
             case "chat_retry" -> replace(question);
             default -> {
                 int index = Integer.parseInt(id.substring(id.lastIndexOf('_') + 1));
-                if (id.startsWith("chat_pick_") && dialogue.select(index)) {
-                    if (thread != index) reset();
-                    history = confirm = false;
-                } else if (id.startsWith("chat_example_")) replace(EXAMPLES.get(index));
+                if (id.startsWith("chat_pick_")) select(index);
+                else if (id.startsWith("chat_example_")) replace(EXAMPLES.get(index));
                 else if (id.startsWith("chat_edit_")) replace(dialogue.turns().get(index).question());
-                else if (id.startsWith("chat_copy_")) copy(dialogue.turns().get(index).answer());
+                else if (id.startsWith("chat_copy_")) copy(dialogue.turns().get(index).answer(), "已复制这条回复。");
                 else throw new IllegalArgumentException();
             }
         }
@@ -155,10 +227,11 @@ final class StudioChat {
         edited();
     }
 
-    private void copy(String answer) {
+    private void copy(String answer, String success) {
         try {
-            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(answer), null);
-            hint = "已复制这条回复。";
+            var target = clipboard != null ? clipboard : Toolkit.getDefaultToolkit().getSystemClipboard();
+            target.setContents(new StringSelection(answer), null);
+            hint = success;
         } catch (RuntimeException failure) {
             hint = "剪贴板暂时不可用。";
         }
@@ -182,6 +255,7 @@ final class StudioChat {
             question = text;
             partial.setLength(0);
             stopped = false;
+            deselect();
             input.replace("");
             edited();
             transcript.bottom();

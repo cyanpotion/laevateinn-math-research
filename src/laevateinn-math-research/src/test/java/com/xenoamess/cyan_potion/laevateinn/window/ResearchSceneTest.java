@@ -151,6 +151,35 @@ final class ResearchSceneTest {
         }
     }
 
+    @Test void historyNavigationNeverSendsAnEnterOrTextIntoTheOpenedDraft(@TempDir Path home) throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            click(room, "chat");
+            room.chatText("旧草稿");
+            int first = room.chatInputScope();
+            click(room, "chat_new");
+            click(room, "chat_history");
+            var pending = new ArrayList<Runnable>();
+            var delivered = new ArrayList<Integer>();
+            var local = new ResearchScene.LocalInput(room::chatOpen, room::chatInputScope,
+                    name -> fail("Unexpected room shortcut"), pending::add, (key, mods) -> {
+                        delivered.add(key);
+                        room.chatKey(key, mods);
+                    }, text -> fail("History leaked text into a draft"), offset -> fail("Unexpected scroll"));
+            local.key(GLFW_KEY_DOWN, GLFW_PRESS, 0);
+            local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+            local.key(GLFW_KEY_ENTER, GLFW_REPEAT, 0);
+            local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+            local.text(new TextEvent(0, "未上屏"));
+            pending.forEach(Runnable::run);
+            assertEquals(List.of(GLFW_KEY_DOWN, GLFW_KEY_ENTER), delivered);
+            assertEquals(first, room.chatInputScope());
+            pending.clear();
+            local.key(GLFW_KEY_ENTER, GLFW_REPEAT, 0);
+            assertFalse(room.state().path("chatHistory").asBoolean());
+            assertTrue(pending.isEmpty());
+        }
+    }
+
     private static void click(ResearchSession room, String id) {
         for (var control : room.state().get("controls")) {
             if (id.equals(control.get("id").textValue())) {

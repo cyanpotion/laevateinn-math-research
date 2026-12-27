@@ -82,9 +82,11 @@ final class StudioChatTranscript {
 
     private List<Turn> history = List.of();
     private final List<Pair> pairs = new ArrayList<>();
-    private Pair pending;
+    private Pair pending, selected;
+    private boolean streaming;
+    private int anchor, caret;
     private String prompt = "", preview = "";
-    private double position;
+    private double position, restored = -1;
     private int maximum;
 
     private int scrollPixel() {
@@ -97,10 +99,63 @@ final class StudioChatTranscript {
     }
 
     void bottom() {
+        restored = -1;
         position = maximum;
     }
 
+    // A session can be reopened and switched away from again before its first layout.
+    double reading() {
+        if (restored >= 0) return restored;
+        return scrollPixel() == maximum ? -1 : position;
+    }
+
+    void restore(double offset) {
+        if (Double.isFinite(offset) && offset >= 0) restored = offset;
+        else bottom();
+    }
+
+    boolean beginSelection(int x, int y) {
+        deselect();
+        if (!VIEW.contains(x, y) || x < TEXT_X || x >= RIGHT) return false;
+        point(x, y);
+        return selected != null;
+    }
+
+    void drag(int x, int y) {
+        if (selected == null) return;
+        point(Math.clamp(x, VIEW.x, VIEW.x + VIEW.width - 1), Math.clamp(y, VIEW.y, VIEW.y + VIEW.height - 1));
+    }
+
+    // The initial hit chooses a static reply. Keep it anchored even when the pointer or scroll position moves.
+    private void point(int x, int y) {
+        int top = VIEW.y + 8 - scrollPixel();
+        for (int i = 0; i <= pairs.size(); i++) {
+            Pair pair = i < pairs.size() ? pairs.get(i) : streaming ? null : pending;
+            if (pair == null) break;
+            int dy = y - top - pair.answerY();
+            boolean hit = pair.answer != null && dy >= 0 && dy < pair.answer.height();
+            if (selected == null ? hit : pair == selected) {
+                caret = pair.answer.offsetAt(x - TEXT_X, dy);
+                if (selected == null) {
+                    selected = pair;
+                    anchor = caret;
+                }
+                return;
+            }
+            top += pair.height();
+        }
+    }
+
+    void deselect() { selected = null; }
+
+    boolean hasSelection() { return selected != null && anchor != caret; }
+
+    String selectedText() {
+        return hasSelection() ? selected.answer.slice(Math.min(anchor, caret), Math.max(anchor, caret)) : "";
+    }
+
     void clear() {
+        deselect();
         history = List.of();
         pairs.clear();
         pending = null;
@@ -150,11 +205,18 @@ final class StudioChatTranscript {
         int height = 8 + (pending == null ? 0 : pending.height());
         for (Pair pair : pairs) height += pair.height();
         maximum = Math.max(0, height - VIEW.height);
-        position = Math.clamp(follow ? maximum - gap : position, 0, maximum);
+        if (restored >= 0) {
+            position = Math.min(restored, maximum);
+            restored = -1;
+        } else {
+            position = Math.clamp(follow ? maximum - gap : position, 0, maximum);
+        }
     }
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered) {
         layout(c, turns, pendingQuestion, partial);
+        streaming = busy;
+        if (selected != null && (selected != pending || busy) && !pairs.contains(selected)) deselect();
         Graphics2D old = c.g;
         c.g = (Graphics2D) old.create();
         try {
@@ -168,7 +230,9 @@ final class StudioChatTranscript {
                     pair.bubble.paint(c.g, top);
                     int y = top + pair.answerY();
                     badge(c, y - 25);
-                    if (pair.answer != null) pair.answer.paint(c, TEXT_X, y);
+                    if (pair == selected && hasSelection()) {
+                        pair.answer.paint(c, TEXT_X, y, Math.min(anchor, caret), Math.max(anchor, caret));
+                    } else if (pair.answer != null) pair.answer.paint(c, TEXT_X, y);
                     int footer = top + pair.footerY();
                     if (done) {
                         action(c, hovered, i, false, RIGHT - pair.bubble.width - 88, top + pair.bubble.height - 42);

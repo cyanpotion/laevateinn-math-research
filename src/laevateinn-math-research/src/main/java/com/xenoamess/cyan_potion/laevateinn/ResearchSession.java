@@ -602,6 +602,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Update pointer feedback in logical coordinates. */
     public void hover(int x, int y) {
         render();
+        if (chatOpen() && chat.drag(x, y)) revision++;
         String id = canvas.hit(x, y);
         if (!id.equals(hovered)) {
             hovered = id;
@@ -611,6 +612,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** End a native drag without exposing account actions to automation. */
     public void nativeRelease(int x, int y) {
+        if (chatOpen()) {
+            if (chat.drag(x, y)) revision++;
+            chat.cancelDrag();
+            return;
+        }
         if (screen != Screen.ACCOUNTS) return;
         try {
             accounts.release(this, x, y);
@@ -624,6 +630,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** The game window routes committed text only while this page is visible. */
     public boolean chatOpen() { return screen == Screen.CHAT; }
+
+    /** Losing native focus must end a drag even if the button is released in another app. */
+    public void cancelChatDrag() { chat.cancelDrag(); }
 
     /** Identify the editor that owned a queued key, including changes inside the history panel. */
     public int chatInputScope() { return chatOpen() && !chat.history ? chat.dialogue.current() : 0; }
@@ -714,7 +723,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @Override public byte[] screenshot() throws IOException {
         var out = new ByteArrayOutputStream();
-        if (chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty())) {
+        if (chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
+                || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
             var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
             var pen = masked.createGraphics();
@@ -754,8 +764,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "ui_click" -> {
                     if (local) accounts.cancelDrag();
                     String id = canvas.hit(args.get("x").intValue(), args.get("y").intValue());
-                    if (chatOpen() && local && id.equals("chat_input")) {
-                        chat.click(args.get("x").intValue(), args.get("y").intValue());
+                    if (chatOpen() && local && (id.equals("chat_input") || id.isEmpty())) {
+                        chat.click(id.equals("chat_input"), args.get("x").intValue(), args.get("y").intValue());
                     } else if (!id.isEmpty()) press(id, local);
                 }
                 case "ui_key" -> key(args.get("key").textValue(), local);
@@ -902,9 +912,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
         if (chatOpen()) {
             if (!local && advisor.signedIn()) throw new IllegalStateException();
-            if (id.equals("chat_login") && advisor.usageLimited()) navigate(Screen.ACCOUNTS);
-            else if (id.equals("chat_login") || id.equals("chat_settings")) navigate(Screen.SETTINGS);
-            else if (id.equals("chat_stop")) chat.stop(this, worker);
+            if (id.equals("chat_login") || id.equals("chat_settings")) {
+                chat.deselect();
+                navigate(id.equals("chat_login") && advisor.usageLimited() ? Screen.ACCOUNTS : Screen.SETTINGS);
+            } else if (id.equals("chat_stop")) chat.stop(this, worker);
             else chat.press(this, id);
             return;
         }

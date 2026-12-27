@@ -19,6 +19,7 @@ final class StudioChatMarkdown {
     private static final Color INK = new Color(0x143e37), MARK = new Color(0x8b5b1b);
     private static final Color CODE_PAPER = new Color(0xe5eadc), CODE_INK = new Color(0x174e48);
     private static final Color CODE_EDGE = new Color(0x93ac94);
+    private static final Color HIGHLIGHT = new Color(0x58219d85, true);
     private static final Font BODY = face(), STRONG = BODY.deriveFont(Font.BOLD);
     private static final Font FALLBACK_BOLD = new Font(Font.DIALOG, Font.BOLD, 21);
     private static final Font MONO = new Font(Font.MONOSPACED, Font.PLAIN, 19);
@@ -34,8 +35,16 @@ final class StudioChatMarkdown {
         return new Font(Font.DIALOG, Font.PLAIN, 21);
     }
 
-    private record Row(int top, int height, int baseline, int left, TextLayout label, TextLayout line, boolean block) {}
+    private record Row(int top, int height, int baseline, int left, TextLayout label, TextLayout line, boolean block,
+                       int offset) {
+        int labelOffset() { return offset - 1 - label.getCharacterCount(); }
+        float labelLeft() { return left - 9 - label.getAdvance(); }
+    }
+
     private final List<Row> rows = new ArrayList<>();
+    // Row offsets refer to the displayed text, before wrapping and after Markdown reduction.
+    private final StringBuilder plainText = new StringBuilder();
+    private boolean paragraphBreak;
     private final int width;
     private int height;
 
@@ -64,6 +73,7 @@ final class StudioChatMarkdown {
                 continue;
             }
             if (line.isEmpty()) {
+                paragraphBreak = true;
                 gap = 11;
                 continue;
             }
@@ -97,7 +107,7 @@ final class StudioChatMarkdown {
             var heading = HEADING.matcher(line);
             var item = ITEM.matcher(line);
             Font font = BODY;
-            TextLayout label = null;
+            String label = null;
             int left = 2;
             if (heading.find()) {
                 font = BODY.deriveFont(Font.BOLD, switch (heading.group(1).length()) {
@@ -109,9 +119,9 @@ final class StudioChatMarkdown {
                 line = line.substring(heading.end());
             } else if (item.find()) {
                 String marker = item.group(1);
-                label = new TextLayout(marker.length() == 1 ? "•" : marker, STRONG, context);
+                label = marker.length() == 1 ? "•" : marker;
                 int indent = Math.min(4, (raw.length() - raw.stripLeading().length()) / 2);
-                left += 19 * indent + Math.max(23, (int) Math.ceil(label.getAdvance()) + 9);
+                left += 19 * indent;
                 line = line.substring(item.end());
             }
             if (!rows.isEmpty()) height += gap;
@@ -123,15 +133,25 @@ final class StudioChatMarkdown {
 
     // Match the same font runs for wrapping and painting. Keep grapheme clusters intact even
     // when an overlong word is the first thing on the line, and always consume at least one.
-    private void add(FontRenderContext context, Inline inline, Font font, int indent, TextLayout label, boolean block) {
+    private void add(FontRenderContext context, Inline inline, Font font, int indent, String marker, boolean block) {
         String text = inline.text;
-        int left = Math.min(indent, Math.max(0, width - 24));
-        int available = Math.max(1, width - left - (block ? 10 : 2));
+        if (!rows.isEmpty()) plainText.append(paragraphBreak ? "\n\n" : "\n");
+        paragraphBreak = false;
         if (text.isEmpty()) {
-            if (block) rows.add(new Row(height, 30, 0, left, null, null, true));
+            if (block) rows.add(new Row(height, 30, 0, indent, null, null, true, plainText.length()));
             height += block ? 30 : 32;
             return;
         }
+        TextLayout label = null;
+        if (marker != null) {
+            label = new TextLayout(marker, STRONG, context);
+            indent += Math.max(23, (int) Math.ceil(label.getAdvance()) + 9);
+            plainText.append(marker).append(' ');
+        }
+        int offset = plainText.length();
+        plainText.append(text);
+        int left = Math.min(indent, Math.max(0, width - 24));
+        int available = Math.max(1, width - left - (block ? 10 : 2));
         var measure = new TextMeasurer(inline.styled(font).getIterator(), context);
         var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
         clusters.setText(text);
@@ -150,7 +170,7 @@ final class StudioChatMarkdown {
             var line = measure.getLayout(start, end);
             int h = Math.max(block ? 30 : 32, (int) Math.ceil(line.getAscent() + line.getDescent()) + 6);
             int baseline = height + Math.round((h + line.getAscent() - line.getDescent()) / 2);
-            rows.add(new Row(height, h, baseline, left, label, line, block));
+            rows.add(new Row(height, h, baseline, left, label, line, block, offset + start));
             label = null;
             height += h;
             start = end;
@@ -158,7 +178,39 @@ final class StudioChatMarkdown {
         }
     }
 
+    String slice(int start, int end) { return plainText.substring(start, end); }
+
+    private int firstRow(int y) {
+        int first = 0, limit = rows.size();
+        while (first < limit) {
+            int mid = (first + limit) >>> 1;
+            var row = rows.get(mid);
+            if (row.top + row.height <= y) first = mid + 1;
+            else limit = mid;
+        }
+        return first;
+    }
+
+    int offsetAt(int x, int y) {
+        if (y < 0) return 0;
+        int i = firstRow(y);
+        if (i == rows.size()) return plainText.length();
+        var row = rows.get(i);
+        if (row.label != null && x < row.left - 4) {
+            return row.labelOffset() + row.label.hitTestChar(x - row.labelLeft(), 0).getInsertionIndex();
+        }
+        if (row.line == null) return row.offset;
+        int hit = row.line.hitTestChar(x - row.left, 0).getInsertionIndex();
+        var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
+        clusters.setText(plainText.substring(row.offset, row.offset + row.line.getCharacterCount()));
+        return row.offset + (clusters.isBoundary(hit) ? hit : clusters.preceding(hit));
+    }
+
     void paint(StudioCanvas c, int x, int y) {
+        paint(c, x, y, 0, 0);
+    }
+
+    void paint(StudioCanvas c, int x, int y, int start, int end) {
         var g = (Graphics2D) c.g.create();
         try {
             g.clipRect(0, 0, c.frame.getWidth(), c.frame.getHeight());
@@ -166,14 +218,7 @@ final class StudioChatMarkdown {
             g.clipRect(0, 0, width, height);
             var view = g.getClipBounds();
             if (view.isEmpty()) return;
-            int first = 0, limit = rows.size();
-            while (first < limit) {
-                int mid = (first + limit) >>> 1;
-                var row = rows.get(mid);
-                if (row.top + row.height <= view.y) first = mid + 1;
-                else limit = mid;
-            }
-            for (int i = first; i < rows.size(); i++) {
+            for (int i = firstRow(view.y); i < rows.size(); i++) {
                 var row = rows.get(i);
                 if (row.top >= view.y + view.height) break;
                 if (row.block) {
@@ -184,14 +229,38 @@ final class StudioChatMarkdown {
                 }
                 if (row.label != null) {
                     g.setColor(MARK);
-                    row.label.draw(g, row.left - 9 - row.label.getAdvance(), row.baseline);
+                    row.label.draw(g, row.labelLeft(), row.baseline);
                 }
                 g.setColor(row.block ? CODE_INK : INK);
                 if (row.line != null) row.line.draw(g, row.left, row.baseline);
+                // Inline code supplies an opaque background. Tint it together with the other runs.
+                if (start < end) {
+                    g.setColor(HIGHLIGHT);
+                    if (row.label != null) {
+                        highlight(g, row.label, row.labelLeft(), row.baseline, row.labelOffset(), start, end);
+                        if (start < row.offset && end >= row.offset) {
+                            g.fillRect(row.left - 9, row.top + 3, 9, row.height - 6);
+                        }
+                    }
+                    if (row.line != null) highlight(g, row.line, row.left, row.baseline, row.offset, start, end);
+                    int next = row.offset + (row.line == null ? 0 : row.line.getCharacterCount());
+                    if (start <= next && next < end && plainText.charAt(next) == '\n') {
+                        int right = row.left + (row.line == null ? 0 : Math.round(row.line.getAdvance()));
+                        g.fillRect(right, row.top + 3, 6, row.height - 6);
+                    }
+                }
             }
         } finally {
             g.dispose();
         }
+    }
+
+    private static void highlight(Graphics2D g, TextLayout line, float x, int y, int offset, int start, int end) {
+        int from = Math.max(0, start - offset), to = Math.min(line.getCharacterCount(), end - offset);
+        if (from >= to) return;
+        g.translate(x, y);
+        g.fill(line.getLogicalHighlightShape(from, to));
+        g.translate(-x, -y);
     }
 
     private record Span(int from, int to, boolean code) {}
