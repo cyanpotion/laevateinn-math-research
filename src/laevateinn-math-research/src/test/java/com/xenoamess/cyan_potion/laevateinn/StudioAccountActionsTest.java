@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.base.GameManager;
+import com.xenoamess.cyan_potion.base.GameWindow;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
@@ -190,6 +192,33 @@ final class StudioAccountActionsTest {
         var saved = SyntheticAccounts.open(profile).profiles().getFirst();
         assertFalse(saved.enabled());
         assertFalse(saved.usageLimited());
+    }
+
+    @Test void unconfirmedLogoutDoesNotClaimThatEitherSideWasCleared() {
+        String notice = StudioAccountActions.logoutNotice(false);
+        assertTrue(notice.contains("未确认") && notice.contains("本机登录") && notice.contains("远程授权"));
+        assertFalse(notice.contains("已退出") || notice.contains("已清除") || notice.contains("已撤销"));
+    }
+
+    @Test void confirmedLogoutReportsSuccessOnlyForTheChosenRegistration() throws Exception {
+        Path profile = root.resolve("profile");
+        try (var manager = new GameManager();
+             var advisor = SyntheticAdvisor.open(root, profile, 0);
+             var s = new ResearchSession(root, profile, false, advisor)) {
+            s.nativeAccountInput(new GameWindow(manager));
+            s.accounts.refresh.close();
+            advisor.login(advisor.addAccount("甲"));
+            advisor.login(advisor.addAccount("乙"));
+            click(s, point(s, "more"));
+            click(s, point(s, "accounts"));
+            click(s, point(s, "account_logout_0"));
+            s.chatText("退出");
+            click(s, point(s, "account_alias_save"));
+            await(s, () -> s.progress.isEmpty());
+            assertEquals("此账号已退出。", s.message);
+            assertTrue(advisor.profiles().getFirst().identity().isEmpty());
+            assertTrue(advisor.profiles().getLast().identity().isPresent());
+        }
     }
 
     @Test void anEditorConfirmationCannotFollowTheSameLabelToAnotherRegistration() throws Exception {

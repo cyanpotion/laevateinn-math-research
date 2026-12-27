@@ -154,14 +154,19 @@ final class StudioAccountActions {
                     }
                     s.async("正在退出此账号", () -> {
                         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                        boolean revoked = s.advisor.logout(owner);
-                        return () -> s.message = revoked ? "此账号已退出。" : "本机已退出，远程撤销尚未确认。";
+                        boolean confirmed = s.advisor.logout(owner);
+                        return () -> s.message = logoutNotice(confirmed);
                     });
                     return "";
                 });
             }
             default -> throw new IllegalArgumentException();
         }
+    }
+
+    // A negative result cannot distinguish failed local cleanup from unconfirmed remote revocation.
+    static String logoutNotice(boolean confirmed) {
+        return confirmed ? "此账号已退出。" : "退出结果未确认，请核对本机登录记录和远程授权状态。";
     }
 
     private void refreshModels(ResearchSession s) {
