@@ -130,14 +130,14 @@ public final class ResearchAgent implements AutoCloseable {
     public ResearchAgent(ChatGptAuth auth, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
         this(stateRoot, requestId, rules, model, effort, release,
-                network -> ResearchSession.authorized(auth, executable, network));
+                ResearchSession.authorized(auth, executable));
     }
 
-    /** Resolve authorization for the approved registration only, right before launching this process. */
+    /** Bind the approved login now and obtain its token right before launching the process. */
     public ResearchAgent(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
         this(stateRoot, requestId, rules, model, effort, release,
-                network -> ResearchSession.authorized(accounts, owner, executable, network));
+                ResearchSession.authorized(accounts, owner, executable));
     }
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
@@ -438,11 +438,16 @@ public final class ResearchAgent implements AutoCloseable {
             try {
                 requireGrant(target);
                 if (!running()) throw new IOException();
-                target.steer(approvedText);
-                if (!running()) throw new IOException();
-                requireGrant(target);
-                // The grant lookup may have waited while the turn was cancelled or expired.
-                if (!running()) throw new IOException();
+                // A sender interrupted while waiting for the controls or grant has sent nothing.
+                // Leave the paper running so it can receive a later approved instruction.
+                if (!Thread.currentThread().isInterrupted()) {
+                    target.steer(approvedText);
+                    if (!running()) throw new IOException();
+                    requireGrant(target);
+                    // The grant lookup may have waited while the turn was cancelled or expired.
+                    if (!running()) throw new IOException();
+                    return;
+                }
             } catch (IOException | RuntimeException error) {
                 shutdown();
                 throw new IOException("补充说明送达情况不明，本轮已停止，未自动重投。");
@@ -451,6 +456,7 @@ public final class ResearchAgent implements AutoCloseable {
                     sendingInstruction = false;
                 }
             }
+            throw new IOException("本次补充说明已取消，未发送。");
         }
     }
 
@@ -462,8 +468,8 @@ public final class ResearchAgent implements AutoCloseable {
             cancelRequested = true;
             blocked = stage == Stage.RUNNING && sendingInstruction;
         }
-        // The transport serializes RPC replies. An interrupt behind an unacknowledged steer
-        // would wait for its full timeout. Closing instead wakes both pending receivers.
+        // A pending steer holds controls until its acknowledgement. Closing directly stops
+        // both receivers without waiting for that lock.
         if (blocked) {
             shutdown();
             throw new IOException("已停止本机进程，未确认服务端中断。");

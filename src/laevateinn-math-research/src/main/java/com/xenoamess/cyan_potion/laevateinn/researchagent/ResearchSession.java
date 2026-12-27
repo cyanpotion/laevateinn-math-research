@@ -13,6 +13,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /** A fresh server and thread for exactly one authorized proposal. No resume or retry path. */
@@ -39,29 +40,40 @@ interface ResearchSession extends AutoCloseable {
     void interrupt() throws IOException;
     @Override void close();
 
-    static Provider authorized(ChatGptAuth auth, Path executable, CodexNetwork network) {
-        return () -> {
-            String token = auth.accessToken();
-            var grant = grant(auth::account);
-            return directory -> new Native(CodexAppServer.open(executable, directory, token, network), () -> {}, grant);
-        };
+    static Function<CodexNetwork, Provider> authorized(ChatGptAuth auth, Path executable) {
+        return authorized(auth::account, auth::accessToken, executable, () -> {});
     }
 
-    static Provider authorized(ChatGptAccounts accounts, UUID owner, Path executable, CodexNetwork network) {
-        return () -> {
-            String token = accounts.accessToken(owner);
-            var grant = grant(() -> accounts.profiles().stream()
-                    .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
-                    .findFirst().flatMap(ChatGptAccounts.Profile::identity));
-            return directory -> new Native(CodexAppServer.open(executable, directory, token, network),
-                    () -> accounts.markUsageLimited(owner), grant);
+    static Function<CodexNetwork, Provider> authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
+        return authorized(() -> accounts.profiles().stream()
+                        .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
+                        .findFirst().flatMap(ChatGptAccounts.Profile::identity),
+                () -> accounts.accessToken(owner), executable, () -> accounts.markUsageLimited(owner));
+    }
+
+    @FunctionalInterface
+    interface TokenSource {
+        String accessToken() throws IOException, InterruptedException;
+    }
+
+    private static Function<CodexNetwork, Provider> authorized(Supplier<Optional<ChatGptAuth.Account>> current,
+                                                                TokenSource source, Path executable, UsageStop stop) {
+        // Queued papers retain the login approved for them, even if the same registration signs in again.
+        var approved = current.get().orElse(null);
+        return network -> () -> {
+            var grant = grant(() -> current.get().filter(login -> login == approved));
+            String token = source.accessToken();
+            return directory -> {
+                if (!grant.getAsBoolean()) throw new IOException("本次研究的 ChatGPT 授权已失效。");
+                return new Native(CodexAppServer.open(executable, directory, token, network), stop, grant);
+            };
         };
     }
 
     static BooleanSupplier grant(Supplier<Optional<ChatGptAuth.Account>> current) throws IOException {
         var original = current.get().filter(ChatGptAuth.Account::planEnabled)
                 .orElseThrow(() -> new IOException("本次研究的 ChatGPT 授权已失效。"));
-        // Login and token replacement each create a new account object, even for the same label.
+        // A new login replaces the account object. An unchanged token refresh preserves it.
         return () -> current.get().orElse(null) == original;
     }
 
