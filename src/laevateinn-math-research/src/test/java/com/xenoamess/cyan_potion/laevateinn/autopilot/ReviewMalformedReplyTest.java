@@ -107,7 +107,11 @@ class ReviewMalformedReplyTest {
         assertEquals(List.of(ResearchRun.Action.INSTRUCT, ResearchRun.Action.DISPATCH, ResearchRun.Action.INTERRUPT),
                 stopped.history().stream().map(ResearchRun.Event::action).toList());
         assertNull(stopped.history().getLast().report());
-        String reason = coordinated ? "协调答复或本机证据未能核对" : "独立复核未能核对，未发协调请求";
+        String reason = switch (failure) {
+            case INDEPENDENT_JSON -> "独立答复格式未通过检查，未发协调请求";
+            case INDEPENDENT_WITHOUT_SCORES -> "独立评分表或本版核对码不符，未发协调请求";
+            case COORDINATOR_JSON -> "协调答复格式未通过检查";
+        };
         assertEquals(List.of("本轮已受理，" + reason + "，未采用结果。"), stopped.gaps());
         assertFalse(Files.exists(profile.resolve("reviews")));
 

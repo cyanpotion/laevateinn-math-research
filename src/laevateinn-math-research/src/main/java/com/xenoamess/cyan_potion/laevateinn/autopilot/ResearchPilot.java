@@ -46,6 +46,10 @@ public final class ResearchPilot implements AutoCloseable {
             NO_SOURCE("缺少可核对的网页来源"),
             INDEPENDENT_REPLY("独立复核未能核对，未发协调请求"),
             COORDINATOR_REPLY("协调答复或本机证据未能核对"),
+            INDEPENDENT_FORMAT("独立答复格式未通过检查，未发协调请求"),
+            INDEPENDENT_SHEET("独立评分表或本版核对码不符，未发协调请求"),
+            COORDINATOR_FORMAT("协调答复格式未通过检查"),
+            LOCAL_REVIEW("协调答复已解析，本机核验或保存中断"),
             INCOMPLETE("回复不完整");
 
             private final String label;
@@ -462,15 +466,18 @@ public final class ResearchPilot implements AutoCloseable {
                 Response raw = grant.channel.sendObserved(request, blind, true, true, run.step());
                 sending = false;
                 accepted = true;
-                reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
+                reviewFailure = Unavailable.Issue.INDEPENDENT_FORMAT;
                 second = receive(raw, request, started, true, true, round, policies);
+                reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
                 if (second.answer().meaning() != StepReport.Meaning.COMPLETE) {
                     var result = second.parsed();
                     blindGaps = result.gaps().isEmpty() ? List.of(result.summary()) : result.gaps();
                 }
                 check(ctx, round, grant, policies);
                 if (stage instanceof ReviewStage || policies.supplementary()) {
+                    reviewFailure = Unavailable.Issue.INDEPENDENT_SHEET;
                     ReviewStage.checkIndependent(ctx, second.answer());
+                    reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
                 }
             }
 
@@ -484,8 +491,9 @@ public final class ResearchPilot implements AutoCloseable {
             Response raw = grant.channel.sendObserved(request, principal, search, false, run.step());
             sending = false;
             accepted = true;
-            if (second != null) reviewFailure = Unavailable.Issue.COORDINATOR_REPLY;
+            if (second != null) reviewFailure = Unavailable.Issue.COORDINATOR_FORMAT;
             var response = receive(raw, request, started, search, false, round, policies);
+            if (second != null) reviewFailure = Unavailable.Issue.LOCAL_REVIEW;
             try {
                 // Use the actual request snapshot, even if its source changed while we waited.
                 if (!round.rules().privateSource()) RuleHistory.remember(profile, run.step(), round.rules());
