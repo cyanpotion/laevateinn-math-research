@@ -189,12 +189,14 @@ Windows x64 发行包 `0fec6bbff` 在无窗口模式下通过 MCP 打开[旧版�
 
 ### 自动研究的验收边界
 
-Windows 无窗口回环直接加载 `55786b68b` 随包的 Java、依赖和游戏 JAR。两条通道都从单抽走完[第 0 至 7 步](access-inventory.md#第-0-至-7-步逐项核对)，上架并重开。Git、MiKTeX、Lean 4.37.1 和 Comparator 在本机实际运行，检索记录和模型答复均为模拟数据。真实订阅实测另用隔离的合成稿，未发送玩家论文。
+Windows 无窗口回环直接加载 `bb2016588` 随包的 Java、依赖和游戏 JAR。两条通道都从单抽走完[第 0 至 7 步](access-inventory.md#第-0-至-7-步逐项核对)，上架并重开。Git、MiKTeX、Lean 4.37.1 和 Comparator 在本机实际运行，检索记录和模型答复均为模拟数据。真实订阅实测另用隔离的合成稿，未发送玩家论文。
 
 | 通道 | Windows 合成回环 | Windows 真实账号与订阅 |
 | --- | --- | --- |
-| 原版 Codex | 协议替身，136.1 秒 | `55786b68b` 的[第 8 组选刊](harness-comparison.md#原版-codex-第-8-组选刊)首次通过第 2 步（`PASS`），取得 5 项本机凭据，将 *Elemente der Mathematik* 登记为首投期刊。提高本篇请求上限后，[第 3 步首轮优化](harness-comparison.md#原版-codex-第-3-步首轮优化)保存了第 2 版。修订和构建通过，仍缺少达到 70% 录用估计目标或主线已无实质改进空间的依据。第 3 步未通过（`RETRY`），本组已达上限（`LIMIT`）。 |
-| Responses 直连 | 本机回环，131.8 秒 | `bc0c71ea2` 的[第 3 组选刊](harness-comparison.md#responses-直连第-3-组选刊)受理后中断。重开仍停在第 2 步（`BLOCKED`），未登记首投。 |
+| 原版 Codex | 协议替身，243.0 秒 | `55786b68b` 的[第 8 组选刊](harness-comparison.md#原版-codex-第-8-组选刊)首次通过第 2 步（`PASS`），取得 5 项本机凭据，将 *Elemente der Mathematik* 登记为首投期刊。第 3 步保存了第 3 版，按原回复在离线副本重判后进入第 4 步。[形式化首组](harness-comparison.md#原版-codex-第-4-步首轮)保留 71 条候选和 14 项未决，未核定。 |
+| Responses 直连 | 本机回环，238.2 秒 | `bc0c71ea2` 的[第 3 组选刊](harness-comparison.md#responses-直连第-3-组选刊)受理后中断。重开仍停在第 2 步（`BLOCKED`），未登记首投。 |
+
+另在隔离副本明确跳过第 4 步，保留未核验标记。[第 5 步第 2 组](harness-comparison.md#原版-codex-第-5-步隔离副本第-2-组)两次受理，审稿表与 Git 一致，但修订未生成新版，重开仍然暂停。单份评分表不足以完成独立复审。
 
 首投计划仅在本机登记。第 8 组三档路线的 33 栏来源中，13 栏网址与当轮检索记录匹配，政策内容仍须核实。两条通道均未用真实订阅走完整篇研究，未投稿。Linux 仅核验发行文件，未运行游戏。
 
