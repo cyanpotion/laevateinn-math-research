@@ -282,6 +282,7 @@ public final class TopicDraw {
         CODEX_REJECTED("Codex 拒绝了本轮检索请求"),
         CODEX_RESTRICTED("本轮 Codex 检索受限"),
         CODEX_SERVICE("Codex 检索服务异常"),
+        CODEX_TURN_FAILED("Codex 报告检索失败，未提供可识别的原因"),
         UNKNOWN("检索连接失败或未收到完整回复");
 
         private final String description;

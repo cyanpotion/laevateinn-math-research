@@ -105,16 +105,27 @@ class StudioCodexDrawTest {
     }
 
     @Test void aLostStreamShowsOnlyTheCategoryAndLeavesAnUnconfirmedReservationOnDisk() throws Exception {
+        assertFailedTurn("{\"responseStreamDisconnected\":{\"httpStatusCode\":null}}", "检索回复传输中断");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "null", "\"unknownCode\"", "{\"newError\":{\"httpStatusCode\":503}}"})
+    void aFailedTurnWithoutKnownDetailsDoesNotInferAConnectionLossFromTheMessage(String info) throws Exception {
+        assertFailedTurn(info, "Codex 报告检索失败，未提供可识别的原因");
+    }
+
+    private void assertFailedTurn(String info, String reason) throws Exception {
         var draw = single("");
-        server.events = """
-                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed",
-                "error":{"message":"private %s https://private.invalid/?token=test",
-                "codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}}}}}}
-                """.formatted(owner).strip().replace("\n", "") + "\n";
+        var json = new ObjectMapper();
+        var frame = json.createObjectNode().put("method", "turn/completed");
+        var turn = frame.putObject("params").put("threadId", "T")
+                .putObject("turn").put("id", "A").put("status", "failed");
+        var error = turn.putObject("error").put("message",
+                "responseStreamDisconnected private " + owner + " https://private.invalid/?token=test");
+        if (!info.isEmpty()) error.set("codexErrorInfo", json.readTree(info));
+        server.events = frame + "\n";
         var result = draw.run(draw.preview(), output::next);
-        assertTrue(result.message().contains("检索回复传输中断。本轮未确认，已停止"), result::message);
-        assertFalse(result.message().contains("private"));
-        assertFalse(result.message().contains(owner.toString()));
+        assertEquals("收录 0 张，缺额 1 张。" + reason + "。本轮未确认，已停止。请先核对请求是否送达。", result.message());
         assertTrue(output.finishTranscript().isEmpty());
         assertEquals(0, result.batch().registered());
         assertEquals(1, result.batch().deficit());
@@ -148,8 +159,9 @@ class StudioCodexDrawTest {
                 new FailureDiagnostic.Turn(FailureKind.TEMPORARY, ConnectionFailure.NONE, 503)));
         assertEquals(DrawProblem.CODEX_RESTRICTED, StudioCodexDraw.problem(
                 new FailureDiagnostic.Turn(FailureKind.RATE_LIMIT, ConnectionFailure.NONE, 0)));
-        assertEquals(DrawProblem.UNKNOWN, StudioCodexDraw.problem(
+        assertEquals(DrawProblem.CODEX_TURN_FAILED, StudioCodexDraw.problem(
                 new FailureDiagnostic.Turn(FailureKind.FAILED, ConnectionFailure.NONE, 0)));
+        assertEquals(DrawProblem.UNKNOWN, StudioCodexDraw.problem(FailureDiagnostic.Local.OTHER));
     }
 
     @Test void nativeToolActivityReachesTheWaitingPanelBeforeAnyPublicText() throws Exception {
