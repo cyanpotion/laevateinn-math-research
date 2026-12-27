@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -277,6 +278,78 @@ class OptimizeStageTest {
         assertThrows(IOException.class, () -> apply(context, data));
         assertEquals(1, book.store().open(id).versions().size());
         assertEquals(BODY, book.draft(id).orElseThrow().body());
+    }
+
+    @Test void restartingAfterAManualJournalSwitchPreservesTheEditButRequiresANewComparison() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var selection = JournalStageTest.sample();
+        ((ObjectNode) selection.at("/routes/1")).put("本稿录用区间", "12-23");
+        var first = start(selection);
+        var book = first.notebook();
+        var id = first.id();
+        var edited = apply(first, bound(first).put("stop", "continue"));
+        var retry = finish(first, edited);
+        var original = retry.history().getLast();
+        assertEquals(ResearchRun.Action.RETRY, original.action());
+        var rules = first.run().pending().rulesVersion();
+        var pending = book.saveRun(id, retry.dispatch(edited.revision(), rules));
+        var old = new Stage.Context(book, HOME, profile, pending, 2, 35, edited.revision());
+        var late = bound(old);
+        assertTrue(stage.context(old).contains(BEFORE));
+        var sources = OptimizeStage.searchReport(book, id, original).orElseThrow();
+
+        // Settle the interrupted request before editing the latest edition's local survey.
+        var attempt = pending.pending().id();
+        var paused = book.saveRun(id, pending.pause().interrupted(attempt, "请求已中断"));
+        var survey = VenueDesk.template(book, id, 1, HOME, profile).split("\n", 2)[1];
+        var token = VenueDesk.template(book, id, 2, HOME, profile).lines().findFirst().orElseThrow();
+        var saved = VenueDesk.save(book, id, 2, HOME, profile,
+                token + "\n" + survey.replace("首投=自动", "首投=Example 2 | regular"));
+        assertTrue(saved.startsWith("已保存第 2 版选刊表"), saved);
+
+        var reopened = new Notebook(HOME, profile, profile.resolve("collection"));
+        var restored = reopened.run(id).orElseThrow();
+        assertEquals(paused, restored);
+        var revision = Stage.revisionOf(reopened, id);
+        assertEquals(edited.revision(), revision);
+        var current = reopened.saveRun(id, restored.recover().resume().dispatch(revision, rules));
+        var next = new Stage.Context(reopened, HOME, profile, current, 2, 35, revision);
+        var choice = JournalStage.firstChoice(next);
+        assertEquals("Example 2", choice.journal());
+        assertEquals(revision, choice.revision());
+        assertEquals(12, choice.low());
+        assertTrue(stage.context(next).contains("\"previous\":null"));
+        assertEquals(current, current.finish(attempt, original.report()));
+        assertThrows(IOException.class, () -> apply(old, late));
+        assertTrue(apply(next, late).receipts().isEmpty());
+        var proposal = bound(next).put("journal", choice.journal());
+        assertTrue(apply(next, proposal).receipts().isEmpty());
+        assertEquals(current, reopened.run(id).orElseThrow());
+        assertEquals(2, reopened.store().open(id).versions().size());
+
+        String before = "Connectivity gives existence.";
+        String after = "Connectivity gives a walk. Removing each closed subwalk yields a simple path.";
+        var body = BODY.replace(BEFORE, AFTER).replace(before, after);
+        proposal.put("body", body).put("before", before).put("after", after)
+                .put("weakness", "连通性到简单路径的推导过简").put("impact", "补充删去闭游走的构造")
+                .put("assessment", "新刊短文注重构造，补充路径存在性的说明后更为完整");
+        var result = apply(next, proposal);
+        assertTrue(result.gaps().isEmpty(), result.gaps().toString());
+        var passed = reopened.saveRun(id, finish(next, result));
+        assertEquals(4, passed.step());
+        var location = result.receipts().stream().filter(r -> r.check() == Check.REVISIONS)
+                .findFirst().orElseThrow().location();
+        var report = JSON.readTree(reopened.store().readCommittedEvidence(id, location, 512 * 1024).orElseThrow());
+        assertEquals("Example 2", report.at("/firstChoice/journal").asText());
+        assertEquals(12, report.at("/priorEstimate/low").asInt());
+        assertEquals(revision, report.path("fromRevision").asText());
+        assertEquals(sources, OptimizeStage.searchReport(reopened, id, original).orElseThrow());
+        assertTrue(reopened.articleBuildVerified(id, 2));
+        assertTrue(reopened.articleBuildVerified(id, 3));
+        assertEquals(body, reopened.draft(id).orElseThrow().body());
+        assertEquals(choice, JournalStage.firstChoice(new Stage.Context(reopened, HOME, profile, passed,
+                3, 35, result.revision())));
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
     }
 
     @Test void realSelectionBuildAndArchiveAreRequiredBeforeConcluding() throws Exception {
