@@ -639,8 +639,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Desktop text never passes through the automation event log. */
     public void chatCodePoint(int codePoint) {
+        if (Character.isValidCodePoint(codePoint)) chatText(Character.toString(codePoint));
+    }
+
+    /** Insert one committed desktop text event as a single edit, independent of key actions. */
+    public void chatText(String committed) {
         if (chatOpen()) {
-            chat.type(this, codePoint);
+            chat.type(this, committed);
             revision++;
         }
     }

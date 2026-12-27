@@ -94,6 +94,25 @@ final class StudioDialogueTest {
         return calls.remove();
     }
 
+    @Test void oneCommittedPhraseReplacesAndRestoresTheSelectionInOneUndo() throws Exception {
+        click("chat");
+        room.chatText("讨论旧题");
+        room.chatKey(GLFW_KEY_LEFT, GLFW_MOD_SHIFT);
+        room.chatKey(GLFW_KEY_LEFT, GLFW_MOD_SHIFT);
+        String phrase = "新问题𠀀A\u0301";
+        room.chatText(phrase);
+        assertEquals("讨论" + phrase, room.chat.dialogue.draft());
+        room.chatKey(GLFW_KEY_Z, GLFW_MOD_CONTROL);
+        assertEquals("讨论旧题", room.chat.input.text());
+        room.chatKey(GLFW_KEY_Y, GLFW_MOD_CONTROL);
+        assertEquals("讨论" + phrase, room.chat.input.text());
+        room.chatKey(GLFW_KEY_Z, GLFW_MOD_CONTROL);
+        room.chatText("代数");
+        assertEquals("讨论代数", room.chat.dialogue.draft());
+        assertTrue(calls.isEmpty());
+        assertFalse(room.chat.busy());
+    }
+
     @Test void followUpUsesRolesInTheSameWindowAndOnlyFinalRepliesEnterContext() throws Exception {
         room.paper = new Paper("a", "Hidden title", home, List.of());
         room.kind = com.xenoamess.cyan_potion.laevateinn.notebook.Notebook.Kind.NOTES;

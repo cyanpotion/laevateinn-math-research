@@ -47,6 +47,7 @@ final class ResearchSceneTest {
         var pending = new ArrayList<Runnable>();
         String phrase = "你好 博士𠀀🙂";
         var draft = new StringBuilder();
+        var commits = new ArrayList<String>();
         var local = new ResearchScene.LocalInput(() -> true, () -> 1, name -> fail("Room shortcut " + name),
                 pending::add,
                 (key, mods) -> {
@@ -58,7 +59,10 @@ final class ResearchSceneTest {
                         assertEquals(GLFW_MOD_SHIFT, mods);
                         draft.append('\n');
                     }
-                }, draft::appendCodePoint, offset -> {
+                }, text -> {
+                    commits.add(text);
+                    draft.append(text);
+                }, offset -> {
                     assertEquals(-0.25, offset);
                     assertEquals(phrase + "\n粘贴", draft.toString());
                 });
@@ -98,6 +102,7 @@ final class ResearchSceneTest {
         assertTrue(draft.isEmpty());
         pending.forEach(Runnable::run);
         assertEquals(phrase + "\n粘贴A\u0301", draft.toString());
+        assertEquals(List.of(phrase, "A\u0301"), commits);
     }
 
     @Test void queuedInputCannotReachADraftRevealedByClickOrEscape(@TempDir Path home) throws Exception {
@@ -110,7 +115,7 @@ final class ResearchSceneTest {
                     name -> fail("Room shortcut " + name), pending::add, (key, mods) -> {
                         assertEquals(GLFW_KEY_ESCAPE, key, "Unexpected send or paste");
                         room.chatKey(key, mods);
-                    }, typed::appendCodePoint, offset -> fail("Wrong conversation"));
+                    }, typed::append, offset -> fail("Wrong conversation"));
             pending.add(() -> click(room, "chat_new"));
             local.text(new TextEvent(0, "甲"));
             local.key(GLFW_KEY_V, GLFW_PRESS, GLFW_MOD_CONTROL);

@@ -66,6 +66,10 @@ final class StudioChatInput {
         if (printable(codePoint)) insert(Character.toString(codePoint));
     }
 
+    void type(String committed) {
+        if (committed.codePoints().allMatch(StudioChatInput::printable)) insert(committed);
+    }
+
     private static boolean printable(int cp) {
         return Character.isValidCodePoint(cp) && !(cp >= 0xd800 && cp <= 0xdfff)
                 && !Character.isISOControl(cp);

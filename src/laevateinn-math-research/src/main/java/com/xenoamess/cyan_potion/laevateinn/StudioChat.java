@@ -86,9 +86,9 @@ final class StudioChat {
         wake();
     }
 
-    void type(ResearchSession s, int cp) {
+    void type(ResearchSession s, String committed) {
         if (history || sync(s)) return;
-        input.type(cp);
+        input.type(committed);
         edited();
     }
 

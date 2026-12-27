@@ -22,7 +22,6 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
-import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.glfw.GLFWWindowCloseCallbackI;
@@ -84,7 +83,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             return null;
         });
         var local = new LocalInput(session::chatOpen, session::chatInputScope, this::key, this::chatInput,
-                session::chatKey, session::chatCodePoint, session::chatWheel);
+                session::chatKey, session::chatText, session::chatWheel);
         registerOnMouseButtonRightDownCallback(event -> {
             local.key(GLFW_KEY_ESCAPE, GLFW_PRESS, 0);
             return null;
@@ -100,7 +99,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     }
 
     record LocalInput(BooleanSupplier chatOpen, IntSupplier chatScope, Consumer<String> roomKey,
-                      Consumer<Runnable> enqueue, BiConsumer<Integer, Integer> edit, IntConsumer insert,
+                      Consumer<Runnable> enqueue, BiConsumer<Integer, Integer> edit, Consumer<String> insert,
                       DoubleConsumer scroll) {
         void attach(AbstractGameWindowComponent component) {
             component.registerProcessor(KeyboardEvent.class, event -> {
@@ -151,8 +150,13 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
 
         void text(TextEvent event) {
             if (!chatOpen.getAsBoolean()) return;
-            queue(false, () -> event.getContentString().codePoints().filter(TextEvent::isUnicodeScalarValue)
-                    .filter(point -> !Character.isISOControl(point)).forEachOrdered(insert));
+            queue(false, () -> {
+                // Keep the engine's committed text together so one undo restores the old selection.
+                var committed = new StringBuilder();
+                event.getContentString().codePoints().filter(TextEvent::isUnicodeScalarValue)
+                        .filter(point -> !Character.isISOControl(point)).forEachOrdered(committed::appendCodePoint);
+                if (!committed.isEmpty()) insert.accept(committed.toString());
+            });
         }
 
         void wheel(double offset) {

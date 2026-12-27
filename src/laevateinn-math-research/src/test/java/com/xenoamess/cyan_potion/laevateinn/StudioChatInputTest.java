@@ -83,6 +83,19 @@ final class StudioChatInputTest {
         assertEquals("a", unavailable.text());
     }
 
+    @Test void oneTextCommitRespectsTheCodePointLimitAndDoesNotInterpretControls() {
+        String before = "字".repeat(4093);
+        input.replace(before);
+        for (String invalid : new String[]{"\n", "\r", "\t", "\ud800", "\u001b"}) input.type(invalid);
+        assertEquals(before, input.text());
+        input.type("甲𠀀乙丙");
+        assertEquals(before + "甲𠀀乙", input.text());
+        input.key(GLFW_KEY_Z, CTRL);
+        assertEquals(before, input.text());
+        input.key(GLFW_KEY_Y, CTRL);
+        assertEquals(before + "甲𠀀乙", input.text());
+    }
+
     @Test void pasteAndReplaceCountCodePointsInsteadOfUtf16Units() {
         String full = "😀".repeat(4096);
         input.replace(full + "extra");
