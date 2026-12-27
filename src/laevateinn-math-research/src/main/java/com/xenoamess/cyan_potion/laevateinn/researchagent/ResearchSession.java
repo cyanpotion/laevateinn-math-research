@@ -42,14 +42,23 @@ interface ResearchSession extends AutoCloseable {
     @Override void close();
 
     static Function<CodexNetwork, Provider> authorized(ChatGptAuth auth, Path executable) {
-        return authorized(auth::account, auth::accessToken, executable, () -> {});
+        return authorized(auth, executable, false);
+    }
+
+    static Function<CodexNetwork, Provider> authorized(ChatGptAuth auth, Path executable, boolean webSearch) {
+        return authorized(auth::account, auth::accessToken, executable, () -> {}, webSearch);
     }
 
     static Function<CodexNetwork, Provider> authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
+        return authorized(accounts, owner, executable, false);
+    }
+
+    static Function<CodexNetwork, Provider> authorized(ChatGptAccounts accounts, UUID owner, Path executable,
+                                                       boolean webSearch) {
         return authorized(() -> accounts.profiles().stream()
                         .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
                         .findFirst().flatMap(ChatGptAccounts.Profile::identity),
-                () -> accounts.accessToken(owner), executable, () -> accounts.markUsageLimited(owner));
+                () -> accounts.accessToken(owner), executable, () -> accounts.markUsageLimited(owner), webSearch);
     }
 
     @FunctionalInterface
@@ -58,7 +67,8 @@ interface ResearchSession extends AutoCloseable {
     }
 
     private static Function<CodexNetwork, Provider> authorized(Supplier<Optional<ChatGptAuth.Account>> current,
-                                                                TokenSource source, Path executable, UsageStop stop) {
+                                                                TokenSource source, Path executable, UsageStop stop,
+                                                                boolean webSearch) {
         // Queued papers retain the login approved for them, even if the same registration signs in again.
         var approved = current.get().orElse(null);
         return network -> () -> {
@@ -66,7 +76,7 @@ interface ResearchSession extends AutoCloseable {
             String token = source.accessToken();
             return directory -> {
                 if (!grant.getAsBoolean()) throw new IOException("本次研究的 ChatGPT 授权已失效。");
-                return new Native(CodexAppServer.open(executable, directory, token, network), stop, grant);
+                return new Native(CodexAppServer.open(executable, directory, token, network, webSearch), stop, grant);
             };
         };
     }

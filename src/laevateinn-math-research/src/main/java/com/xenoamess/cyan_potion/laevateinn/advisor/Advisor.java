@@ -85,10 +85,17 @@ public final class Advisor implements AutoCloseable {
                            RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release);
     }
 
+    @FunctionalInterface
+    interface RequestCodexFactory {
+        ResearchAgent bind(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID request,
+                           RuleLoader rules, String model, String effort, boolean webSearch,
+                           Consumer<ResearchAgent> release) throws Notice;
+    }
+
     private final RuleLoader rules;
     private final ChatGptAccounts accounts;
     private final Function<UUID, AdvisorService> service;
-    private final CodexFactory codexFactory;
+    private final RequestCodexFactory codexFactory;
     private final boolean remember;
     private volatile UUID selectedId;
     private Thread switching;
@@ -151,11 +158,19 @@ public final class Advisor implements AutoCloseable {
     }
 
     private Advisor(RuleLoader rules, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember) {
-        this(rules, accounts, service, remember, ResearchAgent::new);
+        this(rules, accounts, service, remember, (RequestCodexFactory) ResearchAgent::new);
     }
 
     Advisor(RuleLoader rules, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember,
             CodexFactory codexFactory) {
+        this(rules, accounts, service, remember, (list, owner, executable, state, id, source, model, effort, search, release) -> {
+            if (search) throw new Notice("当前 Codex 连接不支持公开检索。");
+            return codexFactory.bind(list, owner, executable, state, id, source, model, effort, release);
+        });
+    }
+
+    Advisor(RuleLoader rules, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember,
+            RequestCodexFactory codexFactory) {
         this.rules = rules;
         this.accounts = accounts;
         this.service = service;
@@ -556,18 +571,24 @@ public final class Advisor implements AutoCloseable {
     }
 
     /** Capture the approved model for this Codex task without changing account preferences. */
+    public ResearchAgent codex(UUID owner, Path executable, Path stateRoot, UUID requestId, Choice override)
+            throws IOException {
+        return codex(owner, executable, stateRoot, requestId, override, false);
+    }
+
+    /** Bind public search to this request alone, before obtaining a token or creating a process. */
     public synchronized ResearchAgent codex(UUID owner, Path executable, Path stateRoot, UUID requestId,
-                                             Choice override) throws IOException {
+                                            Choice override, boolean webSearch) throws IOException {
         Choice selected = resolveChoice(owner, override);
         ResearchAgent agent;
         if (accounts != null) {
             agent = codexFactory.bind(accounts, owner, executable, stateRoot.resolve(owner.toString()), requestId,
-                    rules, selected.slug(), selected.effort(), this::release);
+                    rules, selected.slug(), selected.effort(), webSearch, this::release);
             var login = selectedProfile().filter(p -> owner.equals(p.id())).flatMap(Profile::identity).orElseThrow();
             agent.observeWindows(meter -> accounts.observeWindows(owner, login, meter));
         } else if (service.apply(null) instanceof AdvisorService.Direct direct) {
             agent = new ResearchAgent(direct.auth(), executable, stateRoot, requestId, rules, selected.slug(),
-                    selected.effort(), this::release);
+                    selected.effort(), webSearch, this::release);
         } else {
             throw new Notice("此连接不支持 Codex。");
         }

@@ -18,6 +18,7 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -40,7 +41,11 @@ public final class ResearchAgent implements AutoCloseable {
     public enum Delivery { REJECTED, ACCEPTED, UNKNOWN }
 
     /** Usage for this proposal only. Missing token counts are -1. No account balance is implied. */
-    public record MeteredRound(String text, long inputTokens, long outputTokens) {
+    public record MeteredRound(String text, long inputTokens, long outputTokens, List<String> searchSources) {
+        public MeteredRound(String text, long inputTokens, long outputTokens) {
+            this(text, inputTokens, outputTokens, List.of());
+        }
+        public MeteredRound { searchSources = List.copyOf(searchSources); }
         @Override public String toString() { return "MeteredRound[research]"; }
     }
 
@@ -139,6 +144,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final UUID requestId;
     private final String model;
     private final String effort;
+    private final boolean webSearch;
     private final Function<CodexNetwork, ResearchSession.Provider> provider;
     private final ChatGptAccounts accounts;
     private CodexNetwork network = CodexNetwork.SYSTEM;
@@ -163,15 +169,25 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public ResearchAgent(ChatGptAuth auth, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
+        this(auth, executable, stateRoot, requestId, rules, model, effort, false, release);
+    }
+
+    public ResearchAgent(ChatGptAuth auth, Path executable, Path stateRoot, UUID requestId,
+                         RuleLoader rules, String model, String effort, boolean webSearch, Consumer<ResearchAgent> release) {
         this(stateRoot, requestId, rules, model, effort, release,
-                ResearchSession.authorized(auth, executable), null);
+                ResearchSession.authorized(auth, executable, webSearch), null, System::nanoTime, webSearch);
     }
 
     /** Bind the approved login now and obtain its token right before launching the process. */
     public ResearchAgent(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
+        this(accounts, owner, executable, stateRoot, requestId, rules, model, effort, false, release);
+    }
+
+    public ResearchAgent(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID requestId,
+                         RuleLoader rules, String model, String effort, boolean webSearch, Consumer<ResearchAgent> release) {
         this(stateRoot, requestId, rules, model, effort, release,
-                ResearchSession.authorized(accounts, owner, executable), accounts);
+                ResearchSession.authorized(accounts, owner, executable, webSearch), accounts, System::nanoTime, webSearch);
     }
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
@@ -194,11 +210,18 @@ public final class ResearchAgent implements AutoCloseable {
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
                   Consumer<ResearchAgent> release, Function<CodexNetwork, ResearchSession.Provider> provider,
                   ChatGptAccounts accounts, RoundClock clock) {
+        this(stateRoot, requestId, rules, model, effort, release, provider, accounts, clock, false);
+    }
+
+    ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
+                  Consumer<ResearchAgent> release, Function<CodexNetwork, ResearchSession.Provider> provider,
+                  ChatGptAccounts accounts, RoundClock clock, boolean webSearch) {
         this.stateRoot = stateRoot.toAbsolutePath().normalize();
         this.requestId = Objects.requireNonNull(requestId);
         this.rules = Objects.requireNonNull(rules);
         this.model = Objects.requireNonNull(model);
         this.effort = Objects.requireNonNull(effort);
+        this.webSearch = webSearch;
         this.provider = Objects.requireNonNull(provider);
         this.accounts = accounts;
         this.release = Objects.requireNonNull(release);
@@ -244,6 +267,7 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
+        if (webSearch) throw new Notice("只读讨论须使用未开启检索的独立会话。");
         if (step < 1 || step > 7) throw new IllegalArgumentException("请选择第 1 至 7 步。");
         return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState(clock.nanoTime())).text();
     }
@@ -394,7 +418,8 @@ public final class ResearchAgent implements AutoCloseable {
         if (cancelRequested || Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("本轮研究已停止。");
         }
-        return new MeteredRound(proposal, result.inputTokens(), result.outputTokens());
+        return new MeteredRound(proposal, result.inputTokens(), result.outputTokens(),
+                webSearch ? result.searchSources() : List.of());
     }
 
     // A new private server home also serves as the durable claim, even if turn/start loses its reply.
