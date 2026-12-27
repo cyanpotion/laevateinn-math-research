@@ -18,6 +18,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step seven. A model proposes a lesson, but only the local book can issue its three receipts. */
 public final class LessonsStage implements Stage {
+    private static final String AUDIT_GAP =
+            "无法确认第 6 步核验与本版稿件和现行规范一致，请核对公共规范包并复核本版引用。";
     private static final List<String> FIELDS = List.of("judgment", "discovery", "scope", "nextCheck");
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)姓名|作者|机构|地址|电话|学校|工作单位|导师|联系人|微信|资助|经费|基金|项目号|稿号|审稿人|投稿号|"
@@ -40,6 +42,8 @@ public final class LessonsStage implements Stage {
     }
 
     @Override public String context(Context context) throws IOException {
+        // Called both before reservation and again before sending the selected material.
+        if (!matchesAudit(context)) throw new IOException(AUDIT_GAP);
         return "经验绑定码 " + binding(context) + "\n本篇第 " + context.edition()
                 + " 版。当前研究目标已跳过的步骤 " + context.run().skipped().stream().sorted().toList()
                 + "。跳过的工作不能写作已完成。";
@@ -69,9 +73,7 @@ public final class LessonsStage implements Stage {
             return Evidence.missing(context, "本轮未提供完整的本篇经验。");
         }
         check(context);
-        if (!matchesAudit(context)) {
-            return Evidence.missing(context, "稿件在第 6 步核对后发生变化，请先复核当前稿件。");
-        }
+        if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
         var data = coordinator.data();
         if (!data.isObject() || data.size() != 6 || !binding(context).equals(data.path("binding").textValue())) {
             return Evidence.missing(context, "请按本轮经验绑定码重新整理本篇经验。");
@@ -91,12 +93,16 @@ public final class LessonsStage implements Stage {
         var papers = context.notebook().store();
         var book = new LessonBook(context.home());
         check(context);
+        if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
         var receipts = book.save(papers, run, lesson);
         var stored = book.inspect(papers, context.id(), context.edition());
         check(context);
         if (!stored.indexed() || !stored.checklistReady() || !stored.lessons().contains(lesson)) {
             return Evidence.missing(context, "经验、索引和检查表未能全部回读，请核对本机记录。");
         }
+        // The shared book write and read-back can take time. Only return shelf receipts
+        // if the prerequisite is still valid after both operations.
+        if (!matchesAudit(context)) return Evidence.awaiting(context, AUDIT_GAP);
         return new Evidence(context.revision(), receipts, List.of());
     }
 
@@ -106,13 +112,20 @@ public final class LessonsStage implements Stage {
     }
 
     // Do not carry a successful audit onto a newer manuscript. Preserve an explicit player skip.
-    private static boolean matchesAudit(Context context) {
+    static boolean matchesAudit(Context context) {
         for (var event : context.run().history().reversed()) {
+            if (event.action() == ResearchRun.Action.DERIVE) break;
             if (event.step() != 6) continue;
             if (event.action() == ResearchRun.Action.SKIP) return true;
             if (event.action() == ResearchRun.Action.PASS) {
-                return event.report() != null && context.revision().equals(event.report().revision())
-                        && event.report().gaps(6).isEmpty();
+                if (event.attempt() == null || event.report() == null || !event.gaps().isEmpty()
+                        || !context.revision().equals(event.report().revision())
+                        || !event.report().gaps(6).isEmpty()) return false;
+                try {
+                    return event.attempt().rulesVersion().equals(ReferenceStageArchive.currentAuditRules(context));
+                } catch (IOException unreadable) {
+                    return false;
+                }
             }
         }
         return false;

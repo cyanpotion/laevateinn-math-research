@@ -84,6 +84,12 @@ final class ReferenceStageArchive {
         return record;
     }
 
+    // After step six, pending.rulesVersion() belongs to the current stage, not the citation audit.
+    static String currentAuditRules(Context c) throws IOException {
+        return new RuleLoader(c.home().resolve("math_research_public"))
+                .snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+    }
+
     static Previous previous(Context c) throws IOException {
         boolean fresh = true;
         for (var event : c.run().history().reversed()) {
@@ -101,8 +107,7 @@ final class ReferenceStageArchive {
             String attempt = event.attempt().id();
             JsonNode packet = committed(c.notebook(), c.id(), event);
             var issues = ReferenceStageTable.ids(packet.path("issues"));
-            String policy = c.run().pending() == null ? new RuleLoader(c.home().resolve("math_research_public"))
-                    .snapshot(6, RuleLoader.Role.COORDINATOR).digest() : c.run().pending().rulesVersion();
+            String policy = c.run().pending() == null ? currentAuditRules(c) : c.run().pending().rulesVersion();
             if (!fresh || !packet.path("sealed").asBoolean() || !c.revision().equals(packet.path("revision").textValue())
                     || !policy.equals(packet.path("rules").textValue())) {
                 return Previous.empty(issues);

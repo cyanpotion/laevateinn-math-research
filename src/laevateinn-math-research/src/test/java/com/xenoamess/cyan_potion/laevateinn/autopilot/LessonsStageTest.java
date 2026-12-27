@@ -7,6 +7,8 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -15,8 +17,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -27,6 +34,23 @@ class LessonsStageTest {
     private static final String BODY = "Finite trees are connected.\n" + ANCHOR + "\nFinite trees are connected.";
     private final LessonsStage stage = new LessonsStage();
     @TempDir Path home;
+
+    private static final Path RULES = Path.of("math_research_public");
+    private static final String TEMPLATE = "docs/research/REFERENCE_AUDIT_TEMPLATE.md";
+
+    private String auditPolicy() throws IOException {
+        var folder = home.resolve(RULES);
+        if (Files.notExists(folder)) {
+            var loader = new RuleLoader(RULES);
+            var files = new HashSet<>(loader.snapshot(6, RuleLoader.Role.COORDINATOR).paths());
+            files.addAll(loader.snapshot(7, RuleLoader.Role.COORDINATOR).paths());
+            for (var file : files) {
+                Files.createDirectories(folder.resolve(file).getParent());
+                Files.copy(RULES.resolve(file), folder.resolve(file));
+            }
+        }
+        return new RuleLoader(folder).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+    }
 
     private Context reserve(String title) throws IOException {
         return reserve(title, false);
@@ -40,7 +64,8 @@ class LessonsStageTest {
         String id = book.start(card.id(), "").id();
         book.saveDraft(id, 0, title, BODY);
         String revision = LessonBook.revision(book.store(), id);
-        var audit = ResearchRun.start(id, 6).dispatch(revision, "test-rules");
+        String policy = auditPolicy();
+        var audit = ResearchRun.start(id, 6).dispatch(revision, policy);
         var receipts = StepReport.required(6).stream().map(check -> new StepReport.Receipt(check, revision,
                 "test-" + check.name(), "test-record-" + check.name())).toList();
         ResearchRun ready;
@@ -48,7 +73,7 @@ class LessonsStageTest {
             do {
                 audit = audit.finish(audit.pending().id(), StepReport.unverified(revision, "No report"));
                 if (audit.status() == ResearchRun.Status.LIMIT) break;
-                audit = audit.dispatch(revision, "test-rules");
+                audit = audit.dispatch(revision, policy);
             } while (true);
             ready = audit.skip();
         } else {
@@ -169,6 +194,7 @@ class LessonsStageTest {
 
     @Test void reissuingAfterAnEditCannotReuseAnEarlierPassedAudit() throws Exception {
         var first = reserve("Trees");
+        var original = answer(proposal(first));
         var book = first.notebook();
         var retry = first.run().finish(first.run().pending().id(), StepReport.unverified(first.revision(), "Retry"));
         book.saveRun(first.id(), retry);
@@ -177,14 +203,87 @@ class LessonsStageTest {
         var pending = retry.dispatch(revision, "test-lessons");
         book.saveRun(first.id(), pending);
         var current = new Context(book, home, first.profile(), pending, 2, 50, revision);
-        var result = stage.apply(current, answer(proposal(current)), null);
+        assertThrows(IOException.class, () -> stage.context(current));
+        var result = stage.apply(current, original, null);
         assertTrue(result.receipts().isEmpty());
         assertTrue(result.gaps().getFirst().contains("第 6 步"));
         assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
     }
 
+    @Test void revisedAuditTemplateInvalidatesBothAnInFlightReplyAndTheNextLessonRequest() throws Exception {
+        var pending = reserve("Trees");
+        var reply = answer(proposal(pending));
+        String before = auditPolicy();
+        Path template = home.resolve(RULES).resolve(TEMPLATE);
+        Files.writeString(template, Files.readString(template) + "\n补充核对本次出处。\n");
+        assertNotEquals(before, auditPolicy());
+        assertEquals(pending.revision(), pending.currentRevision());
+
+        var evidence = stage.apply(pending, reply, null);
+        assertTrue(evidence.receipts().isEmpty());
+        assertTrue(evidence.requiresPlayer());
+        assertTrue(evidence.gaps().getFirst().contains("第 6 步"));
+        assertFalse(Files.exists(home.resolve("paper_lessons_learned")));
+        var result = new StepReport(pending.revision(), "整理完成", StepReport.Meaning.BLOCKED,
+                "整理完成", evidence.gaps(), evidence.receipts());
+        var stopped = pending.run().finish(pending.run().pending().id(), pending.currentRevision(), result);
+        assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
+        var retry = stopped.recover();
+        pending.notebook().saveRun(pending.id(), retry);
+        var ready = new Context(pending.notebook(), home, pending.profile(), retry, 1, 50, pending.revision());
+        assertThrows(IOException.class, () -> stage.context(ready));
+        assertEquals(0, new Career(pending.profile()).refresh(pending.notebook()).completed());
+
+        Files.copy(RULES.resolve(TEMPLATE), template, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertTrue(stage.context(ready).contains("经验绑定码"));
+    }
+
+    @Test void pilotWillNotShelveOrResendAfterTheAuditTemplateChangesDuringLessonGeneration() throws Exception {
+        var fixture = reserve("Synthetic trees");
+        var book = fixture.notebook();
+        String id = fixture.id();
+        var ready = fixture.run().finish(fixture.run().pending().id(),
+                StepReport.unverified(fixture.revision(), "请重新整理经验"));
+        book.saveRun(id, ready);
+        var calls = new AtomicInteger();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertEquals(1, calls.incrementAndGet());
+                assertEquals(7, step);
+                var running = book.run(id).orElseThrow();
+                var fields = proposal(new Context(book, home, fixture.profile(), running, 1, 50, fixture.revision()));
+                // The bundled table is also linked by step seven. Change only the audit prompt,
+                // so the ordinary same-step policy guard cannot be responsible for the refusal.
+                Path prompt = home.resolve(RULES).resolve("docs/research/REFERENCE_AUDIT_PROMPT.md");
+                Files.writeString(prompt, Files.readString(prompt) + "\n本轮增加对照列。\n");
+                assertEquals(running.pending().rulesVersion(), new RuleLoader(home.resolve(RULES))
+                        .snapshot(7, RuleLoader.Role.COORDINATOR).digest());
+                return """
+                        {"status":"COMPLETE","summary":"研究经验整理完成","quote":"整理完成","gaps":[],"data":%s}
+                        """.formatted(fields);
+            }
+        };
+        try (var pilot = new ResearchPilot(book, home, fixture.profile(), 1, Map.of(7, stage), ignored -> {})) {
+            var stopped = pilot.start(ready, 50, fixture.revision(), channel).toCompletableFuture()
+                    .get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
+            assertTrue(stopped.history().getLast().report().receipts().isEmpty());
+            assertNotEquals(Notebook.Kind.COMPLETED, book.kind(id));
+            var retry = pilot.change(id, ResearchRun::recover);
+            var future = pilot.start(retry, 50, fixture.revision(), channel).toCompletableFuture();
+            var rejected = assertThrows(ExecutionException.class, () -> future.get(90, TimeUnit.SECONDS));
+            assertInstanceOf(IOException.class, rejected.getCause());
+            assertEquals(1, calls.get());
+            assertEquals(retry, book.run(id).orElseThrow());
+        }
+    }
+
     @Test void anExplicitlySkippedAuditRemainsVisibleAndIsNotConvertedIntoAnAuditReceipt() throws Exception {
         var c = reserve("Trees", true);
+        Files.delete(home.resolve(RULES).resolve(TEMPLATE));
         assertTrue(stage.context(c).contains("[6]"));
         var result = stage.apply(c, answer(proposal(c)), null);
         var report = new StepReport(result.revision(), "经验整理完成", StepReport.Meaning.COMPLETE,
