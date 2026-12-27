@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -61,6 +62,46 @@ class CodexAppServerTest {
         assertEquals("old answer", completion.text());
         assertEquals(input, completion.inputTokens());
         assertEquals(output, completion.outputTokens());
+    }
+
+    @Test
+    void accountHintsStayWithinAcknowledgedTurnAndCannotAbortTheAnswer(@TempDir Path root) throws IOException {
+        String update = """
+                {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":37,"windowDurationMins":300}}},"emittedAtMs":1798346285796}
+                """;
+        var unobserved = new FakeProcess();
+        try (var channel = new CodexStdio(unobserved)) {
+            unobserved.send(update + DONE);
+            assertEquals(JSON.readTree(DONE), channel.event(TimeUnit.SECONDS.toNanos(2)).body());
+        }
+        var wire = new FakeProcess();
+        var seen = new ArrayList<JsonNode>();
+        try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+            server.observeRateLimits(params -> {
+                seen.add(params);
+                throw new IllegalStateException("Display unavailable");
+            });
+            wire.thread(root, "readOnly");
+            server.startThread("chosen");
+            assertThrows(IllegalStateException.class, () -> server.observeRateLimits(ignored -> {}));
+            wire.send(update + """
+                    {"id":2,"result":{"turn":{"id":"A"}}}
+                    """);
+            server.startTurn("first", "high");
+            wire.send(update.replace("\"rateLimits\":", "\"threadId\":\"other\",\"rateLimits\":")
+                    + update.replace("\"rateLimits\":", "\"accountId\":\"other\",\"rateLimits\":")
+                    + update.replace("\"emittedAtMs\":1798346285796", "\"turnId\":\"other\"")
+                    + update.replace("\"rateLimits\":", "\"unrecognized\":")
+                    + update + FINAL + DONE + update);
+            checkUsage(server, -1, -1);
+            wire.send("""
+                    {"id":3,"result":{"turn":{"id":"B"}}}
+                    """);
+            server.startTurn("next", "high");
+            wire.send((FINAL + DONE).replace("\"A\"", "\"B\""));
+            checkUsage(server, -1, -1);
+            assertEquals(List.of(JSON.readTree(update).get("params")), seen);
+        }
     }
 
     @Test

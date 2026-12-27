@@ -28,6 +28,8 @@ public final class CodexAppServer implements AutoCloseable {
     private final Path work;
     private String userAgent;
     private String threadId;
+    private Consumer<JsonNode> rateLimits;
+    private long turnStarted;
     private Counts tokenBaseline;
     private volatile String turnId;
     private long lastSteer;
@@ -87,6 +89,13 @@ public final class CodexAppServer implements AutoCloseable {
         if (!userAgent.startsWith(NAME + "/" + REQUIRED_VERSION + " ")) {
             throw new IOException("Expected Codex app-server " + REQUIRED_VERSION);
         }
+    }
+
+    /** Bind the optional notification sink to this isolated process before opening its only thread. */
+    public synchronized void observeRateLimits(Consumer<JsonNode> observer) {
+        if (threadId != null) throw new IllegalStateException("A conversation is already open");
+        rateLimits = Objects.requireNonNull(observer);
+        rpc.enableRateLimits();
     }
 
     /** Start a thread for the explicitly selected model and return its persistent ID. */
@@ -149,12 +158,13 @@ public final class CodexAppServer implements AutoCloseable {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
         interruptRequested = false;
-        JsonNode result = rpc.request("turn/start", Map.of("threadId", threadId, "input", input(text),
+        var reply = rpc.requestFrame("turn/start", Map.of("threadId", threadId, "input", input(text),
                 "effort", effort, "approvalPolicy", "never",
                 "sandboxPolicy", Map.of("type", "readOnly", "networkAccess", false)));
         try {
             lastSteer = 0;
-            turnId = required(result.path("turn"), "id");
+            turnStarted = reply.sequence();
+            turnId = required(reply.body().path("turn"), "id");
             return turnId;
         } finally {
             // The server may have begun work. Do not issue another turn on an ambiguous acknowledgement.
@@ -398,10 +408,22 @@ public final class CodexAppServer implements AutoCloseable {
             var frame = rpc.event(deadline - System.nanoTime());
             JsonNode event = frame.body();
             JsonNode params = event.path("params");
+            String method = event.path("method").textValue();
+            if (CodexStdio.RATE_LIMITS.equals(method)) {
+                // 0.180.0 supplies no account, thread or turn ID. Only the dedicated child and
+                // notifications after this turn's acknowledgement can establish provenance.
+                if (rateLimits != null && !interruptRequested && frame.sequence() > turnStarted) {
+                    try {
+                        rateLimits.accept(params);
+                    } catch (RuntimeException ignored) {
+                        // An optional display update cannot invalidate a proposal or change its delivery state.
+                    }
+                }
+                continue;
+            }
             if (!threadId.equals(params.path("threadId").textValue())) {
                 continue;
             }
-            String method = event.path("method").textValue();
             if ("turn/completed".equals(method)) {
                 JsonNode turn = params.path("turn");
                 if (!active.equals(turn.path("id").textValue())) {

@@ -18,9 +18,11 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -49,6 +51,35 @@ class ResearchStreamFailureProbeTest {
                 data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_test","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%1$s}]}}
 
                 """.formatted(new ObjectMapper().writeValueAsString(PROPOSAL));
+    }
+
+    @Test void quotaErrorStillStopsTheRequestWhenTheReportedWindowHasCapacity(@TempDir Path home)
+            throws Exception {
+        var notices = new ArrayList<String>();
+        CodexRoundProbeTest.runLocal(home.resolve("native"), exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.getResponseHeaders().set("x-codex-primary-used-percent", "37");
+                exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
+                byte[] body = """
+                        {"error":{"type":"usage_limit_reached","message":"synthetic","resets_at":4102444800}}
+                        """.getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(429, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        }, server -> {
+            try (var agent = new ResearchAgent(home.resolve("runs"), UUID.randomUUID(), new RuleLoader(home),
+                    "gpt-5.4", "high", ignored -> new ResearchSession.Native(server,
+                    () -> notices.add("stop"), () -> true), ignored -> {})) {
+                agent.observeWindows(meter -> notices.add(meter.summary(meter.observedAt()).orElseThrow()));
+                var failure = assertThrows(ResearchAgent.RoundFailure.class, () -> agent.executeRound(
+                        new Message("Synthetic test.", "One request."), Duration.ofSeconds(20), ignored -> fail()));
+                assertTrue(failure.usageLimited());
+                assertEquals(ResearchAgent.Delivery.REJECTED, failure.delivery());
+                assertEquals(List.of("Codex 5小时余约63%", "stop"), notices);
+            }
+        });
     }
 
     @Test void droppedStreamAfterFinalItemStopsThePaperWithoutSavingAPassOrReplaying(@TempDir Path home)

@@ -33,6 +33,7 @@ final class CodexStdio implements AutoCloseable {
     }
 
     private static final Frame EOF = new Frame(0, null);
+    static final String RATE_LIMITS = "account/rateLimits/updated";
     private static final Set<String> EVENTS = Set.of("item/started", "item/agentMessage/delta", "item/completed",
             "turn/completed", "error", "item/autoApprovalReview/completed", "item/commandExecution/outputDelta",
             "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
@@ -45,6 +46,7 @@ final class CodexStdio implements AutoCloseable {
     private final long requestTimeout;
     private final Object shutdown = new Object();
     private volatile Reason disconnected;
+    private volatile boolean watchRateLimits;
     private int nextId;
 
     CodexStdio(Process process) {
@@ -56,6 +58,18 @@ final class CodexStdio implements AutoCloseable {
         this.process = process;
         output = process.outputWriter(StandardCharsets.UTF_8);
         Thread.startVirtualThread(() -> read(process.inputReader(StandardCharsets.UTF_8)));
+    }
+
+    void enableRateLimits() {
+        watchRateLimits = true;
+    }
+
+    // This optional 0.180.0 notification has only a rateLimits payload and an optional envelope timestamp.
+    private boolean rateUpdate(String method, JsonNode message) {
+        if (!watchRateLimits || !RATE_LIMITS.equals(method)) return false;
+        var params = message.path("params");
+        return (message.size() == 2 || message.size() == 3 && message.path("emittedAtMs").isIntegralNumber())
+                && params.size() == 1 && params.path("rateLimits").isObject();
     }
 
     private void read(BufferedReader input) {
@@ -79,7 +93,7 @@ final class CodexStdio implements AutoCloseable {
                             break;
                         }
                     }
-                } else if (EVENTS.contains(method)) {
+                } else if (EVENTS.contains(method) || rateUpdate(method, message)) {
                     if (!events.offer(new Frame(++sequence, message))) {
                         reason = Reason.OVERFLOW;
                         break;

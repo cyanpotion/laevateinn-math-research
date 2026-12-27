@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
@@ -29,6 +30,7 @@ interface ResearchSession extends AutoCloseable {
 
     /** Recheck the same local grant, without refreshing tokens or reusing a newer login. */
     boolean authorized();
+    default void observeRateLimits(Consumer<JsonNode> observer) {}
     void startThread(String model) throws IOException;
     void startRoundThread(String model, String instructions) throws IOException;
     void startTurn(String text, String effort) throws IOException;
@@ -71,6 +73,10 @@ interface ResearchSession extends AutoCloseable {
     record Native(CodexAppServer server, UsageStop usageStop, BooleanSupplier grant) implements ResearchSession {
         @Override public boolean authorized() {
             return grant.getAsBoolean();
+        }
+
+        @Override public void observeRateLimits(Consumer<JsonNode> observer) {
+            server.observeRateLimits(observer);
         }
 
         @Override public void startThread(String model) throws IOException {

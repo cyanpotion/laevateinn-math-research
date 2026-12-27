@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -63,6 +64,10 @@ class ResearchPaperIsolationProbeTest {
                         b.finish(revisedB);
                         var answer = continuing.get(10, TimeUnit.SECONDS);
                         assertEquals(new ResearchAgent.MeteredRound("beta-revised", 17, 5), answer);
+                        var meter = b.meters.poll();
+                        assertNotNull(meter);
+                        assertEquals("Codex 5小时余约0%", meter.summary(meter.observedAt()).orElseThrow());
+                        assertTrue(a.meters.isEmpty() && b.meters.isEmpty());
                         assertEquals(1, b.releases.get());
                         assertTrue(a.preview.isEmpty() && b.preview.isEmpty());
                         assertTrue(a.requests.isEmpty() && b.requests.isEmpty());
@@ -79,6 +84,7 @@ class ResearchPaperIsolationProbeTest {
         final String correction;
         final LinkedBlockingQueue<HttpExchange> requests = new LinkedBlockingQueue<>();
         final LinkedBlockingQueue<String> preview = new LinkedBlockingQueue<>();
+        final LinkedBlockingQueue<UsageWindows> meters = new LinkedBlockingQueue<>();
         final AtomicInteger releases = new AtomicInteger();
 
         Paper(String id, String instructions, String input, String correction) throws IOException {
@@ -92,10 +98,12 @@ class ResearchPaperIsolationProbeTest {
         ResearchAgent bind(CodexAppServer server) {
             var request = UUID.randomUUID();
             var state = root.resolve("same-registration");
-            return new ResearchAgent(state, request, new RuleLoader(profile), "gpt-5.4", "high", directory -> {
+            var agent = new ResearchAgent(state, request, new RuleLoader(profile), "gpt-5.4", "high", directory -> {
                 assertEquals(state.resolve(request.toString()), directory);
                 return new ResearchSession.Native(server, () -> fail("Unexpected usage limit"), () -> true);
             }, ignored -> releases.incrementAndGet());
+            agent.observeWindows(meters::add);
+            return agent;
         }
 
         HttpExchange open(boolean revised, Paper other) throws IOException, InterruptedException {
@@ -110,6 +118,13 @@ class ResearchPaperIsolationProbeTest {
             if (revised) checkRequest(profile, body, message.instructions(), message.input(), correction);
             else checkRequest(profile, body, message.instructions(), message.input());
             String text = id + (revised ? "-revised" : "-first");
+            // Empty initial notifications must not create a meter. Even 100% on the replacement
+            // request is display-only, and a successful proposal must still reach its own caller.
+            int used = id.equals("alpha") ? 37 : 100;
+            if (revised) {
+                exchange.getResponseHeaders().set("x-codex-primary-used-percent", Integer.toString(used));
+                exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
+            }
             // Identical upstream item IDs across papers must not merge their independent previews.
             String item = revised ? "revised" : "first";
             stream(exchange, """

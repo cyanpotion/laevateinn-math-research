@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
@@ -342,6 +345,30 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void manualMeterFollowsOnlyItsOriginalGrantDuringDispatch() throws Exception {
+        var params = new ObjectMapper().readTree("""
+                {"rateLimits":{"limitId":"codex","primary":{"usedPercent":37,"windowDurationMins":300}}}
+                """);
+        var seen = new ArrayList<UsageWindows>();
+        try (var agent = bind(request, session)) {
+            agent.observeWindows(seen::add);
+            assertTrue(agent.run(1, "draft", LIMIT, ignored -> {
+                assertThrows(IllegalStateException.class, () -> agent.observeWindows(other -> fail()));
+                JsonNode otherMeter = params.deepCopy();
+                otherMeter.withObject("/rateLimits").put("limitId", "other");
+                session.meter.accept(otherMeter);
+                session.meter.accept(params);
+                session.allowed = false;
+                session.meter.accept(params);
+                session.allowed = true;
+            }).endsWith("final"));
+            session.meter.accept(params);
+            assertEquals(1, seen.size());
+            var sample = seen.getFirst();
+            assertEquals("Codex 5小时余约63%", sample.summary(sample.observedAt()).orElseThrow());
+        }
+    }
+
     @Test void oldSessionReturningTokenClaimsAsTextHasNoVerifiedUsage() throws Exception {
         var message = new ResearchInstructions.Message("role", "input");
         session.result = new Completion("completed", "{\"inputTokens\":32,\"outputTokens\":3}");
@@ -662,6 +689,7 @@ class ResearchAgentTest {
         boolean preview = true;
         boolean waiting;
         volatile boolean allowed = true;
+        Consumer<JsonNode> meter;
         Runnable onGrant = () -> { };
         IOException startError;
         Completion result = new Completion("completed", "final");
@@ -670,6 +698,7 @@ class ResearchAgentTest {
             onGrant.run();
             return allowed;
         }
+        @Override public void observeRateLimits(Consumer<JsonNode> observer) { meter = observer; }
         @Override public void startThread(String model) { events.add("thread:" + model); }
         @Override public void startRoundThread(String model, String base) {
             events.add("round:" + model);

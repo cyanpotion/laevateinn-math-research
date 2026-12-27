@@ -132,7 +132,7 @@ public final class Advisor implements AutoCloseable {
 
     /** No remaining percentage is inferred from a plan or rate-limit error. */
     public String usageHint() {
-        return selectedProfile().map(Profile::usageHint).orElse("剩余比例未知");
+        return selectedProfile().map(Profile::usageHint).orElse("请在「管理用量」查看额度");
     }
 
     /** True only when this registration has received an explicit plan limit. */
@@ -426,6 +426,8 @@ public final class Advisor implements AutoCloseable {
         if (accounts != null) {
             agent = new ResearchAgent(accounts, owner, executable, stateRoot.resolve(owner.toString()), requestId,
                     rules, selected.slug(), selected.effort(), this::release);
+            var login = selectedProfile().filter(p -> owner.equals(p.id())).flatMap(Profile::identity).orElseThrow();
+            agent.observeWindows(meter -> accounts.observeWindows(owner, login, meter));
         } else if (service.apply(null) instanceof AdvisorService.Direct direct) {
             agent = new ResearchAgent(direct.auth(), executable, stateRoot, requestId, rules, selected.slug(),
                     selected.effort(), this::release);

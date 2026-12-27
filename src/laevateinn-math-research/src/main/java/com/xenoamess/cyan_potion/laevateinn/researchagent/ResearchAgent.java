@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
@@ -16,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -108,6 +110,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final String effort;
     private final Function<CodexNetwork, ResearchSession.Provider> provider;
     private CodexNetwork network = CodexNetwork.SYSTEM;
+    private Consumer<UsageWindows> windowObserver;
     private final Consumer<ResearchAgent> release;
     private final Object controls = new Object();
     private volatile Stage stage = Stage.NEW;
@@ -164,6 +167,12 @@ public final class ResearchAgent implements AutoCloseable {
         if (stage != Stage.NEW) throw new IOException("当前研究已启动或关闭，不能更改网络设置。");
         network = null;
         network = CodexNetwork.snapshot(settings);
+    }
+
+    /** Attach a display-only, nonblocking observer for this registration before dispatch. */
+    public synchronized void observeWindows(Consumer<UsageWindows> observer) {
+        if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改用量观察器。");
+        windowObserver = Objects.requireNonNull(observer);
     }
 
     /** True only while a steerable turn is awaiting its terminal event. */
@@ -363,6 +372,12 @@ public final class ResearchAgent implements AutoCloseable {
                 session = opened;
             }
             checkRequestGrant(opened);
+            if (windowObserver != null) {
+                opened.observeRateLimits(params -> UsageWindows.fromNotification(params, Instant.now()).ifPresent(value -> {
+                    if (!running() || !opened.authorized()) return;
+                    if (running() && !Thread.currentThread().isInterrupted()) windowObserver.accept(value);
+                }));
+            }
             if (instructions == null) opened.startThread(model);
             else opened.startRoundThread(model, instructions);
             checkRequestGrant(opened);
