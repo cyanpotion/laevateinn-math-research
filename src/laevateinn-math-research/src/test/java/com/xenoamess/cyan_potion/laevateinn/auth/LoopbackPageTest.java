@@ -102,7 +102,8 @@ class LoopbackPageTest {
                     assertEquals(400, rejected.statusCode(), query);
                     assertEquals("Invalid callback.", rejected.body());
                 }
-                var denial = get(client, redirect + "error=access_denied&code=ignored&error_description=%E6%97%A0%EF%BF%BD");
+                var denial = get(client, redirect + "error=access_denied&code=ignored"
+                        + "&error_description=%E6%97%A0%EF%BF%BD");
                 assertEquals(200, denial.statusCode());
             }, HOST, CLIENT, false));
             assertTrue(failure.getMessage().contains("取消"));

@@ -11,6 +11,8 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -26,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** A single browser round trip. The listener is gone before any token exchange. */
@@ -241,18 +244,27 @@ final class LoopbackLogin {
         }
     }
 
+    private static String decodeField(String field) throws CharacterCodingException {
+        // Preserve each form byte until strict UTF-8 decoding. URLDecoder alone replaces malformed sequences.
+        byte[] bytes = URLDecoder.decode(field, ISO_8859_1).getBytes(ISO_8859_1);
+        String decoded = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        if (decoded.chars().anyMatch(Character::isISOControl)) throw new IllegalArgumentException();
+        return decoded;
+    }
+
     private boolean parseCallback(String query, Map<String, String> params) {
         try {
             for (String pair : query.split("&")) {
                 String[] fields = pair.split("=", 2);
-                if (fields.length != 2 || params.put(URLDecoder.decode(fields[0], UTF_8),
-                        URLDecoder.decode(fields[1], UTF_8)) != null) return false;
+                if (fields.length != 2 || params.put(decodeField(fields[0]), decodeField(fields[1])) != null) {
+                    return false;
+                }
             }
             // An incomplete redirect must not consume the one callback. A denial takes priority over a code.
             String outcome = params.containsKey("error") ? params.get("error") : params.get("code");
             return outcome != null && !outcome.isBlank() && state.equals(params.get("state"))
                     && OpenAiOidc.ISSUER.equals(params.getOrDefault("iss", OpenAiOidc.ISSUER));
-        } catch (IllegalArgumentException malformed) {
+        } catch (IllegalArgumentException | CharacterCodingException malformed) {
             return false;
         }
     }
