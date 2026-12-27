@@ -312,6 +312,22 @@ class InstallCodexTest(unittest.TestCase):
             installer.install(self.root, spec, linked)
         self.assertEqual(list(self.parent.iterdir()), [])
 
+    @unittest.skipUnless(os.name == "nt", "Windows path normalization")
+    def test_windows_ambiguous_paths_never_stage_in_another_directory(self):
+        spec = self.package()
+        game = self.root / "Research"
+        game.mkdir()
+        for suffix in (".", " "):
+            with self.subTest(root_suffix=suffix):
+                alias = game.with_name(game.name + suffix)
+                with self.assertRaises(ValueError):
+                    installer.install(alias, spec, self.archive)
+                self.assertFalse((game / "runtime").exists())
+            with self.subTest(archive_suffix=suffix):
+                alias = self.archive.with_name(self.archive.name + suffix)
+                with self.assertRaises(ValueError):
+                    installer.checked_path(alias, directory=False)
+
     def test_rejects_linked_destination_without_touching_target(self):
         external = self.root / "other"
         external.mkdir()

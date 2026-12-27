@@ -64,6 +64,8 @@ def checked_path(path, *, directory=True):
     path = path.absolute()
     if ".." in path.parts or path.drive.startswith("\\\\"):
         raise ValueError("Use a local path without parent traversal.")
+    if os.name == "nt" and any(part.endswith((".", " ")) for part in path.parts):
+        raise ValueError("Windows path components may not end in a dot or space.")
     for item in (*reversed(path.parents), path):
         info = item.lstat()
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
