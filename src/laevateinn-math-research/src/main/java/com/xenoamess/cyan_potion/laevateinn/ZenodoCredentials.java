@@ -48,7 +48,18 @@ final class ZenodoCredentials implements AutoCloseable {
     }
 
     // Borrow the native input until apply() finishes. Never persist a token fingerprint.
-    private record Probe(Site site, char[] token, ZenodoClient client) {}
+    private static final class Probe {
+        final Account account;
+        final char[] token;
+        final ZenodoClient client;
+        boolean cleared;
+
+        Probe(Account account, char[] token, ZenodoClient client) {
+            this.account = account;
+            this.token = token;
+            this.client = client;
+        }
+    }
 
     private final Map<Account, Secret> secrets = new HashMap<>();
     private final BiFunction<Site, char[], ZenodoClient> factory;
@@ -133,6 +144,9 @@ final class ZenodoCredentials implements AutoCloseable {
                 guard.check();
                 check(key, previous);
                 if (choice == ZenodoCredentialDialog.Choice.CLEAR) {
+                    // An initial test and a cleared account both have revision zero.
+                    // Reject late success but keep the cross-site reservation until the test ends.
+                    if (testing != null && testing.account.equals(key)) testing.cleared = true;
                     var prior = secrets.remove(key);
                     if (prior != null) prior.close();
                     return "已清除此账号在本站的本机令牌。需要撤销令牌时，请到 Zenodo 操作。";
@@ -148,13 +162,14 @@ final class ZenodoCredentials implements AutoCloseable {
                     if (testing != null) throw new IOException("正在测试 Zenodo 连接。");
                     checkSite(site, value);
                     check(key, previous);
-                    testing = probe = new Probe(site, value, client(site, value));
+                    testing = probe = new Probe(key, value, client(site, value));
                 }
             }
             if (probe != null) testConnection(probe.client);
             synchronized (this) {
                 guard.check();
                 check(key, previous);
+                if (probe != null && probe.cleared) throw new IOException(CHANGED);
                 checkSite(site, value);
                 var prior = secrets.put(key, new Secret(value));
                 if (prior != null) prior.close();
@@ -176,7 +191,7 @@ final class ZenodoCredentials implements AutoCloseable {
 
     // Called under the vault lock both before sending a probe and when committing a save.
     private void checkSite(Site site, char[] value) throws IOException {
-        if (testing != null && testing.site != site && Arrays.equals(testing.token, value)) {
+        if (testing != null && testing.account.site != site && Arrays.equals(testing.token, value)) {
             throw new IOException(WRONG_SITE);
         }
         for (var entry : secrets.entrySet()) {
