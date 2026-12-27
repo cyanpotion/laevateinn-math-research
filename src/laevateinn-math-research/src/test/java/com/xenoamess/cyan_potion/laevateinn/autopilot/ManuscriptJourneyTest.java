@@ -62,12 +62,16 @@ final class ManuscriptJourneyTest {
             """.formatted(AuditJourneyTest.FIRST, CLAIM, BEFORE).strip();
     private static final String CITATION = AuditJourneyTest.CITATION;
     private static final String URL = AuditJourneyTest.ORIGIN;
-    private static final String FIRST = BODY + "\n\n# References\n[1] " + CITATION + " " + URL;
+    static String withReference(String body) {
+        return body + "\n\n# References\n[1] " + CITATION + " " + URL;
+    }
+
+    private static final String FIRST = withReference(BODY);
     static final String REVISED = FIRST.replace(BEFORE, AFTER);
 
     @TempDir Path profile;
 
-    private static ObjectNode opening() {
+    static ObjectNode opening() {
         var data = JSON.createObjectNode().put("title", TITLE).put("body", BODY)
                 .put("channels", "合成资料目录").put("terms", "paths, degrees").put("limits", "仅限合成样例");
         data.putArray("prior").addObject().put("reference", CITATION).put("url", URL)
@@ -77,8 +81,8 @@ final class ManuscriptJourneyTest {
         return data;
     }
 
-    private static ObjectNode optimization(String binding) {
-        var data = JSON.createObjectNode().put("binding", binding).put("journal", "Example 1")
+    static ObjectNode optimization() {
+        var data = JSON.createObjectNode().put("journal", "Example 1")
                 .put("route", "regular").put("targetPercent", 35)
                 .put("title", TITLE).put("body", REVISED)
                 .put("question", "有限路径的度数之和是多少").put("claim", CLAIM)
@@ -91,7 +95,16 @@ final class ManuscriptJourneyTest {
         return data;
     }
 
+    record Article(String question, ObjectNode opening, ObjectNode optimization) {
+        String title() { return opening.get("title").textValue(); }
+        String first() { return title() + "\n" + withReference(opening.get("body").textValue()); }
+        String revised() { return optimization.get("body").textValue(); }
+    }
+
+    static Article paths() { return new Article(QUESTION, opening(), optimization()); }
+
     static final class Script implements ResearchPilot.Channel {
+        private final Article article;
         private final Notebook book;
         private final String id;
         private final Path home;
@@ -100,6 +113,11 @@ final class ManuscriptJourneyTest {
         private boolean closed;
 
         Script(Notebook book, String id, Path home) {
+            this(book, id, home, paths());
+        }
+
+        Script(Notebook book, String id, Path home, Article article) {
+            this.article = article;
             this.book = book;
             this.id = id;
             this.home = home;
@@ -124,16 +142,16 @@ final class ManuscriptJourneyTest {
             assertEquals(rules.digest(), run.pending().rulesVersion());
             assertTrue(message.instructions().contains(rules.text()));
             var input = JSON.readTree(message.input());
-            assertEquals(QUESTION, input.path("研究目标").asText());
+            assertEquals(article.question(), input.path("研究目标").asText());
             assertEquals(Stage.revisionOf(book, id), input.path("本轮获准版本").asText());
             String context = input.path("本篇获准资料").asText();
             ObjectNode data;
             if (run.step() == 1) {
                 assertTrue(book.draft(id).isEmpty());
-                data = opening();
+                data = article.opening().deepCopy();
             } else {
                 assertEquals(1, book.store().open(id).versions().size());
-                assertTrue(context.contains(TITLE + "\n" + FIRST));
+                assertTrue(context.contains(article.first()));
                 if (run.step() == 2) {
                     data = JournalStageTest.sample();
                 } else {
@@ -141,7 +159,7 @@ final class ManuscriptJourneyTest {
                     assertTrue(context.contains("Example 1"));
                     var binding = Pattern.compile("本轮绑定码 ([0-9a-f]{64})").matcher(context);
                     assertTrue(binding.find());
-                    data = optimization(binding.group(1));
+                    data = article.optimization().deepCopy().put("binding", binding.group(1));
                     // A positive reply with a quote absent from the draft cannot create an edition.
                     if (run.used() == 0) data.put("before", "This text never appeared in the paper.");
                     else assertTrue(message.input().contains("验收未通过"));

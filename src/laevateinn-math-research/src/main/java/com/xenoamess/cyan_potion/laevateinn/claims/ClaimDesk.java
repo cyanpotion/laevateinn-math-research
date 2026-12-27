@@ -100,9 +100,9 @@ public final class ClaimDesk {
         return text;
     }
 
-    /** Require explicit review of the exact Challenge and current archived manuscript. */
+    /** A shelved paper retains its approved inventory. All editing paths still require live notes. */
     public static Optional<Review> reviewed(Notebook notebook, String id, int edition, Path profile) throws IOException {
-        var page = editable(notebook, id, edition, new ClaimStore(profile));
+        var page = latest(notebook, id, edition, new ClaimStore(profile), false);
         if (!page.saved()) return Optional.empty();
         String challenge = challenge(notebook, id);
         if (challenge.isEmpty() || !page.record.lines().skip(2).findFirst().orElse("").equals(APPROVAL + challenge))
@@ -298,9 +298,15 @@ public final class ClaimDesk {
     }
 
     private static Page editable(Notebook notebook, String id, int edition, ClaimStore store) throws IOException {
+        return latest(notebook, id, edition, store, true);
+    }
+
+    private static Page latest(Notebook notebook, String id, int edition, ClaimStore store, boolean editing)
+            throws IOException {
         var kind = notebook.kind(id);
         if (kind == Notebook.Kind.IMPORTED) throw new IOException(PDF);
-        if (edition < 1 || notebook.store().open(id).versions().size() != edition || kind != Notebook.Kind.NOTES) {
+        if (edition < 1 || notebook.store().open(id).versions().size() != edition
+                || editing && kind != Notebook.Kind.NOTES) {
             throw new IOException("请在最新研究笔记中填写结论清单。");
         }
         return load(notebook, id, edition, store);

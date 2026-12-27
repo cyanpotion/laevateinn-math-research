@@ -45,6 +45,7 @@ final class AuditJourneyTest {
     private static final String QUOTE = "Every tree is connected";
     static final String FIRST = QUOTE + " by definition [1].";
     static final String SECOND = "A singleton tree has no edges.";
+    static final String ZERO = "At zero edges the two counts are both zero.";
     static final String ORIGIN = "https://example.invalid/trees";
     static final String CITATION = "A. Example. Trees. 2025.";
     private static final String BODY = "# Introduction\n" + FIRST + "\n\n# Boundary case\n" + SECOND
@@ -105,16 +106,18 @@ final class AuditJourneyTest {
     }
 
     private static ObjectNode review(Notebook book, String id, int edition, Path home, Path profile,
-                                     String excerpt) throws IOException {
+                                     String excerpt, boolean verified) throws IOException {
         var review = JSON.createObjectNode().put("basis", "R1").put("excerpt", excerpt)
-                .put("review", "核对树的连通性定义和单顶点情形，未进行本机形式化。")
+                .put("review", verified ? "核对树的连通性定义、双计数恒等式和零值情形，本版已完成本机形式化。"
+                        : "核对树的连通性定义和单顶点情形，未进行本机形式化。")
                 .put("noAdvice", true).put("exhausted", true);
         review.putArray("issues");
         var scores = review.putObject("scores");
         for (String line : ReviewDesk.template(book, id, edition, home, profile).lines().toList()) {
             if (line.startsWith("基础·") || line.startsWith("已验证贡献·")) {
                 scores.putObject(line.substring(0, line.length() - 1)).put("score", 4.5)
-                        .put("at", "首段及边界情形").put("reason", "已对读连通性定义及单顶点论证")
+                        .put("at", verified ? "定理一、二及来源 R1" : "首段及边界情形")
+                        .put("reason", verified ? "对读 R1 的定义和两项已核验的算术陈述" : "已对读连通性定义及单顶点论证")
                         .put("gap", "无").put("confidence", "高");
             }
         }
@@ -122,9 +125,10 @@ final class AuditJourneyTest {
         return review;
     }
 
-    private static ObjectNode respond(String excerpt) {
+    private static ObjectNode respond(String excerpt, boolean verified) {
         var response = JSON.createObjectNode().put("clear", true).put("excerpt", excerpt)
-                .put("impact", "复核了定义及单顶点情形，结论范围一致").putNull("replacement");
+                .put("impact", verified ? "复核双计数和零值边界，两条结论与题面相符" : "复核了定义及单顶点情形，结论范围一致")
+                .putNull("replacement");
         response.putArray("resolutions");
         return response;
     }
@@ -159,9 +163,13 @@ final class AuditJourneyTest {
         return data;
     }
 
-    private static ObjectNode lesson(String input) {
+    private static ObjectNode lesson(String input, boolean verified) {
         var binding = Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
         assertTrue(binding.find());
+        if (verified) return JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", ZERO)
+                .put("judgment", "初稿只写了双计数的一般式。")
+                .put("discovery", "边数为零时仍能直接计算，无需除以边数。")
+                .put("scope", "适用于允许零值的自然数计数问题。").put("nextCheck", "逐项核对零值与一般式。");
         return JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", SECOND)
                 .put("judgment", "起初以为所有树都含至少一条边。")
                 .put("discovery", "单顶点树没有边，必须区分顶点数量。")
@@ -201,17 +209,23 @@ final class AuditJourneyTest {
             String material = message.input();
             assertFalse(material.contains(home.toString()));
             assertFalse(material.contains("local-source.pdf"));
-            if (independent) assertTrue(material.contains(SECOND));
+            boolean verified = !run.skipped().contains(4);
+            String boundary = verified ? ZERO : SECOND;
+            if (independent) assertTrue(material.contains(boundary));
+            if (scheduledStep == 6) {
+                assertTrue(material.contains("冻结稿引文索引"));
+                assertTrue(material.contains("C1 R1 "));
+            }
             String summary = "本轮审稿已完成。";
             ObjectNode data;
             switch (role) {
                 case "5.1.independent", "5.2.independent" -> {
-                    assertTrue(message.instructions().contains("跳过本机形式化"));
-                    data = review(book, id, edition, home, profile, run.used() == 0 ? FIRST : SECOND);
+                    assertTrue(message.instructions().contains(verified ? "同版 Lean 与本机 Comparator 核验记录" : "跳过本机形式化"));
+                    data = review(book, id, edition, home, profile, run.used() == 0 ? FIRST : boundary, verified);
                 }
                 case "5.1.main", "5.2.main" -> {
                     assertTrue(material.contains("核对树的连通性定义"));
-                    data = respond(run.used() == 0 ? SECOND : FIRST);
+                    data = respond(run.used() == 0 ? boundary : FIRST, verified);
                 }
                 case "6.1.main" -> {
                     assertFalse(material.contains(BLIND));
@@ -235,8 +249,8 @@ final class AuditJourneyTest {
                                 {"status":"INCOMPLETE","summary":"经验尚未整理。","quote":"尚未整理","gaps":["缺经验"],"data":{}}
                                 """;
                     }
-                    assertTrue(material.contains("已跳过的步骤 [4]"));
-                    data = lesson(material);
+                    assertTrue(material.contains(verified ? "已跳过的步骤 []" : "已跳过的步骤 [4]"));
+                    data = lesson(material, verified);
                     summary = "本轮经验整理已完成。";
                 }
                 default -> throw new AssertionError(role + "  " + run.gaps());
