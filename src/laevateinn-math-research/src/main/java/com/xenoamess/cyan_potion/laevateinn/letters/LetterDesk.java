@@ -125,8 +125,7 @@ public final class LetterDesk {
             if (body.contains("[Explain why")) gaps.add("期刊适配理由");
             if (body.contains("[Describe any preprints")) gaps.add("预印本和关联稿");
             if (body.contains("[Author to sign")) gaps.add("作者亲签");
-            // Exclude the title in the letter, never every occurrence of a short title such as "AI".
-            String prose = title == null ? body : body.replace("“" + title + "”", "").replace("\"" + title + "\"", "");
+            String prose = LetterScope.withoutQuotedTitle(body, title);
             if (ATTACHMENT.matcher(prose).find()) gaps.add("附件与实际文件");
             if (DECLARATION.matcher(prose).find()) gaps.add("作者声明与本人确认");
             if (NO_AI.matcher(prose).find()) gaps.add("AI 使用否定表述与实际记录");
@@ -194,7 +193,9 @@ public final class LetterDesk {
     }
 
     private static boolean validBody(String body) {
-        return !body.isBlank() && body.codePoints().noneMatch(c ->
+        boolean hasText = body.codePoints().anyMatch(c -> !Character.isWhitespace(c)
+                && !Character.isSpaceChar(c) && Character.getType(c) != Character.FORMAT);
+        return hasText && body.codePoints().noneMatch(c ->
                 Character.getType(c) == Character.SURROGATE
                         || Character.isISOControl(c) && c != '\t' && c != '\r' && c != '\n');
     }

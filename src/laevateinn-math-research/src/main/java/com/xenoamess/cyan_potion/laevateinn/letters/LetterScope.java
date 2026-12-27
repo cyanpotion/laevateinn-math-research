@@ -42,8 +42,14 @@ final class LetterScope {
 
     private record Heading(int line, boolean conditional) {}
 
+    // Exclude the quoted title, never every occurrence of a short title such as "AI".
+    static String withoutQuotedTitle(String body, String title) {
+        return title == null ? body : body.replace("“" + title + "”", "").replace("\"" + title + "\"", "");
+    }
+
     static String report(String manuscript, String letter, String title) {
         if (manuscript == null) return "\n本版没有英文笔记正文，请打开原稿手动比对各句贡献和前提。";
+        letter = withoutQuotedTitle(letter, title);
         var references = new HashSet<String>();
         var labels = RESULT.matcher(letter);
         while (labels.find()) references.add(labels.group(1).toLowerCase(Locale.ROOT) + labels.group(2));
@@ -67,7 +73,6 @@ final class LetterScope {
         for (var lines = letter.lines().iterator(); lines.hasNext();) {
             String text = lines.next();
             row++;
-            if (title != null) text = text.replace("“" + title + "”", "");
             sentences.setText(text);
             int sentence = 0;
             for (int start = sentences.first(), end = sentences.next(); end != BreakIterator.DONE;
