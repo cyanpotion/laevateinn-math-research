@@ -1,0 +1,48 @@
+package com.xenoamess.cyan_potion.laevateinn.codex;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.io.FilterOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/** Drive one isolated ResearchAgent round through the real stdio reader without starting Codex. */
+public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess implements AutoCloseable {
+    private final CountDownLatch requests = new CountDownLatch(3);
+
+    public SyntheticCodexPipe() throws IOException { }
+
+    public CodexAppServer open(Path directory) throws IOException {
+        send(new ObjectMapper().writeValueAsString(Map.of("id", 1, "result", Map.of(
+                "thread", Map.of("id", "T", "ephemeral", true), "model", "chosen",
+                "modelProvider", CodexProcess.PROVIDER, "cwd", directory.toString(),
+                "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n" + """
+                {"id":2,"result":{"turn":{"id":"A"}}}
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"ready"}}
+                """);
+        return new CodexAppServer(new CodexStdio(this), directory);
+    }
+
+    @Override public OutputStream getOutputStream() {
+        return new FilterOutputStream(super.getOutputStream()) {
+            @Override public void write(int value) throws IOException {
+                super.write(value);
+                if (value == '\n') requests.countDown();
+            }
+        };
+    }
+
+    /** The first two messages open the thread and turn. Hold the third reply until the test releases it. */
+    public JsonNode pendingControl() throws IOException, InterruptedException {
+        if (!requests.await(10, TimeUnit.SECONDS)) throw new AssertionError("Missing turn control request");
+        return sent(2);
+    }
+
+    @Override public void send(String frames) throws IOException { super.send(frames); }
+    @Override public void close() { destroy(); }
+}
