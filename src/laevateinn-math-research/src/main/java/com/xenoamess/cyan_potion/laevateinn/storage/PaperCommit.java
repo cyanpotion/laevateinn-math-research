@@ -72,6 +72,38 @@ final class PaperCommit {
         require(tip.equals(head()));
     }
 
+    /** The desk writes linear history. Once a workflow appears it must never disappear. */
+    void history(String path, byte[] expected, PaperStore.WorkflowHistory check) throws IOException {
+        // Bound a one-time migration check separately from the much smaller tip-only checks.
+        remaining = 512 << 20;
+        String revision = tip;
+        String previousBlob = null;
+        boolean beforeOpening = false;
+        for (int depth = 0; depth < 8192; depth++) {
+            String[] lines = new String(object(revision, "commit"), UTF_8).split("\n", 4);
+            require(lines.length == 4 && lines[0].matches("tree [0-9a-f]{40}"));
+            String checkpoint = blob(lines[0].substring(5), path);
+            if (checkpoint == null) {
+                require(depth != 0 || expected == null);
+                beforeOpening = true;
+            } else if (beforeOpening || !checkpoint.equals(previousBlob)) {
+                require(!beforeOpening);
+                byte[] bytes = object(checkpoint, "blob");
+                if (depth == 0) require(Arrays.equals(expected, bytes));
+                else check.earlier(bytes);
+                previousBlob = checkpoint;
+            }
+            if (lines[1].startsWith("author ")) {
+                require(beforeOpening); // The original workspace commit predates the workflow.
+                return;
+            }
+            require(lines[1].matches("parent [0-9a-f]{40}") && lines[2].startsWith("author "));
+            revision = lines[1].substring(7);
+            if (trees.size() > 64) trees.clear();
+        }
+        throw new IOException("本篇提交过多，无法完整核对执行通道。");
+    }
+
     private static MessageDigest hash(String algorithm) {
         try {
             return MessageDigest.getInstance(algorithm);
@@ -86,8 +118,12 @@ final class PaperCommit {
 
     private byte[] object(String id, String type) throws IOException {
         Path file = objectPath(id);
-        int max = Math.min(remaining, type.equals("commit") ? 16384 : 2 << 20);
-        var data = RecoveryFiles.read(file, max + 4096);
+        int max = Math.min(remaining, switch (type) {
+            case "commit" -> 16384;
+            case "blob" -> (64 << 20) + 64;
+            default -> 2 << 20;
+        });
+        var data = RecoveryFiles.read(file, max + (type.equals("blob") ? 65536 : 4096));
         try (var input = new InflaterInputStream(new ByteArrayInputStream(data))) {
             byte[] raw = input.readNBytes(max + 1);
             require(raw.length <= max && HEX.formatHex(hash("SHA-1").digest(raw)).equals(id));

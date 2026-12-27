@@ -1,9 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn.notebook;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
@@ -32,6 +34,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -60,9 +63,13 @@ public final class Notebook {
     private final TopicPool topics;
     private final RuleLoader rules;
     private final LinkedHashMap<String, String> verifiedTitles = new LinkedHashMap<>();
+    private final ConcurrentHashMap<String, Harness> verifiedHarnesses = new ConcurrentHashMap<>();
 
     /** Notes remain on the desk until the actual workflow shelves the paper. */
     public enum Kind { NOTES, IMPORTED, COMPLETED }
+
+    /** Execution channel fixed for the lifetime of one research paper. */
+    public enum Harness { DIRECT, CODEX }
 
     /** Original plain text of one manual edition, separate from the topic's display title. */
     public record Draft(String title, String body) {
@@ -81,14 +88,19 @@ public final class Notebook {
         @Override public String toString() { return "LocalTopic[incomplete=" + incomplete + "]"; }
     }
 
-    private record State(String id, boolean imported, Card origin, ResearchRun run) {
+    private record State(String id, boolean imported, Card origin, ResearchRun run,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) Harness harness) {
         private State {
-            if (imported ? origin != null || run != null
+            if (imported ? origin != null || run != null || harness != null
                     : origin == null || origin.id() == null || origin.id().isBlank()
                     || origin.paperId() == null || origin.started() || !paperId(origin).equals(id)
                     || run == null || !run.id().equals(id) || !paperPhase(run)) {
                 throw new IllegalArgumentException("开题记录与研究任务不符");
             }
+        }
+
+        State withRun(ResearchRun next) {
+            return new State(id, imported, origin, next, harness);
         }
 
         // A phase field alone must never turn a restored notebook into an immutable shelf item.
@@ -148,6 +160,11 @@ public final class Notebook {
         return collection;
     }
 
+    /** An unstarted queue entry has neither a matching paper nor an occupied destination. */
+    public boolean exists(String id) throws IOException {
+        return store.exists(id);
+    }
+
     /** Profile-local cards and draw batches. */
     public TopicPool topics() {
         return topics;
@@ -205,7 +222,7 @@ public final class Notebook {
 
     /** The group limit belongs to the first saved run, even if linking the card was interrupted. */
     public synchronized Paper start(String cardId, String leanVersion, int limit) throws IOException {
-        return startManual(cardId, null, leanVersion, limit);
+        return startManual(cardId, null, leanVersion, limit, Harness.CODEX);
     }
 
     /** The player must see the updated card before it can authorize a new paper. */
@@ -218,18 +235,26 @@ public final class Notebook {
 
     /** Open the card as reviewed on screen, or return to the same paper if already linked. */
     public synchronized Paper startReviewed(Card expected, String leanVersion, int limit) throws IOException {
-        if (expected == null || expected.id() == null || expected.paperId() == null) throw new TopicChanged();
-        return startManual(expected.id(), expected, leanVersion, limit);
+        return startReviewed(expected, leanVersion, limit, Harness.CODEX);
     }
 
-    private Paper startManual(String cardId, Card expected, String leanVersion, int limit) throws IOException {
+    /** The selected channel applies only when writing the paper's first checkpoint. */
+    public synchronized Paper startReviewed(Card expected, String leanVersion, int limit, Harness harness)
+            throws IOException {
+        if (expected == null || expected.id() == null || expected.paperId() == null) throw new TopicChanged();
+        return startManual(expected.id(), expected, leanVersion, limit, harness);
+    }
+
+    private Paper startManual(String cardId, Card expected, String leanVersion, int limit, Harness harness)
+            throws IOException {
+        Objects.requireNonNull(harness);
         if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
         Card card = openingCard(cardId, expected);
-        if (card.started()) return openCard(card, leanVersion, limit, false);
+        if (card.started()) return openCard(card, leanVersion, limit, false, harness);
         return withOpeningLock(() -> {
             Card locked = openingCard(cardId, expected);
             try {
-                return openCard(locked, leanVersion, limit, false);
+                return openCard(locked, leanVersion, limit, false, harness);
             } catch (IOException failure) {
                 // A draw can still update the pool during the archive scan. openAndLink checks
                 // under the pool lock. Distinguish that rejection from a storage failure.
@@ -261,9 +286,16 @@ public final class Notebook {
 
     /** The queue grants permission to create this exact new paper once, never to resume one. */
     public synchronized Paper startQueued(Card expected, String leanVersion, int limit) throws IOException {
+        return startQueued(expected, leanVersion, limit, Harness.CODEX);
+    }
+
+    /** Start the authorized queued card with its selected execution channel. */
+    public synchronized Paper startQueued(Card expected, String leanVersion, int limit, Harness harness)
+            throws IOException {
+        Objects.requireNonNull(harness);
         if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
         unopenedId(expected);
-        return withOpeningLock(() -> openCard(expected, leanVersion, limit, true));
+        return withOpeningLock(() -> openCard(expected, leanVersion, limit, true, harness));
     }
 
     private <T> T withOpeningLock(EditionWrite<T> opening) throws IOException {
@@ -296,26 +328,29 @@ public final class Notebook {
         return card;
     }
 
-    private Paper openCard(Card card, String leanVersion, int limit, boolean newOnly) throws IOException {
+    private Paper openCard(Card card, String leanVersion, int limit, boolean newOnly, Harness harness)
+            throws IOException {
         String id = paperId(card);
         var choice = card.started() || leanVersion == null || leanVersion.isBlank()
                 ? LeanToolchains.latest() : LeanToolchains.choose(leanVersion);
-        if (card.started()) return initialize(card, id, choice, limit, false);
+        if (card.started()) return initialize(card, id, choice, limit, false, harness);
         checkDuplicate(id, card, newOnly);
         // Lock order is collection, then pool, then paper. Recheck the exact card after the
         // potentially long archive scan and prevent reappraisal until the link is durable.
-        return topics.openAndLink(card, id, () -> initialize(card, id, choice, limit, newOnly));
+        return topics.openAndLink(card, id, () -> initialize(card, id, choice, limit, newOnly, harness));
     }
 
-    private Paper initialize(Card card, String id, LeanToolchains.Selection choice, int limit, boolean newOnly)
-            throws IOException {
+    private Paper initialize(Card card, String id, LeanToolchains.Selection choice, int limit, boolean newOnly,
+                             Harness harness) throws IOException {
         Paper paper = card.started() ? store.open(id)
                 : newOnly ? store.createNew(id, card.title()) : store.create(id, card.title());
-        var prior = state(id);
+        var expected = store.readEvidence(id, STATE);
+        var prior = decode(id, expected);
         if (prior.isPresent()) {
             if (newOnly || prior.get().imported() || !card.id().equals(prior.get().origin().id())) {
                 throw new IOException("论文已关联其他来源");
             }
+            verifyHarness(id, expected, prior.get());
         } else {
             if (card.started() || !paper.versions().isEmpty() || !paper.title().equals(card.title())) {
                 throw new IOException("缺少开题记录，请先核对现有论文");
@@ -323,10 +358,11 @@ public final class Notebook {
             var offline = LeanToolchains.offline();
             if (LeanToolchains.readLock(paper.directory()).isEmpty()
                     && LeanToolchains.resolve(choice, offline).isPresent()) {
-                // An interrupted manual opening may already have pinned this card.
+                // Reject a deleted workflow before even writing a new Lean pin on recovery.
+                checkHistory(id, Optional.empty(), null);
                 LeanToolchains.pinPending(store, id, choice, offline);
             }
-            write(new State(id, false, card, ResearchRun.start(id, 1, limit)), Optional.empty());
+            writeBinding(new State(id, false, card, ResearchRun.start(id, 1, limit), harness), Optional.empty());
         }
         return paper;
     }
@@ -420,6 +456,78 @@ public final class Notebook {
         return state(paperId).map(State::run);
     }
 
+    /** Read without binding older papers or imported documents to the current preference. */
+    public Optional<Harness> harness(String id) throws IOException {
+        var expected = store.readEvidence(id, STATE);
+        var current = decode(id, expected).orElseThrow(() -> new IOException("缺少开题记录"));
+        if (current.imported()) return Optional.empty();
+        verifyHarness(id, expected, current);
+        return Optional.ofNullable(current.harness());
+    }
+
+    private void verifyHarness(String id, Optional<byte[]> expected, State current) throws IOException {
+        // Re-read the active checkpoint for consent checks, but verify its immutable choice
+        // against history only on first use. A deletion or change revokes the cached choice.
+        var known = verifiedHarnesses.get(id);
+        if (known == null) {
+            checkHistory(id, expected, current.harness());
+            if (current.harness() != null) known = verifiedHarnesses.putIfAbsent(id, current.harness());
+        }
+        if (known != null && known != current.harness()) throw changedHarness();
+    }
+
+    /** Bind a pre-channel checkpoint once. Concurrent windows use the first committed choice. */
+    public synchronized Harness bindHarness(String id, Harness preferred) throws IOException {
+        Objects.requireNonNull(preferred);
+        var before = store.readEvidence(id, STATE);
+        var prior = decode(id, before);
+        if (prior.map(State::harness).isPresent()) {
+            verifyHarness(id, before, prior.get());
+            return prior.get().harness();
+        }
+        return withOpeningLock(() -> {
+            // Serialize competing bindings across processes. Compare the original bytes under
+            // the paper writer lock as well, since a concurrent saveRun can advance the run.
+            var expected = store.readEvidence(id, STATE);
+            var current = decode(id, expected);
+            if (current.map(State::harness).isPresent()) {
+                verifyHarness(id, expected, current.get());
+                return current.get().harness();
+            }
+            State state = editable(current);
+            writeBinding(new State(id, false, state.origin(), state.run(), preferred), expected);
+            return preferred;
+        });
+    }
+
+    private static IOException changedHarness() {
+        return new IOException("本篇执行通道与开题历史不符，请核对本地存档。");
+    }
+
+    private void checkHistory(String id, Optional<byte[]> expected, Harness harness) throws IOException {
+        store.checkWorkflowHistory(id, expected, new PaperStore.WorkflowHistory() {
+            private Harness newer = harness;
+
+            @Override public void earlier(byte[] checkpoint) throws IOException {
+                var prior = decode(id, Optional.of(checkpoint)).orElseThrow();
+                if (prior.imported() || prior.harness() != null && prior.harness() != newer) throw changedHarness();
+                newer = prior.harness();
+            }
+        });
+    }
+
+    private void writeBinding(State state, Optional<byte[]> expected) throws IOException {
+        store.saveEvidenceIf(state.id(), STATE, expected,
+                JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(state), () -> {
+                    if (verifiedHarnesses.containsKey(state.id())) throw changedHarness();
+                    // Neither an empty working directory nor a missing JSON field proves
+                    // this is an interrupted opening or an old, never-bound checkpoint.
+                    checkHistory(state.id(), expected, null);
+                    return true;
+                });
+        verifiedHarnesses.put(state.id(), state.harness());
+    }
+
     /** Only a mistaken initial selection can be corrected without staging and replaying a proof project. */
     public boolean unusedLeanPin(Paper paper, ResearchRun progress, String oldPin) throws IOException {
         if (!paper.id().equals(progress.id()) || progress.step() > 4 || progress.pending() != null
@@ -456,6 +564,7 @@ public final class Notebook {
         // Compare the exact bytes under PaperStore's writer lock, including edits from other processes.
         var expected = store.readEvidence(paperId, STATE);
         State state = editable(decode(paperId, expected));
+        verifyHarness(paperId, expected, state);
         var previous = state.run();
         if (previous.equals(next)) {
             return previous;
@@ -465,7 +574,7 @@ public final class Notebook {
                 || next.history().size() <= size || !next.history().subList(0, size).equals(previous.history())) {
             throw new IOException("研究任务不符或记录已更新，请重新读取");
         }
-        var updated = new State(paperId, false, state.origin(), next);
+        var updated = state.withRun(next);
         // The transition from the reference audit enters step 7 with a step 6 PASS.
         // Only a successful lesson report (including one held for resume) belongs to the final edition.
         boolean lessonsPassed = next.step() == 7 && !next.history().isEmpty()
@@ -494,7 +603,7 @@ public final class Notebook {
                     return next;
                 } catch (StaleAudit changed) {
                     var deferred = next.deferForAudit();
-                    write(new State(paperId, false, state.origin(), deferred), expected);
+                    write(state.withRun(deferred), expected);
                     return deferred;
                 }
             });
@@ -727,7 +836,7 @@ public final class Notebook {
     }
 
     private static byte[] importedState(String id) throws IOException {
-        return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(new State(id, true, null, null));
+        return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(new State(id, true, null, null, null));
     }
 
     /** Validate once, then archive those exact bytes in a separate read-only paper. */
@@ -736,7 +845,7 @@ public final class Notebook {
         String title = file.getFileName().toString().replaceFirst("(?i)\\.pdf$", "");
         String id = UUID.randomUUID().toString();
         store.create(id, title.isBlank() ? "PDF" : title);
-        write(new State(id, true, null, null), Optional.empty());
+        write(new State(id, true, null, null, null), Optional.empty());
         return store.saveDraft(id, PDF_IMPORT_SOURCE, bytes);
     }
 
@@ -766,11 +875,15 @@ public final class Notebook {
         if (bytes.isEmpty()) {
             return Optional.empty();
         }
-        // Preserve the original strict schema. Only this newer metadata field may be absent
-        // in a pre-attribution checkpoint, in which case none of the gaps are trusted.
+        // Preserve the strict schema. Only absence denotes a pre-channel checkpoint or import.
         var tree = JSON.readTree(bytes.get());
+        if (tree instanceof ObjectNode root) {
+            if (!root.has("harness")) root.putNull("harness");
+            else if (root.get("harness").isNull()) throw new IOException("开题记录中的执行通道无效。");
+        }
+        // Pre-attribution reports have no trusted local gaps.
         for (var event : tree.path("run").path("history")) {
-            if (event.path("report") instanceof com.fasterxml.jackson.databind.node.ObjectNode report
+            if (event.path("report") instanceof ObjectNode report
                     && !report.has("localGapCount")) {
                 report.put("localGapCount", 0);
             }

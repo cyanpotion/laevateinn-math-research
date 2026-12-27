@@ -344,6 +344,13 @@ public final class PaperStore {
         return find(id).orElseThrow(() -> new IOException("找不到可读取的论文 " + id));
     }
 
+    /** A renamed copy or an unreadable default destination still precludes a new opening. */
+    public boolean exists(String id) throws IOException {
+        validateId(id);
+        return !Files.notExists(collection.resolve("paper-" + id), LinkOption.NOFOLLOW_LINKS)
+                || find(id).isPresent();
+    }
+
     private Optional<Paper> find(String id) throws IOException {
         validateId(id);
         var matches = scan(id, 2, PaperStore::describe);
@@ -668,6 +675,20 @@ public final class PaperStore {
     @FunctionalInterface
     public interface EvidenceCondition {
         boolean current() throws IOException;
+    }
+
+    @FunctionalInterface
+    public interface WorkflowHistory {
+        void earlier(byte[] checkpoint) throws IOException;
+    }
+
+    /** Verify the tip and visit each previous distinct workflow, newest first, without invoking Git. */
+    public void checkWorkflowHistory(String id, Optional<byte[]> expected, WorkflowHistory check) throws IOException {
+        var root = open(id).directory();
+        var commit = new PaperCommit(root, null);
+        commit.after(METADATA, null);
+        commit.history(WORKFLOW, expected.orElse(null), check);
+        commit.finish();
     }
 
     /** Evaluate related read-only preconditions under the same writer lock as the byte comparison. */
