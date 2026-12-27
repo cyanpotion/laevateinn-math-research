@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -7,6 +8,7 @@ import com.sun.management.OperatingSystemMXBean;
 import java.awt.Color;
 import java.lang.management.ManagementFactory;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
@@ -18,6 +20,7 @@ final class StudioResources {
     private static final Color GOLD = new Color(0x975f1c);
     private static final Color MUTED = new Color(0x52665c);
     private static final Color RULE = new Color(0xd0bd95);
+    private static final String PAUSED = "ChatGPT  ·  收到用量限制，已暂停";
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT);
 
     private StudioResources() { }
@@ -88,8 +91,13 @@ final class StudioResources {
     }
 
     static String subscription(boolean signedIn, boolean enabled, boolean limited) {
-        String access = enabled ? "已授权" : signedIn ? "已登录，未授权" : "未登录";
-        return "ChatGPT  ·  " + access + (limited ? "  ·  已达上限，已暂停" : "  ·  剩余比例未知");
+        if (limited) return PAUSED;
+        return "ChatGPT  ·  " + (enabled ? "已授权 · 在「管理用量」查看" : signedIn ? "已登录，未授权" : "未登录");
+    }
+
+    static String subscription(Profile selected, Instant now) {
+        if (selected.usageLimited()) return PAUSED;
+        return "ChatGPT  ·  " + StudioAccounts.state(selected, now);
     }
 
     static String runtime(boolean present, boolean windows) {
@@ -129,9 +137,13 @@ final class StudioResources {
         c.lines("系统内存（空闲 / 总量）    " + Vitals.systemMemory(), 83, 331, 740, 17, 1, MUTED);
 
         var ai = s.advisor;
-        boolean limited = ai.usageLimited();
+        var selected = ai.selectedAccount().flatMap(owner -> ai.profiles().stream()
+                .filter(p -> p.selected() && p.id().equals(owner)).findFirst());
+        String usage = selected.map(p -> subscription(p, Instant.now()))
+                .orElseGet(() -> subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited()));
         c.title("研究室任务", 81, 367, 24, INK);
-        c.lines(subscription(ai.signedIn(), ai.planEnabled(), limited), 405, 365, 424, 17, 1, limited ? GOLD : MUTED);
+        c.lines(usage, 224, 365, 477, 17, 1, selected.filter(Profile::usageLimited).isPresent() ? GOLD : MUTED);
+        if (selected.isPresent()) c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);
         c.lines(runtime(s.codex.installed(), java.io.File.separatorChar == '\\'), 83, 397, 740, 17, 1, MUTED);
         row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());
         row(c, 464, s.canSteer() ? "可插话" : "当前操作", s.progress.isBlank() ? "暂无前台操作" : s.progress);

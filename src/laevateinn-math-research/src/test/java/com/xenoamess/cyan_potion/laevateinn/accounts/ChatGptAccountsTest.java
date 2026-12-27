@@ -444,7 +444,7 @@ class ChatGptAccountsTest {
         reopened.select(owner);
         var stopped = reopened.profiles().getFirst();
         assertEquals(received, stopped.usageStoppedAt().orElseThrow());
-        assertTrue(stopped.usageHint().contains("重置时间未知"));
+        assertTrue(stopped.usageHint().contains("管理用量"));
         assertThrows(IOException.class, () -> reopened.accessToken(owner));
         reopened.resumeAfterUsageCheck(owner);
         assertTrue(reopened.profiles().getFirst().usageStoppedAt().isEmpty());

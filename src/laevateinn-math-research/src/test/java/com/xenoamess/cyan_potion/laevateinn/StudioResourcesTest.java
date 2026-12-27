@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -8,7 +10,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.Rectangle;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -57,13 +62,60 @@ final class StudioResourcesTest {
         assertEquals("00:00:06", refreshed.uptime());
     }
 
-    @Test void subscriptionUnknownDoesNotHideAnExplicitUsageStop() {
+    @Test void subscriptionReadingsExpireAndNeverHideAnExplicitUsageStop() {
         assertTrue(StudioResources.subscription(false, false, false).contains("未登录"));
         assertTrue(StudioResources.subscription(true, false, false).contains("未授权"));
-        assertTrue(StudioResources.subscription(true, true, false).contains("剩余比例未知"));
+        assertTrue(StudioResources.subscription(true, true, false).contains("管理用量"));
         String limited = StudioResources.subscription(true, true, true);
-        assertTrue(limited.contains("已达上限，已暂停"));
+        assertTrue(limited.contains("用量限制，已暂停"));
         assertFalse(limited.contains("%"));
+        var now = Instant.now();
+        var live = StudioAccountsTest.metered(now, false);
+        assertTrue(StudioResources.subscription(live, now).contains("Codex 5小时余约63%"));
+        assertTrue(StudioResources.subscription(live, now.plusSeconds(3600)).contains("管理用量"));
+        assertEquals(limited, StudioResources.subscription(StudioAccountsTest.metered(now, true), now));
+    }
+
+    @Test void selectedRegistrationHasANativeDetailsButtonOnBothPages() throws Exception {
+        var profile = home.resolve("profile");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            try (exchange) {
+                var data = """
+                        {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
+                        "supported_reasoning_levels":["xhigh"]}]}
+                        """.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("x-codex-primary-used-percent", "100");
+                exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
+                exchange.getResponseHeaders().set("x-codex-primary-reset-at",
+                        Long.toString(Instant.now().plusSeconds(3600).getEpochSecond()));
+                exchange.sendResponseHeaders(200, data.length);
+                exchange.getResponseBody().write(data);
+            }
+        });
+        server.start();
+        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+             var room = new ResearchSession(home, profile, false, advisor)) {
+            advisor.login();
+            var profileRow = advisor.profiles().getFirst();
+            assertTrue(StudioResources.subscription(profileRow, Instant.now()).contains("Codex 5小时余约0%"));
+            assertFalse(advisor.usageLimited(), "A window measurement alone cannot pause this registration");
+            paint(room);
+            for (var route : List.of(List.of("settings", "accounts"), List.of("more", "resources"))) {
+                for (String id : route) room.execute("press", AutomationBridge.JSON.createObjectNode().put("id", id));
+                var button = room.state().path("controls").valueStream()
+                        .filter(c -> c.path("id").asText().equals("account_limits")).findFirst().orElseThrow();
+                assertFalse(room.state().toString().contains("0%"));
+                assertTrue(button.path("nativeOnly").asBoolean());
+                var at = AutomationBridge.JSON.createObjectNode()
+                        .put("x", button.get("x").asInt()).put("y", button.get("y").asInt());
+                assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
+                assertThrows(IllegalArgumentException.class,
+                        () -> room.execute("press", AutomationBridge.JSON.createObjectNode().put("id", "account_limits")));
+            }
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test void codexPresenceDoesNotClaimThatTheRequiredVersionWasVerified() {
@@ -199,7 +251,11 @@ final class StudioResourcesTest {
         var schedule = canvas.find("schedule");
         assertEquals(session.progress.isEmpty(), schedule != null);
         if (schedule != null) assertTrue(schedule.nativeOnly());
-        assertEquals(1 + (session.run == null ? 0 : 1) + (schedule == null ? 0 : 3), canvas.controls.size());
+        var details = canvas.find("account_limits");
+        assertEquals(session.advisor.selectedAccount().isPresent(), details != null);
+        if (details != null) assertTrue(details.nativeOnly());
+        assertEquals(1 + (session.run == null ? 0 : 1) + (schedule == null ? 0 : 3)
+                + (details == null ? 0 : 1), canvas.controls.size());
         if (schedule != null) {
             assertTrue(canvas.find("budget_settings").nativeOnly());
             assertTrue(canvas.find("budget_history").nativeOnly());

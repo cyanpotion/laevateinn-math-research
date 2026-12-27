@@ -8,6 +8,7 @@ import java.awt.Color;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.text.Normalizer;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
@@ -48,9 +49,13 @@ final class StudioAccounts {
         int pages = pageCount(count);
         page = Math.clamp(page, 0, pages - 1);
         int start = page * PAGE_SIZE;
+        Instant now = Instant.now();
         c.title("ChatGPT 账号", 79, 159, 34, INK);
-        c.button("account_usage", "管理用量", 572, 123, 128, 44, false, true);
-        c.button("account_add", "添加账号", 713, 123, 131, 44, true, true);
+        if (accounts.stream().anyMatch(Profile::selected)) {
+            c.button("account_limits", "用量详情", 520, 123, 102, 44, false, true);
+        }
+        c.button("account_usage", "管理用量", 631, 123, 102, 44, false, true);
+        c.button("account_add", "添加账号", 742, 123, 102, 44, true, true);
         c.text(priorityHint(accounts), 81, 195, 17, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 207, RIGHT, 207);
@@ -69,12 +74,12 @@ final class StudioAccounts {
             String name = names.get(index);
             boolean duplicate = occurrences.get(display(name).toLowerCase(Locale.ROOT)) > 1;
             ambiguous |= duplicate || name.isEmpty();
-            entry(c, accounts.get(index), index, TOP + row * STEP, count, name, duplicate);
+            entry(c, accounts.get(index), index, TOP + row * STEP, count, name, duplicate, now);
         }
 
         boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
-        c.text(paused ? "上限可能只针对本应用。剩余比例和重置时间未知。"
-                : "获准的请求会使用 ChatGPT 方案或额度。", 81, 633, 16, INK);
+        c.text(paused ? "已收到用量限制，相关账号已暂停。上限可能只针对本应用。"
+                : "Codex 读数仅供参考。请在「管理用量」核对 ChatGPT 方案用量。", 81, 633, 16, INK);
         c.text(paused ? "先查「管理用量」，确认可用后选原账号点「核对后恢复」。"
                 : "到限后暂停此账号，请在「管理用量」核对后手动恢复。", 81, 655, 15, MUTED);
         String signIn = "重启后需用浏览器重新登录。";
@@ -132,12 +137,12 @@ final class StudioAccounts {
             Profile profile = accounts.get(i);
             if (!profile.selected()) continue;
             String page = accounts.size() > PAGE_SIZE ? " · 第 " + (i / PAGE_SIZE + 1) + " 页" : "";
-            String status = profile.usageLimited() ? " · 用量暂停" : "";
-            c.text("选中第 " + (i + 1) + " 位" + page + status, 311, 139, 15,
+            String status = profile.usageLimited() ? "暂停 · " : "";
+            c.lines(status + "选中第 " + (i + 1) + " 位" + page, 301, 139, 211, 15, 1,
                     profile.usageLimited() ? ALERT : MUTED);
             String label = display(names.get(i));
-            c.text(label, 311, 164, 18, INK);
-            if (occurrences.get(label.toLowerCase(Locale.ROOT)) > 1) c.text("同名", 480, 164, 15, ALERT);
+            c.text(label, 301, 164, 18, INK);
+            if (occurrences.get(label.toLowerCase(Locale.ROOT)) > 1) c.text("同名", 472, 164, 15, ALERT);
             return;
         }
         c.text("尚未选用账号", 376, 152, 17, INK);
@@ -163,6 +168,10 @@ final class StudioAccounts {
     }
 
     static String state(Profile profile) {
+        return state(profile, Instant.now());
+    }
+
+    static String state(Profile profile, Instant now) {
         boolean limited = profile.usageLimited();
         if (profile.identity().isEmpty()) {
             if (profile.lastVerifiedAt().isPresent()) {
@@ -171,20 +180,20 @@ final class StudioAccounts {
             return limited ? "未登录 · 用量暂停" : "未登录 · 请用浏览器登录";
         }
         if (!profile.identity().get().planEnabled()) return limited ? "待授权 · 用量暂停" : "已登录 · 请授权方案";
-        if (!limited) return "方案已授权 · 剩余比例未知";
-        return profile.selected() ? "用量暂停 · 核对用量后恢复" : "用量暂停 · 选用后仍需核对";
+        if (limited) return profile.selected() ? "用量暂停 · 核对用量后恢复" : "用量暂停 · 选用后仍需核对";
+        return profile.windows().flatMap(w -> w.summary(now)).orElse("已授权 · 在「管理用量」查看");
     }
 
     static String timestamp(Profile profile) {
         if (profile.usageLimited()) {
-            return profile.usageStoppedAt().map(t -> "本机暂停  " + STAMP.format(t)).orElse("本机暂停时间未知");
+            return profile.usageStoppedAt().map(t -> "本机暂停  " + STAMP.format(t)).orElse("未记录暂停时间");
         }
         return profile.lastVerifiedAt().map(t -> "上次验证  " + STAMP.format(t))
-                .orElse(profile.identity().isPresent() ? "验证时间未知" : "尚未验证");
+                .orElse(profile.identity().isPresent() ? "未记录验证时间" : "尚未验证");
     }
 
     private static void entry(StudioCanvas c, Profile profile, int index, int y, int count, String alias,
-                              boolean duplicate) {
+                              boolean duplicate, Instant now) {
         Graphics2D g = c.g;
         boolean active = profile.selected();
         boolean signedIn = profile.identity().isPresent();
@@ -205,7 +214,7 @@ final class StudioAccounts {
         c.text(display(alias), 147, y + 27, 20, INK);
         if (duplicate) c.text(active ? "选中·同名" : "同名", 312, y + 26, 15, ALERT);
         else if (active) c.text("已选中", 319, y + 26, 15, INK);
-        c.text(state(profile), 147, y + 52, 15, limited ? ALERT : INK);
+        c.lines(state(profile, now), 147, y + 52, 236, 15, 1, limited ? ALERT : INK);
         c.text(timestamp(profile), 147, y + 75, 14, MUTED);
 
         int top = y + 26;

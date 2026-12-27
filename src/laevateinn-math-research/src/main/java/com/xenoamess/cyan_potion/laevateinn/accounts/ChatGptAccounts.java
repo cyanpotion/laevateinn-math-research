@@ -44,7 +44,7 @@ public final class ChatGptAccounts {
 
         /** Only a service-supplied meter can label a window. Usage stops remain authoritative. */
         public String usageHint() {
-            if (usageLimited) return "收到用量限制，已暂停。重置时间未知，请在「管理用量」核对后恢复。";
+            if (usageLimited) return "收到用量限制，已暂停。请在「管理用量」核对后恢复。";
             return windows.flatMap(meter -> meter.summary(Instant.now())).orElse("请在「管理用量」查看额度");
         }
 

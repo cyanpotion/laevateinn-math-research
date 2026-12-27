@@ -1,17 +1,20 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import org.junit.jupiter.api.Test;
 
 import java.awt.Color;
 import java.awt.Rectangle;
 import java.io.IOException;
+import java.net.http.HttpHeaders;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -52,7 +55,7 @@ class StudioAccountsTest {
         assertFalse(controls.contains("account_login_2"));
         assertFalse(controls.contains("account_next"));
         var active = paint(canvas, List.of(profile("当前", AUTHORIZED, true, false)), 0);
-        assertEquals(Set.of("account_add", "account_usage", "account_logout_0", "account_rename_0"), active);
+        assertEquals(Set.of("account_add", "account_usage", "account_limits", "account_logout_0", "account_rename_0"), active);
     }
 
     @Test
@@ -62,6 +65,7 @@ class StudioAccountsTest {
         assertEquals(3, StudioAccounts.pageCount(rows.size()));
         var first = paint(canvas, rows, Integer.MIN_VALUE);
         assertTrue(first.contains("account_next"));
+        assertFalse(first.contains("account_limits"));
         assertFalse(first.contains("account_previous"));
         var middle = paint(canvas, rows, 1);
         assertTrue(middle.containsAll(List.of("account_previous", "account_next", "account_up_4", "account_down_7")));
@@ -110,7 +114,9 @@ class StudioAccountsTest {
         var hidden = header(canvas, rows);
         rows.set(4, profile("private@example.test", AUTHORIZED, true, false));
         assertArrayEquals(hidden, header(canvas, rows));
-        assertFalse(paint(canvas, rows, 0).contains("account_logout_4"));
+        var controls = paint(canvas, rows, 0);
+        assertFalse(controls.contains("account_logout_4"));
+        assertTrue(controls.contains("account_limits"));
     }
 
     private static int[] header(StudioCanvas canvas, List<Profile> rows) {
@@ -195,7 +201,7 @@ class StudioAccountsTest {
         assertTrue(paint(canvas, List.of(known), 0).contains("account_resume_0"));
 
         var legacy = new Profile(known.id(), known.alias(), known.identity(), known.lastVerifiedAt(), true, true);
-        assertEquals("本机暂停时间未知", StudioAccounts.timestamp(legacy));
+        assertEquals("未记录暂停时间", StudioAccounts.timestamp(legacy));
         assertFalse(Arrays.equals(pixels(canvas, known), pixels(canvas, legacy)));
         var available = new Profile(known.id(), known.alias(), known.identity(), known.lastVerifiedAt(), true, false);
         assertTrue(StudioAccounts.timestamp(available).startsWith("上次验证  2026-07-"));
@@ -233,15 +239,51 @@ class StudioAccountsTest {
     }
 
     @Test
-    void unknownUsageAndExplicitLimitHaveDifferentNextActions() {
+    void missingReadingAndExplicitLimitHaveDifferentNextActions() {
         var enabled = profile("实验室", AUTHORIZED, false, false);
-        assertTrue(StudioAccounts.state(enabled).contains("剩余比例未知"));
+        assertTrue(StudioAccounts.state(enabled).contains("管理用量"));
         assertFalse(StudioAccounts.state(enabled).contains("%"));
         assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, true, true)).contains("恢复"));
         assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, false, true)).contains("选用"));
         assertTrue(StudioAccounts.state(profile("实验室", null, false, true)).contains("暂停"));
         assertTrue(StudioAccounts.state(profile("实验室", null, false, false)).contains("浏览器"));
         assertTrue(StudioAccounts.state(profile("实验室", new Account("x", false), false, false)).contains("授权"));
+    }
+
+    static Profile metered(Instant now, boolean limited) {
+        var headers = HttpHeaders.of(Map.of(
+                "x-codex-primary-used-percent", List.of("37"),
+                "x-codex-primary-window-minutes", List.of("300"),
+                "x-codex-primary-reset-at", List.of(Long.toString(now.plusSeconds(3600).getEpochSecond()))),
+                (name, value) -> true);
+        return new Profile(UUID.randomUUID(), "实验室", Optional.of(AUTHORIZED), Optional.of(Instant.EPOCH),
+                true, limited, Optional.empty(), UsageWindows.fromHeaders(headers, now));
+    }
+
+    @Test
+    void onlyFreshReadingsAppearAndAStopCannotBeOverruledByAPercentage() throws IOException {
+        var now = Instant.now();
+        var live = metered(now, false);
+        assertEquals("Codex 5小时余约63%", StudioAccounts.state(live, now));
+        assertTrue(StudioAccounts.state(live, now.plusSeconds(3600)).contains("管理用量"));
+        assertFalse(StudioAccounts.state(live, now.minusSeconds(1)).contains("%"));
+        var stopped = metered(now, true);
+        assertTrue(StudioAccounts.state(stopped, now).contains("暂停"));
+        assertFalse(StudioAccounts.state(stopped, now).contains("%"));
+        var signedOut = new Profile(live.id(), live.alias(), Optional.empty(), live.lastVerifiedAt(),
+                false, false, Optional.empty(), live.windows());
+        assertFalse(StudioAccounts.state(signedOut, now).contains("%"));
+
+        var canvas = new StudioCanvas();
+        var plain = profile("实验室", AUTHORIZED, true, false);
+        paint(canvas, List.of(plain), 0);
+        int[] initial = canvas.frame.getRGB(147, 251, 237, 28, null, 0, 237);
+        int[] buttons = canvas.frame.getRGB(389, 218, 455, 89, null, 0, 455);
+        assertTrue(paint(canvas, List.of(live), 0).contains("account_limits"));
+        assertFalse(Arrays.equals(initial, canvas.frame.getRGB(147, 251, 237, 28, null, 0, 237)));
+        assertArrayEquals(buttons, canvas.frame.getRGB(389, 218, 455, 89, null, 0, 455));
+        assertArrayEquals(pixels(canvas, plain), pixels(canvas, metered(now.minusSeconds(3601), false)));
+        assertTrue(paint(canvas, List.of(stopped), 0).containsAll(Set.of("account_limits", "account_resume_0")));
     }
 
     private static Profile profile(String alias, Account account, boolean active, boolean limited) {

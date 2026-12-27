@@ -370,7 +370,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (currentMinute == minute) return;
         minute = currentMinute;
         if (screen == Screen.ROOM && message.equals(lastGreeting)) message = welcome();
-        if (screen == Screen.ROOM || screen == Screen.DAILY) revision++;
+        if (screen == Screen.ROOM || screen == Screen.DAILY || screen == Screen.ACCOUNTS
+                || screen == Screen.RESOURCES || screen == Screen.SETTINGS) revision++;
     }
 
     private void afterResearch() throws IOException {
@@ -1198,6 +1199,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void external(String id) throws IOException {
         if (id.startsWith("edit_")) {
             editAssistant(id.substring(5));
+            return;
+        }
+        if (id.equals("account_limits")) {
+            var profile = advisor.profiles().stream().filter(p -> p.selected()).findFirst().orElseThrow();
+            var now = java.time.Instant.now();
+            var details = profile.windows().map(meter -> meter.details(now)).orElseGet(java.util.List::of);
+            reportFromHere((profile.usageLimited() ? "此账号已暂停。请核对实际额度后再手动恢复。\n\n" : "")
+                    + (details.isEmpty() ? "本次连接尚无有效的 Codex 窗口读数。"
+                            : String.join("\n", details) + "\n以上是打开页面时的读数，时间按本机时区显示。")
+                    + "\n\n窗口读数只反映对应时段的 Codex 用量。ChatGPT 方案和本游戏的可用额度请点「管理用量」查看。"
+                    + "\n\n刷新模型、对话或研究时，服务可能附带窗口读数。游戏在五分钟内或该窗口重置前显示，以较早者为准。");
+            reportTitle = "用量详情";
+            message = "打开详情不会额外发送请求。可在「管理用量」查看官方用量页。";
             return;
         }
         if (id.startsWith("account_")) {
