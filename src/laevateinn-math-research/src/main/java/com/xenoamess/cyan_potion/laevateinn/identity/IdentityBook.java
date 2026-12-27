@@ -232,8 +232,7 @@ public final class IdentityBook {
             }
             for (var entry : book.cards.entrySet()) {
                 var card = entry.getValue();
-                if (!entry.getKey().equals(card.get("别名"))
-                        || !card.equals(IdentityForm.card(IdentityForm.template(card)))) {
+                if (!entry.getKey().equals(card.get("别名")) || !IdentityForm.validStoredCard(card)) {
                     throw new IOException();
                 }
             }

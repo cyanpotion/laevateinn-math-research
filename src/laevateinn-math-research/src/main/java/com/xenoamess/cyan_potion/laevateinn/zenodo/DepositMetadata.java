@@ -13,18 +13,29 @@ final class DepositMetadata {
     private DepositMetadata() {
     }
 
+    // Pasted names may contain non-breaking spaces. Preserve spacing within a field.
+    static String strip(String text) {
+        int start = 0, end = text.length();
+        while (start < end && space(text.charAt(start))) start++;
+        while (end > start && space(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static boolean space(int c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
+    }
+
     static String required(String text) {
-        if (text == null || text.isBlank() || text.length() > 32_768) {
+        if (text == null || text.length() > 32_768 || text.chars().allMatch(DepositMetadata::space)) {
             throw new IllegalArgumentException("请检查必填字段和文本长度。");
         }
-        return text.strip();
+        return strip(text);
     }
 
     static String orcid(String input) {
-        if (input == null || input.isBlank()) {
-            return "";
-        }
-        String id = input.strip().replaceFirst("^https://orcid\\.org/", "");
+        String value = input == null ? "" : strip(input);
+        if (value.isEmpty()) return "";
+        String id = value.replaceFirst("(?i)^https://orcid\\.org/", "");
         if (id.matches("(?:[0-9]{4}-){3}[0-9]{3}[0-9X]")) {
             String digits = id.replace("-", "");
             int sum = 0;
@@ -124,8 +135,8 @@ final class DepositMetadata {
             if (!name.equals(person.path("name").textValue())) return false;
             if (person.has("family_name") || person.has("given_name")) {
                 int split = name.indexOf(',');
-                if (!name.substring(0, split).strip().equals(person.path("family_name").textValue())
-                        || !name.substring(split + 1).strip().equals(person.path("given_name").textValue())) return false;
+                if (!strip(name.substring(0, split)).equals(person.path("family_name").textValue())
+                        || !strip(name.substring(split + 1)).equals(person.path("given_name").textValue())) return false;
             }
             if (approved.has("affiliation")) {
                 var affiliations = row.path("affiliations");

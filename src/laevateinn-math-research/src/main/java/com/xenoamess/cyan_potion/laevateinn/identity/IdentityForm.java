@@ -40,6 +40,18 @@ final class IdentityForm {
     static Map<String, String> card(String form) throws IOException {
         Map<String, String> values = parse(form, FIELDS, null);
         String alias = values.getOrDefault("别名", "");
+        if (!alias.isEmpty() && blank(alias)) throw new IOException("请填写可见的别名或完全留空");
+        values.replaceAll((key, value) -> blank(value) ? "" : value);
+        return validateCard(values);
+    }
+
+    // Older cards could store non-breaking spaces or joiners alone. Normalize on edit only.
+    static boolean validStoredCard(Map<String, String> card) throws IOException {
+        return card.equals(validateCard(parse(template(card), FIELDS, null)));
+    }
+
+    private static Map<String, String> validateCard(Map<String, String> values) throws IOException {
+        String alias = values.getOrDefault("别名", "");
         if (alias.contains("|") || alias.length() > 80) {
             throw new IOException("请使用不含竖线的简短本地别名");
         }
@@ -67,7 +79,10 @@ final class IdentityForm {
             edited.replaceAll((field, value) -> value.equals(source.get(field)) ? "" : value);
             return;
         }
-        boolean clearedName = !source.get("英文署名").isEmpty() && edited.get("英文署名").isEmpty();
+        // Older editors could leave a cleared name as invisible text with stale contacts.
+        // A genuinely empty card may have been filled out before its first name was entered.
+        String previousName = source.get("英文署名");
+        boolean clearedName = !previousName.isEmpty() && (blank(previousName) || edited.get("英文署名").isEmpty());
         boolean moved = !source.get("机构").isEmpty() && !source.get("机构").equals(edited.get("机构"));
         if (!clearedName && !moved) return;
         for (var field : FIELDS) {
@@ -118,7 +133,7 @@ final class IdentityForm {
     static IdentityBook.Snapshot select(Map<String, Map<String, String>> cards, String form) throws IOException {
         var choices = new ArrayList<String>();
         var declarations = parse(form, DECLARATIONS, choices);
-        declarations.values().removeIf(String::isEmpty);
+        declarations.values().removeIf(IdentityForm::blank);
         var authors = new ArrayList<Map<String, String>>();
         var used = new HashSet<String>();
         boolean corresponding = false;
@@ -126,7 +141,7 @@ final class IdentityForm {
             String[] parts = choice.split("\\|", 2);
             String alias = parts[0].strip();
             var card = cards.get(alias);
-            if (card == null || blankName(card.get("英文署名")) || !used.add(alias)) {
+            if (card == null || blank(alias) || blank(card.get("英文署名")) || !used.add(alias)) {
                 throw new IOException("请核对作者别名和英文署名，每张卡只选一次");
             }
             var author = new LinkedHashMap<String, String>();
@@ -135,7 +150,7 @@ final class IdentityForm {
                 for (String key : parts[1].split("[,，]", -1)) {
                     key = key.strip();
                     String value = card.getOrDefault(key, "");
-                    if (!DISCLOSABLE.contains(key) || value.isBlank() || author.containsKey(key)) {
+                    if (!DISCLOSABLE.contains(key) || blank(value) || author.containsKey(key)) {
                         throw new IOException("披露字段为空、重复或不在可选范围内");
                     }
                     if (ROLE_LABELS.containsKey(key)) {
@@ -169,7 +184,7 @@ final class IdentityForm {
             String key = line.substring(0, split).strip();
             String value = line.substring(split + 1).strip();
             if (authors != null && key.equals("作者")) {
-                if (!value.isEmpty()) authors.add(value);
+                if (!blank(value)) authors.add(value);
             } else if (!keys.contains(key) || values.putIfAbsent(key, value) != null) {
                 throw new IOException("请核对字段名，避免重复填写");
             }
@@ -184,7 +199,7 @@ final class IdentityForm {
         }
         boolean corresponding = false;
         for (var author : authors) {
-            if (author.values().stream().anyMatch(IdentityForm::invalidValue) || blankName(author.get("英文署名"))
+            if (author.values().stream().anyMatch(IdentityForm::invalidValue) || blank(author.get("英文署名"))
                     || !author.keySet().iterator().next().equals("英文署名")
                     || author.keySet().stream().skip(1).anyMatch(key -> !DISCLOSABLE.contains(key))) {
                 throw new IllegalArgumentException("请核对本篇署名");
@@ -210,9 +225,9 @@ final class IdentityForm {
         }
     }
 
-    // A joiner may be needed inside a name, but joiners and non-breaking spaces alone are not a byline.
-    private static boolean blankName(String name) {
-        return name == null || name.codePoints().allMatch(c -> Character.isWhitespace(c)
+    // Preserve joiners inside names. Joiners and non-breaking spaces alone leave a field empty.
+    private static boolean blank(String value) {
+        return value == null || value.codePoints().allMatch(c -> Character.isWhitespace(c)
                 || Character.isSpaceChar(c) || c == 0x200c || c == 0x200d);
     }
 
