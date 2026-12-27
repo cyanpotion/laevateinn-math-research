@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.awt.Color;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
@@ -129,6 +130,24 @@ final class StudioCodexPlanCheckTest {
         for (String file : List.of("codex.exe", "codex")) Files.writeString(bin.resolve(file), "private binary contents");
     }
 
+    private void assertNotice(String text, int baseline, int size) throws IOException {
+        var actual = new StudioCanvas();
+        var expected = new StudioCanvas();
+        actual.g = actual.frame.createGraphics();
+        expected.g = expected.frame.createGraphics();
+        try {
+            room.accounts.test.paint(actual);
+            expected.accountPanel();
+            assertTrue(expected.width(text, size) <= 730, text);
+            expected.text(text, 96, baseline, size, new Color(0x51645B));
+            assertArrayEquals(expected.frame.getRGB(96, baseline - 21, 730, 28, null, 0, 730),
+                    actual.frame.getRGB(96, baseline - 21, 730, 28, null, 0, 730), text);
+        } finally {
+            actual.g.dispose();
+            expected.g.dispose();
+        }
+    }
+
     @Test void directPreferenceAllowsAOneTimeCodexChoice() throws IOException {
         click("execution_settings");
         click("execution_test_direct");
@@ -140,6 +159,7 @@ final class StudioCodexPlanCheckTest {
         click("account_test_codex");
         assertTrue(room.input("ui_click", codex).path("ok").asBoolean());
         panel("account_test_send", "account_test_back", "account_test_responses");
+        assertNotice("游戏只启动一轮。Codex 可能在本轮内重试，额外消耗 ChatGPT 方案用量。", 574, 19);
         for (String key : List.of("ENTER", "SPACE", "ESCAPE")) {
             assertThrows(IllegalArgumentException.class,
                     () -> room.execute("ui_key", JSON.createObjectNode().put("key", key)));
@@ -158,9 +178,11 @@ final class StudioCodexPlanCheckTest {
         assertThrows(IllegalStateException.class, () -> room.accounts.test.confirm(room));
         click("account_test_responses");
         panel("account_test_send", "account_test_back");
+        assertNotice("确认后调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 555, 19);
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
         click("account_test_send");
+        assertNotice("不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 516, 20);
         await(() -> !room.researchInProgress());
         panel("account_test_back", "account_usage");
         assertTrue(room.accounts.test.detail().contains("核对通过"), room.accounts.test::detail);
@@ -213,6 +235,7 @@ final class StudioCodexPlanCheckTest {
         click("account_test_send");
         // The worker's result is only applied at the next tick, even for a tiny invalid executable.
         panel("account_test_stop");
+        assertNotice("Codex 本轮可能重试。停止等待后，已发送的请求仍可能计入用量。", 516, 20);
         assertTrue(room.input("ui_click", send).path("ok").asBoolean());
         panel("account_test_stop");
         await(() -> !room.researchInProgress());

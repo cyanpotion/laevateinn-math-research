@@ -151,14 +151,15 @@ final class StudioPlanCheck {
             if (codex) {
                 c.text("附加指令    " + Advisor.CODEX_CHECK_INSTRUCTIONS, 96, 509, 20, INK);
                 c.text("只读会话，不附论文、规范或聊天记录。不开启搜索和 Shell。", 96, 542, 19, MUTED);
-                c.text("确认后通过 Codex 发送，可能消耗 ChatGPT 方案用量或额度。", 96, 574, 19, MUTED);
+                c.text("游戏只启动一轮。Codex 可能在本轮内重试，额外消耗 ChatGPT 方案用量。", 96, 574, 19, MUTED);
             } else {
                 c.text("仅发送这道例题，不附论文、研究规范或聊天记录。", 96, 516, 20, INK);
                 c.text("确认后调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 96, 555, 19, MUTED);
             }
             c.button("account_test_send", "确认发送一次", 96, 613, 352, 54, true, true);
         } else if (pending()) {
-            c.text("不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 96, 516, 20, MUTED);
+            c.text(codex ? "Codex 本轮可能重试。停止等待后，已发送的请求仍可能计入用量。"
+                    : "不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 96, 516, 20, MUTED);
             if (!stopped) c.button("account_test_stop", "停止等待", 474, 613, 352, 54, false, true);
             return;
         } else {
