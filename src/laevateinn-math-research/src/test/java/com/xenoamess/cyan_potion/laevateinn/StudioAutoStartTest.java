@@ -1,0 +1,265 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Headless desktop control routing, with a recording editor and a loopback subscription service. */
+@Timeout(75)
+final class StudioAutoStartTest {
+    private static final String QUESTION = "How many edges does a tree have?";
+    private static final String DRAFT = "A singleton tree has no edges.";
+    private static final String STEER = "请补查只有两个顶点的情形。";
+    private static final String BLOCKED = """
+            {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
+            """;
+    private record Prompt(String title, String text, Consumer<String> accept) {
+        void confirm() { accept.accept(text); }
+    }
+    private record Request(String authorization, JsonNode body) {
+        String input() { return body.at("/input/0/content").textValue(); }
+    }
+
+    @TempDir Path home;
+    private final ArrayDeque<Prompt> prompts = new ArrayDeque<>();
+    private final List<Request> calls = new CopyOnWriteArrayList<>();
+    private final CountDownLatch received = new CountDownLatch(1);
+    private final CountDownLatch release = new CountDownLatch(1);
+    private HttpServer server;
+    private ResearchSession room;
+    private UUID owner;
+
+    @BeforeEach void openPaper() throws Exception {
+        Path profile = home.resolve("profile");
+        Path rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"1":["opening.md"]}}
+                """);
+        Files.writeString(rules.resolve("common.md"), "Synthetic general rule");
+        Files.writeString(rules.resolve("opening.md"), "Synthetic opening rule");
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> reply(exchange, """
+                {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
+                "supported_reasoning_levels":["xhigh","high"]}]}
+                """));
+        server.createContext("/v1/responses", this::respond);
+        server.start();
+        var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        room = new ResearchSession(home, profile, true, advisor);
+        room.editor = (title, initial, accept) -> prompts.add(new Prompt(title, initial, accept));
+        owner = advisor.addAccount("本机测试");
+        advisor.login(owner);
+        advisor.selectAccount(owner);
+        press("pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Tree problem").put("question", QUESTION));
+        press("start");
+        room.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", DRAFT));
+        press("research_record");
+        assertEquals("READY", room.state().path("status").textValue());
+    }
+
+    @AfterEach void close() {
+        release.countDown();
+        if (room != null) room.close();
+        if (server != null) server.stop(0);
+    }
+
+    private static void reply(HttpExchange exchange, String payload) throws IOException {
+        try (exchange) {
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        }
+    }
+
+    private void respond(HttpExchange exchange) throws IOException {
+        calls.add(new Request(exchange.getRequestHeaders().getFirst("Authorization"), JSON.readTree(exchange.getRequestBody())));
+        received.countDown();
+        try {
+            if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("No test release");
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            throw new IOException(cancelled);
+        }
+        var event = JSON.createObjectNode().put("type", "response.completed");
+        var output = event.putObject("response").put("status", "completed").putArray("output");
+        output.addObject().put("type", "web_search_call").put("status", "completed")
+                .putObject("action").put("type", "search").putArray("sources")
+                .addObject().put("type", "url").put("url", "https://math.example.test/tree");
+        output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
+                .putArray("content").addObject().put("type", "output_text").put("text", BLOCKED);
+        reply(exchange, "data: " + event + "\n\n");
+    }
+
+    private void press(String id) {
+        assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
+    }
+
+    private boolean shown(String id) {
+        return room.state().path("controls").valueStream().anyMatch(c -> id.equals(c.path("id").textValue()));
+    }
+
+    private ObjectNode coordinates(String id, boolean nativeOnly) {
+        var control = room.state().path("controls").valueStream()
+                .filter(c -> id.equals(c.path("id").textValue())).findFirst().orElseThrow();
+        assertEquals(nativeOnly, control.path("nativeOnly").asBoolean());
+        return JSON.createObjectNode().put("x", control.get("x").intValue()).put("y", control.get("y").intValue());
+    }
+
+    private Prompt preview(String id) {
+        assertTrue(prompts.isEmpty());
+        assertTrue(room.input("ui_click", coordinates(id, true)).path("ok").asBoolean(), () -> room.message);
+        assertEquals(1, prompts.size(), () -> room.message);
+        return prompts.remove();
+    }
+
+    private ResearchRun saved() throws IOException {
+        return room.notebook.run(room.paper.id()).orElseThrow();
+    }
+
+    private void start() throws Exception {
+        var dialog = preview("auto_start");
+        dialog.confirm();
+        assertTrue(room.automating(), () -> room.message);
+        assertTrue(received.await(15, TimeUnit.SECONDS), () -> { room.tick(); return room.message; });
+        room.tick();
+        assertTrue(room.state().path("autoResearch").asBoolean());
+        assertFalse(shown("auto_start"));
+        assertEquals("PENDING", room.state().path("status").textValue());
+        assertEquals(Status.PENDING, saved().status());
+        assertEquals(0, saved().used());
+        assertTrue(room.automationLine().contains("第 1 轮"));
+        assertTrue(room.automationLine().contains("检索"));
+        assertEquals(1, calls.size());
+        var request = calls.getFirst();
+        assertEquals("Bearer synthetic-" + owner, request.authorization());
+        assertEquals("required", request.body().path("tool_choice").textValue());
+        assertTrue(request.body().path("instructions").textValue().contains("Synthetic opening rule"));
+        assertTrue(request.input().contains(QUESTION));
+        assertTrue(request.input().contains(DRAFT));
+        assertFalse(request.body().toString().contains("本机测试"));
+    }
+
+    private ResearchRun settle(Status expected) throws Exception {
+        release.countDown();
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        do {
+            room.tick();
+            if (!room.automating() && room.run.status() == expected && room.run.pending() == null) break;
+            Thread.sleep(15);
+        } while (System.nanoTime() < until);
+        assertFalse(room.state().path("autoResearch").asBoolean());
+        assertNull(room.run.pending());
+        assertEquals(expected.name(), room.state().path("status").textValue(), () -> room.message);
+        assertEquals(saved(), room.run);
+        return saved();
+    }
+
+    @Test void automationCannotOpenThePaidDialogAndCancellingDoesNotDelegate() throws Exception {
+        var before = saved();
+        var button = coordinates("auto_start", true);
+        assertThrows(IllegalArgumentException.class, () -> room.execute("auto_start", JSON.createObjectNode()));
+        assertThrows(IllegalArgumentException.class, () -> press("auto_start"));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", button));
+        assertTrue(prompts.isEmpty());
+        var cancelled = preview("auto_start");
+        assertTrue(cancelled.title().contains("本机测试"));
+        for (String field : List.of(QUESTION, DRAFT, "gpt-6-astra", "xhigh", "订阅", "上架", "公开检索")) {
+            assertTrue(cancelled.text().contains(field), field);
+        }
+        // Dismissing the desktop editor does not invoke its acceptance callback.
+        room.tick();
+        assertFalse(Files.exists(home.resolve("profile/send-accounts.json")));
+        var changed = preview("auto_start");
+        changed.accept().accept(changed.text() + "改动");
+        assertFalse(room.automating());
+        assertTrue(calls.isEmpty());
+        assertEquals(before, saved());
+        var stale = preview("auto_start");
+        room.advisor.select("gpt-6-astra", "high");
+        stale.confirm();
+        assertFalse(room.automating());
+        assertTrue(calls.isEmpty());
+        assertEquals(before, saved());
+
+        room.advisor.logout(owner);
+        assertTrue(room.input("ui_click", button).path("ok").asBoolean());
+        assertEquals("SETTINGS", room.state().path("screen").textValue());
+        assertTrue(prompts.isEmpty());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void approvedRoundDisplaysProgressThenStopsOnThePersistedBlocker() throws Exception {
+        start();
+        var result = settle(Status.BLOCKED);
+        assertEquals(1, calls.size());
+        assertEquals(1, result.used());
+        assertEquals(Action.BLOCK, result.history().getLast().action());
+        assertTrue(result.gaps().contains("核对原文"));
+        assertTrue(shown("manual_review"));
+        assertFalse(shown("auto_start"));
+        assertEquals(1, room.state().path("versions").intValue());
+    }
+
+    @Test void onlyANativeInstructionCanChangeALiveDelegationAndQuarantinesTheOldReply() throws Exception {
+        start();
+        press("desk");
+        assertThrows(IllegalArgumentException.class, () -> room.execute("instruct",
+                JSON.createObjectNode().put("text", "MCP_ONLY")));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("save_draft",
+                JSON.createObjectNode().put("title", "Trees").put("body", "MCP_ONLY")));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", coordinates("note", true)));
+        assertTrue(saved().instructions().isEmpty());
+        var note = preview("note");
+        assertTrue(note.title().contains("交给本篇研究"));
+        note.accept().accept(STEER);
+        assertEquals(STEER, saved().instructions().getFirst().text());
+        press("research_record");
+        var result = settle(Status.BLOCKED);
+        assertEquals(2, calls.size());
+        assertFalse(calls.getFirst().input().contains(STEER));
+        assertTrue(calls.getLast().input().contains(STEER));
+        assertFalse(calls.getLast().input().contains("MCP_ONLY"));
+        assertEquals(2, result.used());
+        assertTrue(result.history().stream().anyMatch(e -> e.action() == Action.QUARANTINE));
+        assertEquals(Action.BLOCK, result.history().getLast().action());
+    }
+
+    @Test void pauseLetsTheInFlightRequestSettleButResumingDoesNotGrantAnotherTurn() throws Exception {
+        start();
+        assertTrue(room.input("ui_click", coordinates("pause", false)).path("ok").asBoolean());
+        assertEquals(Status.PAUSED, saved().status());
+        var result = settle(Status.PAUSED);
+        assertEquals(1, result.used());
+        press("resume");
+        assertFalse(room.automating());
+        assertTrue(shown("auto_start"));
+        assertEquals(1, calls.size());
+    }
+}

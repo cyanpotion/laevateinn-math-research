@@ -141,6 +141,8 @@ final class StudioCanvas {
             g.drawImage(studio, 0, 0, 1440, 900, null);
             if (s.screen == ResearchSession.Screen.PROLOGUE) {
                 s.prologue.paint(this);
+            } else if (s.screen == ResearchSession.Screen.STORY) {
+                s.story.paint(this, s.paper != null);
             } else {
                 if (s.screen == ResearchSession.Screen.ROOM) room(s);
                 else interior(s);
@@ -169,6 +171,7 @@ final class StudioCanvas {
         button("last_page", "接着上次读", 342, 430, 209, 48, false, false);
         if (s.paper != null) button("desk", "回到研究桌", 86, 494, 236, 48, false, false);
         button("more", "更多功能", s.paper == null ? 86 : 342, 494, s.paper == null ? 465 : 209, 48, false, false);
+        button("story", "博士的笔记", 86, 555, 236, 46, false, false);
         area("books", 120, 699, 211, 60, false);
         area("notebook", 825, 713, 382, 47, false);
         if (s.options.touch() && !s.rest.resting()) {
@@ -258,6 +261,7 @@ final class StudioCanvas {
             button("identity", "我的身份卡", 80, 223, 178, 45, true, true);
             button("collection", "切换论文目录", 277, 223, 192, 45, false, true);
             button("legacy_preview", "旧项目预检", 489, 223, 176, 45, false, true);
+            button("schedule", "研究调度", 684, 223, 137, 45, false, true);
         }
         String path = s.collection.toString();
         var metrics = g.getFontMetrics(sans.deriveFont(17f));
@@ -304,7 +308,11 @@ final class StudioCanvas {
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
         title(report ? s.reportTitle : "博士的回信", 78, 156, 32, INK);
-        if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
+        if (s.preprintControls()) {
+            button("zenodo_credentials", "配置令牌", 284, 122, 130, 42, false, true);
+            button("zenodo_publish", s.edition == s.paper.versions().size() ? "发布核对" : "只读核对", 425, 122, 130, 42, true, true);
+            if (s.hasHelper()) button("excerpt", "摘录", 566, 122, 102, 42, false, true);
+        } else if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
         button(report ? "report_close" : "back", "收起", 680, 122, 137, 42, false, false);
         if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);
         String content = report ? s.report : s.reply;

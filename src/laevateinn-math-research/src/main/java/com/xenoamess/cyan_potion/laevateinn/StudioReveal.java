@@ -31,6 +31,8 @@ final class StudioReveal {
     private final int groups;
     private final Material best;
     private final long openingNanos;
+    private long goldenAt = Long.MAX_VALUE;
+    private boolean heard;
     private final Material[] badges;
     private final int[][] totals;
     private final String[] summaries;
@@ -50,6 +52,13 @@ final class StudioReveal {
         for (int i = 0; i < badges.length; i++) {
             Material badge = Material.valueOf(batch.cards().get(i).badge());
             badges[i] = badge;
+            if (badge == Material.A && goldenAt == Long.MAX_VALUE) {
+                int group = i / 10;
+                int count = Math.min(10, badges.length - group * 10);
+                double delay = (groups == 1 ? 0.37 : 0.14) * (i % 10) / Math.max(1, count - 1);
+                double phase = group + delay + (groups == 1 ? 0.15 : 0.25);
+                goldenAt = openingNanos + (long) Math.ceil(phase * (DURATION - FADE - openingNanos) / groups);
+            }
             totals[i + 1] = totals[i].clone();
             totals[i + 1][badge.ordinal()]++;
             if (badge != Material.X && (highest == null || badge.compareTo(highest) < 0)) highest = badge;
@@ -61,6 +70,12 @@ final class StudioReveal {
             summaries[i] = progress + "本批入池  " + badges.length + " / " + batch.target()
                     + "  张     ·     缺额  " + batch.deficit() + "  张";
         }
+    }
+
+    boolean firstGolden(long nowNanos) {
+        if (heard || !active(nowNanos) || nowNanos - start < goldenAt) return false;
+        heard = true;
+        return true;
     }
 
     boolean active(long nowNanos) {

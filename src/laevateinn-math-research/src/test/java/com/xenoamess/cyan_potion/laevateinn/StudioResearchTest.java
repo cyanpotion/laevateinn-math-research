@@ -22,7 +22,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioResearchTest {
     @TempDir Path home;
-    private static final Set<String> LOCAL = Set.of("manual_review", "target_rate", "pin_lean", "record_submission");
+    private static final Set<String> LOCAL = Set.of("manual_review", "target_rate", "pin_lean", "record_submission",
+            "auto_start", "reconcile");
 
     @Test void openingNotesCanSetGoalsAndPinLeanButCannotOpenAssistantsOrRegister() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
@@ -31,7 +32,8 @@ final class StudioResearchTest {
             s.paper = new Paper("p", "问题", home, List.of());
             s.kind = Notebook.Kind.NOTES;
             s.run = ResearchRun.start("p", 1);
-            assertEquals(Set.of("timeline", "step_rules", "proof_status", "pause", "target_rate", "pin_lean"), paint(canvas, s));
+            assertEquals(Set.of("timeline", "step_rules", "proof_status", "pause", "target_rate", "pin_lean",
+                    "auto_start"), paint(canvas, s));
             s.edition = 1;
             assertEquals(Set.of("timeline", "step_rules", "proof_status"), paint(canvas, s));
         }
@@ -83,11 +85,103 @@ final class StudioResearchTest {
             s.run = collision.abandon();
             assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
                     "record_submission"), paint(canvas, s));
-            for (var run : List.of(sent, sent.uncertain(id), sent.pause(), limit.extend())) {
+            s.run = limit.extend();
+            assertTrue(paint(canvas, s).contains("auto_start"));
+            for (var run : List.of(sent, sent.uncertain(id))) {
                 s.run = run;
                 assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
-                        "record_submission", "target_rate", "pin_lean",
-                        run.hold() == ResearchRun.Hold.NONE ? "pause" : "resume"), paint(canvas, s));
+                        "record_submission", "target_rate", "pin_lean", "pause", "reconcile"), paint(canvas, s));
+                s.edition = 1;
+                assertFalse(paint(canvas, s).contains("reconcile"));
+                s.edition = 2;
+                s.progress = "正在讨论";
+                assertFalse(paint(canvas, s).contains("reconcile"));
+                s.progress = "";
+                s.run = run.pause();
+                assertEquals(Set.of("timeline", "step_rules", "proof_status", "assistants", "submissions",
+                        "record_submission", "target_rate", "pin_lean", "resume"), paint(canvas, s));
+            }
+        }
+    }
+
+    @Test void automaticWorkRequiresTheSelectedCurrentNotesAndAnIdleReadyPaper() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            s.paper = paper();
+            s.edition = 2;
+            s.kind = Notebook.Kind.NOTES;
+            for (int step = 1; step <= 7; step++) {
+                s.run = ResearchRun.start("p", step);
+                assertTrue(paint(canvas, s).contains("auto_start"));
+            }
+            s.progress = "正在讨论";
+            assertFalse(paint(canvas, s).contains("auto_start"));
+            s.progress = "";
+            s.edition = 1;
+            assertFalse(paint(canvas, s).contains("auto_start"));
+            s.edition = 2;
+            s.kind = Notebook.Kind.IMPORTED;
+            assertFalse(paint(canvas, s).contains("auto_start"));
+            s.kind = Notebook.Kind.NOTES;
+            var ready = ResearchRun.start("p", 1);
+            var sent = ResearchRun.start("p", 7, 1).dispatch("version", "rules");
+            var closed = sent.finish(sent.pending().id(), StepReport.unverified("version", "待核")).skip();
+            for (var run : List.of(ResearchRun.start("p", 0), ResearchRun.start("other", 1), ready.pause(),
+                    ready.stop(), closed)) {
+                s.run = run;
+                assertFalse(paint(canvas, s).contains("auto_start"), run.toString());
+            }
+        }
+    }
+
+    @Test void neitherRemoteCommandCanAuthorizeAnUnwrittenPaper() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = notebook.start(notebook.topics().add("Tree", "Which path?").id(), "stable").id();
+        var before = notebook.run(id).orElseThrow();
+        try (var s = new ResearchSession(home, profile, false)) {
+            for (var action : List.of("library", "book_0", "research_record")) {
+                s.execute("press", JSON.createObjectNode().put("id", action));
+            }
+            var starts = s.state().path("controls").valueStream()
+                    .filter(c -> c.path("id").asText().equals("auto_start")).toList();
+            assertEquals(1, starts.size());
+            var start = starts.getFirst();
+            assertTrue(start.path("nativeOnly").asBoolean());
+            assertThrows(IllegalArgumentException.class, () ->
+                    s.execute("press", JSON.createObjectNode().put("id", "auto_start")));
+            var click = JSON.createObjectNode().put("x", start.get("x").intValue()).put("y", start.get("y").intValue());
+            assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", click));
+            assertFalse(s.state().path("busy").asBoolean());
+            assertEquals(before, notebook.run(id).orElseThrow());
+        }
+    }
+
+    @Test void activeAutomationCannotRestartAndKeepsPauseAndDecisionControlsReachable() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            s.paper = paper();
+            s.kind = Notebook.Kind.NOTES;
+            s.edition = 2;
+            var ready = ResearchRun.start("p", 4);
+            var sent = ready.dispatch("version", "rules");
+            String progress = "正在核对草稿。".repeat(200);
+            for (var run : List.of(ready, sent, sent.uncertain(sent.pending().id()), sent.pause(),
+                    sent.reject(sent.pending().id(), "本机依赖待核实"))) {
+                s.run = run;
+                var ids = paint(canvas, () -> StudioResearch.paint(canvas, s, true, progress));
+                assertFalse(ids.contains("auto_start"));
+                assertFalse(ids.contains("reconcile"));
+                assertTrue(ids.contains(switch (run.status()) {
+                    case BLOCKED -> "manual_review";
+                    case PAUSED -> "resume";
+                    default -> "pause";
+                }));
+                for (int y = 230; y <= 277; y++) {
+                    for (int x = 850; x < canvas.frame.getWidth(); x++) {
+                        if (canvas.frame.getRGB(x, y) != 0) fail("自动研究进展越界");
+                    }
+                }
             }
         }
     }
@@ -160,6 +254,14 @@ final class StudioResearchTest {
             assertEquals(0, s.run.used());
             assertEquals(unknown.pending(), s.run.pending());
             assertEquals("UNKNOWN", s.state().path("status").textValue());
+            var control = s.state().path("controls").valueStream()
+                    .filter(c -> c.path("id").asText().equals("reconcile")).findFirst().orElseThrow();
+            assertTrue(control.path("nativeOnly").asBoolean());
+            assertThrows(IllegalArgumentException.class, () ->
+                    s.execute("press", JSON.createObjectNode().put("id", "reconcile")));
+            assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", JSON.createObjectNode()
+                    .put("x", control.get("x").intValue()).put("y", control.get("y").intValue())));
+            assertEquals(unknown.pause().resume(), notebook.run(id).orElseThrow());
             assertFalse(s.state().path("busy").asBoolean());
         }
     }
@@ -204,10 +306,14 @@ final class StudioResearchTest {
     }
 
     private static Set<String> paint(StudioCanvas canvas, ResearchSession s) {
+        return paint(canvas, () -> StudioResearch.paint(canvas, s));
+    }
+
+    private static Set<String> paint(StudioCanvas canvas, Runnable render) {
         canvas.controls.clear();
         canvas.g = canvas.frame.createGraphics();
         try {
-            StudioResearch.paint(canvas, s);
+            render.run();
         } finally {
             canvas.g.dispose();
         }

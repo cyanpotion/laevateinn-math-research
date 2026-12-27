@@ -121,11 +121,25 @@ class StudioRevealTest {
             var noGold = new Batch("batch", 10, "数学", "2026-01-01", 5,
                     List.of(cards.get(0), cards.get(1), cards.get(2), manual, cards.get(4)),
                     List.of(), "", Map.of(), Map.of());
-            new StudioReveal(noGold, START).paint(canvas, START + 5_100_000_000L);
+            var silent = new StudioReveal(noGold, START);
+            assertFalse(silent.firstGolden(START + 5_100_000_000L));
+            silent.paint(canvas, START + 5_100_000_000L);
             assertEquals(new Color(0xDCE8EB).getRGB(), canvas.frame.getRGB(720 - 116, 449));
             assertNotEquals(gold, canvas.frame.getRGB(972 - 116, 449));
         } finally {
             canvas.g.dispose();
+        }
+    }
+
+    @Test
+    void goldCueRequiresAnActualFullyRevealedCardAndIsConsumedOnce() {
+        for (int size : List.of(10, 30, 100)) {
+            var reveal = new StudioReveal(batch(size), START);
+            assertFalse(reveal.firstGolden(START));
+            assertFalse(reveal.firstGolden(START + 1_050_000_000L));
+            assertTrue(reveal.firstGolden(START + 5_500_000_000L));
+            assertFalse(reveal.firstGolden(START + 5_550_000_000L));
+            assertFalse(new StudioReveal(batch(size), START).firstGolden(START + 6_000_000_000L));
         }
     }
 

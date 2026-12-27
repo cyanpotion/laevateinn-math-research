@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
@@ -25,7 +27,11 @@ import java.util.function.Consumer;
 
 /** A single consent covers the visible inputs and one group of step-zero searches for the missing places. */
 public final class TopicDraw {
-    private static final int LIMIT = 10;
+    private static final int DEFAULT_LIMIT = 10;
+
+    private static void validateLimit(int limit) {
+        if (limit < 1 || limit > 999) throw new IllegalArgumentException("每组检索上限须为 1 至 999 次。");
+    }
 
     /** Search via the authorized advisor. The caller must require an actual completed search. */
     @FunctionalInterface public interface Search {
@@ -54,17 +60,38 @@ public final class TopicDraw {
         }
     }
 
-    record Checkpoint(String id, List<Turn> turns) {
+    record Checkpoint(String id, List<Turn> turns, int limit) {
         Checkpoint {
             if (!UUID.fromString(id).toString().equals(id)) throw new IllegalArgumentException();
             turns = List.copyOf(turns);
+            validateLimit(limit);
+        }
+
+        // The pool requires all creator fields. Only the original two-field format can
+        // omit the bound. An invalid or null stored bound must not silently grant ten tries.
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        static Checkpoint read(JsonNode node) {
+            boolean legacy = !node.has("limit");
+            if (!node.isObject() || node.size() != (legacy ? 2 : 3) || !node.path("id").isTextual()
+                    || !node.path("turns").isArray() || !legacy && !node.path("limit").isInt()) {
+                throw new IllegalArgumentException();
+            }
+            List<Turn> turns = new ArrayList<>();
+            for (var item : node.path("turns")) {
+                if (!item.isObject() || item.size() != 2 || !item.path("rules").isTextual()
+                        || !item.path("batch").isTextual()) throw new IllegalArgumentException();
+                turns.add(new Turn(item.get("rules").textValue(), item.get("batch").textValue()));
+            }
+            return new Checkpoint(node.get("id").textValue(), turns, legacy ? DEFAULT_LIMIT : node.get("limit").intValue());
         }
 
         Checkpoint reserve(String rules) {
             var next = new ArrayList<>(turns);
             next.add(new Turn(rules, ""));
-            return new Checkpoint(id, next);
+            return new Checkpoint(id, next, limit);
         }
+
+        int remaining() { return limit - turns.size() % limit; }
     }
 
     record Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
@@ -80,7 +107,7 @@ public final class TopicDraw {
         Checkpoint confirmed(String batchId) {
             var finished = new ArrayList<>(reserved.turns);
             finished.set(finished.size() - 1, new Turn(rules(), batchId));
-            return new Checkpoint(reserved.id, finished);
+            return new Checkpoint(reserved.id, finished, reserved.limit);
         }
     }
 
@@ -93,6 +120,8 @@ public final class TopicDraw {
     private final List<Card> history;
     private final Checkpoint expected;
     private final Checkpoint initial;
+    private final int configuredLimit;
+    private final int allowance;
     private final Batch saved;
     private final String preview;
     private final AtomicBoolean consumed = new AtomicBoolean();
@@ -100,6 +129,14 @@ public final class TopicDraw {
     /** Take a disclosure snapshot. No reservation or network request occurs before confirmation. */
     public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
                      Shelf shelf, BooleanSupplier authorized, Search search) throws IOException {
+        this(pool, owner, collection, target, focus, weights, shelf, authorized, search, DEFAULT_LIMIT);
+    }
+
+    /** New batches use the selected group size. Resumption cannot expand an existing group or this consent. */
+    public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
+                     Shelf shelf, BooleanSupplier authorized, Search search, int limit) throws IOException {
+        validateLimit(limit);
+        configuredLimit = limit;
         this.pool = Objects.requireNonNull(pool);
         this.shelf = Objects.requireNonNull(shelf);
         this.authorized = Objects.requireNonNull(authorized);
@@ -118,7 +155,7 @@ public final class TopicDraw {
         Snapshot snapshot = pool.drawSnapshot(key);
         history = snapshot.cards;
         expected = snapshot.checkpoint;
-        var fresh = new Checkpoint(UUID.randomUUID().toString(), List.of());
+        var fresh = new Checkpoint(UUID.randomUUID().toString(), List.of(), limit);
         var checkpoint = expected == null ? fresh : expected;
         Batch summary = empty(checkpoint.id, target, focus, distribution, targets);
         if (expected != null) {
@@ -137,16 +174,20 @@ public final class TopicDraw {
             }
         }
         initial = checkpoint;
+        allowance = Math.min(limit, initial.remaining());
         saved = summary;
-        preview = request(initial, saved);
+        preview = request(initial, saved, allowance);
     }
 
     /** Exact first request, including the scope and limit of deficit-only follow-ups. */
     public String preview() { return preview; }
 
-    private String request(Checkpoint checkpoint, Batch progress) throws IOException {
+    private String request(Checkpoint checkpoint, Batch progress, int left) throws IOException {
         int used = checkpoint.turns.size();
-        String state = used == 0 ? "新批次" : used % LIMIT == 0 ? "上一组已到限，确认后再续一组" : "从本机断点补抽";
+        int limit = checkpoint.limit;
+        String state = used == 0 ? "新批次" : used % limit == 0 ? "上一组已到限，确认后再续一组" : "从本机断点补抽";
+        String bounds = configuredLimit == limit ? "每组上限 " + limit + " 次。"
+                : "本批沿用原上限，每组 " + limit + " 次。当前设置为 " + configuredLimit + " 次，本次按较小的额度检索。";
         String warning = used > 0 && checkpoint.turns.getLast().batch.isEmpty()
                 ? "上次请求未取得完整审核记录，可能已送达。请先核对，确认后将新发检索请求。\n" : "";
         var fields = new StringBuilder();
@@ -155,8 +196,8 @@ public final class TopicDraw {
                 .append("，缺额 ").append(missing).append(" 张。\n"));
         return state + " · 目标 " + progress.target() + " 张，已收录 " + progress.cards().size()
                 + " 张，缺额 " + progress.deficit() + " 张。\n" + warning
-                + "第 " + (used / LIMIT + 1) + " 组，第 " + (used % LIMIT + 1) + " 次。含本次最多再检索 "
-                + (LIMIT - used % LIMIT) + " 次，补齐即停。只沿用下列资料及每轮公共规范，后续仅更新缺额和本批已收录题名。"
+                + bounds + "第 " + (used / limit + 1) + " 组，第 " + (used % limit + 1) + " 次。含本次最多再检索 "
+                + left + " 次，补齐即停。只沿用下列资料及每轮公共规范，后续仅更新缺额和本批已收录题名。"
                 + "taken 中的题目已占本批名额，不再复评或重复提交。\n" + fields
                 + TopicPool.requestFor(progress.deficit(), progress.focus(), titles, history, progress.remaining(),
                 progress.cards().stream().map(Card::title).toList());
@@ -182,13 +223,14 @@ public final class TopicDraw {
         Checkpoint prior = expected;
         Map<String, Card> approved = new HashMap<>();
         history.forEach(card -> approved.put(card.id(), card));
-        int left = LIMIT - initial.turns.size() % LIMIT;
+        int left = allowance;
         try {
-            while (summary.deficit() > 0 && left-- > 0) {
+            while (summary.deficit() > 0 && left > 0) {
                 checkGrant();
                 progress.accept("已收录 " + summary.cards().size() + " / " + summary.target()
-                        + " 张，检索缺额 " + summary.deficit() + " 张 · 本组第 " + (current.turns.size() % LIMIT + 1) + " 次");
-                String input = current == initial ? preview : request(current, summary);
+                        + " 张，检索缺额 " + summary.deficit() + " 张 · 本组第 "
+                        + (current.turns.size() % current.limit + 1) + " / " + current.limit + " 次");
+                String input = current == initial ? preview : request(current, summary, left);
                 var reservation = new Reservation(key, current.reserve(pool.drawRules()), approved,
                         summary.cards().stream().map(Card::id).collect(java.util.stream.Collectors.toUnmodifiableSet()),
                         authorized);
@@ -208,8 +250,12 @@ public final class TopicDraw {
                 summary = merge(summary, part);
                 current = reservation.confirmed(part.id());
                 prior = current;
+                left--;
             }
-            return result(summary, summary.deficit() == 0 ? "" : "本组已达 10 次，按原条件再抽可确认续组。");
+            if (summary.deficit() == 0) return result(summary, "");
+            return result(summary, current.turns.size() % current.limit == 0
+                    ? "本组已达 " + current.limit + " 次，按原条件再抽可确认续组。"
+                    : "本次已达授权上限 " + allowance + " 次，本组还剩 " + current.remaining() + " 次，续抽须重新确认。");
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
             return result(summary, "已取消。");

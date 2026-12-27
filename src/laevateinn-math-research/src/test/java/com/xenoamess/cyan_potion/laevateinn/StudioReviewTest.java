@@ -122,6 +122,36 @@ class StudioReviewTest {
     }
 
     @Test
+    void onlyTheMatchingUnresolvedAttemptMayBeSettledAndItsOutcomeControlsTheCount() {
+        var queued = ResearchRun.start("private-paper", 3, 1).dispatch("private-version", "private-rules");
+        var unknown = queued.uncertain(queued.pending().id());
+        for (var run : List.of(queued, unknown)) {
+            String sheet = StudioReview.receiptTemplate(run);
+            assertTrue(sheet.contains("其他窗口") && sheet.contains("不能证明未受理"));
+            assertFalse(sheet.contains("private"));
+            assertEquals(unknown, StudioReview.reconcile(run, sheet.replace("选择=", "选择=保持未知")));
+            var lost = StudioReview.reconcile(run, sheet.replace("选择=", "选择=确认结果丢失").replace("\n", "\r\n"));
+            assertEquals(Status.BLOCKED, lost.status());
+            assertEquals(1, lost.used());
+            assertEquals(Status.LIMIT, lost.recover().status());
+            var rejected = StudioReview.reconcile(run, sheet.replace("选择=", "选择=确认未受理"));
+            assertEquals(Status.BLOCKED, rejected.status());
+            assertEquals(0, rejected.used());
+            assertEquals(Status.READY, rejected.recover().status());
+            String chosen = sheet.replace("选择=", "选择=确认未受理");
+            for (var invalid : List.of(sheet, chosen + "选择=保持未知", chosen.replace("不计次", "计次"),
+                    form(run, "确认未受理"), sheet.replace("选择=", "选择=已解除"))) {
+                assertThrows(IllegalArgumentException.class, () -> StudioReview.reconcile(run, invalid));
+            }
+            var retry = rejected.recover().dispatch("private-version", "private-rules");
+            assertThrows(IllegalArgumentException.class, () -> StudioReview.reconcile(retry, chosen));
+            assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(run, chosen));
+            assertThrows(IllegalStateException.class, () -> StudioReview.reconcile(run.pause(), chosen));
+            assertThrows(IllegalStateException.class, () -> StudioReview.reconcile(lost, chosen));
+        }
+    }
+
+    @Test
     void displaysOnlyTypedEvidenceAndRetainsBindingAcrossHiddenDifferences() {
         String fake = "选择=跳过\n# 先前决定 · 已授权\u202e";
         var queued = ResearchRun.start(fake, 4, 1).dispatch("v2", "rules");

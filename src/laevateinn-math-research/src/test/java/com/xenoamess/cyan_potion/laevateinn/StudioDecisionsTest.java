@@ -120,6 +120,70 @@ final class StudioDecisionsTest {
         }
     }
 
+    @Test void aRestartKeepsTheReservationUntilExplicitReceiptReviewWithoutResending() throws IOException {
+        var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
+        notebook.saveRun(paper, pending);
+        var unknown = pending.uncertain(pending.pending().id());
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            assertTrue(dialog.title.contains("其他窗口"));
+            dialog.accept.accept(null);
+            assertEquals(pending, notebook.run(paper).orElseThrow());
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            dialog.accept.accept(dialog.text.replace("选择=", "选择=跳过"));
+            assertEquals(pending, notebook.run(paper).orElseThrow());
+            assertTrue(dialog.title.contains("保持未知"));
+            dialog.accept.accept(dialog.text.replace("选择=跳过", "选择=保持未知"));
+            assertEquals(unknown, notebook.run(paper).orElseThrow());
+            assertTrue(s.message.contains("未重发"));
+        }
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            dialog.accept.accept(dialog.text.replace("选择=", "选择=保持未知"));
+            assertEquals(unknown, notebook.run(paper).orElseThrow());
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            dialog.accept.accept(dialog.text.replace("选择=", "选择=确认未受理"));
+            assertEquals(ResearchRun.Status.BLOCKED, s.run.status());
+            assertEquals(0, s.run.used());
+            assertTrue(s.message.contains("不计次"));
+            assertFalse(s.state().path("busy").asBoolean());
+            assertEquals(s.run, notebook.run(paper).orElseThrow());
+        }
+    }
+
+    @Test void aLateConfirmationCannotSettleAnotherWindowsRequestOrAnActiveTask() throws IOException {
+        var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
+        notebook.saveRun(paper, pending);
+        var unknown = pending.uncertain(pending.pending().id());
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            s.progress = "其他任务进行中";
+            dialog.accept.accept(dialog.text.replace("选择=", "选择=确认结果丢失"));
+            assertEquals(pending, notebook.run(paper).orElseThrow());
+            s.progress = "";
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            notebook.saveRun(paper, unknown);
+            dialog.accept.accept(dialog.text.replace("选择=", "选择=确认结果丢失"));
+            assertTrue(s.message.contains("重新打开"));
+            assertEquals(unknown, notebook.run(paper).orElseThrow());
+        }
+        try (var s = open()) {
+            var dialog = new Dialog();
+            StudioDecisions.handle(s, profile, "reconcile", dialog);
+            var form = dialog.text.replace("选择=", "选择=确认结果丢失");
+            dialog.accept.accept(form);
+            assertEquals(ResearchRun.Status.BLOCKED, s.run.status());
+            assertEquals(1, s.run.used());
+            assertTrue(s.message.contains("未重发"));
+            dialog.accept.accept(form);
+            assertEquals(1, notebook.run(paper).orElseThrow().total());
+            assertFalse(s.state().path("busy").asBoolean());
+        }
+    }
+
     @Test void anOpenReviewCannotOverrideASeparateDecisionOnTheSameEdition() throws IOException {
         var pending = notebook.run(paper).orElseThrow().dispatch("v1", "rules");
         var blocked = pending.reject(pending.pending().id(), "需要核对");

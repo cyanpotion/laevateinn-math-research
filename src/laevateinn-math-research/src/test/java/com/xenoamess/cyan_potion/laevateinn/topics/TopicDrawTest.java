@@ -33,6 +33,11 @@ class TopicDrawTest {
                 Map.of(), List::of, () -> true, search);
     }
 
+    private TopicDraw plan(int limit, TopicDraw.Search search) throws IOException {
+        return new TopicDraw(new TopicPool(profile, RULES), owner, profile.resolve("shelf"), 10, "graphs",
+                Map.of(), List::of, () -> true, search, limit);
+    }
+
     private static ObjectNode row(String title, String field) {
         ObjectNode item = JSON.createObjectNode().put("title", title).put("question", title + " question")
                 .put("field", field).put("source", "https://example.org/test").put("overlap", "clear")
@@ -147,6 +152,73 @@ class TopicDrawTest {
         assertTrue(next.preview().contains("确认后再续一组"));
         assertThrows(IOException.class, () -> next.run(next.preview() + "!", ignore -> { }));
         assertEquals(10, new TopicPool(profile, RULES).batches().size());
+    }
+
+    @Test void configuredLimitControlsEveryPromptAndRequiresExplicitRenewal() throws Exception {
+        for (int bad : new int[] {-1, 0, 1000, Integer.MAX_VALUE}) {
+            assertThrows(IllegalArgumentException.class, () -> plan(bad, request -> fail("invalid limit")));
+        }
+        assertTrue(plan(999, request -> fail("preview only")).preview().contains("最多再检索 999 次"));
+        List<String> requests = new ArrayList<>();
+        var first = plan(2, request -> { requests.add(request); return EMPTY; });
+        var status = new ArrayList<String>();
+        var result = first.run(first.preview(), status::add);
+        assertEquals(2, requests.size());
+        assertTrue(requests.getFirst().contains("每组上限 2 次"));
+        assertTrue(requests.getFirst().contains("最多再检索 2 次"));
+        assertTrue(requests.getLast().contains("最多再检索 1 次"));
+        assertTrue(status.getLast().contains("2 / 2 次"));
+        assertTrue(result.message().contains("本组已达 2 次"));
+        var next = plan(999, request -> { requests.add(request); return EMPTY; });
+        assertTrue(next.preview().contains("本批沿用原上限，每组 2 次"));
+        assertTrue(next.preview().contains("第 2 组，第 1 次"));
+        assertTrue(next.preview().contains("最多再检索 2 次"));
+        assertEquals(2, requests.size());
+        assertThrows(IOException.class, () -> next.run(first.preview(), ignored -> { }));
+        assertEquals(2, requests.size());
+    }
+
+    @Test void reducingLimitAfterAnUnknownRequestDoesNotDiscardCardsOrExpandTheNextConsent() throws Exception {
+        var attempts = new AtomicInteger();
+        var draw = plan(5, request -> {
+            if (attempts.incrementAndGet() == 1) return response(rows(3, "Trees"));
+            throw new IOException("lost reply");
+        });
+        var partial = draw.run(draw.preview(), ignored -> { });
+        var reduced = plan(1, request -> { attempts.incrementAndGet(); return EMPTY; });
+        assertTrue(reduced.preview().contains("可能已送达"));
+        assertTrue(reduced.preview().contains("第 1 组，第 3 次"));
+        assertTrue(reduced.preview().contains("最多再检索 1 次"));
+        assertEquals(2, attempts.get());
+        var result = reduced.run(reduced.preview(), ignored -> { });
+        assertEquals(3, attempts.get());
+        assertEquals(partial.batch().cards(), result.batch().cards());
+        assertTrue(result.message().contains("本组还剩 2 次"));
+        var resumed = plan(99, request -> response(rows(7, "Paths")));
+        assertTrue(resumed.preview().contains("第 1 组，第 4 次"));
+        assertTrue(resumed.preview().contains("最多再检索 2 次"));
+        assertEquals(0, resumed.run(resumed.preview(), ignored -> { }).batch().deficit());
+        assertTrue(plan(99, request -> fail("fresh preview")).preview().contains("每组上限 99 次"));
+    }
+
+    @Test void legacyCheckpointKeepsTenAndInvalidPersistedLimitsNeverDefault() throws Exception {
+        var draw = plan(request -> { throw new IOException(); });
+        draw.run(draw.preview(), ignored -> { });
+        var file = profile.resolve("topics/pool.json");
+        var state = JSON.readTree(Files.readString(file));
+        var checkpoint = (ObjectNode) state.path("draws").properties().iterator().next().getValue();
+        checkpoint.remove("limit");
+        Files.writeString(file, state.toString());
+        var legacy = plan(999, request -> fail("preview only"));
+        assertTrue(legacy.preview().contains("可能已送达"));
+        assertTrue(legacy.preview().contains("本批沿用原上限，每组 10 次"));
+        assertTrue(legacy.preview().contains("最多再检索 9 次"));
+        for (String bad : List.of("null", "0", "1000", "3.5", "\"2\"")) {
+            checkpoint.set("limit", JSON.readTree(bad));
+            Files.writeString(file, state.toString());
+            assertThrows(IOException.class, () -> plan(2, request -> fail("invalid persisted limit")));
+            assertEquals(state, JSON.readTree(Files.readString(file)));
+        }
     }
 
     @Test void cancellationAndLostGrantKeepEarlierReviewsWithoutDispatchingAnotherRequest() throws Exception {

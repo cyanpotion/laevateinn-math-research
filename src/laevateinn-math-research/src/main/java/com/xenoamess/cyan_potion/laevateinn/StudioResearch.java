@@ -14,6 +14,11 @@ final class StudioResearch {
     private StudioResearch() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
+        boolean hasRun = s.paper != null && s.run != null;
+        paint(c, s, hasRun && s.automating(), hasRun ? s.automationLine() : "");
+    }
+
+    static void paint(StudioCanvas c, ResearchSession s, boolean automating, String automationLine) {
         c.title("研究记录", 78, 159, 36, INK);
         if (s.paper == null) {
             c.text("请先从书架打开论文，或在思维池选题。", 83, 208, 20, MUTED);
@@ -33,11 +38,23 @@ final class StudioResearch {
                 : opening ? "尚未保存第一版" : "未选中有效版本";
         c.lines(version, 256, 156, 380, 18, 1, GOLD);
         if (saved) c.button("assistants", "研究助手", 652, 123, 180, 48, false, false);
-        c.lines(s.paper.title(), 81, 194, 738, 19, 2, INK);
+        boundedLines(c, s.paper.title(), 81, 194, 738, 19);
 
-        section(c, "研究进展", 259);
+        boolean current = editable && s.run.id().equals(s.paper.id()) && s.run.step() > 0;
+        boolean ready = current && s.run.status() == ResearchRun.Status.READY;
+        boolean idle = current && !automating && s.progress.isEmpty();
+        boolean canStart = ready && idle;
+        boolean reconcile = idle && StudioReview.awaitingReceipt(s.run);
+        String progress = current && (automating || reconcile) ? automationLine : "";
+        if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
+            progress = progress.isBlank() ? "自动研究中" : "自动研究中  ·  " + progress;
+        } else if (canStart) {
+            progress = "授权后，博士会从当前步骤开始自动研究。你可以随时暂停。";
+        }
+        section(c, "研究进展", 259, progress);
         if (s.run != null) {
-            c.lines("第 " + s.run.step() + " 步  ·  " + StudioResources.status(s.run),
+            String status = reconcile ? "原请求待核对" : StudioResources.status(s.run);
+            c.lines("第 " + s.run.step() + " 步  ·  " + status,
                     83, 293, 318, 18, 1, INK);
             c.lines(attempts(s.run), 405, 293, 430, 16, 1, GOLD);
             c.button("timeline", "研究历程", 82, 311, 228, 48, false, false);
@@ -48,7 +65,9 @@ final class StudioResearch {
                     83, 305, 19, MUTED);
         }
 
-        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run));
+        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run), canStart || reconcile ? 625 : 833);
+        if (canStart) c.button("auto_start", "自动研究", 652, 375, 180, 48, true, true);
+        if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
         if (editable) {
             c.button("target_rate", "优化目标", 82, 438, 228, 48, false, true);
             c.button("pin_lean", "固定 Lean", 604, 438, 228, 48, false, true);
@@ -59,7 +78,8 @@ final class StudioResearch {
                 default -> { }
             }
         }
-        String hint = guidance(s.run, saved && !latest, editable);
+        String hint = reconcile ? "先确认其他窗口和后台都已停止处理本篇，再点「核对请求」。\n无法判断是否受理时，请保持未知。原编号仍保留，不会重发。"
+                : guidance(s.run, saved && !latest, editable);
         c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2,
                 c.find("manual_review") == null ? MUTED : GOLD);
 
@@ -140,10 +160,25 @@ final class StudioResearch {
     }
 
     private static void section(StudioCanvas c, String label, int y, String notice) {
+        section(c, label, y, notice, 833);
+    }
+
+    private static void section(StudioCanvas c, String label, int y, String notice, int end) {
         c.title(label, 82, y, 23, GOLD);
-        if (!notice.isEmpty()) c.lines(notice, 210, y - 12, 608, 16, 2, INK);
+        if (!notice.isEmpty()) boundedLines(c, notice, 210, y - 12, end - 225, 16);
         c.g.setColor(RULE);
-        if (notice.isEmpty()) c.g.drawLine(209, y - 8, 831, y - 8);
-        c.g.fillPolygon(new int[]{827, 833, 839, 833}, new int[]{y - 8, y - 14, y - 8, y - 2}, 4);
+        if (notice.isEmpty()) c.g.drawLine(209, y - 8, end - 2, y - 8);
+        c.g.fillPolygon(new int[]{end - 6, end, end + 6, end}, new int[]{y - 8, y - 14, y - 8, y - 2}, 4);
+    }
+
+    // Keep long titles and progress messages within their rows, including fallback glyphs.
+    private static void boundedLines(StudioCanvas c, String value, int x, int y, int width, int size) {
+        var clip = c.g.getClip();
+        try {
+            c.g.clipRect(x, y - size, width, 2 * (size + 8));
+            c.lines(StudioPool.preview(value), x, y, width, size, 2, INK);
+        } finally {
+            c.g.setClip(clip);
+        }
     }
 }

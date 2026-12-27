@@ -103,6 +103,9 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
+    /** Reducing capacity takes effect between turns without cancelling a running paper. */
+    public void capacity(int count) { scheduler.capacity(count); }
+
     public boolean active(String id) { return grants.containsKey(id); }
     public boolean busy() { return !grants.isEmpty(); }
 

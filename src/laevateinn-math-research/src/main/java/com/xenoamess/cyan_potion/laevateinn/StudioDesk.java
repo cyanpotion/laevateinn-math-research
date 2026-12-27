@@ -81,6 +81,13 @@ final class StudioDesk {
             }
             return;
         }
+        if (s.automating()) {
+            if (status == ResearchRun.Status.READY || status == ResearchRun.Status.PENDING)
+                c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
+            c.button("note", "插入指令", 764, 578, 180, 52, true, true);
+            c.lines(s.automationLine(), 764, 671, 585, 18, 2, INK);
+            return;
+        }
         if (status == ResearchRun.Status.READY) {
             c.button("pause", "暂停研究", 1220, 428, 138, 45, false, false);
         } else if (status == ResearchRun.Status.PAUSED || status == ResearchRun.Status.STOPPED) {

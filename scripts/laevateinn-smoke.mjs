@@ -170,6 +170,25 @@ async function exercise(client, state, tag) {
 
   expect({ cards: 0, papers: 0, status: 'NONE' });
   await capture('01-room');
+  const story = { screen: 'STORY', cards: 0, papers: 0 };
+  await click('story', story);
+  assert.equal(state.story.view, 'INDEX');
+  assert.equal(visible('story_chapter_2'), false);
+  await capture('01-story-index');
+  await click('story_chapter_1', story);
+  await key('SPACE', story);
+  await key('ENTER', story);
+  await click('story_next', story);
+  await capture('01-story-choice');
+  await click('story_choose_1', story);
+  assert.equal(state.story.reply, true);
+  await key('ESCAPE', story);
+  await click('story_chapter_1', story);
+  assert.equal(state.story.reply, true);
+  await key('ESCAPE', story);
+  await key('ESCAPE', { screen: 'ROOM', cards: 0, papers: 0 });
+  passed(runtime + ' story unlock, choice and bookmark without research side effects');
+
   await click('career', { screen: 'CAREER' });
   await click('career_refresh', { screen: 'CAREER' });
   await capture('00-achievements');
@@ -297,6 +316,7 @@ async function exercise(client, state, tag) {
 
   await click('research_record', { screen: 'RESEARCH', versions: 2, edition: 2 });
   await capture('04d-research-record');
+  await rejectDesktopActions('auto_start');
   for (const id of ['timeline', 'step_rules', 'proof_status', 'submissions']) {
     await click(id, { screen: 'REPORT' });
     await capture('04e-' + id);
@@ -323,6 +343,10 @@ async function exercise(client, state, tag) {
     await capture('04f-assistants-' + (page + 1));
     for (const id of helpers) {
       await click('helper_' + id, { screen: 'REPORT' });
+      if (id === 'preprints') {
+        await capture('04f-preprints');
+        await rejectDesktopActions('zenodo_credentials', 'zenodo_publish');
+      }
       await key('ESCAPE', { screen: 'ASSISTANTS', versions: 2, edition: 2 });
       expectAssistantPage(page);
       await rejectDesktopActions('edit_' + id);

@@ -40,6 +40,7 @@ final class StudioDecisions {
         switch (id) {
             case "target_rate" -> task.target(dialog, profile);
             case "manual_review" -> task.review(dialog);
+            case "reconcile" -> task.reconcile(dialog);
             case "pin_lean" -> task.pin(dialog);
             default -> throw new IllegalArgumentException("未知研究操作");
         }
@@ -47,8 +48,12 @@ final class StudioDecisions {
 
     // Report the persisted transition. Clearing a blocker may still leave the group exhausted.
     static String decisionMessage(ResearchRun next) {
+        if (next.status() == ResearchRun.Status.UNKNOWN) return "已保留原请求编号和名额。未计次，未重发。";
         var decision = next.history().getLast();
         return switch (decision.action()) {
+            case REJECT -> "已确认未受理，释放预留，不计次。未重发。请核对阻碍后点「处理研究」。";
+            case INTERRUPT -> "已记录受理后中断，本组已用 " + next.used() + "/" + next.limit()
+                    + " 次。未重发。请核对阻碍后点「处理研究」。";
             case EXTEND -> "第 " + next.step() + " 步已续至第 " + next.group() + " 组，可用 "
                     + next.limit() + " 次。未自动发送请求。";
             case STOP -> next.phase() == ResearchRun.Status.LIMIT
@@ -98,6 +103,19 @@ final class StudioDecisions {
             });
         }
 
+        private boolean canReconcile() {
+            if (screen == ResearchSession.Screen.RESEARCH && StudioReview.awaitingReceipt(run)
+                    && !s.automating() && s.progress.isEmpty()) return true;
+            s.message = "只能在研究停止后核对尚未结算的请求。请重新打开研究记录。";
+            return false;
+        }
+
+        void reconcile(Dialog dialog) {
+            if (!canReconcile()) return;
+            String template = StudioReview.receiptTemplate(run);
+            requestDecision(dialog, template, template, "核对请求  ·  请先确认其他窗口和后台都已停止处理本篇");
+        }
+
         void review(Dialog dialog) {
             switch (run.status()) {
                 case LIMIT, BLOCKED, COLLISION -> { }
@@ -114,9 +132,11 @@ final class StudioDecisions {
             dialog.edit(title, initial, input -> {
                 if (input == null) return;
                 if (!current()) return;
+                boolean receipt = StudioReview.awaitingReceipt(run);
+                if (receipt && !canReconcile()) return;
                 ResearchRun next;
                 try {
-                    next = StudioReview.apply(run, input);
+                    next = receipt ? StudioReview.reconcile(run, input) : StudioReview.apply(run, input);
                 } catch (IllegalArgumentException invalid) {
                     String text = input.replace("\r\n", "\n");
                     int first = text.indexOf('\n');
@@ -128,14 +148,17 @@ final class StudioDecisions {
                         case LIMIT -> "首行请填「续组」「停下」或「跳过」其中一项";
                         case BLOCKED -> "阻碍消除后填「已解除」，也可填「停下」";
                         case COLLISION -> "首行只填 A 或 C，取消可保留待决定状态";
+                        case PENDING, UNKNOWN -> "首行请填「保持未知」「确认未受理」或「确认结果丢失」";
                         default -> throw new IllegalStateException();
                     };
                     s.message = "决定未保存。" + prompt + "。";
                     requestDecision(dialog, template, intact && first <= 32 ? text : template, s.message);
                     return;
                 }
-                s.checkpoint(next);
-                s.kind = notebook.kind(paper.id());
+                if (next != run) {
+                    s.checkpoint(next);
+                    s.kind = notebook.kind(paper.id());
+                }
                 s.message = decisionMessage(next);
             });
         }

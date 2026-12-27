@@ -190,21 +190,56 @@ final class StudioReview {
         }
     }
 
+    static boolean awaitingReceipt(ResearchRun run) {
+        return run != null && run.step() > 0 && run.pending() != null
+                && (run.status() == ResearchRun.Status.PENDING || run.status() == ResearchRun.Status.UNKNOWN);
+    }
+
+    // Reconciliation never shares choices with the ordinary pause, resume or blocker dialogs.
+    static String receiptTemplate(ResearchRun run) {
+        if (!awaitingReceipt(run)) throw new IllegalStateException("没有待核对的请求。");
+        return FIELD + "\n# 先确认其他窗口和后台都已停止处理这篇论文。若仍在运行或无法确认，请取消。\n"
+                + "# 第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 预留第 " + run.pending().number()
+                + " 次 · 已用 " + run.used() + "/" + run.limit() + " 次\n"
+                + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"
+                + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不发送请求。\n"
+                + "# 「保持未知」 无法判断是否受理或结果仍可找回。保留原编号和名额，不计次。\n"
+                + "# 「确认未受理」 已核实请求未送出或在受理前被拒绝。释放预留，不计次。\n"
+                + "# 「确认结果丢失」 已核实请求已受理，且结果无法恢复。计 1 次。\n"
+                + "# 后两项都会进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n"
+                + "# 记录 " + run.history().size() + " · 绑定 " + binding(run) + "\n";
+    }
+
+    static ResearchRun reconcile(ResearchRun run, String form) {
+        String selection = selection(form, receiptTemplate(run));
+        String id = run.pending().id();
+        return switch (selection) {
+            case "保持未知" -> run.uncertain(id);
+            case "确认未受理" -> run.reject(id, "人工已核实请求未受理");
+            case "确认结果丢失" -> run.interrupted(id, "人工已核实请求已受理但结果无法恢复");
+            default -> throw new IllegalArgumentException("请只选择一种受理情况。");
+        };
+    }
+
     static ResearchRun apply(ResearchRun run, String form) {
         var choices = choices(run);
         if (choices.isEmpty()) throw new IllegalStateException("本次研究已经结束。");
-        String text = form == null ? "" : form.replace("\r\n", "\n");
-        int end = text.indexOf('\n');
-        // Never interpret the model's reply, a gap, or a second pasted command as authorization.
-        if (!text.startsWith(FIELD) || end < 0
-                || !text.substring(end).equals(template(run).substring(FIELD.length()))) {
-            throw new IllegalArgumentException("研究进度或表单说明已变化，请重新打开并只填写首行。");
-        }
-        String selection = text.substring(FIELD.length(), end).strip();
+        String selection = selection(form, template(run));
         for (var choice : choices) {
             if (choice.key.equals(selection)) return choice.action.apply(run);
         }
         throw new IllegalArgumentException("请在首行等号后填写一个列出的选项。");
+    }
+
+    private static String selection(String form, String template) {
+        String text = form == null ? "" : form.replace("\r\n", "\n");
+        int end = text.indexOf('\n');
+        // Never interpret the model's reply, a gap, or a second pasted command as authorization.
+        if (!text.startsWith(FIELD) || end < 0
+                || !text.substring(end).equals(template.substring(FIELD.length()))) {
+            throw new IllegalArgumentException("研究进度或表单说明已变化，请重新打开并只填写首行。");
+        }
+        return text.substring(FIELD.length(), end).strip();
     }
 
     private static List<Choice> choices(ResearchRun run) {
