@@ -31,6 +31,60 @@ final class StudioTouchHintsTest {
         return crop(canvas.frame, spot.labelX + 9, spot.labelY + 6, 126, 32);
     }
 
+    @Test void restAndStoryRoundTripsCannotResetALocalBreak(@TempDir Path home) throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var cheek = SPOTS.getFirst();
+            var point = JSON.createObjectNode().put("x", cheek.x).put("y", cheek.y);
+            for (int i = 0; i < 3; i++) session.input("ui_click", point);
+            // Bound the fourth click's timestamp, then advance only the frame clock.
+            long earliestEnd = System.nanoTime() + 8_000_000_000L;
+            session.input("ui_click", point);
+            long latestEnd = System.nanoTime() + 8_000_000_000L;
+            assertTrue(session.message.contains("星星"));
+
+            press(session, "daily", "rest", "room");
+            assertRoomSpots(session, List.of());
+            press(session, "daily", "rest", "room");
+            assertRoomSpots(session, SPOTS.subList(1, 4));
+            press(session, "story");
+            assertEquals("INDEX", session.state().path("story").path("view").asText());
+            session.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
+            session.settleExpression(earliestEnd - 1);
+            assertRoomSpots(session, SPOTS.subList(1, 4));
+            for (var paper : SPOTS.subList(2, 4)) {
+                session.input("ui_click", JSON.createObjectNode().put("x", paper.x).put("y", paper.y));
+                assertEquals(StudioTouch.line(paper.id, 0, 0), session.message);
+            }
+            String lastLine = session.message;
+            session.input("ui_click", point);
+            assertEquals(lastLine, session.message);
+            assertThrows(IllegalArgumentException.class, () -> press(session, cheek.id));
+
+            session.settleExpression(latestEnd);
+            assertRoomSpots(session, SPOTS);
+            session.input("ui_click", point);
+            assertEquals(StudioTouch.line(cheek.id, 0, 3), session.message);
+            assertEquals(0, session.career.affection());
+        }
+    }
+
+    private static void press(ResearchSession session, String... ids) {
+        for (String id : ids) {
+            assertTrue(session.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
+        }
+    }
+
+    private static void assertRoomSpots(ResearchSession session, List<Spot> enabled) {
+        var state = session.state();
+        assertEquals("ROOM", state.path("screen").asText());
+        for (var spot : SPOTS) {
+            boolean visible = enabled.contains(spot);
+            assertEquals(visible, state.path("controls").valueStream()
+                    .anyMatch(c -> spot.id.equals(c.path("id").textValue())), spot.id);
+            assertEquals(visible, session.render().getRGB(spot.x, spot.y) == 0xffffdd95, spot.id);
+        }
+    }
+
     @Test void lightAndDarkRoomsUseTheSameOpaqueCaptionWithoutCoveringOtherTargets(@TempDir Path home)
             throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {

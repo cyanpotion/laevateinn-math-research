@@ -103,12 +103,22 @@ final class StudioTouch {
 
     enum Expression { LISTENING, PUZZLED, LAUGHING }
 
+    private static int stage(double affection) {
+        if (!Double.isFinite(affection)) return 0;
+        return affection >= 50 ? 4 : affection >= 30 ? 3 : affection >= 10 ? 2 : affection >= 3 ? 1 : 0;
+    }
+
     static Expression reaction(String id, double affection, int count) {
         if (id == null) return Expression.LISTENING;
+        int stage = stage(affection);
         return switch (id) {
-            case "face" -> affection >= 10 && affection < 30 || affection >= 50 ? Expression.LAUGHING
-                    : affection < 3 || count % 5 == 1 ? Expression.PUZZLED : Expression.LISTENING;
-            case "clip" -> affection >= 3 ? Expression.LAUGHING : Expression.PUZZLED;
+            case "face" -> switch (stage) {
+                case 0 -> Expression.PUZZLED;
+                case 2, 4 -> Expression.LAUGHING;
+                default -> Integer.remainderUnsigned(count, FACE[stage].length) == 1
+                        ? Expression.PUZZLED : Expression.LISTENING;
+            };
+            case "clip" -> stage == 0 ? Expression.PUZZLED : Expression.LAUGHING;
             case "greenbook" -> Expression.LAUGHING;
             default -> Expression.LISTENING;
         };
@@ -123,9 +133,7 @@ final class StudioTouch {
             case null, default -> null;
         };
         if (lines == null) return "";
-        double score = Double.isFinite(affection) ? affection : 0;
-        int stage = score >= 50 ? 4 : score >= 30 ? 3 : score >= 10 ? 2 : score >= 3 ? 1 : 0;
-        String[] choices = lines[stage];
+        String[] choices = lines[stage(affection)];
         return choices[Integer.remainderUnsigned(count, choices.length)];
     }
 }
