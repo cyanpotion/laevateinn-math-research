@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage.FirstChoice;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Comparison;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Estimate;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -53,10 +54,12 @@ public final class OptimizeStage implements Stage {
                 data 中 binding、journal、route、targetPercent 原样填写本轮绑定码、首投刊名、路线和整数目标。
                 玩家跳过选刊且无人工首投时 firstChoice 为 null，journal、route 和 estimate 也填 null，只可继续或按主线收束。
                 先用中文写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness，针对这一处真实改稿。
-                title 为单行英文标题，body 为完整英文稿，保留必要证明、引用和书目，用普通段落、# 至 ### 节标题、
-                $...$ 或 $$...$$ 数学式，不用自定义宏或代码。claim、support 分别逐字摘录新稿的核心结论和支撑证据。
-                引用标记须与主张同行同句，放在句末标点之前。保留连续编号的书目，每行一条，末尾附公开 HTTPS 来源。
-                before、after 逐字摘录原稿相关论证与改后新增或改写的论证。四段摘录各取上下文完整的连续英文原文。
+                title 为单行英文标题，body 为完整英文稿，用普通段落和 # 至 ### 节标题。保留原稿的 # Abstract、
+                # Introduction、Proof 和 # References。引文标记与主张同行同句，放在句末标点之前，编号范围展开如 [1][2]。
+                # References 下从 [1] 起连续编号，每条都要引用。每行一条，含作者、题名、四位年份，末尾附唯一公开 HTTPS 来源。
+                claim、support 分别逐字摘录新稿的核心结论和支撑证据，两者须不同。before 摘录原稿相关论证，
+                after 摘录新稿新增或改写的论证，不能沿用原稿已有文字。四项各用一个字符串，取自书目前的连续英文正文，
+                不在原文外另加引号或省略号，去掉空白和标点后各至少 8 个字符。中文说明各写至少 4 个有效字符，勿填占位词。
                 中文 impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
                 estimate 无依据或首投资料无可核对的本稿估计时写 null，有依据写对象 low、high（0 至 100 整数百分比）、
                 basis（本篇对该刊的中文依据）、uncertainty（中文不确定性）。这些只是主观估计。
@@ -68,8 +71,13 @@ public final class OptimizeStage implements Stage {
                 correctness、originality、reproducibility、fit 逐项写中文排查结果，reason 写停止依据，risks 写剩余风险，
                 targetUnmet 和 noActionableChange 均为 true。其余情况 closure 写 null。
                 若只需复核 previous 中已经落盘的修订而无需继续改稿，原样沿用当前整稿、before、after 和 estimate，
-                复核发现原估计不再有依据时，可填 null 并说明原因，只能按主线收束。不得为收束而虚构改动或调高数字。除正文与标题外各文字说明不超过 4096 字符。不要声称已构建或投稿。
-                """;
+                复核发现原估计不再有依据时，可填 null 并说明原因，只能按主线收束。不得为收束而虚构改动或调高数字。
+                除正文与标题外各文字说明不超过 4096 字符。不要声称已构建或投稿。
+                不用文档命令、环境、宏或代码。区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
+                正文与摘录中的公式须一致，JSON 字符串中每个反斜杠写两次。以下仅示意 after 的转义格式，勿照抄。
+                {"after":"Assign weight $\\\\frac{1}{n}$ to each vertex."}
+                提交前逐个核对命令，未列出的改用基本符号或英文说明。
+                """ + ArticleSource.formulaSyntax();
     }
 
     @Override public String context(Context context) throws IOException {

@@ -2,10 +2,12 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -71,6 +73,26 @@ class OptimizeStageTest {
         var parsed = OptimizeStageProposal.read(node, "bound", CHOICE, 35);
         parsed.verifyChange(new Notebook.Draft(TITLE, BODY), null);
         return parsed;
+    }
+
+    @Test void optimizationUsesTheLocalFormulaSyntaxAndAnExecutableQuoteExample() throws IOException {
+        String prompt = StageReply.instruction(stage.format(false));
+        String syntax = ArticleSource.formulaSyntax();
+        assertTrue(prompt.contains(syntax));
+        assertEquals(prompt.indexOf(syntax), prompt.lastIndexOf(syntax));
+        String example = prompt.lines().filter(line -> line.startsWith("{\"after\":")).findFirst().orElseThrow();
+        var reply = StageReply.parse("""
+                {"status":"INCOMPLETE","summary":"仍需论证。","quote":"仍需论证。","gaps":["证明"],"data":%s}
+                """.formatted(example));
+        String after = reply.data().path("after").textValue();
+        assertEquals("Assign weight $\\frac{1}{n}$ to each vertex.", after);
+        var data = sample("bound").put("after", after).put("body", LINKED.replace(BEFORE, after + " " + AFTER));
+        var proposal = OptimizeStageProposal.read(data, "bound", CHOICE, 35);
+        proposal.verifyChange(new Notebook.Draft(TITLE, LINKED), null);
+        var draft = proposal.draft();
+        String source = ArticleSource.write(draft.title(), draft.body());
+        assertTrue(TexPreflight.inspect(source).issues().isEmpty());
+        assertEquals(draft, ArticleSource.read(source).orElseThrow());
     }
 
     @Test void verifiesAnActualEditAndTheWholeIntervalAgainstThePlayersGoal() throws IOException {
