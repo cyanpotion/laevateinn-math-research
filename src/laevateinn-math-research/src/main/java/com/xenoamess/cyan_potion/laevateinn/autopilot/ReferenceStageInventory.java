@@ -137,16 +137,17 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         }
     }
 
-    /** Bind an edit to real pre-edit positions wherever the original has a usable index. */
-    static void checkEditIds(String original, Set<String> ids) throws IOException {
+    /** Validate the edit and return the original positions eligible for pending findings. */
+    static Set<String> checkEditIds(String original, Set<String> ids) throws IOException {
         ReferenceStageInventory before;
         try {
             before = parse("", "", original, Map.of());
         } catch (Missing legacy) {
             // The revision may itself be repairing malformed bibliography or citation markers.
-            return;
+            return Set.of();
         }
         require(before.sites.keySet().containsAll(ids), "修稿问题编号须来自本版书目或正文引用。");
+        return before.sites.keySet();
     }
 
     /** Revisions must retain an auditable structure once established. Older notes may need several repair passes. */

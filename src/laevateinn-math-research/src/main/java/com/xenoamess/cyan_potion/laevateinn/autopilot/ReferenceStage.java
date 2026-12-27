@@ -68,7 +68,8 @@ public final class ReferenceStage implements Stage {
                 旧问题号按清单原样填写。新版问题号格式为 I原稿版号-原R或C编号-指标或类别，
                 如 I2-C1-MATHEMATICS。三类错误分歧也按本版问题号分别复查，如 I2-C1-SUBSTANTIVE_ERROR。
                 同一处有多个问题时逐项交表，改号或合并也不能漏查。无分歧或待核也需显式空数组。
-                需修订用 mode="revise"，提供 issues（本轮修订涉及的原 R/C 编号数组）、reason（原因、来源位置和影响）、
+                需修订用 mode="revise"，按改稿前的 R/C 编号分别列出 issues（本轮修订涉及的编号）和 pending（仍待核的编号）。
+                两项都用数组，查清无待核项时 pending 填 []。另提供 reason（原因、来源位置和影响）、
                 title（单行英文标题）、body（修订后的完整英文稿，含 # References）。引用标记放在主张同行同句的句末标点之前。
                 禁止删除必要引文或缩减主张来凑通过。
                 改稿后须重新编译、全量初核和独立盲核。修稿或仍有可查可改项时填 INCOMPLETE，
@@ -292,7 +293,9 @@ public final class ReferenceStage implements Stage {
                 "修稿须有问题编号、影响说明和完整正文。");
         var original = c.notebook().draft(c.id(), c.edition());
         require(original.isPresent() && !original.get().body().equals(body), "修稿须包含实际的正文或书目改动。");
-        ReferenceStageInventory.checkEditIds(original.get().body(), issues);
+        var subjects = ReferenceStageInventory.checkEditIds(original.get().body(), issues);
+        // Before the first seal, a revision can flag other citations that it does not repair.
+        if (!packet.has("blind")) ReferenceStageIssues.collect(packet, c.edition(), subjects, edit);
         ReferenceStageInventory.checkStructure(body);
         // Only the deterministic in-memory syntax check is a model-correctable failure.
         // Compiler, storage, stale-version and interruption errors still leave the automatic loop.
