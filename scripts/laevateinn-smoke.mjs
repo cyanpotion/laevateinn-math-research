@@ -109,8 +109,9 @@ async function exercise(client, state, tag) {
     expect({ shellEnabled: false, busy: false, ...expected });
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
     const { chatTurns, chatContext, chatSessions, chatHistory } = state;
+    const { cardSkin, skinPreview, skinView } = state;
     transitions.push({ tag, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
-      chatTurns, chatContext, chatSessions, chatHistory });
+      chatTurns, chatContext, chatSessions, chatHistory, cardSkin, skinPreview, skinView });
   }
   function click(id, expected) {
     const { x, y, nativeOnly } = control(id);
@@ -160,22 +161,25 @@ async function exercise(client, state, tag) {
     for (const field of fields) assert.ok(command.inputSchema.properties[field], name + '.' + field);
     if (name === 'press' || name === 'ui_key') {
       assert.ok(command.description.includes('CHAT'), 'Missing offline chat guidance for ' + name);
+      assert.ok(command.description.includes('CARD_SKINS'), 'Missing skin gallery guidance for ' + name);
       assert.deepEqual(Object.keys(command.inputSchema.properties), fields);
       assert.equal(command.inputSchema.additionalProperties, false);
     }
   }
   const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
   if (tag === 'restart') {
-    expect({ cards: 1, badge: 'X', papers: 1 });
+    expect({ cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
     await key('ALT+3', { screen: 'LIBRARY' });
     await click('book_0', reopened);
     await key('RIGHT', { page: 2, edition: 2 });
     await capture('08-reloaded-page');
     await key('ALT+2', { screen: 'POOL', cards: 1 });
+    await press('card_skins', { screen: 'CARD_SKINS', cardSkin: 'ink', skinPreview: 'ink', skinView: 'a' });
+    await click('skin_cancel', { screen: 'POOL', cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
     await click('queue_open', { poolQueueOpen: true, poolQueueSize: 1, poolQueueActive: false });
     await capture('09-queue-reopened');
     await click('queue_paper_0', reopened);
-    passed(runtime + ' restart restores the same card, checkpoint, paper and editions');
+    passed(runtime + ' restart restores the same skin, card, checkpoint, paper and editions');
     return;
   }
 
@@ -258,6 +262,28 @@ async function exercise(client, state, tag) {
   assert.equal(state.shortcuts['ALT+2'], 'pool');
   await key('F2', { screen: 'POOL' });
   await click('reveal_replay', { screen: 'POOL', cards: 0, revealing: false });
+  const skins = ['campus', 'orbit', 'paper', 'print', 'ink', 'glass', 'folded', 'plan', 'crystal', 'chalk'];
+  const views = ['a', 'b', 'c', 'd', 'x', 'back'];
+  const gallery = { screen: 'CARD_SKINS', cardSkin: 'campus', cards: 0, papers: 0, status: 'NONE' };
+  await click('card_skins', { ...gallery, skinPreview: 'campus', skinView: 'a' });
+  assert.deepEqual(state.controls.filter(c => !c.nativeOnly).map(c => c.id).sort(),
+    [...skins.map(name => 'skin_pick_' + name), ...views.map(name => 'skin_view_' + name), 'skin_apply', 'skin_cancel'].sort());
+  for (const skinPreview of skins) {
+    await click('skin_pick_' + skinPreview, { ...gallery, skinPreview, skinView: 'a' });
+  }
+  await capture('01b-skin-faces');
+  for (const skinView of views) {
+    await press('skin_view_' + skinView, { ...gallery, skinPreview: 'chalk', skinView });
+  }
+  await capture('01b-skin-backs');
+  await key('ESCAPE', { screen: 'POOL', cardSkin: 'campus', cards: 0, papers: 0 });
+  assert.ok(!('skinPreview' in state) && !('skinView' in state));
+  await press('card_skins', { ...gallery, skinPreview: 'campus', skinView: 'a' });
+  await key('LEFT', { ...gallery, skinPreview: 'chalk' });
+  await key('UP', { ...gallery, skinPreview: 'ink' });
+  await key('TAB', { ...gallery, skinPreview: 'ink', skinView: 'b' });
+  await key('ENTER', { screen: 'POOL', cardSkin: 'ink', cards: 0, papers: 0 });
+  passed(runtime + ' ten card skins, six sample views, cancellation and keyboard selection without creating cards');
   await key('F1', { screen: 'ROOM' });
   await click('more', { screen: 'MORE' });
   await click('resources', { screen: 'RESOURCES' });
