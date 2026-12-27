@@ -30,7 +30,6 @@ final class StudioReveal {
     private static final Color GOLD = new Color(0xF5D38B), BRASS = new Color(0xAA8042);
     private static final Font TALLY = new Font(Font.SERIF, Font.BOLD, 18);
     private static final BufferedImage BOARD = board();
-    private static final Color SHADOW = new Color(0x58050E0B, true);
     private static final Color FOIL = new Color(0x74FFFFDB, true);
     private static final BasicStroke GOLD_LINE = line(2.6f), PLAIN_LINE = line(1.7f);
 
@@ -296,8 +295,7 @@ final class StudioReveal {
             // Keep the paper visible across groups. Only the first group turns edge-on.
             double width = pulse > 0 ? Math.max(0.035, Math.abs(Math.cos(Math.PI * turn))) : 1;
             g.scale(scale * width, scale);
-            g.setColor(SHADOW);
-            g.fillRoundRect(-106, -132, 224, 278, 20, 20);
+            StudioSkinAtlas.shadow(g, skin, -112, -139);
             int index = group * 10 + i;
             if (!reducedMotion && group > 0 && turn < 1) {
                 fold(c, index, count, turn);
