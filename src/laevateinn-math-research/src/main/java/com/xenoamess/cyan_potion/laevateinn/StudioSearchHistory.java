@@ -1,0 +1,328 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStage;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Event;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.Iterator;
+import java.util.List;
+import java.util.StringJoiner;
+import java.util.regex.Pattern;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Read-only view of local search receipts. Never display a model reply, an arbitrary file or an exception. */
+final class StudioSearchHistory {
+    private static final String CHOICE = "research/journal/first-choice.json";
+    private static final String SURVEY = "research/journal/search-sources.md";
+    private static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
+            "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
+    private static final JsonMapper JSON = JsonMapper.builder()
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
+    private static final Pattern PRIVATE_TEXT = Pattern.compile(
+            "(?i)[\\p{C}\\p{Zl}\\p{Zp}\\\\{}]|://|[a-z]:/|(?:^|\\s)/|\\.{1,2}/|[\\p{L}._-]+/[\\p{L}._-]+/");
+    private static final String HIDDEN = "（内容已隐藏）";
+
+    private StudioSearchHistory() {}
+
+    static String report(Notebook notebook, ResearchRun run) throws IOException {
+        try {
+            var store = notebook.store();
+            String id = run.id();
+            require(notebook.run(id).filter(run::equals).isPresent());
+            try {
+                require(store.readCommittedEvidence(id, "research/workflow/state.json", 64 << 20).isPresent());
+            } catch (IOException unavailable) {
+                return "当前研究记录暂时无法与本机 Git 核对，未展示检索对照。可继续查看研究历程。";
+            }
+            int current = store.open(id).versions().size();
+            int start = 0;
+            for (int i = run.history().size() - 1; i >= 0; i--) {
+                if (run.history().get(i).action() == Action.DERIVE) {
+                    start = i + 1;
+                    break;
+                }
+            }
+            String prefix = start == 0 ? "" : "已转入衍生问题，原题的调查不沿用。\n\n";
+            String result = prefix + "第 1 步 · 开题与前作对照\n" + section(notebook, run, start, current, 1)
+                    + "\n\n第 2 步 · 选刊来源对照\n" + section(notebook, run, start, current, 2)
+                    + "\n\n第 3 步 · 优化来源对照\n" + section(notebook, run, start, current, 3)
+                    + "\n\n网址比对忽略查询参数和片段。页面列入清单不等于核实全文、期刊政策或录用估计。"
+                    + "无匹配也不能据此判断是否撞题，请核对原文的假设、结论与适用范围。";
+            require(notebook.run(id).filter(run::equals).isPresent()
+                    && store.open(id).versions().size() == current);
+            return result;
+        } catch (IOException | RuntimeException invalid) {
+            throw new IOException("无法核对本篇的研究进度，请刷新后重试。");
+        }
+    }
+
+    private static String section(Notebook book, ResearchRun run, int start, int current, int step) {
+        if (run.skipped().contains(step)) return "已人工跳过，本步未核验。";
+        int rejected = 0;
+        for (int i = run.history().size() - 1; i >= start; i--) {
+            Event event = run.history().get(i);
+            if (event.step() != step || event.report() == null || event.attempt() == null) continue;
+            if (event.action() != Action.PASS && event.action() != Action.RETRY
+                    && !(step == 1 && (event.action() == Action.COLLISION || event.action() == Action.BLOCK))) continue;
+            var report = event.report();
+            boolean overlap = report.meaning() == Meaning.COLLISION;
+            Check check = switch (step) {
+                case 1 -> overlap ? Check.OVERLAP : Check.PRIOR_WORK;
+                case 2 -> Check.JOURNAL;
+                default -> Check.REVISIONS;
+            };
+            var receipts = report.receipts().stream().filter(r -> r.check() == check).toList();
+            if (receipts.isEmpty()) continue;
+            try {
+                require(receipts.size() == 1 && receipts.getFirst().revision().equals(report.revision()));
+                int dispatch = i;
+                while (dispatch > start && run.history().get(dispatch - 1).action() != Action.DISPATCH) {
+                    Event pending = run.history().get(dispatch - 1);
+                    require(pending.report() == null && event.attempt().equals(pending.attempt()));
+                    dispatch--;
+                }
+                require(dispatch > start && event.attempt().equals(run.history().get(dispatch - 1).attempt())
+                        && event.attempt().id().equals(run.id() + "-attempt-" + dispatch)
+                        && event.attempt().step() == step && event.attempt().group() == event.group());
+                int edition = edition(book, run.id(), report.revision(), current);
+                String version = edition == 0 ? "开题前" : "第 " + edition + " 版";
+                if (edition != current) version += "（旧版，当前第 " + current + " 版）";
+                String status = event.action() == Action.PASS ? "" : overlap ? " · 撞题调查" : " · 本轮未通过";
+                String location = receipts.getFirst().location();
+                String details;
+                if (step == 1) {
+                    String path = "research/opening/attempt-" + dispatch + "-prior.txt";
+                    require(location.equals(path) && (!overlap || event.action() == Action.COLLISION)
+                            && (event.action() != Action.PASS || edition > 0));
+                    details = opening(book.store().readCommittedEvidence(run.id(), path, 4 << 20)
+                            .orElseThrow(IOException::new), overlap, event.action() == Action.PASS);
+                } else if (step == 2) {
+                    require(edition > 0 && report.revision().equals(event.attempt().revision()));
+                    details = journal(book, run.id(), event, edition, location);
+                } else {
+                    require(edition > 0);
+                    var comparison = OptimizeStage.searchReport(book, run.id(), event);
+                    details = comparison.isEmpty() ? "本轮优化旧存档没有来源对照表。" : optimization(comparison.get());
+                }
+                return (rejected == 0 ? "" : "较新的记录未能核对，以下为最近可核对的历史调查。\n")
+                        + version + status + "\n" + details;
+            } catch (IOException | RuntimeException invalid) {
+                // Opening attempts have separate files. The journal survey has just one current pair.
+                if (++rejected >= 8 || step == 2) break;
+            }
+        }
+        if (rejected != 0) return switch (step) {
+            case 1 -> "开题回执与本机存档无法核对，未展示。";
+            case 2 -> "选刊回执、存档摘要或对照表无法核对，未展示。";
+            default -> "优化回执与本机对照表无法核对，未展示。";
+        };
+        return "暂无本题已确认的检索回执。";
+    }
+
+    private static String optimization(String comparison) throws IOException {
+        // The optimization reader verifies both digests. Omit its file reference and filter free-text notes.
+        var out = new StringJoiner("\n");
+        for (String line : comparison.lines().toList()) {
+            if (line.startsWith("对应本轮修订记录 ")) continue;
+            out.add(line.startsWith("    ") ? text(line.strip()) : StudioAssistantActions.checkedExcerpt(line));
+        }
+        return out.toString();
+    }
+
+    private static int edition(Notebook book, String id, String revision, int current) throws IOException {
+        if (revision.equals("opening-" + id)) return 0;
+        require(revision.matches("v[1-9][0-9]{0,8}-[0-9a-f]{64}"));
+        int edition = Integer.parseInt(revision.substring(1, revision.indexOf('-')));
+        require(edition <= current && revision.equals(LessonBook.archivedRevision(book.store(), id, edition)));
+        return edition;
+    }
+
+    private static String opening(byte[] bytes, boolean overlap, boolean passed) throws IOException {
+        var lines = lines(bytes);
+        require(lines.next().equals("# 检索与前作对照"));
+        var out = new StringBuilder("检索日期 ").append(LocalDate.parse(value(lines, "检索日期 ")));
+        for (String field : List.of("已查渠道 ", "检索词与别名 ", "未查渠道与风险 ")) {
+            out.append('\n').append(field).append(text(value(lines, field)));
+        }
+        String line = lines.next();
+        boolean indexed = line.equals("## 本轮检索页来源（客户端回传）");
+        var pages = new ArrayList<String>();
+        if (indexed) {
+            require(lines.next().startsWith("按去除查询参数和片段的公开网址比对。"));
+            line = lines.next();
+            boolean noPages = line.equals("无可用回传");
+            if (noPages) line = lines.next();
+            if (line.equals("仅核对前 128 条回传记录。")) {
+                out.append("\n仅核对前 128 条回传记录。");
+                line = lines.next();
+            }
+            while (line.startsWith("检索页 ")) {
+                String prefix = "检索页 " + (pages.size() + 1) + "  ";
+                require(line.startsWith(prefix) && pages.size() < 128);
+                String page = ResponsesClient.publicPage(line.substring(prefix.length())).orElseThrow(IOException::new);
+                require(!pages.contains(page));
+                pages.add(page);
+                out.append('\n').append(prefix).append(safe(page));
+                line = lines.next();
+            }
+            require(noPages == pages.isEmpty() && line.startsWith("以下前作信息与比较来自模型答复"));
+        } else {
+            require(line.startsWith("以下对照来自本轮联网检索答复"));
+            out.append("\n旧记录未附检索页。");
+        }
+        if (pages.isEmpty()) out.append("\n无可用回传");
+        out.append("\n以下前作对照来自模型，原文及引用仍需核实。");
+        var missing = new StringJoiner("、").setEmptyValue("无");
+        int number = 0;
+        boolean covered = false;
+        while (lines.hasNext()) {
+            line = lines.next();
+            if (line.startsWith("未匹配编号 ")) {
+                require(indexed && !lines.hasNext() && line.equals("未匹配编号 " + missing));
+                break;
+            }
+            require(++number <= 100 && line.startsWith("## [" + number + "] "));
+            int space = line.lastIndexOf(' ');
+            String reference = line.substring(line.indexOf("] ") + 2, space);
+            String page = ResponsesClient.publicPage(line.substring(space + 1)).orElseThrow(IOException::new);
+            int index = pages.indexOf(page);
+            String status = index >= 0 ? "匹配（检索页 " + (index + 1) + "）" : pages.isEmpty() ? "无可用回传" : "无匹配";
+            if (indexed) require(value(lines, "检索页对照 ").equals(status));
+            if (index < 0) missing.add("[" + number + "]");
+            out.append("\n\n[").append(number).append("] ").append(text(reference))
+                    .append('\n').append(safe(page)).append("\n检索页对照 ").append(status);
+            for (String field : List.of("原文定位 ", "假设 ", "结论 ", "覆盖关系 ", "与目标的比较 ")) {
+                String detail = value(lines, field);
+                if (field.equals("覆盖关系 ")) {
+                    require(List.of("覆盖核心问题", "部分重合", "不同").contains(detail));
+                    covered |= detail.equals("覆盖核心问题");
+                }
+                out.append('\n').append(field).append(text(detail));
+            }
+            if (indexed) require(lines.hasNext());
+        }
+        require(number > 0 && (!overlap || covered) && (!passed || !covered));
+        return out.append("\n\n未匹配编号 ").append(missing).toString();
+    }
+
+    private static String journal(Notebook book, String id, Event event, int edition, String location)
+            throws IOException {
+        byte[] bytes = book.store().readCommittedEvidence(id, CHOICE, 1 << 20).orElseThrow(IOException::new);
+        String hash = digest(bytes);
+        require(location.equals(CHOICE + "#" + hash));
+        var archive = JSON.readTree(bytes);
+        require(archive.path("edition").isInt() && archive.path("edition").intValue() == edition
+                && event.attempt().id().equals(archive.path("attempt").textValue())
+                && event.attempt().rulesVersion().equals(archive.path("rules").textValue())
+                && event.report().revision().equals(archive.path("revision").textValue()));
+        var companion = book.store().readCommittedEvidence(id, SURVEY, 1 << 20);
+        if (companion.isEmpty()) return "本次选刊存档没有来源对照表，旧记录可能未保存检索页。";
+        var lines = lines(companion.get());
+        require(lines.next().equals("# 选刊来源对照"));
+        var date = LocalDate.parse(value(lines, "第 " + edition + " 版 · "));
+        require(lines.next().equals("对应选刊记录 `first-choice.json` 的 SHA-256 为 `" + hash + "`。"));
+        String summary = lines.next();
+        var pages = Pattern.compile("^本轮检索元数据共列出 ([1-9][0-9]{0,3}) 个可比对页面。").matcher(summary);
+        boolean hasPages = pages.find();
+        require(hasPages || summary.startsWith("本轮未回传检索来源网址。")
+                || summary.startsWith("本轮回传的网址均不可用于公开页面比对。"));
+        var out = new StringBuilder("检索日期 ").append(date).append('\n')
+                .append(hasPages ? pages.group() : "无可用回传");
+        var routes = archive.path("data").path("routes");
+        require(routes.isArray() && routes.size() >= 3 && routes.size() <= 12);
+        int matched = 0;
+        int selected = 0;
+        var rows = new StringBuilder();
+        String heading = lines.next();
+        while (!heading.startsWith("## 第 ")) heading = lines.next();
+        for (int i = 0; i < routes.size(); i++) {
+            var route = routes.get(i);
+            String journal = VenueAutomation.publicLabel(route.path("期刊").asText().strip());
+            String name = VenueAutomation.publicLabel(route.path("路线").asText().strip());
+            String label = "第 " + (i + 1) + " 条 · " + journal + " · " + name;
+            if (i > 0) heading = lines.next();
+            boolean chosen = journal.equals(archive.at("/selected/journal").textValue())
+                    && name.equals(archive.at("/selected/route").textValue());
+            if (chosen) selected++;
+            require(heading.equals("## " + label + (chosen ? "（本轮首投）" : "")));
+            rows.append("\n\n第 ").append(i + 1).append(" 条 · ").append(text(journal))
+                    .append(" · ").append(text(name)).append(chosen ? "（本轮首投）" : "");
+            require(lines.next().equals("| 核查项 | 选刊表登记页 | 本轮检索元数据 |"));
+            require(lines.next().equals("| --- | --- | --- |"));
+            for (String field : SOURCES) {
+                String source = route.path(field).textValue().split("\\|", 2)[0].strip();
+                var page = ResponsesClient.publicPage(source);
+                String link = page.map(url -> "`" + url + "`").orElse("未显示");
+                String state = value(lines, "| " + field + " | " + link + " | ");
+                if (page.isEmpty()) require(state.equals("登记网址不可比对 |"));
+                else if (!hasPages) require(state.equals("无可用页面清单 |"));
+                else if (state.equals("列出此页 |")) matched++;
+                else require(state.equals("未列出此页 |"));
+                rows.append('\n').append(field).append(" · ").append(state, 0, state.length() - 2)
+                        .append("  ").append(page.map(StudioSearchHistory::safe).orElse("未显示"));
+            }
+        }
+        int total = routes.size() * SOURCES.size();
+        String counts = "共 " + total + " 栏，其中 " + matched + " 栏的网址在清单中，另有 " + (total - matched) + " 栏需补核。";
+        require(selected == 1 && !lines.hasNext() && summary.contains(counts));
+        return out.append('\n').append(counts).append(rows).toString();
+    }
+
+    private static String digest(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
+    }
+
+    private static Iterator<String> lines(byte[] bytes) throws IOException {
+        var lines = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().lines()
+                .filter(line -> !line.isBlank()).limit(1201).toList();
+        require(lines.size() <= 1200 && lines.stream().noneMatch(line -> line.length() > 4096));
+        return lines.iterator();
+    }
+
+    private static String value(Iterator<String> lines, String field) throws IOException {
+        String line = lines.next();
+        require(line.startsWith(field) && line.length() > field.length());
+        return line.substring(field.length());
+    }
+
+    private static String text(String field) {
+        return field.length() > 1500 || PRIVATE_TEXT.matcher(Normalizer.normalize(field, Normalizer.Form.NFKC)).find()
+                ? HIDDEN : safe(field);
+    }
+
+    private static String safe(String value) {
+        try {
+            return StudioAssistantActions.checkedExcerpt(value);
+        } catch (IOException unsafe) {
+            return HIDDEN;
+        }
+    }
+
+    private static void require(boolean valid) throws IOException {
+        if (!valid) throw new IOException("检索记录与本机凭据不符。");
+    }
+}

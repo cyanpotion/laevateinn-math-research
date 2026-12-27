@@ -1514,7 +1514,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "check_library" -> StudioChecks.library(shelfRoot);
                 case "tools_scan" -> StudioChecks.tools(shelfRoot);
                 case "excerpt_index" -> StudioAssistantUsage.report(source, selectedBook.id(), version, home, profile);
-                case "timeline" -> StudioTimeline.report(journal) + "\n\n" + StudioStepChecklist.report(journal);
+                case "timeline" -> {
+                    String history = StudioTimeline.report(journal) + "\n\n" + StudioStepChecklist.report(journal);
+                    String search;
+                    try {
+                        search = StudioSearchHistory.report(source, journal);
+                    } catch (IOException unavailable) {
+                        search = "检索对照暂时无法读取，请刷新本篇研究进度后再试。";
+                    }
+                    yield history + "\n\n" + search;
+                }
                 case "step_rules" -> StudioRules.report(home, profile, journal);
                 case "proof_status" -> StudioLean.report(source, selectedBook.id(), preference, profile, home);
                 case "submissions" -> StudioSubmissions.report(profile, selectedBook.id());
@@ -1526,6 +1535,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     return;
                 }
                 reportFromHere(result);
+                if (id.equals("timeline")) reportTitle = "研究历程";
                 if (id.equals("excerpt_index")) reportTitle = "摘录索引";
                 if (id.startsWith("helper_")) {
                     activeHelper = id.substring(7);

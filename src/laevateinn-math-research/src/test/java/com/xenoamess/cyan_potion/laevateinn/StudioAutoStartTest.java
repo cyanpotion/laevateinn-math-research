@@ -176,6 +176,22 @@ final class StudioAutoStartTest {
         assertTrue(calls.isEmpty());
     }
 
+    @Test void timelineOpensLocalSearchSectionsWithoutSendingTheDraft() throws Exception {
+        var initial = saved();
+        press("timeline");
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+        while (room.screen != ResearchSession.Screen.REPORT && System.nanoTime() < end) {
+            room.tick();
+            Thread.sleep(10);
+        }
+        assertEquals("研究历程", room.reportTitle, () -> room.message);
+        assertTrue(room.report.contains("开题与前作对照") && room.report.contains("选刊来源对照")
+                && room.report.contains("优化来源对照"), () -> room.report);
+        assertFalse(room.report.contains(DRAFT));
+        assertEquals(initial, saved());
+        assertTrue(prompts.isEmpty() && calls.isEmpty());
+    }
+
     private void start() throws Exception {
         var dialog = preview("auto_start");
         dialog.confirm();

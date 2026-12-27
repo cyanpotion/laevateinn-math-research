@@ -1,0 +1,210 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class StudioSearchHistoryTest {
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final String SURVEY = "research/journal/search-sources.md";
+    private static final String PRIVATE_REPLY = "请勿显示原始答复 viewer@example.org";
+    private static final Path HOME = Path.of(".");
+    @TempDir Path profile;
+    private Notebook book;
+    private String id;
+
+    @BeforeEach void setup() throws IOException {
+        book = new Notebook(HOME, profile, profile.resolve("collection"));
+        id = book.start(book.topics().add("Finite trees", "Is a path unique?").id(), "stable", 1).id();
+    }
+
+    private ResearchRun collide(List<String> sources) throws Exception {
+        String revision = Stage.revisionOf(book, id);
+        var from = book.run(id).orElseThrow();
+        var run = book.saveRun(id, from.dispatch(revision, "opening"));
+        var context = new Stage.Context(book, HOME, profile, run, 0, 70, revision);
+        var data = JSON.createObjectNode().put("channels", "合成期刊目录").put("terms", "path length")
+                .put("limits", "尚未查阅非英文文献");
+        var prior = data.putArray("prior");
+        for (int n = 1; n <= 2; n++) {
+            prior.addObject().put("reference", "A. Example, Paths " + n + " (2024).")
+                    .put("url", "https://example.org/path" + n + "#section")
+                    .put("locator", "p. 3, Theorem " + n).put("assumptions", "简单无向图")
+                    .put("result", "树上两点间的路径唯一").put("relation", n == 1 ? "covered" : "partial")
+                    .put("comparison", "已覆盖有限树");
+        }
+        var answer = new Stage.Answer(data, "private-request", true, Instant.now(), Instant.now(),
+                false, Meaning.COLLISION, sources);
+        var evidence = new OpeningStage().apply(context, answer, null);
+        assertEquals(1, evidence.receipts().size(), evidence.gaps().toString());
+        String quote = "前作定理一覆盖原问题。";
+        var report = new StepReport(revision, quote + PRIVATE_REPLY, Meaning.COLLISION, quote, List.of(),
+                evidence.receipts());
+        var finished = book.saveRun(id, run.finish(run.pending().id(), report));
+        assertEquals(ResearchRun.Status.COLLISION, finished.status());
+        return finished;
+    }
+
+    @Test void actualOpeningReceiptShowsOnlyPublicFieldsAndDoesNotFollowTheOldTarget() throws Exception {
+        var run = collide(List.of("https://example.org/path1?x=tracking#section", "http://localhost/internal"));
+        String view = StudioSearchHistory.report(book, run);
+        for (String field : List.of("撞题调查", "合成期刊目录", "path length", "尚未查阅非英文文献",
+                "检索页 1  https://example.org/path1", "匹配（检索页 1）", "检索页对照 无匹配",
+                "原文定位 p. 3, Theorem 1", "简单无向图", "树上两点间的路径唯一", "已覆盖有限树",
+                "未匹配编号 [2]", "不等于核实全文")) assertTrue(view.contains(field), view);
+        for (String field : List.of("tracking", "#section", "localhost", "viewer@", "private-request", id,
+                "research/", profile.toString())) assertFalse(view.contains(field), view);
+        var derived = book.saveRun(id, run.derive());
+        var next = StudioSearchHistory.report(book, derived);
+        assertTrue(next.contains("原题的调查不沿用"));
+        assertFalse(next.contains("example.org"));
+        assertThrows(IOException.class, () -> StudioSearchHistory.report(book, run));
+        var newRun = collide(List.of());
+        var fresh = StudioSearchHistory.report(book, newRun);
+        assertTrue(fresh.contains("无可用回传"), fresh);
+        assertTrue(fresh.contains("未匹配编号 [1]、[2]"));
+        assertFalse(fresh.contains("匹配（检索页 1）"));
+    }
+
+    @Test void uncommittedTextIsRejectedAndEvenArchivedPrivateFieldsStayHidden() throws Exception {
+        var run = collide(List.of());
+        String path = run.history().getLast().report().receipts().getFirst().location();
+        Path file = book.store().open(id).directory().resolve(path);
+        String original = Files.readString(file);
+        String dirty = original.replace("合成期刊目录", "viewer@example.org")
+                .replace("path length", "F:\\local\\home").replace("简单无向图", "token: private-value");
+        book.store().saveEvidence(id, path, dirty.getBytes(UTF_8));
+        String view = StudioSearchHistory.report(book, run);
+        assertTrue(view.contains("内容已隐藏"), view);
+        assertTrue(view.contains("树上两点间的路径唯一"));
+        for (String hidden : List.of("viewer@", "F:", "private-value")) assertFalse(view.contains(hidden));
+        Files.writeString(file, original);
+        String uncommitted = StudioSearchHistory.report(book, run);
+        assertTrue(uncommitted.contains("无法核对"), uncommitted);
+        assertFalse(uncommitted.contains("合成期刊目录"));
+    }
+
+    @Test void skippedOpeningIsNotEvidence() throws Exception {
+        String revision = Stage.revisionOf(book, id);
+        var run = book.run(id).orElseThrow().dispatch(revision, "opening");
+        var skipped = book.saveRun(id, run.finish(run.pending().id(), StepReport.unverified(revision, PRIVATE_REPLY)).skip());
+        String view = StudioSearchHistory.report(book, skipped);
+        assertTrue(view.contains("已人工跳过，本步未核验"));
+        assertFalse(view.contains("viewer@"));
+    }
+
+    @Test void oldSurveyStillShowsTheComparisonButItsReceiptCannotBeReusedForADerivative() throws Exception {
+        var run = collide(List.of());
+        var report = run.history().getLast().report();
+        String path = report.receipts().getFirst().location();
+        byte[] bytes = book.store().readCommittedEvidence(id, path, 4 << 20).orElseThrow();
+        String legacy = new String(bytes, UTF_8)
+                .replaceFirst("(?s)## 本轮检索页来源.*?以下前作信息与比较来自模型答复", "以下对照来自本轮联网检索答复")
+                .replaceAll("(?m)^检索页对照 .*$|^未匹配编号 .*$", "");
+        book.store().saveEvidence(id, path, legacy.getBytes(UTF_8));
+        String old = StudioSearchHistory.report(book, run);
+        assertTrue(old.contains("旧记录未附检索页"), old);
+        assertTrue(old.contains("无可用回传"));
+        assertTrue(old.contains("树上两点间的路径唯一"));
+
+        var derived = run.derive().dispatch(report.revision(), "opening");
+        var forged = book.saveRun(id, derived.finish(derived.pending().id(), report));
+        String rejected = StudioSearchHistory.report(book, forged);
+        assertTrue(rejected.contains("开题回执与本机存档无法核对"), rejected);
+        assertFalse(rejected.contains("树上两点间的路径唯一"));
+    }
+
+    @Test void workflowMustItselfAgreeWithGitButFailureIsLocalToTheViewer() throws Exception {
+        var run = collide(List.of());
+        Path workflow = book.store().open(id).directory().resolve("research/workflow/state.json");
+        Files.writeString(workflow, Files.readString(workflow) + "\n");
+        assertEquals(run, book.run(id).orElseThrow());
+        String view = StudioSearchHistory.report(book, run);
+        assertTrue(view.contains("可继续查看研究历程"), view);
+        assertFalse(view.contains("合成期刊目录"));
+        assertFalse(view.contains(profile.toString()));
+    }
+
+    private ResearchRun journal(List<String> pages) throws IOException {
+        book.store().saveDraft(id, "A path in a tree.", null);
+        String revision = Stage.revisionOf(book, id);
+        var run = book.run(id).orElseThrow().dispatch(revision, "opening");
+        var skipped = run.finish(run.pending().id(), StepReport.unverified(revision, PRIVATE_REPLY)).skip();
+        String rules = new RuleLoader(HOME.resolve("math_research_public"))
+                .snapshot(2, RuleLoader.Role.COORDINATOR).digest();
+        var pending = book.saveRun(id, skipped.dispatch(revision, rules));
+        var context = new Stage.Context(book, HOME, profile, pending, 1, 70, revision);
+        var answer = new Stage.Answer(sample(), "journal-request", true, Instant.now(), Instant.now(),
+                false, Meaning.COMPLETE, pages);
+        var evidence = new JournalStage().apply(context, answer, null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        var report = new StepReport(revision, "选刊完成", Meaning.COMPLETE, "选刊完成", List.of(), evidence.receipts());
+        var saved = book.saveRun(id, pending.finish(pending.pending().id(), report));
+        assertEquals(3, saved.step());
+        return saved;
+    }
+
+    private static ObjectNode sample() {
+        var data = JSON.createObjectNode();
+        var routes = data.putArray("routes");
+        for (String tier : List.of("主投", "冲刺", "备选")) {
+            var row = routes.addObject().put("期刊", "Example " + routes.size()).put("路线", "regular")
+                    .put("级别", tier).put("分区体系", "测试分区").put("学科", "图论").put("分区版本", "样本")
+                    .put("分区", "三区").put("匹配", "是").put("理由", "该刊发表过类似有限树引理")
+                    .put("AI研究", "允许").put("AI写作", "允许").put("AI披露", "要求").put("AI署名", "禁止")
+                    .put("AI代投", "禁止").put("名额", "1").put("冷却天数", "0").put("冷却适用", "否")
+                    .put("触发条件", "拒稿日").put("开放获取", "否").put("费用", "0").put("币种", "USD")
+                    .put("本稿录用区间", "21-39").put("不确定性", "小样本判断");
+            for (String item : List.of("分区", "同类成果", "AI研究", "AI写作", "AI披露", "AI署名", "AI代投",
+                    "名额", "冷却", "费用", "录用估计")) {
+                row.put(item + "来源", "https://synthetic.invalid/" + (item.equals("费用") ? "cost" : "evidence")
+                        + " | 合成检索依据 " + item + " | " + LocalDate.now() + " | " + LocalDate.now().plusDays(7));
+            }
+        }
+        return data;
+    }
+
+    @Test void olderSurveyUsesItsOwnReceiptAndRejectsAnUnrelatedDigestEvenIfCommitted() throws Exception {
+        var saved = journal(List.of("https://synthetic.invalid/cost?campaign=ignored"));
+        book.store().saveDraft(id, "An extended argument.", null);
+        String view = StudioSearchHistory.report(book, saved);
+        for (String text : List.of("第 1 版（旧版，当前第 2 版）", "Example 1 · regular（本轮首投）",
+                "费用来源 · 列出此页", "AI研究来源 · 未列出此页", "另有 30 栏需补核", "https://synthetic.invalid/cost"))
+            assertTrue(view.contains(text), view);
+        for (String text : List.of("合成检索依据", "campaign", "first-choice.json", "viewer@", "journal-request"))
+            assertFalse(view.contains(text), view);
+
+        String original = new String(book.store().readCommittedEvidence(id, SURVEY, 1 << 20).orElseThrow(), UTF_8);
+        book.store().saveEvidence(id, SURVEY, original.replaceFirst("[0-9a-f]{64}", "0".repeat(64)).getBytes(UTF_8));
+        String mismatch = StudioSearchHistory.report(book, saved);
+        assertTrue(mismatch.contains("存档摘要或对照表无法核对"), mismatch);
+        assertFalse(mismatch.contains("synthetic.invalid"));
+    }
+
+    @Test void emptyJournalMetadataNeverMeansNoSearch() throws Exception {
+        String view = StudioSearchHistory.report(book, journal(List.of()));
+        assertTrue(view.contains("无可用回传"), view);
+        assertTrue(view.contains("无可用页面清单"), view);
+        assertTrue(view.contains("另有 33 栏需补核"));
+    }
+}
