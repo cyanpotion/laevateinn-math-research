@@ -169,7 +169,7 @@ public final class LegacyPreview {
     // list of paths or classifications. Batch-wide registry and duplicate checks remain in scan().
     static Candidate selected(Path workspace, String directory) throws IOException {
         var scanner = new LegacyPreview(DEFAULT);
-        if (!LegacyRegistry.safe(directory) || skip(directory, scanner.issues)) throw new IOException();
+        if (!LegacyRegistry.safe(directory) || skip(Path.of(directory), scanner.issues)) throw new IOException();
         Path paper = PreviewFiles.root(workspace.resolve("papers").resolve(directory), false);
         var result = new Paper(directory);
         result.present = true;
@@ -192,7 +192,7 @@ public final class LegacyPreview {
                 registry.index(folder.resolve("INDEX.md"));
                 for (Path path : children(folder)) {
                     String name = path.getFileName().toString();
-                    if (name.equalsIgnoreCase("INDEX.md") || skip(name, issues)) continue;
+                    if (name.equalsIgnoreCase("INDEX.md") || skip(path, issues)) continue;
                     try {
                         if (PreviewFiles.inspect(path).isDirectory()) {
                             Paper paper = papers.computeIfAbsent(name, Paper::new);
@@ -267,9 +267,10 @@ public final class LegacyPreview {
         return children;
     }
 
-    private static boolean skip(String name, Set<Issue> issues) {
+    private static boolean skip(Path path, Set<Issue> issues) {
+        String name = path.getFileName().toString();
         if (SKIP.contains(name.toLowerCase(Locale.ROOT))) return true;
-        if (name.startsWith(".") || PRIVATE.matcher(name).find()) {
+        if (ProfileRecords.named(path) || name.startsWith(".") || PRIVATE.matcher(name).find()) {
             issues.add(Issue.PRIVATE_OMITTED);
             return true;
         }
@@ -284,11 +285,7 @@ public final class LegacyPreview {
         for (Path path : children(folder)) {
             String name = path.getFileName().toString();
             if (!name.equals(".git")) paper.hasEntries = true;
-            if (ProfileRecords.named(path)) {
-                paper.issues.add(Issue.PRIVATE_OMITTED);
-                continue;
-            }
-            if (skip(name, paper.issues)) continue;
+            if (skip(path, paper.issues)) continue;
             String relative = prefix + name;
             try {
                 var attrs = PreviewFiles.inspect(path);

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.migration;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.LocalReproduction;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -28,6 +29,8 @@ class LocalLoginExclusionTest {
     private static final String RENEWAL = "session/renewal.bin";
     private static final String CLIENT = "synthetic-local-client";
     private static final String MARKER = "synthetic-renewal-bytes";
+    private static final String DRAW_ID = "6b897c22-8c8a-4654-918c-5498c44a89ff";
+    private static final String DRAW = DRAW_ID + "\tDIRECT\t1\treq_local_draw\tresp_local_draw\t17\t\t";
     private static final String BINDING = "{\"host\":\"urn:uuid:62940f6c-0d26-4705-b334-5c7733f30fc5\","
             + "\"client\":\"" + CLIENT + "\",\"subjectHash\":\"" + "a".repeat(64) + "\"}";
     @TempDir Path root;
@@ -41,7 +44,8 @@ class LocalLoginExclusionTest {
     }
 
     private static void checkPublic(String value) {
-        for (String label : List.of(GUARD, REGISTRATION, "renewal.bin", CLIENT, MARKER)) {
+        for (String label : List.of(GUARD, REGISTRATION, "renewal.bin", CLIENT, MARKER,
+                "draw-requests", DRAW_ID, "req_local_draw", "resp_local_draw")) {
             assertFalse(value.contains(label), label);
         }
     }
@@ -49,6 +53,7 @@ class LocalLoginExclusionTest {
     @Test void registeredPlayerCanCopyAndExportWithoutBundlingTheLocalLogin() throws Exception {
         Path profile = root.resolve("player");
         Path account = registration(profile.resolve(ACCOUNT));
+        ProfileFiles.write(profile, "draw-requests", DRAW_ID, DRAW.getBytes(UTF_8));
         var book = new Notebook(root, profile);
         String id = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable").id();
         book.saveDraft(id, "Trees", "A tree has no cycles.");
@@ -77,6 +82,7 @@ class LocalLoginExclusionTest {
         preview.export(output, new ReproductionBundle.Approval(digest, true));
         assertEquals(preview.receipt(), ReproductionBundle.verify(output, digest));
         checkArchive(output);
+        assertEquals(DRAW, Files.readString(profile.resolve("draw-requests").resolve(DRAW_ID)));
         assertEquals(BINDING, Files.readString(account.resolve(REGISTRATION)));
         assertEquals(MARKER, Files.readString(account.resolve(RENEWAL)));
         assertEquals(0, Files.size(account.resolve(GUARD)));
@@ -86,6 +92,7 @@ class LocalLoginExclusionTest {
         assumeTrue(TexCompiler.available());
         Path profile = root.resolve("player");
         Path account = registration(profile.resolve(ACCOUNT));
+        ProfileFiles.write(profile, "draw-requests", DRAW_ID, DRAW.getBytes(UTF_8));
         Path game = Path.of(".");
         var book = new Notebook(game, profile, root.resolve("shelf"));
         String id = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable").id();
@@ -96,6 +103,7 @@ class LocalLoginExclusionTest {
         assertTrue(report.contains(LocalReproduction.archiveDigest(output)));
         checkPublic(report);
         checkArchive(output);
+        assertEquals(DRAW, Files.readString(profile.resolve("draw-requests").resolve(DRAW_ID)));
         assertEquals(MARKER, Files.readString(account.resolve(RENEWAL)));
     }
 

@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 /** Recognize loose player records even when copied outside the original protected profile. */
 final class ProfileRecords {
     private static final Set<String> NAMES = Set.of("last-reading.tsv", "reading-bookmarks", "send-accounts.json",
-            "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock");
+            "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock", "draw-requests");
     private static final String UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
     // Match short, distinctive record fields, including those spanning the scanner's 512-character overlap.
     // Ordinary TSV tables and unrelated network research must remain eligible.
@@ -19,6 +19,11 @@ final class ProfileRecords {
             // The old four-column reading record lacks a collection digest. Require a UUID
             // to avoid confusing ordinary versioned research tables with a reading position.
             + "|v1\\t" + UUID + "\\t[1-9][0-9]{0,9}\\t[0-9]{1,10}\\r?\\n"
+            // StudioDrawRequest writes the client UUID even before the server assigns any IDs.
+            // Match through the event cursor, before the optional native thread and turn UUIDs.
+            + "|" + UUID + "\\t(?:DIRECT|CODEX)\\t[1-9][0-9]{0,2}\\t"
+            + "(?:req_[A-Za-z0-9_-]{1,124}|[0-9a-fA-F]{32}|(?i:" + UUID + "))?\\t"
+            + "(?:resp_[A-Za-z0-9_-]{1,123})?\\t(?:-1|[0-9]{1,19})\\t"
             // StudioConsent accepts formatted JSON as well as the compact form it writes.
             + "|[,{]\\s{0,64}\"(?:topics|paper:topics|" + UUID + ")\"\\s{0,64}:\\s{0,64}\""
             + UUID + "\"\\s{0,64}[,}]"
@@ -34,7 +39,7 @@ final class ProfileRecords {
             + "\"approvals\"\\s{0,16}:\\s{0,16}\\{"
             // Git tree entries retain the original names even after a file disappears from the worktree.
             + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks"
-            + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock)\\x00");
+            + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock|draw-requests)\\x00");
 
     private ProfileRecords() { }
 

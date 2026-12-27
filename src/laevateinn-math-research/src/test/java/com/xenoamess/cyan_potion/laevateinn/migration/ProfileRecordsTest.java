@@ -18,6 +18,10 @@ final class ProfileRecordsTest {
     private static final String MARK = "v1\t" + "ab".repeat(32) + "\t0\t18\n";
     private static final String LAST = "v2\tpaper\t2\t3\t" + "cd".repeat(32) + "\n";
     private static final String CONSENT = "{\"topics\":\"0ad234de-2222-45d3-86d0-8afdc8ddaaeb\"}";
+    private static final String DRAW_ID = "773ed69e-62b2-4778-bf73-91660099419f";
+    private static final String DIRECT = DRAW_ID + "\tDIRECT\t1\treq_draw\tresp_draw\t7\t\t";
+    private static final String CODEX = DRAW_ID + "\tCODEX\t10\t\t\t-1\t0833f7df-f715-49d5-bd07-207957bbb0d3"
+            + "\t78652e37-2014-46de-a2ea-f753d4ae947d";
     @TempDir Path root;
 
     @Test void loosePlayerDataIsOmittedFromLegacyAttachmentsWithoutExcludingRealTables() throws Exception {
@@ -57,7 +61,7 @@ final class ProfileRecordsTest {
         Path paper = book.store().open(id).directory();
         new NetworkProxy(profile).save(HOST);
         String proxy = Files.readString(profile.resolve("network/proxy.tsv"));
-        for (String record : List.of(proxy, LAST, MARK, CONSENT)) {
+        for (String record : List.of(proxy, LAST, MARK, CONSENT, DIRECT, CODEX, DRAW_ID + "\tDIRECT\t1\t\t\t-1\t\t")) {
             Path copied = Files.writeString(paper.resolve("table.tsv"), record);
             assertPrivate(book, target, profile);
             assertEquals(record, Files.readString(copied));
@@ -77,6 +81,43 @@ final class ProfileRecordsTest {
         assertPrivate(book, target, profile);
         assertEquals(HOST, new NetworkProxy(profile).setting());
         assertEquals(proxy, Files.readString(profile.resolve("network/proxy.tsv")));
+    }
+
+    @Test void drawReceiptsStayOutOfLegacyCopiesEvenWhenRenamedOrSplitAcrossReads() throws Exception {
+        Path workspace = root.resolve("old");
+        Path paper = Files.createDirectories(workspace.resolve("papers/Entry"));
+        Files.writeString(paper.resolve("main.tex"), "Trees");
+        Files.writeString(Files.createDirectory(paper.resolve("Draw-Requests")).resolve("torn.txt"), "partial");
+        Files.writeString(Files.createDirectory(paper.resolveSibling("draw-requests")).resolve("main.tex"), "partial");
+        Files.writeString(paper.resolve("notes.txt"), "x".repeat(8190) + DIRECT);
+        Files.writeString(paper.resolve("other.tsv"), CODEX);
+        Files.writeString(paper.resolve("draw-requests.tsv"), DRAW_ID + "\tDIRECT\t1\tcontrol\tresult\t7\t\t");
+        var preview = LegacyPreview.scan(workspace);
+        assertEquals(1, preview.papers().size());
+        var candidate = preview.papers().getFirst();
+        assertTrue(candidate.issues().contains(LegacyPreview.Issue.PRIVATE_OMITTED));
+        assertEquals(List.of("draw-requests.tsv", "main.tex"), candidate.items().stream()
+                .map(LegacyPreview.Item::path).sorted().toList());
+        var material = LegacyCopy.prepare(workspace, candidate);
+        Path history = Files.createDirectory(root.resolve("archive"));
+        material.copyTo(history);
+        assertEquals(material.fingerprint(), LegacyCopy.verify(history));
+        assertEquals(CODEX, Files.readString(paper.resolve("other.tsv")));
+
+        // An existing archive is verified without the original workspace or its preview filters.
+        Path index = history.resolve("history.json");
+        Files.writeString(index, Files.readString(index).replace("draw-requests.tsv", "DRAW-REQUESTS/table.tsv"));
+        assertThrows(IOException.class, () -> LegacyCopy.verify(history));
+    }
+
+    @Test void incompleteDrawRecordsBlockMigrationByDirectoryAndHistoricalTreeName() throws Exception {
+        Path profile = root.resolve("player");
+        var book = new Notebook(root, profile);
+        var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");
+        book.store().saveEvidence(paper.id(), "research/DRAW-REQUESTS/" + DRAW_ID, "torn".getBytes(UTF_8));
+        assertPrivate(book, root.resolve("copy"), profile);
+        Files.move(paper.directory().resolve("research/DRAW-REQUESTS"), root.resolve("removed"));
+        assertPrivate(book, root.resolve("copy"), profile);
     }
 
     private static void assertPrivate(Notebook book, Path target, Path profile) {

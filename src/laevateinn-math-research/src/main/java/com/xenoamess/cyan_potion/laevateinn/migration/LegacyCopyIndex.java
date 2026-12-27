@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Kind;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
@@ -73,7 +74,9 @@ record LegacyCopyIndex(int format, String use, String directory, String paperId,
     }
 
     private static void name(String value) throws IOException {
-        if (!LegacyRegistry.safe(value) || PRIVATE.matcher(value).find()) throw new IOException(INVALID);
+        if (!LegacyRegistry.safe(value) || ProfileRecords.named(Path.of(value)) || PRIVATE.matcher(value).find()) {
+            throw new IOException(INVALID);
+        }
     }
 
     private void validate() throws IOException {
