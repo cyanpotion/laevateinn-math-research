@@ -298,6 +298,29 @@ final class StudioZenodoTest {
         }
     }
 
+    @Test void contributionMustQuoteOneWholeSentenceOfTheManuscript() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            setup(credentials);
+            String sentence = "The bound is sharp, e.g. for weights of 0.5.";
+            String body = "# Heading. Title only.\n% Note. Comment only.\n"
+                    + STATEMENT + " " + sentence + " This ends the proof.";
+            book.store().saveDraft(id, body, PaperPdf.draft("Trees", body));
+            var selection = prepareEdition(credentials, 2);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            for (String invalid : List.of("tree", "two vertices has one edge.", "A tree on two vertices",
+                    "Title only.", "Comment only.", STATEMENT + " " + sentence)) {
+                var preview = selection.preview();
+                String answer = confirm(preview).replace(STATEMENT, invalid);
+                assertThrows(IOException.class, () -> preview.execute(answer), invalid);
+                assertTrue(server.requests.isEmpty());
+                assertFalse(Files.exists(home.resolve("player/zenodo-contributions")));
+            }
+            var preview = selection.preview();
+            assertTrue(preview.execute(confirm(preview).replace(STATEMENT, sentence)).contains("10.5072/zenodo.123"));
+        }
+    }
+
     @Test void lostPublicReplyCanOnlyLeadToAnonymousReadback() throws Exception {
         try (var credentials = new ZenodoCredentials(server)) {
             var selection = setup(credentials);

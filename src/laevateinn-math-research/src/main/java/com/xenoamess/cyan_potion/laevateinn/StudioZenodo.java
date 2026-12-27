@@ -26,8 +26,10 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.BreakIterator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -451,6 +453,21 @@ final class StudioZenodo {
                     .append("」。取消则不发请求。\n本版原句=\n本人核查过程=\n确认=").toString();
         }
 
+        private static boolean containsSentence(String body, String quote) {
+            // Split the original prose, so a fragment ending at the right punctuation still fails.
+            var sentences = BreakIterator.getSentenceInstance(Locale.ENGLISH);
+            for (var lines = body.lines().iterator(); lines.hasNext();) {
+                String line = lines.next().strip();
+                if (line.startsWith("#") || line.startsWith("%") || !line.contains(quote)) continue;
+                sentences.setText(line);
+                for (int start = sentences.first(), end = sentences.next(); end != BreakIterator.DONE;
+                        start = end, end = sentences.next()) {
+                    if (line.substring(start, end).strip().equals(quote)) return true;
+                }
+            }
+            return false;
+        }
+
         private String contribution(String answer) throws IOException {
             String preview = form();
             String prefix = preview.substring(0, preview.lastIndexOf("本版原句=")) + "本版原句=";
@@ -462,11 +479,10 @@ final class StudioZenodo {
             String source = selection.book.store().readVersion(selection.id, selection.edition);
             String body = selection.book.draft(selection.id, selection.edition).map(Notebook.Draft::body).orElse(source);
             if (quote.length() > 4096 || quote.codePoints().filter(Character::isLetterOrDigit).limit(2).count() < 2
-                    || body.lines().map(String::strip).filter(line -> !line.startsWith("#") && !line.startsWith("%"))
-                            .noneMatch(line -> line.contains(quote))
+                    || !containsSentence(body, quote)
                     || reasoning.length() > 8192 || source.contains(reasoning) || body.contains(reasoning)
                     || reasoning.codePoints().filter(Character::isLetterOrDigit).limit(2).count() < 2) {
-                throw new Notice("请填写本版主稿的原句及独立核查过程。仅有署名或声明不足以证明研究贡献。");
+                throw new Notice("请从本版正文同一行复制完整原句，并填写独立核查过程。仅有署名或声明不足以证明研究贡献。");
             }
             OutboundMaterial.check(quote + "\n" + reasoning, false);
             byte[] bytes = String.join("\n", pub.binding(), pub.sha256(), evidence.revision, evidence.rules,
