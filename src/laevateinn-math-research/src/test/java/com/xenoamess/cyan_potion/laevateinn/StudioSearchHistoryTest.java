@@ -209,7 +209,7 @@ class StudioSearchHistoryTest {
         return saved;
     }
 
-    private static ObjectNode sample() {
+    static ObjectNode sample() {
         var data = JSON.createObjectNode();
         var routes = data.putArray("routes");
         for (String tier : List.of("主投", "冲刺", "备选")) {
