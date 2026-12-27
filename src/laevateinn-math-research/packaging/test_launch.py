@@ -1,5 +1,13 @@
-"""Offline Windows launcher checks using an argument recorder in place of the JVM."""
+"""Offline Windows launcher tests.
+
+For the real-window test, use Temurin 25 JAVA_HOME and set TEMP, TMP and TMPDIR to
+F:/cyan_potion/tmp/laevateinn-build/tray-qa, LAEVATEINN_TRAY_SMOKE_ZIP to a trusted
+windows-x64.zip with its adjacent .sha256, then run python.exe test_launch.py -v.
+The default run only checks arguments with an offline recorder.
+"""
 import base64
+import ctypes as ct
+from ctypes import wintypes as wt
 import hashlib
 import os
 from pathlib import Path
@@ -7,7 +15,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
+import uuid
+from zipfile import ZipFile
 
 
 PROBE = """using System;
@@ -86,6 +98,283 @@ class LaunchTest(unittest.TestCase):
                      ("--custom", "two words", "--another=value")):
             with self.subTest(args=args):
                 self.check_launch(game, *args)
+
+
+# This probe only presses the game's own registered AWT menu item. The private desktop
+# has no Explorer notification area, so icon placement and shell clicks remain manual.
+TRAY_PROBE = """
+package com.xenoamess.cyan_potion.laevateinn.window;
+import java.awt.EventQueue;
+import java.awt.SystemTray;
+import java.nio.file.*;
+public class TrayProbe {
+    public static void premain(String folder) {
+        Thread.ofPlatform().daemon().start(() -> {
+            try {
+                Path root = Path.of(folder);
+                while (!Files.exists(root.resolve("quit"))) Thread.sleep(100);
+                EventQueue.invokeAndWait(() -> {
+                    for (var icon : SystemTray.getSystemTray().getTrayIcons()) {
+                        for (var listener : icon.getMouseListeners()) {
+                            if (listener instanceof TrayPopup popup) {
+                                var button = popup.item(1);
+                                if (!"保存并退出".equals(button.getText()) && !"Save and Exit".equals(button.getText()))
+                                    throw new AssertionError("Unexpected tray action");
+                                button.doClick();
+                                System.out.println("Pressed Save and Exit");
+                                return;
+                            }
+                        }
+                    }
+                    throw new AssertionError("Missing game tray menu");
+                });
+            } catch (Exception e) { throw new AssertionError(e); }
+        });
+    }
+}
+"""
+
+
+def checked(value):
+    if not value:
+        raise ct.WinError(ct.get_last_error())
+    return value
+
+
+class PrivateDesktop:
+    """Launch only our test children on an unswitched desktop. No global input or PID-based cleanup."""
+    class Startup(ct.Structure):
+        _fields_ = [("size", wt.DWORD), ("reserved", wt.LPWSTR), ("desktop", wt.LPWSTR),
+                    ("title", wt.LPWSTR), ("position_size_and_flags", wt.DWORD * 8),
+                    ("show", wt.WORD), ("padding", wt.WORD), ("extra", wt.LPVOID),
+                    ("streams", wt.HANDLE * 3)]
+
+    class Process(ct.Structure):
+        _fields_ = [("process", wt.HANDLE), ("thread", wt.HANDLE), ("pid", wt.DWORD), ("tid", wt.DWORD)]
+
+    class JobLimits(ct.Structure):
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION. Only LimitFlags is nonzero.
+        _fields_ = [("times", ct.c_int64 * 2), ("flags", wt.DWORD),
+                    ("working_set", ct.c_size_t * 2), ("count", wt.DWORD), ("affinity", ct.c_size_t),
+                    ("priority", wt.DWORD), ("scheduling", wt.DWORD), ("io", ct.c_uint64 * 6),
+                    ("memory", ct.c_size_t * 4)]
+
+    class JobAccounting(ct.Structure):
+        _fields_ = [("times", ct.c_int64 * 4), ("faults", wt.DWORD), ("total", wt.DWORD),
+                    ("active", wt.DWORD), ("terminated", wt.DWORD)]
+
+    def __init__(self, test, root):
+        self.root = root
+        self.name = "Laevateinn-" + uuid.uuid4().hex
+        self.user = ct.WinDLL("user32", use_last_error=True)
+        self.system = ct.WinDLL("kernel32", use_last_error=True)
+        for fn in (self.user.CreateDesktopW, self.system.CreateJobObjectW, self.system.OpenProcess):
+            fn.restype = wt.HANDLE
+        # Do not call SwitchDesktop or SetThreadDesktop, even for a screenshot.
+        self.desktop = wt.HANDLE(checked(self.user.CreateDesktopW(self.name, None, None, 0, 0x10000000, None)))
+        test.addCleanup(self.user.CloseDesktop, self.desktop)
+        self.job = wt.HANDLE(checked(self.system.CreateJobObjectW(None, None)))
+        test.addCleanup(self.system.CloseHandle, self.job)
+        limits = self.JobLimits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if the test runner disappears.
+        checked(self.system.SetInformationJobObject(self.job, 9, ct.byref(limits), ct.sizeof(limits)))
+        self.launchers = []
+        test.addCleanup(self.stop)
+
+    def active(self):
+        info = self.JobAccounting()
+        checked(self.system.QueryInformationJobObject(self.job, 1, ct.byref(info), ct.sizeof(info), None))
+        return info.active
+
+    def stop(self):
+        # The outer cmd.exe can exit before its children.
+        if self.active():
+            checked(self.system.TerminateJobObject(self.job, 1))
+        try:
+            end = time.monotonic() + 10
+            while self.active():
+                if time.monotonic() > end:
+                    raise TimeoutError("Test launcher descendants have not stopped")
+                time.sleep(0.05)
+        finally:
+            for proc in self.launchers:
+                self.system.CloseHandle(proc)
+
+    def launch(self, tag, option=""):
+        # The launcher sees no arguments. Its real session ID and the isolated user.home select the owner.
+        env = self.root / "user"
+        tools = f"-Djava.io.tmpdir={self.root} -Duser.home={env} -Dpdfbox.fontcache={self.root} {option}"
+        shell = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+        args = ct.create_unicode_buffer(fr"cmd.exe /d /c .\Laevateinn.cmd >..\{tag}.log 2>&1")
+        si = self.Startup(size=ct.sizeof(self.Startup), desktop=self.name)
+        pi = self.Process()
+        with patch.dict(os.environ, TEMP=str(self.root), TMP=str(self.root), TMPDIR=str(self.root),
+                        USERPROFILE=str(env), HOME=str(env), CODEX_HOME=str(env / ".codex"),
+                        APPDATA=str(env), LOCALAPPDATA=str(env), JAVA_TOOL_OPTIONS=tools,
+                        JDK_JAVA_OPTIONS="", _JAVA_OPTIONS=""):
+            # CREATE_NO_WINDOW | CREATE_SUSPENDED. Assign the launcher to our private job before it can spawn.
+            checked(self.system.CreateProcessW(str(shell), args, None, None, False, 0x08000004, None,
+                                                str(self.root / "windows-x64"), ct.byref(si), ct.byref(pi)))
+        proc, thread = wt.HANDLE(pi.process), wt.HANDLE(pi.thread)
+        try:
+            checked(self.system.AssignProcessToJobObject(self.job, proc))
+            if self.system.ResumeThread(thread) != 1:
+                raise ct.WinError(ct.get_last_error())
+        except BaseException:
+            self.system.TerminateProcess(proc, 1)
+            self.system.CloseHandle(proc)
+            raise
+        finally:
+            self.system.CloseHandle(thread)
+        self.launchers.append(proc)
+        return proc
+
+    def windows(self, name):
+        result = []
+
+        @ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+        def inspect(hwnd, _):
+            buf = ct.create_unicode_buffer(100)
+            window = wt.HWND(hwnd)
+            self.user.GetClassNameW(window, buf, len(buf))
+            if buf.value == name:
+                pid = wt.DWORD()
+                self.user.GetWindowThreadProcessId(window, ct.byref(pid))
+                result.append((hwnd, pid.value))
+            return True
+
+        ct.set_last_error(0)
+        if not self.user.EnumDesktopWindows(self.desktop, inspect, 0) and ct.get_last_error():
+            raise ct.WinError(ct.get_last_error())
+        return result
+
+    def post(self, room, message, command=0):
+        if self.windows("GLFW30") != [room]:
+            raise AssertionError("Expected a single original room window")
+        hwnd, pid = room
+        proc = wt.HANDLE(checked(self.system.OpenProcess(0x1000, False, pid)))  # QUERY_LIMITED_INFORMATION
+        try:
+            ours = wt.BOOL()
+            checked(self.system.IsProcessInJob(proc, self.job, ct.byref(ours)))
+            if not ours.value:
+                raise AssertionError("Refusing to send a message outside the test job")
+            checked(self.user.PostMessageW(wt.HWND(hwnd), message, command, 0))
+        finally:
+            self.system.CloseHandle(proc)
+
+
+@unittest.skipUnless(sys.platform == "win32" and os.environ.get("LAEVATEINN_TRAY_SMOKE_ZIP"),
+                     "Opt in with LAEVATEINN_TRAY_SMOKE_ZIP pointing to a trusted Windows release")
+class TraySmokeTest(unittest.TestCase):
+    """Run with a preverified windows-x64.zip and its adjacent .sha256. No accounts, MCP, or internet."""
+
+    def setUp(self):
+        base = Path("F:/cyan_potion/tmp/laevateinn-build/tray-qa")
+        self.assertEqual(base, Path(tempfile.gettempdir()).resolve())
+        tmp = tempfile.TemporaryDirectory(prefix="tray-", dir=base)
+        self.addCleanup(self.cleanup, tmp)
+        self.root = Path(tmp.name)
+        archive = Path(os.environ["LAEVATEINN_TRAY_SMOKE_ZIP"])
+        with archive.open("rb") as stream:
+            self.assertEqual(archive.with_suffix(".zip.sha256").read_text("ascii").split()[0],
+                             hashlib.file_digest(stream, "sha256").hexdigest())
+        with ZipFile(archive) as package:
+            for item in package.infolist():
+                if item.filename.startswith("windows-x64/") and not item.filename.startswith("windows-x64/runtime/codex/"):
+                    package.extract(item, self.root)
+        self.profile = self.root / "user/.laevateinn"
+        studio = self.profile / "studio"
+        studio.mkdir(parents=True)
+        (studio / "room.txt").write_text("触碰=关\n动态光照=关\n按时问候=关\n安静时段=关\n音乐音量=0\n静音=开\n", "utf-8")
+        self.desktop = PrivateDesktop(self, self.root)
+
+    @staticmethod
+    def cleanup(tmp):
+        # Windows can retain image mappings briefly after the job reports zero active processes.
+        end = time.monotonic() + 10
+        while True:
+            try:
+                return tmp.cleanup()
+            except PermissionError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(0.1)
+
+    def wait_until(self, check, label):
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            result = check()
+            if result:
+                return result
+            time.sleep(0.1)
+        logs = [p.read_bytes()[-900:] for p in self.root.glob("*.log")]
+        self.fail(f"Timed out waiting for {label}: {logs}")
+
+    def exited(self, proc):
+        self.wait_until(lambda: self.desktop.system.WaitForSingleObject(proc, 0) == 0, "launcher exit")
+        code = wt.DWORD()
+        checked(self.desktop.system.GetExitCodeProcess(proc, ct.byref(code)))
+        self.assertEqual(code.value, 0)
+
+    def expect_room(self, shown, minimized):
+        def matches():
+            rooms = self.desktop.windows("GLFW30")
+            if len(rooms) != 1:
+                return False
+            hwnd = wt.HWND(rooms[0][0])
+            state = bool(self.desktop.user.IsWindowVisible(hwnd)), bool(self.desktop.user.IsIconic(hwnd))
+            return rooms[0] if state == (shown, minimized) else False
+        room = self.wait_until(matches, f"GLFW visible={shown} minimized={minimized}")
+        self.assertEqual(room, self.room)
+        print(f"GLFW pid={room[1]} hwnd={room[0]} visible={shown} minimized={minimized}", flush=True)
+
+    def reopen(self, tag):
+        self.exited(self.desktop.launch(tag))
+        self.expect_room(True, False)
+        self.assertEqual(self.desktop.system.WaitForSingleObject(self.primary, 0), 258)  # WAIT_TIMEOUT
+        self.assertFalse(list(self.profile.glob(".desktop-*.wake")))
+
+    def test_default_launch_reopens_then_tray_exits(self):
+        java = Path(os.environ["JAVA_HOME"]) / "bin"
+        (self.root / "TrayProbe.java").write_text(TRAY_PROBE, "utf-8")
+        (self.root / "manifest.txt").write_text(
+            "Premain-Class: com.xenoamess.cyan_potion.laevateinn.window.TrayProbe\n", "ascii")
+        for name, args in [
+            ("javac", ["-proc:none", "-encoding", "UTF-8", "-cp", "windows-x64/app/laevateinn.jar",
+                       "-d", "probe", "TrayProbe.java"]),
+            ("jar", ["--create", "--file", "probe.jar", "--manifest", "manifest.txt", "-C", "probe", "."]),
+        ]:
+            subprocess.run([java / (name + ".exe"), *args], cwd=self.root, check=True, timeout=45,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+        self.primary = self.desktop.launch("first", f"-javaagent:{self.root}/probe.jar={self.root}")
+        self.room, = self.wait_until(lambda: self.desktop.windows("GLFW30"), "room window")
+        self.expect_room(True, False)
+        self.assertEqual(len(list(self.profile.glob(".desktop-*.lock"))), 1)
+        self.desktop.post(self.room, 0x112, 0xF020)  # WM_SYSCOMMAND / SC_MINIMIZE
+        self.expect_room(True, True)
+        self.assertFalse(self.desktop.windows("SunAwtTrayIcon"))
+        self.reopen("after-minimize")
+        self.desktop.post(self.room, 0x10)  # WM_CLOSE
+        self.expect_room(False, False)
+        self.assertEqual([pid for _, pid in self.desktop.windows("SunAwtTrayIcon")], [self.room[1]])
+        self.reopen("after-close")
+        self.desktop.post(self.room, 0x10)
+        self.expect_room(False, False)
+        (self.root / "quit").touch()
+        self.exited(self.primary)
+        self.assertIn(b"Pressed Save and Exit", (self.root / "first.log").read_bytes())
+        self.assertFalse(self.desktop.windows("GLFW30"))
+        self.assertFalse(self.desktop.windows("SunAwtTrayIcon"))
+        self.wait_until(lambda: not self.desktop.active(), "all game and launcher processes to exit")
+
+        # Restart the released launcher on the same profile. Disabling AWT leaves GLFW and the engine running.
+        # This part checks fallback and recovery only. Its launcher is stopped by the test job's cleanup.
+        self.primary = self.desktop.launch("fallback", "-Djava.awt.headless=true")
+        self.room, = self.wait_until(lambda: self.desktop.windows("GLFW30"), "restarted room")
+        self.expect_room(True, False)
+        self.desktop.post(self.room, 0x10)
+        self.expect_room(True, True)
+        self.assertFalse(self.desktop.windows("SunAwtTrayIcon"))
+        self.reopen("after-trayless-close")
 
 
 if __name__ == "__main__":
