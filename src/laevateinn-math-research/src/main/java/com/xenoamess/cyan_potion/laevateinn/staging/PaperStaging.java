@@ -8,10 +8,12 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -28,6 +30,7 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 public final class PaperStaging implements AutoCloseable {
     private final StagingFiles.Root paper;
     private final StagingFiles.Root copy;
+    private final Set<StagingFiles.Root> copiedFolders = new HashSet<>();
     private final Map<String, StagingFiles.Draft> unselectedManuscripts;
     private final Map<String, String> original;
     private final byte[] manifestDigest;
@@ -80,6 +83,7 @@ public final class PaperStaging implements AutoCloseable {
      * Copy only the selected, already anonymized text. Map keys are paper-relative paths with forward
      * slashes. Values must match the complete UTF-8 file, including line endings. Maximum 32 files,
      * 512 KiB each and 4 MiB altogether. Both root directories must already exist and be disjoint.
+     * The private temporary directory must also be outside other papers.
      * Supported paths are manuscript/{main,supplement,chapterN}.tex, manuscript/references.bib,
      * research/{problem,claims}.md,
      * lean/{Main,Proof,LemmaN}.lean, experiments/{main,check,experimentN}.{py,cpp} with 1–4 digits for N.
@@ -90,6 +94,11 @@ public final class PaperStaging implements AutoCloseable {
         var parent = StagingFiles.directory(privateTempRoot);
         if (paper.path().startsWith(parent.path()) || parent.path().startsWith(paper.path())) {
             throw new IOException("请将工作副本和论文放在互不包含的目录");
+        }
+        // A sibling paper's private scratch directory is disjoint too. Only probe markers on
+        // the path to the temporary directory, stopping before the shared ancestor.
+        for (Path dir = parent.path(); dir != null && !paper.path().startsWith(dir); dir = dir.getParent()) {
+            StagingFiles.checkOutsidePaper(dir);
         }
         if (approvedInputs.isEmpty() || approvedInputs.size() > StagingFiles.MAX_FILES) {
             throw new IOException("请明确选择 1 至 32 个匿名源文件");
@@ -113,9 +122,10 @@ public final class PaperStaging implements AutoCloseable {
                 Path file = StagingFiles.resolve(copy.path(), entry.getKey());
                 Files.createDirectories(file.getParent());
                 StagingFiles.checkFolder(file.getParent());
+                staging.copiedFolders.add(StagingFiles.directory(file.getParent()));
                 Files.writeString(file, entry.getValue(), CREATE_NEW, NOFOLLOW_LINKS);
             }
-            copy.verify();
+            staging.verifyCopy();
             return staging;
         } catch (IOException | RuntimeException failure) {
             try {
@@ -132,11 +142,20 @@ public final class PaperStaging implements AutoCloseable {
         return copy.path();
     }
 
+    // Editors may replace files when saving. A replacement of a whole prepared directory
+    // can bring in a different paper and must never be accepted or discarded.
+    private void verifyCopy() throws IOException {
+        copy.verify();
+        for (var folder : copiedFolders) {
+            if (!Files.notExists(folder.path(), NOFOLLOW_LINKS)) folder.verify();
+        }
+    }
+
     /** Compare against the approved input. Reject unsafe outputs and deletion requests. */
     public synchronized Review review() throws IOException {
         if (state != State.OPEN) throw new IOException("工作副本已停用，不能继续核对或接受修改");
         paper.verify();
-        copy.verify();
+        verifyCopy();
         var proposed = new TreeMap<String, String>();
         var reader = new StagingFiles();
         try (var folders = Files.newDirectoryStream(copy.path())) {
@@ -188,7 +207,7 @@ public final class PaperStaging implements AutoCloseable {
             orderedConflicts.addFirst("paper.json");
         }
         paper.verify();
-        copy.verify();
+        verifyCopy();
         return new Review(changes, orderedConflicts);
     }
 
@@ -219,7 +238,7 @@ public final class PaperStaging implements AutoCloseable {
         if (state == State.CLOSED) return;
         state = State.DISCARDING;
         paper.verify();
-        copy.verify();
+        verifyCopy();
         // The default walker does not follow symbolic links. Also check for Windows junctions
         // before visiting their children. Delete link entries only, never their targets.
         Files.walkFileTree(copy.path(), new SimpleFileVisitor<>() {
@@ -231,6 +250,7 @@ public final class PaperStaging implements AutoCloseable {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 StagingFiles.directory(dir);
+                StagingFiles.checkOutsidePaper(dir);
                 return FileVisitResult.CONTINUE;
             }
 

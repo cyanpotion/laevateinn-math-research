@@ -91,7 +91,8 @@ final class StagingFiles {
             throw new IOException("副本中有未获准的目录");
         }
         if (!RecoveryFiles.attributes(folder).isDirectory()) throw new IOException("请核对工作副本目录");
-        for (String marker : List.of(".git", ".hg", ".svn", "paper.json")) {
+        checkOutsidePaper(folder);
+        for (String marker : List.of(".git", ".hg", ".svn")) {
             if (!Files.notExists(folder.resolve(marker), NOFOLLOW_LINKS)) {
                 throw new IOException("拒绝嵌套的仓库或论文");
             }
@@ -105,16 +106,26 @@ final class StagingFiles {
         return root.resolve(relative);
     }
 
-    // Keep only the local digest. A changed identity, a new edition, or a missing manifest invalidates approval.
-    static byte[] manifestDigest(Path paper) throws IOException {
-        // PaperStore may have written new working files before publishing the edition.
-        // Its pending markers also survive a crash when the manifest itself is unchanged.
+    static void checkOutsidePaper(Path folder) throws IOException {
+        if (!Files.notExists(folder.resolve("paper.json"), NOFOLLOW_LINKS)) {
+            throw new IOException("工作副本与其他论文目录重叠，请先核对");
+        }
+        checkPending(folder);
+    }
+
+    // A crash can leave working files and pending markers without a usable manifest.
+    private static void checkPending(Path paper) throws IOException {
         Path local = paper.resolve(".local");
         if (!Files.notExists(local, NOFOLLOW_LINKS) && (!RecoveryFiles.attributes(local).isDirectory()
                 || !Files.notExists(local.resolve("save-pending.json"), NOFOLLOW_LINKS)
                 || !Files.notExists(local.resolve("evidence-pending.json"), NOFOLLOW_LINKS))) {
             throw new IOException("本地保存尚未完成，请先核对稿件和证据");
         }
+    }
+
+    // Keep only the local digest. A changed identity, a new edition, or a missing manifest invalidates approval.
+    static byte[] manifestDigest(Path paper) throws IOException {
+        checkPending(paper);
         Path path = paper.resolve("paper.json");
         try {
             return MessageDigest.getInstance("SHA-256").digest(RecoveryFiles.read(path, MAX_MANIFEST));
