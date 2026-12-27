@@ -40,9 +40,9 @@ final class StudioZotero {
                     preview = lookup.preview(query);
                     if (!from.current(s)) return from.notice(s, CHANGED);
                 } catch (ZoteroBridge.Notice notice) {
-                    return from.notice(s, notice.getMessage());
+                    return from.notice(s, "本次未导入。" + notice.getMessage());
                 } catch (IOException | RuntimeException failure) {
-                    return from.notice(s, "未取得本机书目。请检查 Zotero 的本机通信设置与论文目录。");
+                    return from.notice(s, "未取得本机书目，本次未导入。请检查 Zotero 的本机通信设置与论文目录。");
                 }
                 return () -> {
                     if (!from.visible(s)) return;
@@ -108,7 +108,7 @@ final class StudioZotero {
                 String refreshed = BibDesk.report(book, paper.id(), edition, home, profile);
                 return () -> {
                     if (!visible(s)) return;
-                    s.report = refreshed + "\n\n" + summary;
+                    s.report = refreshed + "\n\n上次导入反馈\n" + summary;
                     s.reportPage = 0;
                     s.message = "请核对本机文献库的处理结果。未写入 Zotero。";
                 };
