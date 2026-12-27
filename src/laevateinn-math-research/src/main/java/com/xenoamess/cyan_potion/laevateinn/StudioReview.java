@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -226,6 +227,7 @@ final class StudioReview {
 
     private static String advice(int step, String gap) {
         if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
+        if (step == 1) return OpeningStage.failureAdvice(gap);
         if (step < 4 || step > 6) return "";
         String nativeHint = ProofStage.nativeFailureAdvice(gap);
         if (!nativeHint.isEmpty()) return nativeHint;

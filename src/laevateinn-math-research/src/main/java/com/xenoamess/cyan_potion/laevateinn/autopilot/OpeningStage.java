@@ -34,6 +34,66 @@ public final class OpeningStage implements Stage {
             + "|left to the reader|to be (?:completed|proved))\\b"
             + "|\\x60{3}|(?m:^#{1,3}\\h+(?:references|bibliography)\\b)|[\\p{Cf}\\p{Cc}&&[^\\n\\t]]");
     private static final Pattern ENGLISH_WORD = Pattern.compile("[A-Za-z]{2,}");
+    private static final String UNCONFIRMED = "本轮未确认完整初稿，保留原稿待继续。";
+    private static final String BODY = "本轮缺少可用的英文正文。请让博士在正文栏写出英文段落。";
+    private static final String TITLE = "英文题名未能核对。请用单行英文填写题名，去掉署名和联系方式。";
+    private static final String PRIOR = "前作资料不全。请逐篇补齐书目、原文位置、适用条件和与本题的差异。";
+    private static final String COVERAGE = "前作覆盖情况待核对。请先比较原文的假设和结论，再决定是否继续写稿。";
+    private static final String FORMAT = "稿件格式未通过。请用普通英文段落，检查公式起止符、花括号和数学命令。";
+    private static final String PRIVATE = "材料未通过隐私检查。请核对署名、联系方式、本机路径和凭据。";
+    private static final String TOO_LONG = "英文稿过长。请缩短正文和公式后重试。";
+    private static final String UNSAVED = "阶段稿未能在本机留存。请检查本篇研究目录和写入权限。";
+
+    /** Only the verifier's local gap may be passed here. Never display its raw text or draft digest. */
+    public static String failureAdvice(String localGap) {
+        if (localGap == null || localGap.length() > 512) return "";
+        int end = localGap.indexOf('\n');
+        if (end >= 0) {
+            if (!localGap.substring(end + 1).matches("本机已留存未核验的开题阶段稿，仍需完成初稿。记录摘要 [0-9a-f]{64}")) return "";
+            localGap = localGap.substring(0, end);
+        }
+        if (localGap.matches("C[1-9][0-9]{0,3} (缺少对应书目。|缺少同句主张。请把引用标记放在主张同行、句末标点之前。)")) {
+            return "请核对引用编号对应的书目，把引用标记放在所引主张的句末标点之前。";
+        }
+        return switch (localGap) {
+            case BODY -> BODY;
+            case TITLE, "请核对开题资料的 title 栏，须用一行实质内容填写。" -> TITLE;
+            case "请核对开题资料的 channels 栏，须用一行实质内容填写。",
+                    "请核对开题资料的 terms 栏，须用一行实质内容填写。",
+                    "请核对开题资料的 limits 栏，须用一行实质内容填写。" ->
+                    "检索记录不全。请分别写明已查渠道、检索词和未查范围。";
+            case "请核对开题资料的 locator 栏，须用一行实质内容填写。" ->
+                    "前作定位不完整。请补上原文页码或定理编号，再核对适用条件。";
+            case PRIOR, "请列出最强前作及其他引用文献，每篇注明原文位置和适用范围。",
+                    "请补全前作书目中的作者、题名和年份。", "请核对开题资料的 reference 栏，须用一行实质内容填写。",
+                    "请核对开题资料的 assumptions 栏，须用一行实质内容填写。",
+                    "请核对开题资料的 result 栏，须用一行实质内容填写。",
+                    "请核对开题资料的 comparison 栏，须用一行实质内容填写。" -> PRIOR;
+            case "请核对开题资料的 url 栏，须用一行实质内容填写。", "前作文献地址格式有误。",
+                    "请提供具体文献的公开 HTTPS 永久链接，去除登录信息、跟踪参数和临时授权。",
+                    "请核对前作网址，仅可使用不含私人信息的公开文献链接。" ->
+                    "前作链接未通过。请提供具体文献的公开 HTTPS 永久链接，去掉私人信息和查询参数。";
+            case COVERAGE, "请标明前作对核心问题的覆盖程度。", "核心覆盖与本轮结论矛盾，请重核前作假设、结论及原文位置。",
+                    "请核对开题资料的 relation 栏，须用一行实质内容填写。" -> COVERAGE;
+            case "请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。" ->
+                    "初稿结构不全。请用英文写出摘要和引言，分节标题使用 # Abstract 和 # Introduction。";
+            case "请在引言之后给出明确的数学结果及完整证明，Proof 单独起行。", "请去掉占位、代码块和重复书目，补齐正文与证明。" ->
+                    "请补齐结果和证明。Proof 单独起行，去掉占位文字、代码块和重复书目。";
+            case "书目或正文引用为空，不能确认全量覆盖。", "存在未引用的书目，请核对文中用途。",
+                    "同一文献请合并成一条，统一引用编号。", "请将引文编号范围逐条展开，如 [1][2][3]。",
+                    "含无法清点的引用，请逐条用 [1][2] 标示，将数学区间和下标放入公式。",
+                    "书目须连续编号，每行一条，含作者、题名、年份及末尾的 HTTPS 来源。",
+                    "同一书目行含额外编号或链接，请每行只列一条书目和一个末尾来源。" ->
+                    "正文与书目未对齐。请合并重复条目，逐条核对引用编号和对应主张。";
+            case FORMAT, "请检查数学公式起止符。标题和行内公式不能跨行或放置独立公式。",
+                    "请将数学命令放入公式，正文只允许普通文字和分节标题。", "公式含未支持的命令，请使用基础数学语法。",
+                    "请检查公式分组、特殊字符或过深嵌套。", "公式中的花括号不成对。" -> FORMAT;
+            case PRIVATE, "本轮资料可能含私人信息、凭据或未匿名的盲核材料，请核对后重新授权。" -> PRIVATE;
+            case TOO_LONG, "排版后的源码超过 4 MiB，请缩短稿件。", "排版后的源码过长。" -> TOO_LONG;
+            case UNSAVED -> UNSAVED;
+            default -> "";
+        };
+    }
 
     @Override public String format(boolean independent) {
         return """
@@ -103,7 +163,7 @@ public final class OpeningStage implements Stage {
         boolean blocked = coordinator.meaning() == Meaning.BLOCKED && deriving;
         boolean incomplete = coordinator.meaning() == Meaning.INCOMPLETE;
         if (!collision && !blocked && !incomplete && coordinator.meaning() != Meaning.COMPLETE) {
-            return Evidence.missing(context, "本轮未确认完整初稿，保留原稿待继续。");
+            return Evidence.missing(context, UNCONFIRMED);
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         context.ensureCurrent();
@@ -112,7 +172,10 @@ public final class OpeningStage implements Stage {
         if (!deriving && data.hasNonNull("derivative") && (!proposed.isTextual() || !proposed.textValue().isBlank())) {
             return Evidence.missing(context, "玩家尚未选择 A，不得更换研究目标。");
         }
-        if (incomplete) return OpeningDraft.keep(context, data);
+        if (incomplete) {
+            var result = OpeningDraft.keep(context, data);
+            return result.gaps().equals(List.of(UNCONFIRMED)) ? Evidence.missing(context, draftFailure(data)) : result;
+        }
         OpeningStageSearch search;
         String derivative = "";
         Notebook.Draft article = null;
@@ -191,17 +254,42 @@ public final class OpeningStage implements Stage {
         return new Evidence(revision, receipts, List.of());
     }
 
+    // Explain a declined copy only. These checks cannot authorize a save, a receipt or another request.
+    private static String draftFailure(JsonNode data) {
+        String body = data.path("body").textValue();
+        if (body == null || !english(body)) return BODY;
+        if (body.length() > 1_000_000) return TOO_LONG;
+        if (data.hasNonNull("prior") && !data.path("prior").isArray()) return PRIOR;
+        for (var work : data.path("prior")) {
+            if ("covered".equalsIgnoreCase(work.path("relation").asText().strip())) return COVERAGE;
+        }
+        var supplied = data.path("title");
+        try {
+            String title = !data.hasNonNull("title") || supplied.isTextual() && supplied.textValue().isBlank()
+                    ? "Draft" : OpeningStageSearch.field(data, "title");
+            if (!english(title) || title.length() > 1024) return TITLE;
+            OutboundMaterial.check(body, true);
+            ArticleSource.write(title, body);
+        } catch (IOException invalid) {
+            String advice = failureAdvice(invalid.getMessage());
+            return advice.isEmpty() ? FORMAT : advice;
+        }
+        return body.contains("```") ? FORMAT : UNSAVED;
+    }
+
     private static Notebook.Draft manuscript(JsonNode data, OpeningStageSearch search) throws IOException {
         String title = OpeningStageSearch.field(data, "title");
         String body = data.path("body").isTextual() ? data.path("body").textValue().strip().replace("\r\n", "\n") : "";
-        if (body.length() > 1_000_000 || PLACEHOLDER.matcher(title).find() || PLACEHOLDER.matcher(body).find()) {
+        if (!english(title)) throw new IOException(TITLE);
+        if (!english(body)) throw new IOException(BODY);
+        if (body.length() > 1_000_000) throw new IOException(TOO_LONG);
+        if (PLACEHOLDER.matcher(title).find() || PLACEHOLDER.matcher(body).find()) {
             throw new IOException("请去掉占位、代码块和重复书目，补齐正文与证明。");
         }
         OutboundMaterial.check(body, true);
         var draft = new Notebook.Draft(title, body + "\n\n" + search.references());
         int intro = body.indexOf("\n# Introduction\n");
-        if (!body.startsWith("# Abstract\n") || intro < 0 || !english(title)
-                || !english(draft.abstractText()) || !english(body)) {
+        if (!body.startsWith("# Abstract\n") || intro < 0 || !english(draft.abstractText())) {
             throw new IOException("请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。");
         }
         var proof = PROOF.matcher(body);

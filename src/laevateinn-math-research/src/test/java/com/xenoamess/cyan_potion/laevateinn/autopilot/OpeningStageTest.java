@@ -238,6 +238,9 @@ final class OpeningStageTest {
                     : "请提供英文题名与完整英文正文，先写 # Abstract 和 # Introduction 两节。";
             assertEquals(1, result.gaps().size());
             assertEquals(reason, result.gaps().getFirst().lines().findFirst().orElseThrow());
+            String advice = OpeningStage.failureAdvice(result.gaps().getFirst());
+            assertTrue(advice.contains(data == unlocated ? "原文页码或定理编号" : "# Introduction"));
+            assertFalse(advice.contains("记录摘要") || advice.contains(data.path("title").textValue()));
             assertTrue(result.receipts().isEmpty());
             assertFalse(result.requiresPlayer());
             var report = new StepReport(context.revision(), "初稿已完成。", Meaning.COMPLETE, "初稿已完成。",
@@ -258,6 +261,48 @@ final class OpeningStageTest {
             assertTrue(book.draft(run.id()).isEmpty());
             assertTrue(book.store().readEvidence(run.id(), "research/opening/attempt-" + index + "-prior.txt").isEmpty());
             if (data == unlocated) context = reserve(book, next);
+        }
+    }
+
+    @Test void declinedDraftsExplainOnlyLocallyRecognizedIssuesWithoutSavingOrApprovingAnything() throws Exception {
+        var context = pending(false);
+        for (var sample : List.of(
+                List.of("Only a title", "", "英文正文"),
+                List.of("Paths", "只有中文正文", "英文正文"),
+                List.of("Title\nPrivate line", BODY, "单行英文"),
+                List.of("Paths", "Contact hidden@synthetic.invalid.", "隐私检查"),
+                List.of("Paths", "A private command \\input{hidden}", "公式起止符"),
+                List.of("Paths", "The last formula $x is unfinished.", "公式起止符"))) {
+            var data = proposal().put("title", sample.get(0)).put("body", sample.get(1));
+            var result = stage.apply(context, answer(data, Meaning.INCOMPLETE), null);
+            assertTrue(result.receipts().isEmpty());
+            assertEquals(1, result.gaps().size());
+            String advice = OpeningStage.failureAdvice(result.gaps().getFirst());
+            assertTrue(advice.contains(sample.get(2)), advice);
+            assertFalse(advice.contains("hidden") || advice.contains("Private"));
+        }
+        var missing = proposal();
+        missing.remove("body");
+        for (var meaning : List.of(Meaning.INCOMPLETE, Meaning.COMPLETE)) {
+            var result = stage.apply(context, answer(missing, meaning), null);
+            assertEquals("本轮缺少可用的英文正文。请让博士在正文栏写出英文段落。",
+                    OpeningStage.failureAdvice(result.gaps().getFirst()));
+        }
+        assertTrue(context.notebook().store().open(context.id()).versions().isEmpty());
+        assertTrue(context.notebook().store().readEvidence(context.id(), "research/opening/attempt-1-partial.txt").isEmpty());
+    }
+
+    @Test void openingAdviceNeverEchoesUnknownFieldsMessagesOrAlteredDigestMarkers() {
+        String reason = "请核对开题资料的 locator 栏，须用一行实质内容填写。";
+        String marked = reason + "\n本机已留存未核验的开题阶段稿，仍需完成初稿。记录摘要 " + "a".repeat(64);
+        assertEquals("前作定位不完整。请补上原文页码或定理编号，再核对适用条件。", OpeningStage.failureAdvice(marked));
+        assertTrue(OpeningStage.failureAdvice(reason.replace("locator", "channels")).contains("检索词"));
+        assertTrue(OpeningStage.failureAdvice(reason.replace("locator", "reference")).contains("书目"));
+        assertTrue(OpeningStage.failureAdvice("C1 缺少对应书目。").contains("句末标点"));
+        for (String untrusted : List.of("Private service reply", reason + "\nSecret", reason.replace("locator", "secret"),
+                marked + "a", marked + "\nPrivate line", marked.substring(0, marked.length() - 1),
+                "C1 缺少对应书目。外部内容", "本轮未确认完整初稿，保留原稿待继续。")) {
+            assertEquals("", OpeningStage.failureAdvice(untrusted));
         }
     }
 
