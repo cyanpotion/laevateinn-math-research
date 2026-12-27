@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
@@ -71,6 +72,21 @@ class ResearchAgentTest {
         }
         assertFalse(Files.exists(state));
         assertFalse(Files.exists(profile));
+    }
+
+    @Test void damagedNetworkSettingsCannotBeIgnoredByEitherDispatchPath() throws Exception {
+        Files.writeString(Files.createDirectory(home.resolve("network")).resolve("proxy.tsv"), "broken");
+        var damaged = new NetworkProxy(home);
+        assertTrue(damaged.damaged());
+        try (var agent = bind(request, session)) {
+            assertThrows(IOException.class, () -> agent.useNetwork(damaged));
+            assertThrows(IOException.class, () -> agent.run(1, "question", LIMIT, IGNORE));
+            var message = new ResearchInstructions.Message("role", "input");
+            assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class,
+                    () -> agent.executeMeteredRound(message, LIMIT, IGNORE)).delivery());
+            assertEquals(0, session.opens);
+            assertFalse(Files.exists(state));
+        }
     }
 
     @Test void redirectedProfileCannotEvenCreateAnEmptyStateDirectoryOutsideTheProfile() throws Exception {

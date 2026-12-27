@@ -27,7 +27,7 @@ final class CodexProcess {
             "shell_tool", "unified_exec", "shell_snapshot", "shell_snapshot_v2", "code_mode",
             "js_repl", "apply_patch_freeform", "view_image", "web_search", "apps", "plugins", "hooks",
             "multi_agent", "multi_agent_v2", "browser_use", "computer_use", "memories", "image_generation",
-            "remote_control", "remote_plugin", "skill_mcp_dependency_install", "goals");
+            "remote_control", "remote_plugin", "skill_mcp_dependency_install", "goals", "system_proxy_fallback");
     // The native release otherwise injects its bundled skill catalogue, including the absolute home path.
     private static final List<String> BUNDLED_SKILLS = List.of("imagegen", "openai-docs", "skill-creator", "skill-installer");
 
@@ -35,6 +35,10 @@ final class CodexProcess {
     }
 
     static ProcessBuilder prepare(Path executable, Path root, String token) throws IOException {
+        return prepare(executable, root, token, CodexNetwork.DIRECT);
+    }
+
+    static ProcessBuilder prepare(Path executable, Path root, String token, CodexNetwork network) throws IOException {
         if (!executable.isAbsolute() || !Files.isRegularFile(executable) || !Files.isExecutable(executable)
                 || !executable.getFileName().toString().matches("(?i)codex(\\.exe)?")) {
             throw new IOException("An absolute path to the native Codex executable is required");
@@ -69,7 +73,7 @@ final class CodexProcess {
                 "sandbox_mode='read-only'", "approval_policy='never'", "web_search='disabled'",
                 "allow_login_shell=false", "include_environment_context=false", "project_doc_max_bytes=0",
                 "check_for_update_on_startup=false", "feedback.enabled=false", "analytics.enabled=false",
-                "mcp_servers={}")) {
+                "features.respect_system_proxy=" + network.system, "mcp_servers={}")) {
             command.addAll(List.of("-c", setting));
         }
         for (String feature : DISABLED) {
@@ -81,6 +85,7 @@ final class CodexProcess {
         Map<String, String> env = builder.environment();
         String systemRoot = env.get("SystemRoot");
         env.clear();
+        network.configure(env);
         if (systemRoot != null) {
             env.put("SystemRoot", systemRoot);
         }
@@ -198,6 +203,7 @@ final class CodexProcess {
         probe.environment().clear();
         probe.environment().putAll(server.environment());
         probe.environment().remove("ACCESS_TOKEN");
+        probe.environment().remove("HTTPS_PROXY");
         return probe;
     }
 
@@ -217,10 +223,16 @@ final class CodexProcess {
 
     /** Check the effective configuration before permitting a thread, including after a CLI upgrade. */
     static void verify(JsonNode config) throws IOException {
+        verify(config, CodexNetwork.DIRECT);
+    }
+
+    static void verify(JsonNode config, CodexNetwork network) throws IOException {
         JsonNode provider = config.path("model_providers").path(PROVIDER);
         verifyRetryPolicy(provider);
         JsonNode shell = config.path("shell_environment_policy");
-        if (!PROVIDER.equals(config.path("model_provider").textValue())
+        JsonNode system = config.at("/features/respect_system_proxy");
+        if (!system.isBoolean() || system.booleanValue() != network.system
+                || !PROVIDER.equals(config.path("model_provider").textValue())
                 || !API.equals(provider.path("base_url").textValue())
                 || !"ACCESS_TOKEN".equals(provider.path("env_key").textValue())
                 || !"responses".equals(provider.path("wire_api").textValue())

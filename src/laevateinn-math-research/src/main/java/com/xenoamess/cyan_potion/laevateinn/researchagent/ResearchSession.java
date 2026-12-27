@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -36,21 +37,21 @@ interface ResearchSession extends AutoCloseable {
     void interrupt() throws IOException;
     @Override void close();
 
-    static Provider authorized(ChatGptAuth auth, Path executable) {
+    static Provider authorized(ChatGptAuth auth, Path executable, CodexNetwork network) {
         return () -> {
             String token = auth.accessToken();
             var grant = grant(auth::account);
-            return directory -> new Native(CodexAppServer.open(executable, directory, token), () -> {}, grant);
+            return directory -> new Native(CodexAppServer.open(executable, directory, token, network), () -> {}, grant);
         };
     }
 
-    static Provider authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
+    static Provider authorized(ChatGptAccounts accounts, UUID owner, Path executable, CodexNetwork network) {
         return () -> {
             String token = accounts.accessToken(owner);
             var grant = grant(() -> accounts.profiles().stream()
                     .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
                     .findFirst().flatMap(ChatGptAccounts.Profile::identity));
-            return directory -> new Native(CodexAppServer.open(executable, directory, token),
+            return directory -> new Native(CodexAppServer.open(executable, directory, token, network),
                     () -> accounts.markUsageLimited(owner), grant);
         };
     }

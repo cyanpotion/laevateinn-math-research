@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
@@ -39,14 +40,27 @@ public final class CodexAppServer implements AutoCloseable {
 
     /** Verify the local handshake and configuration using a placeholder, without requesting inference. */
     public static String probe(Path executable, Path stateRoot) throws IOException {
-        try (var server = open(executable, stateRoot, "unused-initialize-probe")) {
+        return probe(executable, stateRoot, CodexNetwork.DIRECT);
+    }
+
+    public static String probe(Path executable, Path stateRoot, NetworkProxy network) throws IOException {
+        return probe(executable, stateRoot, CodexNetwork.snapshot(network));
+    }
+
+    private static String probe(Path executable, Path stateRoot, CodexNetwork network) throws IOException {
+        try (var server = open(executable, stateRoot, "unused-initialize-probe", network)) {
             return server.userAgent;
         }
     }
 
     /** Start with an app-authorized ChatGPT plan token. No Codex account or API key fallback. */
     public static CodexAppServer open(Path executable, Path stateRoot, String accessToken) throws IOException {
-        var builder = CodexProcess.prepare(executable, stateRoot, accessToken);
+        return open(executable, stateRoot, accessToken, CodexNetwork.SYSTEM);
+    }
+
+    public static CodexAppServer open(Path executable, Path stateRoot, String accessToken, CodexNetwork network)
+            throws IOException {
+        var builder = CodexProcess.prepare(executable, stateRoot, accessToken, network);
         CodexProcess.checkVersion(builder);
         var rpc = new CodexStdio(builder.start());
         try {
@@ -61,7 +75,7 @@ public final class CodexAppServer implements AutoCloseable {
                 throw new IOException("Codex used a different home");
             }
             rpc.send(Map.of("method", "initialized"));
-            CodexProcess.verify(rpc.request("config/read", Map.of("includeLayers", false)).path("config"));
+            CodexProcess.verify(rpc.request("config/read", Map.of("includeLayers", false)).path("config"), network);
             return server;
         } catch (IOException | RuntimeException failure) {
             rpc.close();

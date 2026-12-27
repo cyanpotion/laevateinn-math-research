@@ -4,6 +4,8 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -19,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * One read-only Codex proposal. Use a worker for run and another for steer or cancel.
@@ -103,7 +106,8 @@ public final class ResearchAgent implements AutoCloseable {
     private final UUID requestId;
     private final String model;
     private final String effort;
-    private final ResearchSession.Provider provider;
+    private final Function<CodexNetwork, ResearchSession.Provider> provider;
+    private CodexNetwork network = CodexNetwork.SYSTEM;
     private final Consumer<ResearchAgent> release;
     private final Object controls = new Object();
     private volatile Stage stage = Stage.NEW;
@@ -122,13 +126,15 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public ResearchAgent(ChatGptAuth auth, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
-        this(stateRoot, requestId, rules, model, effort, ResearchSession.authorized(auth, executable), release);
+        this(stateRoot, requestId, rules, model, effort, release,
+                network -> ResearchSession.authorized(auth, executable, network));
     }
 
     /** Resolve authorization for the approved registration only, right before launching this process. */
     public ResearchAgent(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
-        this(stateRoot, requestId, rules, model, effort, ResearchSession.authorized(accounts, owner, executable), release);
+        this(stateRoot, requestId, rules, model, effort, release,
+                network -> ResearchSession.authorized(accounts, owner, executable, network));
     }
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
@@ -138,6 +144,12 @@ public final class ResearchAgent implements AutoCloseable {
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
                   ResearchSession.Provider provider, Consumer<ResearchAgent> release) {
+        this(stateRoot, requestId, rules, model, effort, release, ignored -> provider);
+        Objects.requireNonNull(provider);
+    }
+
+    private ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
+                          Consumer<ResearchAgent> release, Function<CodexNetwork, ResearchSession.Provider> provider) {
         this.stateRoot = stateRoot.toAbsolutePath().normalize();
         this.requestId = Objects.requireNonNull(requestId);
         this.rules = Objects.requireNonNull(rules);
@@ -145,6 +157,13 @@ public final class ResearchAgent implements AutoCloseable {
         this.effort = Objects.requireNonNull(effort);
         this.provider = Objects.requireNonNull(provider);
         this.release = Objects.requireNonNull(release);
+    }
+
+    /** Pin this player's route before dispatch. Invalid settings must never revert to a default route. */
+    public synchronized void useNetwork(NetworkProxy settings) throws IOException {
+        if (stage != Stage.NEW) throw new IOException("当前研究已启动或关闭，不能更改网络设置。");
+        network = null;
+        network = CodexNetwork.snapshot(settings);
     }
 
     /** True only while a steerable turn is awaiting its terminal event. */
@@ -245,6 +264,7 @@ public final class ResearchAgent implements AutoCloseable {
                 if (invoked) round.delivery = Delivery.UNKNOWN;
                 throw new IOException("本次研究请求已经使用或取消，不能重复提交。");
             }
+            if (network == null) throw new IOException("请先修复本档案的网络设置。");
             invoked = true;
             worker = Thread.currentThread();
             stage = Stage.STARTING;
@@ -332,7 +352,7 @@ public final class ResearchAgent implements AutoCloseable {
         boolean attempted = false;
         try {
             beforeRequest();
-            var launcher = provider.authorize();
+            var launcher = provider.apply(network).authorize();
             beforeRequest();
             ResearchSession opened = launcher.open(directory);
             synchronized (this) {
