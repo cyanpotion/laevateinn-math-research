@@ -71,6 +71,17 @@ final class StudioCard {
         return pages;
     }
 
+    // TopicReview puts status, disagreements and prior changes ahead of the actual decision.
+    // Keep older free-form reasons intact, and leave the full record in the paginated reader.
+    static String reviewReason(Card card) {
+        String record = card.reason();
+        if (!record.startsWith("本轮初评 · 待独立复核")) return record;
+        String label = card.grade().equals("冻结") ? "冻结理由　" : "初评意见　";
+        return record.lines().filter(line -> line.startsWith(label))
+                .map(line -> line.substring(label.length()).strip())
+                .filter(line -> !line.isEmpty()).findFirst().orElse(record);
+    }
+
     static String guidance(Card card) {
         if (card.trashed()) return "收起详情可找回原卡";
         if (card.started()) return "接续原稿，不重复建库";

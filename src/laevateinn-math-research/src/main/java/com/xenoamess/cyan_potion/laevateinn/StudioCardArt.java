@@ -86,8 +86,7 @@ final class StudioCardArt {
     static Copy copy(Card card) {
         String grade = card.grade();
         if ("D".equals(grade)) {
-            // The local review appends the scores and audit trail after the first line.
-            String reason = card.reason().strip().lines().findFirst().orElse("");
+            String reason = StudioCard.reviewReason(card).strip().lines().findFirst().orElse("");
             String revisit = card.condition().strip();
             String note = revisit.isEmpty() ? "再议条件待补" : (card.manual() ? "再议 " : "再议 · ") + revisit;
             return new Copy(card.question(), reason.isEmpty() ? "建议暂缓" : "暂缓 · " + reason,
