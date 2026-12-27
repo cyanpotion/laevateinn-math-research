@@ -30,7 +30,7 @@ class CodexRoundProbeTest {
 
             data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"{\\"done\\":true}"}]}}
 
-            data: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}
+            data: {"type":"response.completed","response":{"id":"resp_fixture","status":"completed","output":[],"usage":{"input_tokens":11,"input_tokens_details":{"cached_tokens":2},"output_tokens":7,"output_tokens_details":{"reasoning_tokens":3},"total_tokens":18}}}
 
             """;
 
@@ -73,6 +73,8 @@ class CodexRoundProbeTest {
                 var delta = new StringBuilder();
                 var result = server.awaitCompletion(Duration.ofSeconds(15), delta::append);
                 assertTrue(result.successful());
+                assertEquals(11, result.inputTokens());
+                assertEquals(7, result.outputTokens());
                 assertEquals("{\"done\":true}", result.text());
                 assertEquals(result.text(), delta.toString());
             }

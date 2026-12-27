@@ -36,7 +36,7 @@ final class CodexStdio implements AutoCloseable {
     private static final Set<String> EVENTS = Set.of("item/started", "item/agentMessage/delta", "item/completed",
             "turn/completed", "error", "item/autoApprovalReview/completed", "item/commandExecution/outputDelta",
             "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
-            "item/mcpToolCall/progress");
+            "item/mcpToolCall/progress", "thread/tokenUsage/updated");
 
     private final LinkedBlockingQueue<Frame> replies = new LinkedBlockingQueue<>(2);
     private final LinkedBlockingQueue<Frame> events = new LinkedBlockingQueue<>(8192);

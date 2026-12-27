@@ -32,6 +32,11 @@ public final class ResearchAgent implements AutoCloseable {
     /** A local turn ID alone cannot establish that the model service accepted a request. */
     public enum Delivery { REJECTED, ACCEPTED, UNKNOWN }
 
+    /** Usage for this proposal only. Missing token counts are -1. No account balance is implied. */
+    public record MeteredRound(String text, long inputTokens, long outputTokens) {
+        @Override public String toString() { return "MeteredRound[research]"; }
+    }
+
     /** Safe to display. Never retain a server payload, player material or a transport exception. */
     public static final class RoundFailure extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
@@ -134,7 +139,7 @@ public final class ResearchAgent implements AutoCloseable {
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
         if (step < 1 || step > 7) throw new IllegalArgumentException("请选择第 1 至 7 步。");
-        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState());
+        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState()).text();
     }
 
     /**
@@ -143,6 +148,12 @@ public final class ResearchAgent implements AutoCloseable {
      * Use a separate agent and request ID for each independent reviewer.
      */
     public String executeRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
+            throws IOException, InterruptedException {
+        return executeMeteredRound(message, timeout, delta).text();
+    }
+
+    /** Same one-shot contract as executeRound, including any verified per-turn token counts. */
+    public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
         var round = new RoundState();
         if (message == null || message.instructions() == null || message.instructions().isBlank()
@@ -166,8 +177,8 @@ public final class ResearchAgent implements AutoCloseable {
                 && timeout.compareTo(Duration.ofNanos(Long.MAX_VALUE)) <= 0 && delta != null;
     }
 
-    private String submit(int discussionStep, String instructions, String input, Duration timeout,
-                          Consumer<String> delta, RoundState round)
+    private MeteredRound submit(int discussionStep, String instructions, String input, Duration timeout,
+                                Consumer<String> delta, RoundState round)
             throws IOException, InterruptedException {
         if (!validInput(input, timeout, delta)) {
             throw new IllegalArgumentException("请提供研究资料、正数时限和回复接收器。");
@@ -182,6 +193,7 @@ public final class ResearchAgent implements AutoCloseable {
             stage = Stage.STARTING;
         }
         String proposal;
+        CodexAppServer.Completion result;
         ResearchSession completed;
         try {
             checkOpen();
@@ -190,7 +202,7 @@ public final class ResearchAgent implements AutoCloseable {
             var discussion = instructions == null ? ResearchPrompt.prepareRound(rules, discussionStep, false) : null;
             String text = discussion == null ? input : discussion.prompt().instructions()
                     + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n" + input;
-            var result = execute(claimDirectory(round), instructions, text, timeout, delta, round);
+            result = execute(claimDirectory(round), instructions, text, timeout, delta, round);
             round.terminal(result);
             checkOpen();
             if (expired()) throw timeout();
@@ -227,7 +239,7 @@ public final class ResearchAgent implements AutoCloseable {
         if (cancelRequested || Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("本轮研究已停止。");
         }
-        return proposal;
+        return new MeteredRound(proposal, result.inputTokens(), result.outputTokens());
     }
 
     // A new private server home also serves as the durable claim, even if turn/start loses its reply.

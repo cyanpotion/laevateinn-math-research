@@ -242,6 +242,42 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void concurrentAutomaticRoundsReturnOnlyTheirOwnCountsAndKeepProposalTextPrivate() throws Exception {
+        var message = new ResearchInstructions.Message("role", "input");
+        session.result = new Completion("completed", "private proposal", FailureKind.NONE, 0, 11, 7);
+        session.waiting = true;
+        var other = new Stub();
+        other.result = new Completion("completed", "other proposal", FailureKind.NONE, 0, 124, 15);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+             var first = bind(request, session); var second = bind(UUID.randomUUID(), other)) {
+            var pending = pool.submit(() -> first.executeMeteredRound(message, LIMIT, IGNORE));
+            try {
+                assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+                var answer = second.executeMeteredRound(message, LIMIT, IGNORE);
+                assertEquals(new ResearchAgent.MeteredRound("other proposal", 124, 15), answer);
+                assertNotEquals(session.directory, other.directory);
+                first.steer("clarification");
+            } finally {
+                session.finish.countDown();
+            }
+            var answer = pending.get(5, TimeUnit.SECONDS);
+            assertEquals(new ResearchAgent.MeteredRound("private proposal", 11, 7), answer);
+            assertFalse(answer.toString().contains("private"));
+            assertThrows(RoundFailure.class, () -> first.executeRound(message, LIMIT, IGNORE));
+        }
+    }
+
+    @Test void oldSessionReturningTokenClaimsAsTextHasNoVerifiedUsage() throws Exception {
+        var message = new ResearchInstructions.Message("role", "input");
+        session.result = new Completion("completed", "{\"inputTokens\":32,\"outputTokens\":3}");
+        try (var agent = bind(request, session)) {
+            var answer = agent.executeMeteredRound(message, LIMIT, IGNORE);
+            assertEquals(session.result.text(), answer.text());
+            assertEquals(-1, answer.inputTokens());
+            assertEquals(-1, answer.outputTokens());
+        }
+    }
+
     @Test void automaticRoundDiscardsLateTextAfterCancellationDeadlineOrLossOfGrant() throws Exception {
         var message = new ResearchInstructions.Message("role", "input");
         session.waiting = true;

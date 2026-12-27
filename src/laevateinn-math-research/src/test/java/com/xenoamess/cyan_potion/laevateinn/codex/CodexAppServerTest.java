@@ -38,6 +38,131 @@ class CodexAppServerTest {
             {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
             """;
 
+    private static String counts(long input, long output) {
+        return counts(input, output, 2, 3);
+    }
+
+    private static String counts(long input, long output, long cached, long reasoning) {
+        return """
+                {"inputTokens":%d,"outputTokens":%d,"cachedInputTokens":%d,"reasoningOutputTokens":%d,"totalTokens":%d}"""
+                .formatted(input, output, cached, reasoning, input + output);
+    }
+
+    private static String usage(String total, String last) {
+        return """
+                {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":%s,"last":%s}}}
+                """.formatted(total, last);
+    }
+
+    private static void checkUsage(CodexAppServer server, long input, long output) throws IOException {
+        var completion = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+        assertTrue(completion.successful());
+        assertEquals("old answer", completion.text());
+        assertEquals(input, completion.inputTokens());
+        assertEquals(output, completion.outputTokens());
+    }
+
+    @Test
+    void usageFollowsExactTurnAndThreadBeforeOrAfterFinalAndDeduplicatesSnapshots(@TempDir Path root)
+            throws IOException {
+        String first = counts(11, 7);
+        String second = counts(21, 7);
+        String both = counts(32, 14, 4, 6);
+        String third = counts(45, 21, 6, 9);
+        String initial = usage(first, first);
+        String combined = usage(both, second);
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(initial + initial + initial.replace("\"T\"", "\"other\"").replace("11", "0")
+                    + FINAL + combined + combined + DONE + initial);
+            checkUsage(server, 32, 14);
+            wire.send("{\"id\":4,\"result\":{\"turn\":{\"id\":\"B\"}}}\n");
+            assertEquals("B", server.startTurn("again", "high"));
+            wire.send(initial + (usage(third, counts(13, 7)) + FINAL + DONE).replace("\"A\"", "\"B\""));
+            checkUsage(server, 13, 7);
+        }
+    }
+
+    @Test
+    void earlierCountsAloneCannotCoverNewWorkAfterSteerOrRetry(@TempDir Path root) throws IOException {
+        String first = usage(counts(11, 7), counts(11, 7));
+        String next = usage(counts(32, 14, 4, 6), counts(21, 7));
+        for (boolean steer : List.of(false, true)) {
+            for (boolean updated : List.of(false, true)) {
+                var wire = new FakeProcess();
+                try (var server = wire.openTurn(root)) {
+                    wire.send(first + (steer ? """
+                            {"id":4,"result":{"turnId":"A"}}
+                            """ : """
+                            {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}
+                            """));
+                    if (steer) server.steer("Correction");
+                    wire.send(FINAL + (updated ? next : first) + DONE);
+                    checkUsage(server, updated ? 32 : -1, updated ? 14 : -1);
+                }
+            }
+        }
+    }
+
+    @Test
+    void missingOrUnmatchedUsageCannotBeInferredFromTextOrLaterNotifications(@TempDir Path root)
+            throws IOException {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            String frame = usage(counts(11, 7), counts(11, 7));
+            wire.send(frame.replace("\"A\"", "\"A \"") + frame.replace("\"T\"", "\"t\"")
+                    + frame.replace("thread/tokenUsage/updated", "account/rateLimits/updated")
+                    + frame.replace("thread/tokenUsage/updated", "item/agentMessage/delta")
+                    + FINAL + DONE + frame);
+            checkUsage(server, -1, -1);
+            wire.send("{\"id\":4,\"result\":{\"turn\":{\"id\":\"B\"}}}\n");
+            server.startTurn("again", "high");
+            wire.send((frame + FINAL + DONE).replace("\"A\"", "\"B\""));
+            checkUsage(server, -1, -1);
+        }
+        var legacy = new FakeProcess();
+        try (var server = legacy.openTurn(root)) {
+            legacy.send(FINAL + DONE);
+            checkUsage(server, -1, -1);
+        }
+    }
+
+    @Test
+    void resumingWithoutThePreviousTotalNeverAttributesThreadHistoryToOneProposal(@TempDir Path root)
+            throws IOException {
+        var wire = new FakeProcess();
+        try (var server = new CodexAppServer(new CodexStdio(wire), root)) {
+            wire.thread(root, "readOnly");
+            server.resumeThread("T", "chosen");
+            wire.send("{\"id\":2,\"result\":{\"turn\":{\"id\":\"A\"}}}\n");
+            server.startTurn("again", "high");
+            wire.send(FINAL + usage(counts(200, 80), counts(11, 7)) + DONE);
+            checkUsage(server, -1, -1);
+        }
+    }
+
+    @Test
+    void malformedOrContradictoryCountersStayUnknownWithoutDiscardingTheProposal(@TempDir Path root)
+            throws IOException {
+        String first = counts(11, 7);
+        String valid = usage(first, first);
+        for (String bad : List.of(usage(first, "null"), usage("{}", first),
+                valid.replace("\"last\"", "\"other\""), valid.replace("11", "\"11\""),
+                valid.replace("11", "11.0"), valid.replace("11", "9223372036854775808"),
+                valid.replace("18", "17"), valid.replace("Tokens\":2", "Tokens\":-1"),
+                valid.replace("Tokens\":3", "Tokens\":8"), valid.replace("Tokens\":2", "Tokens\":12"),
+                valid.replace("\"last\"", "\"modelContextWindow\":-5,\"last\""),
+                usage(first, counts(12, 7)), valid + usage(first, counts(9, 5)),
+                valid + usage(counts(10, 7), counts(10, 7)),
+                valid + usage(counts(13, 8), counts(12, 7)))) {
+            var wire = new FakeProcess();
+            try (var server = wire.openTurn(root)) {
+                wire.send(bad + FINAL + valid + DONE);
+                checkUsage(server, -1, -1);
+            }
+        }
+    }
+
     @Test
     void requiresTheExactValidatedReleaseInBothCliAndServer() throws IOException {
         String version = CodexAppServer.REQUIRED_VERSION;

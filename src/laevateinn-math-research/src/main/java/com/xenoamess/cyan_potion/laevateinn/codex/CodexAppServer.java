@@ -27,6 +27,7 @@ public final class CodexAppServer implements AutoCloseable {
     private final Path work;
     private String userAgent;
     private String threadId;
+    private Counts tokenBaseline;
     private volatile String turnId;
     private long lastSteer;
     private volatile boolean interruptRequested;
@@ -119,6 +120,7 @@ public final class CodexAppServer implements AutoCloseable {
                     || (!network.isMissingNode() && (!network.isBoolean() || network.booleanValue()))) {
                 throw new IOException("Codex changed the requested thread, model, or sandbox");
             }
+            tokenBaseline = resumeId == null ? Counts.ZERO : null;
             threadId = id;
             return id;
         } finally {
@@ -199,8 +201,13 @@ public final class CodexAppServer implements AutoCloseable {
         NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, TEMPORARY, MODEL, INTERRUPTED, FAILED
     }
 
-    /** Terminal outcome with safe diagnostics. An absent upstream HTTP status is zero. */
-    public record Completion(String status, String text, FailureKind failureKind, int httpStatus) {
+    /** Terminal outcome. Absent HTTP status is zero. Unverified per-turn token counts are both -1. */
+    public record Completion(String status, String text, FailureKind failureKind, int httpStatus,
+                             long inputTokens, long outputTokens) {
+        public Completion(String status, String text, FailureKind failureKind, int httpStatus) {
+            this(status, text, failureKind, httpStatus, -1, -1);
+        }
+
         /** Compatibility constructor for completions without service diagnostics. */
         public Completion(String status, String text) {
             this(status, text, FailureKind.NONE, 0);
@@ -219,6 +226,10 @@ public final class CodexAppServer implements AutoCloseable {
             if (failureKind != FailureKind.NONE) {
                 text = "";
             }
+            if (failureKind != FailureKind.NONE || inputTokens < 0 || outputTokens < 0
+                    || Long.MAX_VALUE - inputTokens < outputTokens) {
+                inputTokens = outputTokens = -1;
+            }
         }
 
         /** True only for an acknowledged successful turn with a final answer. */
@@ -228,6 +239,73 @@ public final class CodexAppServer implements AutoCloseable {
 
         @Override public String toString() {
             return "Completion[" + failureKind + ", httpStatus=" + httpStatus + "]";
+        }
+    }
+
+    // Cached input and reasoning are already included in input and output respectively.
+    private record Counts(long input, long output, long cached, long written, long reasoning) {
+        static final Counts ZERO = new Counts(0, 0, 0, 0, 0);
+
+        static Counts read(JsonNode node) {
+            var counts = new Counts(number(node.path("inputTokens")), number(node.path("outputTokens")),
+                    number(node.path("cachedInputTokens")),
+                    node.has("cacheWriteInputTokens") ? number(node.path("cacheWriteInputTokens")) : 0,
+                    number(node.path("reasoningOutputTokens")));
+            long sum = number(node.path("totalTokens"));
+            return counts.valid() && sum >= counts.input && sum - counts.input == counts.output ? counts : null;
+        }
+
+        static long number(JsonNode value) {
+            return value.isIntegralNumber() && value.canConvertToLong() ? value.longValue() : -1;
+        }
+
+        private boolean valid() {
+            return input >= 0 && output >= 0 && cached >= 0 && cached <= input && written >= 0 && written <= input
+                    && reasoning >= 0 && reasoning <= output;
+        }
+
+        Counts minus(Counts previous) {
+            var delta = new Counts(input - previous.input, output - previous.output, cached - previous.cached,
+                    written - previous.written, reasoning - previous.reasoning);
+            return delta.valid() ? delta : null;
+        }
+    }
+
+    // Codex 0.180.0 reports the running thread total and the last model request. A single
+    // turn can make several requests. Replayed snapshots must never be added together.
+    private static final class TurnUsage {
+        private final Counts baseline;
+        private Counts total;
+        private Counts last;
+        private long lastUpdate;
+        private boolean invalid;
+
+        TurnUsage(Counts baseline) {
+            this.baseline = baseline;
+        }
+
+        void update(JsonNode usage, long sequence) {
+            if (invalid) return;
+            Counts next = Counts.read(usage.path("total"));
+            Counts request = Counts.read(usage.path("last"));
+            if (next == null || request == null
+                    || (usage.hasNonNull("modelContextWindow") && Counts.number(usage.path("modelContextWindow")) <= 0)) {
+                invalid = true;
+            } else if (next.equals(total)) {
+                invalid = !request.equals(last);
+            } else {
+                Counts previous = total == null ? baseline : total;
+                Counts increment = previous == null ? next : next.minus(previous);
+                invalid = increment == null || increment.minus(request) == null;
+                total = next;
+                last = request;
+                lastUpdate = sequence;
+            }
+        }
+
+        Counts snapshot(long after) {
+            // An earlier model request alone cannot account for a subsequent steer or retry.
+            return invalid || lastUpdate <= after ? null : total;
         }
     }
 
@@ -294,6 +372,7 @@ public final class CodexAppServer implements AutoCloseable {
 
     private Completion collect(String active, Duration timeout, Consumer<String> onDelta) throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
+        var usage = new TurnUsage(tokenBaseline);
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
         var starts = new HashMap<String, Long>();
@@ -321,13 +400,18 @@ public final class CodexAppServer implements AutoCloseable {
                 if (!"completed".equals(status) && !"failed".equals(status) && !"interrupted".equals(status)) {
                     throw new CodexExchangeException(Stage.COMPLETION, Reason.MALFORMED);
                 }
+                Counts counts;
                 synchronized (this) {
+                    long after = Math.max(lastSteer, lastRetry);
+                    Counts snapshot = usage.snapshot(after);
+                    counts = snapshot == null || tokenBaseline == null ? null : snapshot.minus(tokenBaseline);
+                    tokenBaseline = snapshot;
                     turnId = null;
                     if ("completed".equals(status) && interruptRequested) {
                         // Preserve the native status without committing a locally cancelled proposal.
                         return new Completion(status, "", FailureKind.INTERRUPTED, 0);
                     }
-                    if (answerStarted <= Math.max(lastSteer, lastRetry)) {
+                    if (answerStarted <= after) {
                         finalMessage = null;
                     }
                 }
@@ -344,12 +428,16 @@ public final class CodexAppServer implements AutoCloseable {
                     return notification != null && failure.failureKind() == FailureKind.FAILED
                             && failure.httpStatus() == 0 ? notification : failure;
                 }
-                return notification == null ? new Completion(status, finalMessage) : notification;
+                if (notification != null) return notification;
+                return counts == null ? new Completion(status, finalMessage)
+                        : new Completion(status, finalMessage, FailureKind.NONE, 0, counts.input, counts.output);
             }
             if (!active.equals(params.path("turnId").textValue())) {
                 continue;
             }
-            if ("error".equals(method)) {
+            if ("thread/tokenUsage/updated".equals(method)) {
+                usage.update(params.path("tokenUsage"), frame.sequence());
+            } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
                 } else {

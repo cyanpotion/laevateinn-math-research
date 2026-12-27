@@ -80,9 +80,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
         try (ticket) {
             try {
-                String result = deliver(request, message, search, independent, ticket, choice);
-                if (!search && codex != null) ticket.finish(Outcome.COMPLETED);
-                return result;
+                return deliver(request, message, search, independent, ticket, choice);
             } catch (ResearchPilot.Unavailable failure) {
                 ticket.finish(switch (failure.delivery()) {
                     case UNKNOWN -> Outcome.UNKNOWN;
@@ -128,7 +126,11 @@ final class StudioChannel implements ResearchPilot.Channel {
             Duration remaining = ticket.remaining();
             if (remaining.isZero()) throw ResearchPilot.Unavailable.budget();
             var timeout = Duration.ofMinutes(30);
-            return agent.executeRound(message, remaining.compareTo(timeout) < 0 ? remaining : timeout, ignored -> { });
+            var metered = agent.executeMeteredRound(message,
+                    remaining.compareTo(timeout) < 0 ? remaining : timeout, ignored -> { });
+            ticket.finish(new com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage(
+                    Outcome.COMPLETED, metered.inputTokens(), metered.outputTokens()));
+            return metered.text();
         } catch (ResearchAgent.RoundFailure failure) {
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.valueOf(failure.delivery().name()));
         } finally {
