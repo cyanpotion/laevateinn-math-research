@@ -59,19 +59,36 @@ final class PaperGit {
 
     void checkClean(List<String> paths) throws IOException {
         verifyRepository();
+        // Literal Git pathspecs are case-sensitive even when two spellings address the same file.
+        // Check existing parents too, before creating a new entry under a differently cased name.
+        for (String path : paths) {
+            Path existing = PaperStore.inside(root, path);
+            while (!existing.equals(root) && Files.notExists(existing, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                existing = existing.getParent();
+            }
+            if (!root.relativize(existing).toString().equals(root.relativize(existing.toRealPath()).toString())) {
+                throw new IOException("目标路径与磁盘上的文件名大小写不符，请先核对");
+            }
+        }
         Result staged = run(List.of("diff", "--cached", "--name-only", "--"));
         if (!staged.output.isEmpty()) {
             throw new IOException("论文有已暂存的改动，请先处理暂存区");
         }
         staged.requireNoWarnings();
         // Git status can omit locally edited files marked assume-unchanged or skip-worktree.
-        // Check only this write set and leave the player's index flags and working copy intact.
+        // A missing archive must not turn a read-only import into an editable workspace.
+        // A clean staging area means the index also records the committed history marker.
         var tracked = new ArrayList<>(List.of("ls-files", "-v", "--"));
+        tracked.add(PaperStore.HISTORY_INDEX);
         tracked.addAll(paths);
         Result entries = run(tracked);
         entries.requireNoWarnings();
         if (entries.output.lines().anyMatch(line -> !line.startsWith("H "))) {
             throw new IOException("Git 可能隐藏了目标文件的本机修改，请先核对索引标记和工作副本");
+        }
+        if (entries.output.lines().anyMatch(("H " + PaperStore.HISTORY_INDEX)::equals)
+                && !Files.isRegularFile(root.resolve(PaperStore.HISTORY_INDEX), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("旧项目历史清单缺失，请先恢复只读副本");
         }
         var status = new ArrayList<>(List.of("status", "--porcelain", "--ignored", "-uall", "--"));
         status.addAll(paths);

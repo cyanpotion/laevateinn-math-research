@@ -47,7 +47,7 @@ public final class PaperStore {
     private static final String TEX = "manuscript/main.tex";
     private static final String PDF = "manuscript/main.pdf";
     private static final String HISTORY = "research/legacy";
-    private static final String HISTORY_INDEX = HISTORY + "/history.json";
+    static final String HISTORY_INDEX = HISTORY + "/history.json";
     private static final String WORKFLOW = "research/workflow/state.json";
     private static final List<String> BASELINE = List.of(".gitignore", METADATA, "manuscript", "editions", WORKFLOW, HISTORY);
     private static final ObjectMapper JSON = new ObjectMapper()
@@ -418,7 +418,12 @@ public final class PaperStore {
             // Readers cannot use Git or a writable lock file. Preserve the visible manifest before
             // changing any of the files, including the working copy. A crash leaves it in place.
             Path pending = inside(root, PENDING);
-            replace(root, pending, encode(manifest));
+            // Recovery compares the previous Git blob byte for byte, including its line endings.
+            byte[] previous = readBounded(inside(root, METADATA), MAX_METADATA_SIZE);
+            if (!manifest.equals(parseManifest(previous))) {
+                throw new IOException("稿件清单已变化，请重新载入并核对修改");
+            }
+            replace(root, pending, previous);
             Files.move(snapshot, destination);
             replace(root, main, source);
             if (previewBytes != null) {
@@ -989,7 +994,11 @@ public final class PaperStore {
     }
 
     private static Manifest readManifest(Path file) throws IOException {
-        Manifest manifest = JSON.readValue(readBounded(file, MAX_METADATA_SIZE), Manifest.class);
+        return parseManifest(readBounded(file, MAX_METADATA_SIZE));
+    }
+
+    private static Manifest parseManifest(byte[] bytes) throws IOException {
+        Manifest manifest = JSON.readValue(bytes, Manifest.class);
         if (manifest == null || manifest.schema != 1 || manifest.title == null || manifest.title.isBlank()
                 || manifest.versions == null) {
             throw new IOException("无法识别论文清单");
