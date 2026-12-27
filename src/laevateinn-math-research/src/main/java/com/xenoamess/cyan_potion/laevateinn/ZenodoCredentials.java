@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site;
 
 import java.io.IOException;
+import java.net.ProxySelector;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -56,6 +57,10 @@ final class ZenodoCredentials implements AutoCloseable {
     private boolean closed;
 
     ZenodoCredentials() { this(ZenodoClient::new); }
+
+    ZenodoCredentials(ProxySelector network) {
+        this((site, token) -> new ZenodoClient(site, token, network));
+    }
 
     ZenodoCredentials(BiFunction<Site, char[], ZenodoClient> factory) { this.factory = factory; }
 
@@ -184,6 +189,8 @@ final class ZenodoCredentials implements AutoCloseable {
     private static void testConnection(ZenodoClient probe) throws IOException {
         try (probe) {
             probe.testConnection();
+        } catch (ZenodoClient.RouteUnavailable blocked) {
+            throw new IOException(blocked.getMessage() + "未更改令牌。");
         } catch (IOException | RuntimeException failure) {
             throw new IOException("读取草稿列表失败，未更改令牌。请核对站点、令牌权限及网络。");
         }

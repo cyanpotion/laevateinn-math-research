@@ -7,6 +7,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
@@ -153,6 +157,32 @@ public final class ZenodoVersionTest {
     private static Receipt publish(ZenodoClient client, Plan plan) throws IOException {
         return client.publish(plan, new Review(plan.sha256(), "human", "audit", true),
                 Confirmation.PUBLIC_RELEASE, ignored -> {});
+    }
+
+    @Test void losingRoutingBetweenParentReadAndNewVersionDoesNotReserveAnUnsentDraft(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        Receipt first;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            first = publish(client, plan(client, home, null));
+        }
+        server.requests.clear();
+        var routes = new ProxySelector() {
+            @Override public List<Proxy> select(URI destination) {
+                if (destination.getPath().endsWith("/actions/newversion")) throw new IllegalStateException();
+                return List.of(Proxy.NO_PROXY);
+            }
+            @Override public void connectFailed(URI uri, SocketAddress address, IOException error) { fail(); }
+        };
+        try (var client = new ZenodoClient(Site.SANDBOX, "mock".toCharArray(), routes, server::send)) {
+            var next = plan(client, home, first);
+            var journal = new PublicationJournal(home.resolve("journal"), "account", Site.SANDBOX,
+                    "paper", "v2", next.sha256());
+            assertThrows(RouteUnavailable.class, () -> journal.publish(client, next,
+                    new Review(next.sha256(), "local", "checked", true), Confirmation.PUBLIC_RELEASE));
+            assertEquals(List.of("GET /api/deposit/depositions/123"), server.requests);
+            assertTrue(journal.history().isEmpty());
+        }
     }
 
     @Test void versionsShareOnlyTheirSeriesAndNeverMutateTheOldBucket(@TempDir Path home) throws Exception {

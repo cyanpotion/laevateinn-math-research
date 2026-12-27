@@ -15,6 +15,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
@@ -57,6 +62,93 @@ class ZenodoClientTest {
 
     private Review review(Plan plan) {
         return new Review(plan.sha256(), "private-evidence", "private-audit", true);
+    }
+
+    private static final class Routes extends ProxySelector {
+        final List<String> paths = new ArrayList<>();
+        List<Proxy> choices = List.of(Proxy.NO_PROXY);
+        int deny;
+
+        @Override public List<Proxy> select(URI destination) {
+            assertEquals("sandbox.zenodo.org", destination.getHost());
+            assertNull(destination.getUserInfo());
+            paths.add(destination.getPath());
+            if (deny == paths.size()) throw new IllegalStateException("private proxy");
+            return choices;
+        }
+
+        @Override public void connectFailed(URI uri, SocketAddress address, IOException error) {
+            fail("No real connections");
+        }
+    }
+
+    @Test void brokenOrUnsupportedRoutesNeverFallBackToDirectConnections() throws IOException {
+        var routes = new Routes();
+        try (var client = new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), routes, remote)) {
+            routes.choices = null;
+            assertThrows(ZenodoClient.RouteUnavailable.class, client::testConnection);
+            routes.choices = List.of();
+            assertThrows(ZenodoClient.RouteUnavailable.class, client::testConnection);
+            var socks = new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("127.0.0.1", 12345));
+            routes.choices = List.of(socks, Proxy.NO_PROXY);
+            assertThrows(ZenodoClient.RouteUnavailable.class, client::testConnection);
+            assertTrue(remote.requests.isEmpty());
+        }
+    }
+
+    @Test void routeBeforeEveryExchangeAndOnlyReserveActionsWhichCouldHaveBeenSent() throws IOException {
+        var steps = List.of("/api/deposit/depositions", "/api/files/abc/main.pdf", "/api/files/abc/main.pdf",
+                "/api/deposit/depositions/123", "/api/deposit/depositions/123/actions/publish",
+                "/api/records/123", "/api/records/123/files/main.pdf/content");
+        for (int deny = 1; deny <= steps.size(); deny++) {
+            var routes = new Routes();
+            routes.deny = deny;
+            var server = new MockApi();
+            try (var client = new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), routes, server)) {
+                Plan plan = preview(client);
+                assertTrue(routes.paths.isEmpty());
+                var journal = new PublicationJournal(folder.resolve("route-" + deny), "account", Site.SANDBOX,
+                        "private-id", "v1", plan.sha256());
+                var blocked = assertThrows(ZenodoClient.RouteUnavailable.class,
+                        () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+                assertTrue(blocked.getMessage().contains("尚未发出"));
+                assertFalse(blocked.getMessage().contains("private"));
+                assertNull(blocked.getCause());
+                assertEquals(steps.subList(0, deny), routes.paths);
+                assertEquals(deny - 1, server.requests.size());
+                if (deny == 1) {
+                    assertTrue(journal.history().isEmpty());
+                    assertEquals(Stage.VERIFIED, journal.publish(client, plan, review(plan), PUBLIC_RELEASE).stage());
+                    assertEquals(1, server.publications);
+                } else {
+                    assertEquals(deny == 2 ? Stage.DRAFT : deny <= 5 ? Stage.UPLOADED : Stage.PENDING,
+                            journal.history().getLast().receipt().stage());
+                    assertEquals(deny > 5 ? 1 : 0, server.publications);
+                    assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+                    assertEquals(deny - 1, server.requests.size());
+                }
+            }
+        }
+    }
+
+    @Test void disconnectAfterThePublishPostIsAmbiguousAndCanOnlyBeReadBack() throws IOException {
+        var routes = new Routes();
+        remote.losePublishReply = true;
+        try (var client = new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), routes, remote)) {
+            Plan plan = preview(client);
+            var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+            var failure = assertThrows(IOException.class,
+                    () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+            assertFalse(failure instanceof ZenodoClient.RouteUnavailable);
+            assertEquals(Stage.PUBLISHING, journal.history().getLast().receipt().stage());
+            assertEquals(1, remote.publications);
+            routes.deny = routes.paths.size() + 1;
+            assertThrows(ZenodoClient.RouteUnavailable.class, () -> journal.verifyPublic(client, plan));
+            assertEquals(Stage.PUBLISHING, journal.history().getLast().receipt().stage());
+            assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+            assertEquals(Stage.VERIFIED, journal.verifyPublic(client, plan).stage());
+            assertEquals(1, remote.publications);
+        }
     }
 
     @Test

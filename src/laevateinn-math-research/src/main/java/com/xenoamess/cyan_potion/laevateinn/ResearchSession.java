@@ -128,8 +128,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     StudioSchedule schedule = StudioSchedule.INITIAL;
     final StudioBudget budget;
     private final java.util.Map<String, String> automationStatus = new java.util.HashMap<>();
-    final ZenodoCredentials zenodoCredentials = new ZenodoCredentials();
-    StudioZenodo.SettingsPrompt zenodoSettingsPrompt = zenodoCredentials::manage;
+    final ZenodoCredentials zenodoCredentials;
+    StudioZenodo.SettingsPrompt zenodoSettingsPrompt;
     volatile Object zenodoSettingsVisit;
 
     public boolean researchInProgress() {
@@ -281,6 +281,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         queue.attach();
         refresh();
         network = new NetworkProxy(this.profile);
+        zenodoCredentials = new ZenodoCredentials(network);
+        zenodoSettingsPrompt = zenodoCredentials::manage;
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network) : supplied;
         boolean settingsOk = true;
         try {
@@ -1383,7 +1385,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "releases" -> {
                 releases = LeanToolchains.offline(releases);
                 async("正在核对官方 Lean 版本", () -> {
-                    var catalog = LeanToolchains.fetchOfficial();
+                    var catalog = LeanToolchains.fetchOfficial(network);
                     return () -> {
                         releases = catalog;
                         message = "已核实最新正式版 " + catalog.latestStable().orElseThrow() + "。";

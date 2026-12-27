@@ -5,12 +5,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 /** All authenticated requests stay on one fixed HTTPS origin. Never expose response bodies in errors. */
 final class ZenodoApi implements AutoCloseable {
@@ -19,6 +24,7 @@ final class ZenodoApi implements AutoCloseable {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
     private static final int JSON_LIMIT = 1024 * 1024;
+    private static final ZenodoClient.Recheck NO_RESERVATION = () -> {};
 
     record Reply(int status, byte[] body) {
     }
@@ -42,13 +48,16 @@ final class ZenodoApi implements AutoCloseable {
     }
 
     private final String origin;
-    private final Transport transport;
+    private final ProxySelector network;
+    private final Transport shared;
+    private final Set<Transport> active = new HashSet<>();
     private final char[] token;
     private boolean closed;
 
-    ZenodoApi(ZenodoClient.Site site, char[] token, Transport transport) {
+    ZenodoApi(ZenodoClient.Site site, char[] token, ProxySelector network, Transport shared) {
         origin = site.origin;
-        this.transport = transport;
+        this.network = network;
+        this.shared = shared;
         if (token == null || token.length == 0 || token.length > 4096) {
             throw new IllegalArgumentException("请填写 Zenodo 个人访问令牌。");
         }
@@ -60,8 +69,28 @@ final class ZenodoApi implements AutoCloseable {
         this.token = token.clone();
     }
 
-    static Transport https() {
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
+    // Pin a single decision before creating a non-repeatable reservation. A new connection per
+    // request prevents an older tunnel from carrying traffic after the player changes settings.
+    private Transport route(URI destination) throws ZenodoClient.RouteUnavailable {
+        try {
+            Proxy selected = network.select(destination).getFirst();
+            ProxySelector fixed;
+            if (selected == Proxy.NO_PROXY) {
+                fixed = HttpClient.Builder.NO_PROXY;
+            } else if (selected.type() == Proxy.Type.HTTP && selected.address() instanceof InetSocketAddress address) {
+                fixed = ProxySelector.of(address);
+            } else {
+                throw new ZenodoClient.RouteUnavailable();
+            }
+            return shared == null ? https(fixed) : shared;
+        } catch (RuntimeException invalid) {
+            // An unavailable selector may include a private proxy host or account in its message.
+            throw new ZenodoClient.RouteUnavailable();
+        }
+    }
+
+    private static Transport https(ProxySelector fixed) {
+        HttpClient client = HttpClient.newBuilder().proxy(fixed).connectTimeout(Duration.ofSeconds(15))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
         return new Transport() {
             @Override
@@ -87,7 +116,11 @@ final class ZenodoApi implements AutoCloseable {
     }
 
     JsonNode json(String method, String path, byte[] body, int expected) throws IOException {
-        Reply reply = request(method, path, body, JSON_LIMIT);
+        return json(method, path, body, expected, NO_RESERVATION);
+    }
+
+    JsonNode json(String method, String path, byte[] body, int expected, ZenodoClient.Recheck reserve) throws IOException {
+        Reply reply = request(method, path, body, JSON_LIMIT, reserve);
         if ("POST".equals(method) && DEPOSITS.equals(path) && (reply.status == 401 || reply.status == 403)) {
             throw new CreationRejected(reply.status);
         }
@@ -107,30 +140,35 @@ final class ZenodoApi implements AutoCloseable {
     }
 
     void upload(String path, byte[] pdf) throws IOException {
-        Reply reply = request("PUT", path, pdf, JSON_LIMIT);
+        Reply reply = request("PUT", path, pdf, JSON_LIMIT, NO_RESERVATION);
         if (reply.status != 200) {
             check(reply, 201);
         }
     }
 
-    void publish(String path) throws IOException {
-        check(request("POST", path + "/actions/publish", null, JSON_LIMIT), 202);
+    void publish(String path, ZenodoClient.Recheck reserve) throws IOException {
+        check(request("POST", path + "/actions/publish", null, JSON_LIMIT, reserve), 202);
     }
 
     byte[] download(String path, int length) throws IOException {
-        Reply reply = request("GET", path, null, length);
+        Reply reply = request("GET", path, null, length, NO_RESERVATION);
         check(reply, 200);
         return reply.body;
     }
 
-    private Reply request(String method, String path, byte[] body, int limit) throws IOException {
+    private synchronized void checkOpen() throws IOException {
+        if (closed || Thread.currentThread().isInterrupted()) {
+            throw new IOException("Zenodo 会话已关闭或操作已中断。");
+        }
+    }
+
+    private Reply request(String method, String path, byte[] body, int limit, ZenodoClient.Recheck reserve)
+            throws IOException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(origin + path))
                 .timeout(Duration.ofMinutes(2))
                 .header("User-Agent", "Laevateinn/1.0 (+https://github.com/xenoamess-s-civilization/xenoamess-s-civilization)");
         synchronized (this) {
-            if (closed || Thread.currentThread().isInterrupted()) {
-                throw new IOException("Zenodo 会话已关闭或操作已中断。");
-            }
+            checkOpen();
             if (!path.startsWith("/api/records/")) {
                 builder.header("Authorization", "Bearer " + new String(token));
             }
@@ -140,13 +178,27 @@ final class ZenodoApi implements AutoCloseable {
         }
         HttpRequest request = builder.method(method, body == null
                 ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body)).build();
+        Transport transport = route(request.uri());
         try {
-            return transport.send(request, limit);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IOException("Zenodo 操作中断。请先核对草稿或公开记录。");
-        } catch (IOException | RuntimeException failed) {
-            throw new IOException("Zenodo 通信失败。请先核对草稿或公开记录，勿重复提交。");
+            synchronized (this) {
+                checkOpen();
+                if (shared == null) active.add(transport);
+            }
+            reserve.verify();
+            checkOpen();
+            try {
+                return transport.send(request, limit);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Zenodo 操作中断。请先核对草稿或公开记录。");
+            } catch (IOException | RuntimeException failed) {
+                throw new IOException("Zenodo 通信失败。请先核对草稿或公开记录，勿重复提交。");
+            }
+        } finally {
+            if (shared == null) {
+                synchronized (this) { active.remove(transport); }
+                transport.close();
+            }
         }
     }
 
@@ -167,6 +219,8 @@ final class ZenodoApi implements AutoCloseable {
     public synchronized void close() {
         closed = true;
         Arrays.fill(token, '\0');
-        transport.close();
+        if (shared != null) shared.close();
+        active.forEach(Transport::close);
+        active.clear();
     }
 }

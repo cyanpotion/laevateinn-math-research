@@ -9,6 +9,9 @@ import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -41,8 +44,8 @@ public final class LeanToolchains {
     private static final String VERSION = "v4\\.(?:0|[1-9]\\d{0,7})\\.(?:0|[1-9]\\d{0,7})";
     private static final Pattern RELEASE = Pattern.compile(VERSION);
     private static final Pattern EXPLICIT = Pattern.compile(VERSION + "(?:-rc[1-9]\\d{0,7})?");
-    private static final String ELAN = "https://release.lean-lang.org/";
-    private static final String RELEASES = "https://api.github.com/repos/leanprover/lean4/releases?per_page=30";
+    private static final URI ELAN = URI.create("https://release.lean-lang.org/");
+    private static final URI RELEASES = URI.create("https://api.github.com/repos/leanprover/lean4/releases?per_page=30");
 
     private LeanToolchains() {
     }
@@ -141,24 +144,74 @@ public final class LeanToolchains {
 
     /** Blocking, opt-in metadata refresh. Fetches no executables, credentials or project data. */
     public static Catalog fetchOfficial() throws IOException, InterruptedException {
-        try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build()) {
-            return verify(get(client, ELAN), get(client, RELEASES), Instant.now());
-        }
+        return fetchOfficial(ProxySelector.getDefault());
     }
 
-    private static JsonNode get(HttpClient client, String url) throws IOException, InterruptedException {
-        var request = HttpRequest.newBuilder(URI.create(url))
+    /** Refresh both fixed HTTPS sources through the player's current selector. Null selects direct access. */
+    public static Catalog fetchOfficial(ProxySelector proxy) throws IOException, InterruptedException {
+        return fetchOfficial(proxy, LeanToolchains::send);
+    }
+
+    @FunctionalInterface
+    interface Sender {
+        byte[] get(HttpClient client, HttpRequest request) throws IOException, InterruptedException;
+    }
+
+    static Catalog fetchOfficial(ProxySelector proxy, Sender sender) throws IOException, InterruptedException {
+        return verify(get(proxy, ELAN, sender), get(proxy, RELEASES, sender), Instant.now());
+    }
+
+    // HttpClient can silently connect directly on an empty or SOCKS route. Pin the first
+    // decision for this host only, and consult the live selector again for the other host.
+    private static ProxySelector route(ProxySelector selector, URI endpoint) throws IOException {
+        if (selector == null) return HttpClient.Builder.NO_PROXY;
+        try {
+            var routes = selector.select(endpoint);
+            if (routes != null && !routes.isEmpty()) {
+                Proxy first = routes.getFirst();
+                if (first == Proxy.NO_PROXY) return HttpClient.Builder.NO_PROXY;
+                if (first != null && first.type() == Proxy.Type.HTTP
+                        && first.address() instanceof InetSocketAddress address) {
+                    return ProxySelector.of(address);
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            // Selector failures may include a private proxy setting.
+        }
+        throw new IOException("无法使用所选代理核对 Lean 发布记录，请检查网络设置。");
+    }
+
+    private static JsonNode get(ProxySelector proxy, URI endpoint, Sender sender)
+            throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofSeconds(20))
                 .header("User-Agent", "Laevateinn-Lean-Toolchains")
                 .header("Accept", "application/json")
                 .header("Cache-Control", "no-cache")
                 .build();
-        var response = client.send(request, HttpResponse.BodyHandlers.limiting(
-                HttpResponse.BodyHandlers.ofByteArray(), 16 * 1024 * 1024));
+        try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6))
+                .proxy(route(proxy, endpoint)).followRedirects(HttpClient.Redirect.NEVER).build()) {
+            byte[] body = sender.get(client, request);
+            try {
+                return JSON.readTree(body);
+            } catch (IOException invalid) {
+                throw new IOException("无法识别 Lean 发布记录");
+            }
+        }
+    }
+
+    private static byte[] send(HttpClient client, HttpRequest request) throws IOException, InterruptedException {
+        HttpResponse<byte[]> response;
+        try {
+            response = client.send(request, HttpResponse.BodyHandlers.limiting(
+                    HttpResponse.BodyHandlers.ofByteArray(), 16 * 1024 * 1024));
+        } catch (IOException | RuntimeException unavailable) {
+            throw new IOException("未能连接 Lean 发布服务，请检查网络和代理设置。");
+        }
         if (response.statusCode() != 200) {
             throw new IOException("Lean 发布记录不可用，HTTP " + response.statusCode());
         }
-        return JSON.readTree(response.body());
+        return response.body();
     }
 
     static Catalog verify(JsonNode elan, JsonNode github, Instant checkedAt) throws IOException {

@@ -1,13 +1,21 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoCredentialFixture;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 
 import javax.accessibility.AccessibleText;
 import javax.swing.JButton;
 import javax.swing.JOptionPane;
 import java.awt.EventQueue;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -15,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static java.nio.charset.StandardCharsets.US_ASCII;
 import static com.xenoamess.cyan_potion.laevateinn.ZenodoCredentialDialog.Choice.*;
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -23,6 +32,51 @@ class ZenodoCredentialsTest {
     private static void assertCleared(char[] buffer) {
         assertNotNull(buffer);
         for (char c : buffer) assertTrue(c == 0, "Native input was not cleared");
+    }
+
+    @Test void testingAndAnAlreadyOpenedSessionBothFollowTheLivePlayerProxy(@TempDir Path profile)
+            throws Exception {
+        var network = new NetworkProxy(profile);
+        try (var vault = new ZenodoCredentials(network)) {
+            vault.apply(SANDBOX, "local", 0, SAVE, "mock-only".toCharArray());
+            long previous = vault.revision(SANDBOX, "local");
+            try (var client = vault.open(SANDBOX, "local", previous)) {
+                rejectLocalTunnel(network, () -> vault.apply(SANDBOX, "local", previous, TEST,
+                        "mock-replacement".toCharArray()));
+                assertEquals(previous, vault.revision(SANDBOX, "local"));
+                rejectLocalTunnel(network, client::testConnection);
+                rejectLocalTunnel(network, client::testConnection);
+            }
+        }
+    }
+
+    // This loopback proxy never opens an upstream socket or accepts a TLS tunnel.
+    private static void rejectLocalTunnel(NetworkProxy network, Executable request) throws Exception {
+        try (var proxy = new ServerSocket()) {
+            proxy.bind(new InetSocketAddress("127.0.0.1", 0));
+            proxy.setSoTimeout(5_000);
+            int port = proxy.getLocalPort();
+            network.save("127.0.0.1:" + port);
+            var result = new java.util.concurrent.FutureTask<>(() -> {
+                try (var socket = proxy.accept()) {
+                    socket.setSoTimeout(5_000);
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), US_ASCII));
+                    var headers = new StringBuilder();
+                    for (String line; (line = reader.readLine()) != null && !line.isEmpty();) {
+                        headers.append(line).append('\n');
+                    }
+                    socket.getOutputStream().write(("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n"
+                            + "Connection: close\r\n\r\n").getBytes(US_ASCII));
+                    return headers.toString();
+                }
+            });
+            Thread.startVirtualThread(result);
+            var failed = assertThrows(IOException.class, request);
+            assertFalse(failed.getMessage().contains("127.0.0.1") || failed.getMessage().contains("mock-"));
+            var headers = result.get(6, TimeUnit.SECONDS);
+            assertTrue(headers.startsWith("CONNECT sandbox.zenodo.org:443 HTTP/1.1"));
+            assertFalse(headers.contains("mock-") || headers.contains("Authorization"));
+        }
     }
 
     @Test void replacingOrClearingRevokesOnlyTheMatchingSiteAndAccount() throws IOException {

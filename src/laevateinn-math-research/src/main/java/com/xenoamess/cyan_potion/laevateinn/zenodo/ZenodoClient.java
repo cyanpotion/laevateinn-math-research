@@ -6,7 +6,9 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 
 import java.io.IOException;
+import java.net.ProxySelector;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -29,6 +31,15 @@ import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoApi.JSON;
  * Call from a background worker. Only an explicit user action may call publish.
  */
 public final class ZenodoClient implements AutoCloseable {
+    /** The current request could not be routed and was never sent. Earlier writes remain recorded. */
+    public static final class RouteUnavailable extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        RouteUnavailable() {
+            super("Zenodo 本次请求尚未发出，请核对网络代理设置和已有发布记录。");
+        }
+    }
+
     /** Separate HTTPS destinations with separate credentials. */
     public enum Site {
         /** Test service with its own accounts and tokens. */
@@ -241,12 +252,26 @@ public final class ZenodoClient implements AutoCloseable {
      * @param token personal access token, copied so the caller can clear its array immediately
      */
     public ZenodoClient(Site site, char[] token) {
-        this(site, token, ZenodoApi.https());
+        this(site, token, Objects.requireNonNullElse(ProxySelector.getDefault(), HttpClient.Builder.NO_PROXY));
+    }
+
+    /**
+     * Opens a local session. Every HTTP exchange consults the player's current route independently.
+     * @param site account destination
+     * @param token personal access token, copied upon construction
+     * @param network live selector for this player
+     */
+    public ZenodoClient(Site site, char[] token, ProxySelector network) {
+        this(site, token, network, null);
     }
 
     ZenodoClient(Site site, char[] token, ZenodoApi.Transport transport) {
+        this(site, token, HttpClient.Builder.NO_PROXY, Objects.requireNonNull(transport));
+    }
+
+    ZenodoClient(Site site, char[] token, ProxySelector network, ZenodoApi.Transport transport) {
         this.site = Objects.requireNonNull(site);
-        api = new ZenodoApi(site, token, transport);
+        api = new ZenodoApi(site, token, Objects.requireNonNull(network), transport);
     }
 
     /**
@@ -378,26 +403,28 @@ public final class ZenodoClient implements AutoCloseable {
         plan.unchangedPdf();
         // A read-only parent lookup cannot have created a draft. Reserve only after it succeeds.
         JsonNode parent = plan.previous == null ? null : versionParent(plan.previous);
-        if (!started.add(plan.edition)) {
-            throw new IOException("本版已有发布操作，请核对原草稿或公开记录。");
-        }
-        checkpoint.accept(receipt(plan, Stage.CREATING, 0));
+        Recheck reserve = () -> {
+            if (!started.add(plan.edition)) {
+                throw new IOException("本版已有发布操作，请核对原草稿或公开记录。");
+            }
+            checkpoint.accept(receipt(plan, Stage.CREATING, 0));
+            // Persisting each checkpoint may block while the author edits or replaces the local file.
+            plan.unchangedPdf();
+        };
         ObjectNode payload = JSON.createObjectNode();
         payload.set("metadata", plan.metadata);
-        // Persisting each checkpoint may block while the author edits or replaces the local file.
-        plan.unchangedPdf();
         byte[] body = JSON.writeValueAsBytes(payload);
         JsonNode draft;
         if (plan.previous == null) {
             try {
-                draft = api.json("POST", DEPOSITS, body, 201);
+                draft = api.json("POST", DEPOSITS, body, 201, reserve);
             } catch (ZenodoApi.CreationRejected denied) {
                 // Keep this session spent. A new session still needs a fresh, explicit confirmation.
                 checkpoint.accept(receipt(plan, Stage.CREATE_REJECTED, 0));
                 throw denied;
             }
         } else {
-            draft = newVersion(plan, parent, checkpoint, body);
+            draft = newVersion(plan, parent, checkpoint, body, reserve);
         }
         long id = identifier(draft.path("id"));
         if (id <= 0) {
@@ -428,9 +455,10 @@ public final class ZenodoClient implements AutoCloseable {
         }
         checkFile(readback, plan);
         plan.unchangedPdf();
-        checkpoint.accept(receipt(plan, Stage.PUBLISHING, id));
-        plan.unchangedPdf();
-        api.publish(path);
+        api.publish(path, () -> {
+            checkpoint.accept(receipt(plan, Stage.PUBLISHING, id));
+            plan.unchangedPdf();
+        });
         Receipt pending = receipt(plan, Stage.PENDING, id);
         checkpoint.accept(pending);
         Receipt result = verifyPublic(plan, id);
@@ -463,12 +491,13 @@ public final class ZenodoClient implements AutoCloseable {
 
     // The action returns the original record. Follow only a same-site, numeric latest_draft.
     // Never delete inherited files. Only a byte-identical inherited main.pdf may be replaced.
-    private JsonNode newVersion(Plan plan, JsonNode parent, Consumer<Receipt> checkpoint, byte[] body) throws IOException {
+    private JsonNode newVersion(Plan plan, JsonNode parent, Consumer<Receipt> checkpoint, byte[] body, Recheck reserve)
+            throws IOException {
         var prior = plan.previous;
         String path = DEPOSITS + "/" + prior.depositId();
         long owner = identifier(parent.path("owner"));
         long series = identifier(parent.path("conceptrecid"));
-        var result = api.json("POST", path + "/actions/newversion", null, 201);
+        var result = api.json("POST", path + "/actions/newversion", null, 201, reserve);
         checkIdentifiers(result, prior.depositId());
         String target = result.at("/links/latest_draft").asText("");
         String prefix = site.origin + DEPOSITS + "/";

@@ -1,18 +1,33 @@
 package com.xenoamess.cyan_potion.laevateinn.lean;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.ServerSocket;
+import java.net.SocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import static com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment.Sandbox;
 import static com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains.*;
+import static java.nio.charset.StandardCharsets.US_ASCII;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LeanToolchainsTest {
@@ -36,6 +51,91 @@ class LeanToolchainsTest {
 
     private Catalog refreshed() throws IOException {
         return verify(JSON.readTree(ELAN), JSON.readTree(GITHUB), CHECKED);
+    }
+
+    private static final class Route extends ProxySelector {
+        final List<URI> calls = new ArrayList<>();
+        List<Proxy> selected;
+
+        @Override public List<Proxy> select(URI uri) {
+            calls.add(uri);
+            if (selected == null) throw new IllegalStateException("private-proxy");
+            return selected;
+        }
+
+        @Override public void connectFailed(URI uri, SocketAddress address, IOException error) {}
+    }
+
+    @Test
+    void bothFixedReleaseEndpointsUseTheirOwnRouteAndKeepTheStableFilter() throws Exception {
+        var original = ProxySelector.getDefault();
+        var proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 9801));
+        var route = new Route();
+        route.selected = List.of(proxy, Proxy.NO_PROXY);
+        var catalog = fetchOfficial(route, (client, request) -> {
+            assertEquals(HttpClient.Redirect.NEVER, client.followRedirects());
+            assertEquals("GET", request.method());
+            assertTrue(request.headers().firstValue("Authorization").isEmpty());
+            assertEquals(route.calls.getLast(), request.uri());
+            var chosen = client.proxy().orElseThrow().select(request.uri());
+            if (route.calls.size() == 1) {
+                assertEquals(List.of(proxy), chosen);
+                route.selected = List.of(Proxy.NO_PROXY);
+                return ELAN.getBytes(US_ASCII);
+            }
+            assertEquals(List.of(Proxy.NO_PROXY), chosen);
+            return GITHUB.getBytes(US_ASCII);
+        });
+        assertEquals(List.of(URI.create("https://release.lean-lang.org/"),
+                URI.create("https://api.github.com/repos/leanprover/lean4/releases?per_page=30")), route.calls);
+        assertEquals(Optional.of("leanprover/lean4:v4.10.11"), resolve(latest(), catalog));
+        assertSame(original, ProxySelector.getDefault());
+    }
+
+    @Test
+    void unavailableProxyCannotLeakItsDetailsOrFallBackToDirectAccess() {
+        var route = new Route();
+        Sender forbidden = (client, request) -> fail("unapproved connection");
+        var failure = assertThrows(IOException.class, () -> fetchOfficial(route, forbidden));
+        assertNull(failure.getCause());
+        assertFalse(failure.getMessage().contains("private-proxy"));
+        route.selected = List.of();
+        assertThrows(IOException.class, () -> fetchOfficial(route, forbidden));
+        route.selected = List.of(new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", 1080)), Proxy.NO_PROXY);
+        assertThrows(IOException.class, () -> fetchOfficial(route, forbidden));
+        route.selected = List.of(Proxy.NO_PROXY);
+        assertThrows(IOException.class, () -> fetchOfficial(route, (client, request) -> {
+            assertEquals("release.lean-lang.org", request.uri().getHost());
+            route.selected = null;
+            return ELAN.getBytes(US_ASCII);
+        }));
+        assertEquals("api.github.com", route.calls.getLast().getHost());
+    }
+
+    @Test @Timeout(15)
+    void failedLoopbackConnectStopsTheRealMetadataClient() throws Exception {
+        try (var server = new ServerSocket(0, 1, InetAddress.ofLiteral("127.0.0.1"));
+             var worker = Executors.newVirtualThreadPerTaskExecutor()) {
+            server.setSoTimeout(5000);
+            var connect = worker.submit(() -> {
+                try (var socket = server.accept()) {
+                    socket.setSoTimeout(5000);
+                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), US_ASCII));
+                    String first = reader.readLine();
+                    while (!reader.readLine().isEmpty()) { }
+                    socket.getOutputStream().write(("HTTP/1.1 502 private-detail\r\n"
+                            + "Content-Length: 0\r\nConnection: close\r\n\r\n").getBytes(US_ASCII));
+                    return first;
+                }
+            });
+            var route = new Route();
+            route.selected = List.of(new Proxy(Proxy.Type.HTTP, server.getLocalSocketAddress()), Proxy.NO_PROXY);
+            var failure = assertThrows(IOException.class, () -> fetchOfficial(route));
+            assertEquals("CONNECT release.lean-lang.org:443 HTTP/1.1", connect.get(6, TimeUnit.SECONDS));
+            assertEquals(1, route.calls.size());
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("private-detail"));
+        }
     }
 
     @Test

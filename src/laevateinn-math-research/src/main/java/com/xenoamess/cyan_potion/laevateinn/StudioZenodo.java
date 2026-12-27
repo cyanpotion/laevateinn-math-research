@@ -184,7 +184,7 @@ final class StudioZenodo {
     }
 
     private static String safe(Exception error, String fallback) {
-        if (error instanceof Notice) return error.getMessage();
+        if (error instanceof Notice || error instanceof ZenodoClient.RouteUnavailable) return error.getMessage();
         String message = error.getMessage();
         if (message != null && message.matches("Zenodo HTTP [0-9]{3}，[^\\r\\n]{1,30}。")) return message + fallback;
         if (message != null && message.matches("Zenodo 回读的[\\p{IsHan} A-Z、]{1,30}与预览不符，请核对远端记录。")) {
