@@ -15,6 +15,19 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StudioPoolTest {
+    @Test void aTitleWithOneOverflowingCharacterBalancesBothLines() {
+        var font = new java.awt.Font("Dialog", java.awt.Font.PLAIN, 25);
+        var context = new java.awt.font.FontRenderContext(null, true, true);
+        String title = "奇阶 Aztec 钻石单边界缺陷铺砌数的对数凹性";
+        var measure = new java.awt.font.TextMeasurer(StudioCard.styled(font, title).getIterator(), context);
+        var clusters = java.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT);
+        clusters.setText(title);
+        float width = measure.getAdvanceBetween(0, title.length() - 1);
+        int cut = StudioPool.titleBreak(title, measure, clusters, title.length() - 1, width);
+        assertTrue(cut >= 8 && cut <= title.length() - 6);
+        assertTrue(measure.getAdvanceBetween(cut, title.length()) <= width);
+    }
+
     @Test void mixedFontPreviewsStayInTheCardAndShowTheDistinctTitleSuffix(@TempDir Path home) throws Exception {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             press(s, "pool");

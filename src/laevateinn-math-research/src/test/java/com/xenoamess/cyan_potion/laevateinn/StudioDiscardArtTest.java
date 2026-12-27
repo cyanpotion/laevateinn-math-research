@@ -62,10 +62,10 @@ final class StudioDiscardArtTest {
         }
     }
 
-    private static int[] face(StudioCanvas canvas, StudioCardSkin skin, String title, String detail) {
-        var card = new Card("test", title, detail, detail, "", "F", false, false, "", "",
+    private static int[] face(StudioCanvas canvas, StudioCardSkin skin, String title, String question, String detail) {
+        var card = new Card("test", title, question, detail, "", "F", false, false, "", "",
                 detail, detail, "fixture");
-        assertEquals(new StudioCardArt.Copy("", "", "F 废牌"), StudioCardArt.copy(card));
+        assertEquals(new StudioCardArt.Copy(question, "", "F 废牌"), StudioCardArt.copy(card));
         return paint(g -> {
             canvas.g = g;
             StudioCardArt.face(canvas, skin, card, 0, 0);
@@ -80,19 +80,40 @@ final class StudioDiscardArtTest {
         return count;
     }
 
-    @Test void onlyTheTitleAndFixedFooterAreDrawnBelowTheIllustration() throws IOException {
+    @Test void samplesWithoutAQuestionKeepTheTitleCenteredBelowTheIllustration() throws IOException {
         var canvas = new StudioCanvas();
         for (var skin : StudioCardSkin.values()) {
             var base = tile(skin, "F");
-            var shortTitle = face(canvas, skin, "随机树的高度", "待核细节");
-            var longTitle = face(canvas, skin, "A second question on random trees and their limiting height", "");
-            assertArrayEquals(shortTitle, face(canvas, skin, "随机树的高度", "不同的评审说明"), skin.key());
+            var shortTitle = face(canvas, skin, "随机树的高度", "", "待核细节");
+            var longTitle = face(canvas, skin, "A second question on random trees and their limiting height", "", "");
+            assertArrayEquals(shortTitle, face(canvas, skin, "随机树的高度", "  ", "不同的评审说明"), skin.key());
             assertEquals(0, changes(base, shortTitle, 0, 145), skin.key());
             assertEquals(0, changes(base, longTitle, 0, 145), skin.key());
-            assertTrue(changes(base, shortTitle, 145, 231) > 20, skin.key());
+            assertTrue(changes(base, shortTitle, 178, 205) > 20, skin.key());
             assertTrue(changes(shortTitle, longTitle, 145, 231) > 20, skin.key());
             assertTrue(changes(base, shortTitle, 231, 268) > 20, skin.key());
             assertEquals(0, changes(shortTitle, longTitle, 231, HEIGHT), skin.key());
+        }
+    }
+
+    @Test void bothTitleLengthsLeaveRoomForTheQuestionAndKeepTheDiscardFooter() throws IOException {
+        var canvas = new StudioCanvas();
+        String question = "指定叶子数和顶点数后，树的高度可以取哪些值？最大值在什么情形下取得？";
+        for (var skin : StudioCardSkin.values()) {
+            var base = tile(skin, "F");
+            for (String title : List.of("随机树的高度", "A second question on random trees and their limiting height")) {
+                var shortQuestion = face(canvas, skin, title, "How tall?", "本地说明");
+                var longQuestion = face(canvas, skin, title, question, "本地说明");
+                assertArrayEquals(longQuestion, face(canvas, skin, title, question, "不同的评审说明"), skin.key());
+                assertEquals(0, changes(base, longQuestion, 0, 145), skin.key());
+                assertTrue(changes(base, longQuestion, 145, 175) > 20, skin.key());
+                assertEquals(0, changes(shortQuestion, longQuestion, 0, 175), skin.key());
+                assertTrue(changes(shortQuestion, longQuestion, 175, 207) > 20, skin.key());
+                assertTrue(changes(shortQuestion, longQuestion, 207, 236) > 20, skin.key());
+                if (skin == StudioCardSkin.ORBIT) assertEquals(0, changes(base, longQuestion, 216, 231));
+                assertEquals(0, changes(shortQuestion, longQuestion, 236, HEIGHT), skin.key());
+                assertTrue(changes(base, longQuestion, 236, 268) > 20, skin.key());
+            }
         }
     }
 }

@@ -34,8 +34,7 @@ final class StudioPool {
             c.g.setColor(new Color(0xEDE4CD));
             c.g.fillRoundRect(87, 201, 748, 69, 14, 14);
             c.title("未入池", 108, 244, 22, GOLD);
-            c.lines("这些题目未通过选题审核。捞回后仍保留原判和风险提示，"
-                    + "可以手动开题。", 223, 230, 579, 17, 2, INK);
+            c.text("捞回后可手动开题，原审核意见和风险提示会保留。", 223, 243, 17, INK);
         } else {
             toolbar(c, s);
         }
@@ -82,7 +81,8 @@ final class StudioPool {
         c.text(state, 321 + (104 - 18 * state.length()) / 2, 315, 18, Color.WHITE);
         String origin = card.manual() ? "手录" : "选题审核";
         String grade = card.grade().length() == 1 ? "评级 " + card.grade() : card.grade();
-        excerpt(g, origin + "  ·  " + grade + (card.field().isBlank() ? "" : "  ·  " + preview(card.field())),
+        String label = "F".equals(card.grade()) ? "F 废牌" : origin + "  ·  " + grade;
+        excerpt(g, label + (card.field().isBlank() ? "" : "  ·  " + preview(card.field())),
                 438, 316, 222, 17, 1, GOLD, false);
         c.area("card_detail", 87, 282, 748, 330, false);
         boolean inspecting = "card_detail".equals(s.hovered);
@@ -233,6 +233,9 @@ final class StudioPool {
             int start = 0;
             for (int row = 0; row < lines && start < text.length(); row++) {
                 int end = fit(measure, clusters, start, width - 4);
+                if (keepEnding && lines == 2 && row == 0 && end < text.length()) {
+                    end = titleBreak(text, measure, clusters, end, width - 4);
+                }
                 String visible = text.substring(start, end);
                 if (row + 1 == lines && end < text.length()) {
                     float room = width - 4 - new TextLayout(StudioCard.styled(font, "…").getIterator(), context).getAdvance();
@@ -257,6 +260,21 @@ final class StudioPool {
         } finally {
             area.dispose();
         }
+    }
+
+    // Prefer two balanced lines to a lone suffix. Keep the existing head/tail rendering for longer titles.
+    static int titleBreak(String text, TextMeasurer measure, BreakIterator clusters, int end, float width) {
+        if (fit(measure, clusters, end, width) < text.length()) return end;
+        var breaks = BreakIterator.getLineInstance(Locale.CHINESE);
+        breaks.setText(text);
+        float middle = measure.getAdvanceBetween(0, text.length()) / 2;
+        int half = fit(measure, clusters, 0, middle);
+        for (int cut : new int[]{breaks.following(half), breaks.preceding(half + 1), half}) {
+            if (cut > 0 && cut <= end && clusters.isBoundary(cut)
+                    && measure.getAdvanceBetween(cut, text.length()) <= width
+                    && measure.getAdvanceBetween(0, cut) >= middle * .7f) return cut;
+        }
+        return end;
     }
 
     private static int fit(TextMeasurer measure, BreakIterator clusters, int start, float width) {

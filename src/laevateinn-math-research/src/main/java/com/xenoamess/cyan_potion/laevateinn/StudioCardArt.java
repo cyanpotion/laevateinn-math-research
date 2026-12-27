@@ -35,10 +35,11 @@ final class StudioCardArt {
     /** Vertical limits follow the printed rules, arches and ornaments in each tile. */
     private record Layout(Font font, int size, int top, int bottom, int color, int accent, int footerY) { }
 
-    private static Layout layout(StudioCardSkin skin, int grade) {
+    private static Layout layout(StudioCardSkin skin, int grade, boolean discard) {
         return switch (skin) {
             case CAMPUS -> new Layout(SERIF, 19, 153, 223, 0xfff9e6, LIGHT[grade], 254);
-            case ORBIT -> new Layout(SERIF, 19, 152, 223, 0xfaffff, LIGHT[grade], 254);
+            // The star on the separate F tile sits higher than on the six-tile sheet.
+            case ORBIT -> new Layout(SERIF, 19, discard ? 146 : 152, discard ? 214 : 223, 0xfaffff, LIGHT[grade], 254);
             case PAPER -> new Layout(SERIF, 19, 149, 224, 0x222f2b, HUE[grade], 256);
             case PRINT -> new Layout(SANS, 19, 152, 227, PRINT[grade], PRINT[grade], 254);
             case INK -> new Layout(BRUSH, 21, 148, 226, 0x212620, 0x212620, 250);
@@ -70,7 +71,7 @@ final class StudioCardArt {
                 frozen(g, card.title());
                 return;
             }
-            var scheme = layout(skin, grade);
+            var scheme = layout(skin, grade, discard);
             var title = card.title().strip();
             var text = copy(card);
             if (!discard && skin == StudioCardSkin.INK && !title.isEmpty()
@@ -88,7 +89,7 @@ final class StudioCardArt {
     record Copy(String question, String reason, String note) { }
 
     static Copy copy(Card card) {
-        if ("F".equals(card.badge())) return new Copy("", "", "F 废牌");
+        if ("F".equals(card.badge())) return new Copy(card.question(), "", "F 废牌");
         String grade = card.grade();
         if ("D".equals(grade)) {
             String reason = StudioCard.reviewReason(card).strip().lines().findFirst().orElse("");
@@ -135,13 +136,14 @@ final class StudioCardArt {
             rows = balance(title, g.getFontMetrics(font), width, rows);
         }
         int step = Math.round(size * 1.26f);
-        int y = discard ? (scheme.top() + scheme.bottom() - rows.lines().size() * step) / 2 : scheme.top();
+        boolean titleOnly = discard && text.question().isBlank();
+        int y = titleOnly ? (scheme.top() + scheme.bottom() - rows.lines().size() * step) / 2 : scheme.top();
         g.setColor(new Color(scheme.color()));
         for (String row : rows.lines()) {
             line(g, font, row, margin, y + step / 2, width, step - 1, left);
             y += step;
         }
-        if (discard) return;
+        if (titleOnly) return;
         int body = longer ? 13 : 14;
         int start = y + (longer ? 4 : 9);
         detail(g, scheme, text, margin, width, left, start, y, body, skin != StudioCardSkin.PRINT);
