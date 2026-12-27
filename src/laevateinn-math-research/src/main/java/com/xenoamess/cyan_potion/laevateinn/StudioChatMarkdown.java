@@ -1,0 +1,274 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.font.FontRenderContext;
+import java.awt.font.TextAttribute;
+import java.awt.font.TextLayout;
+import java.awt.font.TextMeasurer;
+import java.text.AttributedString;
+import java.text.BreakIterator;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+
+/** A measured chat message. Only text is drawn, including URLs, HTML, and TeX source. */
+final class StudioChatMarkdown {
+    private static final Color INK = new Color(0x143e37), MARK = new Color(0x8b5b1b);
+    private static final Color CODE_PAPER = new Color(0xe5eadc), CODE_INK = new Color(0x174e48);
+    private static final Color CODE_EDGE = new Color(0x93ac94);
+    private static final Font BODY = face(), STRONG = BODY.deriveFont(Font.BOLD);
+    private static final Font FALLBACK_BOLD = new Font(Font.DIALOG, Font.BOLD, 21);
+    private static final Font MONO = new Font(Font.MONOSPACED, Font.PLAIN, 19);
+    private static final Pattern HEADING = Pattern.compile("^(#{1,6})\\h+");
+    private static final Pattern ITEM = Pattern.compile("^([-+*]|[0-9]{1,9}[.)])\\h+");
+    private static final Pattern FENCE = Pattern.compile("^(`{3,}|~{3,})");
+
+    private static Font face() {
+        for (var name : List.of("Microsoft YaHei", "Noto Sans CJK SC")) {
+            var font = new Font(name, Font.PLAIN, 21);
+            if (!font.getFamily().equals(Font.DIALOG) && font.canDisplay('博')) return font;
+        }
+        return new Font(Font.DIALOG, Font.PLAIN, 21);
+    }
+
+    private record Row(int top, int height, int baseline, int left, TextLayout label, TextLayout line, boolean block) {}
+    private final List<Row> rows = new ArrayList<>();
+    private final int width;
+    private int height;
+
+    static StudioChatMarkdown layout(StudioCanvas c, String text, int width) {
+        var context = c.g == null ? new FontRenderContext(null, true, false) : c.g.getFontRenderContext();
+        return new StudioChatMarkdown(context, text, Math.max(1, width));
+    }
+
+    int height() { return height; }
+
+    private StudioChatMarkdown(FontRenderContext context, String text, int width) {
+        this.width = width;
+        String fence = null, formulaEnd = null;
+        int gap = 0;
+        String source = text.replace('\u2028', '\n').replace('\u2029', '\n');
+        for (var lines = source.lines().iterator(); lines.hasNext();) {
+            String raw = lines.next().replace("\t", "    ");
+            String line = raw.strip();
+            if (fence != null) {
+                if (line.startsWith(fence) && line.chars().distinct().count() == 1) {
+                    fence = null;
+                    gap = 7;
+                } else {
+                    add(context, new Inline(raw), MONO, 10, null, true);
+                }
+                continue;
+            }
+            if (formulaEnd != null) {
+                add(context, new Inline(raw), BODY, 2, null, false);
+                if (line.endsWith(formulaEnd)) formulaEnd = null;
+                continue;
+            }
+            if (line.isEmpty()) {
+                gap = 11;
+                continue;
+            }
+            var open = FENCE.matcher(line);
+            if (open.find()) {
+                fence = open.group();
+                if (!rows.isEmpty()) height += Math.max(7, gap);
+                gap = 0;
+                continue;
+            }
+            if (line.equals("$$") || line.equals("\\[")) {
+                formulaEnd = line.equals("$$") ? "$$" : "\\]";
+            }
+            var heading = HEADING.matcher(line);
+            var item = ITEM.matcher(line);
+            Font font = BODY;
+            TextLayout label = null;
+            int left = 2;
+            if (heading.find()) {
+                font = BODY.deriveFont(Font.BOLD, switch (heading.group(1).length()) {
+                    case 1 -> 27f;
+                    case 2 -> 25f;
+                    default -> 23f;
+                });
+                gap = Math.max(9, gap);
+                line = line.substring(heading.end());
+            } else if (item.find()) {
+                String marker = item.group(1);
+                label = new TextLayout(marker.length() == 1 ? "•" : marker, STRONG, context);
+                int indent = Math.min(4, (raw.length() - raw.stripLeading().length()) / 2);
+                left += 19 * indent + Math.max(23, (int) Math.ceil(label.getAdvance()) + 9);
+                line = line.substring(item.end());
+            }
+            if (!rows.isEmpty()) height += gap;
+            gap = font == BODY ? 0 : 3;
+            add(context, inline(line), font, left, label, false);
+        }
+        height = Math.max(height, 32);
+    }
+
+    // Match the same font runs for wrapping and painting. Keep grapheme clusters intact even
+    // when an overlong word is the first thing on the line, and always consume at least one.
+    private void add(FontRenderContext context, Inline inline, Font font, int indent, TextLayout label, boolean block) {
+        String text = inline.text;
+        int left = Math.min(indent, Math.max(0, width - 24));
+        int available = Math.max(1, width - left - (block ? 10 : 2));
+        if (text.isEmpty()) {
+            if (block) rows.add(new Row(height, 30, 0, left, null, null, true));
+            height += block ? 30 : 32;
+            return;
+        }
+        var measure = new TextMeasurer(inline.styled(font).getIterator(), context);
+        var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
+        clusters.setText(text);
+        var words = BreakIterator.getLineInstance(Locale.CHINESE);
+        words.setText(text);
+        int last = 0, next = words.next();
+        for (int start = 0; start < text.length();) {
+            int end = measure.getLineBreakIndex(start, available);
+            if (!clusters.isBoundary(end)) end = clusters.preceding(end);
+            if (end <= start) end = clusters.following(start);
+            while (next != BreakIterator.DONE && next <= end) {
+                last = next;
+                next = words.next();
+            }
+            if (!block && last > start && last < end && clusters.isBoundary(last)) end = last;
+            var line = measure.getLayout(start, end);
+            int h = Math.max(block ? 30 : 32, (int) Math.ceil(line.getAscent() + line.getDescent()) + 6);
+            int baseline = height + Math.round((h + line.getAscent() - line.getDescent()) / 2);
+            rows.add(new Row(height, h, baseline, left, label, line, block));
+            label = null;
+            height += h;
+            start = end;
+            if (!block) while (start < text.length() && text.charAt(start) == ' ') start++;
+        }
+    }
+
+    void paint(StudioCanvas c, int x, int y) {
+        var g = (Graphics2D) c.g.create();
+        try {
+            g.clipRect(0, 0, c.frame.getWidth(), c.frame.getHeight());
+            g.translate(x, y);
+            g.clipRect(0, 0, width, height);
+            var view = g.getClipBounds();
+            if (view.isEmpty()) return;
+            int first = 0, limit = rows.size();
+            while (first < limit) {
+                int mid = (first + limit) >>> 1;
+                var row = rows.get(mid);
+                if (row.top + row.height <= view.y) first = mid + 1;
+                else limit = mid;
+            }
+            for (int i = first; i < rows.size(); i++) {
+                var row = rows.get(i);
+                if (row.top >= view.y + view.height) break;
+                if (row.block) {
+                    g.setColor(CODE_PAPER);
+                    g.fillRect(0, row.top, width, row.height);
+                    g.setColor(CODE_EDGE);
+                    g.fillRect(0, row.top, 3, row.height);
+                }
+                if (row.label != null) {
+                    g.setColor(MARK);
+                    row.label.draw(g, row.left - 9 - row.label.getAdvance(), row.baseline);
+                }
+                g.setColor(row.block ? CODE_INK : INK);
+                if (row.line != null) row.line.draw(g, row.left, row.baseline);
+            }
+        } finally {
+            g.dispose();
+        }
+    }
+
+    private record Span(int from, int to, boolean code) {}
+    private record Inline(String text, List<Span> spans) {
+        Inline(String text) { this(text, List.of()); }
+
+        AttributedString styled(Font font) {
+            var result = StudioCard.styled(font, text);
+            for (var span : spans) {
+                if (span.code) {
+                    result.addAttribute(TextAttribute.FONT, MONO, span.from, span.to);
+                    result.addAttribute(TextAttribute.BACKGROUND, CODE_PAPER, span.from, span.to);
+                    result.addAttribute(TextAttribute.FOREGROUND, CODE_INK, span.from, span.to);
+                } else if (!font.isBold()) {
+                    String part = text.substring(span.from, span.to);
+                    var bold = STRONG.canDisplayUpTo(part) < 0 ? STRONG : FALLBACK_BOLD;
+                    result.addAttribute(TextAttribute.FONT, bold, span.from, span.to);
+                }
+            }
+            return result;
+        }
+    }
+
+    // Parse one line at a time. Open bold and code spans extend through the current streaming
+    // fragment. There is no global cache that could retain a discarded conversation.
+    private static Inline inline(String line) {
+        var spans = new ArrayList<Span>();
+        var out = new StringBuilder(line.length());
+        String bold = null;
+        int from = 0;
+        for (int i = 0; i < line.length();) {
+            char ch = line.charAt(i);
+            if (ch == '`') {
+                int start = i;
+                while (i < line.length() && line.charAt(i) == '`') i++;
+                String marker = line.substring(start, i);
+                int end = line.indexOf(marker, i);
+                int stop = end < 0 ? line.length() : end;
+                if (i < stop) {
+                    int offset = out.length();
+                    if (bold != null && from < offset) spans.add(new Span(from, offset, false));
+                    out.append(line, i, stop);
+                    spans.add(new Span(offset, out.length(), true));
+                    from = out.length();
+                }
+                i = end < 0 ? stop : stop + marker.length();
+                continue;
+            }
+            if (ch == '$' || line.startsWith("\\(", i) || line.startsWith("\\[", i)) {
+                String close = ch == '$' ? line.startsWith("$$", i) ? "$$" : "$"
+                        : line.charAt(i + 1) == '(' ? "\\)" : "\\]";
+                int end = line.indexOf(close, i + close.length());
+                int stop = end < 0 ? line.length() : end + close.length();
+                out.append(line, i, stop);
+                i = stop;
+                continue;
+            }
+            if (ch == '\\' && i + 1 < line.length() && "*_`$".indexOf(line.charAt(i + 1)) >= 0) {
+                out.append(line.charAt(i + 1));
+                i += 2;
+                continue;
+            }
+            if (ch == '*' || ch == '_') {
+                String marker = ch == '*' ? "**" : "__";
+                if (line.startsWith(marker, i)) {
+                    if (bold == null && (i == 0 || i + 2 == line.length()
+                            || !asciiWord(line.charAt(i - 1)) || !asciiWord(line.charAt(i + 2)))) {
+                        bold = marker;
+                        from = out.length();
+                        i += 2;
+                        continue;
+                    } else if (marker.equals(bold)) {
+                        if (from < out.length()) spans.add(new Span(from, out.length(), false));
+                        bold = null;
+                        i += 2;
+                        continue;
+                    }
+                }
+                if (i + 1 == line.length() && (marker.equals(bold)
+                        || ch == '*' && (i == 0 || !asciiWord(line.charAt(i - 1))))) break;
+            }
+            out.append(ch);
+            i++;
+        }
+        if (bold != null && from < out.length()) spans.add(new Span(from, out.length(), false));
+        return new Inline(out.toString(), spans);
+    }
+
+    private static boolean asciiWord(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9';
+    }
+}
