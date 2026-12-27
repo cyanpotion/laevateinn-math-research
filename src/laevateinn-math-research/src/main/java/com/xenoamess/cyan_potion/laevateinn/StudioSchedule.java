@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Parallelism is live. The attempt limit belongs to the particular paper or approved draw. */
+/** Parallelism is live. Each new paper keeps the attempt limit set when it was opened. */
 record StudioSchedule(int parallel, int attempts) {
     static final StudioSchedule INITIAL = new StudioSchedule(2, 10);
     private static final String CATEGORY = "studio", FILE = "schedule.txt";
@@ -27,8 +27,9 @@ record StudioSchedule(int parallel, int attempts) {
         return """
                 # 并行论文填 1 到 64。同时进行的研究可能增加本机负载和方案用量。
                 # 缩减上限不会中止已发出的请求，后续轮次按新上限排队。
-                # 每步轮次填 1 到 999，作用于新论文和选题。旧论文保留开题时的上限。
-                # 每轮可有多次模型请求。用完一组需要你决定是否继续。
+                # 每步轮次填 1 到 999，只适用于新论文。旧论文保留开题时的上限。
+                # 论文研究每轮可有多次模型请求。用完一组需要你决定是否继续。
+                # 抽卡每批只发一次生成请求，不受每步轮次影响。
                 """ + fields();
     }
 

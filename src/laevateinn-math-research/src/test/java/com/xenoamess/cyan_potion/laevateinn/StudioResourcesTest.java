@@ -202,8 +202,8 @@ final class StudioResourcesTest {
         assertEquals("委托 0 篇    ·    执行 0 篇    ·    排队 0 篇", StudioResources.queue(0, 0));
         assertEquals("委托 9 篇    ·    执行 6 篇    ·    排队 3 篇", StudioResources.queue(9, 6));
         assertEquals("委托 1 篇    ·    执行 1 篇    ·    排队 0 篇", StudioResources.queue(1, 2));
-        assertEquals("并行上限 2 篇    ·    新论文与选题每组最多 10 轮", StudioResources.limits(StudioSchedule.INITIAL));
-        assertEquals("并行上限 64 篇    ·    新论文与选题每组最多 999 轮",
+        assertEquals("并行上限 2 篇    ·    新论文每步每组最多 10 轮", StudioResources.limits(StudioSchedule.INITIAL));
+        assertEquals("并行上限 64 篇    ·    新论文每步每组最多 999 轮",
                 StudioResources.limits(new StudioSchedule(64, 999)));
     }
 

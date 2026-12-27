@@ -136,7 +136,7 @@ final class StudioResources {
     }
 
     static String limits(StudioSchedule schedule) {
-        return "并行上限 " + schedule.parallel() + " 篇    ·    新论文与选题每组最多 " + schedule.attempts() + " 轮";
+        return "并行上限 " + schedule.parallel() + " 篇    ·    新论文每步每组最多 " + schedule.attempts() + " 轮";
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
