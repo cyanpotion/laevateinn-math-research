@@ -219,8 +219,8 @@ final class StudioDecisions {
             }
             String form = "# 最新稿为第 " + edition + " 版。请按实际投出的版本登记。修回时如收到新稿号，请填新稿号。\n"
                     + StudioSubmissions.template(profile, paper.id());
-            dialog.edit("登记投稿  ·  仅保存本机记录，不会递交稿件", form, input -> {
-                if (!current()) return;
+            dialog.edit("登记投稿或准备投稿包  ·  仅在本机操作，不会递交稿件", form, input -> {
+                if (input == null || !current()) return;
                 for (String line : input.lines().toList()) {
                     String[] parts = line.split("=", 2);
                     if (parts.length == 2 && parts[0].strip().equals("版本")
@@ -229,11 +229,7 @@ final class StudioDecisions {
                         return;
                     }
                 }
-                String status = StudioSubmissions.record(profile, paper.id(), input);
-                if (status.startsWith("已在本机登记")) {
-                    s.reportFromHere(StudioSubmissions.report(profile, paper.id()));
-                }
-                s.message = status;
+                StudioSubmissionExport.handle(s, profile, dialog, input, this::current);
             });
         }
 

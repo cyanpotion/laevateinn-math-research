@@ -25,6 +25,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -32,7 +33,7 @@ import java.util.UUID;
 /** Native-only journal registration. No upload, filesystem access to attachments or network lookup. */
 final class StudioSubmissions {
     private static final Set<String> FIELDS = Set.of("事件", "期刊", "稿型", "版本", "时间", "截止", "依据", "已核对",
-            "稿号", "期刊DOI", "文章页", "分区体系", "学科", "年份", "分区", "分区依据", "分区已核对", "更正序号", "原因", "绑定");
+            "稿号", "附件摘要", "附件文件", "期刊DOI", "文章页", "分区体系", "学科", "年份", "分区", "分区依据", "分区已核对", "更正序号", "原因", "绑定");
 
     private StudioSubmissions() {}
 
@@ -103,6 +104,8 @@ final class StudioSubmissions {
                 if (attempt > attempts.size() || attempt == attempts.size() && index > latest.events().size())
                     out.append("  ·  暂未生效");
                 if (event.delivery() != null) out.append("  ·  第 ").append(event.delivery().edition()).append(" 版");
+                if (event.delivery() != null && !event.delivery().attachmentSha256().isEmpty())
+                    out.append("  ·  已存附件摘要");
                 if (event.deadline() != null) out.append("  ·  当次截止 ").append(event.deadline());
                 out.append(event.confirmed() ? "  ·  玩家已核对" : event.evidence() == null ? "  ·  待补证" : "  ·  待核对");
                 if (event.article() != null && event.article().ranking() != null) {
@@ -170,6 +173,7 @@ final class StudioSubmissions {
         }
         return """
                 # 只登记一项本机事实，不向期刊发送。%s
+                # 只准备材料时，事件填「准备投稿包」，另填期刊、稿型和版本。下一页分包，不登记。
                 # 事件可填  计划、取消计划、投稿、编辑审核、外审、期刊回复、小修、大修、延期、修回、申请撤回、撤回未获准、确认撤回、拒稿、录用、发表
                 事件=
                 期刊=%s
@@ -177,6 +181,10 @@ final class StudioSubmissions {
                 # 计划、投稿、修回须填正整数版本，稿号可留空
                 版本=
                 稿号=
+                # 仅投稿或修回可选填实际投递文件。填本机绝对路径，多份用 | 分隔。另页确认后仅保存摘要。
+                # 也可单填 64 位 SHA-256，未知留空。更正时须重填应保留的摘要。
+                附件文件=
+                附件摘要=
                 # 时间和截止须带时区，如 2026-03-14T16:30+08:00 或 2026-03-14T08:30Z。未知留空
                 时间=
                 截止=
@@ -203,12 +211,13 @@ final class StudioSubmissions {
     }
 
     // Only fixed labels and guidance are safe to show. Parser diagnostics may contain private values.
-    private static final class FormError extends IllegalArgumentException {
+    static final class FormError extends IllegalArgumentException {
         private static final long serialVersionUID = 1L;
         FormError(String hint) { super(hint); }
     }
 
-    private static Map<String, String> parse(String form) {
+    static Map<String, String> parse(String form) {
+        if (form == null || form.isBlank() || form.length() > 32768) throw new FormError("请使用本篇的登记表。");
         Map<String, String> fields = new HashMap<>();
         int row = 0;
         for (String line : form.lines().map(String::strip).toList()) {
@@ -224,7 +233,7 @@ final class StudioSubmissions {
         return fields;
     }
 
-    private static String required(Map<String, String> f, String key) {
+    static String required(Map<String, String> f, String key) {
         String value = f.get(key);
         if (value.isBlank()) throw new FormError("请填写“" + key + "”。");
         if (value.length() > 2048 || value.codePoints().anyMatch(Character::isISOControl))
@@ -286,10 +295,18 @@ final class StudioSubmissions {
     }
 
     static String record(Path profile, String paperId, String form) throws IOException {
+        return record(profile, paperId, form, null);
+    }
+
+    static boolean current(Path profile, String paperId, String stamp) throws IOException {
+        return binding(profile, paperId, history(new SubmissionLedger(profile), paperId)).toString().equals(stamp);
+    }
+
+    // A file selected in the native dialog must have a separate, freshly confirmed receipt.
+    static String record(Path profile, String paperId, String form, String approvedDigest) throws IOException {
         var ledger = new SubmissionLedger(profile);
         var history = history(ledger, paperId);
         UUID id = binding(profile, paperId, history);
-        if (form == null || form.isBlank() || form.length() > 32768) return "未登记。请使用本篇的登记表。";
         try {
             var f = parse(form);
             if (!id.toString().equals(f.get("绑定"))) return "未登记。稿件或历史已变化，请重新打开登记表。";
@@ -305,6 +322,17 @@ final class StudioSubmissions {
             if (!delivered && (!f.get("稿号").isEmpty() || !f.get("版本").isEmpty()))
                 return "未登记。仅计划、投稿和修回需要填写版本和稿号。";
             if (f.get("稿号").length() > 256) return "未登记。“稿号”请限于 256 字符内。";
+            String digest = f.get("附件摘要").toLowerCase(Locale.ROOT);
+            if (!f.get("附件文件").isEmpty()) {
+                if (approvedDigest == null || approvedDigest.isEmpty()) return "未登记。请先核对附件文件。";
+                if (!digest.isEmpty() && !digest.equals(approvedDigest)) return "未登记。附件摘要与文件不符。";
+                digest = approvedDigest;
+            }
+            if (!digest.isEmpty()) {
+                if (type != Type.SUBMITTED && type != Type.RESUBMITTED)
+                    return "未登记。仅投稿和修回可填写附件摘要。";
+                if (!digest.matches("[0-9a-f]{64}")) return "未登记。附件摘要请填 64 位十六进制 SHA-256。";
+            }
             var at = time(f, "时间");
             var deadline = time(f, "截止");
             if (type == Type.EXTENSION && deadline == null) return "未登记。延期须填写新的“截止”时间。";
@@ -313,7 +341,7 @@ final class StudioSubmissions {
             if (deadline != null && at != null && deadline.isBefore(at))
                 return "未登记。“截止”不能早于本次事件的“时间”。";
             var event = new Event(id, type, at, delivered
-                    ? new Delivery(Integer.parseInt(f.get("版本")), f.get("稿号"), "") : null,
+                    ? new Delivery(Integer.parseInt(f.get("版本")), f.get("稿号"), digest) : null,
                     deadline, evidence, article(f, type));
             String correction = f.get("更正序号");
             if (!correction.isEmpty()) {
