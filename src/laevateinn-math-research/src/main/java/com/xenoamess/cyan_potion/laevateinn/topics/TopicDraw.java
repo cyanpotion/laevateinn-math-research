@@ -226,6 +226,9 @@ public final class TopicDraw {
         }
     }
 
+    /** The actual per-confirmation cap, including any remainder in the restored group. */
+    public int allowance() { return allowance; }
+
     /** Exact first request, including the scope and limit of deficit-only follow-ups. */
     public String preview() { return preview; }
 
@@ -244,7 +247,7 @@ public final class TopicDraw {
         return state + " · 目标 " + progress.target() + " 张，已收录 " + progress.cards().size()
                 + " 张，缺额 " + progress.deficit() + " 张。\n" + warning
                 + bounds + "第 " + (used / limit + 1) + " 组，第 " + (used % limit + 1) + " 次。含本次最多再检索 "
-                + left + " 次，补齐即停。只沿用下列资料及本次选定的第 0 步规范，后续仅更新缺额和本批已收录题名。"
+                + left + " 次，补齐即停。只沿用下列资料及本次选定的第 0 步规范，后续按缺额调整本轮建议候选数，更新剩余轮次和本批已收录题名。"
                 + "taken 中的题目已占本批名额，不再复评或重复提交。\n" + fields
                 + TopicPool.requestFor(progress.deficit(), progress.focus(), titles, history, progress.remaining(),
                 progress.cards().stream().map(Card::title).toList());

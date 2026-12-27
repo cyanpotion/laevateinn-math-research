@@ -142,6 +142,9 @@ class TopicDrawTest {
         var result = draw.run(draw.preview(), ignored -> { });
         assertEquals(2, requests.size(), result.message());
         assertEquals(draw.preview(), requests.getFirst());
+        assertTrue(requests.getFirst().contains("本轮建议先查 6 个不同候选"));
+        assertFalse(requests.getFirst().contains("十张通常先查 40–60 题"));
+        assertTrue(requests.getLast().contains("本轮建议先查 5 个不同候选"));
         assertTrue(requests.getLast().contains("\"targets\":{\"Trees\":0,\"Paths\":3}"));
         assertTrue(requests.getLast().contains("original paper"));
         assertTrue(requests.getLast().contains("\"taken\":[\"Trees 1\""));
@@ -249,6 +252,7 @@ class TopicDrawTest {
         assertEquals(partial.batch().cards(), result.batch().cards());
         assertTrue(result.message().contains("本组还剩 2 次"));
         var resumed = plan(99, request -> response(rows(7, "Paths")));
+        assertEquals(2, resumed.allowance());
         assertTrue(resumed.preview().contains("第 1 组，第 4 次"));
         assertTrue(resumed.preview().contains("最多再检索 2 次"));
         assertEquals(0, resumed.run(resumed.preview(), ignored -> { }).batch().deficit());

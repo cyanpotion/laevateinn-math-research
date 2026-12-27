@@ -2203,7 +2203,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             message = blocked.getMessage();
             return;
         }
-        consent.request(this, review("抽取选题", false), "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与所选规范并检索", draw.preview(),
+        consent.request(this, review("抽取选题", false), "topics", draw.description() + " · 本次含补抽最多 "
+                + draw.allowance() + " 轮，发送下列资料与所选规范并检索", draw.preview(),
                 approved -> {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();
                     startDraw(n, output, progress -> draw.run(approved, progress));

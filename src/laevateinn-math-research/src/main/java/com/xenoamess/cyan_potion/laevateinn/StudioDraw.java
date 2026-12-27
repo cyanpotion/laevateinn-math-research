@@ -191,6 +191,8 @@ final class StudioDraw {
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
 
+    int allowance() { return draw.allowance(); }
+
     String preview() { return draw.preview(); }
 
     TopicDraw.Result run(String approved, Consumer<String> progress) throws IOException {
