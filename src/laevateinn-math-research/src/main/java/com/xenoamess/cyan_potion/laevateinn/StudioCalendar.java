@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.MonthDay;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
@@ -36,6 +37,7 @@ final class StudioCalendar {
             # 请保留下方绑定行。只在本机保存，不会自动启动研究或修改期刊截止时间。
             """;
     private static final int MAX_LENGTH = 65_536;
+    private static final MonthDay BIRTHDAY = MonthDay.of(3, 14);
 
     private StudioCalendar() { }
 
@@ -61,6 +63,9 @@ final class StudioCalendar {
     static String report(Path profile, LocalDate date) throws IOException {
         Path personal = file(profile);
         StringBuilder out = new StringBuilder("研究日历  ·  ").append(date).append("  ·  本地日期\n");
+        if (BIRTHDAY.equals(MonthDay.from(date))) {
+            out.append("\nπ  圆周率日，也是莱雯婷的生日。有空去「私人信箱」看看吧。\n");
+        }
         try {
             appendDeadlines(out, date, new SubmissionLedger(profile).timelines());
         } catch (IOException unavailable) {

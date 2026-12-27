@@ -14,6 +14,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 final class StudioBells {
     private static final LocalTime SIX = LocalTime.of(18, 0);
     private LocalDateTime last;
+    private LocalDate lastEvening;
     private boolean listening;
 
     boolean crossing(LocalDateTime now, boolean audible) {
@@ -21,10 +22,14 @@ final class StudioBells {
         boolean heard = listening;
         last = now;
         listening = audible;
-        if (!audible || !heard || previous == null || now.getHour() != 18 || now.getMinute() != 0
-                || now.getSecond() > 1) return false;
-        var six = now.toLocalDate().atTime(SIX);
-        return previous.isBefore(six) && !previous.isBefore(six.minusSeconds(2));
+        if (now.toLocalTime().isBefore(SIX)) return false;
+        var day = now.toLocalDate();
+        if (lastEvening != null && !day.isAfter(lastEvening)) return false;
+        // Even a silent crossing is final in this window if the local clock moves back.
+        lastEvening = day;
+        if (!audible || !heard || previous == null) return false;
+        var six = day.atTime(SIX);
+        return now.isBefore(six.plusSeconds(2)) && previous.isBefore(six) && !previous.isBefore(six.minusSeconds(2));
     }
 
     /** Claim the local date in the player's profile before the first strike, even across game processes. */

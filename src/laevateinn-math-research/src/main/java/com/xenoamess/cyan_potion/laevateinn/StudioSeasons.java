@@ -45,11 +45,12 @@ final class StudioSeasons {
         private int offset;
 
         Season view(Season current) {
-            return current == start && offset != 0 ? YEAR.get((YEAR.indexOf(start) + offset) % YEAR.size()) : current;
+            return touring(current) ? YEAR.get((YEAR.indexOf(start) + offset) % YEAR.size()) : current;
         }
 
         boolean touring(Season current) {
-            return current == start && offset != 0;
+            if (start != null && current != start) reset();
+            return offset != 0;
         }
 
         void reset() {
