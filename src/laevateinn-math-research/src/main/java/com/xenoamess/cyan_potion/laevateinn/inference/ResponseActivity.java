@@ -4,8 +4,9 @@ import java.util.function.Consumer;
 
 /**
  * Receives visible text and payload-free activity updates on the requesting thread.
- * Opts in to a 150-second body idle limit after the HTTP headers. Heartbeats count
- * as activity. A stalled stream is closed without retrying.
+ * After the headers, a stream stops after 150 seconds without bytes or 10 minutes
+ * without a recognized response event. Keepalives only extend the byte deadline.
+ * The terminal frame allows 150 seconds for a clean end. Stalls never cause a retry.
  */
 public interface ResponseActivity extends Consumer<String> {
     enum Phase {

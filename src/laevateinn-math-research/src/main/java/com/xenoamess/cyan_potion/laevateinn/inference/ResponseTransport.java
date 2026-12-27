@@ -41,6 +41,7 @@ final class ResponseTransport implements AutoCloseable {
     private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
     private final URI base;
     private final Duration silence;
+    private final Duration noProgress;
     private volatile boolean closed;
 
     ResponseTransport(URI base) {
@@ -52,9 +53,14 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     ResponseTransport(URI base, ProxySelector proxy, Duration silence) {
+        this(base, proxy, silence, Duration.ofMinutes(10));
+    }
+
+    ResponseTransport(URI base, ProxySelector proxy, Duration silence, Duration noProgress) {
         this.base = base;
         this.proxy = proxy;
         this.silence = silence;
+        this.noProgress = noProgress;
         shared = proxy == null ? builder().build() : null;
     }
 
@@ -159,22 +165,37 @@ final class ResponseTransport implements AutoCloseable {
         });
     }
 
-    // Refresh on bytes, even if a heartbeat or an unfinished SSE line contains no visible text.
+    // Bytes can keep a connection alive without the service making any progress.
     private static final class IdleBody extends FilterInputStream {
         private final long interval;
-        private volatile long deadline;
+        private final long progressInterval;
+        private volatile long byteDeadline;
+        private volatile long progressDeadline;
         private volatile boolean stalled;
 
-        IdleBody(InputStream input, Duration silence) {
+        IdleBody(InputStream input, Duration silence, Duration noProgress) {
             super(input);
             interval = silence.toNanos();
-            deadline = System.nanoTime() + interval;
+            progressInterval = noProgress.toNanos();
+            long now = System.nanoTime();
+            byteDeadline = now + interval;
+            progressDeadline = now + progressInterval;
+        }
+
+        void progress(boolean terminal) {
+            // Nothing except a clean EOF can confirm a terminal frame. Trailing
+            // comments must never keep a completed candidate open indefinitely.
+            progressDeadline = System.nanoTime() + (terminal ? Math.min(interval, progressInterval) : progressInterval);
         }
 
         void watch() {
             try {
-                long remaining;
-                while ((remaining = deadline - System.nanoTime()) > 0) TimeUnit.NANOSECONDS.sleep(remaining);
+                while (true) {
+                    long now = System.nanoTime();
+                    long remaining = Math.min(byteDeadline - now, progressDeadline - now);
+                    if (remaining <= 0) break;
+                    TimeUnit.NANOSECONDS.sleep(remaining);
+                }
                 stalled = true;
                 close();
             } catch (InterruptedException | IOException ignored) {
@@ -184,13 +205,13 @@ final class ResponseTransport implements AutoCloseable {
 
         @Override public int read(byte[] bytes, int offset, int count) throws IOException {
             int n = super.read(bytes, offset, count);
-            if (n > 0) deadline = System.nanoTime() + interval;
+            if (n > 0) byteDeadline = System.nanoTime() + interval;
             return n;
         }
 
         @Override public int read() throws IOException {
             int b = super.read();
-            if (b >= 0) deadline = System.nanoTime() + interval;
+            if (b >= 0) byteDeadline = System.nanoTime() + interval;
             return b;
         }
     }
@@ -207,7 +228,8 @@ final class ResponseTransport implements AutoCloseable {
         HttpResponse<InputStream> response = client.send(request, handler);
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
                 response.headers().firstValue("retry-after").orElse(""));
-        IdleBody watched = stream != null && stream.listener != null ? new IdleBody(response.body(), silence) : null;
+        IdleBody watched = stream != null && stream.listener != null
+                ? new IdleBody(response.body(), silence, noProgress) : null;
         Thread timer = null;
         if (watched != null) timer = Thread.startVirtualThread(watched::watch);
         else if ("GET".equals(request.method())) {
@@ -372,6 +394,7 @@ final class ResponseTransport implements AutoCloseable {
                         throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
                     }
                     done = true;
+                    if (completed == null && body instanceof IdleBody watched) watched.progress(true);
                     continue;
                 }
                 JsonNode event = JSON.readTree(payload);
@@ -401,7 +424,8 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 // Only a recognized response event establishes admission. Keep empty streams,
                 // proxy errors and unrecognized events unresolved until explicitly reconciled.
-                boolean admission = !accepted && acknowledged(type, event);
+                boolean recognized = acknowledged(type, event);
+                boolean admission = !accepted && recognized;
                 if (admission) {
                     accepted = true;
                     stream.progress.accept(Progress.ACCEPTED);
@@ -415,7 +439,7 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.output_text.done" -> stream.part(event, true);
                     case "response.web_search_call.in_progress", "response.web_search_call.searching",
                             "response.web_search_call.completed" -> {
-                        if (acknowledged(type, event)) {
+                        if (recognized) {
                             stream.search(type.endsWith(".completed") ? Phase.SEARCHED : Phase.SEARCHING);
                         }
                     }
@@ -470,12 +494,29 @@ final class ResponseTransport implements AutoCloseable {
                         if (!admission) stream.signal(Phase.HEARTBEAT);
                     }
                 }
+                // Repeated searches and private deltas can be real work despite
+                // showing only a generic heartbeat in the UI. Never expose their data.
+                if (body instanceof IdleBody watched && (recognized || privateProgress(type, event))) {
+                    watched.progress(completed != null);
+                }
             }
         }
         if (completed == null || !data.isEmpty() || !eventType.isEmpty()) {
             throw receipt.failure(Kind.INTERRUPTED, "missing_completion");
         }
         return completed;
+    }
+
+    private static boolean privateProgress(String type, JsonNode event) {
+        return switch (type) {
+            case "response.reasoning_text.delta", "response.reasoning_summary_text.delta",
+                    "response.function_call_arguments.delta" -> event.path("delta").isTextual()
+                    && !event.path("delta").textValue().isEmpty();
+            case "response.reasoning_summary_part.added", "response.reasoning_summary_part.done" ->
+                    event.path("part").isObject();
+            case "response.function_call_arguments.done" -> event.path("arguments").isTextual();
+            default -> false;
+        };
     }
 
     private static boolean acknowledged(String type, JsonNode event) {

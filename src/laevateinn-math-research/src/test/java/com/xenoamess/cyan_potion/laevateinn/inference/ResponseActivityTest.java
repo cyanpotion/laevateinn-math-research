@@ -179,10 +179,77 @@ class ResponseActivityTest {
     }
 
     private void post(URI base, Duration silence, Consumer<String> consumer) throws Exception {
-        try (var transport = new ResponseTransport(base, null, silence)) {
+        post(base, silence, Duration.ofMinutes(10), consumer);
+    }
+
+    private void post(URI base, Duration silence, Duration noProgress, Consumer<String> consumer) throws Exception {
+        try (var transport = new ResponseTransport(base, null, silence, noProgress)) {
             var stream = new ResponseTransport.Stream(consumer, ignored -> { });
             transport.respond("fixture", ResponseTransport.JSON.createObjectNode(), stream, null);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void keepalivesAloneCannotHoldAnUnconfirmedOrAdmittedRequestOpen(boolean admitted) throws Exception {
+        var base = open(body -> {
+            if (admitted) body.write(CREATED.getBytes(UTF_8));
+            for (int i = 0; i < 25; i++) {
+                body.write(": keepalive\n\ndata: {\"type\":\"ping\"}\n\n".getBytes(UTF_8));
+                body.flush();
+                if (release.await(80, TimeUnit.MILLISECONDS)) break;
+            }
+        });
+        Failure error = assertThrows(Failure.class, () ->
+                post(base, Duration.ofMillis(500), Duration.ofMillis(900), listener));
+        assertEquals("stream_stalled", error.code());
+        assertEquals(STALLED, phases.getLast());
+        assertEquals(admitted, phases.contains(ACCEPTED));
+        assertTrue(phases.contains(HEARTBEAT));
+        assertTrue(previews.isEmpty());
+        assertEquals(1, requests.get());
+    }
+
+    @Test void keepalivesAfterTheTerminalFrameCannotReplaceCleanEof() throws Exception {
+        var base = open(body -> {
+            body.write(COMPLETED.getBytes(UTF_8));
+            for (int i = 0; i < 20; i++) {
+                body.write(": keepalive\n\n".getBytes(UTF_8));
+                body.flush();
+                if (release.await(80, TimeUnit.MILLISECONDS)) break;
+            }
+        });
+        Failure error = assertThrows(Failure.class, () ->
+                post(base, Duration.ofMillis(500), Duration.ofSeconds(4), listener));
+        assertEquals("stream_stalled", error.code());
+        assertEquals(STALLED, phases.getLast());
+        assertTrue(phases.contains(HEARTBEAT));
+        assertFalse(phases.contains(Phase.COMPLETED));
+        assertTrue(previews.isEmpty());
+        assertEquals(1, requests.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void continuingSearchOrReasoningKeepsTheRequestAliveWithoutExposingPayloads(boolean search) throws Exception {
+        String event = search
+                ? "data: {\"type\":\"response.web_search_call.searching\",\"item_id\":\"s1\"}\n\n"
+                : "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"private\"}\n\n";
+        var base = open(body -> {
+            body.write(CREATED.getBytes(UTF_8));
+            for (int i = 0; i < 10; i++) {
+                body.write(event.getBytes(UTF_8));
+                body.flush();
+                Thread.sleep(150);
+            }
+            body.write(COMPLETED.getBytes(UTF_8));
+        });
+        post(base, Duration.ofMillis(600), Duration.ofMillis(900), listener);
+        assertEquals(search, phases.contains(SEARCHING));
+        assertTrue(phases.contains(HEARTBEAT));
+        assertFalse(phases.contains(STALLED));
+        assertTrue(previews.isEmpty());
+        assertEquals(1, requests.get());
     }
 
     @ParameterizedTest
