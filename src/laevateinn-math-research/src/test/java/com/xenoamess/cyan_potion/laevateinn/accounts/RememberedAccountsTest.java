@@ -107,7 +107,7 @@ class RememberedAccountsTest {
         assertThrows(IOException.class, () -> reopened.accessToken(other));
         reopened.select(paused);
         assertThrows(IOException.class, () -> reopened.accessToken(paused));
-        assertTrue(reopened.preferredForNewTask().isEmpty());
+        assertEquals(other, reopened.preferredForNewTask().orElseThrow());
         assertTrue(sessions.values().stream().allMatch(s -> s.restores == 1 && s.requests == 0));
 
         reopened.resumeAfterUsageCheck(paused);

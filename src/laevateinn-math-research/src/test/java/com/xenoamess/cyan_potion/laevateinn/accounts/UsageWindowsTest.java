@@ -61,18 +61,15 @@ class UsageWindowsTest {
         }
     }
 
-    @Test void missingSamplesExplainSelectionAndExpiryWithoutDisplayingOldPercentages() {
-        assertTrue(UsageWindows.hint(Optional.empty(), false, NOW).contains("尚未选用"));
-        assertTrue(UsageWindows.hint(Optional.empty(), true, NOW).contains("尚未收到有效用量读数"));
+    @Test void hintsExplainMissingAndInvalidReadingsIndependentlyOfSelection() {
         var sample = read(Map.of(USED, List.of("100"), MINUTES, List.of("300"),
                 RESET, List.of(Long.toString(NOW.plusSeconds(90).getEpochSecond()))));
-        assertEquals("Codex 5小时余约0%", UsageWindows.hint(sample, false, NOW));
-        assertTrue(UsageWindows.hint(sample, true, NOW.minusSeconds(1)).contains("本机时间"));
-        assertTrue(UsageWindows.hint(sample, true, NOW.plusSeconds(90)).contains("重置"));
-        assertTrue(UsageWindows.hint(sample, true, NOW.plusSeconds(300)).contains("已过期"));
-        assertTrue(UsageWindows.hint(sample, false, NOW.plusSeconds(300)).contains("尚未选用"));
-        for (long seconds : List.of(-1L, 90L, 300L)) {
-            assertFalse(UsageWindows.hint(sample, true, NOW.plusSeconds(seconds)).contains("%"));
+        for (boolean selected : List.of(false, true)) {
+            assertEquals("服务未返回用量", UsageWindows.hint(Optional.empty(), selected, NOW));
+            assertEquals("Codex 5小时余约0%", UsageWindows.hint(sample, selected, NOW));
+            assertEquals("本机时间早于读数接收时间", UsageWindows.hint(sample, selected, NOW.minusSeconds(1)));
+            assertEquals("窗口已重置，等待新读数", UsageWindows.hint(sample, selected, NOW.plusSeconds(90)));
+            assertEquals("用量读数已过期", UsageWindows.hint(sample, selected, NOW.plusSeconds(300)));
         }
     }
 

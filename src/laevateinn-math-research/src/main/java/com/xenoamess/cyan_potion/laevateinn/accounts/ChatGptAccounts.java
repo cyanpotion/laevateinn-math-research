@@ -10,9 +10,11 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -27,7 +29,13 @@ public final class ChatGptAccounts {
      */
     public record Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
                           boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
-                          Optional<UsageWindows> windows) {
+                          Optional<UsageWindows> windows, boolean enabled) {
+        public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
+                       boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
+                       Optional<UsageWindows> windows) {
+            this(id, alias, identity, lastVerifiedAt, selected, usageLimited, usageStoppedAt, windows, true);
+        }
+
         public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
                        boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt) {
             this(id, alias, identity, lastVerifiedAt, selected, usageLimited, usageStoppedAt, Optional.empty());
@@ -44,15 +52,20 @@ public final class ChatGptAccounts {
             return "Profile[" + id + "]";
         }
 
+        /** Older rosters can contain aliases that today's editor rejects as private. */
+        public boolean hasPrivateAlias() {
+            return AccountStore.hasPrivateAlias(alias);
+        }
+
         /** Only a service-supplied meter can label a window. Usage stops remain authoritative. */
         public String usageHint() {
             if (usageLimited) return "收到用量限制，已暂停。请在「管理用量」核对后恢复。";
-            return UsageWindows.hint(windows, selected, Instant.now());
+            return UsageWindows.hint(windows, Instant.now());
         }
 
         /** A manual option for a new task. This cannot authorize or transfer an existing task. */
         public boolean availableForNewTask() {
-            return !usageLimited && identity.filter(Account::planEnabled).isPresent();
+            return enabled && !usageLimited && identity.filter(Account::planEnabled).isPresent();
         }
     }
 
@@ -132,6 +145,9 @@ public final class ChatGptAccounts {
     private final Map<UUID, Slot> slots = new HashMap<>();
     private UUID selected;
     private boolean disconnected;
+    // Rendering must never wait on the local roster lock, even during a slow settings write.
+    private record Snapshot(List<Profile> profiles, Set<UUID> remembered) {}
+    private volatile Snapshot snapshot;
 
     /** Uses the original ChatGptAuth state directory, importing a previous registration if present. */
     public ChatGptAccounts(Path stateDirectory) throws IOException {
@@ -168,12 +184,12 @@ public final class ChatGptAccounts {
                 }
             }
         }
+        publish();
     }
 
     /** Whether this registration has a saved sign-in on this device. */
-    public synchronized boolean remembered(UUID id) {
-        Slot slot = slots.get(id);
-        return slot != null && slot.verified && slot.session.remembered();
+    public boolean remembered(UUID id) {
+        return id != null && snapshot.remembered().contains(id);
     }
 
     /** Creates an isolated registration directory. Opening the browser requires a separate login. */
@@ -181,38 +197,58 @@ public final class ChatGptAccounts {
         if (disconnected) throw new IOException("研究室已关闭。");
         UUID id = store.add(alias);
         slots.put(id, new Slot(factory.apply(store.directory(id)), false));
+        publish();
         return id;
     }
 
     /** Sets a distinct local display name. */
     public synchronized void rename(UUID id, String alias) throws IOException {
         store.rename(id, alias);
+        publish();
     }
 
     /** Moves an entry to a zero-based position without changing selection or task ownership. */
     public synchronized void move(UUID id, int position) throws IOException {
         store.move(id, position);
+        publish();
+    }
+
+    /** Change eligibility for future work without touching a bound task, its grant or a usage stop. */
+    public synchronized void setEnabled(UUID id, boolean enabled) throws IOException {
+        if (disconnected) throw new IOException("研究室已关闭。");
+        Slot slot = slot(id);
+        if (slot.signingIn || slot.signingOut) throw new IOException("此账号正在登录或退出。");
+        store.setEnabled(id, enabled);
+        publish();
     }
 
     /** Returns a snapshot in priority order. */
-    public synchronized List<Profile> profiles() {
-        return store.entries().stream().map(entry -> {
+    public List<Profile> profiles() {
+        return snapshot.profiles();
+    }
+
+    private void publish() {
+        var remembered = new HashSet<UUID>();
+        var profiles = store.entries().stream().map(entry -> {
             Slot slot = slots.get(entry.id());
+            var identity = slot.identity();
+            if (slot.verified && slot.session.remembered()) remembered.add(entry.id());
             Optional<Instant> verified = entry.verifiedAt() == 0
                     ? Optional.empty() : Optional.of(Instant.ofEpochMilli(entry.verifiedAt()));
             Optional<Instant> stopped = slot.limited && entry.stoppedAt() > 0
                     ? Optional.of(Instant.ofEpochMilli(entry.stoppedAt())) : Optional.empty();
-            return new Profile(entry.id(), entry.alias(), slot.identity(), verified,
+            return new Profile(entry.id(), entry.alias(), identity, verified,
                     entry.id().equals(selected), slot.limited, stopped,
-                    slot.observedLogin != null && slot.observedLogin == slot.identity().orElse(null)
-                            ? Optional.ofNullable(slot.windows) : Optional.empty());
+                    slot.observedLogin != null && slot.observedLogin == identity.orElse(null)
+                            ? Optional.ofNullable(slot.windows) : Optional.empty(), entry.enabled());
         }).toList();
+        snapshot = new Snapshot(profiles, Set.copyOf(remembered));
     }
 
-    /** Attach a measurement only to the selected, still-identical browser grant that initiated it. */
+    /** A background meter can report only for its own still-enabled browser grant. */
     public synchronized void observeWindows(UUID owner, Account identity, UsageWindows windows) {
         Slot slot = slots.get(owner);
-        if (slot == null || !owner.equals(selected) || identity == null || !identity.planEnabled()
+        if (slot == null || !store.entry(owner).enabled() || identity == null || !identity.planEnabled()
                 || slot.identity().orElse(null) != identity || windows == null) return;
         if (slot.observedLogin == identity && slot.windows != null) {
             // After a clock correction a sample in the future is unusable and must not block a fresh one.
@@ -221,13 +257,11 @@ public final class ChatGptAccounts {
         }
         slot.observedLogin = identity;
         slot.windows = windows;
+        publish();
     }
 
-    /** Suggests an account for explicit confirmation. A usage stop never suggests a replacement. */
-    public synchronized Optional<UUID> preferredForNewTask() {
-        if (selected != null && slots.get(selected).limited) {
-            return Optional.empty();
-        }
+    /** A priority suggestion for new work never transfers ownership of a running task. */
+    public Optional<UUID> preferredForNewTask() {
         return profiles().stream().filter(Profile::availableForNewTask).map(Profile::id).findFirst();
     }
 
@@ -252,6 +286,7 @@ public final class ChatGptAccounts {
             slot.signingIn = true;
             slot.loginCancelled = false;
             slot.revision++;
+            publish();
         }
         try {
             Account account = browser == null ? slot.session.login() : slot.session.login(browser);
@@ -279,6 +314,7 @@ public final class ChatGptAccounts {
             synchronized (this) {
                 slot.signingIn = false;
                 clearExpiredSelection(id, slot);
+                publish();
             }
         }
     }
@@ -286,73 +322,123 @@ public final class ChatGptAccounts {
     // A failed refresh may have revoked the grant. Re-login then needs a fresh explicit selection.
     private void clearExpiredSelection(UUID id, Slot slot) {
         if (!slot.signingIn && !slot.signingOut && id.equals(selected) && !slot.authorized()) {
-            selected = null;
-            slot.revision++;
+            clearSelection();
         }
     }
 
     /** Activate a verified plan for its own tasks after the caller has paused old work. */
     public synchronized void select(UUID id) {
-        if (!slot(id).authorized()) {
+        if (!slot(id).authorized() || !store.entry(id).enabled()) {
             throw new IllegalStateException("请先登录并启用此账号的 ChatGPT 方案。");
         }
         if (selected != null && !selected.equals(id)) {
             slots.get(selected).revision++;
         }
         selected = id;
+        publish();
+    }
+
+    /** Called by the idle scheduler when no registration remains eligible. */
+    public synchronized void clearSelection() {
+        if (selected == null) return;
+        slots.get(selected).revision++;
+        selected = null;
+        publish();
     }
 
     /** Only dispatch for the explicitly selected task owner. Recheck after a possible token refresh. */
     public String accessToken(UUID taskOwner) throws IOException, InterruptedException {
-        Slot slot;
-        long revision;
+        return token(taskOwner, null);
+    }
+
+    /** A read-only catalog/meter preflight uses a specific grant without selecting it for tasks. */
+    public String meterToken(UUID id, Account expected) throws IOException, InterruptedException {
+        if (expected == null) throw new IOException("请先登录并授权此账号。");
+        return token(id, expected);
+    }
+
+    private record Request(AccountStore.Entry entry, Slot slot, long revision, Account meter) {}
+
+    private String token(UUID owner, Account meter) throws IOException, InterruptedException {
+        Request request;
         synchronized (this) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            slot = slot(taskOwner);
-            clearExpiredSelection(taskOwner, slot);
-            if (!taskOwner.equals(selected) || !slot.authorized() || slot.limited) {
-                throw new IOException("请确认任务绑定的账号已选中、已授权且未暂停。");
-            }
-            checkUsageStop(taskOwner, slot);
-            revision = slot.revision;
+            Slot slot = slot(owner);
+            if (meter == null) clearExpiredSelection(owner, slot);
+            request = new Request(store.entry(owner), slot, slot.revision, meter);
+            validate(request);
         }
+        checkStatus(request);
         String token;
         try {
-            token = slot.session.accessToken();
+            token = request.slot().session.accessToken();
         } finally {
             synchronized (this) {
-                if (slot.revision == revision) clearExpiredSelection(taskOwner, slot);
+                if (meter == null && request.slot().revision == request.revision()) {
+                    clearExpiredSelection(owner, request.slot());
+                }
+                publish();
             }
         }
+        checkStatus(request);
+        return token;
+    }
+
+    private void validate(Request request) throws IOException {
+        Slot slot = request.slot();
+        UUID owner = request.entry().id();
+        if (request.meter() == null) {
+            if (slot.revision != request.revision() || !owner.equals(selected) || !slot.authorized()) {
+                throw new IOException("请确认任务绑定的账号已选中、已授权且未暂停。");
+            }
+        } else if (!request.entry().enabled() || request.entry() != store.entry(owner)
+                || !request.meter().planEnabled() || request.meter() != slot.identity().orElse(null)) {
+            throw new IOException("账号状态已变更，无法查询用量。");
+        }
+        if (slot.limited) throw new IOException("已达用量上限，已暂停此账号。请在「管理用量」核对后恢复。");
+    }
+
+    // Check outside the picker lock before and after refresh. A late disk read must never
+    // authorize a different task, or undo a newer pause observed by this picker.
+    private void checkStatus(Request request) throws IOException, InterruptedException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        var current = store.statusOnDisk(request.entry());
         synchronized (this) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            if (slot.revision != revision || !taskOwner.equals(selected) || !slot.authorized() || slot.limited) {
-                throw new IOException("账号状态已变更，请重新确认任务。");
+            validate(request);
+            if (current.limited() || !current.enabled() && request.entry().enabled()) {
+                observeStatus(request, current);
+                validate(request);
             }
-            checkUsageStop(taskOwner, slot);
-            return token;
         }
     }
 
     /** Check for another window's usage stop on explicit approval, never during UI rendering. */
-    public synchronized boolean refreshUsagePause() throws IOException {
-        return selected != null && refreshUsagePause(selected, slot(selected));
+    public boolean refreshUsagePause() throws IOException {
+        Request request;
+        synchronized (this) {
+            if (selected == null) return false;
+            Slot slot = slot(selected);
+            if (slot.limited) return true;
+            request = new Request(store.entry(selected), slot, slot.revision, null);
+        }
+        var current = store.statusOnDisk(request.entry());
+        synchronized (this) {
+            if (!request.entry().id().equals(selected) || request.slot().revision != request.revision()) {
+                throw new IOException("账号状态已变更，请重新确认任务。");
+            }
+            observeStatus(request, current);
+            return request.slot().limited;
+        }
     }
 
-    private boolean refreshUsagePause(UUID owner, Slot slot) throws IOException {
-        // A failed local write must still block dispatch. Only explicit recovery clears this flag.
-        if (!slot.limited && store.pausedOnDisk(owner)) {
-            slot.limited = true;
-            slot.revision++;
+    private void observeStatus(Request request, AccountStore.Entry current) {
+        store.observeStatus(request.entry(), current);
+        if (current.limited()) {
+            request.slot().limited = true;
+            request.slot().revision++;
         }
-        return slot.limited;
-    }
-
-    // Another window may receive a usage stop while this one is refreshing its token.
-    private void checkUsageStop(UUID owner, Slot slot) throws IOException {
-        if (refreshUsagePause(owner, slot)) {
-            throw new IOException("已达用量上限，已暂停此账号。请在「管理用量」核对后恢复。");
-        }
+        publish();
     }
 
     /** Only for explicit Responses or Codex usage stops on the requesting registration. True once per stop. */
@@ -369,19 +455,23 @@ public final class ChatGptAccounts {
             store.limit(id, true);
         } finally {
             if (interrupted) Thread.currentThread().interrupt();
+            // A failed write must still pause dispatch. During the write, do not invite the
+            // game thread to select a replacement while this operation holds the picker lock.
+            publish();
         }
         return first;
     }
 
-    /** Resume only the selected registration after confirmation that its usage is available. */
+    /** Resume this registration without selecting or enabling it. */
     public synchronized void resumeAfterUsageCheck(UUID id) throws IOException {
         Slot slot = slot(id);
-        if (!id.equals(selected) || !slot.authorized()) {
-            throw new IllegalStateException("请先选择已授权的原账号。");
+        if (!slot.authorized()) {
+            throw new IllegalStateException("请先登录并授权原账号。");
         }
         if (slot.limited) {
             store.limit(id, false);
             slot.limited = false;
+            publish();
         }
     }
 
@@ -403,6 +493,7 @@ public final class ChatGptAccounts {
             if (id.equals(selected)) {
                 selected = null;
             }
+            publish();
         }
         try {
             return slot.session.logout();
@@ -427,6 +518,7 @@ public final class ChatGptAccounts {
                 slot.revision++;
                 if (!slot.signingOut) sessions.add(slot.session);
             }
+            publish();
         }
         sessions.forEach(Session::disconnect);
     }

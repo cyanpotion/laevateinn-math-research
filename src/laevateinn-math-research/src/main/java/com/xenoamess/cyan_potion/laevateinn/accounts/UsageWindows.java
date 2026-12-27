@@ -106,16 +106,20 @@ public final class UsageWindows {
         return current(now).findFirst().map(window -> "Codex " + window.label());
     }
 
-    /** Selection controls future updates. A previous selection can still have a fresh reading. */
-    public static String hint(Optional<UsageWindows> sample, boolean selected, Instant now) {
+    /** A reading belongs to its registration, regardless of the sender for the next task. */
+    public static String hint(Optional<UsageWindows> sample, Instant now) {
+        if (sample.isEmpty()) return "服务未返回用量";
         var reading = sample.flatMap(meter -> meter.summary(now));
         if (reading.isPresent()) return reading.get();
-        if (!selected) return "尚未选用，选用后接收用量";
-        if (sample.isEmpty()) return "尚未收到有效用量读数";
         Instant received = sample.get().observed;
         if (now.isBefore(received)) return "本机时间早于读数接收时间";
         return Duration.between(received, now).compareTo(MAX_AGE) >= 0
                 ? "用量读数已过期" : "窗口已重置，等待新读数";
+    }
+
+    /** Compatibility for callers that still pass the active sender flag. */
+    public static String hint(Optional<UsageWindows> sample, boolean selected, Instant now) {
+        return hint(sample, now);
     }
 
     /** Compact rows under the Codex heading on the local account card. */

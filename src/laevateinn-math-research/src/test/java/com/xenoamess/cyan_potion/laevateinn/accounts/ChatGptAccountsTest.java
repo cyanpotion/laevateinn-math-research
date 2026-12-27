@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +21,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -50,6 +53,7 @@ class ChatGptAccountsTest {
         private boolean cancelOnTokenReturn;
         private int revocations;
         private CountDownLatch loggingIn;
+        private CountDownLatch checking;
         private CountDownLatch refreshing;
         private CountDownLatch proceed;
 
@@ -79,6 +83,7 @@ class ChatGptAccountsTest {
         }
 
         public Optional<Account> account() {
+            if (checking != null) checking.countDown();
             return Optional.ofNullable(current);
         }
 
@@ -135,9 +140,12 @@ class ChatGptAccountsTest {
         var old = JSON.readTree(Files.readAllBytes(roster));
         ((ObjectNode) old.path("entries").get(0)).put("alias", "sample@example.test");
         Files.write(roster, JSON.writeValueAsBytes(old));
-        open().rename(id, "研究组");
+        var legacy = open();
+        assertTrue(legacy.profiles().getFirst().hasPrivateAlias());
+        legacy.rename(id, "研究组");
         assertFalse(Files.readString(roster).contains("sample@example.test"));
         var profile = open().profiles().getFirst();
+        assertFalse(profile.hasPrivateAlias());
         assertEquals(id, profile.id());
         assertEquals("研究组", profile.alias());
     }
@@ -221,13 +229,16 @@ class ChatGptAccountsTest {
         assertFalse(accounts.markUsageLimited(one));
         assertTrue(accounts.profiles().getFirst().selected());
         assertTrue(accounts.profiles().getFirst().usageHint().contains("暂停"));
-        assertTrue(accounts.preferredForNewTask().isEmpty());
+        assertEquals(two, accounts.preferredForNewTask().orElseThrow());
         assertThrows(IOException.class, () -> accounts.accessToken(one));
         assertThrows(IOException.class, () -> accounts.accessToken(two));
         accounts.select(two);
-        assertThrows(IllegalStateException.class, () -> accounts.resumeAfterUsageCheck(one));
+        accounts.resumeAfterUsageCheck(one);
+        assertFalse(accounts.profiles().getFirst().usageLimited());
+        assertTrue(accounts.profiles().getLast().selected());
+        assertThrows(IOException.class, () -> accounts.accessToken(one));
         assertEquals(sessions.get(two).token, accounts.accessToken(two));
-        assertFalse(accounts.markUsageLimited(one));
+        assertTrue(accounts.markUsageLimited(one));
         sessions.get(one).confirmed = false;
         assertFalse(accounts.logout(one));
         assertEquals(1, sessions.get(one).revocations);
@@ -239,9 +250,170 @@ class ChatGptAccountsTest {
         reopened.select(one);
         assertThrows(IOException.class, () -> reopened.accessToken(one));
         reopened.resumeAfterUsageCheck(one);
-        assertEquals("尚未收到有效用量读数", reopened.profiles().getFirst().usageHint());
+        assertEquals("服务未返回用量", reopened.profiles().getFirst().usageHint());
         assertEquals(sessions.get(one).token, reopened.accessToken(one));
         assertFalse(open().profiles().getFirst().usageLimited());
+    }
+
+    @Test
+    void aDisabledLoginSurvivesRestoreAndOnlyExplicitLoginEnablesItWithoutLiftingAStop() throws Exception {
+        var first = SyntheticAccounts.open(directory);
+        var owner = first.add("旧账号");
+        first.login(owner);
+        var path = directory.resolve("accounts/roster.json").toFile();
+        var data = JSON.readTree(path);
+        ((ObjectNode) data.path("entries").get(0)).remove("enabled");
+        JSON.writeValue(path, data);
+
+        var legacy = SyntheticAccounts.restore(directory, id -> SyntheticAccounts.Refresh.OK);
+        assertTrue(legacy.profiles().getFirst().availableForNewTask());
+        legacy.setEnabled(owner, false);
+        legacy.rename(owner, "自用");
+        legacy.markUsageLimited(owner);
+        var stopped = legacy.profiles().getFirst().usageStoppedAt().orElseThrow();
+        var restored = SyntheticAccounts.restore(directory, id -> fail("Restoration must not request a token"));
+        assertTrue(restored.remembered(owner));
+        assertFalse(restored.profiles().getFirst().enabled());
+        assertEquals(stopped, restored.profiles().getFirst().usageStoppedAt().orElseThrow());
+        assertThrows(IllegalStateException.class, () -> restored.select(owner));
+        restored.resumeAfterUsageCheck(owner);
+        assertFalse(restored.profiles().getFirst().availableForNewTask());
+        assertFalse(restored.profiles().getFirst().enabled());
+        assertTrue(restored.preferredForNewTask().isEmpty());
+        restored.markUsageLimited(owner);
+        var latest = restored.profiles().getFirst().usageStoppedAt();
+        restored.login(owner);
+        var loggedIn = restored.profiles().getFirst();
+        assertTrue(loggedIn.enabled());
+        assertFalse(loggedIn.availableForNewTask());
+        assertEquals(latest, loggedIn.usageStoppedAt());
+        assertTrue(SyntheticAccounts.open(directory).profiles().getFirst().enabled());
+    }
+
+    @Test
+    void disablingDuringRefreshRejectsTheMeterButKeepsTheBoundTaskAndLogin() throws Exception {
+        var accounts = open();
+        var owner = accounts.add("本篇");
+        var other = accounts.add("下一篇");
+        var login = accounts.login(owner);
+        accounts.login(other);
+        accounts.select(owner);
+        var session = sessions.get(owner);
+        session.refreshing = new CountDownLatch(2);
+        session.proceed = new CountDownLatch(1);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var task = workers.submit(() -> accounts.accessToken(owner));
+            var meter = workers.submit(() -> accounts.meterToken(owner, login));
+            try {
+                session.refreshing.await();
+                accounts.setEnabled(owner, false);
+                assertEquals(other, accounts.preferredForNewTask().orElseThrow());
+                var current = accounts.profiles().getFirst();
+                assertTrue(current.selected());
+                assertSame(login, current.identity().orElseThrow());
+                assertFalse(current.availableForNewTask());
+            } finally {
+                session.proceed.countDown();
+            }
+            assertEquals(session.token, task.get());
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, meter::get).getCause());
+        }
+        assertThrows(IOException.class, () -> accounts.meterToken(owner, login));
+        assertEquals(session.token, accounts.accessToken(owner));
+        accounts.clearSelection();
+        assertThrows(IOException.class, () -> accounts.accessToken(owner));
+        accounts.setEnabled(owner, true);
+        assertEquals(owner, accounts.preferredForNewTask().orElseThrow());
+        assertEquals(session.token, accounts.meterToken(owner, login));
+        assertTrue(accounts.profiles().stream().noneMatch(ChatGptAccounts.Profile::selected));
+        assertEquals(0, session.revocations);
+    }
+
+    @Test
+    void anotherWindowCanDisableMeteringWithoutRevokingTheBoundTask() throws Exception {
+        var running = open();
+        var id = running.add("A");
+        var login = running.login(id);
+        running.select(id);
+        var settings = SyntheticAccounts.open(directory);
+        settings.setEnabled(id, false);
+        assertThrows(IOException.class, () -> running.meterToken(id, login));
+        assertFalse(running.profiles().getFirst().enabled());
+        assertTrue(running.preferredForNewTask().isEmpty());
+        assertEquals(sessions.get(id).token, running.accessToken(id));
+        running.markUsageLimited(id);
+        assertThrows(IOException.class, () -> settings.setEnabled(id, true));
+        var saved = SyntheticAccounts.open(directory).profiles().getFirst();
+        assertFalse(saved.enabled());
+        assertTrue(saved.usageLimited());
+    }
+
+    @Test
+    void onlyTheSameEnabledAuthorizedAndUnpausedGrantCanCompleteAMeterRefresh() throws Exception {
+        var accounts = open();
+        var task = accounts.add("A");
+        var owner = accounts.add("B");
+        var selected = accounts.login(task);
+        var expected = accounts.login(owner);
+        accounts.select(task);
+        assertThrows(IOException.class, () -> accounts.meterToken(owner, selected));
+        assertThrows(IOException.class, () -> accounts.meterToken(owner, null));
+        var session = sessions.get(owner);
+        session.refreshing = new CountDownLatch(1);
+        session.proceed = new CountDownLatch(1);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var token = workers.submit(() -> accounts.meterToken(owner, expected));
+            try {
+                session.refreshing.await();
+                assertEquals(expected, accounts.login(owner));
+            } finally {
+                session.proceed.countDown();
+            }
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, token::get).getCause());
+        }
+        var replacement = accounts.profiles().getLast().identity().orElseThrow();
+        assertNotSame(expected, replacement);
+        assertEquals(session.token, accounts.meterToken(owner, replacement));
+        SyntheticAccounts.open(directory).markUsageLimited(owner);
+        assertThrows(IOException.class, () -> accounts.meterToken(owner, replacement));
+        assertTrue(accounts.profiles().getLast().usageLimited());
+        assertEquals(sessions.get(task).token, accounts.accessToken(task));
+        accounts.resumeAfterUsageCheck(owner);
+        session.enabled = false;
+        var denied = accounts.login(owner);
+        assertThrows(IOException.class, () -> accounts.meterToken(owner, denied));
+        assertTrue(accounts.profiles().getFirst().selected());
+    }
+
+    @Test
+    void slowRosterReadCannotBlockRenderingOrDeliverATokenAfterSelectionWasCleared() throws Exception {
+        var accounts = open();
+        var id = accounts.add("A");
+        accounts.login(id);
+        accounts.select(id);
+        var session = sessions.get(id);
+        session.checking = new CountDownLatch(1);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var token = new FutureTask<>(() -> accounts.accessToken(id));
+            ProfileFiles.update(directory, "accounts", "roster.json", current -> {
+                workers.execute(token);
+                try {
+                    assertTrue(session.checking.await(3, TimeUnit.SECONDS));
+                    var render = workers.submit(() -> {
+                        assertTrue(accounts.profiles().getFirst().selected());
+                        accounts.clearSelection();
+                        return accounts.profiles().getFirst().selected();
+                    });
+                    assertFalse(render.get(3, TimeUnit.SECONDS));
+                    assertFalse(token.isDone());
+                } catch (Exception failure) {
+                    throw new IOException(failure);
+                }
+                return current.orElseThrow();
+            });
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, token::get).getCause());
+            assertTrue(accounts.profiles().getFirst().identity().isPresent());
+        }
     }
 
     @Test

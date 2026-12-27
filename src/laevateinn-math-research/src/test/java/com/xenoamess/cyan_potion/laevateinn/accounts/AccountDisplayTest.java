@@ -55,12 +55,14 @@ class AccountDisplayTest {
         accounts.observeWindows(a, loginA, later);
         accounts.observeWindows(b, loginA, later);
         var rows = accounts.profiles();
-        assertSame(readingA, rows.getLast().windows().orElseThrow());
+        assertSame(later, rows.getLast().windows().orElseThrow());
         assertSame(readingB, rows.getFirst().windows().orElseThrow());
+        accounts.setEnabled(a, false);
+        accounts.observeWindows(a, loginA, reading(now.plusSeconds(2), "5"));
         accounts.login(b);
         accounts.observeWindows(b, loginB, later);
         assertTrue(accounts.profiles().getFirst().windows().isEmpty());
-        assertSame(readingA, accounts.profiles().getLast().windows().orElseThrow());
+        assertSame(later, accounts.profiles().getLast().windows().orElseThrow());
         var reopened = SyntheticAccounts.open(home).profiles();
         assertEquals(List.of("A", "C"), reopened.stream().map(ChatGptAccounts.Profile::alias).toList());
         assertTrue(reopened.stream().allMatch(row -> row.windows().isEmpty()));

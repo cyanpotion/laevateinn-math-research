@@ -36,9 +36,18 @@ final class AccountStore {
     // token refresh in a different window can detect a pause followed by a resume.
     // stoppedAt is the local receipt time only. Older rosters deserialize it as zero (unknown).
     record Entry(UUID id, String alias, String client, String subjectHash, long verifiedAt, boolean limited,
-                 UUID lastStop, long stoppedAt) {
+                 UUID lastStop, long stoppedAt, Boolean enabled) {
+        Entry {
+            // Rosters written before the switch was added allowed every registration.
+            if (enabled == null) enabled = true;
+        }
+
+        Entry withEnabled(boolean value) {
+            return new Entry(id, alias, client, subjectHash, verifiedAt, limited, lastStop, stoppedAt, value);
+        }
+
         Entry withLimit(boolean value, UUID stop, long receivedAt) {
-            return new Entry(id, alias, client, subjectHash, verifiedAt, value, stop, receivedAt);
+            return new Entry(id, alias, client, subjectHash, verifiedAt, value, stop, receivedAt, enabled);
         }
     }
 
@@ -60,7 +69,7 @@ final class AccountStore {
                     var id = UUID.randomUUID();
                     register(id, first);
                     initial = List.of(new Entry(id, "已有 ChatGPT 账号", first.client(), first.subjectHash(),
-                            0, false, null, 0));
+                            0, false, null, 0, true));
                 }
                 return JSON.writeValueAsBytes(new Roster(first.host(), initial));
             });
@@ -105,7 +114,7 @@ final class AccountStore {
     }
 
     UUID add(String alias) throws IOException {
-        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false, null, 0);
+        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false, null, 0, true);
         var updated = new ArrayList<>(entries);
         updated.add(entry);
         ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
@@ -125,16 +134,20 @@ final class AccountStore {
     void rename(UUID id, String alias) throws IOException {
         Entry e = entry(id);
         replace(new Entry(id, checkedAlias(alias, id), e.client(), e.subjectHash(), e.verifiedAt(),
-                e.limited(), e.lastStop(), e.stoppedAt()));
+                e.limited(), e.lastStop(), e.stoppedAt(), e.enabled()));
+    }
+
+    void setEnabled(UUID id, boolean enabled) throws IOException {
+        replace(entry(id).withEnabled(enabled));
     }
 
     private String checkedAlias(String value, UUID except) {
         String alias = value == null ? "" : value.strip();
         // Check only newly entered aliases. A player must still be able to rename an old entry.
-        String visible = displayName(alias);
-        if (PRIVATE_ALIAS.matcher(visible.replaceAll("\\p{Cf}", "")).find()) {
+        if (hasPrivateAlias(alias)) {
             throw new IllegalArgumentException("账号别名请勿填写邮箱、密码或令牌。");
         }
+        String visible = displayName(alias);
         if (visible.isEmpty() || alias.codePoints().anyMatch(c -> Character.isISOControl(c)
                 || Character.getType(c) == Character.FORMAT || c == '\u2028' || c == '\u2029')
                 || entries.stream().anyMatch(e -> !e.id().equals(except)
@@ -147,6 +160,10 @@ final class AccountStore {
     // The account card normalizes before stripping spaces. Keep the player's spelling on disk.
     private static String displayName(String alias) {
         return Normalizer.normalize(alias, Normalizer.Form.NFKC).strip();
+    }
+
+    static boolean hasPrivateAlias(String alias) {
+        return alias != null && PRIVATE_ALIAS.matcher(displayName(alias).replaceAll("\\p{Cf}", "")).find();
     }
 
     void move(UUID id, int position) throws IOException {
@@ -164,7 +181,7 @@ final class AccountStore {
             throw new IOException("请使用独立的 ChatGPT 注册。");
         }
         replace(new Entry(id, e.alias(), binding.client(), binding.subjectHash(), System.currentTimeMillis(),
-                e.limited(), e.lastStop(), e.stoppedAt()));
+                e.limited(), e.lastStop(), e.stoppedAt(), true));
     }
 
     void limit(UUID id, boolean value) throws IOException {
@@ -183,7 +200,7 @@ final class AccountStore {
             updated.set(updated.indexOf(owner), owner.withLimit(true, stop, receivedAt));
             return JSON.writeValueAsBytes(new Roster(host, updated));
         });
-        observeStop(e, stop, receivedAt);
+        observeStatus(e, e.withLimit(true, stop, receivedAt));
     }
 
     private void resume(Entry expected) throws IOException {
@@ -202,20 +219,22 @@ final class AccountStore {
         entries = List.copyOf(updated);
     }
 
-    boolean pausedOnDisk(UUID id) throws IOException {
-        Entry e = entry(id);
-        Entry current = matching(decode(read()), e);
-        if (!current.limited()) {
-            if (!Objects.equals(current.lastStop(), e.lastStop())) throw changed();
-            return false;
-        }
-        observeStop(e, current.lastStop(), current.stoppedAt());
-        return true;
+    // Read against an immutable registration outside the picker lock. Never mutate entries here.
+    Entry statusOnDisk(Entry expected) throws IOException {
+        Entry current = matching(decode(read()), expected);
+        if (!current.limited() && !Objects.equals(current.lastStop(), expected.lastStop())) throw changed();
+        return current;
     }
 
-    private void observeStop(Entry entry, UUID stop, long receivedAt) {
+    // Apply a checked stop to the latest local row without undoing a concurrent rename or toggle.
+    void observeStatus(Entry expected, Entry current) {
+        Entry local = entry(expected.id());
+        Entry next = local;
+        if (local == expected && local.enabled() && !current.enabled()) next = local.withEnabled(false);
+        if (current.limited()) next = next.withLimit(true, current.lastStop(), current.stoppedAt());
+        if (next == local) return;
         var updated = new ArrayList<>(entries);
-        updated.set(entries.indexOf(entry), entry.withLimit(true, stop, receivedAt));
+        updated.set(entries.indexOf(local), next);
         entries = List.copyOf(updated);
     }
 
