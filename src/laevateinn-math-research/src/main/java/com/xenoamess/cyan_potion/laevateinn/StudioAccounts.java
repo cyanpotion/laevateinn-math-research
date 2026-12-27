@@ -133,8 +133,12 @@ final class StudioAccounts {
     }
 
     static String approvalBlock(Advisor advisor, boolean batch) {
+        return approvalBlock(advisor, usagePauseHint(batch));
+    }
+
+    static String approvalBlock(Advisor advisor, String pauseHint) {
         try {
-            return advisor.refreshUsagePause() ? usagePauseHint(batch) : "";
+            return advisor.refreshUsagePause() ? pauseHint : "";
         } catch (Advisor.Notice unavailable) {
             return unavailable.getMessage();
         }

@@ -237,15 +237,29 @@ final class StudioChat {
         }
     }
 
+    // A delegation can keep the old registration selected after the preferred one changes.
+    // Keep its conversation local until the switch. Every send, including retry, is a new task.
+    static String sendBlock(ResearchSession s) {
+        var rows = s.advisor.profiles();
+        int preferred = StudioAccounts.chatPosition(rows);
+        if (preferred == 0) return s.advisor.usageLimited() ? "用量受限，已暂停" : "请登录并启用已授权的账号";
+        var first = rows.get(preferred - 1);
+        return first.selected() && s.advisor.selectedAccount().filter(first.id()::equals).isPresent()
+                ? "" : "等待首选账号，换号将清空对话和草稿";
+    }
+
     private void send(ResearchSession s) {
         if (busy() || !s.progress.isEmpty() || input.text().isBlank()) return;
         if (s.accounts.saving()) {
             hint = "正在保存账号设置，请稍候。";
             return;
         }
-        if (!dialogue.available(s) || thread != dialogue.current()) {
+        // Check another window's saved disable or usage stop only on explicit send.
+        String block = StudioAccounts.approvalBlock(s.advisor, "用量暂停，请在账号管理中核对后恢复。");
+        if (block.isEmpty()) block = sendBlock(s);
+        if (!block.isEmpty() || !dialogue.available(s) || thread != dialogue.current()) {
             sync(s);
-            hint = "请在账号管理中启用已授权的账号。";
+            hint = block.isEmpty() ? "账号或任务已改变，请核对后再发送。" : block;
             return;
         }
         if (!StudioDialogue.safe(input.text())) {

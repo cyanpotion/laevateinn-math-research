@@ -18,18 +18,16 @@ final class StudioChatPage {
     private final Graphics2D g;
     private final StudioChat chat;
     private final String hover;
-    private final boolean online;
 
-    private StudioChatPage(StudioCanvas c, ResearchSession s, StudioChat chat, String hover) {
+    private StudioChatPage(StudioCanvas c, StudioChat chat, String hover) {
         this.c = c;
         g = c.g;
         this.chat = chat;
         this.hover = hover;
-        online = s.advisor.planEnabled() && !s.advisor.usageLimited();
     }
 
     static void paint(StudioCanvas c, ResearchSession s, StudioChat chat, String hover) {
-        var page = new StudioChatPage(c, s, chat, hover);
+        var page = new StudioChatPage(c, chat, hover);
         page.sheet();
         if (chat.history) page.history();
         else {
@@ -184,8 +182,9 @@ final class StudioChatPage {
             c.text(chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", 91, 737, 20, MUTE);
         }
         chat.input.paint(c, 87, 714, 598, 91, true, chat.caret);
+        String block = StudioChat.sendBlock(s);
         if (chat.busy()) chip("chat_stop", "停止", 704, 735, 104, 46, false, true);
-        else if (!online) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
+        else if (!block.isEmpty()) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
         else {
             boolean enabled = !chat.input.text().isBlank();
             if (enabled) c.area("chat_send", 704, 735, 104, 46, true);
@@ -193,8 +192,7 @@ final class StudioChatPage {
             g.fillRoundRect(704, 735, 104, 46, 28, 28);
             c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
         }
-        String model = online ? s.advisor.model() + "   ·   " + s.advisor.effort()
-                : s.advisor.usageLimited() ? "用量受限，已暂停" : "请登录并启用已授权的账号";
+        String model = block.isEmpty() ? s.advisor.model() + "   ·   " + s.advisor.effort() : block;
         if (!chat.busy()) c.area("chat_settings", 69, 824, 319, 39, true);
         c.lines(model, 75, 850, 305, 17, 1, hover.equals("chat_settings") ? WARM : MUTE);
         c.text("Enter 发送    Shift + Enter 换行    Esc 收起", 438, 850, 17, MUTE);
