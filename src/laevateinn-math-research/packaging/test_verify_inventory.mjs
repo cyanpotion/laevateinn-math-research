@@ -5,7 +5,7 @@ import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { copyVerifiedRelease, REQUIRED_FILES } from './verify-inventory.mjs';
+import { copyVerifiedRelease, REQUIRED_FILES, verifiedCodex } from './verify-inventory.mjs';
 
 const extra = 'app/nested/sample.jar';
 const files = [...REQUIRED_FILES, extra];
@@ -64,12 +64,19 @@ test('rejects a listed file absent from disk', async t => {
   await assert.rejects(copy(files.map(row).join('\n')));
 });
 
-for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json']) {
+for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json',
+  'runtime/codex/0.180.0/bin/codex.exe', 'runtime/codex/0.180.0/codex-path/rg.exe']) {
   test('requires ' + missing + ' even when missing from both disk and inventory', async t => {
     const { copy } = await fixture(t, files.filter(name => name !== missing));
     await assert.rejects(copy());
   });
 }
+
+test('a matching local inventory cannot authorize a substitute Codex binary for --version', async t => {
+  const { copy, destination } = await fixture(t);
+  await copy();
+  await assert.rejects(verifiedCodex(destination), /Expected the original Codex 0\.180\.0/);
+});
 
 test('a differently cased LIB directory cannot hide an unlisted file', async t => {
   const { source, copy } = await fixture(t);

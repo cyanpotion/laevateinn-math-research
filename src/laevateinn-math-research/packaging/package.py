@@ -278,14 +278,16 @@ def runtime(source, destination, platform):
 
 
 def build(stage, args):
+    # The standalone installer may download when given None. Staging is always offline.
+    if args.codex_archive is None:
+        raise ValueError(f"A local --codex-archive for Codex {codex.VERSION} is required.")
     game, version = game_jar(args.game_jar, stage, args.platform)
     public_assets(stage)
     dependencies_cp = dependencies(args.classpath, stage, args.platform, version)
     java_version = runtime(args.jre, stage / "runtime/java", args.platform)
-    if args.codex_archive is not None:
-        # install() checks the exact archive digest, layout, extracted paths and binary digest.
-        codex.install(stage, codex.PACKAGES[args.platform + "-x64"], args.codex_archive)
-        copy(ENGINE / "licenses/script/log4j/LICENSE", stage / "licenses/codex/Apache-2.0.txt")
+    # install() checks the exact archive digest, layout, extracted paths and binary digest.
+    codex.install(stage, codex.PACKAGES[args.platform + "-x64"], args.codex_archive)
+    copy(ENGINE / "licenses/script/log4j/LICENSE", stage / "licenses/codex/Apache-2.0.txt")
     windows = args.platform == "windows"
     launcher = "Laevateinn.cmd" if windows else "Laevateinn.sh"
     newline = "\r\n" if windows else "\n"
@@ -300,7 +302,7 @@ def build(stage, args):
         f"--enable-native-access=ALL-UNNAMED\n-Djava.net.useSystemProxies=true\n-cp\n{classpath}\n{MAIN}\n", encoding="ascii", newline="\n")
     readme = codex.checked_path(HERE / "README-runtime.txt", directory=False).read_text("utf-8").format(
         launcher=launcher if windows else "bash Laevateinn.sh", version=version, platform=args.platform,
-        java=java_version, codex=codex.VERSION if args.codex_archive else "未随包提供")
+        java=java_version, codex=codex.VERSION)
     (stage / "README.txt").write_text(readme, encoding="utf-8", newline=newline)
     files = sorted(path for path in stage.rglob("*") if path.is_file())
     inventory = "".join(f"{digest(path)}  {path.relative_to(stage).as_posix()}\n" for path in files)
@@ -315,10 +317,12 @@ def main():
     parser.add_argument("--game-jar", type=Path)
     parser.add_argument("--jre", type=Path, default=ROOT / ".jdk/temurin-25")
     parser.add_argument("--classpath", type=Path, default=GAME / "target/runtime-classpath.txt")
-    parser.add_argument("--codex-archive", type=Path)
+    parser.add_argument("--codex-archive", type=Path, required=True,
+                        help=f"Official local Codex {codex.VERSION} package (.tar.gz) for the target platform")
     args = parser.parse_args()
     if sys.version_info < (3, 11):
         parser.error("Python 3.11 or newer is required.")
+    args.codex_archive = codex.checked_path(args.codex_archive, directory=False)
     if args.game_jar is None:
         candidates = [path for path in (GAME / "target").glob(MODULE + "-*.jar")
                       if not path.name.endswith(("-sources.jar", "-javadoc.jar", "-tests.jar"))]

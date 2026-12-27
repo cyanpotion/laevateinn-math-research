@@ -9,6 +9,9 @@ param(
     [string]$CodexArchive
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($CodexArchive)) {
+    throw 'Supply -CodexArchive with the official local Codex 0.180.0 .tar.gz for the target platform.'
+}
 $root = Split-Path -Parent $PSScriptRoot
 $module = Join-Path $root 'src/laevateinn-math-research'
 $paths = $ExecutionContext.SessionState.Path
@@ -33,12 +36,12 @@ try {
     $env:JAVA_TOOL_OPTIONS = ('"-Djava.io.tmpdir=' + $env:TEMP + '"')
 
     $arguments = @('-3', '-I', '-B', '-X', 'utf8', (Join-Path $module 'packaging/package.py'),
-        '--platform', $Platform.ToLowerInvariant(), '--output', $destination)
+        '--platform', $Platform.ToLowerInvariant(), '--output', $destination,
+        '--codex-archive', $paths.GetUnresolvedProviderPathFromPSPath($CodexArchive))
     foreach ($inputOption in @{
         '--game-jar' = $GameJar
         '--jre' = $JreDir
         '--classpath' = $ClassPathFile
-        '--codex-archive' = $CodexArchive
     }.GetEnumerator()) {
         if ($inputOption.Value) {
             $arguments += @($inputOption.Key, $paths.GetUnresolvedProviderPathFromPSPath($inputOption.Value))

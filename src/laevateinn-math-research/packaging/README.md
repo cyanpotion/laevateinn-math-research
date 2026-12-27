@@ -2,13 +2,15 @@
 
 [首版范围与验收平台](../docs/release-scope.md) · [桌面使用说明](../docs/desktop.md)
 
-在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
+在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。**正式发行目录必须包含原版 Codex 0.180.0。** 从[官方发行页](https://github.com/openai/codex/releases/tag/rust-v0.180.0)取得目标平台的原始压缩包，按实际存放位置调整下方示例。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
 
 ```powershell
 $env:TEMP = $env:TMP = $env:TMPDIR = 'F:\cyan_potion\tmp\laevateinn-package'
 [void][IO.Directory]::CreateDirectory($env:TEMP)
 $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
-.\scripts\package-laevateinn.ps1 -Platform windows -OutputDir 'F:\cyan_potion\releases\Laevateinn-windows-x64'
+.\scripts\package-laevateinn.ps1 -Platform windows `
+    -CodexArchive 'F:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-pc-windows-msvc.tar.gz' `
+    -OutputDir 'F:\cyan_potion\releases\Laevateinn-windows-x64'
 ```
 
 输出位置须为 F 盘仓库内或 `F:\cyan_potion\` 下的新目录。脚本在同一卷创建临时目录，校验完成后才将成品放到指定位置。遇到缺件或已有目录会停止，保留原有文件。请使用干净可信的安装介质与构建输入。
@@ -18,12 +20,17 @@ $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
 | `-GameJar` | 默认为本模块 `target` 下唯一的游戏 jar。指定时可使用另一份预构建成品。 |
 | `-ClassPathFile` | 默认为本模块 `target/runtime-classpath.txt`，内容为 Windows 上用分号分隔的绝对路径。保留 Maven 仓库目录结构和依赖旁的 POM 文件。 |
 | `-JreDir` | 指向匹配目标系统的 Temurin 25 x64 JRE 或 JDK 根目录，默认用仓库 `.jdk/temurin-25`。 |
-| `-CodexArchive` | 可选。提供与游戏固定版本和目标平台匹配的官方 `codex-package-*.tar.gz`。脚本按[安装器](../tools/install_codex.py)记录核对整个压缩包和原版程序，不读取已登录的安装目录。 |
+| `-CodexArchive` | 必填。对应 Python 参数 `--codex-archive`。脚本按[安装器](../tools/install_codex.py)记录核对目标平台的压缩包和原版程序，缺失或校验失败时停止。 |
+
+源码版或需要修复缺失组件的安装仍可按[安装说明](../docs/getting-started.md)手动补装。打包脚本只接受本机原始压缩包，不复制已有安装目录或登录数据。
 
 ## Linux 发行目录
 
 ```powershell
-.\scripts\package-laevateinn.ps1 -Platform linux -JreDir 'F:\cyan_potion\runtimes\temurin-25-linux-x64' -OutputDir 'F:\cyan_potion\releases\Laevateinn-linux-x64'
+.\scripts\package-laevateinn.ps1 -Platform linux `
+    -JreDir 'F:\cyan_potion\runtimes\temurin-25-linux-x64' `
+    -CodexArchive 'F:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-unknown-linux-musl.tar.gz' `
+    -OutputDir 'F:\cyan_potion\releases\Laevateinn-linux-x64'
 ```
 
 提前在本地 Maven 仓库的相同版本目录准备 `natives-linux` 分类的 LWJGL jar。脚本按目标平台选择原生库，缺少对应文件时停止。复制运行时请保留其目录结构、模块许可及版权声明。Windows 文件系统可能无法保留 Linux 可执行权限，传输后按发行目录内 `README.txt` 恢复权限，在发行目录执行 `bash Laevateinn.sh`。**未在 Linux 测试验收。**
@@ -33,6 +40,7 @@ $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
 ```powershell
 $packaging = '.\src\laevateinn-math-research\packaging'
 py -3 -I -B -X utf8 "$packaging\test_package.py" -v
+node --test "$packaging\test_verify_inventory.mjs" "$packaging\test_verify_cleanup.mjs"
 node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows-x64'
 node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows-x64' --headless
 ```
@@ -43,6 +51,7 @@ node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows
 
 ## 交付前核对
 
+- `runtime/codex/0.180.0/` 随包提供原版程序、辅助程序和资源。Windows 验收在启动游戏前核对清单、[固定的主程序摘要](../src/main/resources/codex-0.180.0.properties)和 `codex.exe --version` 输出。
 - `app/classpath.args` 使用有序相对路径，`lib/` 存放对应依赖。引擎启动需要 `settings/` 中的窗口设置、`resources/` 中的文字、图标与着色器和引擎字体。
 - 游戏 jar 必须包含三张研究室插画、序章和五段配乐与一段暮钟音效，六个音频文件均为双声道 16 位 PCM。自动化不验证扬声器播放效果。
 - 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `NOTICE` 及 `legal/` 核对来源和随附声明。没有内嵌声明的部分依赖使用本地 POM 中的许可名称及可用链接。正式分发前仍须复核第三方许可和源代码交付。

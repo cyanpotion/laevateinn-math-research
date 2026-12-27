@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import wave
@@ -68,16 +69,54 @@ class PackageTest(unittest.TestCase):
                 self.assertNotIn(marker, str(error.exception))
                 self.assertNotIn(str(stage), str(error.exception))
 
+    def test_codex_archive_is_required_before_staging_or_attempting_a_download(self):
+        output = self.root / "release"
+        with patch.object(package.codex, "build_opener", side_effect=AssertionError):
+            with (
+                patch.object(sys, "argv", ["package.py", "--output", str(output), "--platform", "windows"]),
+                patch.object(sys, "stderr", new_callable=io.StringIO) as errors,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                package.main()
+            self.assertEqual(2, stopped.exception.code)
+            self.assertIn("--codex-archive", errors.getvalue())
+            with self.assertRaisesRegex(ValueError, "--codex-archive"):
+                package.build(output, SimpleNamespace(codex_archive=None))
+        self.assertEqual([], list(self.root.iterdir()))
+
+    def test_unverified_codex_stops_both_targets_before_publication(self):
+        archive = self.root / "unverified.tar.gz"
+        archive.write_bytes(b"synthetic local package")
+        for platform in ("windows", "linux"):
+            output = self.root / platform
+            with (
+                self.subTest(platform=platform),
+                patch.object(sys, "argv", ["package.py", "--output", str(output), "--platform", platform,
+                                           "--game-jar", "fixture.jar", "--codex-archive", str(archive)]),
+                patch.object(package, "game_jar", return_value=("app/fixture.jar", "1")),
+                patch.object(package, "public_assets"),
+                patch.object(package, "dependencies", return_value=[]),
+                patch.object(package, "runtime", return_value="25"),
+                patch.object(package.codex, "build_opener", side_effect=AssertionError),
+                patch.object(package.codex, "install", wraps=package.codex.install) as install,
+            ):
+                with self.assertRaisesRegex(ValueError, "Archive SHA-256 or size mismatch"):
+                    package.main()
+                self.assertEqual((package.codex.PACKAGES[platform + "-x64"], archive), install.call_args.args[1:])
+                self.assertEqual([archive], list(self.root.iterdir()))
+
     def test_rejects_old_jar_and_removes_incomplete_staging_area(self):
         output = self.root / "Windows 研究室 Læ"
         old = self.root / "old.jar"
+        archive = self.root / "fixture.tar.gz"
+        archive.write_bytes(b"unused")
         with ZipFile(old, "w") as jar:
             jar.writestr(package.MAIN.replace(".", "/") + ".class", b"")
         with patch.object(sys, "argv", ["package.py", "--output", str(output), "--platform", "windows",
-                                        "--game-jar", str(old)]):
+                                        "--game-jar", str(old), "--codex-archive", str(archive)]):
             with self.assertRaisesRegex(ValueError, "six WAV files"):
                 package.main()
-        self.assertEqual([old], list(self.root.iterdir()))
+        self.assertCountEqual([old, archive], list(self.root.iterdir()))
 
     def test_missing_evening_bells_rejected_even_with_the_complete_score(self):
         legacy = self.root / "legacy.jar"

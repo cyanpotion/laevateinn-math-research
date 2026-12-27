@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { constants, copyFile, lstat, mkdir, readFile, readdir, realpath, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 const roots = ['app', 'engine', 'lib', 'licenses', 'math_research_public', 'runtime', 'settings', 'resources'];
 const top = ['LICENSE', 'README.txt', 'Laevateinn.cmd'];
 const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
+const codexVersion = '0.180.0';
+const codexRoot = `runtime/codex/${codexVersion}`;
+const codexBinary = `${codexRoot}/bin/codex.exe`;
 export const REQUIRED_FILES = Object.freeze([
   ...top, 'app/launch.ps1', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   'math_research_public/rules.json', 'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
   'resources/www/icon/icon.png', 'engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc',
   'runtime/java/bin/java.exe', 'runtime/java/bin/server/jvm.dll', 'runtime/java/lib/modules',
+  codexBinary, `${codexRoot}/codex-package.json`, `${codexRoot}/codex-path/rg.exe`,
+  `${codexRoot}/bin/codex-code-mode-host.exe`, `${codexRoot}/bin/codex-exec-server.exe`,
+  `${codexRoot}/codex-resources/codex-command-runner.exe`, `${codexRoot}/codex-resources/codex-windows-sandbox-setup.exe`,
 ]);
 
 function parseInventory(text) {
@@ -77,7 +84,21 @@ async function fileId(path) {
   return { dev, ino, birthtimeNs, mtimeNs, size };
 }
 
-const digest = async path => createHash('sha256').update(await readFile(path)).digest('hex');
+async function digest(path) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+// An internally consistent release inventory alone cannot identify the executable we are about to run.
+export async function verifiedCodex(directory) {
+  const pins = await readFile(new URL(`../src/main/resources/codex-${codexVersion}.properties`, import.meta.url), 'ascii');
+  const expected = /^windows-x64=([a-f0-9]{64})$/m.exec(pins)?.[1];
+  const binary = join(directory, codexBinary);
+  await checkFile(binary);
+  assert.equal(await digest(binary), expected, `Expected the original Codex ${codexVersion} Windows executable`);
+  return binary;
+}
 
 async function copyRelease(source, destination, directories, files, signal) {
   source = await realpath(source);

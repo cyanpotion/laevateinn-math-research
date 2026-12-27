@@ -7,7 +7,7 @@ import { basename, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { EngineMcpClient, waitForEngineReady } from '../../../scripts/mcp-client.mjs';
 import { sampleScreenshotColors } from '../../../scripts/screenshot-pixels.mjs';
-import { withVerifiedRelease } from './verify-inventory.mjs';
+import { verifiedCodex, withVerifiedRelease } from './verify-inventory.mjs';
 import { verifyPaperCommand } from './verify-paper-command.mjs';
 
 assert.equal(process.platform, 'win32');
@@ -44,31 +44,29 @@ try {
   for (const signal of signals) process.off(signal, cancel);
 }
 
-async function verify(inventory) {
+async function verify() {
   // Check the actual launcher argument file before starting the JVM. Reject overrides and app arguments.
   const jvmArgs = (await readFile(join(game, 'app', 'classpath.args'), 'utf8')).split(/\r?\n/).map(line => line.trim());
   const systemProxies = '-Djava.net.useSystemProxies=true';
   assert.deepEqual(jvmArgs.filter(arg => /^-Djava\.net\.useSystemProxies(?:=|$)/.test(arg)), [systemProxies]);
   assert.ok(jvmArgs.indexOf(systemProxies) < jvmArgs.indexOf('-cp'), 'Expected system proxies in the packaged JVM options');
-  if (inventory.has('runtime/codex/0.180.0/bin/codex.exe')) {
-    const binary = join(game, 'runtime', 'codex', '0.180.0', 'bin', 'codex.exe');
-    running = true;
-    let line;
-    try {
-      line = execFileSync(binary, ['--version'], {
-        env: { SystemRoot: env.SystemRoot, PATH: join(env.SystemRoot, 'System32'),
-          TEMP: tmp, TMP: tmp, TMPDIR: tmp, CODEX_HOME: user, USERPROFILE: user, HOME: user },
-        // A cold start from a fresh copy can be much slower than a second launch.
-        cwd: run, encoding: 'utf8', timeout: 90000, windowsHide: true,
-      }).trim();
-      running = false;
-    } catch (error) {
-      running = Boolean(error.pid) && error.status == null;
-      throw error;
-    }
-    assert.match(line, /\b0\.180\.0$/);
-    console.log('Bundled', line);
+  const binary = await verifiedCodex(game);
+  running = true;
+  let line;
+  try {
+    line = execFileSync(binary, ['--version'], {
+      env: { SystemRoot: env.SystemRoot, PATH: join(env.SystemRoot, 'System32'),
+        TEMP: tmp, TMP: tmp, TMPDIR: tmp, CODEX_HOME: user, USERPROFILE: user, HOME: user },
+      // A cold start from a fresh copy can be much slower than a second launch.
+      cwd: run, encoding: 'utf8', timeout: 90000, windowsHide: true,
+    }).trim();
+    running = false;
+  } catch (error) {
+    running = Boolean(error.pid) && error.status == null;
+    throw error;
   }
+  assert.match(line, /\b0\.180\.0$/);
+  console.log('Bundled', line);
   await launch('first', firstVisit);
   await launch('restart', restart);
 }
