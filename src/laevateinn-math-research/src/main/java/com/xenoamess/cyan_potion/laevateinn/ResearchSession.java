@@ -1539,6 +1539,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if ((screen != Screen.RESEARCH && screen != Screen.DESK) || !StudioResearch.canStart(this, automating())) {
             throw new IllegalStateException();
         }
+        String block = StudioAccounts.approvalBlock(advisor, false);
+        if (!block.isEmpty()) {
+            message = block;
+            return;
+        }
         var source = notebook;
         var expected = run;
         var id = paper.id();

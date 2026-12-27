@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -267,6 +268,39 @@ final class StudioQueueJourneyTest {
         assertTrue(Files.isRegularFile(paper.directory().resolve(".git/refs/heads/master")));
         assertEquals(FIRST, room.notebook.origin(paper.id()).orElseThrow().question());
         assertEquals(ResearchRun.start(paper.id(), 1, 1), room.notebook.run(paper.id()).orElseThrow());
+    }
+
+    @Test void aPausedOwnerCanRecoverAnUnopenedBatchOnlyByPreviewingItAgain() throws Exception {
+        preview().approve();
+        room.close(); // The batch is bound but no opening worker was started.
+        Path index = profile.resolve("send-accounts.json");
+        byte[] original = Files.readAllBytes(index);
+        openRoom();
+        var other = room.advisor.addAccount("另一合成账号");
+        room.advisor.login(other);
+        press("pool");
+        press("queue_open");
+        SyntheticAccounts.open(profile).markUsageLimited(owner);
+        assertTrue(room.advisor.planEnabled() && !room.advisor.usageLimited());
+        assertTrue(room.input("ui_click", startButton()).path("ok").asBoolean());
+        assertTrue(room.advisor.usageLimited());
+        assertEquals(StudioAccounts.usagePauseHint(true), room.message);
+        assertEquals(owner, room.advisor.selectedAccount().orElseThrow());
+        assertTrue(prompts.isEmpty());
+        assertFalse(active());
+
+        room.advisor.selectAccount(other);
+        assertTrue(room.input("ui_click", startButton()).path("ok").asBoolean());
+        assertTrue(room.message.contains("逐篇复核"));
+        assertTrue(prompts.isEmpty());
+        room.advisor.selectAccount(owner);
+        room.advisor.resumeAfterUsageCheck(owner);
+        room.tick();
+        assertFalse(active());
+        assertTrue(preview().title().contains("合成队列账号"));
+        assertArrayEquals(original, Files.readAllBytes(index));
+        assertTrue(calls.isEmpty());
+        assertTrue(room.notebook.store().list().isEmpty());
     }
 
     @Test void aNewAccountCannotInheritThePreviewOrTheConfirmedBatch() throws Exception {

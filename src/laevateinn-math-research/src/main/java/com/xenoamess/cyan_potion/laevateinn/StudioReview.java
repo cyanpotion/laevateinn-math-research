@@ -21,6 +21,12 @@ import java.util.stream.Collectors;
 final class StudioReview {
     private static final String FIELD = "选择=";
     private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
+    private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
+    private static final String INCOMPLETE = "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";
+    private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。若显示用量暂停，请先查「管理用量」，"
+            + "确认可用后选原账号点「核对后恢复」。";
+    private static final String REAUTHORIZE = "恢复账号不会重发请求。新任务首选不会接手本篇。"
+            + "待本篇就绪后请到「研究记录 → 自动研究」重新授权，改用其他账号须另行确认。";
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern LOCATOR = Pattern.compile(
             "(?:(?:定理|引理|命题|公式|推论|Theorem|Lemma|Proposition|Equation|Corollary|Thm\\.) ?"
@@ -52,11 +58,13 @@ final class StudioReview {
                 text.append("解除后本组还剩 ").append(run.limit() - run.used()).append(" 次。\n");
             }
         }
-        for (String hint : guidance(run)) text.append("# ").append(hint).append('\n');
+        var hints = guidance(run);
+        for (String hint : hints) text.append("# ").append(hint).append('\n');
         for (var choice : choices) {
             text.append("# 「").append(choice.key).append("」 ").append(choice.detail).append('\n');
         }
-        if (run.step() > 0 && (run.status() == ResearchRun.Status.LIMIT || run.status() == ResearchRun.Status.BLOCKED
+        if (run.step() > 0 && !hints.contains(REAUTHORIZE)
+                && (run.status() == ResearchRun.Status.LIMIT || run.status() == ResearchRun.Status.BLOCKED
                 || run.status() == ResearchRun.Status.COLLISION)) {
             text.append("# 如需继续，待本篇就绪后回到「研究记录」，点「自动研究」重新授权。\n");
         }
@@ -146,9 +154,8 @@ final class StudioReview {
             case BUDGET -> " · 本机预算暂停";
             case "暂停前尚未发出请求", "停机前尚未发出请求" -> " · 尚未发出请求";
             case "授权问题" -> " · 请核对授权问题";
-            case "本轮未受理，请核对账号、模型、订阅和可用额度。" -> " · 请核对模型、方案授权及可用额度";
-            case "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。" ->
-                    " · 缺完整答复或检索凭据，请核对授权和检索能力";
+            case REFUSAL -> " · 请核对模型、方案授权及可用额度";
+            case INCOMPLETE -> " · 缺完整答复或检索凭据，请核对授权和检索能力";
             case "缺少能交给复核人的匿名稿件。" -> " · 请备好同版匿名稿件再独立复核";
             case "本轮授权资料或规范已变化，请重新核对", "无法重新核对本轮授权或规范" ->
                     " · 请重新核对本轮授权资料和规范";
@@ -180,12 +187,18 @@ final class StudioReview {
                 }
                 case REJECT, INTERRUPT -> {
                     if (run.phase() != ResearchRun.Status.BLOCKED) return List.of();
-                    if (transportGap(history, i).equals(BUDGET)) {
+                    String reason = transportGap(history, i);
+                    if (reason.equals(BUDGET)) {
                         return List.of("本机预算不足或记录不可用。到「更多功能 → 研究状态 → 研究预算」核对全室和本篇上限。",
                                 "可在「研究状态 → 用量记录」核对本机记录。预算暂停不代表订阅额度耗尽。");
                     }
                     if (event.action() == ResearchRun.Action.INTERRUPT) {
-                        return List.of("本轮已受理但结果不完整。先核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。");
+                        String review = "本轮已受理但结果不完整。先核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
+                        return run.step() > 0 && reason.equals(INCOMPLETE)
+                                ? List.of(review, CHECK_ACCOUNT, REAUTHORIZE) : List.of(review);
+                    }
+                    if (run.step() > 0 && (reason.equals(REFUSAL) || reason.equals("授权问题"))) {
+                        return List.of(CHECK_ACCOUNT, REAUTHORIZE);
                     }
                     return List.of();
                 }

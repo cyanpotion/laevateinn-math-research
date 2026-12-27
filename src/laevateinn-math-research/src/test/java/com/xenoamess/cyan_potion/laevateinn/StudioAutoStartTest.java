@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
@@ -142,6 +143,37 @@ final class StudioAutoStartTest {
 
     private ResearchRun saved() throws IOException {
         return room.notebook.run(room.paper.id()).orElseThrow();
+    }
+
+    @Test void usagePauseRequiresRecoveryThenFreshSinglePaperApproval() throws Exception {
+        var initial = saved();
+        SyntheticAccounts.open(home.resolve("profile")).markUsageLimited(owner);
+        var start = coordinates("auto_start", true);
+        assertFalse(room.advisor.usageLimited()); // Rendering still uses the in-memory snapshot.
+        assertTrue(room.input("ui_click", start).path("ok").asBoolean());
+        assertTrue(room.advisor.usageLimited());
+        assertTrue(room.advisor.profiles().getFirst().usageStoppedAt().isPresent());
+        assertEquals(StudioAccounts.usagePauseHint(false), room.message);
+        assertTrue(prompts.isEmpty());
+        assertFalse(room.automating());
+        room.advisor.resumeAfterUsageCheck(owner);
+        assertTrue(preview("auto_start").text().contains(QUESTION));
+        assertEquals(initial, saved());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void aStopAndRecoveryElsewhereRequiresReviewInsteadOfUsingTheOldRegistrationSnapshot() throws Exception {
+        var other = SyntheticAccounts.open(home.resolve("profile"));
+        other.login(owner);
+        other.select(owner);
+        other.markUsageLimited(owner);
+        other.resumeAfterUsageCheck(owner);
+        assertTrue(room.input("ui_click", coordinates("auto_start", true)).path("ok").asBoolean());
+        assertTrue(room.message.contains("重新打开研究室"));
+        assertFalse(room.advisor.usageLimited());
+        assertTrue(prompts.isEmpty());
+        assertFalse(room.automating());
+        assertTrue(calls.isEmpty());
     }
 
     private void start() throws Exception {

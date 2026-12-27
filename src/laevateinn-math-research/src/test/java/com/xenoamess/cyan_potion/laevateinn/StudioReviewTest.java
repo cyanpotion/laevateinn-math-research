@@ -201,6 +201,33 @@ class StudioReviewTest {
         }
     }
 
+    @Test void accountRecoveryOnlyAppliesToAnIdentifiedBlockedPaperAndNeverReplaysIt() {
+        String refusal = "本轮未受理，请核对账号、模型、订阅和可用额度。";
+        String partial = "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";
+        var pending = ResearchRun.start(SENSITIVE, 1, 2).dispatch("v", SENSITIVE);
+        String id = pending.pending().id();
+        var rejected = pending.reject(id, refusal);
+        var interrupted = pending.interrupted(id, partial);
+        for (var run : List.of(rejected, interrupted)) {
+            for (String view : both(run)) {
+                assertTrue(view.contains("研究设置 → 账号管理") && view.contains("若显示用量暂停"));
+                assertTrue(view.contains("管理用量") && view.contains("核对后恢复"));
+                assertTrue(view.contains("不会重发请求") && view.contains("新任务首选不会接手本篇"));
+                assertTrue(view.contains("研究记录 → 自动研究") && view.contains("改用其他账号须另行确认"));
+                assertEquals(run == interrupted, view.contains("本轮已受理但结果不完整"));
+            }
+            var recovered = choose(run, "已解除");
+            assertEquals(Status.READY, recovered.status());
+            assertEquals(run.used(), recovered.used());
+            for (String view : both(recovered)) assertFalse(view.contains("核对后恢复"));
+        }
+        for (var run : List.of(pending, pending.uncertain(id), pending.reject(id, BUDGET),
+                pending.reject(id, refusal + SENSITIVE), pending.interrupted(id, refusal),
+                pending.reject(id, partial), blocked(4, 2, 0, refusal))) {
+            for (String view : both(run)) assertFalse(view.contains("核对后恢复"));
+        }
+    }
+
     @Test void reopeningAuditIsAnExplicitDecisionAndInvalidatesAFormerSkip() {
         var ready = capped(6).skip();
         assertTrue(StudioReview.template(ready).contains("重核引用"));

@@ -184,6 +184,11 @@ final class StudioQueue implements AutoCloseable {
 
     private void authorize() throws IOException {
         if (!showing() || active()) throw new IllegalStateException();
+        String block = StudioAccounts.approvalBlock(room.advisor, true);
+        if (!block.isEmpty()) {
+            room.message = block;
+            return;
+        }
         if (!room.advisor.planEnabled()) {
             room.message = "请在研究设置中登录并选用已授权的 ChatGPT 账号。未开题。";
             return;

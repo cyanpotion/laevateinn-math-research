@@ -134,6 +134,15 @@ public final class Advisor implements AutoCloseable {
         return selectedProfile().map(Profile::usageLimited).orElse(false);
     }
 
+    /** Read the selected registration's local stop marker before opening a research preview. */
+    public synchronized boolean refreshUsagePause() throws Notice {
+        try {
+            return !closed && accounts != null && accounts.refreshUsagePause();
+        } catch (IOException | RuntimeException unreadable) {
+            throw new Notice("无法核对本机账号状态，请重新打开研究室核对。未授权。");
+        }
+    }
+
     private ChatGptAccounts roster() throws Notice {
         if (accounts == null || closed) {
             throw new Notice("请先打开 ChatGPT 账号管理。");

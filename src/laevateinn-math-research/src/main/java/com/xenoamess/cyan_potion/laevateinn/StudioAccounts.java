@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 
 import java.awt.Color;
@@ -73,16 +74,35 @@ final class StudioAccounts {
 
         boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
         c.text(paused ? "上限可能只针对本应用。剩余比例和重置时间未知。"
-                : "获准的请求会使用 ChatGPT 方案或额度。", 81, 642, 17, INK);
-        c.text("到限后暂停此账号，请在「管理用量」核对后手动恢复。", 81, 671, 16, MUTED);
-        String signIn = "登录仅本次有效，重启后请用浏览器重新登录。";
-        c.text(ambiguous ? "别名相同或已隐藏，请先「改名」。" + signIn : signIn,
-                81, 700, 16, ambiguous ? ALERT : MUTED);
+                : "获准的请求会使用 ChatGPT 方案或额度。", 81, 633, 16, INK);
+        c.text(paused ? "先查「管理用量」，确认可用后选原账号点「核对后恢复」。"
+                : "到限后暂停此账号，请在「管理用量」核对后手动恢复。", 81, 655, 15, MUTED);
+        String signIn = "重启后需用浏览器重新登录。";
+        c.text(ambiguous ? "同名或隐藏请先「改名」。" + signIn : signIn + "恢复账号不会重发请求。",
+                81, 677, 15, ambiguous ? ALERT : MUTED);
+        if (count > 0) {
+            c.text("已开题请到「研究记录 → 自动研究」逐篇授权。「研究队列」中已绑定的题卡用原账号点「批量授权」。",
+                    81, 701, 15, INK);
+        }
         if (pages > 1) {
             if (page > 0) c.button("account_previous", "上一页", 547, 638, 92, 40, false, true);
             c.text((page + 1) + " / " + pages, pages > 9 ? 654 : 670, 664, pages > 99 ? 15 : 17, INK);
             if (page + 1 < pages) c.button("account_next", "下一页", 752, 638, 92, 40, false, true);
         }
+    }
+
+    static String approvalBlock(Advisor advisor, boolean batch) {
+        try {
+            return advisor.refreshUsagePause() ? usagePauseHint(batch) : "";
+        } catch (Advisor.Notice unavailable) {
+            return unavailable.getMessage();
+        }
+    }
+
+    // The dialogue bar has room for one line, including while another paper can be steered.
+    static String usagePauseHint(boolean batch) {
+        return "用量暂停。到「研究设置 → 账号管理」核对后恢复，"
+                + (batch ? "原批次点「批量授权」。" : "点「自动研究」授权本篇。");
     }
 
     static String priorityHint(List<Profile> accounts) {

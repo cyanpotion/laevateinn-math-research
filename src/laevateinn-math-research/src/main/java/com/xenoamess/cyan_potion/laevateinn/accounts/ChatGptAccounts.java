@@ -243,11 +243,23 @@ public final class ChatGptAccounts {
         }
     }
 
-    // Another window may receive a usage stop while this one is refreshing its token.
-    private void checkUsageStop(UUID owner, Slot slot) throws IOException {
-        if (store.pausedOnDisk(owner)) {
+    /** Check for another window's usage stop on explicit approval, never during UI rendering. */
+    public synchronized boolean refreshUsagePause() throws IOException {
+        return selected != null && refreshUsagePause(selected, slot(selected));
+    }
+
+    private boolean refreshUsagePause(UUID owner, Slot slot) throws IOException {
+        // A failed local write must still block dispatch. Only explicit recovery clears this flag.
+        if (!slot.limited && store.pausedOnDisk(owner)) {
             slot.limited = true;
             slot.revision++;
+        }
+        return slot.limited;
+    }
+
+    // Another window may receive a usage stop while this one is refreshing its token.
+    private void checkUsageStop(UUID owner, Slot slot) throws IOException {
+        if (refreshUsagePause(owner, slot)) {
             throw new IOException("已达用量上限，已暂停此账号。请在「管理用量」核对后恢复。");
         }
     }
