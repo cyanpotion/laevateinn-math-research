@@ -31,7 +31,7 @@ final class DeskRestartTest {
         Path profile = home.resolve("profile");
         var notebook = new Notebook(home, profile);
         String first = write(notebook, profile, "Triangle", "How many edges does K3 have?", "2024-03-07");
-        String second = write(notebook, profile, "Pairs", "How many unordered pairs?", "2025-04-08");
+        String second = write(notebook, profile, "Unordered pairs", "How many unordered pairs?", "2025-04-08");
         assertNotEquals(first, second);
         assertEquals(notebook.store().readVersion(first, 1), notebook.store().readVersion(second, 1));
         var previews = new StudioConsent(profile);
