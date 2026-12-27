@@ -1,4 +1,5 @@
 """Offline Windows staging checks. Use synthetic files and the repository's public assets only."""
+import io
 import json
 from pathlib import Path
 import shutil
@@ -6,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import wave
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,6 +59,58 @@ class PackageTest(unittest.TestCase):
                 jar.writestr(f"laevateinn/music/{name}.wav", b"")
         with self.assertRaisesRegex(ValueError, "six WAV files"):
             package.game_jar(legacy, self.root / "stage", "windows")
+
+    def game_jar(self, *, omit=None, override=None):
+        """A minimal local release fixture with the real built-in artwork and one frame of silence."""
+        source = self.root / "desktop.jar"
+        resources = package.GAME / "src/main/resources"
+        metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{package.MODULE}"
+        audio = io.BytesIO()
+        with wave.open(audio, "wb") as stream:
+            stream.setparams((2, 2, 8000, 0, "NONE", "not compressed"))
+            stream.writeframes(bytes(4))
+        files = {package.MAIN.replace(".", "/") + ".class": b"", "META-INF/MANIFEST.MF": b"",
+                 "META-INF/LICENSE": b"", metadata + "/pom.properties": b"version=1",
+                 metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
+                 package.PINS: "windows-x64=" + package.codex.PACKAGES["windows-x64"].executable_sha256}
+        files.update({track: audio.getvalue() for track in package.MUSIC})
+        for image in {"art/studio.png", *package.EXPRESSIONS, *package.TOPIC_CARDS}:
+            files[image] = (resources / image).read_bytes()
+        files.update(override or {})
+        with ZipFile(source, "w") as jar:
+            for name, data in files.items():
+                if name != omit:
+                    jar.writestr(name, data)
+        return source
+
+    def test_accepts_all_ten_builtin_topic_card_sheets(self):
+        cards = package.GAME / "src/main/resources/art/topic-cards"
+        self.assertEqual(10, len(package.TOPIC_CARDS))
+        self.assertEqual({f"art/topic-cards/{p.name}" for p in cards.glob("*.png")}, package.TOPIC_CARDS)
+        self.assertEqual(("app/laevateinn.jar", "1"), package.game_jar(self.game_jar(), self.root / "out", "windows"))
+
+    def test_missing_card_sheet_fails_with_the_exact_filename(self):
+        jar = self.game_jar(omit="art/topic-cards/chalk.png")
+        with self.assertRaisesRegex(ValueError, r"Missing topic-card sheets.*art/topic-cards/chalk\.png"):
+            package.game_jar(jar, self.root / "stage", "windows")
+
+    def test_card_folder_does_not_allow_extra_sheets_or_other_files(self):
+        sheet = (package.GAME / "src/main/resources/art/topic-cards/campus.png").read_bytes()
+        for extra in ("preview.png", "notes.txt", "CAMPUS.png"):
+            with self.subTest(extra=extra):
+                jar = self.game_jar(override={"art/topic-cards/" + extra: sheet})
+                with self.assertRaisesRegex(ValueError, "Unexpected game jar contents"):
+                    package.game_jar(jar, self.root / extra, "windows")
+
+    def test_card_sheets_need_png_data_and_six_horizontal_tiles(self):
+        studio = (package.GAME / "src/main/resources/art/studio.png").read_bytes()
+        truncated = b"\x89PNG\r\n\x1a\n" + package.CARD_HEADER
+        for label, data, reason in (("invalid", b"placeholder", "Missing PNG data"),
+                                    ("truncated", truncated, "1344x278"), ("wrong-size", studio, "1344x278")):
+            with self.subTest(label=label):
+                jar = self.game_jar(override={"art/topic-cards/orbit.png": data})
+                with self.assertRaisesRegex(ValueError, reason):
+                    package.game_jar(jar, self.root / label, "windows")
 
     def test_native_label_requires_an_actual_windows_x64_library(self):
         path = self.root / "lwjgl" / "1" / "lwjgl-1-natives-windows.jar"
