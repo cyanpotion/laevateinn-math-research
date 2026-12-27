@@ -16,6 +16,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Optional;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -41,8 +42,9 @@ public final class ReferenceDesk {
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         if (edition < 1) return "引用核验  ·  待核\n请先保存稿件，再选择要核验的版本。";
-        if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) return "引用核验  ·  待核\n" + IMPORTED;
-        var current = scan(notebook, paperId, edition);
+        var source = scan(notebook, paperId, edition);
+        if (source.isEmpty()) return "引用核验  ·  待核\n" + IMPORTED;
+        var current = source.orElseThrow();
         String saved = ReferenceLedger.read(profile, paperId, edition, current.digest);
         String verified = ReferenceAuditSummary.report(notebook, paperId, edition);
         String manual = render(notebook, paperId, edition, profile, rules(gameHome), current, saved);
@@ -135,16 +137,18 @@ public final class ReferenceDesk {
 
     private static Snapshot selected(Notebook notebook, String paperId, int edition) throws IOException {
         if (edition < 1) throw new IOException("请先保存稿件。");
-        if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) throw new IOException(IMPORTED);
-        return scan(notebook, paperId, edition);
+        return scan(notebook, paperId, edition).orElseThrow(() -> new IOException(IMPORTED));
     }
 
-    private static Snapshot scan(Notebook notebook, String paperId, int edition) throws IOException {
+    private static Optional<Snapshot> scan(Notebook notebook, String paperId, int edition) throws IOException {
+        if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) return Optional.empty();
         String archive = notebook.store().readVersion(paperId, edition);
+        // A restored PDF may still have its source placeholder after losing the workflow state.
+        if (archive.equals(Notebook.PDF_IMPORT_SOURCE)) return Optional.empty();
         // Notes escape TeX commands. The original archived text can still suggest candidate citations.
         var draft = notebook.draft(paperId, edition);
         String source = draft.map(Notebook.Draft::body).orElse(archive);
-        return new Snapshot(BibliographyIndex.scanText(source), hash(archive), draft.isPresent(), source);
+        return Optional.of(new Snapshot(BibliographyIndex.scanText(source), hash(archive), draft.isPresent(), source));
     }
 
     private static String rules(Path home) {
@@ -191,7 +195,7 @@ public final class ReferenceDesk {
         if (edition > 1) {
             out.append("\n\n与第 ").append(edition - 1).append(" 版对照  ·  新版需逐项重核\n");
             try {
-                var prior = scan(notebook, paperId, edition - 1);
+                var prior = selected(notebook, paperId, edition - 1);
                 if (prior.notes != snapshot.notes) out.append("稿件格式已变化，行列可能无法直接比较。\n");
                 out.append(ReferenceChanges.report(prior.index, index, prior.source, snapshot.source));
                 try {
