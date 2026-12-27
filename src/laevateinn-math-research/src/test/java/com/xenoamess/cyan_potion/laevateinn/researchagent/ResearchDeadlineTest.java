@@ -6,10 +6,10 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.M
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -30,8 +30,13 @@ class ResearchDeadlineTest {
 
     private enum Block { TOKEN, PROCESS, THREAD, FINAL_GRANT, TURN, WAIT, PREVIEW }
 
-    @ParameterizedTest @EnumSource(Block.class)
-    void aSingleDeadlineStopsEveryPhaseWithoutDispatchingAnotherRequest(Block block) {
+    @TestFactory
+    List<DynamicTest> aSingleDeadlineStopsEveryPhaseWithoutDispatchingAnotherRequest() {
+        return java.util.Arrays.stream(Block.values())
+                .map(block -> DynamicTest.dynamicTest(block.name(), () -> verifyDeadline(block))).toList();
+    }
+
+    private void verifyDeadline(Block block) {
         var session = new SyntheticSession(block);
         var preview = new StringBuilder();
         try (var agent = bind(session)) {
