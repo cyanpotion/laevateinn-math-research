@@ -114,13 +114,11 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
         // Preserve the verified edit for the next round even if its stated conclusion conflicts
         // with the comparison. The original weakness and deliberately deferred side topics do
         // not by themselves imply that the current argument needs further work.
-        if (comparison.closure() != null) {
-            for (var note : List.of(comparison.impact(), comparison.assessment())) {
-                var current = PRIOR_CLAUSE.matcher(Normalizer.normalize(note, Normalizer.Form.NFKC)).replaceAll(" ");
-                if (ACTIONABLE.matcher(normalized(current)).find()) return null;
-            }
-            return Check.EXHAUSTED;
+        for (var note : List.of(comparison.impact(), comparison.assessment())) {
+            var current = PRIOR_CLAUSE.matcher(Normalizer.normalize(note, Normalizer.Form.NFKC)).replaceAll(" ");
+            if (ACTIONABLE.matcher(normalized(current)).find()) return null;
         }
+        if (comparison.closure() != null) return Check.EXHAUSTED;
         Estimate estimate = comparison.estimate();
         return "target".equals(comparison.stop()) && estimate != null && estimate.low() >= target
                 && !StepReport.reportsMissedTarget(comparison.assessment())

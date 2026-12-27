@@ -14,6 +14,9 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -187,6 +190,14 @@ class OptimizeStageTest {
                 .put("deferred", "无限图仍需补全另一套证明，暂不展开")
                 .put("impact", "原稿仍有证明缺口，修订后已覆盖共享边的所有情况。");
         assertEquals(Check.EXHAUSTED, read(data).ending(35));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"impact", "assessment"})
+    void reachingTheTargetCannotOverrideAnUnresolvedProofGap(String field) throws IOException {
+        var data = sample("bound");
+        assertNull(read(data.put(field, "本版主证明仍需补充共享边的情形。")).ending(35));
+        assertEquals(Check.TARGET, read(data.put(field, "原稿仍有证明缺口，修订后已覆盖共享边的所有情况。")).ending(35));
     }
 
     @Test void withdrawingAnUnsupportedRangeOnReplayAllowsOnlyMainlineClosure() throws IOException {
@@ -445,15 +456,19 @@ class OptimizeStageTest {
         assertThrows(IOException.class, () -> OptimizeStage.searchReport(book, context.id(), event));
     }
 
-    @Test void aDeclaredClosureCannotOverrideAnActionableGapInTheComparison() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = Check.class, names = {"TARGET", "EXHAUSTED"})
+    void anActionableGapPreservesTheRevisionButBlocksEitherEnding(Check ending) throws Exception {
         assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
         var context = start();
-        var data = exhausted(bound(context).putNull("estimate"));
+        var data = bound(context);
+        if (ending == Check.EXHAUSTED) exhausted(data.putNull("estimate"));
         data.put("impact", "本轮只补充了路径定义，主证明仍需补充共享边的情形。");
         var evidence = apply(context, data);
         assertEquals(3, finish(context, evidence, "主线优化完成。").step());
         assertTrue(context.notebook().articleBuildVerified(context.id(), 2));
-        assertFalse(evidence.receipts().stream().anyMatch(r -> r.check() == Check.EXHAUSTED));
+        assertEquals(Set.of(Check.BUILD, Check.REVISIONS),
+                evidence.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
     }
 
     @Test void aVerifiedClosureMayReportMissingTheGoalButCannotExcuseUnfinishedProofs() throws Exception {
