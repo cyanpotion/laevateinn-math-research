@@ -64,6 +64,7 @@ class TopicDrawRecoveryTest {
             return invalid;
         });
         var stopped = broken.run(broken.preview(), ignored -> {});
+        assertEquals(new TopicDraw.Stop(TopicDraw.Stage.REVIEW, TopicDraw.DrawProblem.INVALID_REVIEW), stopped.stop());
         assertEquals(List.of(draw.preview(), broken.preview()), requests);
         assertTrue(stopped.message().contains("本轮未确认"), stopped::message);
         assertNotEquals(first.id(), stopped.batch().id());
@@ -87,6 +88,8 @@ class TopicDrawRecoveryTest {
         assertThrows(IOException.class, () -> stale.run(broken.preview(), ignored -> {}));
 
         var fresh = plan(owner, weights, true, search);
+        assertEquals(broken.requestId(), fresh.unfinishedRequest().orElseThrow());
+        assertFalse(fresh.preview().contains(broken.requestId().toString()));
         assertTrue(fresh.preview().contains("可能已送达"));
         assertTrue(fresh.preview().contains("仅发起 1 次检索"));
         assertTrue(fresh.preview().contains("目标 10 张"));
@@ -110,5 +113,6 @@ class TopicDrawRecoveryTest {
         assertTrue(reopened.cards().containsAll(first.cards()));
         assertEquals(List.of(10, 10), reopened.batches().stream().map(TopicPool.Batch::target).toList());
         assertEquals(complete, reopened.latestReveal().orElseThrow());
+        assertTrue(plan(owner, weights, true, search).unfinishedRequest().isEmpty());
     }
 }

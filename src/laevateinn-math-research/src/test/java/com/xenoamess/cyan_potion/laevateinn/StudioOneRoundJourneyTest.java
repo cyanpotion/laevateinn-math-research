@@ -23,6 +23,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -151,7 +152,11 @@ final class StudioOneRoundJourneyTest {
     }
 
     private void preview(int sent) {
-        click("draw_10");
+        preview(sent, 10);
+    }
+
+    private void preview(int sent, int count) {
+        click("draw_" + count);
         assertTrue(room.formOpen());
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
@@ -262,5 +267,64 @@ final class StudioOneRoundJourneyTest {
         assertTrue(room.notebook.topics().batches().isEmpty());
         assertTrue(room.notebook.topics().cards().isEmpty());
         assertEquals(1, requests.size());
+    }
+
+    @Test void aSingleDrawCanReopenItsStopLocallyWithoutResendingThePreviousTrace() throws Exception {
+        preview(0, 1);
+        click("approval_confirm");
+        await(() -> room.drawWait != null && room.drawWait.stage().equals("已收到公开正文"));
+        completeStream.complete(false);
+        await(() -> !room.drawing());
+        assertEquals(1, requests.size());
+        String id = requests.getFirst().clientId();
+        String row = Files.readString(room.profile.resolve("draw-requests").resolve(id));
+        assertEquals(id + "\tDIRECT\t1\treq_draw_1\tresp_draw_1\t1\t\t", row);
+        String record = Files.readString(room.profile.resolve("draw-stops").resolve(id));
+        assertTrue(record.matches("v1\t" + id + "\tACCEPTED:GENERATING:SEARCH:[A-Z_]+\t[0-9a-f]{64}"), record);
+        var summary = StudioDrawRequest.previous(room.profile, UUID.fromString(id), 1);
+        assertTrue(summary.contains("服务已受理") && summary.contains("接收正文") && summary.contains("中断"), summary);
+        assertTrue(room.message.contains(summary), () -> room.message);
+        room.close();
+        openPool();
+        assertFalse(StudioDraw.prepare(room, room.profile, 1, FOCUS + "变更", 1).description().contains(summary));
+        assertFalse(StudioDraw.prepare(room, room.profile, 10, FOCUS, 1).description().contains(summary));
+
+        var captions = new java.util.ArrayList<String>();
+        room.editor = new ResearchSession.Prompt() {
+            @Override public void request(String title, String text, Consumer<String> accept) {
+                room.approval.request(title, text, accept);
+            }
+            @Override public void review(String heading, String title, String text, boolean rebind, Consumer<String> accept) {
+                captions.add(title);
+                assertFalse(text.contains(summary));
+                room.approval.review(heading, title, text, rebind, accept);
+            }
+        };
+        preview(1, 1);
+        String caption = captions.getFirst();
+        assertTrue(caption.contains("上次同条件抽题未完成。" + summary + "。确认后会发起新请求。"), caption);
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            var lines = StudioTransferPanel.wrap(canvas.metrics(18), caption);
+            assertEquals(caption.replace("\n", ""), String.join("", lines));
+            assertTrue(lines.size() <= 16); // Two pinned rows and fourteen on the first page.
+        } finally {
+            canvas.g.dispose();
+        }
+        click("approval_cancel");
+        assertEquals(1, requests.size());
+        assertTrue(room.notebook.topics().batches().isEmpty());
+        preview(1, 1);
+        click("approval_confirm");
+        await(() -> !room.drawing());
+        assertEquals(2, requests.size());
+        var next = requests.getLast();
+        assertNotEquals(id, next.clientId());
+        for (String local : List.of(id, "resp_draw_1", "req_draw_1", "服务已受理", "接收正文", summary, record)) {
+            assertFalse(next.body().toString().contains(local));
+        }
+        assertEquals(row, Files.readString(room.profile.resolve("draw-requests").resolve(id)));
+        assertEquals(record, Files.readString(room.profile.resolve("draw-stops").resolve(id)));
     }
 }

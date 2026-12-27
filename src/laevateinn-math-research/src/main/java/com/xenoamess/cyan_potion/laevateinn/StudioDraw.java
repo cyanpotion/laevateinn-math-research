@@ -184,14 +184,16 @@ final class StudioDraw {
     private final TopicDraw draw;
     private final Advisor.Choice model;
     private final boolean codex;
+    private final String previous;
 
     private final StudioDrawRequest trace;
 
-    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex, StudioDrawRequest trace) {
+    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex, StudioDrawRequest trace, String previous) {
         this.trace = trace;
         this.draw = draw;
         this.model = model;
         this.codex = codex;
+        this.previous = previous;
     }
 
     static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts) throws IOException {
@@ -241,7 +243,11 @@ final class StudioDraw {
                 () -> new TopicDraw.Sources(trace.searchSources(), trace.searchReferences()));
         trace.bind(plan.requestId());
         if (output instanceof Output panel) panel.bind(plan.requestId());
-        return new StudioDraw(plan, choice, codex, trace);
+        // Private local history belongs only in the consent caption, never in the search payload.
+        String previous = plan.unfinishedRequest()
+                .map(id -> "\n上次同条件抽题未完成。" + StudioDrawRequest.previous(profile, id, n)
+                        + "。确认后会发起新请求。\n本次通道").orElse("");
+        return new StudioDraw(plan, choice, codex, trace, previous);
     }
 
     // Another window can pause this account after the preview.
@@ -255,7 +261,7 @@ final class StudioDraw {
 
     String description() {
         String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页" : "Responses 直连 · 必须进行网页检索";
-        return "仅发起 1 轮检索，不自动补抽 · " + route + " · " + model.slug() + " · " + model.effort()
+        return "仅发起 1 轮检索，不自动补抽" + previous + " · " + route + " · " + model.slug() + " · " + model.effort()
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
 
@@ -264,15 +270,20 @@ final class StudioDraw {
     String preview() { return draw.preview(); }
 
     TopicDraw.Result run(String approved, Consumer<String> progress) throws IOException {
-        TopicDraw.Result result;
+        TopicDraw.Result result = null;
+        String terminal;
         try {
             result = draw.run(approved, progress);
         } finally {
-            trace.finish();
+            terminal = trace.finish(result == null ? null : result.stop());
+        }
+        String message = result.message();
+        if (!terminal.isEmpty()) {
+            message = "本次没有完整审核记录。" + terminal + "。本轮未确认，未自动重发。";
         }
         if (trace.saveFailed()) {
-            return new TopicDraw.Result(result.batch(), result.message() + "服务回执未能保存。");
+            message += "服务回执或终止记录未能保存。";
         }
-        return result;
+        return new TopicDraw.Result(result.batch(), message, result.stop());
     }
 }

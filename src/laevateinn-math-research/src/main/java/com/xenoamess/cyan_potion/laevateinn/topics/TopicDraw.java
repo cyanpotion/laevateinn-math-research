@@ -61,7 +61,8 @@ public final class TopicDraw {
     }
 
     /** The reviewed batch, or its request identity when the operation did not finish. */
-    public record Result(Batch batch, String message) {
+    public record Result(Batch batch, String message, Stop stop) {
+        public Result(Batch batch, String message) { this(batch, message, null); }
         @Override public String toString() { return message; }
     }
 
@@ -229,6 +230,12 @@ public final class TopicDraw {
     public UUID requestId() { return UUID.fromString(initial.id); }
     public String preview() { return preview; }
 
+    /** The exact prior reservation for this owner, collection and selection. Never part of a prompt. */
+    public Optional<UUID> unfinishedRequest() {
+        return expected != null && expected.turns.getLast().batch.isEmpty()
+                ? Optional.of(UUID.fromString(expected.id)) : Optional.empty();
+    }
+
     private void requirePending(Snapshot snapshot) throws IOException {
         if (pending != null && !new TopicPool.Inventory(snapshot.cards(), snapshot.batches()).discards().contains(pending)) {
             throw new IOException("待核题已变更，请重新查看。");
@@ -236,7 +243,7 @@ public final class TopicDraw {
     }
 
     private String request(Batch batch) throws IOException {
-        String warning = expected != null && expected.turns.getLast().batch.isEmpty()
+        String warning = unfinishedRequest().isPresent()
                 ? "上次请求可能已送达，未取得完整审核记录。确认后将发起独立的新请求。\n" : "";
         if (pending != null) return warning + TopicRecheck.prompt(batch.id(), pending);
         return "请求编号 " + batch.id() + "\n目标 " + batch.target() + " 张，仅发起 1 次检索。"
@@ -306,10 +313,15 @@ public final class TopicDraw {
         CODEX_RESTRICTED("本轮 Codex 检索受限"),
         CODEX_SERVICE("Codex 检索服务异常"),
         CODEX_TURN_FAILED("Codex 报告检索失败，未提供可识别的原因"),
+        CANCELLED("已取消"),
+        GRANT_CHANGED("账号或授权已变化"),
+        INVALID_REVIEW("选题返回格式未通过"),
+        REVIEW_FAILED("本机审核未完成"),
         UNKNOWN("检索连接失败或未收到完整回复");
 
         private final String description;
         DrawProblem(String description) { this.description = description; }
+        public String description() { return description; }
     }
 
     public interface SearchNotice {
@@ -317,17 +329,26 @@ public final class TopicDraw {
     }
 
     // Never quote a search error, parser excerpt, local path or tool log in the player's status.
-    private enum Stage {
+    public record Stop(Stage stage, DrawProblem problem) { }
+
+    public enum Stage {
         PREPARE, RESERVE, SEARCH, REVIEW;
 
-        String diagnostic(Exception failure) {
+        DrawProblem problem(Exception failure) {
+            if (this == REVIEW) {
+                return failure instanceof JsonProcessingException || failure instanceof IllegalArgumentException
+                        ? DrawProblem.INVALID_REVIEW : DrawProblem.REVIEW_FAILED;
+            }
+            return this == SEARCH && failure instanceof SearchNotice notice
+                    ? Objects.requireNonNullElse(notice.drawProblem(), DrawProblem.UNKNOWN) : DrawProblem.UNKNOWN;
+        }
+
+        String diagnostic(DrawProblem problem) {
             return switch (this) {
                 case PREPARE -> "内置评分器或第 0 步规范不可用，已停止。本次未发起检索。请核对规范后重新预览。";
                 case RESERVE -> "本机进度或规范核对失败，已停止。本次未发起检索。请重新预览。";
-                case SEARCH -> (failure instanceof SearchNotice notice
-                        ? Objects.requireNonNullElse(notice.drawProblem(), DrawProblem.UNKNOWN) : DrawProblem.UNKNOWN)
-                        .description + "。本轮未确认，已停止。请先核对请求是否送达。";
-                case REVIEW -> failure instanceof JsonProcessingException || failure instanceof IllegalArgumentException
+                case SEARCH -> problem.description + "。本轮未确认，已停止。请先核对请求是否送达。";
+                case REVIEW -> problem == DrawProblem.INVALID_REVIEW
                         ? "选题返回格式未通过。本轮未确认，已停止。请核对检索日期和候选列表。"
                         : "本机审核未完成。本轮未确认，已停止。请检查审核工具、规范和本机记录。";
             };
@@ -368,14 +389,23 @@ public final class TopicDraw {
             return result(reviewed, "");
         } catch (InterruptedException stopped) {
             Thread.currentThread().interrupt();
-            return result(saved, "已取消。");
+            return stopped(stage, DrawProblem.CANCELLED);
         } catch (IOException | IllegalArgumentException failed) {
-            if (Thread.currentThread().isInterrupted()) return result(saved, "已取消。");
+            if (Thread.currentThread().isInterrupted()) return stopped(stage, DrawProblem.CANCELLED);
             if (failed instanceof GrantChanged || !authorized.getAsBoolean()) {
-                return result(saved, "账号或授权已变化，已停止。");
+                return stopped(stage, DrawProblem.GRANT_CHANGED);
             }
-            return result(saved, stage.diagnostic(failed));
+            return stopped(stage, stage.problem(failed));
         }
+    }
+
+    private Result stopped(Stage stage, DrawProblem problem) {
+        String message = switch (problem) {
+            case CANCELLED -> "已取消。";
+            case GRANT_CHANGED -> "账号或授权已变化，已停止。";
+            default -> stage.diagnostic(problem);
+        };
+        return new Result(saved, "本次没有完整审核记录。" + message, new Stop(stage, problem));
     }
 
     private void checkGrant() throws InterruptedException, IOException {

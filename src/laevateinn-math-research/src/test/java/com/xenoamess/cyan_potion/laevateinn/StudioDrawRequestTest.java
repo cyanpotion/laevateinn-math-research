@@ -4,6 +4,9 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.Stage;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.Stop;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -166,5 +169,94 @@ final class StudioDrawRequestTest {
         assertFalse(request.saveFailed());
         assertEquals(List.of(receipt), events);
         assertEquals(List.of(id.toString(), "DIRECT", "1", "req_one", "resp_one", "23", "", ""), fields());
+    }
+
+    @Test void identifiersAndEvenASequenceDoNotProveAcceptance() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.activity(Phase.ACCEPTED); // Not bound to a draw yet.
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.CONNECTED);
+        request.receipt(new Receipt(id, "req_one", "resp_one", 1));
+        assertEquals("受理情况和终止原因未知", StudioDrawRequest.previous(profile, id, 1));
+        request.finish(new Stop(Stage.SEARCH, DrawProblem.MISSING_COMPLETION));
+        request.activity(Phase.ACCEPTED); // Too late.
+        request.finish(new Stop(Stage.REVIEW, DrawProblem.INVALID_REVIEW));
+        String message = StudioDrawRequest.previous(profile, id, 1);
+        assertTrue(message.contains("受理情况未知"), message);
+        assertTrue(message.contains("未收到完成信号"), message);
+        assertFalse(message.contains("已受理"));
+        assertEquals(List.of(id.toString(), "DIRECT", "1", "req_one", "resp_one", "1", "", ""), fields());
+    }
+
+    @Test void anInterruptedWorkerFlushesTheActualPhaseAndKeepsItsInterruptFlag() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.ACCEPTED);
+        request.activity(Phase.SEARCHING);
+        request.receipt(new Receipt(id, "req_one", "resp_one", 0));
+        request.receipt(new Receipt(id, "req_one", "resp_one", 1));
+        request.activity(Phase.HEARTBEAT);
+        Thread.currentThread().interrupt();
+        try {
+            request.finish(new Stop(Stage.SEARCH, DrawProblem.CANCELLED));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        assertFalse(request.saveFailed());
+        assertEquals("1", fields().get(5));
+        String summary = StudioDrawRequest.previous(profile, id, 1);
+        assertTrue(summary.contains("已受理") && summary.contains("检索网页") && summary.contains("已取消"), summary);
+    }
+
+    @Test void timeoutKeepsTheLastMeaningfulStageInsteadOfReplacingItWithTheTimer() {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.ACCEPTED);
+        request.activity(Phase.GENERATING);
+        request.activity(Phase.STALLED);
+        request.finish(new Stop(Stage.SEARCH, DrawProblem.TIMEOUT));
+        String summary = StudioDrawRequest.previous(profile, id, 1);
+        assertTrue(summary.contains("已受理") && summary.contains("接收正文") && summary.contains("超时"), summary);
+    }
+
+    @Test void stopAndReceiptMustMatchAndNeitherCanInjectTextIntoAReopenedPreview() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.activity(Phase.ACCEPTED);
+        request.accept(BODY);
+        request.receipt(new Receipt(id, "req_one", "resp_one", 1));
+        request.finish(new Stop(Stage.REVIEW, DrawProblem.INVALID_REVIEW));
+        String summary = StudioDrawRequest.previous(profile, id, 1);
+        assertTrue(summary.contains("本机审核") && summary.contains("返回格式未通过"), summary);
+        var file = profile.resolve("draw-stops").resolve(id.toString());
+        String original = Files.readString(file);
+        assertFalse(original.contains("private-output"));
+        assertEquals("受理情况和终止原因未知", StudioDrawRequest.previous(profile, id, 10));
+        for (String bad : List.of(BODY, original.replace("INVALID_REVIEW", "TIMEOUT"), original + "\n" + BODY)) {
+            Files.writeString(file, bad);
+            assertEquals("受理情况和终止原因未知", StudioDrawRequest.previous(profile, id, 1));
+        }
+        Files.writeString(file, original);
+        ProfileFiles.write(profile, CATEGORY, id.toString(), String.join("\t", fields())
+                .replace("resp_one", "resp_other").getBytes(UTF_8));
+        assertEquals("受理情况和终止原因未知", StudioDrawRequest.previous(profile, id, 1));
+    }
+
+    @Test void unavailableDiagnosticStorageNeverChangesAnEightColumnReceipt() throws Exception {
+        Path blocker = Files.writeString(profile.resolve("draw-stops"), "keep");
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.receipt(new Receipt(id, "req_one", "", -1));
+        request.finish(new Stop(Stage.SEARCH, DrawProblem.CONNECTION));
+        assertTrue(request.saveFailed());
+        assertEquals("keep", Files.readString(blocker));
+        assertEquals(List.of(id.toString(), "DIRECT", "1", "req_one", "", "-1", "", ""), fields());
+        assertEquals("受理情况和终止原因未知", StudioDrawRequest.previous(profile, id, 1));
     }
 }
