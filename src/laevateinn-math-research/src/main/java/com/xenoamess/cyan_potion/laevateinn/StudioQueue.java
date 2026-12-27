@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -207,6 +208,12 @@ final class StudioQueue implements AutoCloseable {
     private String version() { return LeanToolchains.resolve(room.lean, room.releases).orElse("stable"); }
     private String policy() throws IOException { return rules.snapshot(1, RuleLoader.Role.COORDINATOR).digest(); }
 
+    // Another window may disable or pause this login while the preview is open. Refresh the
+    // local roster at both binding checks. Already approved grants retain their original owner.
+    private List<Profile> approvalAccounts() {
+        return StudioAccounts.approvalBlock(room.advisor, true).isEmpty() ? room.advisor.profiles() : List.of();
+    }
+
     private void authorize() throws IOException {
         if (!showing() || active()) throw new IllegalStateException();
         String block = StudioAccounts.approvalBlock(room.advisor, true);
@@ -279,7 +286,7 @@ final class StudioQueue implements AutoCloseable {
             }
             accept.accept(value);
         });
-        consent.requestBatch(room.advisor::profiles, review, text -> room.message = text, ids, payload, value -> {
+        consent.requestBatch(this::approvalAccounts, review, text -> room.message = text, ids, payload, value -> {
             if (!showing() || permission != ticket || active() || !value.equals(payload)
                     || !room.schedule.equals(schedule) || !store.read().equals(before)
                     || !version().equals(lean) || list.stream().anyMatch(g -> !g.channel.validWithGoal(g.priorGoal))
