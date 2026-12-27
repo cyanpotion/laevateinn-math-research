@@ -255,6 +255,27 @@ public final class ProofStage implements Stage {
         return new Evidence(c.revision(), checked.receipts(), List.copyOf(gaps), !gaps.isEmpty());
     }
 
+    /** Render only known local stage failures. Never copy process output into the player guidance. */
+    public static String nativeFailureAdvice(String gap) {
+        final String start = "本机 Lean 核验未完成（";
+        final String end = "）。请核对工具链和本版证明。";
+        String advice = switch (gap) {
+            case start + "prepare" + end -> "准备核验时，请检查临时目录是否可写、空间是否充足。";
+            case start + "leanVersion" + end -> "未能读取 Lean 版本。请检查本篇锁定的 Lean 编译器能否启动。";
+            case start + "lakeVersion" + end -> "未能读取 Lake 版本。请检查同一套 Lean 工具链中的 Lake 能否启动。";
+            case start + "audit" + end -> "公理审计未完成。请检查各项证明能否编译，有无占位或额外公理。";
+            case start + "challenge" + end -> "题面编译未完成。请对照核定清单检查独立声明的名称、参数和类型。";
+            case start + "solution" + end -> "解答编译未完成。请逐项核对证明策略能否在给定前提下证明目标。";
+            case start + "exportChallenge" + end -> "题面导出未完成。请检查导出工具是否可用，目标名是否与独立声明一致。";
+            case start + "exportSolution" + end -> "解答导出未完成。请检查导出工具是否可用，解答是否包含全部登记目标。";
+            case start + "replay" + end -> "内核重放未完成。请检查重放工具与编译器是否同版，再重新编译并重放解答。";
+            case start + "compare" + end -> "题面与解答比对未完成。请核对两边的声明、前提和目标名，检查 Lake 是否支持比较。";
+            case start + "cleanup" + end -> "临时文件清理未完成。请检查临时目录的权限以及文件是否被其他程序占用。";
+            case null, default -> "";
+        };
+        return advice.isEmpty() ? "" : "本机 Lean 核验未完成。先看「研究记录 → 形式化准备」。" + advice;
+    }
+
     private static boolean safe(String gap) {
         return gap.length() < 300 && !gap.contains("/") && !gap.contains("\\") && !gap.contains("@")
                 && !gap.contains("独立清单未核对稿源") && !gap.contains("请复核清单疑点");

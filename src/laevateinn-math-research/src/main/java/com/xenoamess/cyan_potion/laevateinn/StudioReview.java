@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -175,8 +176,9 @@ final class StudioReview {
     private static final String CHECKLIST_WITH_SUPPLEMENTS = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，"
             + "补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final String EXISTING_PROOF = "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。";
-    private static final Pattern NATIVE_FAILURE = Pattern.compile("本机 Lean 核验未完成（(?:prepare|leanVersion|lakeVersion|"
-            + "audit|challenge|solution|exportChallenge|exportSolution|replay|compare|cleanup)）。请核对工具链和本版证明。");
+    private static final Pattern NATIVE_PROGRESS = Pattern.compile(
+            "本版已核定 ([1-9][0-9]{0,3}) 项声明。原生核验尝试 ([0-9]) 条命令，正常退出 ([0-9]) 条。"
+                    + "(最后一条(?:超时|未取得退出码|退出码 (-?[1-9][0-9]{0,9}))。)?");
     private static final String CLAIMS = "在最新版「研究记录 → 研究助手 → 数学结论 → 整理结论」";
     private static final String REVISED = "新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
             + "再在「处理研究」选择「";
@@ -224,8 +226,20 @@ final class StudioReview {
     private static String advice(int step, String gap) {
         if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
         if (step < 4 || step > 6) return "";
-        if (NATIVE_FAILURE.matcher(gap).matches()) {
-            return "本机 Lean 核验未完成。先看「研究记录 → 形式化准备」，核对工具链、本版声明和证明后重放。";
+        String nativeHint = ProofStage.nativeFailureAdvice(gap);
+        if (!nativeHint.isEmpty()) return nativeHint;
+        // The native plan stops at the first failure. Only display its fixed, numeric summary.
+        var progress = NATIVE_PROGRESS.matcher(gap);
+        if (progress.matches()) {
+            int attempts = Integer.parseInt(progress.group(2));
+            int normal = Integer.parseInt(progress.group(3));
+            if (Integer.parseInt(progress.group(1)) > 4096
+                    || attempts - normal != (progress.group(4) == null ? 0 : 1)) return "";
+            if (progress.group(5) != null) {
+                long code = Long.parseLong(progress.group(5));
+                if (code < Integer.MIN_VALUE || code > Integer.MAX_VALUE) return "";
+            }
+            return gap + "正常退出不代表证明通过。";
         }
         // Derive available choices exclusively from the saved status, even on a revised edition.
         if (step == 5 || step == 6) {
