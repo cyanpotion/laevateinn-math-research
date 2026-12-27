@@ -24,6 +24,16 @@ TOPICS = "analysis/review_topics.py"
 TOPIC_REVIEW = "docs/research/TOPIC_REVIEW.md"
 TOPIC_SELECTION = "docs/research/TOPIC_SELECTION.md"
 JOURNAL_POOL = "docs/research/JOURNAL_POOL.md"
+CHECKLIST = "docs/paper_lessons_learned/paper_checklist.md"
+ITERATION = "docs/research/ITERATION_PROTOCOL.md"
+LITERATURE = "docs/research/LITERATURE_MONITORING.md"
+LEAN = "docs/research/PALOMAR_RELEASE_GUIDE.md"
+AUDIT = "docs/research/REFERENCE_AUDIT.md"
+AUDIT_PROMPT = "docs/research/REFERENCE_AUDIT_PROMPT.md"
+AUDIT_TEMPLATE = "docs/research/REFERENCE_AUDIT_TEMPLATE.md"
+RUBRIC = "docs/research/REVIEW_RUBRIC.md"
+STORAGE = "docs/research/Research_Storage.md"
+ZENODO = "docs/research/ZENODO_RELEASE_GUIDE.md"
 # Match the desktop execution pins, not a script or digest supplied by either checkout.
 SCRIPT_PINS = {
     VALIDATOR: "7c9b1b33adb879f7d7b8c535fa37b8e0689a0ffa176fd239d729a7f4161a1738",
@@ -31,30 +41,35 @@ SCRIPT_PINS = {
 }
 # A manifest in either checkout cannot expand the read boundary.
 FILES = (
-    VALIDATOR,
-    TOPICS,
-    "docs/paper_lessons_learned/paper_checklist.md",
-    "docs/research/ITERATION_PROTOCOL.md",
-    JOURNAL_POOL,
-    "docs/research/LITERATURE_MONITORING.md",
-    "docs/research/PALOMAR_RELEASE_GUIDE.md",
-    "docs/research/REFERENCE_AUDIT.md",
-    "docs/research/REFERENCE_AUDIT_PROMPT.md",
-    "docs/research/REFERENCE_AUDIT_TEMPLATE.md",
-    POLICY,
-    "docs/research/REVIEW_RUBRIC.md",
-    "docs/research/Research_Storage.md",
-    TOPIC_REVIEW,
-    TOPIC_SELECTION,
-    "docs/research/ZENODO_RELEASE_GUIDE.md",
+    VALIDATOR, TOPICS, CHECKLIST, ITERATION, JOURNAL_POOL, LITERATURE, LEAN, AUDIT, AUDIT_PROMPT,
+    AUDIT_TEMPLATE, POLICY, RUBRIC, STORAGE, TOPIC_REVIEW, TOPIC_SELECTION, ZENODO,
 )
 # The private tree's counterparts may contain identities, history or instructions.
 # Never read these upstream, even if the public manifest references them.
-PUBLIC_RULES = ("AGENTS.md", "README.md", "MEMORY.md", "docs/paper_lessons_learned/README.md", *INDEX_TEMPLATES)
+PUBLIC_GUIDES = ("AGENTS.md", "README.md", "MEMORY.md", "docs/paper_lessons_learned/README.md")
+PUBLIC_RULES = (*PUBLIC_GUIDES, *INDEX_TEMPLATES)
 PUBLIC_ONLY = (MANIFEST, *PUBLIC_RULES, AUTHOR_TEMPLATE)
 PACKAGE = PUBLIC_ONLY + FILES
 PACKAGE_DIRS = {parent for name in PACKAGE for parent in Path(name).parents}
 OPTIONAL_TESTS = ("analysis/test_review_metrics.py", "analysis/test_review_topics.py")
+# A file listed for another task may never reach the current prompt. These are
+# minimum direct dependencies. Additional reviewed inputs and links are allowed.
+STEP_INPUTS = {
+    "0": (TOPIC_REVIEW, TOPIC_SELECTION, JOURNAL_POOL, TOPICS, *INDEX_TEMPLATES),
+    "1": (ITERATION, LITERATURE, AUDIT, STORAGE),
+    "2": (TOPIC_SELECTION, JOURNAL_POOL),
+    "3": (ITERATION, RUBRIC, POLICY),
+    "4": (ITERATION, LEAN, STORAGE),
+    "5": (ITERATION, RUBRIC, VALIDATOR, POLICY),
+    "6": (AUDIT, AUDIT_PROMPT, AUDIT_TEMPLATE),
+    "7": (ITERATION,),
+}
+OPTIONAL_INPUTS = {
+    "reproduction": (STORAGE, ITERATION, LEAN, AUDIT, CHECKLIST),
+    "publication_watch": (LITERATURE, AUDIT, ITERATION),
+    "journal_delivery": (TOPIC_SELECTION, JOURNAL_POOL, CHECKLIST, AUDIT, STORAGE),
+    "zenodo_preprint": (ZENODO, AUDIT),
+}
 MAX_BYTES = 2 * 1024 * 1024
 INVALID = (OSError, ValueError, ArithmeticError, RecursionError, LookupError, TypeError, ImportError, SyntaxError)
 
@@ -121,7 +136,10 @@ def check_release_files(public):
             if relative not in allowed:
                 raise InvalidEntry("public package (unexpected files or directories)")
             if relative in OPTIONAL_TESTS:
-                checked_path(entry)
+                try:
+                    check_public_file(relative, read_file(entry))
+                except INVALID:
+                    raise InvalidEntry(relative) from None
 
 
 def check_manifest(manifest):
@@ -131,10 +149,8 @@ def check_manifest(manifest):
             or manifest["name"] != "math_research_public"):
         raise ValueError()
     steps, optional = manifest["steps"], manifest["optional"]
-    if (not isinstance(steps, dict) or steps.keys() != set("01234567")
-            or not isinstance(optional, dict) or not {
-                "reproduction", "publication_watch", "journal_delivery", "zenodo_preprint"
-            } <= optional.keys()):
+    if (not isinstance(steps, dict) or steps.keys() != STEP_INPUTS.keys()
+            or not isinstance(optional, dict) or not OPTIONAL_INPUTS.keys() <= optional.keys()):
         raise ValueError()
     covered = set()
     for group in (manifest["common"], *steps.values(), *optional.values()):
@@ -143,16 +159,13 @@ def check_manifest(manifest):
         covered.update(group)
     if covered != set(FILES + PUBLIC_RULES):
         raise ValueError()
-    for step, names in {
-        # The total inventory can stay unchanged while the draw loses its rubric to step 2.
-        "0": (TOPIC_REVIEW, TOPIC_SELECTION, JOURNAL_POOL, TOPICS, *INDEX_TEMPLATES),
-        "3": (POLICY,),
-        "5": (VALIDATOR, POLICY),
-        "6": tuple("docs/research/REFERENCE_AUDIT" + end for end in (".md", "_PROMPT.md", "_TEMPLATE.md")),
-    }.items():
-        for name in names:
-            if name not in steps[step]:
-                raise InvalidEntry(f"{MANIFEST} (step {step} requires {name})")
+    if not set((*PUBLIC_GUIDES, CHECKLIST)).issubset(manifest["common"]):
+        raise InvalidEntry(f"{MANIFEST} (missing common input)")
+    for groups, required in ((steps, STEP_INPUTS), (optional, OPTIONAL_INPUTS)):
+        for task, names in required.items():
+            for name in names:
+                if name not in groups[task]:
+                    raise InvalidEntry(f"{MANIFEST} (task {task} requires {name})")
     roles = manifest["sections"]["6"]
     if (not all(isinstance(roles[key], str) and roles[key].strip() for key in ("use", "independent"))
             or roles["use"].strip() == roles["independent"].strip()
@@ -306,6 +319,12 @@ def scan(source, public):
     return pairs, candidate, changes
 
 
+def check_package(public):
+    """Check a standalone release tree without consulting an upstream checkout."""
+    scan(None, public)
+    check_release_files(public)
+
+
 def read_baseline(path, source, public):
     path = checked_path(path)
     if path.is_relative_to(source) or path.is_relative_to(public):
@@ -380,8 +399,7 @@ def main(argv=None):
         if args.check_package:
             if args.snapshot or args.baseline or args.apply_weights is not None:
                 raise ValueError()
-            scan(None, public)
-            check_release_files(public)
+            check_package(public)
             print(f"Checked {len(PACKAGE)} public files including both pinned tools and blank templates.")
             return 0
         source = checked_path(args.source, directory=True)

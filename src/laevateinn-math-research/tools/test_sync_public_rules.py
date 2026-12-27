@@ -260,6 +260,41 @@ class SyncRulesTest(unittest.TestCase):
                 self.assertIn(sync.MANIFEST, error.getvalue())
                 self.assertIn(sync.MANIFEST, self.invoke("--snapshot", expected=2))
 
+    def test_a_complete_inventory_does_not_replace_required_task_inputs(self):
+        path = self.public / sync.MANIFEST
+        original = path.read_bytes()
+        for group, name in (
+            ("common", "docs/paper_lessons_learned/paper_checklist.md"),
+            ("1", "docs/research/Research_Storage.md"),
+            ("2", "docs/research/JOURNAL_POOL.md"),
+            ("3", "docs/research/REVIEW_RUBRIC.md"),
+            ("4", "docs/research/PALOMAR_RELEASE_GUIDE.md"),
+            ("5", "docs/research/ITERATION_PROTOCOL.md"),
+            ("7", "docs/research/ITERATION_PROTOCOL.md"),
+            ("publication_watch", "docs/research/LITERATURE_MONITORING.md"),
+            ("reproduction", "docs/research/PALOMAR_RELEASE_GUIDE.md"),
+            ("journal_delivery", "docs/research/JOURNAL_POOL.md"),
+            ("zenodo_preprint", "docs/research/REFERENCE_AUDIT.md"),
+        ):
+            with self.subTest(group=group, name=name):
+                manifest = json.loads(original)
+                entry = manifest if group == "common" else manifest["steps" if group.isdigit() else "optional"]
+                entry[group].remove(name)
+                entry[group].append(GUIDE)
+                manifest["optional"]["extra"] = [name]
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                with redirect_stderr(StringIO()) as error, redirect_stdout(StringIO()):
+                    self.assertEqual(2, sync.main(["--check-package", "--public", str(self.public)]))
+                self.assertIn(sync.MANIFEST, error.getvalue())
+                self.assertIn(sync.MANIFEST, self.invoke("--snapshot", expected=2))
+
+        manifest = json.loads(original)
+        manifest["steps"]["4"].append(GUIDE)
+        manifest["optional"]["extra"] = [GUIDE]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        with redirect_stdout(StringIO()):
+            self.assertEqual(0, sync.main(["--check-package", "--public", str(self.public)]))
+
     def test_release_stops_at_unknown_files_without_reading_contents_or_printing_names(self):
         for name in (PRIVATE + ".md", "papers/" + PRIVATE, "docs/research/AUTHOR_PROFILE.md"):
             with self.subTest(name=name):

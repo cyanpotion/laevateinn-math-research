@@ -2,7 +2,6 @@
 import argparse
 from binascii import crc32
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
@@ -34,10 +33,7 @@ TOPIC_CARDS = {f"art/topic-cards/{key}.png" for key in
                ("campus", "orbit", "paper", "print", "ink", "glass", "folded", "plan", "crystal", "chalk")}
 # StudioSkinAtlas reads six horizontal tiles, each 224 by 278 pixels.
 CARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 6 * 224, 278)
-PUBLIC = {*rules.FILES, "rules.json", "AGENTS.md", "MEMORY.md", "README.md",
-          "docs/paper_lessons_learned/README.md", "docs/research/Research_Scouting_Index.md",
-          "papers/INDEX.md", "templates/author-card.example.json",
-          "analysis/test_review_metrics.py", "analysis/test_review_topics.py"}
+PUBLIC = {*rules.PACKAGE, *rules.OPTIONAL_TESTS}
 
 
 def copy(source, destination):
@@ -58,12 +54,12 @@ def public_assets(stage):
     public = stage / "math_research_public"
     for relative in sorted(PUBLIC):
         copy(rules.PUBLIC / relative, public / relative)
-    policy = json.loads((public / "rules.json").read_text("utf-8-sig"))
-    if set(policy["steps"]) != set("01234567"):
-        raise ValueError("Expected the public research rules for steps 0 through 7.")
-    for group in (policy["common"], *policy["steps"].values(), *policy["optional"].values()):
-        if not set(group).issubset(PUBLIC):
-            raise ValueError("Review the new public rule paths before adding them to the release list.")
+    # Validate the exact bytes that will ship, even when the source tree also
+    # contains local data that the fixed copy list intentionally leaves behind.
+    try:
+        rules.check_package(public)
+    except (rules.InvalidEntry, *rules.INVALID):
+        raise ValueError("Check the staged public rule paths, documents, templates and tools.") from None
 
     settings = copy(ROOT / SETTINGS, stage / SETTINGS).read_text("utf-8")
     copy(HERE / "text.x8l", stage / "resources/text/text.x8l")

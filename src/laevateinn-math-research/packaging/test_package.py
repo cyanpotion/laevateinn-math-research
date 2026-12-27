@@ -41,6 +41,33 @@ class PackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "public rule paths"):
                 package.public_assets(self.root / "changed")
 
+    def test_checks_the_staged_public_bytes_before_copying_other_assets(self):
+        original = package.copy
+        marker = "synthetic-contact@example.invalid"
+        for index, name in enumerate((package.rules.AUTHOR_TEMPLATE, "MEMORY.md",
+                                      package.rules.TOPICS, *package.rules.OPTIONAL_TESTS)):
+            with self.subTest(name=name):
+                stage = self.root / str(index)
+                public = stage / "math_research_public"
+
+                def tamper(source, destination):
+                    self.assertTrue(destination.is_relative_to(public), "Unchecked rules reached the next asset")
+                    path = original(source, destination)
+                    if path == public / name:
+                        if name == package.rules.AUTHOR_TEMPLATE:
+                            card = json.loads(path.read_bytes())
+                            card["byline"]["title"] = "Synthetic"
+                            path.write_text(json.dumps(card), encoding="utf-8")
+                        else:
+                            with path.open("a", encoding="utf-8") as writer:
+                                writer.write("\n# " + marker + "\n")
+                    return path
+
+                with patch.object(package, "copy", side_effect=tamper), self.assertRaises(ValueError) as error:
+                    package.public_assets(stage)
+                self.assertNotIn(marker, str(error.exception))
+                self.assertNotIn(str(stage), str(error.exception))
+
     def test_rejects_old_jar_and_removes_incomplete_staging_area(self):
         output = self.root / "Windows 研究室 Læ"
         old = self.root / "old.jar"
