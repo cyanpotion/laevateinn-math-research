@@ -112,7 +112,7 @@ final class StudioConsent {
     private static boolean compatible(ObjectNode index, List<String> batch, String owner, Consumer<String> status) {
         for (String id : batch) {
             if (index.has(id) && !owner.equals(index.get(id).textValue())) {
-                status.accept("部分论文已关联其他账号，请逐篇复核。未发送。");
+                status.accept("部分题卡已关联其他账号，未发送。换号请逐篇复核，在思维池点「写论文」，再到「研究记录 → 自动研究」确认。");
                 return false;
             }
         }
