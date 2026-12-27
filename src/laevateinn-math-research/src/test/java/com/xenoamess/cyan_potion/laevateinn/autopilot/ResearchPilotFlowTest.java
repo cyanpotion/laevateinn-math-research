@@ -7,6 +7,8 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.M
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -19,6 +21,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -37,10 +41,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Offline scheduling and persistence. Stages 1-6 isolate the verifier contracts with synthetic checks. */
+/** Offline scheduling and persistence with synthetic replies and isolated verifier contracts. */
 @Timeout(180)
 final class ResearchPilotFlowTest {
     private static final String TITLE = "Trees";
@@ -186,6 +191,57 @@ final class ResearchPilotFlowTest {
         assertTrue(channel.closed);
         assertEquals(result, new Notebook(home, profile).run(id).orElseThrow());
         return result;
+    }
+
+    @ParameterizedTest(name = "journal policy unchecked = {0}")
+    @ValueSource(booleans = {false, true})
+    void futureAuthorDutiesDoNotExcuseAnUncheckedJournalPolicy(boolean unchecked) throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, 2).instruct("survey", "核查选刊政策"));
+        String summary = "选刊完成。投稿前作者须核实全文并披露 AI 使用。上述义务尚未声明为已履行。"
+                + (unchecked ? "政策尚未核查。" : "");
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) {
+                if (main.size() > 1) return BLOCKED; // Stop on the next dispatch, whether retry or advance.
+                assertEquals(2, step);
+                return """
+                        {"status":"COMPLETE","summary":"%s","quote":"选刊完成。","gaps":[],"data":%s}
+                        """.formatted(summary, JournalStageTest.sample());
+            }
+
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                  boolean independent, int step) throws IOException {
+                String reply = send(request, message, search, independent, step);
+                return new ResearchPilot.Response(reply, List.of("https://synthetic.invalid/evidence"));
+            }
+        };
+        ResearchRun result;
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1,
+                Map.of(2, new JournalStage(), 3, new SyntheticStage()), ignored -> {})) {
+            result = run(pilot, channel);
+        }
+        var event = result.history().stream().filter(e -> e.step() == 2 && e.report() != null).findFirst().orElseThrow();
+        assertEquals(summary, event.report().reply());
+        var desk = new VenueAutomation(notebook, id, 1, home, profile);
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
+        if (unchecked) {
+            assertEquals(List.of(2, 2), channel.main);
+            assertEquals(Action.RETRY, event.action());
+            assertTrue(event.report().localGaps().stream().anyMatch(gap -> gap.contains("选刊答复尚未完成")));
+            assertTrue(event.report().receipts().isEmpty());
+            assertFalse(desk.hasRecord());
+            assertTrue(desk.registered().isEmpty());
+            assertTrue(notebook.store().readEvidence(id, JournalStage.FILE).isEmpty());
+            assertTrue(notebook.store().readEvidence(id, JournalSearchReport.FILE).isEmpty());
+        } else {
+            assertEquals(List.of(2, 3), channel.main);
+            assertEquals(Action.PASS, event.action());
+            assertEquals(5, event.report().receipts().size());
+            assertEquals(Set.of(Check.JOURNAL, Check.POLICY, Check.CAPACITY, Check.COST, Check.ESTIMATE),
+                    event.report().receipts().stream().map(Receipt::check).collect(Collectors.toSet()));
+            assertFalse(desk.deskPlan().checkedSlot().submitted());
+            var context = new Stage.Context(notebook, home, profile, result, 1, 70, revision);
+            assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+        }
     }
 
     private RuleSelection privateRules() throws IOException {
