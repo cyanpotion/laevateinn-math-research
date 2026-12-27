@@ -1,0 +1,230 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.LoopbackAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.StageReply;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+import static com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Exercise the desktop input path without a window, using an unmodified client and synthetic local streams. */
+@EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
+class SinglePaperSteeringJourneyTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String QUESTION = "Count the edges of a tree.";
+    private static final String DRAFT = "A singleton tree has no edges.";
+    private static final String INITIAL = "Check all finite trees.";
+    private static final String NOTE = "请先核对单顶点的情形。";
+    private static final String ANSWER = """
+            {"status":"COMPLETE","summary":"已核对单个顶点的情形。","quote":"已核对单个顶点的情形。","gaps":[],
+             "data":{"claims":[{"line":1,"statement":"A singleton tree has no edges.","target":"Example.singleton"}]}}
+            """.strip();
+
+    @TempDir Path home;
+    private final LinkedBlockingQueue<HttpExchange> requests = new LinkedBlockingQueue<>();
+
+    @ParameterizedTest(name = "response.completed present = {0}")
+    @ValueSource(booleans = {true, false})
+    void inFlightInstructionReplacesTheStreamAndDoesNotReplayOnReopen(boolean completed) throws Exception {
+        var rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"4":["proof.md"]}}
+                """);
+        Files.writeString(rules.resolve("common.md"), "Read only synthetic examples.");
+        Files.writeString(rules.resolve("proof.md"), "SYNTHETIC_PROOF_POLICY");
+        Path source = Path.of(System.getProperty("laevateinn.codex.executable"));
+        var bin = Files.createDirectories(home.resolve("runtime/codex/" + CodexAppServer.REQUIRED_VERSION + "/bin"));
+        Path installed = Files.copy(source, bin.resolve(java.io.File.separatorChar == '\\' ? "codex.exe" : "codex"));
+
+        // Step four is the first coordinator turn without a mandatory web search.
+        Path profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        String id = book.start(book.topics().add("Trees", QUESTION).id(), "", 1).id();
+        book.saveDraft(id, 0, "Trees", DRAFT);
+        var original = book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("initial", INITIAL));
+        String revision = Stage.revisionOf(book, id);
+        var accounts = SyntheticAccounts.open(profile);
+        var owner = accounts.add("offline");
+        accounts.login(owner);
+        accounts.select(owner);
+        runLocal(home.resolve("native"), accounts.accessToken(owner), requests::add, server -> {
+            var binding = new LoopbackAdvisor();
+            var advisor = binding.open(accounts, owner, installed, book.rules(), server);
+            try (var room = new ResearchSession(home, profile, true, advisor)) {
+                openDesk(room);
+                assertEquals(original, room.run);
+                room.budget.save(id, room.budget.template(id).replace("本篇累计请求=不限", "本篇累计请求=1"));
+                click(room, "auto_start");
+                assertTrue(room.approval.showing());
+                assertNull(binding.requestId());
+                assertTrue(BudgetLog.load(profile).receipts().isEmpty());
+                click(room, "approval_confirm");
+                assertTrue(room.automating(), () -> room.message);
+                steer(room, owner, binding, completed);
+                settle(room);
+            }
+
+            var saved = book.run(id).orElseThrow();
+            assertEquals(4, saved.step());
+            assertEquals(1, saved.used());
+            assertNull(saved.pending());
+            assertEquals(completed ? Status.LIMIT : Status.BLOCKED, saved.status());
+            assertEquals(List.of(Action.INSTRUCT, Action.DISPATCH, Action.INSTRUCT,
+                            completed ? Action.QUARANTINE : Action.INTERRUPT),
+                    saved.history().stream().map(ResearchRun.Event::action).toList());
+            assertEquals(revision, Stage.revisionOf(book, id));
+            assertEquals(1, book.store().open(id).versions().size());
+            assertFalse(ClaimDesk.template(book, id, 1, home, profile).contains("Example.singleton"));
+
+            // The second HTTP stream still belongs to the original game request.
+            var receipts = BudgetLog.load(profile).receipts();
+            assertEquals(1, receipts.size());
+            assertEquals(BudgetLog.request(owner, id, 4, false, "gpt-5.4", binding.requestId()),
+                    receipts.getFirst().request());
+            var usage = receipts.getFirst().usage();
+            assertEquals(completed ? Outcome.COMPLETED : Outcome.FAILED, usage.outcome());
+            if (completed) assertEquals(new Usage(Outcome.COMPLETED, 23, 7), usage);
+
+            var fresh = SyntheticAccounts.open(profile);
+            fresh.login(owner);
+            fresh.select(owner);
+            var next = new LoopbackAdvisor();
+            var restored = next.open(fresh, owner, installed, book.rules(), server);
+            try (var reopened = new ResearchSession(home, profile, true, restored)) {
+                openDesk(reopened);
+                reopened.tick();
+                assertFalse(reopened.automating());
+                assertEquals(saved, reopened.run);
+                assertEquals(receipts, BudgetLog.load(profile).receipts());
+                assertNull(next.requestId());
+            }
+            assertTrue(requests.isEmpty());
+        });
+    }
+
+    private static void openDesk(ResearchSession room) {
+        room.accounts.refresh.close();
+        room.nativeEditor();
+        click(room, "library");
+        click(room, "book_0");
+    }
+
+    private static void click(ResearchSession room, String id) {
+        var button = room.state().path("controls").valueStream()
+                .filter(c -> id.equals(c.path("id").textValue())).findFirst().orElse(null);
+        assertNotNull(button, () -> id + " on " + room.screen + " " + room.message);
+        var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+        if (List.of("auto_start", "approval_confirm", "note", "form_confirm").contains(id)) {
+            assertTrue(button.path("nativeOnly").asBoolean(), id);
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point), id);
+        }
+        assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> id + " " + room.message);
+    }
+
+    private void steer(ResearchSession room, UUID owner, LoopbackAdvisor binding, boolean completed) throws Exception {
+        // Opening the installed executable includes verifying the full release digest.
+        try (var first = requests.poll(60, TimeUnit.SECONDS)) {
+            room.tick();
+            assertNotNull(first, () -> room.message + " " + room.run.status() + " " + room.run.gaps());
+            var original = read(first, owner);
+            String developer = original.at("/input/0/content/0/text").textValue();
+            String user = original.at("/input/1/content/0/text").textValue();
+            checkRequest(home, original, developer, user);
+            assertTrue(developer.contains("SYNTHETIC_PROOF_POLICY"));
+            assertTrue(user.contains(DRAFT) && user.contains(QUESTION) && user.contains(INITIAL));
+            assertFalse(original.toString().contains(NOTE));
+            stream(first, partial("old", "OLD_PREVIEW"));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!binding.running() && System.nanoTime() < until) Thread.sleep(10);
+            assertTrue(binding.running());
+
+            var pending = room.notebook.run(room.paper.id()).orElseThrow();
+            assertEquals(Status.PENDING, pending.status());
+            assertEquals(1, pending.pending().instructionCount());
+            click(room, "note");
+            assertTrue(room.formOpen());
+            room.chatText(NOTE);
+            assertEquals(pending, room.notebook.run(room.paper.id()).orElseThrow());
+            click(room, "form_confirm");
+            var amended = room.notebook.run(room.paper.id()).orElseThrow();
+            assertEquals(pending.pending(), amended.pending());
+            assertEquals(List.of(INITIAL, NOTE), amended.instructions().stream().map(ResearchRun.Instruction::text).toList());
+
+            // Keep the first stream open. A future workflow round cannot satisfy this assertion.
+            try (var next = requests.poll(15, TimeUnit.SECONDS)) {
+                var wire = read(next, owner);
+                checkRequest(home, wire, developer, user, NOTE);
+                assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
+                assertFalse(wire.toString().contains("OLD_PREVIEW"));
+                stream(next, reply(completed));
+            }
+        }
+    }
+
+    private static void settle(ResearchSession room) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (room.automating() && System.nanoTime() < until) {
+            room.tick();
+            Thread.sleep(10);
+        }
+        room.tick();
+        assertFalse(room.automating(), () -> room.message + " " + room.run.status());
+    }
+
+    private static JsonNode read(HttpExchange exchange, UUID owner) throws IOException {
+        assertNotNull(exchange);
+        assertTrue(("Bearer synthetic-" + owner).equals(exchange.getRequestHeaders().getFirst("Authorization")));
+        var body = JSON.readTree(exchange.getRequestBody());
+        assertFalse(body.hasNonNull("previous_response_id") || body.hasNonNull("conversation"));
+        assertFalse(body.toString().contains(owner.toString()));
+        assertNotNull(body.path("prompt_cache_key").textValue());
+        return body;
+    }
+
+    private static String partial(String id, String text) throws IOException {
+        return """
+                data: {"type":"response.created","response":{"id":"resp_%1$s","status":"in_progress"}}
+
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_%1$s","role":"assistant","phase":"final_answer","content":[]}}
+
+                data: {"type":"response.output_text.delta","item_id":"msg_%1$s","output_index":0,"content_index":0,"delta":%2$s}
+
+                """.formatted(id, JSON.writeValueAsString(text));
+    }
+
+    private static String reply(boolean completed) throws IOException {
+        StageReply.parse(ANSWER);
+        return partial("corrected", ANSWER) + """
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_corrected","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%s}]}}
+
+                """.formatted(JSON.writeValueAsString(ANSWER)) + (completed ? """
+                data: {"type":"response.completed","response":{"id":"resp_corrected","status":"completed","output":[],"usage":{"input_tokens":23,"output_tokens":7,"total_tokens":30}}}
+
+                """ : "");
+    }
+}
