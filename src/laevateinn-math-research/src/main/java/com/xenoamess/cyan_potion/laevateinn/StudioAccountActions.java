@@ -168,7 +168,7 @@ final class StudioAccountActions {
         if (pending == null || busy(s)) return;
         int to = StudioAccounts.dropIndex(x, y, pending.rows().size(), pending.page());
         if (to < 0 || page != pending.page() || pending.rows().get(to).id().equals(pending.id())
-                || !s.advisor.profiles().equals(pending.rows())) {
+                || !sameRows(s.advisor.profiles(), pending.rows())) {
             s.message = "未更改账号优先级。";
             return;
         }
@@ -204,7 +204,20 @@ final class StudioAccountActions {
     // Recheck the UUID, alias, verification and current selection after the native editor closes.
     static boolean matches(List<Profile> current, int index, int page, Profile shown) {
         return index >= 0 && index < current.size() && index / StudioAccounts.PAGE_SIZE == page
-                && current.get(index).equals(shown);
+                && sameProfile(current.get(index), shown);
+    }
+
+    static boolean sameRows(List<Profile> current, List<Profile> shown) {
+        if (current.size() != shown.size()) return false;
+        for (int i = 0; i < current.size(); i++) {
+            if (!sameProfile(current.get(i), shown.get(i))) return false;
+        }
+        return true;
+    }
+
+    // Distinct browser grants can share a label and verification timestamp.
+    private static boolean sameProfile(Profile current, Profile shown) {
+        return current.equals(shown) && current.identity().orElse(null) == shown.identity().orElse(null);
     }
 
     private void move(ResearchSession s, UUID owner, int target) throws IOException {

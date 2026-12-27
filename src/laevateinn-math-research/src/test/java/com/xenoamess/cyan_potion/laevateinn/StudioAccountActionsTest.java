@@ -142,6 +142,27 @@ final class StudioAccountActionsTest {
         assertFalse(StudioAccountActions.matches(roster.profiles(), 0, 0, shown));
     }
 
+    @Test void editorAndDragCannotFollowANewLoginWithTheSameVisibleDetails() throws Exception {
+        var roster = SyntheticAccounts.open(root);
+        var owner = roster.add("A");
+        roster.add("B");
+        roster.login(owner);
+        roster.select(owner);
+        var rows = roster.profiles();
+        assertTrue(StudioAccountActions.sameRows(roster.profiles(), rows));
+        var shown = rows.getFirst();
+        roster.login(owner);
+        // Keep the same millisecond timestamp to model a fresh grant with an identical profile.
+        var replacement = new Profile(owner, shown.alias(), roster.profiles().getFirst().identity(),
+                shown.lastVerifiedAt(), shown.selected(), shown.usageLimited());
+        assertEquals(shown, replacement);
+        assertNotSame(shown.identity().orElseThrow(), replacement.identity().orElseThrow());
+        var current = List.of(replacement, rows.getLast());
+        assertFalse(StudioAccountActions.matches(current, 0, 0, shown));
+        assertTrue(StudioAccountActions.matches(current, 1, 0, rows.getLast()));
+        assertFalse(StudioAccountActions.sameRows(current, rows));
+    }
+
     @Test void aChangedDropTargetCancelsEvenIfTheUuidOrderIsUnchanged() throws IOException {
         try (var s = open()) {
             s.advisor.addAccount("one");
