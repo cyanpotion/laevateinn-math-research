@@ -4,12 +4,12 @@
 
 按功能、步骤和凭据查阅[游戏接入现状清单](access-inventory.md)。
 
-**桌面开发版由游戏调度研究，按任务调用 Responses 或原版 Codex App Server 0.180.0。** 游戏可以在本机编译、复算、检查和保存稿件。Codex 没有通用 Shell 权限，不能直接操作论文目录。要委托一篇论文，请看[自动研究操作指南](automatic-research.md)。
+**首版各项推理默认使用原版 Codex App Server 0.180.0。** 玩家可在「研究设置 → 推理通道」主动选择 Responses 直连。游戏负责调度研究，在本机编译、复算、检查和保存稿件。Codex 没有通用 Shell 权限，不能直接操作论文目录。要委托一篇论文，请看[自动研究操作指南](automatic-research.md)。
 
 | 用同一项论文任务比较 | 自研执行层 | 修改 Codex 源码并发行 | 通过 App Server 嵌入原版 |
 | --- | --- | --- | --- |
 | 订阅 | 自行维护上下文和工具循环 | 分叉也要取得本应用授权 | 游戏负责登录，使用[官方配置](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) |
-| Shell 和文件 | 自建审批、进程隔离、取消与差异合并 | 可深入改动，长期跟进安全补丁 | 可接收审批事件。当前拒绝工具执行，由游戏核对并写入本篇 |
+| Shell 和文件 | 自建审批、进程隔离、取消与差异合并 | 可深入改动，长期跟进安全补丁 | 拒绝本机命令和文件改写，由游戏核对并写入本篇。公开网页检索单独控制 |
 | 插话与恢复 | 自建消息队列和恢复协议 | 自行维护改动后的存档兼容 | `turn/steer` 插话，`turn/interrupt` 中断。协议提供 `thread/resume`，桌面讨论尚未接入续作 |
 | 持续维护 | 定制灵活，工作量大 | 维护游戏、Rust 分支和沙箱 | 固定验收版本，升级后跑协议回归 |
 
@@ -21,29 +21,33 @@
 | --- | --- |
 | `68980375f` 初稿、`05d690e84` 首次接入 | 用玩家授予游戏的 ChatGPT 方案权限直接请求 Responses，支持流式回答和检索校验。玩家无需另配开发者密钥。 |
 | `f557dcd5f` 三种执行方案评估 | 计划让原版 App Server 在单篇隔离副本中运行实验和工具，复用审批、插话、中断和续作。这样可以减少自建工具循环和维护 Codex 分支的工作。首个本机探测已经关闭了工具和网页检索。 |
-| `5d38af300` 只读会话、`feb32cd73` 桌面接入 | 实际启用只读讨论和插话。需要检索或预览时未安装 Codex 的自动研究请求由游戏直接发送。 |
-| `9cf1a4be4` 按能力选路 | 自动研究共用获准的执行接口，普通聊天、抽题与手动入口仍分别接入。 |
+| `5d38af300` 只读会话、`feb32cd73` 桌面接入 | 接入只读讨论和插话。早期实现把检索任务交给游戏直连。 |
+| `9cf1a4be4` 按能力选路 | 自动研究共用获准的执行接口，普通聊天、抽题与手动入口分别接入。 |
+| 首版双通道设置 | 两条通道都能按请求要求公开检索。玩家选择通道，研究随论文固定。 |
 
-**首版取舍。** 直连能逐次核对公开检索结果和来源，代价是游戏要自己组织对话历史、处理流式回复和取消。原版 Codex 可以向进行中的协调会话插话，代价是额外维护程序安装、进程生命周期、协议兼容和独立的异常处理。当前 Git、排版与证明检查由游戏负责，重启或换号从本机记录续作。两条路径共用账号，不能据此推断有额外额度或性能收益。
+**两条通道的区别。** 直连时由游戏组织请求、接收流式回复并处理取消。原版 Codex 支持向进行中的论文讨论和协调会话插话，游戏还需管理安装、进程退出和协议兼容。两条通道都使用玩家在游戏里授权的账号，不能据此推断有额外额度或性能收益。
 
-**后续建议。** 让功能声明需要的检索证据、插话能力和上下文范围，账号选择、授权、取消、用量及失败处理共用一套规则。预览和执行按同一选择发送，失败后不自动改道。若考虑只留 Codex，先用原版程序核对同轮网页检索完成事件及来源，验证缺来源、旧轮次和断流均不能通过，再做真实订阅验收。只留直连则须明确处理实时插话能力的缺口。参见[接入任务清单](research-providers.md#多供应商接入任务清单)。
+**检索证据。** Codex 仅为要求检索的请求启用实时网页工具。游戏要收到同轮打开公开网页或页内查找的工具完成事件和原始成功状态，只有搜索词或结果列表不够。自动研究使用直连时，游戏核对检索完成状态及工具来源或引用注记。详见[怎样认定检索证据](research-providers.md#怎样认定检索证据)。两条通道都须另行核对来源原文和论文主张。
 
 ## 哪些请求使用 Codex
 
-[桌面调用逻辑](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)按[调度器发出的检索要求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)选择通道。两种通道都需要账号授权和联网推理。关闭 Codex 的网络搜索工具不影响游戏通过 Responses 发起公开检索。
+[推理通道设置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioExecutionPage.java)分为「和博士聊聊」「选题抽卡」「新论文」「测试方案连接」四项。可分开选，也可用「全部直连」或「全部 Codex」一次保存四项。两种通道都需要账号授权和联网推理。选择「直连」只改变谁发送模型请求，仍遵循[网络代理设置](#研究请求如何使用代理)。
+
+**已开题论文继续使用本篇固定的通道。** 点「写论文」时记录「新论文」的选择，队列按核准的通道开题。旧论文尚无记录时，首次确定通道会补记当时的选择。研究桌显示「本篇固定 · Codex」或「本篇固定 · Responses 直连」。[自动研究](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)按[调度器的要求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)控制每次检索，换步、交接账号或修改设置均不改变本篇通道。
 
 | 入口 | 模型请求 | 能否改变论文 |
 | --- | --- | --- |
-| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。默认带上同一临时对话中最近可用的问答，可切到「仅发本条」。不附论文，不调用工具 | 只在聊天页显示，不写稿、不改变研究指令 |
-| 问博士 | Responses，按预览发送本篇资料，只在第 1 步要求公开检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
-| Codex 讨论 | 每次确认新开一个只读 App Server 会话，不检索 | 可插话或取消，完整草稿可另行采纳，不计入自动轮次 |
-| 思维池抽题与补抽 | Responses，要求完成公开检索 | 游戏按规则审核并收卡，玩家选卡后才能开题 |
-| 自动研究第 1、2、3、6 步 | Responses，要求公开检索。第 5 步独立审稿、第 6 步独立盲核和补审也走此通道，每个独立请求单独计入预算 | 核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
-| 自动研究第 4、5、7 步的协调者 | 授权时发现游戏内已安装 Codex 就使用原版 App Server，否则用不带检索的 Responses | 同样由游戏验收。独立审稿人只能交报告 |
+| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | 按聊天设置，默认带上同一临时对话中最近可用的问答，可切到「仅发本条」。不附论文，不检索 | 只在聊天页显示，不写稿、不改变研究指令 |
+| 思维池抽题与补抽 | 按抽卡设置，要求完成公开检索 | 游戏按规则审核并收卡，玩家选卡后才能开题 |
+| 问博士 | 本篇通道，按预览发送资料，只在第 1 步要求公开检索，不可插话 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
+| 论文讨论 | 本篇通道，每次确认另开只读请求，不检索。仅 Codex 可插话 | 完整草稿可另行采纳，不计入自动轮次 |
+| 自动研究的协调者 | 本篇通道。第 1、2、3、6 步检索，第 4、5、7 步不检索 | 游戏核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
+| 独立复核 | 本篇通道。第 5 步独立审稿、第 6 步独立盲核和补审须检索，另开请求并单独计入预算 | 独立复核人只交报告，游戏再核对 |
+| 测试方案连接 | 按测试设置，测试页可手动切换「仅本次」的通道。确认后发送固定例题，不检索 | 不附论文，不改稿 |
 
 [安装 Codex](getting-started.md)后可在「研究设置 → 检查 Codex」做本地探测。已选定 Codex 的请求若主程序摘要、版本或配置核验失败，就停下核对。不会调用系统 PATH 中的其他版本，也不会把该请求自动改发到另一个通道。
 
-**普通聊天由游戏在内存中续接。** [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离草稿、可回看的问答和下轮可用的历史。开启连续追问时，[ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java)把最近可用的完整问答按原顺序逐条列为用户和助手消息，最后加上这次提问。普通聊天不会启动 Codex 进程，也不写入本机 `discussions/` 讨论目录。
+**普通聊天由游戏在内存中续接。** [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离草稿、可回看的问答和下轮可用的历史。开启连续追问时，游戏选取最近可用的完整问答和本次提问。直连由 [ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java) 按角色和先后顺序组织消息，Codex 由游戏新开独立会话，不读取玩家个人 Codex 的对话历史。
 
 - **读长回复。** 用滚轮或 `Page Up`、`Page Down` 翻看。向上翻时，[聊天页](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTranscript.java)保留阅读位置。滚回末尾或点右下角的向下箭头，页面继续跟随新文字。回复收齐后，点「复制」取得原文，保留公式标记和反斜线。
 - **停止回复。** 「收起」后仍会接收回复。「停止」会中断本机等待，已显示的片段只供回看。若输入框里已有下一问，先处理草稿再点「取回问题」。游戏不会自动重发。
@@ -55,7 +59,7 @@
 [研究设置 → 网络代理](desktop.md#网络代理)在本机玩家档案的 `network/proxy.tsv` 保存连接方式。首次默认跟随系统，也可选择直接连接或手动 HTTP 代理。[NetworkProxy](../src/main/java/com/xenoamess/cyan_potion/laevateinn/network/NetworkProxy.java)只向本次会话的客户端提供路由，不改写系统或全局 JVM 设置。手动地址只接受无凭据的主机和端口，通过 HTTP CONNECT 连接 HTTPS 服务。设置损坏会阻止这些外部请求，其他窗口已改动的设置不能被旧表单直接覆盖。
 
 - **游戏内授权与 Responses。** [Advisor](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)把同一个选择器交给账号管理和模型客户端。保存后从下一次请求生效。跟随系统时，Java 客户端若无法取得有效路由或首选是 SOCKS，就停止请求。系统浏览器自行决定如何联网。[登录回调](../src/main/java/com/xenoamess/cyan_potion/laevateinn/auth/LoopbackLogin.java)只监听本机 `127.0.0.1`，游戏的回环连接绕过代理。
-- **原版 Codex。** 新开的手动讨论和自动研究会话通过 [CodexNetwork](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexNetwork.java)固定启动时的路由。跟随系统时启用 `features.respect_system_proxy`，手动模式通过子进程的 `HTTPS_PROXY` 提供代理地址，`NO_PROXY` 排除回环地址。直连模式关闭系统代理并让所有目的地址绕过代理。[子进程配置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)不复制宿主的代理环境变量。切换路由不会给 Codex 新增检索、Shell 或文件权限。
+- **原版 Codex。** 新开的会话通过 [CodexNetwork](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexNetwork.java)固定启动时的路由。跟随系统时启用 `features.respect_system_proxy`，手动模式通过子进程的 `HTTPS_PROXY` 提供代理地址，`NO_PROXY` 排除回环地址。网络代理选择「直接连接」时，关闭系统代理并让所有目的地址绕过代理。[子进程配置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)不复制宿主的代理环境变量。切换代理不会给 Codex 新增检索、Shell 或文件权限。
 - **测试与权限。** [连接测试](../src/main/java/com/xenoamess/cyan_potion/laevateinn/network/NetworkCheck.java)只请求固定的两份公开资源，不跟随重定向，不附带令牌、Cookie 或客户端证书。结果不能验证账号、推理权限或 Codex 进程连通性。游戏 MCP 能用 `press` 打开 `network` 页面，[本机专用控件](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioNetworkTest.java)拒绝远程切换、编辑或发起测试。修改代理也不替代玩家对发送材料的授权。
 
 ## 自动研究如何写入论文
@@ -106,13 +110,15 @@
 
 ## 当前验证和启用条件
 
-当前只接受 [Codex CLI 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。[CodexAppServer.REQUIRED_VERSION](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 统一指定版本。按[协议](https://learn.chatgpt.com/docs/app-server)使用本机标准输入输出 JSONL，不开放监听端口。遵守[订阅工具限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
+当前只接受 [Codex CLI 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。[CodexAppServer.REQUIRED_VERSION](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 统一指定版本。按[协议](https://learn.chatgpt.com/docs/app-server)使用本机标准输入输出 JSONL，不开放监听端口。相关说明见[订阅工具限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 
 - **手动 Codex 讨论发送前**，桌面先检查同一注册账号和论文是否有待核对记录。玩家确认后，[核对游戏内程序路径与 SHA-256](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntime.java)，通过后才加锁、[重查并登记请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/dispatch/DiscussionLedger.java)。锁只保护记录更新。随后不带令牌运行 `--version`，再检查 `initialize` 返回的应用名、版本和 `config/read` 回读的配置。检查失败即停止。登记后未收齐结果的请求可能仍需人工核对。
-- **手动讨论中**，「插话」仅补充当前轮，送达不保证采纳。发送稿件或插话前会重新核对原登录和其他窗口记录的用量暂停状态。点「取消」会尝试中断当前轮并关闭本机进程。若插话还在等待确认，游戏直接关闭该进程，无法确认服务端是否已中断。取消或断线留下的片段只能预览。若重新打开讨论时提示上轮送达不明，按[桌面说明](desktop.md)填写 `已核对` 只会解除该讨论的阻塞，不影响自动研究的请求记录。
+- **使用 Codex 讨论时**，「插话」仅补充当前轮，送达不保证采纳。发送稿件或插话前会重新核对原登录和其他窗口记录的用量暂停状态。点「取消」会尝试中断当前轮并关闭本机进程。若插话还在等待确认，游戏直接关闭该进程，无法确认服务端是否已中断。取消或断线留下的片段只能预览。若重新打开讨论时提示上轮送达不明，按[桌面说明](desktop.md)填写 `已核对` 只会解除该讨论的阻塞，不影响自动研究的请求记录。
 - **采纳手动讨论的草稿。** 只有从最新可编辑笔记发起并收到完整回信，才能点「核对英文草稿」。玩家编辑确认时[复查稿件和研究记录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProposal.java)，通过后另存新版本，阶段不变。
 
-2026 年 12 月 27 日在 Windows x64 进行无账号验收。
+**本机核对范围。** [配置测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexSearchConfigTest.java)核对 `web_search` 与功能开关是否符合本次授权。需要检索时只接受 `live`，其余请求须为 `disabled`，均拒绝 `cached`。[检索协议测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebSearchProbeTest.java)给原版进程提供本机合成响应，用于检查公开页面事件能否成为证据。[目录隔离测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexHomeIsolationProbeTest.java)核对合成的个人配置、缓存、请求目录和进程退出。以上均不能证明真实订阅可用或检索覆盖完整。
+
+以下为 2026 年 12 月 27 日 Windows x64 无账号验证记录，其中的握手使用禁用检索的配置。
 
 - 从上述官方发行页下载 `codex-package-x86_64-pc-windows-msvc.tar.gz`，核对压缩包与解包后 `bin/codex.exe` 的 SHA-256，均与发行记录一致。主程序摘要为 `1ced3037c27ab68bd7e53e7ef5801293fea743ec7474b6318d2788c8d0bbf9a2`。验证使用隔离副本，未替换系统安装。
 - Java 适配器用独立的 `CODEX_HOME`、空工作目录和占位令牌完成 `initialize`、`initialized` 和 `config/read`。配置回读显示只读模式、Shell 和网络搜索等工具关闭、`shell_environment_policy.inherit=none`。真实工具及其后代进程能否接触令牌仍[待隔离验证](codex-isolation.md)。未登录真实账号，未发送推理请求。
@@ -122,6 +128,6 @@
 
 要复验[八路并发握手](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexParallelProbeTest.java)，运行本模块 JUnit 测试时同时传入 `-Dlaevateinn.codex.parallel=true` 和 `-Dlaevateinn.codex.executable=<已校验的原生程序绝对路径>`。缺少任一参数时跳过此项。测试要求八路调用时间重叠，采样到至少两个并发 Codex 进程，并检查独立目录及进程回收。本机记录的进程采样峰值为 8。采样也可能包括短暂运行的 `--version` 进程，不能据此推算并发推理数。
 
-**手动与自动 Codex 会话均关闭 Shell、MCP、插件和联网检索。** 本次 Windows 隔离实例的沙箱就绪检查返回 `notConfigured`。`read-only` 无法限定可读文件，`never` 仅关闭审批提问。开放工具前须按[隔离验收清单](codex-isolation.md)实测子进程与后代的凭据、文件和网络隔离，确认审批拒绝后无写入、日志无测试凭据、不同论文互不可见。
+**手动与自动 Codex 会话均关闭 Shell、MCP 和插件。** 启用服务端网页检索不会给本机沙箱新增命令执行或写入权限。上述 Windows 隔离实例的沙箱就绪检查返回 `notConfigured`。`read-only` 无法限定可读文件，`never` 仅关闭审批提问。开放本机工具前须按[隔离验收清单](codex-isolation.md)实测子进程与后代的凭据、文件和网络隔离，确认审批拒绝后无写入、日志无测试凭据、不同论文互不可见。
 
-自动研究做过本机分项测试，尚未用真实订阅走完七步联网流程。Linux 桌面和完整证明环境仍待实机验收。还须用隔离样稿和测试账号验证完整推理、断线恢复和令牌更新。并行写同名文件时取消甲篇应不影响乙篇，重启后不应重复执行。未通过隔离验收前保持工具关闭。
+两条通道的真实订阅七步联网流程仍须分别验收。Linux 桌面和完整证明环境仍待实机验收。还须用隔离样稿和测试账号验证完整推理、断线恢复和令牌更新。并行写同名文件时取消甲篇应不影响乙篇，重启后不应重复执行。未通过隔离验收前保持通用本机工具关闭。

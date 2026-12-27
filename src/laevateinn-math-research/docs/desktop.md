@@ -136,7 +136,9 @@ Codex 有时只报告请求受限。此时可先等待，再到「管理用量�
 
 ## 原版 Codex 讨论
 
-开发版把一轮讨论交给 [Codex App Server 0.180.0](agent-runtime.md)。在游戏模块目录用 Python 3.11 或更新版本运行 `py -3.13 -I -B tools/install_codex.py`，Linux 使用 `python3 -I -B tools/install_codex.py`。已有官方发行压缩包时可以追加 `--archive` 和本机路径。安装器只写入本游戏的 `runtime/codex/0.180.0`，核对官方压缩包和主程序，不覆盖既有目录。游戏不会从 PATH 调用其他版本，也不读取个人 Codex 登录。
+Windows 和 Linux 的[正式发行包](../packaging/README.md)均已包含 [Codex App Server 0.180.0](agent-runtime.md)，可直接从下方第一步开始。游戏只使用安装目录中经过校验的原版程序，不从 PATH 调用其他版本，也不读取个人 Codex 登录。
+
+源码版需要补装时，在游戏模块目录用 Python 3.11 或更新版本运行 `py -3 -I -B tools/install_codex.py`，Linux 使用 `python3 -I -B tools/install_codex.py`。已有官方压缩包时可追加 `--archive` 和本机路径来离线安装。安装器核对压缩包和主程序，写入本游戏的 `runtime/codex/0.180.0`，不覆盖既有版本目录。
 
 1. 在研究设置点「检查 Codex」。游戏核对可执行文件、版本、只读配置和握手。此操作不使用真实账号或请求推理。
 2. 登录并授权 ChatGPT 方案，选定模型。打开最新的可编辑研究笔记，点「Codex 讨论」。确认前可删除题目、指令或草稿中的任意内容。若出现[换号确认](#在游戏内核对授权)，请再核对接手账号。授权后将框内材料和本步所选规范发给模型。

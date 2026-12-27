@@ -1,22 +1,33 @@
 # 自动研究的提供商与执行路径
 
-**当前只接入 OpenAI。** Responses 和原版 Codex 是同一提供商的两条执行路径，使用本次授权的同一 ChatGPT 注册账号。游戏还不能选择第三方提供商、自填服务地址或导入第三方密钥。下文只说明自动研究，普通聊天、抽题和手动讨论各有自己的发送流程。
+**首版只接入 OpenAI，各项推理默认使用原版 Codex。** 玩家可在「研究设置 → 推理通道」为「新论文」主动选择「直连」，让游戏直接请求 Responses。两条通道都使用本次授权的 ChatGPT 注册账号。游戏还不能选择第三方提供商、自填服务地址或导入第三方密钥。
 
 查看[全游戏接入现状清单](access-inventory.md)，可对照手动入口、自动研究各步骤和登录令牌的去向。
 
 ## 当前调用链
 
-1. [单篇委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResearchSession.java)、[批量委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioQueue.java)和[交接研究](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioHandoff.java)为每篇论文创建 [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)。[StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java) 在预览前组装有序路径。预览显示路径、所选规范和各步模型与强度。确认后，委托绑定本次登录，本次执行只使用预览列明的路径。
-2. [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java) 为每次请求生成独立编号，标明是否检索、是否独立复核。通道核对授权、登录、模型、规范选择、目标和用量暂停状态，预留[本机预算](agent-runtime.md#本机预算和中断记录)，再交给 [ResearchRoutes](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchRoutes.java) 按顺序选择首条符合检索要求的路径。
+开题时，[Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java) 将通道写入本篇记录。队列中的新题使用本次预览确认的通道开题。旧论文缺少通道记录时，首次确定通道会按当时的「新论文」偏好补记，多个窗口以最先写入的选择为准。问博士、论文讨论和自动研究都遵循这份记录。之后调整偏好、切换账号或重新委托，都不会替换已开题论文的通道。
+
+1. [单篇委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResearchSession.java)、[批量委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioQueue.java)和[交接研究](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioHandoff.java)为每篇论文创建 [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)。[StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java) 只登记本篇通道。预览显示通道、所选规范和各步模型与强度。确认后，委托绑定本次登录。
+2. [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java) 为每次请求生成独立编号，标明是否检索、是否独立复核。通道核对授权、登录、模型、规范选择、目标和用量暂停状态，预留[本机预算](agent-runtime.md#本机预算和中断记录)，再由 [ResearchRoutes](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchRoutes.java) 检查所选通道能否满足检索要求。
 3. [ResearchProvider](../src/main/java/com/xenoamess/cyan_potion/laevateinn/provider/ResearchProvider.java) 将已授权的连接与单次请求分开。请求携带编号、消息、模型、推理强度和任务标记，不含登录凭据。`open` 只创建会话，`execute` 核对授权和剩余时间后发送一次，`close` 可重复调用并取消在途请求。
 4. 通道记录输入与输出用量，交回答复前再次核对授权。若授权已撤销，保留实际用量，丢弃答复。要求检索却未返回任何非空来源时，按已受理后中断处理。研究能否推进由[本机各步验收](workflow.md)决定。
 
 | 执行路径 | 何时使用 | 能力与限制 |
 | --- | --- | --- |
-| [原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java) `openai.codex` | 预览时已安装，且本次无需检索 | 每次启动独立只读会话。运行中的主会话可尝试即时接收插话（`LIVE_STEER`） |
-| [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) `openai.responses` | 需要公开检索，或预览时未安装 Codex | 支持 `WEB_SEARCH`。插话留到后续轮次读取 |
+| [原版 Codex](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java) `openai.codex` | 本篇固定为 Codex，须安装指定版本 | 独立只读会话。按请求启用 `WEB_SEARCH`。运行中的协调会话可尝试即时接收插话（`LIVE_STEER`） |
+| [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) `openai.responses` | 本篇固定为直连 | 游戏按请求启用 `WEB_SEARCH`。插话留到后续轮次读取 |
 
-例如，第 5 步需要盲核时，独立复核人先用 Responses 检索，主请求仍可用 Codex。两次请求各有会话和用量记录。独立复核人不接收插话。**路径选定后，启动或执行失败都不会自动改走另一条路径。**
+例如，第 5 步先由独立评审检索，再由协调者在禁用检索的请求中修稿。两次请求使用本篇同一通道，各有会话和用量记录。独立评审不接收插话。**缺少固定版 Codex、启动失败、检索证据不足或请求中断时都不会自动改道。**
+
+## 怎样认定检索证据
+
+自动研究要求检索时，协调者和独立复核人各自提交本次请求的证据，不能共用上轮的来源。
+
+- **原版 Codex。** [CodexWebEvidence](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java) 核对同一线程、同轮、同一调用编号的开始事件、工具完成事件和原始响应完成事件。原始状态须为 `completed`，两份完成记录须指向同一公开页面和同一种操作，即打开页面或页内查找。核对范围在本轮开始、最近一次已确认插话或重试之后，最终回答开始之前。单有搜索词、结果列表、界面显示完成或轮次末尾的快照都不足以证明打开了页面。
+- **Responses 直连。** [ResponsesClient](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) 的自动研究请求要求完成 `web_search_call` 中的 `search` 操作，还须从工具返回的 `action.sources` 或最终答复的 `url_citation` 注记中取得可用公开网址。只有正文中的链接不能通过。
+
+两条通道都在本机筛选公开页面地址，去除普通查询参数和片段，排除带凭据或签名等敏感信息的链接。地址比对本身不会访问网页，也不能证明来源支持文中的每项主张。引用仍须结合本版来源原文和具体位置核验。以上是接收条件，实际订阅服务能否提供完整证据须另行验收。
 
 ## 从 Paseo 借鉴什么
 
