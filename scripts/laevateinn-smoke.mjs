@@ -305,7 +305,7 @@ async function exercise(client, state, tag) {
   expect({ versions: 2, edition: 1 });
   await click('newer', { edition: 2, page: 1, pages });
   await capture('04-draft');
-  await rejectDesktopActions('codex', 'discuss', 'folder');
+  await rejectDesktopActions('codex', 'discuss', 'edit', 'compile_article', 'folder');
   await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await capture('04b-tools');
   await rejectDesktopActions('tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
@@ -382,6 +382,7 @@ async function exercise(client, state, tag) {
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
+  await rejectDesktopActions('proof_settings', 'copy_collection');
   await rejectDesktopActions('identity', 'login', 'usage', 'collection', 'releases', 'verify_codex', 'schedule', 'copy_collection');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });

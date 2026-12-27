@@ -1019,6 +1019,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             });
             case "folder" -> Desktop.getDesktop().open(notebook.store().open(paper.id()).directory().toFile());
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
+            case "proof_settings" -> {
+                if (researchInProgress()) throw new IllegalStateException();
+                StudioProofSettings.open(this, profile);
+            }
             case "copy_collection" -> StudioTransfer.request(this, home, profile);
             case "collection" -> edit("输入现有论文集合的绝对路径  ·  仅切换，不搬移文件",
                     collection.toString(), value -> switchCollection(Path.of(value.strip()), false));

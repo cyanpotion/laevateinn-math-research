@@ -1,0 +1,177 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+@ResourceLock(Resources.SYSTEM_PROPERTIES)
+class StudioProofSettingsTest {
+    private static final String BLANK = "WSL发行版=\n工具链根目录=";
+    private static final String INPUT = "WSL发行版=ProofOnly_21\n工具链根目录=/opt/isolated/lean-test";
+    private static final ProofEnvironment SAVED = new ProofEnvironment("ProofOnly_21", "/opt/isolated/lean-test");
+
+    @TempDir Path root;
+
+    private Path profile() {
+        return root.resolve("player");
+    }
+
+    private ResearchSession room() throws IOException {
+        return new ResearchSession(root.resolve("game"), profile(), true);
+    }
+
+    private void submit(ResearchSession room, String value) {
+        room.editor = (title, initial, accept) -> accept.accept(value);
+        StudioProofSettings.editWindows(room, profile());
+    }
+
+    @Test void cancellationAndConfirmationKeepTheLeanChoiceAndOnlyPersistTheExplicitPair() throws IOException {
+        try (var room = room()) {
+            var selection = room.lean;
+            room.editor = (title, form, accept) -> {
+                assertTrue(title.contains("仅保存在本机"));
+                assertTrue(form.contains(BLANK));
+                assertTrue(form.contains("不代表 Palomar 官方核验"));
+                assertTrue(form.contains("不启动 WSL"));
+            };
+            StudioProofSettings.editWindows(room, profile());
+            assertTrue(ProofEnvironment.load(profile()).isEmpty());
+
+            room.editor = (title, form, accept) -> accept.accept(form.replace(BLANK, INPUT).replace("\n", "\r\n"));
+            StudioProofSettings.editWindows(room, profile());
+            assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
+            assertTrue(room.message.contains("未运行核验"));
+            assertFalse(room.message.contains(SAVED.distribution()));
+            assertFalse(room.message.contains(SAVED.toolchainRoot()));
+            assertSame(selection, room.lean);
+
+            room.editor = (title, form, accept) -> {
+                assertTrue(form.contains(INPUT));
+                accept.accept(form.replace(INPUT, BLANK));
+            };
+            StudioProofSettings.editWindows(room, profile());
+            assertTrue(ProofEnvironment.load(profile()).isEmpty());
+            assertTrue(room.message.contains("清除"));
+            assertSame(selection, room.lean);
+            assertFalse(Files.exists(root.resolve("game/researches")));
+        }
+    }
+
+    @Test void missingFieldsExtraLinesAndCommandFragmentsLeaveSettingsIntact() throws IOException {
+        try (var room = room()) {
+            ProofEnvironment.save(profile(), Optional.empty(), Optional.of(SAVED));
+            for (String bad : List.of("", "WSL发行版=", "工具链根目录=\nWSL发行版=", INPUT + "\nWSL发行版=ignored",
+                    INPUT + "\nrun=private_marker", INPUT + "\r", INPUT + "\t", BLANK + "\t",
+                    BLANK + "/opt/lean", INPUT.substring(0, INPUT.indexOf("/opt")),
+                    INPUT.replace("ProofOnly_21", "--exec"), INPUT.replace("ProofOnly_21", "Private Marker"),
+                    INPUT.replace("ProofOnly_21", "private_marker;sh"), INPUT + "/bin", INPUT + "/lib",
+                    INPUT + "/..", INPUT + "\u200b", INPUT + "/$(private_marker)", INPUT + " ".repeat(4096),
+                    INPUT.replace("/opt", "C:\\private_marker"), INPUT.replace("/opt", "/mnt/c"))) {
+                submit(room, bad);
+                assertTrue(room.message.startsWith("未保存"), bad);
+                assertFalse(room.message.contains("private_marker"));
+                assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
+            }
+        }
+    }
+
+    @Test void staleDialogAndDamagedProfileCannotSilentlyOverwriteAnotherChoice() throws IOException {
+        try (var room = room()) {
+            var pending = new AtomicReference<Consumer<String>>();
+            room.editor = (title, form, accept) -> pending.set(accept);
+            StudioProofSettings.editWindows(room, profile());
+            ProofEnvironment.save(profile(), Optional.empty(), Optional.of(SAVED));
+            pending.get().accept(BLANK);
+            assertTrue(room.message.contains("重新打开"));
+            assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
+
+            Path file = profile().resolve("proof-machine/wsl.json");
+            Files.writeString(file, "private_marker");
+            room.editor = (title, form, accept) -> fail("Unexpected edit of damaged settings");
+            StudioProofSettings.editWindows(room, profile());
+            assertTrue(room.message.contains("未能安全读取"));
+            assertFalse(room.message.contains("private_marker"));
+            assertEquals("private_marker", Files.readString(file));
+        }
+    }
+
+    @Test void launchOverrideIsDisclosedButNeverCopiedIntoOrReplacedByTheForm() throws IOException {
+        String key = "laevateinn.proof.wsl";
+        String previous = System.setProperty(key, "TemporaryOverride_19");
+        try (var room = room()) {
+            room.editor = (title, form, accept) -> {
+                assertTrue(form.contains("启动参数优先"));
+                assertFalse(form.contains("TemporaryOverride_19"));
+                assertTrue(form.contains(BLANK));
+                accept.accept(INPUT);
+            };
+            StudioProofSettings.editWindows(room, profile());
+            assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
+            assertEquals("TemporaryOverride_19", System.getProperty(key));
+            assertTrue(room.message.contains("仍以启动参数为准"));
+        } finally {
+            if (previous == null) System.clearProperty(key);
+            else System.setProperty(key, previous);
+        }
+    }
+
+    @Test void aJobStartingDuringEditingBlocksBothTheButtonAndThePendingChange() throws IOException {
+        try (var room = room()) {
+            room.execute("press", JSON.createObjectNode().put("id", "settings"));
+            var pending = new AtomicReference<Consumer<String>>();
+            room.editor = (title, form, accept) -> pending.set(accept);
+            StudioProofSettings.editWindows(room, profile());
+            // Completion is queued until the next update. No process or external tool is needed.
+            room.async("核对中", () -> () -> {});
+            assertTrue(room.researchInProgress());
+            assertTrue(room.state().path("controls").valueStream()
+                    .noneMatch(c -> c.path("id").asText().equals("proof_settings")));
+            pending.get().accept(INPUT);
+            assertTrue(room.message.startsWith("未保存"));
+            assertTrue(ProofEnvironment.load(profile()).isEmpty());
+        }
+    }
+
+    @Test void settingsButtonIsLocalOnlyAndDoesNotLeakValuesThroughAutomation() throws IOException {
+        try (var room = room()) {
+            ProofEnvironment.save(profile(), Optional.empty(), Optional.of(SAVED));
+            room.execute("press", JSON.createObjectNode().put("id", "settings"));
+            var button = room.state().path("controls").valueStream()
+                    .filter(c -> c.path("id").asText().equals("proof_settings")).findFirst().orElseThrow();
+            assertTrue(button.path("nativeOnly").asBoolean());
+            var click = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+            var initial = new AtomicReference<String>();
+            room.editor = (title, form, accept) -> initial.set(form);
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("press", JSON.createObjectNode().put("id", "proof_settings")));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", click));
+            assertNull(initial.get());
+            assertTrue(room.input("ui_click", click).path("ok").asBoolean());
+            if (File.separatorChar == '\\') {
+                assertNotNull(initial.get());
+                assertTrue(initial.get().contains(INPUT));
+            } else if ("Linux".equals(System.getProperty("os.name"))) {
+                assertNull(initial.get());
+                assertTrue(room.report.contains("Elan"));
+                assertTrue(room.report.contains("不代表 Palomar 官方核验"));
+            }
+            assertFalse(room.state().toString().contains(SAVED.distribution()));
+            assertFalse(room.state().toString().contains(SAVED.toolchainRoot()));
+            assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
+        }
+    }
+}

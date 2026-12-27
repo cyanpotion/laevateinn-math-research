@@ -273,6 +273,7 @@ final class StudioCanvas {
         var ai = s.advisor;
         title("研究设置", 77, 159, 36, INK);
         if (ready && !s.researchInProgress()) {
+            button("proof_settings", "证明环境", 449, 120, 178, 45, false, true);
             button("copy_collection", "复制论文库", 643, 120, 178, 45, false, true);
         }
         text("01    /    本机档案", 80, 204, 19, HONEY);
