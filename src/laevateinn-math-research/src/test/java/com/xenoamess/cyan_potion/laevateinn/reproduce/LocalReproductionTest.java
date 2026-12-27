@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.reproduce;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -41,6 +43,69 @@ final class LocalReproductionTest {
 
     private static String start(Notebook book) throws IOException {
         return book.start(book.topics().add("Unpublished question", "How many edges?").id(), "stable").id();
+    }
+
+    private RuleSelection choosePrivate() throws IOException {
+        var root = Files.createDirectory(temp.resolve("synthetic-library"));
+        Files.writeString(root.resolve("rules.json"), """
+                {"format":1,"common":[],"optional":{"reproduction":["MEMORY.md","analysis/review_topics.py"]}}
+                """);
+        Files.writeString(root.resolve("MEMORY.md"), "Omitted line\nCompare synthetic evidence.");
+        Files.createDirectory(root.resolve("analysis"));
+        Files.writeString(root.resolve("analysis/review_topics.py"), "raise Exception('Synthetic script')");
+        var selection = new RuleSelection(HOME, temp.resolve("profile"));
+        selection.choosePrivate(root);
+        return selection;
+    }
+
+    @Test void selectingOrRevokingPrivateExcerptsInvalidatesTheLocalBuildConsent() throws Exception {
+        Notebook book = book();
+        String id = start(book);
+        book.saveDraft(id, TITLE, BODY);
+        var builtin = LocalReproduction.preview(book, id, 1, HOME);
+        var selection = choosePrivate();
+        var missing = assertThrows(LocalReproduction.Notice.class, () -> LocalReproduction.preview(book, id, 1, HOME));
+        assertFalse(missing.getMessage().contains("MEMORY.md"));
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        var target = temp.resolve("output.zip");
+        assertThrows(LocalReproduction.Notice.class, () -> LocalReproduction.export(book, id, HOME, builtin, target));
+        var approved = LocalReproduction.preview(book, id, 1, HOME);
+        selection.revoke("MEMORY.md");
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        assertThrows(LocalReproduction.Notice.class, () -> LocalReproduction.export(book, id, HOME, approved, target));
+        assertFalse(Files.exists(target));
+    }
+
+    @Test void portableRebuildUsesOnlyTheBundledPolicyAndNoPrivateSourceData() throws Exception {
+        assumeTrue(TexCompiler.available());
+        Notebook book = book();
+        String id = start(book);
+        book.saveDraft(id, TITLE, BODY);
+        var selection = choosePrivate();
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        var approved = LocalReproduction.preview(book, id, 1, HOME);
+        var local = book.rules().snapshot("reproduction", RuleLoader.Role.COORDINATOR);
+        var bundled = new RuleLoader(HOME.resolve("math_research_public"))
+                .snapshot("reproduction", RuleLoader.Role.COORDINATOR);
+        assertEquals(local.digest(), approved.selectedRulesSha256());
+        assertNotEquals(bundled.digest(), local.digest());
+        var target = temp.resolve("portable.zip");
+        String report = LocalReproduction.export(book, id, HOME, approved, target);
+        try (var zip = new ZipFile(target.toFile(), UTF_8)) {
+            var json = new JsonMapper().readTree(zip.getInputStream(zip.getEntry("manifest.json")));
+            assertEquals(bundled.digest(), json.path("rulesSha256").asText());
+            for (var entry : zip.stream().toList()) {
+                String content = new String(zip.getInputStream(entry).readAllBytes(), UTF_8);
+                for (String hidden : List.of("Omitted line", "Compare synthetic evidence.", "Synthetic script",
+                        "synthetic-library", "review_topics.py", local.digest(), approved.selectionRevision())) {
+                    assertFalse(content.contains(hidden) || report.contains(hidden));
+                }
+                for (String hash : local.hashes().values()) assertFalse(content.contains(hash));
+            }
+        }
+        selection.revoke("MEMORY.md");
+        assertTrue(LocalReproduction.verify(HOME, target, LocalReproduction.archiveDigest(target))
+                .contains("随附公共复现规范摘要一致"));
     }
 
     @Test void replaysTheSelectedArchivedBuildAfterRelocationWithoutAnOriginalWorkspace() throws Exception {

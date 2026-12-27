@@ -52,15 +52,26 @@ public final class LocalReproduction {
         private Notice(String message) { super(message); }
     }
 
-    /** The full manuscript is for the native consent editor only. */
+    /** The manuscript and selected policy are local. Only the bundled rulesSha256 belongs in a portable ZIP. */
     public record Preview(String id, int edition, String sourceSha256, String rulesSha256, boolean compiled,
-                          Notebook.Draft draft) {
+                          Notebook.Draft draft, String selectedRulesSha256, String selectionRevision) {
         @Override public String toString() { return "Preview[edition=" + edition + "]"; }
     }
 
     /** Re-read the selected, one-based archive before asking the player to authorize a build. */
     public static Preview preview(Notebook book, String id, int edition, Path home) throws IOException {
-        String rules = rules(home);
+        String rules = bundledRules(home);
+        var loader = book.rules();
+        String selection, selectedRules;
+        try {
+            selection = loader.selectionRevision();
+            var snapshot = loader.snapshot("reproduction", RuleLoader.Role.COORDINATOR);
+            selectedRules = snapshot.digest();
+            if (!selection.equals(loader.selectionRevision())
+                    || !snapshot.privateSource() && !rules.equals(selectedRules)) throw new IOException();
+        } catch (IOException | SecurityException invalid) {
+            throw new Notice("当前复现规范未就绪，请核对所选规范库与私人摘录核准。");
+        }
         var draft = book.draft(id, edition).orElseThrow(() -> new Notice("该版本缺少可重建的英文稿，请先保存正文。"));
         var source = clean(draft);
         boolean compiled = book.store().readBuildRecord(id, edition, 65536).isPresent();
@@ -70,14 +81,15 @@ public final class LocalReproduction {
         if (!compiled && ArticleSource.read(book.store().readVersion(id, edition)).isPresent()) {
             throw new Notice("已排版稿件缺少本版构建记录，不能按手录笔记重建。");
         }
-        return new Preview(id, edition, RebuiltZip.digest(source.getBytes(UTF_8)), rules, compiled, draft);
+        return new Preview(id, edition, RebuiltZip.digest(source.getBytes(UTF_8)), rules, compiled, draft,
+                selectedRules, selection);
     }
 
-    private static String rules(Path home) throws Notice {
+    private static String bundledRules(Path home) throws Notice {
         try {
             return new RuleLoader(home.resolve("math_research_public")).snapshot("reproduction",
                     RuleLoader.Role.COORDINATOR).digest();
-        } catch (IOException invalid) {
+        } catch (IOException | SecurityException invalid) {
             throw new Notice("复现规范不完整，请检查游戏随附的公共规范库。");
         }
     }
@@ -156,17 +168,17 @@ public final class LocalReproduction {
 
     /** Verify the exact package independently of the original player, collection or archive. */
     public static String verify(Path home, Path file, String approvedDigest) throws IOException, InterruptedException {
-        String policy = rules(home);
+        String policy = bundledRules(home);
         var pack = RebuiltZip.read(file, approvedDigest);
         var result = compile(pack.draft);
         byte[] replay = result.pdf();
         int count = compare(pack.pdf, replay);
-        if (!policy.equals(rules(home)) || !approvedDigest.equals(archiveDigest(file))) throw new IOException();
+        if (!policy.equals(bundledRules(home)) || !approvedDigest.equals(archiveDigest(file))) throw new IOException();
         return "第 " + pack.edition + " 版已从包内源码在新目录重编，" + count + " 页在 96 DPI 下渲染一致。\n"
                 + (java.util.Arrays.equals(pack.pdf, replay) ? "PDF 文件逐字节相同。" : "PDF 字节有差异，逐页图像相同。")
                 + "本次仅核对排版，未执行实验、形式化验证或引文审核。\n"
                 + "打包引擎  " + pack.engine + "\n本机  " + result.log().lines().findFirst().orElseThrow() + "\n"
-                + (policy.equals(pack.rules) ? "复现规范摘要一致。" : "当前公共规范与打包时不同。")
+                + (policy.equals(pack.rules) ? "随附公共复现规范摘要一致。" : "当前公共规范与打包时不同。")
                 + "摘要不能证明来源身份。\nZIP SHA-256\n" + approvedDigest;
     }
 

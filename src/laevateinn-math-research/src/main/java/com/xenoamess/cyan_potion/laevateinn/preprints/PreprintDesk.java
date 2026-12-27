@@ -270,7 +270,7 @@ public final class PreprintDesk {
                 + " 字节\nSHA-256 " + pdf.sha256() + "\n" + pdf.summary() + "\n" + note
                 + fields.summary() + "\n"
                 + ReleaseHistory.report(profile, id, edition, draft.hash, entry.account, entry.site) + "\n"
-                + research(notebook, id) + "\n" + rules(home)
+                + research(notebook, id) + "\n" + rules(home, profile)
                 + "\n公开前还需核对正文与图像、作者贡献及依据、全体作者授权、材料权利和目标期刊政策。"
                 + "\n本页不验证账号、许可适用性或发表资格。预印本不计入期刊录用。";
     }
@@ -300,14 +300,13 @@ public final class PreprintDesk {
         return "待核实";
     }
 
-    private static String rules(Path home) {
+    private static String rules(Path home, Path profile) {
         try {
-            Path root = home.toRealPath().resolve("math_research_public");
-            if (!root.equals(root.toRealPath())) throw new IOException();
-            var snapshot = new RuleLoader(root).snapshot("zenodo_preprint", RuleLoader.Role.COORDINATOR);
+            var snapshot = RuleLoader.selected(home, profile).snapshot("zenodo_preprint", RuleLoader.Role.COORDINATOR);
+            if (snapshot.privateSource()) return "本机预印本规范 · 已核准私人摘录";
             return "本机预印本规范 · 版本 " + snapshot.digest().substring(0, 12);
         } catch (IOException | SecurityException failure) {
-            return "预印本规范未就绪。请检查 math_research_public 中的发布清单与引用规则。";
+            return "预印本规范未就绪。请检查当前规范库的发布清单、引用规则与私人摘录核准。";
         }
     }
 

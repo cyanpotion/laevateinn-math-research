@@ -294,22 +294,27 @@ final class StudioZenodo {
             var run = book.run(id).orElseThrow(() -> new Notice(INCOMPLETE));
             if (run.pending() != null) throw new Notice("本篇还有未结请求，请先核对研究进度。");
             String revision = LessonBook.revision(book.store(), id);
-            var root = home.toRealPath().resolve("math_research_public");
-            if (!root.equals(root.toRealPath())) throw new Notice("请核对发布规范目录。");
-            var loader = new RuleLoader(root);
-            String release = loader.snapshot("zenodo_preprint", RuleLoader.Role.COORDINATOR).digest();
-            String rules = loader.snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+            var loader = RuleLoader.selected(home, profile);
+            String selection, release, rules;
+            try {
+                selection = loader.selectionRevision();
+                release = loader.snapshot("zenodo_preprint", RuleLoader.Role.COORDINATOR).digest();
+                rules = loader.snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+                if (!selection.equals(loader.selectionRevision())) throw new IOException();
+            } catch (IOException | SecurityException invalid) {
+                throw new Notice("请核对当前预印本和第 6 步规范及私人摘录核准。");
+            }
             var pass = reference(run, revision, pub.sha256(), rules);
             try {
                 archive.verify(book, id, pass);
             } catch (IOException stale) {
                 throw new Notice("第 6 步封存记录、构建或 PDF 无法回读，请核对本篇存档并重新核验。");
             }
-            return new Evidence(run, revision, release, pass.attempt().id());
+            return new Evidence(run, revision, release, pass.attempt().id(), selection);
         }
     }
 
-    private record Evidence(ResearchRun run, String revision, String rules, String audit) {
+    private record Evidence(ResearchRun run, String revision, String rules, String audit, String selectionRevision) {
         @Override public String toString() { return "Private release checks"; }
 
         String localChecks() {

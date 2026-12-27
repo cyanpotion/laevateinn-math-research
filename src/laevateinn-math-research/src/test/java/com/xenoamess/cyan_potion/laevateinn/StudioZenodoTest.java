@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -76,7 +77,7 @@ final class StudioZenodoTest {
             run = run.skip();
         }
         String revision = LessonBook.revision(book.store(), id);
-        String rules = new RuleLoader(HOME.resolve("math_research_public")).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+        String rules = RuleLoader.selected(HOME, home.resolve("player")).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
         var sent = run.dispatch(revision, rules);
         var receipts = StepReport.required(6).stream().map(check -> check == StepReport.Check.FINAL_FILES
                 ? new StepReport.Receipt(check, revision, "reference-files", "sha256:" + expectedPdf)
@@ -92,6 +93,48 @@ final class StudioZenodoTest {
         return preview.form().replace("本版原句=", "本版原句=" + STATEMENT)
                 .replace("本人核查过程=", "本人核查过程=private-check: A single pair of distinct vertices must be adjacent.")
                 + "授权公开到沙盒 " + sha.substring(0, 12);
+    }
+
+    @Test void releaseAndAuditBothRequireCurrentApprovalsBeforeSendingAnything() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            Path profile = home.resolve("player");
+            Path root = Files.createDirectory(home.resolve("synthetic-guides"));
+            Files.writeString(root.resolve("rules.json"), """
+                    {"format":1,"common":[],"optional":{"zenodo_preprint":["ZENODO_RELEASE_GUIDE.md"]},
+                     "steps":{"6":["REFERENCE_AUDIT_PROMPT.md","REFERENCE_AUDIT.md","REFERENCE_AUDIT_TEMPLATE.md"]},
+                     "sections":{"6":{"use":"Review","independent":"Read only"}}}
+                    """);
+            var choice = new RuleSelection(HOME, profile);
+            choice.choosePrivate(root);
+            String prompt = "REFERENCE_AUDIT_PROMPT.md";
+            Files.writeString(root.resolve(prompt), "Omitted\n## Review\nCheck all.\n## Read only\nRead all.");
+            choice.approve(choice.preview(prompt, "2-3,4-5"));
+            String guide = "ZENODO_RELEASE_GUIDE.md";
+            for (String file : List.of("REFERENCE_AUDIT.md", "REFERENCE_AUDIT_TEMPLATE.md", guide)) {
+                Files.writeString(root.resolve(file), "Omitted\nCompare synthetic evidence.");
+                if (!file.equals(guide)) choice.approve(choice.preview(file, "2"));
+            }
+            book.saveRun(id, pass(sha));
+            assertTrue(PreprintDesk.report(book, id, 1, HOME, profile).contains("预印本规范未就绪"));
+            assertFalse(assertThrows(IOException.class, selection::preview).getMessage().contains(guide));
+            choice.approve(choice.preview(guide, "2"));
+            String report = PreprintDesk.report(book, id, 1, HOME, profile);
+            assertTrue(report.contains("已核准私人摘录"), report);
+            var pending = selection.preview();
+            String digest = RuleLoader.selected(HOME, profile).snapshot("zenodo_preprint", RuleLoader.Role.COORDINATOR).digest();
+            for (String hidden : List.of("Compare synthetic evidence.", root.toString(), digest)) {
+                assertFalse(report.contains(hidden) || pending.form().contains(hidden));
+            }
+            choice.revoke(guide);
+            choice.approve(choice.preview(guide, "2"));
+            assertThrows(IOException.class, () -> pending.execute(confirm(pending)));
+            assertTrue(selection.preview().fresh());
+            choice.useBundled();
+            assertTrue(assertThrows(IOException.class, selection::preview).getMessage().contains("引用回执未覆盖"));
+            assertTrue(server.requests.isEmpty());
+        }
     }
 
     @Test void privatePreviewRequiresTheExactHumanConfirmationCurrentTokenAndMatchingAudit() throws Exception {
