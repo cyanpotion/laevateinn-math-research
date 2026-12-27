@@ -23,6 +23,17 @@ class LeanEnvironmentTest {
         Files.writeString(file, text);
     }
 
+    @Test void workspaceDependencyCheckIgnoresTheHostsUnrelatedInstallation() throws IOException {
+        LeanToolchains.lock(root, "4.10.0");
+        write("compiler/lean-toolchain", "4.11.0");
+        write("lean/.lake/packages/mathlib/lean-toolchain", "4.9.0");
+        var selected = LeanToolchains.local("4.10.0", root.resolve("compiler"));
+        assertThrows(IOException.class, this::inventory);
+        assertEquals(Optional.of("leanprover/lean4:v4.9.0"), LeanEnvironment.workspaceMathlib(root, selected));
+        assertThrows(IOException.class, () -> LeanEnvironment.workspaceMathlib(root, LeanToolchains.choose("4.11.0")));
+        assertEquals(Optional.of("leanprover/lean4:v4.10.0"), LeanToolchains.readLock(root));
+    }
+
     @Test void installationCannotClaimAContradictoryVersion() throws IOException {
         LeanToolchains.lock(root, "4.10.0");
         var elan = Files.createDirectories(root.resolve("leanprover--lean4---v4.10.0-rc1"));

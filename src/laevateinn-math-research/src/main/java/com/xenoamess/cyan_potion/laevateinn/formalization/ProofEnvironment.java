@@ -106,24 +106,44 @@ public record ProofEnvironment(String distribution, String toolchainRoot) {
         return select(profile, paper, System.getProperty(WSL), System.getProperty(TOOLS));
     }
 
+    /** The source of the effective configuration only. No distribution, tool or sandbox has been probed. */
+    public enum Status { UNSET, SAVED, OVERRIDE, PARTIAL_OVERRIDE, INVALID_OVERRIDE, UNREADABLE }
+
+    /** Read the same pair the verifier would use, without returning private values to the report. */
+    public static Status status(Path profile, Path paper) {
+        String name = System.getProperty(WSL);
+        String tools = System.getProperty(TOOLS);
+        boolean override = name != null || tools != null;
+        try {
+            if (selection(profile, paper, name, tools).isEmpty()) return Status.UNSET;
+            return override ? Status.OVERRIDE : Status.SAVED;
+        } catch (IOException unavailable) {
+            if (!override) return Status.UNREADABLE;
+            return name == null || tools == null ? Status.PARTIAL_OVERRIDE : Status.INVALID_OVERRIDE;
+        }
+    }
+
     static ProofEnvironment select(Path profile, Path paper, String name, String tools) throws IOException {
+        return selection(profile, paper, name, tools).orElseThrow(() -> new LocalProofVerifier.Diagnostic(UNSET));
+    }
+
+    private static Optional<ProofEnvironment> selection(Path profile, Path paper, String name, String tools)
+            throws IOException {
         if (name != null || tools != null) {
             if (name == null || tools == null) throw new LocalProofVerifier.Diagnostic(UNSET);
             try {
-                return new ProofEnvironment(name, tools);
+                return Optional.of(new ProofEnvironment(name, tools));
             } catch (IllegalArgumentException malformed) {
                 throw new LocalProofVerifier.Diagnostic(INVALID);
             }
         }
-        if (profile == null) throw new LocalProofVerifier.Diagnostic(UNSET);
-        Optional<ProofEnvironment> selected;
+        if (profile == null) return Optional.empty();
         try {
             Path root = paper.toRealPath();
             if (profile.startsWith(root) || root.startsWith(profile.resolve(CATEGORY))) throw new IOException();
-            selected = load(profile);
+            return load(profile);
         } catch (IOException | SecurityException unsafe) {
             throw new LocalProofVerifier.Diagnostic(INVALID);
         }
-        return selected.orElseThrow(() -> new LocalProofVerifier.Diagnostic(UNSET));
     }
 }

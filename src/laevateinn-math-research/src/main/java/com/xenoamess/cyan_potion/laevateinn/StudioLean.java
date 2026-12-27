@@ -4,17 +4,20 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains.Selection;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 
 /** Redacted, read-only snapshot of the current paper workspace. Never confers workflow credit. */
@@ -27,6 +30,10 @@ final class StudioLean {
     private StudioLean() { }
 
     static String report(Notebook notebook, String paperId, Selection preference) throws IOException {
+        return report(notebook, paperId, preference, null);
+    }
+
+    static String report(Notebook notebook, String paperId, Selection preference, Path profile) throws IOException {
         Path paper;
         int latest;
         try {
@@ -44,6 +51,7 @@ final class StudioLean {
             text.append(label(preference)).append("，手动指定。版本号仅表示选择，安装情况需另行确认。");
         }
         text.append("更改偏好不会改写本篇版本锁。");
+        if (File.separatorChar == '\\') wsl(text, ProofEnvironment.status(profile, paper));
         environment(text, paper, preference);
         draft(text, paper, latest);
         materials(text, paper);
@@ -53,6 +61,31 @@ final class StudioLean {
 
     private static String label(Selection choice) {
         return choice.version() + (choice.prerelease() ? "（预发布版）" : "");
+    }
+
+    private static void wsl(StringBuilder text, ProofEnvironment.Status status) {
+        text.append("\nWindows 本机重放  ·  专用 WSL 2。").append(switch (status) {
+            case UNSET -> "尚未配置。请在「研究设置 → 证明环境」填写发行版和工具链根目录。";
+            case SAVED -> "档案已保存发行版和工具链根目录。仅确认配置格式。";
+            case OVERRIDE -> "启动参数已成对指定，本次优先使用启动参数。仅确认配置格式。";
+            case PARTIAL_OVERRIDE -> "启动参数缺一项。请补齐或移除两项后重启，不会回退到档案设置。";
+            case INVALID_OVERRIDE -> "启动参数格式无效。请修正或移除两项后重启，不会回退到档案设置。";
+            case UNREADABLE -> "无法安全读取档案设置。请核对「研究设置 → 证明环境」及本机档案权限。";
+        });
+        text.append("\n比较隔离  ·  未启动 WSL，未探测发行版、Lean、Lake、leanexport、leanchecker 或 bubblewrap。")
+                .append("重放时使用发行版内与本篇锁一致的工具链。");
+    }
+
+    private static void mathlib(StringBuilder text, Selection locked, Optional<String> pin) {
+        text.append("\nMathlib  ·  ");
+        if (pin.isEmpty()) {
+            text.append("若本篇需要 Mathlib，请核对依赖中的版本锁。");
+        } else {
+            String required = LeanToolchains.choose(pin.get()).version();
+            if (required.equals(locked.version())) text.append("版本锁相同，依赖待核实。");
+            else text.append("版本冲突，要求 ").append(required)
+                    .append("。先保留本篇锁，在副本中选择兼容的 Mathlib 修订并重放。");
+        }
     }
 
     private static void environment(StringBuilder text, Path paper, Selection preference) {
@@ -72,7 +105,15 @@ final class StudioLean {
         }
         text.append("\n本篇已锁定  ·  ").append(label(locked)).append("。重放沿用本篇版本。");
         if (!preference.version().equals("stable") && !preference.version().equals(locked.version())) {
-            text.append("新论文偏好与本篇版本锁不同，本次仅盘点锁定版本的工具。");
+            text.append("新论文偏好与本篇版本锁不同，本篇沿用锁定版本。");
+        }
+        if (File.separatorChar == '\\') {
+            try {
+                mathlib(text, locked, LeanEnvironment.workspaceMathlib(paper, locked));
+            } catch (IOException | IllegalArgumentException unavailable) {
+                text.append("\n本篇依赖  ·  未能读取，请复核本篇版本锁及依赖清单。");
+            }
+            return;
         }
         Selection selected = preference.version().equals(locked.version()) ? preference : locked;
         String location = selected.localRoot().isEmpty() ? System.getenv("ELAN_HOME") : selected.localRoot();
@@ -91,12 +132,7 @@ final class StudioLean {
                 text.append("请补齐与本篇版本锁一致的 Lean 和 Lake，核对两者使用的编译器。");
             }
             if (env.leanExport().isEmpty()) text.append("比较前请补齐同版 leanexport。");
-            text.append("\nMathlib  ·  ");
-            if (env.mathlibToolchain().isEmpty()) text.append("若本篇需要 Mathlib，请核对依赖中的版本锁。");
-            else if (env.dependencyConflict()) {
-                text.append("版本冲突，要求 ").append(LeanToolchains.choose(env.mathlibToolchain().get()).version())
-                        .append("。先保留本篇锁，在副本中选择兼容的 Mathlib 修订并重放。");
-            } else text.append("版本锁相同，依赖待核实");
+            mathlib(text, locked, env.mathlibToolchain());
             text.append("\n比较隔离  ·  ").append(switch (env.sandbox()) {
                 case NATIVE_UNSUPPORTED -> "请配置本机 Linux 隔离环境并单独自检";
                 case BUBBLEWRAP_MISSING -> "缺少可用的 bubblewrap";

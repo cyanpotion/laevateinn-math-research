@@ -32,14 +32,25 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
         NATIVE_UNSUPPORTED, BUBBLEWRAP_MISSING, SELF_TEST_REQUIRED
     }
 
-    /** Inspect the selected installation without changing the paper's lock or calling Elan. */
-    public static LeanEnvironment inspect(Path paperRoot, LeanToolchains.Selection choice) throws IOException {
+    private static String requestedVersion(Path paperRoot, LeanToolchains.Selection choice) throws IOException {
         String version = LeanToolchains.resolve(choice, LeanToolchains.offline())
                 .orElseThrow(() -> new IllegalArgumentException("请先确定 Lean 版本"));
         var pin = LeanToolchains.readLock(paperRoot);
         if (pin.isPresent() && !version.equals(pin.get())) {
             throw new IOException("所选版本与论文锁定的 " + pin.get() + " 不一致");
         }
+        return version;
+    }
+
+    /** Inspect paper-local dependency metadata only. Windows host tools do not describe a WSL runtime. */
+    public static Optional<String> workspaceMathlib(Path paperRoot, LeanToolchains.Selection choice) throws IOException {
+        String version = requestedVersion(paperRoot, choice);
+        return dependencies(paperRoot.toAbsolutePath().normalize().resolve("lean"), version).mathlib();
+    }
+
+    /** Inspect the selected installation without changing the paper's lock or calling Elan. */
+    public static LeanEnvironment inspect(Path paperRoot, LeanToolchains.Selection choice) throws IOException {
+        String version = requestedVersion(paperRoot, choice);
         Optional<Path> root = choice.localRoot().isEmpty()
                 ? LeanToolchains.installed().stream()
                     .filter(entry -> choice.version().equals(entry.version()))

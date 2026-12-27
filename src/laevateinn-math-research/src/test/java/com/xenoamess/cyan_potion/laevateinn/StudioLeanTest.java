@@ -1,15 +1,22 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.leandesk.LeanDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -33,7 +40,12 @@ final class StudioLeanTest {
     }
 
     private String inspect(LeanToolchains.Selection preference) throws IOException {
-        String text = StudioLean.report(notebook, "test", preference);
+        return inspect(preference, null);
+    }
+
+    private String inspect(LeanToolchains.Selection preference, Path profile) throws IOException {
+        String text = profile == null ? StudioLean.report(notebook, "test", preference)
+                : StudioLean.report(notebook, "test", preference, profile);
         for (String secret : new String[]{"PRIVATE", "/", "\\", "通过", home.toString()}) {
             assertFalse(text.contains(secret), text);
         }
@@ -41,6 +53,51 @@ final class StudioLeanTest {
         assertTrue(text.contains("Palomar 本机 Comparator 未执行"));
         assertTrue(text.contains("官方核验未执行"));
         return text;
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void windowsReportUsesEffectiveProfileOrLaunchPairWithoutProbingOrPrintingEither() throws IOException {
+        String name = "laevateinn.proof.wsl";
+        String tools = "laevateinn.proof.toolchain";
+        String oldName = System.clearProperty(name);
+        String oldTools = System.clearProperty(tools);
+        Path profile = home.resolve("profile");
+        var preference = LeanToolchains.latest();
+        try {
+            var missing = inspect(preference, profile);
+            assertTrue(missing.contains("尚未配置"));
+            assertTrue(missing.contains("研究设置 → 证明环境"));
+            assertFalse(Files.exists(profile.resolve("proof-machine")));
+            var pair = new ProofEnvironment("PRIVATE-WSL", "/opt/PRIVATE-tools");
+            ProofEnvironment.save(profile, Optional.empty(), Optional.of(pair));
+            var unlocked = inspect(preference, profile);
+            assertTrue(unlocked.contains("档案已保存") && unlocked.contains("固定 Lean"));
+            write("lean/lean-toolchain", "4.10.0");
+            var saved = inspect(preference, profile);
+            assertTrue(saved.contains("档案已保存") && saved.contains("仅确认配置格式"));
+            assertTrue(saved.contains("未启动 WSL") && saved.contains("未探测发行版"));
+            assertFalse(saved.contains("补齐与本篇版本锁一致的 Lean 和 Lake"));
+            assertFalse(saved.contains("本机工具  ·  Lean"));
+            System.setProperty(name, "PRIVATE-Launch");
+            assertTrue(inspect(preference, profile).contains("启动参数缺一项"));
+            System.setProperty(tools, "PRIVATE-invalid");
+            var invalid = inspect(preference, profile);
+            assertTrue(invalid.contains("启动参数格式无效") && invalid.contains("不会回退"));
+            assertFalse(invalid.contains("档案已保存"));
+            System.setProperty(tools, "/opt/PRIVATE-launch");
+            assertTrue(inspect(preference, profile).contains("优先使用启动参数"));
+            assertEquals(Optional.of(pair), ProofEnvironment.load(profile));
+            System.clearProperty(name);
+            System.clearProperty(tools);
+            Files.writeString(profile.resolve("proof-machine/wsl.json"), "PRIVATE data");
+            assertTrue(inspect(preference, profile).contains("无法安全读取档案设置"));
+            assertEquals("4.10.0", Files.readString(paper.resolve("lean/lean-toolchain")));
+        } finally {
+            if (oldName == null) System.clearProperty(name);
+            else System.setProperty(name, oldName);
+            if (oldTools == null) System.clearProperty(tools);
+            else System.setProperty(tools, oldTools);
+        }
     }
 
     @Test void noGlobalChoiceWritesOrSubstitutesForAMissingLock() throws IOException {
@@ -82,7 +139,12 @@ final class StudioLeanTest {
         Files.createDirectories(home.resolve("PRIVATE-manual"));
         Files.writeString(home.resolve("PRIVATE-manual/lean-toolchain"), "4.17.0");
         String mismatch = inspect(manual);
-        assertTrue(mismatch.contains("未能读取"));
+        if (File.separatorChar == '\\') {
+            assertTrue(mismatch.contains("未启动 WSL"));
+            assertFalse(mismatch.contains("本机工具  ·  Lean"));
+        } else {
+            assertTrue(mismatch.contains("未能读取"));
+        }
         assertFalse(mismatch.contains("已发现"));
         assertFalse(mismatch.contains("工具可用"));
     }
@@ -105,7 +167,7 @@ final class StudioLeanTest {
         assertTrue(report.contains("版本冲突，要求 v4.9.2"));
         assertTrue(report.contains("比较隔离"));
         assertTrue(report.contains("保留本篇锁"));
-        assertTrue(report.contains("补齐与本篇版本锁一致的 Lean 和 Lake"));
+        assertEquals(File.separatorChar != '\\', report.contains("补齐与本篇版本锁一致的 Lean 和 Lake"));
         assertTrue(report.contains("清单为空"));
         assertTrue(report.contains("已登记 2 项"));
         assertTrue(report.contains("目标名与清单一致"));
