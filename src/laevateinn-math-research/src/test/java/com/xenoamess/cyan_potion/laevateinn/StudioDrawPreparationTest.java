@@ -72,6 +72,28 @@ class StudioDrawPreparationTest {
         }
     }
 
+    @Test void aRunningPaperKeepsItsLoginButCannotLendItToANewDraw() throws Exception {
+        var profile = home.resolve("player");
+        try (var room = open(profile)) {
+            var owner = room.advisor.addAccount("原账号");
+            var other = room.advisor.addAccount("新首选");
+            room.advisor.login(owner);
+            room.advisor.login(other);
+            room.advisor.selectAccount(owner);
+            try (var paper = new StudioChannel(room, "trees", profile, 70, 1)) {
+                room.advisor.moveAccount(other, 0);
+                assertTrue(paper.valid());
+                var blocked = assertThrows(IOException.class, () -> StudioDraw.prepare(room, profile, 10, "图论", 1));
+                assertTrue(blocked.getMessage().contains("首选"), blocked::getMessage);
+                assertEquals(owner, room.advisor.selectedAccount().orElseThrow());
+                assertTrue(paper.valid());
+            }
+            room.advisor.enableAccount(other, false);
+            assertTrue(StudioDraw.prepare(room, profile, 10, "图论", 1).preview().contains("图论"));
+            assertEquals(List.of("/v1/models"), requests);
+        }
+    }
+
     @Test void previewPinsTheSelectedWeightsAndLimitButAPauseStillStopsTheDraw() throws Exception {
         var profile = home.resolve("player");
         try (var room = open(profile)) {

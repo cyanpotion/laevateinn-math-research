@@ -1957,7 +1957,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void confirmDraw(int n, String focus) throws IOException {
         int attempts = schedule.attempts();
-        var draw = StudioDraw.prepare(this, profile, n, focus, attempts);
+        StudioDraw draw;
+        try {
+            draw = StudioDraw.prepare(this, profile, n, focus, attempts);
+        } catch (StudioConsent.Unavailable blocked) {
+            message = blocked.getMessage();
+            return;
+        }
         consent.request(this, "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与所选规范并检索", draw.preview(),
                 approved -> {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();

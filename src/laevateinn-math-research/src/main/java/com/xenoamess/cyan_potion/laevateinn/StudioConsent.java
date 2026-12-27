@@ -39,7 +39,8 @@ final class StudioConsent {
         String key = scopeKey(s.screen, scope);
         String title = "topics".equals(key) ? "选题方向、各领域目标数 · " + dialogTitle
                 : s.run == null ? dialogTitle : "第 " + s.run.step() + " 步 · " + dialogTitle;
-        request(s.advisor::profiles, s::edit, text -> s.message = text, key, title, payload, onApproved);
+        request(() -> StudioAccounts.approvalBlock(s.advisor, false).isEmpty() ? s.advisor.profiles() : List.of(),
+                s::edit, text -> s.message = text, key, title, payload, onApproved);
     }
 
     // "topics" is a valid PaperStore ID. A colon cannot occur in any real paper ID.
@@ -64,11 +65,8 @@ final class StudioConsent {
         if (batch.stream().anyMatch(id -> !paperId(id)) || batch.stream().distinct().count() != batch.size()) {
             throw new IOException("批量委托的论文编号无效或重复。");
         }
-        Profile selected = current(accounts);
-        if (selected == null) {
-            status.accept("新任务需要已启用、已授权且未暂停的 ChatGPT 账号。请在账号管理中核对。");
-            return;
-        }
+        Profile selected = previewAccount(accounts.get(), status);
+        if (selected == null) return;
         String owner = selected.id().toString();
         if (!compatible(read(), batch, owner, status)) return;
         String title = "仅本次 · 批量自动研究 " + batch.size() + " 篇 · 账号「" + selected.alias() + "」";
@@ -120,7 +118,7 @@ final class StudioConsent {
     }
 
     private static boolean sameLogin(Supplier<List<Profile>> accounts, Profile expected, Consumer<String> status) {
-        Profile active = current(accounts);
+        Profile active = current(accounts.get());
         // A meter update can arrive during the dialog without changing the approved login.
         if (active != null && StudioAccountActions.sameProfile(active, expected)) return true;
         status.accept("当前账号或授权状态已变化，请重新预览。未发送。");
@@ -131,11 +129,8 @@ final class StudioConsent {
                  String dialogTitle, String payload, ResearchSession.Edit onApproved) throws IOException {
         long preview = ticket.incrementAndGet();
         if (scope == null || !SCOPE.matcher(scope).matches()) throw new IOException("发送范围无效。");
-        Profile selected = current(accounts);
-        if (selected == null) {
-            status.accept("新任务需要已启用、已授权且未暂停的 ChatGPT 账号。请在账号管理中核对。");
-            return;
-        }
+        Profile selected = previewAccount(accounts.get(), status);
+        if (selected == null) return;
         UUID owner = selected.id();
         String alias = selected.alias();
         String previous = read().path(scope).textValue();
@@ -175,14 +170,37 @@ final class StudioConsent {
         });
     }
 
-    private static Profile current(Supplier<List<Profile>> accounts) {
-        Profile active = null;
-        for (Profile profile : accounts.get()) {
-            if (!profile.selected()) continue;
-            if (active != null || !profile.availableForNewTask()) return null;
-            active = profile;
+    // Running work may pin a different registration until the next idle tick. Never switch it here.
+    private static Profile current(List<Profile> accounts) {
+        int first = StudioAccounts.chatPosition(accounts);
+        if (first == 0 || accounts.stream().filter(Profile::selected).count() != 1) return null;
+        Profile preferred = accounts.get(first - 1);
+        return preferred.selected() ? preferred : null;
+    }
+
+    static final class Unavailable extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        Unavailable(String message) { super(message); }
+    }
+
+    static Profile previewAccount(List<Profile> accounts) throws Unavailable {
+        Profile selected = current(accounts);
+        if (selected == null) {
+            throw new Unavailable(StudioAccounts.chatPosition(accounts) == 0
+                    ? "新任务需要已启用、已授权且未暂停的 ChatGPT 账号。请在账号管理中核对。"
+                    : "尚未切到新任务首选账号。请等当前任务结束或暂停后重新预览。");
         }
-        return active;
+        return selected;
+    }
+
+    private static Profile previewAccount(List<Profile> accounts, Consumer<String> status) {
+        try {
+            return previewAccount(accounts);
+        } catch (Unavailable blocked) {
+            status.accept(blocked.getMessage());
+            return null;
+        }
     }
 
     private ObjectNode read() throws IOException {

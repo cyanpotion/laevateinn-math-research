@@ -74,6 +74,41 @@ final class StudioConsentTest {
         assertFalse(Files.exists(index()));
     }
 
+    @Test void aPinnedLoginCannotPreviewNewWorkAfterAnotherAccountMovesAhead() throws IOException {
+        var consent = new StudioConsent(profile);
+        var preferred = new Profile(B.id(), B.alias(), B.identity(), Optional.empty(), false, false);
+        var rows = List.of(preferred, A);
+        StudioConsent.Dialog blocked = (title, text, accepted) -> fail("Preview used the previous login");
+        consent.request(() -> rows, blocked, message -> status = message, PAPER, "讨论", PAYLOAD, sent::add);
+        assertTrue(status.contains("首选"), status);
+        consent.requestBatch(() -> rows, blocked, message -> status = message,
+                List.of(UUID.randomUUID().toString()), PAYLOAD, sent::add);
+        assertTrue(status.contains("首选"), status);
+        assertTrue(sent.isEmpty());
+        assertFalse(Files.exists(index()));
+    }
+
+    @Test void changingPriorityWithoutChangingSelectionInvalidatesEveryOpenPreview() throws IOException {
+        var consent = new StudioConsent(profile);
+        var other = new Profile(B.id(), B.alias(), B.identity(), Optional.empty(), false, false);
+        var rows = new ArrayList<>(List.of(A, other));
+        StudioConsent.Dialog editor = (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted));
+        for (String scope : List.of(PAPER, "topics")) {
+            consent.request(() -> rows, editor, message -> status = message, scope, "核对", PAYLOAD, sent::add);
+            rows.addFirst(rows.removeLast());
+            dialogs.getLast().confirm();
+            assertTrue(sent.isEmpty());
+            assertTrue(status.contains("重新预览"), status);
+            rows.addFirst(rows.removeLast());
+        }
+        consent.requestBatch(() -> rows, editor, message -> status = message,
+                List.of(UUID.randomUUID().toString()), PAYLOAD, sent::add);
+        rows.addFirst(rows.removeLast());
+        dialogs.getLast().confirm();
+        assertTrue(sent.isEmpty());
+        assertFalse(Files.exists(index()));
+    }
+
     @Test void firstApprovalStoresOnlyTheScopeAndRegistrationAndNeverSkipsPreview() throws Exception {
         var dialog = preview(new StudioConsent(profile), PAPER);
         assertEquals(PAYLOAD, dialog.text());

@@ -25,12 +25,10 @@ final class StudioDraw {
         Advisor advisor = room.advisor;
         Path collection = room.collection;
         if (advisor.refreshUsagePause()) throw new IOException(advisor.usageHint());
+        Profile selected = StudioConsent.previewAccount(advisor.profiles());
         var models = room.models.snapshot(room, "", 0);
         var choice = models.choice(0);
-        Profile selected = advisor.profiles().stream().filter(Profile::selected).filter(Profile::availableForNewTask).findFirst()
-                .orElseThrow(() -> new IOException("请先在账号管理中启用已授权的账号。"));
-        var identity = selected.identity().filter(account -> account.planEnabled() && !selected.usageLimited())
-                .orElseThrow(() -> new IOException("请先核对账号授权和用量。"));
+        var identity = selected.identity().orElseThrow();
         var owner = selected.id();
         var weights = new TopicPreferences(profile).weights();
         return new StudioDraw(new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
