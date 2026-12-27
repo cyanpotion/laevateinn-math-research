@@ -11,9 +11,11 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -200,10 +202,24 @@ final class StudioModels {
         var current = settings(s, id);
         var catalog = s.advisor.listModels();
         if (catalog.isEmpty()) throw new IOException("请先在研究设置刷新当前账号的模型目录。");
-        return new Form(current, catalog, new Choice(s.advisor.model(), s.advisor.effort()));
+        var preference = new Choice(s.advisor.model(), s.advisor.effort());
+        // A visible slug can lose just one effort. Check the same local rules used at dispatch.
+        var unavailable = new HashSet<>(current.global().values());
+        unavailable.addAll(current.local().values());
+        unavailable.add(preference);
+        unavailable.add(LATEST);
+        unavailable.removeIf(choice -> {
+            try {
+                s.advisor.resolveChoice(choice);
+                return true;
+            } catch (Advisor.Notice invalid) {
+                return false;
+            }
+        });
+        return new Form(current, catalog, preference, Set.copyOf(unavailable));
     }
 
-    private record Form(Settings settings, List<Model> catalog, Choice preference) {
+    private record Form(Settings settings, List<Model> catalog, Choice preference, Set<Choice> unavailable) {
         int first() { return settings.key().id().isEmpty() ? 0 : 1; }
 
         String template() {
@@ -219,9 +235,11 @@ final class StudioModels {
 
         private String label(Choice choice) {
             if (choice == null) return "继承";
-            if (choice.equals(LATEST)) return "最新";
+            if (choice.equals(LATEST)) return unavailable.contains(choice) ? "最新不可用，请重选" : "最新";
             for (int i = 0; i < catalog.size(); i++) {
-                if (catalog.get(i).slug().equals(choice.slug())) return (i + 1) + " " + safe(choice.effort());
+                if (catalog.get(i).slug().equals(choice.slug())) {
+                    return (i + 1) + " " + safe(choice.effort()) + (unavailable.contains(choice) ? " 不可用，请重选" : "");
+                }
             }
             return "已下架，请重选";
         }
@@ -229,9 +247,11 @@ final class StudioModels {
         private String guide() {
             String example = levels(catalog.getFirst()).getFirst();
             var text = new StringBuilder("\n# 只改等号右侧。填「继承」「最新」或编号和强度，例如 1 ")
-                    .append(safe(example)).append("。\n# 最新跟随最新 Astra，固定用 xhigh。仅本次游戏有效。\n")
-                    .append("# 账号默认偏好  ").append(safe(preference.slug())).append(" · ")
-                    .append(safe(preference.effort())).append('\n');
+                    .append(safe(example)).append("。\n# 最新跟随最新 Astra，固定用 xhigh。仅本次游戏有效。\n");
+            if (unavailable.contains(LATEST)) text.append("# 当前不能使用「最新」，请手动选择可用的模型和强度。\n");
+            text.append("# 账号默认偏好  ").append(safe(preference.slug())).append(" · ")
+                    .append(safe(preference.effort())).append(unavailable.contains(preference) ? "（当前不可用）" : "")
+                    .append('\n');
             if (first() == 1) {
                 text.append("# 继承当前账号的分步设置，未设的步骤使用账号默认偏好。\n");
                 for (int step = 1; step < STEPS.size(); step++) {

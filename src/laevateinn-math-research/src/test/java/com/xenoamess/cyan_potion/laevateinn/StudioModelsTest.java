@@ -212,6 +212,53 @@ final class StudioModelsTest {
         assertTrue(reopened.contains("1 开题=3 xhigh"));
     }
 
+    @Test void withdrawnXhighRequiresManualReselectionWithoutDowngradingLatest() throws Exception {
+        room.advisor.select("alternate", "low");
+        press("settings");
+        var initial = prompt("step_models");
+        initial.accept().accept(initial.text().replace("0 选题=继承", "0 选题=最新")
+                .replace("1 开题=继承", "1 开题=2 xhigh"));
+        var draw = room.models.snapshot(room, "", 0);
+        var paper = room.models.snapshot(room, "paper", 1);
+        catalog = CATALOG.replace("\"xhigh\",\"medium\"", "\"medium\"").replace("[{", """
+                [{"slug":"gpt-5-astra","display_name":"Old","visibility":"list",
+                  "supported_reasoning_levels":["xhigh"]},{
+                """);
+        room.advisor.refreshModels();
+        assertFalse(draw.valid(room));
+        assertFalse(paper.valid(room));
+        assertThrows(IOException.class, () -> room.models.resolve(room, "", 0));
+        assertThrows(IOException.class, () -> room.models.resolve(room, "paper", 1));
+        var reopened = prompt("step_models");
+        assertTrue(reopened.text().contains("0 选题=最新不可用，请重选"));
+        assertTrue(reopened.text().contains("1 开题=3 xhigh 不可用，请重选"));
+        reopened.accept().accept(reopened.text().replace("最新不可用，请重选", "继承")
+                .replace("3 xhigh 不可用，请重选", "3 medium"));
+        assertEquals(LOW, room.models.resolve(room, "", 0));
+        assertEquals(new Choice(ASTRA.slug(), "medium"), room.models.resolve(room, "paper", 1));
+        assertEquals(LOW, room.advisor.resolveChoice(null));
+        assertEquals(2, calls.get());
+    }
+
+    @Test void unknownLevelsAllowXhighAgainAfterAnExplicitRestrictionIsLifted() throws Exception {
+        press("settings");
+        prompt("step_models").replace("0 选题=继承", "0 选题=最新");
+        catalog = CATALOG.replace("\"xhigh\",\"medium\"", "\"medium\"");
+        room.advisor.refreshModels();
+        var blocked = prompt("step_models").text();
+        assertTrue(blocked.contains("当前不能使用「最新」"));
+        assertTrue(blocked.contains("最新 Astra · xhigh（当前不可用）"));
+        assertThrows(IOException.class, () -> room.models.resolve(room, "", 0));
+        catalog = CATALOG.replace("[\"xhigh\",\"medium\"]", "[]");
+        room.advisor.refreshModels();
+        var restored = prompt("step_models").text();
+        assertFalse(restored.contains("不可用"));
+        assertTrue(restored.contains("0 选题=最新\n"));
+        assertEquals(ASTRA, room.models.resolve(room, "", 0));
+        assertEquals(ASTRA, room.advisor.resolveChoice(null));
+        assertEquals(3, calls.get());
+    }
+
     @Test void changingRegistrationsOrReloggingCannotReuseTheActiveAuthorization() throws Exception {
         press("settings");
         prompt("step_models").replace("1 开题=继承", "1 开题=1 low");
