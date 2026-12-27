@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -64,7 +66,16 @@ class TopicPreferencesTest {
         assertTrue(loaded.template().contains("代数组合  约 33.3%"));
     }
 
-    @Test void disabledFieldCannotReturnAsAnInvisibleAliasOrFillShortfalls() throws IOException {
+    @Test void tenAdmitsPositiveWeightsRoundedToZeroAndRejectsDisabledAliases() throws IOException {
+        checkFieldEligibility(10, 0);
+    }
+
+    @ParameterizedTest @ValueSource(ints = {30, 100})
+    void largerRequestsKeepAllQualifiedCardsFromEnabledFields(int count) throws IOException {
+        checkFieldEligibility(count, count == 100 ? 1 : 0);
+    }
+
+    private void checkFieldEligibility(int count, int algebraSuggestion) throws IOException {
         var editor = new TopicPreferences(profile);
         String plan = "图论=0\nGraph Theory=0\n代数=1\n几何=99";
         editor.save(plan);
@@ -84,13 +95,14 @@ class TopicPreferencesTest {
                     .putArray("points");
             for (int i = 0; i < 8; i++) points.add(4);
         }
-        for (int count : List.of(10, 30, 100)) {
-            var batch = pool.accept(count, "", List.of(), snapshot, response.toString());
-            assertEquals(count == 100 ? List.of("代数") : List.of(),
-                    batch.cards().stream().map(TopicPool.Card::field).toList());
-            assertEquals(Map.of("图论", 0, "Graph Theory", 0, "代数", 0, "几何", count == 100 ? 99 : count),
-                    batch.remaining());
-        }
+        var batch = pool.accept(count, "", List.of(), snapshot, response.toString());
+        assertEquals(algebraSuggestion, batch.targets().get("代数"));
+        assertEquals(List.of("代数", "代数"), batch.cards().stream().map(TopicPool.Card::field).toList());
+        assertEquals(List.of("T1 主领域已禁用"), batch.issues());
+        assertEquals(count - 2, batch.deficit());
+        assertEquals(Map.of("图论", 0, "Graph Theory", 0, "代数", 0, "几何", count - algebraSuggestion),
+                batch.remaining());
+        assertEquals(batch, new TopicPool(profile, Path.of("math_research_public")).latestReveal().orElseThrow());
     }
 
     @Test void oneOffPercentagesDoNotReplaceSavedChoices() throws IOException {
@@ -102,7 +114,7 @@ class TopicPreferencesTest {
         assertEquals(Map.of("图论", 1), preferences.weights());
     }
 
-    @Test void previewPreservesPositiveSharesEvenWhenNeitherBatchCanGiveThemACard() throws IOException {
+    @Test void previewDistinguishesTinyPositiveSharesFromDisabledFieldsAtZeroSuggestedCards() throws IOException {
         var preferences = new TopicPreferences(profile);
         preferences.save("图论=2147483647\n几何=1\n代数=0");
         String preview = preferences.template();

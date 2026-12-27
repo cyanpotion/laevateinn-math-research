@@ -12,7 +12,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TopicFieldSpacingTest {
-    @Test void pastedPaddingNeverStrandsAFieldQuotaAfterRestart(@TempDir Path profile) throws IOException {
+    @Test void pastedPaddingPreservesTheEnabledFieldAfterRestart(@TempDir Path profile) throws IOException {
         var editor = new TopicPreferences(profile);
         editor.save("选用==甲\n方案==甲\n\u00a0图论\u202f=1\n方案==乙\nGraph\u00a0Theory=2");
         var reopened = new TopicPreferences(profile);

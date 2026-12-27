@@ -58,7 +58,7 @@ public final class TopicPreferences {
         if (weights.isEmpty()) return result.append("# 当前为全数学领域\n\n").toString();
         result.append("\n# 上次保存的目标分配，实际收录可能多于或少于目标\n");
         TopicPool.allocate(1, weights).forEach((field, count) -> {
-            if (count == 1) result.append("# 单抽目标领域  ").append(field).append('\n');
+            if (count == 1) result.append("# 单抽建议领域  ").append(field).append('\n');
         });
         var ten = TopicPool.allocate(10, weights);
         var thirty = TopicPool.allocate(30, weights);
