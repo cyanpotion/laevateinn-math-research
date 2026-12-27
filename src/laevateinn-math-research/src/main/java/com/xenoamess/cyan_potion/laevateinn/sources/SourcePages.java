@@ -22,9 +22,11 @@ final class SourcePages extends PDFTextStripper {
     private final StringWriter page = new StringWriter();
     private final StringJoiner hits = new StringJoiner("、");
     private int extracted, characters, matchedPage;
+    private boolean searchable;
 
     private SourcePages(int first, int last, String term, BitSet quotePages) {
-        this.term = quotePages == null ? Pattern.compile(term, Pattern.LITERAL) : quotation(term);
+        this.term = quotePages == null ? Pattern.compile(term, Pattern.LITERAL)
+                : term == null ? null : quotation(term);
         this.quotePages = quotePages;
         setStartPage(first);
         setEndPage(last);
@@ -52,15 +54,17 @@ final class SourcePages extends PDFTextStripper {
         return Pattern.compile(left + Pattern.quote(text) + right, Pattern.UNICODE_CHARACTER_CLASS);
     }
 
-    // Unlike a keyword search, a quotation must preserve case and mathematical symbols.
-    static int quotePage(byte[] bytes, BitSet pages, String quote) throws IOException {
+    record Search(boolean searchable, int matchedPage) { }
+
+    // A null quote probes the same authorized pages without returning or retaining any text.
+    static Search inspect(byte[] bytes, BitSet pages, String quote) throws IOException {
         PaperPdf.validate(bytes);
         try (var document = Loader.loadPDF(bytes)) {
             int last = pages.length() - 1;
             if (last > document.getNumberOfPages()) throw new IOException();
             var reader = new SourcePages(pages.nextSetBit(1), last, quote, pages);
             reader.writeText(document, reader.page);
-            return reader.matchedPage;
+            return new Search(reader.searchable, reader.matchedPage);
         }
     }
 
@@ -97,8 +101,13 @@ final class SourcePages extends PDFTextStripper {
         page.getBuffer().setLength(0);
         if (line.isEmpty()) return;
         extracted++;
-        if (!term.matcher(quotePages == null ? line.toLowerCase(Locale.ROOT) : line).find()) return;
-        if (quotePages == null) hits.add(Integer.toString(getCurrentPageNo()));
-        else matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
+        if (quotePages == null) {
+            if (term.matcher(line.toLowerCase(Locale.ROOT)).find()) hits.add(Integer.toString(getCurrentPageNo()));
+            return;
+        }
+        // Page numbers alone on an otherwise scanned document do not permit a 10-character quote.
+        if (line.codePointCount(0, line.length()) < 10 || line.codePoints().noneMatch(Character::isLetterOrDigit)) return;
+        searchable = true;
+        if (term != null && term.matcher(line).find()) matchedPage = matchedPage == 0 ? getCurrentPageNo() : -1;
     }
 }

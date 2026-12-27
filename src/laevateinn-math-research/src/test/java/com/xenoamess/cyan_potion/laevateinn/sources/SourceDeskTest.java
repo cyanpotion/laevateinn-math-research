@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.sources;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk.Availability;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
@@ -160,6 +161,43 @@ class SourceDeskTest {
         return SourceDesk.matchQuote(book, "example", 1, profile, origin, text);
     }
 
+    private Availability probe(String origin) throws IOException {
+        return SourceDesk.probe(book, "example", 1, profile, origin);
+    }
+
+    @Test void availabilityIsSpecificToTheAuthorizedOriginAndDoesNotDependOnTheProposedQuote() throws Exception {
+        String doi = "10.1234/Example";
+        assertEquals(Availability.MISSING, probe(doi));
+        assertFalse(Files.exists(profile.resolve("sources")));
+        writeTextPdf("Unregistered source text.", "The graph has three vertices.", "");
+        save(form().replace("Publisher 2026", "https://doi.org/10.1234/example"));
+        assertEquals(Availability.READY, probe(doi));
+        assertTrue(quote(doi, "The graph has four vertices.").isEmpty());
+        assertEquals(Availability.READY, probe("doi:" + doi));
+        assertEquals(Availability.MISSING, probe("10.1234/another"));
+        assertEquals(Availability.MISSING, SourceDesk.probe(book, "example", 1, home.resolve("other"), doi));
+        assertEquals(Availability.UNAUTHORIZED, probe(pdf.toString()));
+        assertEquals(Availability.UNAUTHORIZED, probe("https://user@example.org/Article"));
+        assertEquals(Availability.UNAUTHORIZED, probe("https://example.org/Article?token=Private"));
+        assertFalse(Files.exists(paper.resolve("references")));
+        manuscript(2);
+        assertEquals(Availability.STALE, probe(doi));
+        assertEquals(Availability.MISSING, SourceDesk.probe(book, "example", 2, profile, doi));
+    }
+
+    @Test void availabilityChecksOnlyRegisteredPagesAndRejectsUnreadableRegistrations() throws Exception {
+        String origin = "https://example.org/Scanned";
+        writeTextPdf("Outside the registered pages.", "2", "");
+        save(form().replace("Publisher 2026", origin));
+        assertEquals(Availability.NO_TEXT, probe(origin));
+        assertTrue(quote(origin, "Outside the registered pages.").isEmpty());
+        try (var files = Files.list(profile.resolve("sources"))) {
+            Files.writeString(files.filter(p -> p.toString().endsWith(".json")).findFirst().orElseThrow(),
+                    "Private registration");
+        }
+        assertEquals(Availability.STALE, probe(origin));
+    }
+
     @Test void quoteLocatesOneRegisteredPageWithoutReturningPrivateTextOrWritingFiles() throws Exception {
         String doi = "10.1234/Example";
         String text = "The path P has length 20.";
@@ -195,9 +233,11 @@ class SourceDeskTest {
         assertTrue(quote("https://EXAMPLE.ORG/Paper", text).orElseThrow().endsWith("#page=1"));
         assertTrue(quote("https://example.org/paper", text).isEmpty());
         save(input.replace("编号=S1", "编号=S2").replace("页码=1", "页码=3"));
+        assertEquals(Availability.READY, probe(origin));
         assertTrue(quote(origin, "The middle page is private.").isEmpty());
         assertTrue(quote(origin, text).isEmpty());
         save(input.replace("编号=S1", "编号=S3").replace("页码=1", "页码=2").replace("版本=v2", "版本=v3"));
+        assertEquals(Availability.AMBIGUOUS, probe(origin));
         assertTrue(quote(origin, "The middle page is private.").isEmpty());
     }
 
@@ -216,6 +256,7 @@ class SourceDeskTest {
         Files.write(pdf, bytes);
         Files.setLastModifiedTime(pdf, modified);
         assertTrue(quote(origin, "The constant is 2.5.").isEmpty());
+        assertEquals(Availability.STALE, probe(origin));
     }
 
     @Test void quoteRejectsChangedAndMissingFilesAndHonoursCancellation() throws Exception {
@@ -227,6 +268,7 @@ class SourceDeskTest {
         Thread.currentThread().interrupt();
         try {
             assertThrows(java.io.InterruptedIOException.class, () -> quote(origin, quote));
+            assertThrows(java.io.InterruptedIOException.class, () -> probe(origin));
             assertTrue(Thread.currentThread().isInterrupted());
         } finally {
             Thread.interrupted();
@@ -235,6 +277,7 @@ class SourceDeskTest {
         assertTrue(quote(origin, quote).isEmpty());
         Files.delete(pdf);
         assertTrue(quote(origin, quote).isEmpty());
+        assertEquals(Availability.STALE, probe(origin));
     }
 
     @Test void sameFileAndSameDoiWarnWithoutCollapsingDifferentReferences() throws Exception {

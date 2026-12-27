@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.URI;
 import java.nio.channels.FileChannel;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -101,6 +102,53 @@ public final class SourceDesk {
         return excerpt.lines().skip(1).anyMatch(row -> !row.endsWith(Status.SAME.summary));
     }
 
+    /** Local availability for checking a citation. No state grants permission to send PDF contents. */
+    public enum Availability {
+        /** At least one registered page contains searchable text for a short quotation. */
+        READY,
+        /** No matching registration exists in this profile for this manuscript edition. */
+        MISSING,
+        /** The selected edition, registration or original cannot be verified. */
+        STALE,
+        /** The requested identifier is out of scope or access to the registered file is denied. */
+        UNAUTHORIZED,
+        /** No registered page has enough text to check a short quotation. */
+        NO_TEXT,
+        /** The same identifier resolves to conflicting registered files or versions. */
+        AMBIGUOUS
+    }
+
+    private record Lookup(Availability availability, Optional<String> locator) {
+        Lookup(Availability availability) { this(availability, Optional.empty()); }
+    }
+
+    /**
+     * Check one source using only the pages authorized by the local registration. Returns no PDF
+     * text, title, path, file digest or registration identifier. This is not an audit verdict.
+     *
+     * @param notebook current local notebook
+     * @param paperId paper owning the registration
+     * @param edition current saved manuscript edition
+     * @param profile local player's profile
+     * @param origin public HTTPS address or DOI of the cited work
+     * @return local availability, independent of any proposed quotation
+     * @throws IOException if the probe is cancelled
+     */
+    public static Availability probe(Notebook notebook, String paperId, int edition, Path profile, String origin)
+            throws IOException {
+        try {
+            return lookup(notebook, paperId, edition, profile, origin, null).availability();
+        } catch (InterruptedIOException cancelled) {
+            throw cancelled;
+        } catch (AccessDeniedException | SecurityException denied) {
+            checkCancelled();
+            return Availability.UNAUTHORIZED;
+        } catch (IOException unavailable) {
+            checkCancelled();
+            return Availability.STALE;
+        }
+    }
+
     /**
      * Locate a short quotation on a unique registered PDF page. This only establishes a text location,
      * not that the quoted result supports the manuscript's claim. Never accepts a file path from a model.
@@ -117,8 +165,7 @@ public final class SourceDesk {
     public static Optional<String> matchQuote(Notebook notebook, String paperId, int edition, Path profile,
                                               String origin, String shortQuote) throws IOException {
         checkCancelled();
-        String key = originKey(origin);
-        if (key == null || shortQuote == null || shortQuote.length() > 400
+        if (shortQuote == null || shortQuote.length() > 400
                 || shortQuote.codePointCount(0, shortQuote.length()) > 200 || edition < 1) return Optional.empty();
         String quote = SourcePages.normalize(shortQuote);
         int length = quote.codePointCount(0, quote.length());
@@ -127,7 +174,17 @@ public final class SourceDesk {
                     || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE)) {
             return Optional.empty();
         }
-        if (notebook.store().open(paperId).versions().size() != edition) return Optional.empty();
+        return lookup(notebook, paperId, edition, profile, origin, quote).locator();
+    }
+
+    private static Lookup lookup(Notebook notebook, String paperId, int edition, Path profile, String origin,
+                                 String quote) throws IOException {
+        checkCancelled();
+        String key = originKey(origin);
+        if (key == null || profile == null) return new Lookup(Availability.UNAUTHORIZED);
+        if (edition < 1 || notebook.store().open(paperId).versions().size() != edition) {
+            return new Lookup(Availability.STALE);
+        }
         Path file = index(notebook, paperId, edition, profile);
         Map<String, Source> entries = read(file);
         Source selected = null;
@@ -137,33 +194,38 @@ public final class SourceDesk {
             // Separate registrations can authorize non-contiguous pages of the same file.
             if (selected != null && (!selected.version.equals(source.version) || !selected.path.equals(source.path)
                     || !selected.identity.equals(source.identity) || !selected.sha256.equals(source.sha256))) {
-                return Optional.empty();
+                return new Lookup(Availability.AMBIGUOUS);
             }
             selected = source;
             var range = PAGES.matcher(source.pages);
-            if (!range.matches()) return Optional.empty();
+            if (!range.matches()) return new Lookup(Availability.STALE);
             int first = Integer.parseInt(range.group(1));
             int last = range.group(2) == null ? first : Integer.parseInt(range.group(2));
             pages.set(first, last + 1);
         }
-        if (selected == null) return Optional.empty();
+        if (selected == null) return new Lookup(Availability.MISSING);
         checkCancelled();
-        int page;
+        SourcePages.Search search;
         try {
             byte[] bytes = verifiedBytes(selected);
-            if (bytes == null) return Optional.empty();
-            page = SourcePages.quotePage(bytes, pages, quote);
-            if (page <= 0 || !selected.identity.equals(identity(local(selected.path)))) return Optional.empty();
+            if (bytes == null) return new Lookup(Availability.STALE);
+            search = SourcePages.inspect(bytes, pages, quote);
+            if (!selected.identity.equals(identity(local(selected.path)))) return new Lookup(Availability.STALE);
+        } catch (AccessDeniedException | SecurityException denied) {
+            checkCancelled();
+            return new Lookup(Availability.UNAUTHORIZED);
         } catch (IOException | RuntimeException unavailable) {
             checkCancelled();
-            return Optional.empty();
+            return new Lookup(Availability.STALE);
         }
         checkCancelled();
         if (!file.equals(latest(notebook, paperId, edition, profile)) || !entries.equals(read(file))) {
-            return Optional.empty();
+            return new Lookup(Availability.STALE);
         }
         checkCancelled();
-        return Optional.of("sha256:" + selected.sha256 + "#page=" + page);
+        if (!search.searchable()) return new Lookup(Availability.NO_TEXT);
+        if (search.matchedPage() <= 0) return new Lookup(Availability.READY);
+        return new Lookup(Availability.READY, Optional.of("sha256:" + selected.sha256 + "#page=" + search.matchedPage()));
     }
 
     private static void checkCancelled() throws InterruptedIOException {
