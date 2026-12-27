@@ -57,6 +57,12 @@ class StudioArticleTest {
     }
 
     private Input click(String id) {
+        localClick(id);
+        assertEquals(1, dialogs.size(), () -> s.message);
+        return dialogs.remove();
+    }
+
+    private void localClick(String id) {
         var button = s.state().path("controls").valueStream()
                 .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow();
         assertTrue(button.path("nativeOnly").asBoolean());
@@ -64,8 +70,6 @@ class StudioArticleTest {
         assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", args));
         assertTrue(dialogs.isEmpty());
         assertTrue(s.input("ui_click", args).path("ok").asBoolean(), () -> s.message);
-        assertEquals(1, dialogs.size(), () -> s.message);
-        return dialogs.remove();
     }
 
     private void confirm(Input input, String value) throws Exception {
@@ -138,9 +142,61 @@ class StudioArticleTest {
         var retry = request(true);
         assertEquals(broken, retry.initial);
         assertTrue(retry.caption.contains("正文第 3 行"));
+        assertTrue(retry.caption.contains("第 1 版与未保存稿对照"));
+        assertTrue(retry.caption.contains("+ 正文 1  # Proof"));
+        assertTrue(retry.caption.contains("+ 正文 3  The private observation"));
+        assertFalse(retry.caption.contains("We pair the terms."));
         confirm(retry, broken.replace("\\frac{1}", "\\frac{1}{2}"));
         assertEquals(2, opened, () -> s.message);
         assertTrue(s.notebook.articleBuildVerified(id, 2));
+    }
+
+    @Test void failedComparisonIsOnlyInThePrivateFormAndPagingDoesNotSaveOrChangeItsText() throws Exception {
+        String original = "First.\nSaved paragraph.\nLast.";
+        s.execute("save_draft", JSON.createObjectNode().put("title", "Pairing").put("body", original));
+        String broken = "Revised title\nFirst.\nPrivate $unfinished\nLast.";
+        confirm(click("compile_article"), broken);
+        var restored = click("compile_article");
+        assertEquals(broken, restored.initial);
+        assertTrue(restored.caption.contains("− 标题  Pairing"));
+        assertTrue(restored.caption.contains("+ 标题  Revised title"));
+        assertTrue(restored.caption.contains("− 正文 2  Saved paragraph."));
+        assertTrue(restored.caption.contains("+ 正文 2  Private $unfinished"));
+        assertFalse(restored.caption.contains("First.") || restored.caption.contains("Last."));
+        s.nativeEditor();
+        s.nativeCapture(() -> fail("Local comparison must stay masked"));
+        localClick("compile_article");
+        byte[] mask = s.screenshot();
+        localClick("form_next");
+        assertArrayEquals(mask, s.screenshot());
+        String state = s.state().toString();
+        assertFalse(state.contains("Saved paragraph") || state.contains("Private") || state.contains("Revised title"));
+        localClick("form_back");
+        localClick("form_article_error");
+        localClick("form_cancel");
+        assertFalse(s.formOpen());
+        assertEquals(new Notebook.Draft("Pairing", original), s.notebook.draft(id).orElseThrow());
+        assertEquals(1, s.notebook.store().open(id).versions().size());
+        s.editor = (title, initial, accept) -> dialogs.add(new Input(title, initial, accept));
+        assertEquals(broken, click("compile_article").initial);
+    }
+
+    @Test void comparisonPreservesLineNumbersAcrossBlankLinesDeletionAndLongParagraphs() {
+        String prefix = "𝑥".repeat(128);
+        String notes = StudioArticleComparison.notes(7,
+                "Title\r\nA\r\n\r\nB\r\nOld\r\nSame\r\n" + prefix + "A.",
+                "Title\nA\nB\nSame\n" + prefix + "B.");
+        assertTrue(notes.contains("− 正文 2  （空行）"));
+        assertTrue(notes.contains("− 正文 4  Old"));
+        assertTrue(notes.contains("− 正文 6  …") && notes.contains("A."));
+        assertTrue(notes.contains("+ 正文 4  …") && notes.contains("B."));
+        assertEquals(1, notes.split("− 正文 6", -1).length - 1);
+        assertFalse(notes.contains("Same"));
+        assertTrue(StudioArticleComparison.notes(1, "Title\nA\n", "Title\nA").contains("末尾换行"));
+        String large = StudioArticleComparison.notes(1, "Title\n" + "Same\n".repeat(22000) + "A",
+                "Title\n" + "Same\n".repeat(22000) + "B");
+        assertTrue(large.contains("仅列首个不同位置") && large.contains("+ 正文 22001  B"));
+        assertTrue(StudioArticleComparison.notes(1, "Title\n", "Title\n" + "X\n".repeat(50)).contains("仅列前 24 组"));
     }
 
     @Test void latestVersionWinsAndTheOldInputIsAvailableOnlyForCopying() throws Exception {
@@ -154,6 +210,7 @@ class StudioArticleTest {
         var recovery = request(true);
         assertEquals(unsaved, recovery.initial);
         assertTrue(recovery.caption.contains("复制"));
+        assertFalse(recovery.caption.contains("未保存稿对照"));
         confirm(recovery, unsaved);
         assertEquals(0, opened);
         assertEquals("New\nA different observation.", request(true).initial);

@@ -116,7 +116,9 @@ final class StudioArticle {
         String caption = caption(formal, original);
         if (pending != null) {
             String location = pending.errorLine > 0 ? "报错位置为" + position(pending.errorLine) + "。" : "";
-            s.editor.request("已取回上次未保存的输入。\n" + location + caption, pending.value, submit);
+            String details = formal && original.isPresent()
+                    ? comparison(selected.edition, editorText(original.get()), pending.value) : "";
+            s.editor.request("已取回上次未保存的输入。\n" + location + details + caption, pending.value, submit);
             if (pending.errorLine > 0) s.form.articleError(submit, pending.errorLine);
             return;
         }
@@ -147,10 +149,17 @@ final class StudioArticle {
                 s.message = "无法核对底稿，请重新打开编辑器。";
                 return;
             }
-            if (index == 1) s.editor.request("待修稿  ·  上次编译未通过，原稿未改动。\n" + caption(true, recovery),
-                    editorText(recovery.orElseThrow()), submit);
-            else s.editor.request(caption, initial, submit);
+            if (index == 1) {
+                String value = editorText(recovery.orElseThrow());
+                s.editor.request("待修稿  ·  上次编译未通过，原稿未改动。\n"
+                        + comparison(selected.edition, initial, value) + caption(true, recovery), value, submit);
+            } else s.editor.request(caption, initial, submit);
         });
+    }
+
+    private static String comparison(int edition, String saved, String pending) {
+        return "可翻页核对，确认后重新排版并另存新版。\n"
+                + StudioArticleComparison.notes(edition, saved, pending) + "\n";
     }
 
     private static String editorText(Notebook.Draft draft) {
