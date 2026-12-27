@@ -34,6 +34,7 @@ public final class TexCompiler {
     private static final String NUMBERED_NOTES = "\\makeatletter\\let\\@fnsymbol\\@arabic\\makeatother\n";
     // Modern LaTeX routes \$ through TS1 as well. The template uses OT1 Computer Modern Roman.
     private static final String ROMAN_DOLLAR = "\\DeclareTextSymbol{\\textdollar}{OT1}{36}\n";
+    private static final String DOLLAR_INPUT = ROMAN_DOLLAR.stripTrailing() + "\\input{main.tex}";
     private static final String INVALID_SIGNED =
             "请使用本程序生成的匿名原稿和已选择的英文署名，检查特殊字符、命令、路径和篇幅。";
     private static final String FAILED = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
@@ -176,6 +177,12 @@ public final class TexCompiler {
     private static Result build(TexInstallation installation, Path work, String canonical)
             throws IOException, InterruptedException {
         var builder = installation.prepare(work);
+        // Keep the exact v1 manuscript in main.tex: old receipts and reproducible archives hash its
+        // bytes. Both engines accept this fixed startup sequence. No manuscript text enters argv.
+        if (canonical.contains("\\$") && !canonical.contains(ROMAN_DOLLAR)) {
+            var command = builder.command();
+            command.set(command.size() - 1, DOLLAR_INPUT);
+        }
         var bytes = canonical.getBytes(UTF_8);
         Files.write(work.resolve("main.tex"), bytes, CREATE_NEW);
         if (Thread.interrupted()) throw new InterruptedException();

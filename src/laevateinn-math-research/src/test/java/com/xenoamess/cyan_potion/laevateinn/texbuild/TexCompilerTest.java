@@ -176,6 +176,29 @@ class TexCompilerTest {
         }
     }
 
+    @Test void literalCurrencyUsesTheUnmodifiedArticleAndKeepsMathDelimitersDistinct() throws Exception {
+        String title = "A \\$12 example";
+        String body = "# Estimate for \\$15\nFor $x=1$, the total is \\$20.";
+        var source = ArticleSource.write(title, body);
+        // Pin the v1 bytes used by existing build records and deterministic reproduction archives.
+        String hash = "911bda519217ca283d12eeeffdffc97f13a2848f0c1d86e4ae83b6ab86068b80";
+        assertEquals(hash, HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source.getBytes(UTF_8))));
+        assertEquals(body, ArticleSource.read(source).orElseThrow().body());
+        assertThrows(IOException.class, () -> TexCompiler.compile(title, body,
+                source.replace("\\title{", "\\DeclareTextSymbol{\\textdollar}{OT1}{36}\n\\title{")));
+        assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
+        var result = TexCompiler.compile(title, body, source);
+        assertTrue(result.log().contains("sourceSha256=" + hash));
+        assertTrue(result.log().contains("shellEscape=disabled"));
+        try (var pdf = Loader.loadPDF(result.pdf())) {
+            var text = new PDFTextStripper().getText(pdf);
+            assertTrue(text.contains("$12"));
+            assertTrue(text.contains("$15"));
+            assertTrue(text.contains("$20"));
+            assertFalse(text.contains("$x"));
+        }
+    }
+
     @Test void requiresExactGeneratedSourceEvenInComments() throws Exception {
         String source = ArticleSource.write(TITLE, BODY);
         for (String replacement : List.of("\\input{../file}\n" + source, source + "% edited",
