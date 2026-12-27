@@ -1,24 +1,30 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 
 import java.io.IOException;
 import java.net.URI;
 import java.time.LocalDate;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.regex.Pattern;
 
 /** A record of the search and the model's comparisons, never a claim that the cited sources were independently read. */
 record OpeningStageSearch(String report, String references, int count, boolean covered) {
+    private static final int MAX_SOURCES = 128;
     private static final Pattern INVALID = Pattern.compile("[\\p{C}\\p{Zl}\\p{Zp}]");
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])[12][0-9]{3}(?![0-9])");
     private static final Set<String> EMPTY = Set.of("none", "unknown", "n/a", "todo", "tbd", "待补", "待查", "未知",
             "略", "未核实", "未核对", "未查阅", "待核", "未提供", "待确认");
 
-    static OpeningStageSearch parse(JsonNode data, LocalDate date) throws IOException {
+    static OpeningStageSearch parse(JsonNode data, LocalDate date, List<String> searchSources) throws IOException {
         String channels = field(data, "channels");
         String terms = field(data, "terms");
         String limits = field(data, "limits");
@@ -26,10 +32,18 @@ record OpeningStageSearch(String report, String references, int count, boolean c
         if (!works.isArray() || works.isEmpty() || works.size() > 100) {
             throw new IOException("请列出最强前作及其他引用文献，每篇注明原文位置和适用范围。");
         }
+        var pages = publicPages(searchSources);
         var report = new StringBuilder("# 检索与前作对照\n\n检索日期 ").append(date)
                 .append("\n已查渠道 ").append(channels).append("\n检索词与别名 ").append(terms)
                 .append("\n未查渠道与风险 ").append(limits)
-                .append("\n\n以下对照来自本轮联网检索答复，原文及引用仍需另行核验。\n");
+                .append("\n\n## 本轮检索页来源（客户端回传）\n")
+                .append("按去除查询参数和片段的公开网址比对。网页出现在检索结果中不等于已核实全文。")
+                .append("无匹配或无可用回传也不能据此判断是否撞题，请核对原文的假设和结论。\n");
+        if (pages.isEmpty()) report.append("无可用回传\n");
+        if (searchSources.size() > MAX_SOURCES) report.append("仅核对前 ").append(MAX_SOURCES).append(" 条回传记录。\n");
+        pages.forEach((page, index) -> report.append("检索页 ").append(index).append("  ").append(page).append('\n'));
+        report.append("\n以下前作信息与比较来自模型答复，原文及引用仍需另行核验。\n");
+        var unmatched = new StringJoiner("、").setEmptyValue("无");
         var references = new StringBuilder("# References");
         boolean covered = false;
         var seen = new HashSet<URI>();
@@ -41,6 +55,8 @@ record OpeningStageSearch(String report, String references, int count, boolean c
                 throw new IOException("请补全前作书目中的作者、题名和年份。");
             }
             if (!seen.add(publication(url))) throw new IOException("同一文献请合并成一条，统一引用编号。");
+            String page = ResponsesClient.publicPage(url)
+                    .orElseThrow(() -> new IOException("请核对前作网址，仅可使用不含私人信息的公开文献链接。"));
             String relation = switch (field(work, "relation")) {
                 case "covered" -> { covered = true; yield "覆盖核心问题"; }
                 case "partial" -> "部分重合";
@@ -49,14 +65,29 @@ record OpeningStageSearch(String report, String references, int count, boolean c
             };
             String entry = "[" + (++number) + "] " + reference + " " + url;
             references.append('\n').append(entry);
+            Integer index = pages.get(page);
+            if (index == null) unmatched.add("[" + number + "]");
             report.append("\n## ").append(entry)
+                    .append("\n检索页对照 ").append(index != null ? "匹配（检索页 " + index + "）"
+                            : pages.isEmpty() ? "无可用回传" : "无匹配")
                     .append("\n原文定位 ").append(field(work, "locator"))
                     .append("\n假设 ").append(field(work, "assumptions"))
                     .append("\n结论 ").append(field(work, "result"))
                     .append("\n覆盖关系 ").append(relation)
                     .append("\n与目标的比较 ").append(field(work, "comparison")).append('\n');
         }
+        report.append("\n未匹配编号 ").append(unmatched).append('\n');
         return new OpeningStageSearch(report.toString(), references.toString(), number, covered);
+    }
+
+    // Only transport metadata can populate this index. Do not echo rejected addresses or read model-added fields.
+    private static Map<String, Integer> publicPages(List<String> sources) {
+        var pages = new LinkedHashMap<String, Integer>();
+        for (String raw : sources.subList(0, Math.min(MAX_SOURCES, sources.size()))) {
+            if (raw.length() > 4096) continue;
+            ResponsesClient.publicPage(raw).ifPresent(page -> pages.putIfAbsent(page, pages.size() + 1));
+        }
+        return pages;
     }
 
     static String field(JsonNode object, String key) throws IOException {

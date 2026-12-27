@@ -14,7 +14,9 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -66,8 +68,12 @@ final class OpeningStageTest {
     }
 
     private static Stage.Answer answer(ObjectNode data, Meaning meaning) {
+        return answer(data, meaning, List.of());
+    }
+
+    private static Stage.Answer answer(ObjectNode data, Meaning meaning, List<String> pages) {
         var now = Instant.now();
-        return new Stage.Answer(data, "request", true, now, now, false, meaning);
+        return new Stage.Answer(data, "request", true, now, now, false, meaning, pages);
     }
 
     private static ResearchRun settled(Stage.Context context, Stage.Evidence result, Meaning meaning) throws IOException {
@@ -87,11 +93,69 @@ final class OpeningStageTest {
         var store = context.notebook().store();
         String record = new String(store.readEvidence(context.id(), receipt.location()).orElseThrow(), UTF_8);
         assertTrue(record.contains("p. 2, Theorem 1") && record.contains("完全相同"));
+        assertTrue(record.contains("检索页对照 无可用回传"));
+        assertTrue(record.contains("未匹配编号 [1]"));
         assertEquals(context.edition(), store.open(context.id()).versions().size());
         var waiting = settled(context, result, Meaning.COLLISION);
         assertEquals(ResearchRun.Status.COLLISION, waiting.status());
         context.notebook().saveRun(context.id(), waiting);
         return waiting;
+    }
+
+    @Test void theArchivedComparisonUsesOnlyCurrentTransportPagesAndDoesNotDecideCoverage() throws Exception {
+        var c = pending(false);
+        var data = proposal();
+        var extra = ((ObjectNode) data.at("/prior/0")).deepCopy().put("url", "https://example.org/Paths");
+        extra.put("reference", "B. Example, Other paths (2025).").put("relation", "covered");
+        extra.putArray("sources").add("https://example.org/Paths");
+        data.withArray("prior").add(extra);
+        data.putArray("searchSources").add("https://example.org/Paths").add("https://spoof.org/fake");
+        var sources = List.of("https://EXAMPLE.org:443/paths?ref=redacted#p2",
+                "https://example.org/paths#duplicate", "https://example.org/extra",
+                "https://localhost/redacted", "https://127.0.0.1/redacted",
+                "https://user:redacted@example.org/Paths", "https://example.org/Paths?sig=redacted",
+                "https://example.org/session/redacted", "https://example.org/" + "x".repeat(5000));
+        var mismatch = stage.apply(c, answer(proposal(), Meaning.COLLISION, sources), null);
+        assertTrue(mismatch.receipts().isEmpty());
+        var evidence = stage.apply(c, answer(data, Meaning.COLLISION, sources), null);
+        assertEquals(1, evidence.receipts().size());
+        var receipt = evidence.receipts().getFirst();
+        assertEquals(Check.OVERLAP, receipt.check());
+        var saved = c.notebook().store().readEvidence(c.id(), receipt.location()).orElseThrow();
+        var report = new String(saved, UTF_8);
+        assertTrue(report.contains("检索页 1  https://example.org/paths\n检索页 2  https://example.org/extra\n"));
+        assertFalse(report.contains("检索页 3"));
+        assertTrue(report.contains("检索页对照 匹配（检索页 1）"));
+        assertTrue(report.contains("检索页对照 无匹配"));
+        assertTrue(report.contains("未匹配编号 [2]"));
+        assertTrue(report.contains("不等于已核实全文"));
+        assertTrue(report.contains("不能据此判断是否撞题"));
+        for (String hidden : List.of("redacted", "duplicate", "#p2", "spoof.org", "x".repeat(100))) {
+            assertFalse(report.contains(hidden));
+        }
+        assertEquals(ResearchRun.Status.COLLISION, settled(c, evidence, Meaning.COLLISION).status());
+    }
+
+    @Test void unavailableOrExcessSourceMetadataCannotChangeTheBibliography() throws Exception {
+        var data = proposal();
+        data.putArray("searchSources").add("https://example.org/paths");
+        var date = LocalDate.of(2026, 1, 1);
+        var none = OpeningStageSearch.parse(data, date, List.of("https://example.local/paths", "file:///private"));
+        assertTrue(none.report().contains("检索页对照 无可用回传"));
+        assertFalse(none.report().contains("private"));
+        var many = IntStream.rangeClosed(1, 129).mapToObj(i -> i == 129
+                ? "https://example.org/paths" : "https://example.org/other-" + i).toList();
+        var bounded = OpeningStageSearch.parse(data, date, many);
+        assertTrue(bounded.report().contains("仅核对前 128 条"));
+        assertTrue(bounded.report().contains("检索页对照 无匹配"));
+        assertTrue(bounded.report().contains("未匹配编号 [1]"));
+        var match = OpeningStageSearch.parse(data, date, List.of("https://example.org/paths?ref=sample#page-1"));
+        assertTrue(match.report().contains("未匹配编号 无"));
+        assertEquals(none.references(), bounded.references());
+        assertEquals(none.references(), match.references());
+        assertEquals("# References\n[1] A. Example, Counting edges on paths (2024). https://example.org/paths",
+                match.references());
+        assertFalse(match.covered());
     }
 
     @Test void onlyConfirmedOverlapCanStopForAOrCAndNoManuscriptIsWritten() throws Exception {
@@ -129,7 +193,9 @@ final class OpeningStageTest {
         ((ObjectNode) covered.at("/prior/0")).put("relation", "covered");
         var credential = proposal();
         ((ObjectNode) credential.at("/prior/0")).put("url", "https://example.org/a?token=private");
-        for (var data : List.of(incomplete, covered, credential, proposal().put("derivative", "Other question"),
+        var signed = proposal();
+        ((ObjectNode) signed.at("/prior/0")).put("url", "https://example.org/a#signature=private");
+        for (var data : List.of(incomplete, covered, credential, signed, proposal().put("derivative", "Other question"),
                 proposal().put("body", BODY.replace("[1]", "[2]")), proposal().put("body", BODY.replace("[1]", "")),
                 proposal().put("title", "只有中文"), proposal().put("body", BODY.replace("Proof.", "Proof omitted.")),
                 proposal().put("body", BODY + "\n\\input{not-allowed}"), proposal().put("body", "# Abstract\nTBD"))) {

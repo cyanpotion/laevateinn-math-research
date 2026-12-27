@@ -105,7 +105,8 @@ public final class OpeningStage implements Stage {
         String derivative = "";
         Notebook.Draft article = null;
         try {
-            search = OpeningStageSearch.parse(data, coordinator.submitted().atZone(ZoneId.systemDefault()).toLocalDate());
+            search = OpeningStageSearch.parse(data, coordinator.submitted().atZone(ZoneId.systemDefault()).toLocalDate(),
+                    coordinator.searchSources());
             if (!blocked && collision != search.covered()) {
                 return Evidence.missing(context, "核心覆盖与本轮结论矛盾，请重核前作假设、结论及原文位置。");
             }
