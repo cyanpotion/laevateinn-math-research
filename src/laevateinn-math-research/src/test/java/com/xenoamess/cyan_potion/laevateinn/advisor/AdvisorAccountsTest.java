@@ -388,7 +388,7 @@ class AdvisorAccountsTest {
             assertTrue(advisor.usageLimited());
             assertTrue(advisor.listModels().isEmpty());
             advisor.resumeAfterUsageCheck(a);
-            assertEquals("请在「管理用量」查看额度", advisor.usageHint());
+            assertEquals("尚未收到有效用量读数", advisor.usageHint());
             assertFalse(advisor.listModels().isEmpty());
             assertFalse(advisor.usageLimited());
         }

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -92,7 +93,7 @@ final class StudioResources {
 
     static String subscription(boolean signedIn, boolean enabled, boolean limited) {
         if (limited) return PAUSED;
-        return "ChatGPT  ·  " + (enabled ? "已授权 · 在「管理用量」查看" : signedIn ? "已登录，未授权" : "未登录");
+        return "ChatGPT  ·  " + (enabled ? "尚未选用账号，选用后接收用量" : signedIn ? "已登录，未授权" : "未登录");
     }
 
     static String subscription(Profile selected, Instant now) {
@@ -141,10 +142,15 @@ final class StudioResources {
         c.lines("系统内存（空闲 / 总量）    " + Vitals.systemMemory(), 83, 331, 740, 17, 1, MUTED);
 
         var ai = s.advisor;
-        var selected = ai.selectedAccount().flatMap(owner -> ai.profiles().stream()
+        var profiles = ai.profiles();
+        var selected = ai.selectedAccount().flatMap(owner -> profiles.stream()
                 .filter(p -> p.selected() && p.id().equals(owner)).findFirst());
+        // Advisor.signedIn() only describes the selected sender. A saved login can still await selection.
         String usage = selected.map(p -> subscription(p, Instant.now()))
-                .orElseGet(() -> subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited()));
+                .orElseGet(() -> profiles.isEmpty()
+                        ? subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited())
+                        : subscription(profiles.stream().anyMatch(p -> p.identity().isPresent()),
+                                profiles.stream().anyMatch(p -> p.identity().filter(Account::planEnabled).isPresent()), false));
         c.title("研究室任务", 81, 367, 24, INK);
         c.lines(usage, 224, 365, 477, 18, 1, selected.filter(Profile::usageLimited).isPresent() ? GOLD : MUTED);
         if (selected.isPresent()) c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);

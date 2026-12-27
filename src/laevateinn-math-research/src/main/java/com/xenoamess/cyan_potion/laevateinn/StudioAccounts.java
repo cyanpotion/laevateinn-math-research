@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 
@@ -21,12 +22,16 @@ import java.util.function.Predicate;
 /** Native account picker. Control suffixes are absolute zero-based indices in the displayed snapshot. */
 final class StudioAccounts {
     static final int PAGE_SIZE = 4;
-    static final String LOGIN_REMINDER = "别名只作标记，授权前请核对浏览器里的账号和工作区。";
-    static final String LOGIN_POLICY = "关闭游戏保留已记住的登录，点「退出」清除。重开后需选用账号。";
+    static final String LOGIN_REMINDER = "别名仅作标记。请核对本机浏览器里的账号和工作区。";
+    static final String LOGIN_POLICY = "「退出登录」清除已记住的登录。重开游戏需重新选用。";
     private static final int LEFT = 78, RIGHT = 844, TOP = 218, STEP = 97, HEIGHT = 89;
+    private static final int BUTTON_HEIGHT = 40, GAP = 8, BUTTON_WIDTH = 102, ACTION_WIDTH = 84;
+    private static final int ACTION_LEFT = RIGHT - 5 * (ACTION_WIDTH + GAP);
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x97601E),
             MUTED = new Color(0x51645B), RULE = new Color(0xCFB985), ALERT = new Color(0x963F2A);
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+            .withZone(ZoneId.systemDefault());
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm")
             .withZone(ZoneId.systemDefault());
 
     private StudioAccounts() { }
@@ -60,10 +65,10 @@ final class StudioAccounts {
         Instant now = Instant.now();
         c.title("ChatGPT 账号", 79, 159, 34, INK);
         if (accounts.stream().anyMatch(Profile::selected)) {
-            c.button("account_limits", "用量详情", 520, 123, 102, 44, false, true);
+            panelButton(c, "account_limits", "用量详情", 0, 125, false);
         }
-        c.button("account_usage", "管理用量", 631, 123, 102, 44, false, true);
-        c.button("account_add", "添加账号", 742, 123, 102, 44, true, true);
+        panelButton(c, "account_usage", "管理用量", 1, 125, false);
+        panelButton(c, "account_add", "添加账号", 2, 125, true);
         c.text(priorityHint(accounts), 81, 195, 17, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 207, RIGHT, 207);
@@ -89,22 +94,30 @@ final class StudioAccounts {
 
         boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
         boolean verifyLogin = count > 1 && accounts.stream().anyMatch(p -> p.identity().filter(Account::planEnabled).isEmpty());
-        c.text(paused ? "有账号已暂停。请查「管理用量」，在原账号点「核对后恢复」。恢复不会重发请求。"
-                : "在「管理用量」查看 ChatGPT 方案和本游戏的额度。Codex 读数仅供参考。",
+        c.text(paused ? "有账号已暂停。请在「管理用量」核对原账号，再点「核对后恢复」。恢复不会重发请求。"
+                : "刷新模型、聊天或研究时，服务可能附上 Codex 窗口读数。重置时间按本机时区显示。",
                 81, 634, 17, INK);
         c.text(verifyLogin ? LOGIN_REMINDER : "到限后账号会暂停，手动恢复不会重发请求。",
                 81, 658, 16, verifyLogin ? ALERT : MUTED);
         c.text(LOGIN_POLICY, 81, 681, pages > 1 ? 15 : 16, MUTED);
         if (count > 0) {
-            c.text(ambiguous ? "别名相同或隐藏，请先改名。论文在「自动研究」逐篇授权，已绑定题卡用原账号「批量授权」。"
-                    : "已开题请在「研究记录 → 自动研究」逐篇授权。已绑定的题卡请用原账号在队列中「批量授权」。",
+            c.text((ambiguous ? "别名相同或隐藏，请先改名。" : "") +
+                            "换号需在「自动研究」逐篇重新授权。已绑定题卡仅限原账号「批量授权」。",
                     81, 705, 16, ambiguous ? ALERT : INK);
         }
         if (pages > 1) {
-            if (page > 0) c.button("account_previous", "上一页", 547, 638, 92, 40, false, true);
-            c.text((page + 1) + " / " + pages, pages > 9 ? 654 : 670, 664, pages > 99 ? 15 : 17, INK);
-            if (page + 1 < pages) c.button("account_next", "下一页", 752, 638, 92, 40, false, true);
+            if (page > 0) panelButton(c, "account_previous", "上一页", 0, 638, false);
+            String pageLabel = (page + 1) + " / " + pages;
+            int size = pages > 99 ? 15 : 17;
+            c.text(pageLabel, RIGHT - BUTTON_WIDTH - GAP - (BUTTON_WIDTH + c.width(pageLabel, size)) / 2,
+                    664, size, INK);
+            if (page + 1 < pages) panelButton(c, "account_next", "下一页", 2, 638, false);
         }
+    }
+
+    private static void panelButton(StudioCanvas c, String id, String label, int column, int y, boolean gold) {
+        c.button(id, label, RIGHT - BUTTON_WIDTH - (2 - column) * (BUTTON_WIDTH + GAP), y,
+                BUTTON_WIDTH, BUTTON_HEIGHT, gold, true);
     }
 
     static String approvalBlock(Advisor advisor, boolean batch) {
@@ -221,13 +234,13 @@ final class StudioAccounts {
         boolean limited = profile.usageLimited();
         if (profile.identity().isEmpty()) {
             if (profile.lastVerifiedAt().isPresent()) {
-                return limited ? "用量暂停 · 请先重新登录" : "未登录 · 请用浏览器重新登录";
+                return limited ? "用量暂停 · 请用本机浏览器重新登录" : "未登录 · 请用本机浏览器重新登录";
             }
-            return limited ? "未登录 · 用量暂停" : "未登录 · 请用浏览器登录";
+            return limited ? "未登录 · 用量暂停" : "未登录 · 请用本机浏览器登录";
         }
         if (!profile.identity().get().planEnabled()) return limited ? "待授权 · 用量暂停" : "已登录 · 请授权方案";
         if (limited) return profile.selected() ? "用量暂停 · 核对用量后恢复" : "用量暂停 · 选用后仍需核对";
-        return profile.windows().flatMap(w -> w.summary(now)).orElse("已授权 · 在「管理用量」查看");
+        return UsageWindows.hint(profile.windows(), profile.selected(), now);
     }
 
     static String timestamp(Profile profile) {
@@ -239,14 +252,18 @@ final class StudioAccounts {
     }
 
     static String usageReport(Profile profile, Instant now) {
-        var details = profile.windows().map(meter -> meter.details(now)).orElseGet(List::of);
-        return "ChatGPT 方案与本游戏的额度\n"
-                + "点右上角「管理用量」，在浏览器中核对方案用量和应用上限。\n"
+        boolean authorized = profile.identity().filter(Account::planEnabled).isPresent();
+        var details = profile.windows().filter(w -> authorized).map(w -> w.details(now)).orElseGet(List::of);
+        String reading = !details.isEmpty() ? String.join("\n\n", details)
+                : authorized ? UsageWindows.hint(profile.windows(), profile.selected(), now) : state(profile, now);
+        return "Codex 窗口参考    ·    本机时间    ·    打开时的读数\n\n"
                 + (profile.usageLimited() ? "此账号已暂停。确认额度可用后，请到账号管理手动恢复。\n" : "")
-                + "\nCodex 窗口参考    ·    本机时间\n"
-                + (details.isEmpty() ? "当前没有有效的窗口读数。" : String.join("\n\n", details))
-                + "\n\n刷新模型、聊天或研究时，服务可能随回复附上窗口读数。"
-                + "\n账号列表和研究状态最多显示 5 分钟，窗口重置时提前失效。";
+                + reading
+                + "\n\n刷新模型、聊天或研究时，服务可能随回复提供窗口读数。"
+                + "\n读数最多有效 5 分钟，窗口重置时提前失效。重新打开可更新显示。"
+                + "\n\nChatGPT 方案与本游戏的额度"
+                + "\n上述窗口仅计量 Codex。游戏尚未收到方案和应用的剩余额度。"
+                + "\n「管理用量」可打开官方设置，核对方案用量和应用上限。";
     }
 
     static String loginNote(Profile profile, boolean remembered) {
@@ -280,30 +297,44 @@ final class StudioAccounts {
         c.text(display(alias), 147, y + 27, 20, INK);
         if (duplicate) c.text(active ? "选中·同名" : "同名", 312, y + 26, 15, ALERT);
         else if (active) c.text("已选中", 319, y + 26, 15, INK);
-        String usage = state(profile, now);
-        int size = 17;
-        while (size > 14 && c.width(usage, size) > 230) size--;
-        c.lines(usage, 147, y + 53, 236, size, 1, limited ? ALERT : INK);
-        c.text(timestamp(profile), 147, y + 77, 16, MUTED);
+        var readings = profile.windows().filter(w -> plan && !limited).map(w -> w.rows(now)).orElseGet(List::of);
+        rowText(c, readings.isEmpty() ? state(profile, now) : readings.getFirst(), y + 53, limited ? ALERT : INK);
+        rowText(c, readings.size() == 2 ? readings.getLast() : timestamp(profile), y + 77,
+                readings.size() == 2 ? INK : MUTED);
         String note = loginNote(profile, remembered);
-        if (!note.isEmpty()) c.text(note, 389, y + 19, 16, remembered ? INK : GOLD);
+        if (!note.isEmpty()) c.text(note, 389, y + 21, 16, remembered ? INK : GOLD);
+        if (!readings.isEmpty()) {
+            String source = "Codex 参考 · " + TIME.format(profile.windows().orElseThrow().observedAt()) + " 收到";
+            c.text(source, RIGHT - GAP - c.width(source, 15), y + 21, 15, MUTED);
+        }
 
-        int top = y + 26;
+        int top = y + 34;
         if (!signedIn) {
-            c.button("account_login_" + index, "Continue with ChatGPT", 389, top, 202, 36, false, true);
+            c.button("account_login_" + index, "Continue with ChatGPT", ACTION_LEFT, top,
+                    2 * ACTION_WIDTH + GAP, BUTTON_HEIGHT, false, true);
         } else {
             if (!plan) {
-                c.button("account_login_" + index, "授权方案", 389, top, 122, 36, true, true);
+                action(c, "account_login_" + index, "授权方案", 0, top, true);
             } else if (!active) {
-                c.button("account_select_" + index, "选用账号", 389, top, 122, 36, true, true);
+                action(c, "account_select_" + index, "选用账号", 0, top, true);
             } else if (limited) {
-                c.button("account_resume_" + index, "核对后恢复", 389, top, 122, 36, true, true);
+                action(c, "account_resume_" + index, "核对后恢复", 0, top, true);
             }
-            c.button("account_logout_" + index, "退出", 519, top, 72, 36, false, true);
+            action(c, "account_logout_" + index, "退出登录", 1, top, false);
         }
-        c.button("account_rename_" + index, "改名", 599, top, 72, 36, duplicate || alias.isEmpty(), true);
-        if (index > 0) c.button("account_up_" + index, "上移", 688, top, 70, 36, false, true);
-        if (index + 1 < count) c.button("account_down_" + index, "下移", 766, top, 70, 36, false, true);
+        action(c, "account_rename_" + index, "改名", 2, top, duplicate || alias.isEmpty());
+        if (index > 0) action(c, "account_up_" + index, "上移", 3, top, false);
+        if (index + 1 < count) action(c, "account_down_" + index, "下移", index > 0 ? 4 : 3, top, false);
+    }
+
+    private static void rowText(StudioCanvas c, String text, int y, Color color) {
+        int size = 16;
+        while (size > 12 && c.width(text, size) > ACTION_LEFT - 147 - GAP) size--;
+        c.text(text, 147, y, size, color);
+    }
+
+    private static void action(StudioCanvas c, String id, String label, int column, int y, boolean gold) {
+        c.button(id, label, ACTION_LEFT + column * (ACTION_WIDTH + GAP), y, ACTION_WIDTH, BUTTON_HEIGHT, gold, true);
     }
 
     private static void invitation(StudioCanvas c) {
@@ -317,7 +348,7 @@ final class StudioAccounts {
         g.fillOval(185, 351, 36, 36);
         g.fillArc(165, 395, 76, 62, 0, 180);
         c.title("先给账号取个别名", 332, 334, 29, INK);
-        c.lines("点「添加账号」，用别名区分个人和实验室工作区。再通过系统浏览器登录并选择要使用的账号。",
+        c.lines("点「添加账号」，用别名区分个人和实验室工作区。在本机浏览器中登录并授权，再回到游戏点「选用账号」。",
                 333, 385, 466, 19, 3, MUTED);
         c.text("暂时跳过，也可以在本机阅读和整理论文。", 333, 492, 17, GOLD);
     }

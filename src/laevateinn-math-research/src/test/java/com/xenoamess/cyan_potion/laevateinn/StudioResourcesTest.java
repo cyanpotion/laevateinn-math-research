@@ -14,6 +14,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -65,14 +66,14 @@ final class StudioResourcesTest {
     @Test void subscriptionReadingsExpireAndNeverHideAnExplicitUsageStop() {
         assertTrue(StudioResources.subscription(false, false, false).contains("未登录"));
         assertTrue(StudioResources.subscription(true, false, false).contains("未授权"));
-        assertTrue(StudioResources.subscription(true, true, false).contains("管理用量"));
+        assertTrue(StudioResources.subscription(true, true, false).contains("尚未选用账号"));
         String limited = StudioResources.subscription(true, true, true);
         assertTrue(limited.contains("用量限制，已暂停"));
         assertFalse(limited.contains("%"));
         var now = Instant.now();
         var live = StudioAccountsTest.metered(now, false);
         assertTrue(StudioResources.subscription(live, now).contains("Codex 5小时余约63%"));
-        assertTrue(StudioResources.subscription(live, now.plusSeconds(3600)).contains("管理用量"));
+        assertTrue(StudioResources.subscription(live, now.plusSeconds(3600)).contains("已过期"));
         assertEquals(limited, StudioResources.subscription(StudioAccountsTest.metered(now, true), now));
     }
 
@@ -96,7 +97,13 @@ final class StudioResourcesTest {
         server.start();
         try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, false, advisor)) {
-            advisor.login();
+            var owner = advisor.addAccount("实验室");
+            var signedOut = paint(room);
+            advisor.login(owner);
+            assertTrue(advisor.selectedAccount().isEmpty());
+            assertTrue(advisor.profiles().getFirst().identity().isPresent());
+            assertFalse(Arrays.equals(signedOut, paint(room)), "The roster has a login awaiting selection");
+            advisor.selectAccount(owner);
             var profileRow = advisor.profiles().getFirst();
             assertTrue(StudioResources.subscription(profileRow, Instant.now()).contains("Codex 5小时余约0%"));
             assertFalse(advisor.usageLimited(), "A window measurement alone cannot pause this registration");

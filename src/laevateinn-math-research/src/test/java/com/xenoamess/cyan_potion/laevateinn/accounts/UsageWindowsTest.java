@@ -36,6 +36,9 @@ class UsageWindowsTest {
         assertEquals(NOW, sample.observedAt());
         assertEquals("Codex 5小时余约63%", sample.summary(reset.minusNanos(1)).orElseThrow());
         var local = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault());
+        assertEquals(List.of("5小时余约63%  " + local.format(reset) + " 重置", "7天余约0%  未提供重置时间"),
+                sample.rows(NOW));
+        assertEquals(List.of("7天余约0%  未提供重置时间"), sample.rows(reset));
         var rows = sample.details(NOW);
         assertEquals(2, rows.size());
         assertTrue(rows.getFirst().contains("主窗口"));
@@ -53,7 +56,23 @@ class UsageWindowsTest {
         assertEquals("Codex 45分钟余约100%", sample.summary(end.minusNanos(1)).orElseThrow());
         for (var time : List.of(NOW.minusNanos(1), end, end.plusSeconds(600))) {
             assertTrue(sample.summary(time).isEmpty());
+            assertTrue(sample.rows(time).isEmpty());
             assertTrue(sample.details(time).isEmpty());
+        }
+    }
+
+    @Test void missingSamplesExplainSelectionAndExpiryWithoutDisplayingOldPercentages() {
+        assertTrue(UsageWindows.hint(Optional.empty(), false, NOW).contains("尚未选用"));
+        assertTrue(UsageWindows.hint(Optional.empty(), true, NOW).contains("尚未收到有效用量读数"));
+        var sample = read(Map.of(USED, List.of("100"), MINUTES, List.of("300"),
+                RESET, List.of(Long.toString(NOW.plusSeconds(90).getEpochSecond()))));
+        assertEquals("Codex 5小时余约0%", UsageWindows.hint(sample, false, NOW));
+        assertTrue(UsageWindows.hint(sample, true, NOW.minusSeconds(1)).contains("本机时间"));
+        assertTrue(UsageWindows.hint(sample, true, NOW.plusSeconds(90)).contains("重置"));
+        assertTrue(UsageWindows.hint(sample, true, NOW.plusSeconds(300)).contains("已过期"));
+        assertTrue(UsageWindows.hint(sample, false, NOW.plusSeconds(300)).contains("尚未选用"));
+        for (long seconds : List.of(-1L, 90L, 300L)) {
+            assertFalse(UsageWindows.hint(sample, true, NOW.plusSeconds(seconds)).contains("%"));
         }
     }
 
@@ -97,6 +116,7 @@ class UsageWindowsTest {
         meter.withObject("/secondary").put("resetsAt", reset.getEpochSecond());
         var sample = UsageWindows.fromNotification(params, NOW).orElseThrow();
         assertEquals("Codex 45分钟余约33%", sample.summary(NOW).orElseThrow());
+        assertTrue(sample.rows(NOW).getFirst().startsWith("45分钟余约33%"));
         assertEquals(1, sample.details(NOW).size());
         assertTrue(sample.details(NOW).getFirst().contains("Codex 通知"));
         assertTrue(sample.summary(reset).isEmpty());

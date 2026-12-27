@@ -99,7 +99,7 @@ class StudioUsageTest {
                         assertTrue(room.report.contains("Codex") && room.report.contains("5小时余约63%"));
                         assertTrue(room.report.contains(localReset + " 重置"));
                     } else {
-                        assertTrue(room.report.contains("管理用量"));
+                        assertTrue(room.report.contains("尚未收到有效用量读数"));
                         assertFalse(room.report.contains("%"));
                         assertFalse(room.report.contains(localReset + " 重置"));
                     }

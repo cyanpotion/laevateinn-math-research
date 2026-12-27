@@ -163,7 +163,7 @@ public final class Advisor implements AutoCloseable {
 
     /** No remaining percentage is inferred from a plan or rate-limit error. */
     public String usageHint() {
-        return selectedProfile().map(Profile::usageHint).orElse("请在「管理用量」查看额度");
+        return selectedProfile().map(Profile::usageHint).orElse("尚未选用账号，选用后接收用量");
     }
 
     /** True only when this registration has received an explicit plan limit. */
@@ -267,13 +267,22 @@ public final class Advisor implements AutoCloseable {
         }
     }
 
-    /** Opens the browser for this registration only. Call selectAccount separately to activate it. */
+    /** For an injected provider. Desktop players choose link delivery explicitly. */
     public void login(UUID id) throws IOException, InterruptedException {
         roster();
         signIn(Objects.requireNonNull(id));
     }
 
+    public void login(UUID id, ChatGptAuth.Browser browser) throws IOException, InterruptedException {
+        roster();
+        signIn(Objects.requireNonNull(id), Objects.requireNonNull(browser));
+    }
+
     private void signIn(UUID id) throws IOException, InterruptedException {
+        signIn(id, null);
+    }
+
+    private void signIn(UUID id, ChatGptAuth.Browser browser) throws IOException, InterruptedException {
         run(id, false, "ChatGPT 登录未完成，请检查浏览器授权和网络后重试。", () -> {
             synchronized (this) {
                 checkActive();
@@ -281,7 +290,8 @@ public final class Advisor implements AutoCloseable {
                     catalog = Catalog.EMPTY;
                 }
             }
-            service.apply(id).login();
+            if (browser == null) service.apply(id).login();
+            else service.apply(id).login(browser);
             return null;
         });
     }

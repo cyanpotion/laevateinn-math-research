@@ -32,6 +32,10 @@ public final class UsageWindows {
         String label() {
             return period() + "余约" + remaining + "%";
         }
+
+        String resetLabel() {
+            return reset == null ? "未提供重置时间" : STAMP.format(reset) + " 重置";
+        }
     }
 
     private UsageWindows(Instant observed, String source, List<Window> windows) {
@@ -102,10 +106,26 @@ public final class UsageWindows {
         return current(now).findFirst().map(window -> "Codex " + window.label());
     }
 
+    /** Selection controls future updates. A previous selection can still have a fresh reading. */
+    public static String hint(Optional<UsageWindows> sample, boolean selected, Instant now) {
+        var reading = sample.flatMap(meter -> meter.summary(now));
+        if (reading.isPresent()) return reading.get();
+        if (!selected) return "尚未选用，选用后接收用量";
+        if (sample.isEmpty()) return "尚未收到有效用量读数";
+        Instant received = sample.get().observed;
+        if (now.isBefore(received)) return "本机时间早于读数接收时间";
+        return Duration.between(received, now).compareTo(MAX_AGE) >= 0
+                ? "用量读数已过期" : "窗口已重置，等待新读数";
+    }
+
+    /** Compact rows under the Codex heading on the local account card. */
+    public List<String> rows(Instant now) {
+        return current(now).map(w -> w.label() + "  " + w.resetLabel()).toList();
+    }
+
     /** Reset times are local. Omit expired samples instead of estimating the new window. */
     public List<String> details(Instant now) {
-        return current(now).map(w -> "Codex " + w.name + "    ·    " + w.label() + "    ·    "
-                + (w.reset == null ? "未提供重置时间" : STAMP.format(w.reset) + " 重置")
+        return current(now).map(w -> "Codex " + w.name + "    ·    " + w.label() + "    ·    " + w.resetLabel()
                 + "\n    来源与接收时间    " + source + " " + STAMP.format(observed)).toList();
     }
 }

@@ -85,6 +85,35 @@ class StudioAccountsTest {
         assertFalse(last.contains("account_drag_8"));
     }
 
+    @Test void accountButtonsShareHeightAndSpacingAcrossRowsAndPages() throws IOException {
+        var canvas = new StudioCanvas();
+        var rows = IntStream.range(0, 9).mapToObj(i ->
+                profile("账号 " + i, i == 4 ? null : AUTHORIZED, i == 6, i == 6)).toList();
+        paint(canvas, rows, 1);
+        var select = canvas.find("account_select_5");
+        var login = canvas.find("account_login_4");
+        for (var button : canvas.controls) {
+            if (!button.id().startsWith("account_drag_")) assertEquals(select.h(), button.h(), button.id());
+        }
+        assertEquals(select.x(), login.x());
+        assertEquals(select.x(), canvas.find("account_resume_6").x());
+        assertEquals(select.w() * 2 + 8, login.w());
+        assertEquals(login.x() + login.w() + 8, canvas.find("account_rename_4").x());
+        int x = select.x();
+        for (String name : List.of("select", "logout", "rename", "up", "down")) {
+            var button = canvas.find("account_" + name + "_5");
+            assertEquals(select.w(), button.w());
+            assertEquals(select.y(), button.y());
+            assertEquals(x, button.x());
+            x += button.w() + 8;
+        }
+        var details = canvas.find("account_limits");
+        assertEquals(details.x(), canvas.find("account_previous").x());
+        assertEquals(details.x() + details.w() + 8, canvas.find("account_usage").x());
+        assertEquals(details.x() + 2 * (details.w() + 8), canvas.find("account_next").x());
+        assertEquals(canvas.find("account_next").x(), canvas.find("account_add").x());
+    }
+
     @Test
     void pixelsDependOnAliasAndStateButNeverOnEmailOrRegistrationId() throws IOException {
         var canvas = new StudioCanvas();
@@ -129,7 +158,7 @@ class StudioAccountsTest {
     void previousVerificationAloneCannotRestoreALogin() {
         var row = new Profile(UUID.randomUUID(), "实验室", Optional.empty(), Optional.of(Instant.EPOCH),
                 false, false);
-        assertTrue(StudioAccounts.state(row).contains("浏览器重新登录"));
+        assertTrue(StudioAccounts.state(row).contains("本机浏览器重新登录"));
         assertTrue(StudioAccounts.loginNote(row, true).contains("当前未登录"));
         assertFalse(StudioAccounts.loginNote(row, true).contains("已记住"));
         var paused = new Profile(row.id(), row.alias(), row.identity(), row.lastVerifiedAt(), false, true);
@@ -338,12 +367,13 @@ class StudioAccountsTest {
     @Test
     void missingReadingAndExplicitLimitHaveDifferentNextActions() {
         var enabled = profile("实验室", AUTHORIZED, false, false);
-        assertTrue(StudioAccounts.state(enabled).contains("管理用量"));
+        assertTrue(StudioAccounts.state(enabled).contains("尚未选用"));
+        assertTrue(StudioAccounts.state(profile("当前", AUTHORIZED, true, false)).contains("尚未收到有效用量读数"));
         assertFalse(StudioAccounts.state(enabled).contains("%"));
         assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, true, true)).contains("恢复"));
         assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, false, true)).contains("选用"));
         assertTrue(StudioAccounts.state(profile("实验室", null, false, true)).contains("暂停"));
-        assertTrue(StudioAccounts.state(profile("实验室", null, false, false)).contains("浏览器"));
+        assertTrue(StudioAccounts.state(profile("实验室", null, false, false)).contains("本机浏览器"));
         assertTrue(StudioAccounts.state(profile("实验室", new Account("x", false), false, false)).contains("授权"));
     }
 
@@ -357,12 +387,45 @@ class StudioAccountsTest {
                 true, limited, Optional.empty(), UsageWindows.fromHeaders(headers, now));
     }
 
+    @Test void eachWindowUpdatesOnlyItsOwnLineAndLeavesNeighbouringControlsUntouched() throws IOException {
+        var canvas = new StudioCanvas();
+        var now = Instant.now();
+        var first = metered(now, false);
+        var last = profile("备用", null, false, false);
+        var row = twoWindows(now, "15", 1);
+        paint(canvas, List.of(first, row, last), 0);
+        int y = canvas.find("account_select_1").y();
+        int x = canvas.find("account_select_1").x();
+        int[] firstLine = canvas.frame.getRGB(147, y, x - 147, 24, null, 0, x - 147);
+        int[] secondLine = canvas.frame.getRGB(147, y + 24, x - 147, 24, null, 0, x - 147);
+        int[] controls = canvas.frame.getRGB(x, y, 844 - x, 48, null, 0, 844 - x);
+        paint(canvas, List.of(first, twoWindows(now, "90", 1), last), 0);
+        assertFalse(Arrays.equals(firstLine, canvas.frame.getRGB(147, y, x - 147, 24, null, 0, x - 147)));
+        assertArrayEquals(secondLine, canvas.frame.getRGB(147, y + 24, x - 147, 24, null, 0, x - 147));
+        paint(canvas, List.of(first, twoWindows(now, "15", 5), last), 0);
+        assertArrayEquals(firstLine, canvas.frame.getRGB(147, y, x - 147, 24, null, 0, x - 147));
+        assertFalse(Arrays.equals(secondLine, canvas.frame.getRGB(147, y + 24, x - 147, 24, null, 0, x - 147)));
+        assertArrayEquals(controls, canvas.frame.getRGB(x, y, 844 - x, 48, null, 0, 844 - x));
+    }
+
+    private static Profile twoWindows(Instant now, String used, int resetDays) {
+        var headers = HttpHeaders.of(Map.of(
+                "x-codex-primary-used-percent", List.of(used),
+                "x-codex-primary-window-minutes", List.of("300"),
+                "x-codex-secondary-used-percent", List.of("0"),
+                "x-codex-secondary-window-minutes", List.of("10080"),
+                "x-codex-secondary-reset-at", List.of(Long.toString(now.getEpochSecond() + resetDays * 86400L))),
+                (key, value) -> true);
+        return new Profile(UUID.randomUUID(), "第二个账号", Optional.of(AUTHORIZED), Optional.of(Instant.EPOCH),
+                false, false, Optional.empty(), UsageWindows.fromHeaders(headers, now));
+    }
+
     @Test
     void onlyFreshReadingsAppearAndAStopCannotBeOverruledByAPercentage() throws IOException {
         var now = Instant.now();
         var live = metered(now, false);
         assertEquals("Codex 5小时余约63%", StudioAccounts.state(live, now));
-        assertTrue(StudioAccounts.state(live, now.plusSeconds(3600)).contains("管理用量"));
+        assertTrue(StudioAccounts.state(live, now.plusSeconds(3600)).contains("已过期"));
         assertFalse(StudioAccounts.state(live, now.minusSeconds(1)).contains("%"));
         var stopped = metered(now, true);
         assertTrue(StudioAccounts.state(stopped, now).contains("暂停"));
@@ -370,16 +433,19 @@ class StudioAccountsTest {
         var signedOut = new Profile(live.id(), live.alias(), Optional.empty(), live.lastVerifiedAt(),
                 false, false, Optional.empty(), live.windows());
         assertFalse(StudioAccounts.state(signedOut, now).contains("%"));
+        assertFalse(StudioAccounts.usageReport(signedOut, now).contains("%"));
+        assertFalse(StudioAccounts.usageReport(live, now.plusSeconds(300)).contains("%"));
+        assertTrue(StudioAccounts.usageReport(live, now.plusSeconds(300)).contains("已过期"));
 
         var canvas = new StudioCanvas();
         var plain = profile("实验室", AUTHORIZED, true, false);
         paint(canvas, List.of(plain), 0);
         int[] initial = canvas.frame.getRGB(147, 251, 237, 28, null, 0, 237);
-        int[] buttons = canvas.frame.getRGB(389, 218, 455, 89, null, 0, 455);
+        int[] buttons = canvas.frame.getRGB(384, 252, 460, 55, null, 0, 460);
         assertTrue(paint(canvas, List.of(live), 0).contains("account_limits"));
         assertFalse(Arrays.equals(initial, canvas.frame.getRGB(147, 251, 237, 28, null, 0, 237)));
-        assertArrayEquals(buttons, canvas.frame.getRGB(389, 218, 455, 89, null, 0, 455));
-        assertArrayEquals(pixels(canvas, plain), pixels(canvas, metered(now.minusSeconds(3601), false)));
+        assertArrayEquals(buttons, canvas.frame.getRGB(384, 252, 460, 55, null, 0, 460));
+        assertFalse(Arrays.equals(pixels(canvas, plain), pixels(canvas, metered(now.minusSeconds(3601), false))));
         assertTrue(paint(canvas, List.of(stopped), 0).containsAll(Set.of("account_limits", "account_resume_0")));
     }
 
