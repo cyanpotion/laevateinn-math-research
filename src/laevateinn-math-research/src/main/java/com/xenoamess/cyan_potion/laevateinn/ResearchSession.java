@@ -417,7 +417,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void filterTopics(String input) throws IOException {
-        if (screen != Screen.POOL || queue.showing()) throw new IllegalStateException();
+        if (screen != Screen.POOL || queue.showing() || reveal != null) throw new IllegalStateException();
         refreshTopics(StudioTopicFilter.parse(input), true);
         message = topicFilter.active() ? "当前匹配 " + cards.size() + " 张，范围内共有 " + poolTotal + " 张。"
                 : "已清除筛选。";
@@ -704,7 +704,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (screen == Screen.CARD_SKINS) {
             result.put("skinPreview", gallery.choice().key()).put("skinView", gallery.view());
         }
-        if (!cards.isEmpty()) result.put("badge", cards.get(selected).badge());
+        // A grade filter can disclose an unrevealed card through its match count, even without a badge.
+        if (reveal != null && topicFilter.active()) result.remove("cards");
+        if (reveal == null && !cards.isEmpty()) result.put("badge", cards.get(selected).badge());
         if (paper != null) result.put("kind", kind.name()).put("versions", paper.versions().size());
         var shortcuts = result.putObject("shortcuts");
         if (acceptsNavigation()) {
@@ -1117,7 +1119,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void add(String title, String text) throws IOException {
-        if (screen != Screen.POOL || trash || queue.showing()) throw new IllegalStateException();
+        if (screen != Screen.POOL || trash || queue.showing() || reveal != null) throw new IllegalStateException();
         notebook.topics().add(title.strip(), text.strip());
         refreshTopics(StudioTopicFilter.ALL, false);
         message = "收好了。琉璃卡代表手录，暂未参加学术评级。";

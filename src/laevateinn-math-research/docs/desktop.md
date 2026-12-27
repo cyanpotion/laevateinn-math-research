@@ -101,12 +101,12 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 | 命令 | 作用 |
 | --- | --- |
 | `ui_click`、`ui_key` | 输入 1440 × 900 逻辑坐标或快捷键。`state.shortcuts` 给出当前导航绑定，例如 `F2` 对应 `pool`。键位编辑只接受桌面输入 |
-| `press` | 操作当前 `state.controls` 里的非本机专用控件。`reveal_replay` 仅读取上次历史揭牌，`state.revealing` 为真时可用 `reveal_skip` 跳过 |
+| `press` | 操作当前 `state.controls` 里的非本机专用控件。`reveal_replay` 重放上次揭牌，不会重新抽题。`state.revealing` 为真时可用 `reveal_skip` 跳过。揭牌期间状态中不返回 `badge`，已启用筛选时也不返回 `cards`，仍可读取 `poolTotal` |
 | `press` 打开临时聊天 | 仅在未登录的研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_pick_<id>` 选回对话、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions`、`state.chatTurns`、`state.chatContext` 分别表示对话数、当前可回看轮数和准备带上的轮数。`state.chatHistory` 表示列表是否打开。MCP 只可在离线聊天中导航，不能登录、输入正文、复制、删除或按回车发送消息。登录后或当前输入框有内容时，MCP 截图隐藏整个聊天画面 |
 | `press` 打开网络代理 | 依次传入 `{"id":"settings"}`、`{"id":"network"}`，可读取 `state.screen=NETWORK`，状态中不显示手动代理地址。按 Esc 返回。设置代理、打开手动编辑框和测试连接仅限本机，MCP 不能通过此页发起网络请求 |
-| `add_topic` | 在思维池增加 `title`、`question` |
+| `add_topic` | 在选题簿用 `title` 和 `question` 手录题卡。`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
 | `press` 的队列按钮 | 选题簿用 `queue_add`、`queue_open`。队列里可用 `queue_add_all`、`queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和批量授权限桌面本人操作 |
-| `filter_topics` | 在选题簿或垃圾桶用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。`poolTotal` 是当前选题簿或垃圾桶的总数，`cards` 是匹配数，`poolFiltered` 表示是否筛选。用 `press` 触发 `clear_topic_filter` 清空 |
+| `filter_topics` | 在选题簿或垃圾桶用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。`state.poolQueueOpen` 和 `state.revealing` 均须为假。`poolTotal` 是当前选题簿或垃圾桶的总数，`cards` 是匹配数，`poolFiltered` 表示是否筛选。用 `press` 触发 `clear_topic_filter` 清空 |
 | `save_draft` | 在可写的最新笔记上保存 `title` 和 `body`，生成纯文本 PDF 预览。不运行 TeX，不能编译或替换正式稿 |
 | `instruct` | 保存一条本篇 `text` 指令 |
 | `quit` | 退出当前测试窗口 |

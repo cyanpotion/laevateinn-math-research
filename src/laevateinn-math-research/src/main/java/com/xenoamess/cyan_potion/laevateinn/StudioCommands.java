@@ -46,13 +46,17 @@ final class StudioCommands {
                     + "In STORY, state.story reports unlocked reading progress. In READER use reader_hit_next, "
                     + "reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked "
                     + "and matchingPages. In SETTINGS press network to inspect connection modes. Only desktop users "
-                    + "may change routes or test a connection. In POOL press card_skins to preview. In CARD_SKINS "
+                    + "may change routes or test a connection. In POOL, press reveal_skip while state.revealing=true. "
+                    + "The badge and filtered match count are hidden until the reveal ends. "
+                    + "Press card_skins to preview. In CARD_SKINS "
                     + "use skin_pick_<key>, skin_view_<a|b|c|d|x|back>, skin_apply or skin_cancel. "
                     + "Check state.cardSkin, skinPreview and skinView.", text("id", 40, ID)),
-            new Spec("add_topic", "Add a handwritten question with state.screen=POOL and state.trash=false. "
+            new Spec("add_topic", "Add a handwritten question with state.screen=POOL, state.trash=false, "
+                    + "state.poolQueueOpen=false and state.revealing=false. "
                     + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),
-            new Spec("filter_topics", "Filter local cards in state.screen=POOL. One condition per line: "
+            new Spec("filter_topics", "Filter local cards in state.screen=POOL with state.poolQueueOpen=false "
+                    + "and state.revealing=false. One condition per line: "
                     + "关键词=text, 领域=field, 评级=A/B/C/D/待评/冻结, 来源=手录/抽取, 批次=batch prefix, "
                     + "复评=是/否, 开题=是/否. Read state.cards, state.poolTotal and state.poolFiltered. "
                     + "Press clear_topic_filter to reset." + TEST_DATA, text("conditions", 4096, TEXT)),
