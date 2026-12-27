@@ -135,7 +135,9 @@ final class PaperGit {
     }
 
     private Result run(List<String> args) throws IOException {
+        // Hashed evidence paths can exceed MAX_PATH. Keep long-path support local to this process.
         var command = new ArrayList<>(List.of("git", "--literal-pathspecs", "--git-dir=.git", "--work-tree=.",
+                "-c", "core.longpaths=true",
                 "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0",
                 "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null"));
         command.addAll(args);

@@ -14,9 +14,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GitHistoryFlowTest {
-    @TempDir Path home;
+    @TempDir Path temp;
 
     @Test void twoEditionsAndBothAssistantSourcesStayInLocalHistoryWithoutTakingOtherEdits() throws Exception {
+        // Keep the hashed TeX evidence path beyond MAX_PATH even under a short Windows test root.
+        boolean windows = java.io.File.separatorChar == '\\';
+        int padding = 120 - temp.toString().length();
+        Path home = windows && padding > 0 ? Files.createDirectory(temp.resolve("w".repeat(padding))) : temp;
         Path profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add("Paths", "How many edges does a path have?");
@@ -41,13 +45,16 @@ class GitHistoryFlowTest {
         assertTrue(savedTex.contains("本地 Git"), savedTex);
 
         assertEquals("", git(root, "remote"));
+        assertFalse(git(root, "config", "--local", "--name-only", "--list").lines()
+                .anyMatch("core.longpaths"::equalsIgnoreCase));
         assertEquals("4", git(root, "rev-list", "--count", baseline + "..HEAD").strip());
         assertEquals("lean/DraftV002.lean", git(root, "show", "--format=", "--name-only", "HEAD~1").strip());
         String texFile = git(root, "show", "--format=", "--name-only", "HEAD").strip();
         assertTrue(texFile.matches("research/texdesk/v002/r0001-[0-9a-f]{64}\\.tex"), texFile);
-        assertEquals(tex, git(root, "show", "HEAD:" + texFile));
-        assertTrue(git(root, "show", "HEAD:lean/DraftV002.lean").endsWith(lean));
-        assertEquals("Archived observations.", git(root, "show", "HEAD:" + other));
+        if (windows) assertTrue(root.resolve(texFile).toString().length() > 260);
+        assertEquals(tex, committed(root, texFile));
+        assertTrue(committed(root, "lean/DraftV002.lean").endsWith(lean));
+        assertEquals("Archived observations.", committed(root, other));
         assertEquals("Unfinished work.", Files.readString(root.resolve(other)));
         assertEquals(List.of(" M " + other, "?? scratch.txt"),
                 git(root, "status", "--porcelain").lines().toList());
@@ -56,15 +63,22 @@ class GitHistoryFlowTest {
         var reopened = new Notebook(home, profile);
         assertEquals("First observation.", reopened.draft(id, 1).orElseThrow().body());
         assertEquals("Revised observation.", reopened.draft(id, 2).orElseThrow().body());
-        assertEquals(reopened.store().readVersion(id, 1), git(root, "show", "HEAD:editions/v001/main.tex"));
-        assertEquals(reopened.store().readVersion(id, 2), git(root, "show", "HEAD:editions/v002/main.tex"));
+        assertEquals(reopened.store().readVersion(id, 1), committed(root, "editions/v001/main.tex"));
+        assertEquals(reopened.store().readVersion(id, 2), committed(root, "editions/v002/main.tex"));
         assertEquals(lean, StudioAssistantActions.template("leandesk", reopened, id, 2, home, profile));
         assertTrue(StudioAssistantActions.template("texdesk", reopened, id, 2, home, profile).endsWith(tex));
         assertEquals(head, git(root, "rev-parse", "HEAD"));
     }
 
+    // Read the committed blob directly. "show" also stats HEAD:path as a potential
+    // worktree filename, which can exceed the Windows limit solely because of "HEAD:".
+    private static String committed(Path root, String path) throws Exception {
+        return git(root, "cat-file", "blob", "HEAD:" + path);
+    }
+
     private static String git(Path root, String... args) throws Exception {
-        var command = new ArrayList<>(List.of("git", "--git-dir=.git", "--work-tree=.", "-c", "core.hooksPath=/dev/null"));
+        var command = new ArrayList<>(List.of("git", "--git-dir=.git", "--work-tree=.",
+                "-c", "core.hooksPath=/dev/null", "-c", "core.longpaths=true"));
         command.addAll(List.of(args));
         var builder = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true);
         var env = builder.environment();
