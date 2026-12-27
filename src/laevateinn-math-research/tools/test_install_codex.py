@@ -199,7 +199,7 @@ class InstallCodexTest(unittest.TestCase):
                 self.assertEqual((destination / "binary").read_bytes(), BINARY)
 
     @unittest.skipUnless(os.name == "nt", "Windows directory sharing semantics")
-    def test_windows_scanner_can_hold_executable_beyond_first_retry_window(self):
+    def test_windows_scanner_can_hold_executable_until_last_retry(self):
         spec = self.package()
         publish = installer.publish
         waits = []
@@ -212,7 +212,7 @@ class InstallCodexTest(unittest.TestCase):
                     self.assertFalse(destination.exists())
                     self.assertTrue(stage.is_dir())
                     waits.append(delay)
-                    if sum(waits) >= 2.5:
+                    if sum(waits) >= 9:
                         held.close()
 
                 with patch.object(installer.time, "sleep", side_effect=wait):
@@ -225,7 +225,7 @@ class InstallCodexTest(unittest.TestCase):
         publication.assert_called_once()
         fetch.assert_called_once()
         extract.assert_called_once()
-        self.assertGreaterEqual(sum(waits), 2.5)
+        self.assertAlmostEqual(sum(waits), 9.55)
         self.assertEqual(binary.read_bytes(), BINARY)
         self.assertEqual(list(self.parent.iterdir()), [self.destination])
 
@@ -235,16 +235,16 @@ class InstallCodexTest(unittest.TestCase):
             with self.assertRaises(PermissionError) as failed:
                 installer._publish_windows(self.root, self.destination)
         self.assertIs(failed.exception, error)
-        self.assertEqual(rename.call_count, 9)
-        self.assertEqual(wait.call_count, 8)
-        self.assertLessEqual(sum(call.args[0] for call in wait.call_args_list), 5)
+        self.assertEqual(rename.call_count, 14)
+        self.assertEqual(wait.call_count, 13)
+        self.assertLessEqual(sum(call.args[0] for call in wait.call_args_list), 10)
         self.assertFalse(self.destination.exists())
 
     def test_windows_destination_created_during_wait_stops_publication(self):
         self.parent.mkdir(parents=True)
         stage = self.parent / "stage"
         stage.mkdir()
-        for busy_count in (1, 6):
+        for busy_count in (1, 6, 13):
             with self.subTest(busy_count=busy_count):
                 destination = self.parent / str(busy_count)
                 def race(_):

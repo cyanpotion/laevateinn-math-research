@@ -163,9 +163,9 @@ def installation_lock(parent):
 
 def _publish_windows(stage, destination):
     """Wait briefly if a scanner still has the newly extracted files open."""
-    # A scan of the large executable can outlast the initial 1.55 s when both
-    # release bundles are staged concurrently. Cap total waiting at 4.55 s.
-    delays = (0.05, 0.1, 0.2, 0.4, 0.8, 1.0, 1.0, 1.0)
+    # Concurrent release builds can keep the large executable busy for several
+    # seconds. Cap each delay at one second and total waiting at 9.55 seconds.
+    delays = (0.05, 0.1, 0.2, 0.4, 0.8) + (1.0,) * 8
     for attempt in range(len(delays) + 1):
         try:
             stage.rename(destination)  # Windows rejects existing destinations atomically.
