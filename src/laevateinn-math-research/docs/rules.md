@@ -82,14 +82,14 @@
 | --- | --- | --- |
 | 0 选题 | `R/TOPIC_REVIEW.md`、`R/TOPIC_SELECTION.md`、`R/Research_Scouting_Index.md`、`R/JOURNAL_POOL.md`、`papers/INDEX.md`、`analysis/review_topics.py` | 对照本地论文清单、在写目标和历史池。索引只使用核准摘录，不跟进私人论文正文。用内置工具生成并核对批次报告 |
 | 1 开题写稿 | `R/ITERATION_PROTOCOL.md`、`R/LITERATURE_MONITORING.md`、`R/REFERENCE_AUDIT.md`、`L/paper_checklist.md`、`R/Research_Storage.md` | 读所选卡和前作，建立或续读 `P/research/state.json`、`P/research/claims.json` 与研究日志。查原文、做实验、记录证明，重建正文和 PDF |
-| 2 选刊 | `R/TOPIC_SELECTION.md` 的单刊并行与三档选刊、`R/JOURNAL_POOL.md`、相关 `R/scouting/` 批次里的 `venues.md` | 读最新版摘要、贡献边界、项目安排与投稿记录，逐刊打开当前作者指南、收费页和政策原文，对照本篇预算与访问要求。历史期刊池只提供线索 |
+| 2 选刊 | `R/TOPIC_SELECTION.md` 的单刊并行与三档选刊、`R/JOURNAL_POOL.md`、相关 `R/scouting/` 批次里的 `venues.md` | 读最新版摘要、贡献边界、项目安排与投稿记录，逐刊打开当前作者指南、收费页和政策原文，对照本篇预算与访问要求。公共规范下，模型先读[全表与逐刊线索](venues-desktop.md#自动选刊怎样使用期刊表)，再联网核实 |
 | 3 优化 | `R/ITERATION_PROTOCOL.md`、`R/REVIEW_RUBRIC.md`、`R/RESEARCH_REVIEW_V2.json`、`L/paper_checklist.md` | 读主线、已证贡献、薄弱环节、期刊依据、估计目标与上轮差异。逐项检查本轮改进和停手依据 |
 | 4 形式化 | `AGENTS.md` 的覆盖与重放要求、`R/ITERATION_PROTOCOL.md`、`R/PALOMAR_RELEASE_GUIDE.md`、`R/Research_Storage.md` | 对齐 `P/research/claims.json`、正文、附录和补编，按 `P/lean/` 锁定版本执行本机重放、公理审计、声明比对和 Comparator。只执行本地部分 |
 | 5 反复审计 | `R/REVIEW_RUBRIC.md`、`R/RESEARCH_REVIEW_V2.json`、`R/ITERATION_PROTOCOL.md` 的冻结审核、`analysis/render_review_zh.py` | 在隔离的只读稿件上审阅。计算各维度和综合分，保存意见、修改、复验与同口径比较记录 |
 | 6 引用修复 | `R/REFERENCE_AUDIT_PROMPT.md` 中“自动修订并复核至通过”和“仅核验”两节按角色分读、`R/REFERENCE_AUDIT.md`、`R/REFERENCE_AUDIT_TEMPLATE.md` | 冻结实际文件、初核、独立盲核、裁定、修源和重编。每轮在 `P/references/audits/` 留下两套记录及回执，按本地 Git 归档 |
 | 7 梳理经验 | `L/README.md`、`L/paper_checklist.md`、相近案例及游戏经验索引 | 回查本篇版本差异、失败路线、修订和审计记录。将教训写到游戏根目录的经验库并回读 |
 
-**本游戏优先的明确差异**　按玩家决定启动写作，目标覆盖中科院数学大类二区至四区，游戏的手录卡 X 与原量表冻结 X 分开。游戏采用单篇本地 Git、本机验证及 0–7 步的推进条件。原规范里的远端收据、个人身份、固定致谢、机器盘符、发布授权和线上审稿不迁入。Lean 由玩家[全局配置或逐篇选择](getting-started.md)，默认最新正式版，不选 RC。源库固定版本不能改写游戏偏好、已有论文的版本锁或历史证据。原项目的十轮定期评分与游戏单环节十次发送分别计数。旧规范中相冲突的调度不另行启动。每次把选用的本地规则和差异展示给玩家。
+**本游戏优先的明确差异**　按玩家决定启动写作，选刊优先中科院数学大类二区至四区和明文允许本稿 AI 用途的期刊，尽量避开一区，游戏的手录卡 X 与原量表冻结 X 分开。游戏采用单篇本地 Git、本机验证及 0–7 步的推进条件。原规范里的远端收据、个人身份、固定致谢、机器盘符、发布授权和线上审稿不迁入。Lean 由玩家[全局配置或逐篇选择](getting-started.md)，默认最新正式版，不选 RC。源库固定版本不能改写游戏偏好、已有论文的版本锁或历史证据。原项目的十轮定期评分与游戏单环节十次发送分别计数。旧规范中相冲突的调度不另行启动。每次把选用的本地规则和差异展示给玩家。
 
 ## 批量迁入和文献导入
 
