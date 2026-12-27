@@ -14,33 +14,21 @@ if ([string]::IsNullOrWhiteSpace($CodexArchive)) {
 }
 $root = Split-Path -Parent $PSScriptRoot
 $module = Join-Path $root 'src/laevateinn-math-research'
-$artifactRoot = if ([IO.Directory]::Exists('Z:\')) { 'Z:\cyan_potion' } else { Join-Path $module 'target' }
+. (Join-Path $PSScriptRoot 'laevateinn-paths.ps1')
+$artifactRoot = Get-LaevateinnArtifactRoot
 $paths = $ExecutionContext.SessionState.Path
 $destination = if ($PSBoundParameters.ContainsKey('OutputDir')) {
     $paths.GetUnresolvedProviderPathFromPSPath($OutputDir)
 } else {
     Join-Path $artifactRoot "releases\Laevateinn-$($Platform.ToLowerInvariant())-x64"
 }
-function Test-LaevateinnOutputDirectory([string]$Directory) {
-    if ($Directory -notmatch '^[A-Za-z]:[\\/]') { return $false }
-    $full = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
-    return $full -match '^[A-Za-z]:\\cyan_potion\\' -or
-        $full.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)
-}
-
 if (-not (Test-LaevateinnOutputDirectory $destination)) {
     throw 'Choose a new release subdirectory of the checkout or <drive>:\cyan_potion.'
 }
 
 $previous = $env:TEMP, $env:TMP, $env:TMPDIR, $env:JAVA_TOOL_OPTIONS
 try {
-    $tempDir = Join-Path $artifactRoot 'tmp\laevateinn-package'
-    foreach ($candidate in $env:TEMP, $env:TMP, $env:TMPDIR) {
-        if (Test-LaevateinnOutputDirectory $candidate) {
-            $tempDir = [IO.Path]::GetFullPath($candidate)
-            break
-        }
-    }
+    $tempDir = Get-LaevateinnTaskTemp package
     $env:TEMP = $env:TMP = $env:TMPDIR = [IO.Directory]::CreateDirectory($tempDir).FullName
     $env:JAVA_TOOL_OPTIONS = ("$env:JAVA_TOOL_OPTIONS " + '"-Djava.io.tmpdir=' + $env:TEMP + '"').Trim()
 

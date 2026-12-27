@@ -66,21 +66,9 @@ function Get-LaevateinnJvmDirectory([string]$Directory) {
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $moduleRoot = Join-Path $repoRoot 'src/laevateinn-math-research'
-$artifactRoot = if ([IO.Directory]::Exists('Z:\')) { 'Z:\cyan_potion' } else { Join-Path $moduleRoot 'target' }
-function Test-LaevateinnOutputDirectory([string]$Directory) {
-    if ($Directory -notmatch '^[A-Za-z]:[\\/]') { return $false }
-    $full = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
-    return $full -match '^[A-Za-z]:\\cyan_potion\\' -or
-        $full.StartsWith("$repoRoot\", [StringComparison]::OrdinalIgnoreCase)
-}
-
-$javaTmp = Join-Path $artifactRoot 'tmp\laevateinn-run'
-foreach ($candidate in $env:TEMP, $env:TMP, $env:TMPDIR) {
-    if (Test-LaevateinnOutputDirectory $candidate) {
-        $javaTmp = [IO.Path]::GetFullPath($candidate)
-        break
-    }
-}
+. (Join-Path $PSScriptRoot 'laevateinn-paths.ps1')
+$artifactRoot = Get-LaevateinnArtifactRoot
+$javaTmp = Get-LaevateinnTaskTemp run
 . (Join-Path $PSScriptRoot 'runtime-classpath.ps1')
 $java = Get-RuntimeJavaCommand
 if (-not (Get-Command -Name $java -CommandType Application -ErrorAction SilentlyContinue)) {

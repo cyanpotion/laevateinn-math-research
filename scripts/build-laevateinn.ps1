@@ -1,6 +1,7 @@
 param([switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 
+. (Join-Path $PSScriptRoot 'laevateinn-paths.ps1')
 $buildArgs = @(
     '-B', '-pl', 'src/laevateinn-math-research', '-am', 'package',
     '-Dmaven.javadoc.skip=true', '-Dmaven.source.skip=true',
@@ -10,9 +11,7 @@ if ($SkipTests) { $buildArgs += '-Dmaven.test.skip=true' }
 
 $previousTemp, $previousTmp, $previousTmpDir, $previousOptions = $env:TEMP, $env:TMP, $env:TMPDIR, $env:JAVA_TOOL_OPTIONS
 try {
-    $javaTmp = if ($env:TMPDIR) { $env:TMPDIR } else {
-        Join-Path (Split-Path -Parent $PSScriptRoot) 'src/laevateinn-math-research/target/tmp'
-    }
+    $javaTmp = Get-LaevateinnTaskTemp build
     $env:TEMP = $env:TMP = $env:TMPDIR = [IO.Directory]::CreateDirectory($javaTmp).FullName
     $env:JAVA_TOOL_OPTIONS = ("$previousOptions " + '"-Djava.io.tmpdir=' + $env:TMPDIR + '"').Trim()
     & (Join-Path $PSScriptRoot 'invoke-maven-wrapper.ps1') @buildArgs
