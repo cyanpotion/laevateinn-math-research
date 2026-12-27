@@ -110,7 +110,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioModels models = new StudioModels();
     private final StudioDialogue dialogue = new StudioDialogue();
     private final StudioArticle articles = new StudioArticle();
-    boolean formalArticle, legacyText;
+    boolean formalArticle, legacyText, articleArchive;
     private ResearchPilot pilot;
     StudioSchedule schedule = StudioSchedule.INITIAL;
     final StudioBudget budget;
@@ -352,8 +352,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var state = notebook.run(book.id()).orElse(null);
         var source = notebook.origin(book.id()).map(Card::question).orElse("");
         var selectedKind = notebook.kind(book.id());
-        formalArticle = selectedKind == Notebook.Kind.NOTES && v == book.versions().size()
-                && StudioArticle.isArticle(notebook, book, v);
+        articleArchive = selectedKind != Notebook.Kind.IMPORTED && StudioArticle.isArticle(notebook, book, v);
+        formalArticle = articleArchive && selectedKind == Notebook.Kind.NOTES && v == book.versions().size();
         legacyText = selectedKind == Notebook.Kind.IMPORTED && v == 1 && notebook.legacySource(book.id()).isPresent();
         kind = selectedKind;
         if (!book.id().equals(notePaper) || noteEdition != v) helperNote = "";
@@ -963,6 +963,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         notebook = replacement;
         paper = null;
         formalArticle = false;
+        articleArchive = false;
         legacyText = false;
         run = null;
         pdf = null;
@@ -1059,6 +1060,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "auto_start" -> authorizeResearch();
+            case "signed_copy" -> StudioSignature.request(this, profile);
             case "zenodo_credentials" -> StudioZenodo.credentials(this, profile);
             case "zenodo_publish" -> StudioZenodo.request(this, home, profile);
             case "target_rate", "manual_review", "reconcile", "record_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);

@@ -100,6 +100,9 @@ final class StudioResearch {
         if (saved) {
             c.button("submissions", "投稿记录", 82, 600, 228, 48, false, false);
             if (latest) c.button("record_submission", "登记投稿", 343, 600, 228, 48, true, true);
+            if (s.articleArchive && !automating && s.progress.isEmpty()) {
+                c.button("signed_copy", "导出署名稿", 604, 600, 228, 48, false, true);
+            }
             c.text(latest ? "登记仅保存在本机。请自行向期刊投稿。" : "历史版本可查阅记录。登记投稿请打开最新版本。",
                     84, 685, 18, MUTED);
         } else {

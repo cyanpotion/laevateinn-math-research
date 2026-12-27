@@ -305,6 +305,7 @@ final class StudioZenodo {
             var text = new StringBuilder(heading)
                     .append(prior == null ? "新建公开预印本" : "发布新版本，继承并替换上一版 main.pdf，原版 DOI " + prior.doi())
                     .append("\n将公开主 PDF 和下列元数据，发布后不保证能撤回。")
+                    .append("\n上传的是经过本版引用核验的归档主 PDF，不含另行导出的本地署名稿。")
                     .append("\n类型  预印本  ·  公开获取\n题名  ").append(metadata.title())
                     .append("\n日期  ").append(metadata.date()).append("\n许可  ").append(metadata.license())
                     .append("\n关键词  ").append(metadata.keywords()).append("\n作者顺序、单位和 ORCID");
