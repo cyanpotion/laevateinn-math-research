@@ -136,6 +136,16 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         }
     }
 
+    /** Revisions must retain an auditable structure once established. Older notes may need several repair passes. */
+    static void preserveStructure(String original, String proposed) throws IOException {
+        try {
+            checkStructure(original);
+        } catch (Missing legacy) {
+            return;
+        }
+        checkStructure(proposed);
+    }
+
     static boolean https(String url) {
         try {
             var address = URI.create(url);

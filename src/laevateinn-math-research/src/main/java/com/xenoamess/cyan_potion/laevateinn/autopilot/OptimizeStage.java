@@ -55,6 +55,7 @@ public final class OptimizeStage implements Stage {
                 先用中文写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness，针对这一处真实改稿。
                 title 为单行英文标题，body 为完整英文稿，保留必要证明、引用和书目，用普通段落、# 至 ### 节标题、
                 $...$ 或 $$...$$ 数学式，不用自定义宏或代码。claim、support 分别逐字摘录新稿的核心结论和支撑证据。
+                引用标记须与主张同行同句，放在句末标点之前。保留连续编号的书目，每行一条，末尾附公开 HTTPS 来源。
                 before、after 逐字摘录原稿相关论证与改后新增或改写的论证。四段摘录各取上下文完整的连续英文原文。
                 中文 impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
                 estimate 无依据或首投资料无可核对的本稿估计时写 null，有依据写对象 low、high（0 至 100 整数百分比）、
@@ -132,7 +133,7 @@ public final class OptimizeStage implements Stage {
             var original = replay ? notebook.draft(context.id(), context.edition() - 1) : current;
             if (original.isEmpty()) return Evidence.missing(context, "缺少修订前的英文稿。");
             proposal.verifyChange(original.get(), replay ? input.previous() : null);
-        } catch (IllegalArgumentException rejected) {
+        } catch (IllegalArgumentException | ReferenceStageInventory.Missing rejected) {
             return Evidence.missing(context, rejected.getMessage());
         }
 

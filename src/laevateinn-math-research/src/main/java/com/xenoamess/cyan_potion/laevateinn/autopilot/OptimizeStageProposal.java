@@ -89,12 +89,13 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
 
     // Retrying the evaluation of a real, already archived change is allowed. Such a retry cannot
     // increase the estimated odds without a new manuscript or erase a known source of uncertainty.
-    void verifyChange(Notebook.Draft original, Comparison replay) {
+    void verifyChange(Notebook.Draft original, Comparison replay) throws IOException {
         String before = comparison.before();
         String after = comparison.after();
         for (String part : List.of("# Abstract", "# Introduction", "Proof", "# References")) {
             require(!original.body().contains(part) || draft.body().contains(part), "请保留论文的摘要、引言、证明和书目。");
         }
+        ReferenceStageInventory.preserveStructure(original.body(), draft.body());
         require(mainText(original.body()).contains(before) && english(before) && normalized(before).length() >= 8,
                 "修订前的证据须取自原稿正文中的连续原文。");
         require(!normalized(original.body()).contains(normalized(after)), "请实际改进正文并标出本次新增或改写的论证。");

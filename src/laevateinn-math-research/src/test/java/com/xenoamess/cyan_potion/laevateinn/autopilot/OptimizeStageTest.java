@@ -35,6 +35,7 @@ class OptimizeStageTest {
     private static final String BODY = "# Abstract\n" + CLAIM + "\n\n# Introduction\n"
             + "We study finite trees as in [1].\n\nTheorem. " + CLAIM + "\n\n# Proof\n"
             + "Connectivity gives existence. " + BEFORE + "\n\n# References\n[1] Synthetic example, Trees (2020).";
+    private static final String LINKED = BODY + " https://example.org/trees";
     private static final JournalStage.FirstChoice CHOICE = new JournalStage.FirstChoice(
             "Example 1", "regular", "三区", 21, 39, "合成依据", "样本稀少", "synthetic");
     private final OptimizeStage stage = new OptimizeStage();
@@ -162,9 +163,13 @@ class OptimizeStageTest {
     }
 
     private Stage.Context start(ObjectNode selection) throws IOException {
+        return start(selection, BODY);
+    }
+
+    private Stage.Context start(ObjectNode selection, String body) throws IOException {
         var book = new Notebook(HOME, profile, profile.resolve("collection"));
         var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable").id();
-        book.saveDraft(id, TITLE, BODY);
+        book.saveDraft(id, TITLE, body);
         String revision = Stage.revisionOf(book, id);
         var run = book.run(id).orElseThrow().dispatch(revision, "opening");
         var opening = StepReport.required(1).stream().map(c -> new StepReport.Receipt(c, revision, "fixture", "opening")).toList();
@@ -230,6 +235,31 @@ class OptimizeStageTest {
         var proposal = OptimizeStageProposal.read(exhausted(data.putNull("estimate")),
                 data.path("binding").asText(), null, 35);
         assertEquals(Check.EXHAUSTED, proposal.ending(35));
+    }
+
+    @Test void detachedCitationCannotBeSavedAsAnOptimizedEdition() throws Exception {
+        var context = start(JournalStageTest.sample(), LINKED);
+        var data = bound(context);
+        for (String suffix : List.of(". [1]", ".\n[1]")) {
+            var detached = LINKED.replace(BEFORE, AFTER).replace(" as in [1].", suffix);
+            var result = apply(context, data.put("body", detached));
+            assertEquals(1, context.notebook().store().open(context.id()).versions().size());
+            assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("C1")));
+            assertTrue(result.receipts().isEmpty());
+            assertEquals(LINKED, context.notebook().draft(context.id()).orElseThrow().body());
+        }
+    }
+
+    @Test void optimizationPreservesAnAuditableBibliographyWhileLegacyDraftsCanStillBeRepaired() throws IOException {
+        var original = new Notebook.Draft(TITLE, LINKED);
+        var legacy = new Notebook.Draft(TITLE, BODY);
+        var withoutUrl = read(sample("bound"));
+        assertThrows(ReferenceStageInventory.Missing.class, () -> withoutUrl.verifyChange(original, null));
+        var fixed = OptimizeStageProposal.read(sample("bound").put("body", LINKED.replace(BEFORE, AFTER)),
+                "bound", CHOICE, 35);
+        fixed.verifyChange(legacy, null);
+        fixed.verifyChange(original, null);
+        fixed.verifyChange(original, fixed.comparison());
     }
 
     @Test void changedPlanOrInstructionNeverOverwritesTheArticle() throws Exception {
