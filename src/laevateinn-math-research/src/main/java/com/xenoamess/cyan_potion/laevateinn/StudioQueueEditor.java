@@ -74,7 +74,9 @@ final class StudioQueueEditor {
 
     static List<Entry> parse(List<Entry> entries, Map<String, Card> cards, String input) {
         if (input == null || input.length() > 512 * 1024) throw new IllegalArgumentException("请核对队列表单长度。");
-        if (input.codePoints().anyMatch(c -> c != '\n' && c != '\r' && c != '\t' && unsafe(c))) {
+        // A bare CR stays inside a line in the editor, but String.lines() would end a comment there.
+        input = input.replace("\r\n", "\n");
+        if (input.codePoints().anyMatch(c -> c != '\n' && c != '\t' && unsafe(c))) {
             throw new IllegalArgumentException("请移除隐藏控制字符，并用回车分行。");
         }
         if (input.strip().equals("确认清空")) return List.of();
