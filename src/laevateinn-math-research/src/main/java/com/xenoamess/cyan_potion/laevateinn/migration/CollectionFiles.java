@@ -123,7 +123,8 @@ final class CollectionFiles implements AutoCloseable {
         return children;
     }
 
-    record Item(boolean directory, long size, String digest, boolean executable) {}
+    // Windows Path keys compare case-insensitively. Git needs the exact spelling of each component.
+    record Item(String name, boolean directory, long size, String digest, boolean executable) {}
 
     record Snapshot(Object rootKey, Map<Path, Object> keys, Map<Path, Item> entries, Map<String, Integer> versions,
                     long bytes, int privateFiles) {
@@ -200,13 +201,13 @@ final class CollectionFiles implements AutoCloseable {
             }
             keys.put(relative, key);
             if (attributes.isDirectory()) {
-                if (!ignored) entries.put(relative, new Item(true, 0, "", false));
+                if (!ignored) entries.put(relative, new Item(name, true, 0, "", false));
                 visit(file, keys, entries, ignored);
             } else if (!ignored) {
                 String digest = transfer(file, attributes.size(), OutputStream.nullOutputStream());
                 boolean executable = POSIX && Files.getPosixFilePermissions(file, NOFOLLOW_LINKS)
                         .contains(PosixFilePermission.OWNER_EXECUTE);
-                entries.put(relative, new Item(false, attributes.size(), digest, executable));
+                entries.put(relative, new Item(name, false, attributes.size(), digest, executable));
             }
             require(key.equals(RecoveryFiles.fileKey(file)), CHANGED);
         }

@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
@@ -28,7 +29,9 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
@@ -59,7 +62,9 @@ public final class Notebook {
 
     private static final String STATE = "research/workflow/state.json";
     private static final ConcurrentHashMap<Path, Object> OPENINGS = new ConcurrentHashMap<>();
+    private static final Object UNAVAILABLE = new Object();
     private final Path collection;
+    private Object collectionKey;
     private final PaperStore store;
     private final TopicPool topics;
     private final RuleLoader rules;
@@ -146,6 +151,8 @@ public final class Notebook {
     /** Use a chosen collection while keeping cards in the player's profile. */
     public Notebook(Path gameHome, Path profile, Path collection) throws IOException {
         this.collection = collection.toAbsolutePath().normalize();
+        collectionKey = collectionIdentity();
+        if (collectionKey == null && !allowNewCollection(profile)) collectionKey = UNAVAILABLE;
         store = new PaperStore(this.collection);
         rules = RuleLoader.selected(gameHome, profile);
         topics = new TopicPool(profile, gameHome.resolve("math_research_public"), rules);
@@ -300,18 +307,50 @@ public final class Notebook {
         return withOpeningLock(() -> openCard(expected, leanVersion, limit, true, harness));
     }
 
-    private <T> T withOpeningLock(EditionWrite<T> opening) throws IOException {
+    // Only an initially absent shelf permits lazy creation. A shelf that cannot be
+    // identified can still be browsed or switched away from without granting writes.
+    private Object collectionIdentity() {
+        try {
+            return RecoveryFiles.fileKey(collection);
+        } catch (NoSuchFileException missing) {
+            return null;
+        } catch (IOException unavailable) {
+            return UNAVAILABLE;
+        }
+    }
+
+    // The desktop remembers only existing shelves. If one was offline on startup,
+    // reopen it after reconnecting so this session never adopts an unverified replacement.
+    private boolean allowNewCollection(Path profile) {
+        try {
+            return Preference.COLLECTION.read(profile.toAbsolutePath().normalize())
+                    .map(Path::of).map(Path::normalize).filter(collection::equals).isEmpty();
+        } catch (IOException | InvalidPathException unavailable) {
+            return false;
+        }
+    }
+
+    private synchronized void checkCollection() throws IOException {
+        var current = collectionIdentity();
+        if (current == null || current == UNAVAILABLE || collectionKey != null && !collectionKey.equals(current)) {
+            throw new IOException("论文集合不可用或已变化，请重新连接原库，核对论文目录后重新打开。");
+        }
+        collectionKey = current;
+    }
+
+    private synchronized <T> T withOpeningLock(EditionWrite<T> opening) throws IOException {
         // Serialize the final duplicate check through the first committed workflow, across profiles
         // and processes. Reopening an already linked paper needs no writable collection lock.
-        Files.createDirectories(collection);
-        Path shelf = collection.toRealPath();
-        synchronized (OPENINGS.computeIfAbsent(shelf, _ -> new Object())) {
-            try (var channel = FileChannel.open(shelf.resolve(".opening.lock"), StandardOpenOption.CREATE,
+        if (collectionKey == null) Files.createDirectories(collection);
+        synchronized (OPENINGS.computeIfAbsent(collection, _ -> new Object())) {
+            checkCollection();
+            try (var channel = FileChannel.open(collection.resolve(".opening.lock"), StandardOpenOption.CREATE,
                     StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); var lock = channel.lock()) {
-                if (!lock.isValid() || !shelf.equals(collection.toRealPath())) {
-                    throw new IOException("论文集合已变化，请重新打开后再试");
-                }
+                if (!lock.isValid()) throw new IOException("论文集合已变化，请重新打开后再试");
+                checkCollection();
                 return opening.apply();
+            } catch (OverlappingFileLockException busy) {
+                throw new IOException("论文集合正在使用，请稍后再试。", busy);
             }
         }
     }
@@ -344,6 +383,7 @@ public final class Notebook {
 
     private Paper initialize(Card card, String id, LeanToolchains.Selection choice, int limit, boolean newOnly,
                              Harness harness) throws IOException {
+        if (!card.started()) checkCollection();
         Paper paper = card.started() ? store.open(id)
                 : newOnly ? store.createNew(id, card.title()) : store.create(id, card.title());
         var expected = store.readEvidence(id, STATE);
@@ -556,6 +596,7 @@ public final class Notebook {
         String file = "lean/lean-toolchain";
         var before = store.readEvidence(paper.id(), file, 256);
         if (before.isEmpty()) throw new IOException("原版本锁已不存在，请重新核对。");
+        checkCollection();
         store.saveEvidenceIf(paper.id(), file, before, (next + "\n").getBytes(StandardCharsets.UTF_8),
                 () -> unusedLeanPin(paper, progress, oldPin));
         return next;
@@ -563,6 +604,7 @@ public final class Notebook {
 
     /** Append trusted workflow transitions, rejecting stale snapshots and foreign IDs. */
     public synchronized ResearchRun saveRun(String paperId, ResearchRun next) throws IOException {
+        checkCollection();
         // Compare the exact bytes under PaperStore's writer lock, including edits from other processes.
         var expected = store.readEvidence(paperId, STATE);
         State state = editable(decode(paperId, expected));
@@ -642,6 +684,7 @@ public final class Notebook {
     // A second notebook must not append between the final revision check and publication, or
     // continue an already authorized edit after the first notebook has closed the paper.
     private <T> T withEditionLock(String paperId, EditionWrite<T> change) throws IOException {
+        checkCollection();
         Path local = store.open(paperId).directory().resolve(".local");
         Files.createDirectories(local); // Git-only restores do not include the ignored lock directory.
         if (!RecoveryFiles.attributes(local).isDirectory()) throw new IOException("本篇本地工作目录不可用");
@@ -846,9 +889,11 @@ public final class Notebook {
         byte[] bytes = PaperPdf.readValidated(file);
         String title = file.getFileName().toString().replaceFirst("(?i)\\.pdf$", "");
         String id = UUID.randomUUID().toString();
-        store.create(id, title.isBlank() ? "PDF" : title);
-        write(new State(id, true, null, null, null), Optional.empty());
-        return store.saveDraft(id, PDF_IMPORT_SOURCE, bytes);
+        return withOpeningLock(() -> {
+            store.create(id, title.isBlank() ? "PDF" : title);
+            write(new State(id, true, null, null, null), Optional.empty());
+            return store.saveDraft(id, PDF_IMPORT_SOURCE, bytes);
+        });
     }
 
     private static State editable(Optional<State> current) throws IOException {

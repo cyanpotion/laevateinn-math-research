@@ -41,8 +41,12 @@ class StudioTransferTest {
     }
 
     private void choose(ResearchSession s, Path destination) throws Exception {
+        choose(s, "copy_collection", destination);
+    }
+
+    private void choose(ResearchSession s, String action, Path destination) throws Exception {
         var button = s.state().path("controls").valueStream().filter(c ->
-                "copy_collection".equals(c.path("id").asText())).findFirst().orElseThrow();
+                action.equals(c.path("id").asText())).findFirst().orElseThrow();
         assertTrue(button.path("nativeOnly").asBoolean());
         var args = JSON.createObjectNode().put("x", button.get("x").asInt()).put("y", button.get("y").asInt());
         assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", args));
@@ -107,6 +111,44 @@ class StudioTransferTest {
             await(room);
             assertEquals(original, room.collection);
             assertFalse(Files.exists(root.resolve("player/collection.txt")));
+        }
+    }
+
+    @Test void disconnectedCopyNeedsExplicitReselectionAtItsNewLocationAfterReconnect() throws Exception {
+        Path drive = Files.createDirectory(root.resolve("移动盘"));
+        Path reconnected = root.resolve("新盘符");
+        Path target = drive.resolve("论文");
+        Path relocated = reconnected.resolve(target.getFileName());
+        String id;
+        try (var room = setup()) {
+            Path original = room.collection;
+            id = room.paper.id();
+            choose(room, target);
+            dialog(room).confirm();
+            var switchDialog = dialog(room);
+            Path offline = Files.move(drive, root.resolve("离线"));
+            switchDialog.confirm();
+            await(room);
+            assertEquals(original, room.collection);
+            assertTrue(room.message.contains("盘符"), room.message);
+            assertFalse(room.message.contains(root.toString()));
+            assertTrue(Files.notExists(root.resolve("player/collection.txt")));
+            assertTrue(Files.notExists(drive));
+            assertEquals(id, room.paper.id());
+
+            Files.move(offline, reconnected);
+            choose(room, "collection", relocated);
+            assertEquals(relocated, room.collection, () -> room.message);
+            assertTrue(Files.isDirectory(original));
+        }
+        try (var room = new ResearchSession(root.resolve("installation"), root.resolve("player"), false)) {
+            assertEquals(relocated, room.collection);
+            press(room, "library");
+            press(room, "book_0");
+            assertEquals(id, room.paper.id());
+            assertEquals(relocated, room.paper.directory().getParent());
+            assertEquals("A tree with one vertex.", room.notebook.draft(id, 1).orElseThrow().body());
+            assertTrue(Files.notExists(drive));
         }
     }
 }

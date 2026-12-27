@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Set;
@@ -41,7 +42,11 @@ public final class CollectionMigration {
         try {
             return action.run();
         } catch (IOException | RuntimeException failed) {
-            String text = failed instanceof Problem ? failed.getMessage() : UNSAFE;
+            String text = switch (failed) {
+                case Problem problem -> problem.getMessage();
+                case NoSuchFileException missing -> "找不到论文文件或目录。请核对盘符和路径，确认存储设备已连接。";
+                default -> UNSAFE;
+            };
             if (Thread.currentThread().isInterrupted()) text = "本次操作已中断。";
             throw new IOException(writing ? text + KEEP : text);
         }
@@ -87,16 +92,18 @@ public final class CollectionMigration {
 
     private static long available(Path target, Object expected) throws IOException {
         Path parent = target.getParent();
-        require(expected.equals(parentKey(parent)) && Files.isWritable(parent)
-                && Files.notExists(target, NOFOLLOW_LINKS), LOCATION);
+        require(expected.equals(parentKey(parent)), CHANGED);
+        require(Files.isWritable(parent) && Files.notExists(target, NOFOLLOW_LINKS), LOCATION);
         return Files.getFileStore(parent).getUsableSpace();
     }
 
     // A player can choose a new directory directly below the root of a local volume.
-    private static Object parentKey(Path parent) throws IOException {
+    static Object parentKey(Path parent) throws IOException {
         if (parent.getParent() == null) {
             require(parent.equals(parent.toRealPath()) && Files.isDirectory(parent, NOFOLLOW_LINKS), LOCATION);
-            return Files.getFileStore(parent);
+            // Windows FileStore.equals compares drive letters even when a different volume is mounted.
+            var volume = Files.getFileStore(parent);
+            return java.io.File.separatorChar == '\\' ? volume.getAttribute("volume:vsn") : volume;
         }
         var entry = RecoveryFiles.inspect(parent);
         require(entry.attributes().isDirectory(), LOCATION);
@@ -136,6 +143,7 @@ public final class CollectionMigration {
         public Verified copy() throws IOException {
             return safely(() -> {
                 require(used.compareAndSet(false, true), "本次预览已使用，请重新预览。");
+                require(original.rootKey().equals(RecoveryFiles.fileKey(source)), CHANGED);
                 try (var from = new CollectionFiles(source)) {
                     require(original.equals(from.inspect()), CHANGED);
                     require(available(target, parent) >= original.bytes(), "目标磁盘空间不足。");
@@ -146,10 +154,18 @@ public final class CollectionMigration {
                         require(original.sameContent(duplicate), CHANGED);
                         require(changes == to.checkHistory(), HISTORY);
                         require(original.equals(from.inspect()) && duplicate.equals(to.inspect()), CHANGED);
+                        checkLocations(duplicate);
                         return new Verified(this, duplicate);
                     }
                 }
             }, true);
+        }
+
+        // One volume may disappear while a long scan of the other is in progress.
+        private void checkLocations(CollectionFiles.Snapshot duplicate) throws IOException {
+            require(parent.equals(parentKey(target.getParent()))
+                    && original.rootKey().equals(RecoveryFiles.fileKey(source))
+                    && duplicate.rootKey().equals(RecoveryFiles.fileKey(target)), CHANGED);
         }
     }
 
@@ -173,9 +189,10 @@ public final class CollectionMigration {
         /** Recheck both copies immediately before applying the player's separate switch decision. */
         public Path verifyForSwitch() throws IOException {
             return safely(() -> {
-                require(preview.parent.equals(parentKey(preview.target.getParent())), CHANGED);
+                preview.checkLocations(duplicate);
                 try (var from = new CollectionFiles(preview.source); var to = new CollectionFiles(preview.target)) {
                     require(duplicate.equals(to.inspect()) && preview.original.equals(from.inspect()), CHANGED);
+                    preview.checkLocations(duplicate);
                     return preview.target;
                 }
             }, false);
