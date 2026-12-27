@@ -97,6 +97,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private final Path home;
     final Path profile;
     final StudioReadTools readTools = new StudioReadTools();
+    StudioReading reading;
+    private boolean openingReading;
     final StudioKnowledge knowledge = new StudioKnowledge();
     private Supplier<BufferedImage> capture;
     @FunctionalInterface
@@ -499,6 +501,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void open(Paper book, int version, int index) throws IOException {
+        leaveReading();
         int v = version == 0 ? book.versions().size() : version;
         byte[] bytes = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null
                 : notebook.store().readPdf(book.id(), v, 32 * 1024 * 1024);
@@ -545,6 +548,25 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
+    private boolean privateReading() { return reading != null || openingReading; }
+
+    private void leaveReading() {
+        if (reading != null) {
+            reading.cancel();
+            reading = null;
+            if (worker != null) worker.interrupt();
+        }
+        if (openingReading) {
+            // A local extraction may already have queued its result. Invalidate it even if
+            // the player immediately reopens the same edition on the same page.
+            openingReading = false;
+            task++;
+            worker.interrupt();
+            worker = null;
+            progress = "";
+        }
+    }
+
     void showPage(int index) throws IOException {
         if (screen != Screen.READER || pdf == null || index < 0 || index >= pages) {
             throw new IllegalStateException();
@@ -575,6 +597,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void navigate(Screen next) throws IOException {
+        if (next != Screen.READER) leaveReading();
         boolean leavingDraft = next != Screen.REPORT && privateDraftReport();
         zenodoSettingsVisit = null;
         queue.hide();
@@ -920,6 +943,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (drawVisible()) drawWait.scroll(offset);
         else if (picker.showing()) picker.scroll(offset);
         else if (form.showing()) form.scroll(offset);
+        else if (reading != null && !modal() && progress.isEmpty()) reading.scroll(offset);
         else if (chatOpen() && !modal()) chat.scroll(offset);
         else return;
         revision++;
@@ -973,7 +997,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (reveal == null && !cards.isEmpty()) result.put("badge", cards.get(selected).badge());
         if (paper != null) result.put("kind", kind.name()).put("versions", paper.versions().size());
         var shortcuts = result.putObject("shortcuts");
-        if (acceptsNavigation()) {
+        if (!privateReading() && acceptsNavigation()) {
             for (String key : StudioKeymap.choices()) {
                 String action = keymap.action(key);
                 if (!action.isEmpty()) shortcuts.put(key, action);
@@ -981,13 +1005,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         var controls = result.putArray("controls");
         canvas.controls.forEach(c -> controls.addObject().put("id", c.id())
-                .put("x", c.x() + c.w() / 2).put("y", c.y() + c.h() / 2).put("nativeOnly", c.nativeOnly()));
+                .put("x", c.x() + c.w() / 2).put("y", c.y() + c.h() / 2)
+                .put("nativeOnly", privateReading() || c.nativeOnly()));
         return result;
     }
 
     @Override public byte[] screenshot() throws IOException {
         var out = new ByteArrayOutputStream();
-        boolean privatePage = privateDraftReport()
+        boolean privatePage = privateReading() || privateDraftReport()
                 || (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS) && !advisor.profiles().isEmpty()
                 || screen == Screen.REPORT && ("用量详情".equals(reportTitle) || DRAW_REPORT.equals(reportTitle));
         if (privatePage || modal() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || chat.dialogue.hasPrivateContent() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
@@ -1027,7 +1052,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         StudioCommands.check(command, args);
         render();
         try {
-            if ((modal() || chatOpen() && chat.dialogue.hasPrivateContent()) && !local && !command.equals("quit")) throw new IllegalStateException();
+            if (!local && !command.equals("quit") && (privateReading() || modal()
+                    || chatOpen() && chat.dialogue.hasPrivateContent())) throw new IllegalStateException();
             if (!command.equals("ui_key") || screen != Screen.ROOM) touches.clearFocus();
             switch (command) {
                 case "ui_click" -> {
@@ -1167,6 +1193,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             String shortcut = story.shortcut(key);
             if (!shortcut.isEmpty() && canvas.find(shortcut) != null) press(shortcut, local);
             return;
+        }
+        if (reading != null) {
+            String action = switch (key) {
+                case "LEFT" -> "reading_prev";
+                case "RIGHT" -> "reading_next";
+                case "UP" -> "reading_up";
+                case "DOWN" -> "reading_down";
+                case "ESCAPE" -> progress.isEmpty() ? "reading_pdf" : "cancel";
+                default -> "";
+            };
+            if (!action.isEmpty()) {
+                if (canvas.find(action) != null) press(action, local);
+                return;
+            }
         }
         if (key.equals("ESCAPE")) {
             if (screen == Screen.POST || screen == Screen.LECTURE || screen == Screen.DAILY) {
@@ -1326,6 +1366,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (id.equals("chat") && (screen == Screen.ROOM || screen == Screen.READER && canvas.compactReader
                 || advisor.planEnabled() || chat.busy())) {
+            leaveReading();
             chat.open(this);
             return;
         }
@@ -1345,6 +1386,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 message = "保留「" + cardSkin.label() + "」。";
             } else {
                 gallery.select(id);
+            }
+            return;
+        }
+        if (screen == Screen.READER && id.startsWith("reading_")) {
+            if (reading != null) reading.press(this, id);
+            else {
+                readTools.press(this, id);
+                openingReading = true;
             }
             return;
         }
@@ -1669,6 +1718,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             indexed = false;
         }
         Preference.COLLECTION.save(profile, path.toString());
+        leaveReading();
         zenodoSettingsVisit = null;
         collection = path;
         clearTranscript();
@@ -1776,6 +1826,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "cancel" -> {
+                if (openingReading) {
+                    leaveReading();
+                    message = "已取消本机伴读预览。";
+                    return;
+                }
+                if (reading != null) reading.cancel();
                 if (chat.busy()) {
                     chat.stop(this, worker);
                     return;
@@ -2090,6 +2146,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void reportFromHere(String result) {
+        leaveReading();
         zenodoSettingsVisit = null;
         reportOrigin = screen;
         activeHelper = null;
@@ -2700,6 +2757,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             updates.add(() -> {
                 if (ticket != task) return;
                 worker = null;
+                openingReading = false;
                 progress = "";
                 done.run();
                 if (chat.busy()) chat.failed(message);
@@ -2710,6 +2768,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     @Override public void close() {
+        leaveReading();
         zenodoSettingsVisit = null;
         if (privateDraftReport()) report = "";
         task++;

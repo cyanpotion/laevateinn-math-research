@@ -26,6 +26,7 @@ final class StudioReadTools {
     float baseline(int page) { return result == null ? -1 : result.baselines().getOrDefault(page, -1f); }
     int markCount() { return marks.size(); }
     boolean marked(int page) { return marks.contains(page); }
+    boolean matches(String hash) { return current != null && current.hash().equals(hash); }
 
     static String hash(byte[] bytes) {
         try {
@@ -71,6 +72,7 @@ final class StudioReadTools {
     void paint(StudioCanvas c, ResearchSession s) {
         if (!reading(s)) return;
         c.button("reader_jump", "跳至页码", 60, 414, 104, 38, false, true);
+        if (s.progress.isEmpty()) c.button("reading_open", "中文伴读", 60, 478, 104, 38, false, true);
         if (s.progress.isEmpty()) c.button("reader_find", "本篇查找", RIGHT, 172, 104, 38, false, true);
         else c.text("请稍候", RIGHT + 3, 197, 16, GOLD);
         if (result == null) {
@@ -98,6 +100,7 @@ final class StudioReadTools {
     void press(ResearchSession s, String id) throws IOException {
         if (!reading(s)) throw new IllegalStateException();
         switch (id) {
+            case "reading_open" -> StudioReading.open(s, current.hash());
             case "reader_jump" -> {
                 var opened = current;
                 s.edit("跳至指定页  ·  输入 1 至 " + s.pages + " 的页码", Integer.toString(s.page + 1), value -> {

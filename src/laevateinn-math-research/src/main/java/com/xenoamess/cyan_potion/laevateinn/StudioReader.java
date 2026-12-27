@@ -39,6 +39,10 @@ final class StudioReader {
     }
 
     static void paint(StudioCanvas c, ResearchSession s) {
+        if (s.reading != null) {
+            s.reading.paint(c, s);
+            return;
+        }
         c.button("reader_close", "关闭阅读", 1276, 113, 104, 40, true, false);
         c.title("论文阅读", 64, 135, 22, INK);
         if (s.pdf == null || s.page < 0 || s.page >= s.pages) {
@@ -81,19 +85,17 @@ final class StudioReader {
         boolean newer = index + 1 < versions.size();
         String status = imported ? "导入副本" : index + 1 < versions.size() ? "历史版只读" : "最新存档";
         c.text(status, 64, 241, 16, GOLD);
-        if (older || newer) c.text("在研究桌打开", 64, 493, 15, INK);
-        else {
-            c.text("阅读快捷键", 64, 493, 16, GOLD);
-            c.text("左右键翻页", 64, 523, 15, INK);
-            c.text("上下键滚动", 64, 551, 15, INK);
-            c.text("Esc 返回", 64, 579, 15, INK);
+        if (!older && !newer) {
+            c.text("左右键翻页", 64, 536, 15, INK);
+            c.text("上下键滚动", 64, 564, 15, INK);
+            c.text("Esc 返回", 64, 592, 15, INK);
         }
         // Switching editions opens the desk, where editions without a PDF remain accessible.
         if (older) c.button("older", versions.get(index - 1).pdf().isPresent() ? "上一版" : "上一版 · 无 PDF",
-                60, 505, 104, 38, false, false);
+                60, 524, 104, 38, false, false);
         if (newer) c.button("newer", versions.get(index + 1).pdf().isPresent() ? "下一版" : "下一版 · 无 PDF",
-                60, older ? 553 : 505, 104, 38, false, false);
-        if (index > 0) c.button("diff", "对比前版", 60, newer ? 601 : 553, 104, 38, false, false);
+                60, older ? 568 : 524, 104, 38, false, false);
+        if (older) c.button("diff", "对比前版", 60, newer ? 612 : 568, 104, 38, false, false);
 
         // The desktop action opens the paper root. Identify the selected archive inside it
         // without showing an absolute path or querying the filesystem during a repaint.
