@@ -2,9 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement;
+import com.xenoamess.cyan_potion.laevateinn.career.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
-import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
-import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Event;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Timeline;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Type;
 
@@ -18,9 +17,8 @@ import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
+import java.time.InstantSource;
 import java.util.EnumSet;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -39,18 +37,21 @@ final class StudioCareer {
                         Decisions decisions) {}
 
     private final Career career;
-    private final SubmissionLedger journals;
     private volatile View view;
 
     StudioCareer(Path profile) {
         career = new Career(profile);
-        journals = new SubmissionLedger(profile);
     }
 
     void refresh(Notebook notebook) throws IOException {
+        refresh(notebook, InstantSource.system());
+    }
+
+    void refresh(Notebook notebook, InstantSource journalClock) throws IOException {
         try {
-            var summary = career.refresh(notebook);
-            var attempts = currentAttempts(journals.timelines(), Instant.now());
+            var snapshot = career.snapshot(notebook, Evidence.empty(), journalClock);
+            var summary = snapshot.summary();
+            var attempts = snapshot.submitted();
             view = new View(BigDecimal.valueOf(summary.affection()).stripTrailingZeros().toPlainString(),
                     summary.milestone(), summary.completed(), summary.skipped(), summary.achievements(),
                     summary.unreadable().size(), summary.accepted().size(), summary.published().size(),
@@ -61,38 +62,15 @@ final class StudioCareer {
         }
     }
 
-    // A dated event bounds the undated ones after it, including transfers to the next journal.
-    private static List<List<Event>> currentAttempts(List<Timeline> timelines, Instant now) {
-        var future = new HashSet<String>();
-        var attempts = new ArrayList<List<Event>>();
-        for (var timeline : timelines) {
-            String paper = timeline.registration().paperId();
-            if (future.contains(paper)) continue;
-            var events = timeline.events();
-            boolean submitted = false;
-            int end = 0;
-            for (var event : events) {
-                if (event.at() != null && event.at().toInstant().isAfter(now)) {
-                    future.add(paper);
-                    break;
-                }
-                if (event.type() == Type.SUBMITTED) submitted = true;
-                end++;
-            }
-            if (submitted) attempts.add(events.subList(0, end));
-        }
-        return attempts;
-    }
-
     // Only effective journal entries can request evidence. Career remains the sole source of awards.
-    private static Set<Achievement> pendingEvidence(Set<Achievement> awards, List<List<Event>> attempts) {
+    private static Set<Achievement> pendingEvidence(Set<Achievement> awards, List<Timeline> attempts) {
         var pending = EnumSet.noneOf(Achievement.class);
-        for (var events : attempts) {
-            for (var event : events) {
-                if (event.type() == SubmissionLedger.Type.ACCEPTED && !event.confirmed()) {
+        for (var attempt : attempts) {
+            for (var event : attempt.events()) {
+                if (event.type() == Type.ACCEPTED && !event.confirmed()) {
                     pending.add(Achievement.ACCEPTED);
                 }
-                if (event.type() == SubmissionLedger.Type.PUBLISHED) {
+                if (event.type() == Type.PUBLISHED) {
                     var rank = event.article() == null ? null : event.article().ranking();
                     if (rank == null || rank.quartile() == 1 && (!event.confirmed() || !rank.source().confirmedByPlayer()
                             || event.at() == null || rank.year() != event.at().getYear())) {
@@ -109,14 +87,15 @@ final class StudioCareer {
     record Decisions(String rate, String elapsed) {}
 
     static Decisions decisions(List<Timeline> timelines, Instant now) {
-        return decisions(currentAttempts(timelines, now));
+        return decisions(Career.submittedAsOf(timelines, now));
     }
 
-    private static Decisions decisions(List<List<Event>> attempts) {
+    private static Decisions decisions(List<Timeline> attempts) {
         int accepted = 0, rejected = 0, pending = 0, withdrawn = 0, unknown = 0;
         int samples = 0, missing = 0;
         double seconds = 0;
-        for (var events : attempts) {
+        for (var attempt : attempts) {
+            var events = attempt.events();
             boolean sawDecision = false, terminal = false;
             Instant sent = null;
             for (var event : events) {

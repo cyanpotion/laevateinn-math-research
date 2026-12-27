@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Timeline;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
@@ -11,6 +12,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.InstantSource;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -129,6 +132,25 @@ public final class Career {
 
     /** Use the latest verified evidence. Rescanning, changing folders or restoring old versions never adds credit. */
     public Summary refresh(Notebook notebook, Evidence evidence) throws IOException {
+        return snapshot(notebook, evidence, InstantSource.system()).summary();
+    }
+
+    /** The studio derives its redacted display from one read of the private journal archive. */
+    public record Snapshot(Summary summary, List<Timeline> submitted) {
+        public Snapshot {
+            submitted = List.copyOf(submitted);
+        }
+    }
+
+    /** Only actual submissions effective at this instant count towards awards or decision statistics. */
+    public static List<Timeline> submittedAsOf(List<Timeline> journals, Instant now) {
+        return SubmissionLedger.asOf(journals, now).stream().map(SubmissionLedger.Attempt::current)
+                .filter(t -> t.events().stream().anyMatch(e -> e.type() == SubmissionLedger.Type.SUBMITTED))
+                .toList();
+    }
+
+    /** Keep awards, pending evidence and acceptance rates on the same side of any correction or date boundary. */
+    public Snapshot snapshot(Notebook notebook, Evidence evidence, InstantSource journalClock) throws IOException {
         var observed = new ArrayList<Completion>();
         var unreadable = new HashSet<String>();
         var proofs = new HashSet<String>();
@@ -168,8 +190,10 @@ public final class Career {
             }
         }
         var current = new Evidence(evidence.reviews(), currentRechecks);
-        return current.summary(ledger.merge(observed), firstGold(notebook.topics().batches()), proofs, unreadable,
-                submissions.timelines());
+        var completions = ledger.merge(observed);
+        var gold = firstGold(notebook.topics().batches());
+        var submitted = submittedAsOf(submissions.timelines(), journalClock.instant());
+        return new Snapshot(current.summary(completions, gold, proofs, unreadable, submitted), submitted);
     }
 
     /** A derived goal starts a new failure-review ledger while preserving the original permanent paper ID. */

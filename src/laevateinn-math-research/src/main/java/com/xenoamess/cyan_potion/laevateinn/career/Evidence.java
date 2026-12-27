@@ -6,7 +6,6 @@ import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Type;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,7 +40,7 @@ public record Evidence(List<FailureReview> reviews, Map<String, Replay> rechecks
     }
 
     Career.Summary summary(List<Career.Completion> completions, String gold, Set<String> receipts,
-                           Set<String> unreadable, List<Timeline> journals) {
+                           Set<String> unreadable, List<Timeline> submitted) {
         Set<String> verified = new HashSet<>(receipts);
         rechecks.forEach((id, replay) -> {
             if (!id.isBlank() && replay.passes()) verified.add(id);
@@ -57,17 +56,9 @@ public record Evidence(List<FailureReview> reviews, Map<String, Replay> rechecks
         var accepted = new HashSet<String>();
         var published = new HashSet<String>();
         var first = new HashSet<String>();
-        Instant now = Instant.now();
-        var futurePapers = new HashSet<String>();
-        for (Timeline timeline : journals) {
+        for (Timeline timeline : submitted) {
             String id = timeline.registration().paperId();
-            if (futurePapers.contains(id)) continue;
             for (var event : timeline.events()) {
-                // The ledger orders effective events across transfers, even when later dates are unknown.
-                if (event.at() != null && event.at().toInstant().isAfter(now)) {
-                    futurePapers.add(id);
-                    break;
-                }
                 if (!event.confirmed()) continue;
                 if (event.type() == Type.ACCEPTED) accepted.add(id);
                 if (event.type() != Type.PUBLISHED) continue;
