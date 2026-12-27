@@ -640,6 +640,12 @@ public final class Advisor implements AutoCloseable {
     /** Replay only the approved completed turns, in order, without tools or implicit conversation state. */
     public String chat(UUID owner, List<Turn> history, String playerText, Consumer<String> delta)
             throws IOException, InterruptedException {
+        return chat(owner, history, playerText, null, delta);
+    }
+
+    /** Use this conversation's model and effort for the turn. Null inherits the account preference. */
+    public String chat(UUID owner, List<Turn> history, String playerText, Choice choice, Consumer<String> delta)
+            throws IOException, InterruptedException {
         if (playerText == null || playerText.isBlank() || delta == null) {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
@@ -648,7 +654,7 @@ public final class Advisor implements AutoCloseable {
         }
         var approved = List.copyOf(history);
         return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () ->
-                send(owner, CHAT, approved, playerText, false, delta, null, null).text());
+                send(owner, CHAT, approved, playerText, false, delta, null, choice).text());
     }
 
     /** Returns only the topic-pool response body after a completed search, for local validation. */
