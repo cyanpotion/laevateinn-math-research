@@ -45,12 +45,21 @@ function pass(name) {
   console.log('PASS ' + name);
 }
 
-async function launch(tag, exercise) {
+// Compare adjacent local dates at the same wall-clock hour using only the two game JVMs.
+// Avoid midnight if the first launch falls just before noon UTC. Native smoke keeps the host clock.
+const startOffset = new Date().getUTCHours() === 11 ? -10 : -12;
+function localDate(offset) {
+  if (offset === undefined) return new Date().toDateString();
+  return new Date(Date.now() + offset * 3_600_000).toISOString().slice(0, 10);
+}
+
+async function launch(tag, exercise, offset) {
   const session = resolve(run, tag + '-session.json');
   const encoded = path => Buffer.from(path, 'utf8').toString('base64');
   const args = ['-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
     '--session-base64', encoded(session), '--home-base64', encoded(home), '--profile-base64', encoded(profile)];
   if (!values.native) args.push('--headless');
+  if (offset !== undefined) args.unshift('-Duser.timezone=GMT' + (offset > 0 ? '+' : '') + offset + ':00');
   const engine = spawnRuntimeJava(args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(done => engine.once('close', done));
   let client, clientClosed, log = '';
@@ -68,8 +77,8 @@ async function launch(tag, exercise) {
       assert.ok(catalog.some(item => item.name === name && item.inputSchema), name);
     }
     const actions = [];
-    report.runs.push({ tag, actions });
-    await exercise(room(client, state, tag, actions));
+    report.runs.push({ tag, actions, utcOffsetHours: offset, localDate: localDate(offset) });
+    await exercise(room(client, state, tag, actions), offset);
     const history = await client.tool('engine_events');
     const events = history.structuredContent.data;
     await output(tag + '-events.json', events);
@@ -209,7 +218,8 @@ async function restingSeasons(game) {
   assert.fail('Local hour did not stay stable for a season preview');
 }
 
-async function bookmarks(game) {
+let rotation;
+async function bookmarks(game, offset) {
   await game.press('daily', 'DAILY');
   await game.press('rest', 'DAILY');
   await game.key('ESCAPE', 'ROOM');
@@ -217,13 +227,13 @@ async function bookmarks(game) {
   await game.press('daily', 'DAILY');
   const pages = [];
   // Midnight changes the starting bookmark. Restart the comparison once, using the new local date.
-  let day = new Date().toDateString();
+  let day = localDate(offset);
   for (let turn = 1; pages.length < 11; turn++) {
     assert.ok(turn <= 22, 'Local date did not stay stable for a complete rotation');
     await game.press('moment', 'REPORT', true);
     pages.push(bookmarkText(await game.capture('bookmark-' + turn)));
     await game.key('ESCAPE', 'DAILY');
-    const today = new Date().toDateString();
+    const today = localDate(offset);
     if (day !== today) {
       day = today;
       pages.length = 0;
@@ -233,6 +243,7 @@ async function bookmarks(game) {
     assert.ok(!pages.slice(0, i).some(page => page.equals(pages[i])), 'Repeated bookmark ' + (i + 1));
   }
   assert.ok(pages[0].equals(pages[10]), 'The eleventh bookmark must return to the first');
+  rotation = { day, first: pages[0], second: pages[1] };
   await game.press('rest', 'DAILY');
   await game.key('ESCAPE', 'ROOM');
   assert.equal(game.state.seasonPreview, false);
@@ -241,9 +252,9 @@ async function bookmarks(game) {
 }
 
 let reply;
-async function firstReading(game) {
+async function firstReading(game, offset) {
   await touchBreak(game);
-  await bookmarks(game);
+  await bookmarks(game, offset);
   await game.press('story', 'STORY');
   await game.press('story_chapter_1', 'STORY');
   await game.press('story_skip', 'STORY', true);
@@ -261,10 +272,37 @@ async function firstReading(game) {
   await game.key('ESCAPE', 'STORY');
   await game.key('ESCAPE', 'ROOM');
   pass('Skipping the first chapter unlocks only the next chapter, with a resumable choice');
+  if (!values.native) {
+    await game.press('tower', 'ROOM', true);
+    assert.equal(game.state.seasonPreview, true);
+    await game.capture('leaving-preview');
+  }
 }
 
-async function replay(game) {
+async function nextMorning(game, offset) {
+  const day = localDate(offset);
+  assert.equal(Date.parse(day) - Date.parse(rotation.day), 86_400_000, 'Expected consecutive local dates');
+  const month = Number(day.slice(5, 7));
+  const season = ['WINTER', 'SPRING', 'SUMMER', 'AUTUMN'][Math.floor(month % 12 / 3)];
+  assert.equal(game.state.season, season, 'Season preview survived restart');
+  await game.capture('today-window');
+  await game.press('daily', 'DAILY');
+  await game.press('moment', 'REPORT', true);
+  const first = bookmarkText(await game.capture('today-bookmark'));
+  assert.equal(localDate(offset), day);
+  assert.ok(!first.equals(rotation.first), 'Yesterday’s first bookmark returned on the next date');
+  // The birthday bookmark overrides the normal rotation and can adjust its two neighbors.
+  if (!/-03-1[2-5]$/.test(rotation.day)) {
+    assert.ok(first.equals(rotation.second), 'The new day did not start on the next bookmark');
+  }
+  await game.key('ESCAPE', 'DAILY');
+  await game.key('ESCAPE', 'ROOM');
+  pass('After a restart on the next local date the seasonal preview clears and the first bookmark changes');
+}
+
+async function replay(game, offset) {
   assert.equal(game.state.seasonPreview, false);
+  if (!values.native) await nextMorning(game, offset);
   await game.press('story', 'STORY');
   const before = await readFile(notebook);
   const { read, bookmark } = JSON.parse(before);
@@ -288,8 +326,8 @@ async function replay(game) {
 }
 
 try {
-  await launch('first', firstReading);
-  await launch('restart', replay);
+  await launch('first', firstReading, values.native ? undefined : startOffset);
+  await launch('restart', replay, values.native ? undefined : startOffset + 24);
   report.passed = true;
 } finally {
   await output('report.json', report);
