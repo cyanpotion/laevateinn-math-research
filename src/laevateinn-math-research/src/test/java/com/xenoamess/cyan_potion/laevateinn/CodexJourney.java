@@ -1,0 +1,156 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Synthetic app-server frames for the desktop's Codex draw and automatic-research adapters. */
+public final class CodexJourney {
+    @FunctionalInterface public interface Script {
+        String answer(Request request, int step) throws IOException;
+    }
+
+    private record Turn(SyntheticCodexCheck server, Request request, int step) { }
+    private final List<Turn> turns = new ArrayList<>();
+    private final ResearchSession room;
+    private final UUID owner;
+    private final ChatGptAccounts accounts;
+    private final String source;
+
+    public static ResearchSession open(Path home, Path profile) throws IOException {
+        return new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, 0));
+    }
+
+    public CodexJourney(ResearchSession room, String source) throws Exception {
+        this.room = room;
+        this.source = source;
+        room.accounts.refresh.close();
+        owner = room.advisor.addAccount("合成研究账号");
+        room.advisor.login(owner);
+        assertTrue(room.advisor.followPriority());
+        room.advisor.seedModels(room.advisor.profiles().getFirst(), List.of(new Model("chosen", "Test", List.of("high"))));
+        room.advisor.select("chosen", "high");
+        accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+    }
+
+    private static String page(String url) {
+        return """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"w"}}}
+                {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"w","status":"completed","action":{"type":"open_page","url":"%1$s"}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"w","action":{"type":"openPage","url":"%1$s"}}}}
+                """.formatted(url);
+    }
+
+    private ResearchAgent bind(SyntheticCodexCheck server, UUID id, boolean search, int step, String answer)
+            throws IOException {
+        String url = switch (step) {
+            case 2, 3 -> "https://synthetic.invalid/evidence";
+            case 6 -> source + "/history";
+            default -> source;
+        };
+        String counts = """
+                {"inputTokens":40,"outputTokens":12,"cachedInputTokens":0,"reasoningOutputTokens":1,"totalTokens":52}""";
+        server.events = (search ? page(url) : "") + """
+                {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":%1$s,"last":%1$s}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":%2$s}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                """.formatted(counts, JSON.writeValueAsString(answer));
+        return server.bindRequest(accounts, owner, room.profile.resolve("unused"), room.profile.resolve("codex-runs"),
+                id, room.notebook.rules(), "chosen", "high", search, ignored -> {});
+    }
+
+    private static String checkWire(SyntheticCodexCheck server, String input, boolean search) throws IOException {
+        assertFalse(server.pipe.isAlive());
+        var thread = server.pipe.sent(0);
+        assertEquals("thread/start", thread.path("method").textValue());
+        assertTrue(thread.at("/params/ephemeral").asBoolean());
+        assertEquals(search, thread.at("/params/experimentalRawEvents").asBoolean());
+        var turn = server.pipe.sent(1);
+        assertEquals("turn/start", turn.path("method").textValue());
+        assertEquals(input, turn.at("/params/input/0/text").textValue());
+        assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
+        return thread.at("/params/baseInstructions").textValue();
+    }
+
+    public String drawAndStart(String title, String question) throws Exception {
+        assertTrue(room.execution.codex(StudioExecution.Feature.DRAW));
+        var answer = JSON.createObjectNode().put("cutoff", "2026-01-01");
+        answer.putArray("candidates").addObject().put("title", title).put("question", question)
+                .put("field", "图论").put("source", source).put("evidence", "第 1 页只给出树的定义。")
+                .put("overlap", "clear").put("confidence", "中").put("decision", "未入选")
+                .put("reason", "需复核").put("condition", "核查更强结果")
+                .putArray("points").add(4).add(4).add(4).add(4).add(4).add(4).add(4).add(4);
+        var server = new SyntheticCodexCheck();
+        var output = new StudioDraw.Output();
+        var models = room.models.snapshot(room, "", 0);
+        var search = new StudioCodexDraw(room.advisor, room.network, () -> models.valid(room), output,
+                () -> bind(server, UUID.randomUUID(), true, 0, answer.toString()));
+        var draw = new TopicDraw(room.notebook.topics(), owner, room.collection, 1, "图论中的计数", Map.of(),
+                room.notebook.topicShelf(), () -> models.valid(room), search, 1);
+        room.execute("press", JSON.createObjectNode().put("id", "pool"));
+        assertNull(server.pipe);
+        room.startDraw(1, output, progress -> draw.run(draw.preview(), progress));
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (room.drawing() && System.nanoTime() < end) {
+            Thread.sleep(15);
+            room.tick();
+        }
+        assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
+        assertTrue(checkWire(server, draw.preview(), true).contains("逐一实际打开"));
+        for (String id : List.of("reveal_skip", "card_detail", "card_close", "start")) {
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
+        }
+        assertEquals(question, room.question);
+        return room.paper.id();
+    }
+
+    public ResearchPilot.Channel channel(String id, int target, int firstStep, Script script) throws IOException {
+        var provider = new CodexResearchProvider(request -> {
+            var server = new SyntheticCodexCheck();
+            int step = room.notebook.run(id).orElseThrow().step();
+            turns.add(new Turn(server, request, step));
+            return bind(server, request.id(), request.search(), step, script.answer(request, step));
+        }, room.network, true);
+        StudioGoal.save(room.profile, id, Integer.toString(target));
+        var channel = new StudioChannel(room, id, room.profile, target, firstStep, new ResearchRoutes(List.of(provider)));
+        assertEquals(StudioExecution.Mode.CODEX, channel.mode());
+        return channel;
+    }
+
+    public void verifyTurns(String id) throws IOException {
+        var receipts = BudgetLog.load(room.profile).receipts();
+        assertEquals(List.of(1, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7), turns.stream().map(Turn::step).toList());
+        assertEquals(turns.size(), receipts.size());
+        for (var turn : turns) {
+            var request = turn.request();
+            assertEquals("chosen", request.model());
+            assertEquals("high", request.effort());
+            assertEquals(request.message().instructions(),
+                    checkWire(turn.server(), request.message().input(), request.search()));
+            var expected = BudgetLog.request(owner, id, turn.step(), request.independent(), request.model(), request.id());
+            var receipt = receipts.stream().filter(r -> r.request().equals(expected)).findFirst().orElseThrow();
+            assertEquals(new ResearchBudget.Usage(ResearchBudget.Outcome.COMPLETED, 40, 12), receipt.usage());
+        }
+    }
+}
