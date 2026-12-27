@@ -20,7 +20,7 @@
 
 原生核对不使用系统沙箱。游戏从本版解答中读取目标、声明和证明策略，按[受限语法](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)重新生成题面、解答、依赖清单和比较配置。只有重建结果与核定的四份材料逐字节相同，且输入摘要、公理检查和目标都相符，才把重建的内容交给可信工具链。游戏不会执行论文目录中的脚本、插件或任意 Lean 工程，也不接受外部导出文件代替本次重放。
 
-「研究记录 → 形式化准备」列出工具和配置。有可核实的同版结果时，页首显示稿次、Lean 和 Comparator 的覆盖数量、两项交集与实际隔离状态。若本版、核定记录、证明文件、规则或回执发生变化，页面不再沿用原有结论。切换下次运行的环境不会改写上次结果。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
+「研究记录 → 形式化准备」列出工具和配置。有可核实的同版结果时，页首显示稿次、Lean 和 Comparator 的覆盖数量、两项交集与实际隔离状态。切换下次运行的环境不会改写上次结果。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
 
 ### 开发者复测固定样例
 
@@ -35,6 +35,8 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 ### 游戏第 4 步实测
 
 2026 年 12 月 27 日，Windows 无窗口集成测试使用上述真实工具链和合成稿件，从核定游戏生成的证明草案开始，完成本机重放、发出两项回执、进入第 5 步并重开档案。记录为未隔离。修改证明或改变回执字节后，原有记录失效。另一次用 `2 + 2 = 5` 和 `rfl` 构造的错误证明在 Lean 检查时失败，仅保留清点回执。以上均未使用真实论文或 Palomar 官方服务。
+
+同一套 Windows 原生工具链也通过了[四项归纳证明](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftInductionTest.java)和[两项逆序清单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStageInventoryOrderTest.java)的核验。表单顺序与题面相反时，程序仍按声明对应的结论编号记录结果。[回执回读测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/NativeComparatorReportTest.java)使用合成日志，确认缺少公理审计或两列导出摘要不一致时不能判为通过。
 
 在运行本模块的 JUnit 测试时，将 `laevateinn.test.nativeLean` 设为可信原生工具链根目录。若使用其他版本，同步指定 `laevateinn.test.nativeVersion`。测试入口见 [NativeProofStageTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativeProofStageTest.java) 和 [LocalProofVerifierTest](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/LocalProofVerifierTest.java)。测试仅在临时目录内生成合成论文。
 
@@ -53,16 +55,18 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 
 ### 指定原生工具链
 
-要明确选择原生核对，在启动游戏时用 JVM 属性 `laevateinn.proof.nativeRoot` 指定可信工具链的绝对路径，填包含 `bin` 和 `lib/lean` 的根目录。请使用与论文目录分开的实际目录。默认采用原生模式时，游戏查找本机 Elan 中与本篇版本锁匹配的已安装版本。
+要明确选择原生核对，在启动游戏时用 JVM 属性 `laevateinn.proof.nativeRoot` 指定可信工具链的绝对路径，填包含 `bin` 和 `lib/lean` 的根目录。请使用与论文集合分开的本机目录。未指定根目录且采用原生模式时，游戏查找本机 Elan 中与本篇版本锁匹配的已安装版本。只在 `PATH` 中找到工具时，可在下方明确指定根目录。指定的目录无效时，游戏会停止重放。
 
 Windows 可使用自定义目录名，例如 `lean-local-windows`。文件盘点时，游戏对照发行包或 Elan 目录名中的版本标记及工具链根目录下的 `lean-toolchain` 文件。没有标记时仍可尝试重放。即使盘点显示文件齐全，重放时仍须核对 Lean 和 Lake 的实际版本输出与本篇锁一致。
 
-**启动属性优先于档案设置。** 显式指定 `nativeRoot` 后，本次启动会忽略档案中保存的 WSL 设置。它不能与下面的两个 WSL 启动属性同时指定。要重新使用档案设置，移除启动属性后重启。以下示例在 Windows 发行目录中用 PowerShell 执行，请换成与本篇版本一致的目录。
+**启动属性优先于档案设置。** 显式指定 `nativeRoot` 后，本次启动会忽略档案中保存的 WSL 设置。它不能与下面的两个 WSL 启动属性同时指定。要重新使用档案设置，移除启动属性后重启。
+
+在 Windows 发行目录中打开 PowerShell，把下例中的路径换成与本篇版本一致的目录。**路径含空格时，保留包住整个 `-D…` 参数的双引号**，这样 Java 会把它读作一个参数。路径填到工具链根目录为止，末尾不加 `bin` 或 `lean.exe`。
 
 ```powershell
 $previous = $env:JDK_JAVA_OPTIONS
 try {
-    $env:JDK_JAVA_OPTIONS = "$previous -Dlaevateinn.proof.nativeRoot=F:/Lean/lean-4.37.1-windows"
+    $env:JDK_JAVA_OPTIONS = $previous + ' "-Dlaevateinn.proof.nativeRoot=F:/Lean Tools/lean-4.37.1-windows"'
     .\Laevateinn.cmd
 } finally {
     $env:JDK_JAVA_OPTIONS = $previous
@@ -216,14 +220,25 @@ theorem Example.identity (n : Nat) : n = n := by
 ## 本版支持到哪里
 
 - 两种方式都只支持不带外部依赖的核心 Lean 定理。Mathlib、额外模块、外部核、定义比较、自编构建脚本和插件都在当前范围之外。不得为了适配而删掉论文的必要条件或依赖。
-- **原生核对**每批最多 1,000 项。点分目标名的各段以英文字母开头，后接英文字母、数字或下划线。声明只使用支持的参数、常量和运算符。每项最多 32 行受限策略，例如 `rfl`、`assumption` 或 `exact h`。不接受自行添加的导入、命令或注释。
+- **原生核对**每批最多 1,000 项。点分目标名的各段以英文字母开头，后接英文字母、数字或下划线。避开关键字，完整目标名不能与导出的内核原语或公理同名，例如 `Nat.add` 或 `propext`。声明只使用支持的参数、常量和运算符。每项最多 32 行受限策略，例如 `rfl`、`assumption` 或 `exact h`。不接受自行添加的导入、命令或注释。
 - **隔离重放**可用 `Init` 或 `Std`，允许简单的 `module`、`public section` 和公开声明。目标名还可包含单引号或以下划线开头。
-- 目标名总长不超过 240。每个目标只出现一次，声明头和 `:= by` 在同一行。两份文件中从 `theorem` 到 `:=` 之前的声明头去掉首尾空白后须完全相同，内部空格也计入摘要。独立声明的 `by sorry` 只留在 Challenge。证明文件中的续行应缩进，不接受占位、额外公理、元编程命令或原生归约替代证明。
-- Challenge 至多 100 KiB、1,000 行，Solution 至多 1 MiB、10,000 行。两份 JSON 各不超过 64 KiB。比较清单须完整覆盖登记目标，只允许示例列出的三种公理或其子集。当前自动入口绑定本版 `manuscript/main.tex`。另有独立 `.tex` 补充稿源时，不能把主文件的通过计为全文通过。
+- 目标名总长不超过 240。每个目标只出现一次，声明头和 `:= by` 在同一行。两份文件中从 `theorem` 到 `:=` 之前的声明头去掉首尾空白后须完全相同，内部空格也计入摘要。独立声明的 `by sorry` 只留在 Challenge。Solution 中每条 `by` 后都要有证明策略，空行或注释不能填补缺口。续行应缩进，不接受占位、额外公理、元编程命令或原生归约替代证明。
+- Challenge 至多 100 KiB、1,000 行，Solution 至多 1 MiB、10,000 行。两份 JSON 各不超过 64 KiB。比较清单须完整覆盖登记目标。原生模式保留示例中的三种公理及顺序，隔离模式也允许使用其子集。当前自动入口绑定本版 `manuscript/main.tex`。另有独立 `.tex` 补充稿源时，不能把主文件的通过计为全文通过。
 
 ## 怎样判断结果
 
-**原生核对。** 工具先报告 Lean 和 Lake 的版本。游戏运行 `lean Audit.lean` 逐项核对公理，分别编译 `Challenge.lean` 和 `Solution.lean`，用 `leanexport` 生成两份导出。随后用 `leanchecker --silent --from-export Solution.ndjson` 重放解答，再让 `lake comparator --json` 比对本轮刚生成的两份导出。两份导出的摘要、实际命令和版本都要留档。
+**原生核对**按顺序执行九条命令。`LEAN` 和 `COMPARATOR` 两条运行记录的 `output` 都保留这九步的日志。
+
+| 步骤 | 核对内容 |
+| --- | --- |
+| 1–2 | `lean --version` 和 `lake --version` 报出的 Lean 版本都要与本篇锁一致。 |
+| 3 | `lean Audit.lean` 按题面声明顺序逐项列出解答依赖的公理。 |
+| 4–5 | 分别编译本版 `Challenge.lean` 和 `Solution.lean`。 |
+| 6–7 | 分别用 `leanexport` 导出 `Challenge.ndjson` 和 `Solution.ndjson`，各记一份 SHA-256 摘要。 |
+| 8 | `leanchecker --silent --from-export Solution.ndjson` 重放解答。 |
+| 9 | `lake comparator --json` 比对本轮的两份导出，核对目标、声明、公理和默认内核结果。 |
+
+回读时，游戏会复核每步命令、退出状态、版本、公理审计和比较报告，并在两条记录之间逐一比对摘要。题面摘要要与另一条记录的题面摘要相同，解答摘要也要对应。缺少任一摘要、日志只剩 `success` 或只有顶层 `accepted`，都不能取得 `LOCAL_PROOFS`。
 
 **隔离重放。** 每条命令都在新的隔离工作目录 `/work` 执行。程序只经标准输入带入四份材料、游戏生成的 `lakefile.toml` 和在证明后附加逐项 `#print axioms` 的 `Audit.lean`。本篇目录没有直接挂入，`/work` 和 `/tmp` 各有 512 MiB 临时空间，退出即丢弃。程序先查 Lean、Lake 版本和 `lake help comparator`，再运行 `lean Audit.lean`、`lake check` 和 `lake comparator`。有结构化报告时后两项附加 `--json`。程序识别 0.1.0 和 0.2.0 报告格式。只提供文字报告的兼容版本须有完整的构建、导出、目标和内核记录。解析失败不会降级重试。
 
@@ -236,5 +251,10 @@ theorem Example.identity (n : Nat) : n = n := by
 | 同目录另一份记录中的 `runs` | 核对宿主、实际执行平台和是否隔离。分别查看 `LEAN` 与 `COMPARATOR` 的命令、版本、输入摘要、退出状态、日志及 `targets`。按 `id` 对齐 `target`、`statementSha256` 与公理。工具未运行时可为空，整批未通过时不能推断某一条已经通过。 |
 | `LOCAL_PROOFS` | 同版完整清单中每个编号都进入两列交集，且无未解决差异。只看两列数量、退出码或模型评价不足以验收。 |
 | 玩家档案 `proof-checks` | 已通过检查的本机索引，关联本版、人工核定记录、规则和回执。修改内容或更换版本后应重新核对。 |
+
+### 何时需要重新核对
+
+- **稿件换版或撤销核定。** 即使结论编号和题面都没变，也要在最新版重新核定全文。上一版尚未完成的请求不能为新版登记或签发回执。
+- **本版记录不再匹配。** 若核定记录、结论登记、第 4 步规范、Lean 版本锁、四份输入或回执与原检查不符，原有通过记录不再适用。先核对变更，按本版重新运行两项检查。只改写回执中的通过标记无法恢复结果。
 
 **若反复失败**，先查日志中最早出现的缺口。工具不匹配时检查版本锁和所选环境。原生输入不符时对照四份文件、换行和核定表，出现未许可公理时检查实际证明依赖。隔离模式下每条命令有 120 秒超时，程序最多等待 130 秒，单次合并输出上限为 512 KiB。两种方式下，中断、超时或日志无法核实都不能记为通过。保留原始材料，再按本版重跑。
