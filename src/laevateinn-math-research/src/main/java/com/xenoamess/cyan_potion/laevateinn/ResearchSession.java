@@ -1637,7 +1637,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void playReveal(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
-        reveal = new StudioReveal(batch, System.nanoTime());
+        reveal = new StudioReveal(batch, System.nanoTime(), options.reduceRevealMotion());
         music.cue("draw");
     }
 

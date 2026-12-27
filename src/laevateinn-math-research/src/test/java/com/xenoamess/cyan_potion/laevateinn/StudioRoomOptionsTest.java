@@ -225,6 +225,36 @@ class StudioRoomOptionsTest {
         }
     }
 
+    @Test void reducedRevealMotionIsIndependentOfWindowsAndSurvivesOlderEditors() throws IOException {
+        String previous = "触碰=关\r\n动态光照=开\r\n按时问候=关\r\n安静时段=22:30-05:45\r\n音乐音量=73\r\n静音=开"
+                + "\r\n季节窗景=冬\r\n窗景动态=开";
+        var path = root.resolve("studio/room.txt");
+        byte[] original = ("\uFEFF" + previous).getBytes(UTF_8);
+        ProfileFiles.write(root, "studio", "room.txt", original);
+        var legacy = StudioRoomOptions.load(root);
+        assertFalse(legacy.reduceRevealMotion());
+        assertTrue(legacy.template().contains("减少揭牌动效=关"));
+        assertArrayEquals(original, Files.readAllBytes(path));
+        var form = legacy.template().replace("减少揭牌动效=关", "减少揭牌动效=开");
+        var reduced = StudioRoomOptions.save(root, form);
+        assertTrue(reduced.reduceRevealMotion());
+        assertTrue(reduced.motion());
+        assertTrue(reduced.muted());
+        assertEquals(73, reduced.volume());
+        assertEquals(legacy.quietFrom(), reduced.quietFrom());
+        assertEquals(Season.WINTER, reduced.season());
+        assertEquals(reduced, StudioRoomOptions.load(root));
+        assertEquals(reduced, StudioRoomOptions.save(root, previous));
+        assertFalse(StudioRoomOptions.load(root.resolve("另一账号")).reduceRevealMotion());
+        for (String invalid : List.of(form.replace("减少揭牌动效=开", "减少揭牌动效=private-input"),
+                form + "减少揭牌动效=关", form.replace("减少揭牌动效=开", "减少揭牌动效="))) {
+            var failure = assertThrows(IOException.class, () -> StudioRoomOptions.save(root, invalid));
+            assertFalse(failure.getMessage().contains("private-input"));
+            assertEquals(reduced, StudioRoomOptions.load(root));
+        }
+        assertEquals(legacy, StudioRoomOptions.save(root, legacy.template()));
+    }
+
     @Test void invalidOrIncompleteWindowSettingsNeverOverwriteTheSavedProfile() throws IOException {
         var saved = StudioRoomOptions.save(root, new StudioRoomOptions().template());
         String form = saved.template();

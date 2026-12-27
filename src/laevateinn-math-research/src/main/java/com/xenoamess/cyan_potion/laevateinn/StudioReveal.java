@@ -37,6 +37,7 @@ final class StudioReveal {
     private static final BasicStroke GOLD_LINE = line(2.6f), PLAIN_LINE = line(1.7f);
 
     private final Batch batch;
+    private final boolean reducedMotion;
     private final long start, duration;
     private final int groups;
     private long goldenAt = Long.MAX_VALUE, lastFrame = Long.MIN_VALUE;
@@ -49,7 +50,12 @@ final class StudioReveal {
     private record Face(int index, BufferedImage pixels) {}
 
     StudioReveal(Batch batch, long startNanos) {
+        this(batch, startNanos, false);
+    }
+
+    StudioReveal(Batch batch, long startNanos, boolean reducedMotion) {
         this.batch = batch;
+        this.reducedMotion = reducedMotion;
         start = startNanos;
         groups = Math.ceilDiv(batch.cards().size(), 10);
         duration = groups == 0 ? 0 : OPENING + GROUP * groups + FADE;
@@ -62,7 +68,7 @@ final class StudioReveal {
             badges[i] = badge;
             int group = i / 10;
             if (badge == Material.A && goldenAt == Long.MAX_VALUE) {
-                goldenAt = OPENING + group * GROUP + delay(i % 10, count(group)) + TURN;
+                goldenAt = OPENING + group * GROUP + settledAt(i % 10, count(group));
             }
             totals[i + 1] = totals[i].clone();
             totals[i + 1][badge.ordinal()]++;
@@ -78,8 +84,10 @@ final class StudioReveal {
 
     private int count(int group) { return Math.min(10, badges.length - group * 10); }
 
-    private static long delay(int slot, int count) {
-        return SPREAD * slot / Math.max(1, count - 1);
+    private long settledAt(int slot, int count) {
+        // With reduced motion a row changes once, when its last actual card would have settled.
+        int last = reducedMotion ? Math.min(count - 1, slot / 5 * 5 + 4) : slot;
+        return TURN + SPREAD * last / Math.max(1, count - 1);
     }
 
     private int group(long elapsed) {
@@ -108,8 +116,15 @@ final class StudioReveal {
         int group = group(elapsed);
         long local = elapsed - OPENING - group * GROUP;
         int count = count(group);
-        boolean settled = local >= delay(count - 1, count) + TURN + TRACE;
-        long frame = settled && elapsed < duration - FADE ? -1L - group : elapsed / FRAME;
+        long frame;
+        if (reducedMotion) {
+            int rows = local >= settledAt(0, count) ? 1 : 0;
+            if (count > 5 && local >= settledAt(count - 1, count)) rows++;
+            frame = group * 3L + rows;
+        } else {
+            boolean settled = local >= settledAt(count - 1, count) + TRACE;
+            frame = settled && elapsed < duration - FADE ? -1L - group : elapsed / FRAME;
+        }
         if (frame == lastFrame) return false;
         lastFrame = frame;
         return true;
@@ -126,7 +141,7 @@ final class StudioReveal {
             int group = group(elapsed);
             long local = elapsed - OPENING - group * GROUP;
             int first = group * 10, count = count(group);
-            float alpha = (float) ease((duration - elapsed) / (double) FADE);
+            float alpha = reducedMotion ? 1 : (float) ease((duration - elapsed) / (double) FADE);
             g.setComposite(AlphaComposite.SrcOver.derive(alpha));
             // The pool underneath already contains the new cards. Hide it even on the first frame.
             g.drawImage(BOARD, 0, 0, 1440, 900, null);
@@ -138,16 +153,17 @@ final class StudioReveal {
             Font summaryFont = g.getFont().deriveFont(21f);
             divider(g, 440, 600, 78);
             divider(g, 840, 1000, 78);
-            double opening = Math.min(1, elapsed / (double) OPENING);
+            double opening = reducedMotion ? 1 : Math.min(1, elapsed / (double) OPENING);
             if (opening < 1) orbit(g, elapsed / 1e9, OPENING / 1e9);
-            long settledAt = delay(count - 1, count) + TURN;
-            double trace = ease((local - settledAt) / (double) TRACE);
-            groupBadges(c, group, local >= settledAt);
+            if (reducedMotion) c.text("逐行揭晓  ·  已减少动效", 75, 126, 16, CREAM);
+            long sinceGroup = local - settledAt(count - 1, count);
+            double trace = reducedMotion ? (sinceGroup >= 0 ? 1 : 0) : ease(sinceGroup / (double) TRACE);
+            groupBadges(c, group, sinceGroup >= 0);
             int revealed = first;
             for (int i = 0; i < count; i++) {
-                long time = local - delay(i, count);
-                double turn = ease(time / (double) TURN);
-                if (time >= TURN) revealed++;
+                long sinceCard = local - settledAt(i, count);
+                double turn = reducedMotion ? (sinceCard >= 0 ? 1 : 0) : ease((sinceCard + TURN) / (double) TURN);
+                if (sinceCard >= 0) revealed++;
                 double arrival = ease((opening - 0.44 - 0.01 * i) / 0.46);
                 double appear = ease((opening - 0.024 * i) / 0.24);
                 if (appear > 0 && alpha > 0) {
@@ -271,7 +287,9 @@ final class StudioReveal {
             g.setColor(SHADOW);
             g.fillRoundRect(-106, -132, 224, 278, 20, 20);
             int index = group * 10 + i;
-            if (group > 0 && turn < 1) {
+            if (reducedMotion && turn == 0) {
+                waiting(c, index + 1);
+            } else if (group > 0 && turn < 1) {
                 // A short final group is re-centred. An old card moved to a new slot looks like
                 // a duplicate draw, so wipe from a neutral back in that layout.
                 if (turn > 0.5) face(c, index);
@@ -296,6 +314,26 @@ final class StudioReveal {
             c.g = base;
             g.dispose();
         }
+    }
+
+    /** Match the final card's dark header and light paper to avoid large luminance changes. */
+    private static void waiting(StudioCanvas c, int number) {
+        var g = c.g;
+        g.setColor(INK);
+        g.fillRoundRect(-112, -139, 224, 278, 20, 20);
+        g.setColor(BRASS);
+        g.drawRoundRect(-107, -134, 214, 268, 18, 18);
+        g.setColor(CREAM);
+        g.fillRoundRect(-102, -60, 204, 188, 12, 12);
+        c.text("待揭晓", -32, -91, 21, CREAM);
+        g.setColor(GOLD);
+        star(g, -74, -98, 6);
+        star(g, 74, -98, 6);
+        divider(g, -70, 70, 77);
+        g.setFont(STAMP);
+        g.setColor(BRASS);
+        String label = number < 10 ? "0" + number : Integer.toString(number);
+        g.drawString(label, -g.getFontMetrics().stringWidth(label) / 2, 36);
     }
 
     private static void fold(Graphics2D g, double turn) {

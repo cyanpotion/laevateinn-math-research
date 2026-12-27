@@ -15,14 +15,15 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Per-player room controls. They have no effect on research permissions or account settings. */
 record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabled, LocalTime quietFrom,
-                         LocalTime quietUntil, int volume, boolean muted, Season season, boolean motion) {
+                         LocalTime quietUntil, int volume, boolean muted, Season season, boolean motion,
+                         boolean reduceRevealMotion) {
     private static final String CATEGORY = "studio";
     private static final String FILE = "room.txt";
     private static final int DEFAULT_VOLUME = 28;
     private static final int MAX_RECOVERY_BYTES = 64 * 1024;
     private static final String CONFIRM_RESET = "确认重置";
     private static final Set<String> SWITCHES = Set.of("触碰", "动态光照", "按时问候");
-    private static final Set<String> OPTIONAL = Set.of("安静时段", "音乐音量", "静音", "季节窗景", "窗景动态");
+    private static final Set<String> OPTIONAL = Set.of("安静时段", "音乐音量", "静音", "季节窗景", "窗景动态", "减少揭牌动效");
 
     enum Season {
         AUTO("自动"), SOUTH("南半球"), SPRING("春"), SUMMER("夏"), AUTUMN("秋"), WINTER("冬"), OFF("关");
@@ -58,6 +59,11 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
     StudioRoomOptions(boolean touch, boolean lighting, boolean greetings, LocalTime from, LocalTime until,
                       int volume, boolean muted) {
         this(touch, lighting, greetings, from, until, volume, muted, Season.AUTO, false);
+    }
+
+    StudioRoomOptions(boolean touch, boolean lighting, boolean greetings, LocalTime from, LocalTime until,
+                      int volume, boolean muted, Season season, boolean motion) {
+        this(touch, lighting, greetings, from, until, volume, muted, season, motion, false);
     }
 
     Season seasonFor(LocalDate date) {
@@ -163,6 +169,7 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
                 # 季节窗景填「自动」随本机日期按北半球变换，填「南半球」则相反。
                 # 填「春」「夏」「秋」「冬」固定季节，填「关」关闭季节窗景。
                 # 窗景动态默认关，保留静态窗景。填「开」启用轻微动态。
+                # 减少揭牌动效填「开」会逐行静态揭晓题卡，重播也生效。声音仍按音量和静音设置播放。
                 """ + settings();
     }
 
@@ -186,6 +193,10 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
     }
 
     private String settings() {
+        return windowSettings() + "减少揭牌动效=" + (reduceRevealMotion ? "开" : "关") + "\n";
+    }
+
+    private String windowSettings() {
         return audioSettings() + "季节窗景=" + season.label + "\n窗景动态=" + (motion ? "开" : "关") + "\n";
     }
 
@@ -193,9 +204,10 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
         if (bytes.length > 256) throw new IOException("请核对研究室偏好文件。");
         String text = new String(bytes, UTF_8).replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
         var options = new StudioRoomOptions().apply(fields(text, false));
-        // Only complete layouts are valid, including pre-window, pre-audio and pre-schedule files.
+        // Only complete layouts are valid, including the earlier settings formats.
         String complete = text.endsWith("\n") ? text : text + "\n";
-        if (!complete.equals(options.settings()) && !complete.equals(options.audioSettings())
+        if (!complete.equals(options.settings()) && !complete.equals(options.windowSettings())
+                && !complete.equals(options.audioSettings())
                 && !complete.equals(options.switches() + options.schedule())
                 && !complete.equals(options.switches())) {
             throw new IOException("研究室偏好文件内容异常，已保留原件。");
@@ -256,6 +268,7 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
         return new StudioRoomOptions(enabled(fields, "触碰"), enabled(fields, "动态光照"), enabled(fields, "按时问候"),
                 from, until, level, fields.containsKey("静音") ? enabled(fields, "静音") : muted,
                 fields.containsKey("季节窗景") ? Season.parse(fields.get("季节窗景")) : season,
-                fields.containsKey("窗景动态") ? enabled(fields, "窗景动态") : motion);
+                fields.containsKey("窗景动态") ? enabled(fields, "窗景动态") : motion,
+                fields.containsKey("减少揭牌动效") ? enabled(fields, "减少揭牌动效") : reduceRevealMotion);
     }
 }

@@ -242,6 +242,49 @@ class StudioRevealTest {
     }
 
     @Test
+    void reducedMotionChangesOnlyAtRealRowBoundariesAndKeepsTheOriginalTimeline() {
+        for (int count : List.of(0, 1, 5, 6, 10, 12, 30, 94, 100)) {
+            var draw = batch(count);
+            var quiet = new StudioReveal(draw, START, true);
+            long duration = new StudioReveal(draw, START).durationNanos();
+            assertEquals(duration, quiet.durationNanos());
+            int changes = 0;
+            for (long elapsed = 0; elapsed < duration; elapsed += 1_000_000) {
+                if (quiet.redraw(START + elapsed)) changes++;
+            }
+            // One static reverse for every group, then one frame per occupied row.
+            assertEquals(Math.ceilDiv(count, 10) + Math.ceilDiv(count, 5), changes);
+            assertFalse(quiet.active(START + duration));
+            assertFalse(quiet.redraw(START + duration));
+        }
+    }
+
+    @Test
+    void reducedMotionNeverMovesWaitingCardsOrLeaksAGoldCueBeforeItsRowSettles() throws IOException {
+        var canvas = new StudioCanvas();
+        var draw = batch(100);
+        var quiet = new StudioReveal(draw, START, true);
+        var full = new Rectangle(0, 0, 1440, 900);
+        var top = new Rectangle(90, 150, 1260, 295);
+        var bottom = new Rectangle(90, 455, 1260, 295);
+        var settled = new Rectangle(90, 150, 1260, 710);
+        assertEquals(paintHash(canvas, quiet, 0, full), paintHash(canvas, quiet, 2593, full));
+        assertNotEquals(paintHash(canvas, quiet, 2593, top), paintHash(canvas, quiet, 2594, top));
+        assertEquals(paintHash(canvas, quiet, 2593, bottom), paintHash(canvas, quiet, 3223, bottom));
+        assertNotEquals(paintHash(canvas, quiet, 3223, bottom), paintHash(canvas, quiet, 3224, bottom));
+        assertFalse(quiet.firstGolden(START + 2_593_999_999L));
+        assertTrue(quiet.firstGolden(START + 2_594_000_000L));
+        assertFalse(quiet.firstGolden(START + 3_224_000_000L));
+        assertEquals(paintHash(canvas, draw, 5100, settled), paintHash(canvas, quiet, 3224, settled));
+        assertEquals(paintHash(canvas, quiet, 3224, full), paintHash(canvas, quiet, 5649, full));
+        assertEquals(paintHash(canvas, quiet, 5650, full), paintHash(canvas, quiet, 6693, full));
+        assertEquals(paintHash(canvas, draw, 41800, settled), paintHash(canvas, quiet, 42799, settled));
+        assertEquals(1, canvas.controls.size());
+        assertEquals("reveal_skip", canvas.controls.getFirst().id());
+        assertFalse(new StudioReveal(batch(3), START, true).firstGolden(START + 5_000_000_000L));
+    }
+
+    @Test
     void noFutureGoldCanAffectEarlierGroupFramesBadgesOrCues() throws IOException {
         var canvas = new StudioCanvas();
         var cards = new ArrayList<Card>();
