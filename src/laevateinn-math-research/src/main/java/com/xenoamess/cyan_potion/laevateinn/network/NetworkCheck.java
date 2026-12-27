@@ -121,7 +121,11 @@ public final class NetworkCheck {
         var keys = data.path("keys");
         if (!keys.isArray()) return false;
         for (var key : keys) {
-            if (key.path("kty").isTextual() && !key.get("kty").textValue().isBlank()) return true;
+            // Match the metadata expected by OpenAiOidc. Only login validates the key itself.
+            String id = key.path("kid").textValue();
+            if (id != null && !id.isBlank() && "RSA".equals(key.path("kty").textValue())
+                    && (!key.has("use") || "sig".equals(key.get("use").textValue()))
+                    && (!key.has("alg") || "RS256".equals(key.get("alg").textValue()))) return true;
         }
         return false;
     }

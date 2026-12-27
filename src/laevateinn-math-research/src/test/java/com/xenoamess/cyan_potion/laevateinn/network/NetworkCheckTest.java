@@ -118,6 +118,28 @@ class NetworkCheckTest {
         assertEquals(20, incoming.get());
     }
 
+    @Test void keyListNeedsAtLeastOneEntryWithLoginSigningMetadata() throws Exception {
+        for (String item : List.of(
+                "{\"kty\":\"RSA\",\"kid\":\"private-detail\",\"use\":\"enc\"}",
+                "{\"kty\":\"RSA\",\"kid\":\"private-detail\",\"alg\":\"RS512\"}",
+                "{\"kty\":\"EC\",\"kid\":\"private-detail\"}",
+                "{\"kty\":\"\",\"kid\":\"private-detail\"}",
+                "{\"kty\":\"RSA\",\"kid\":\"  \"}", "{\"kty\":\"RSA\"}")) {
+            keys = "{\"keys\":[" + item + "]}";
+            String result = check();
+            assertTrue(result.contains("公钥列表 HTTP 200，公开信息不符"), result);
+            assertFalse(result.contains("公钥可达"));
+            assertFalse(result.contains(PRIVATE));
+        }
+        keys = """
+                {"keys":[{"kty":"RSA","kid":"other","use":"enc"},
+                         {"kty":"RSA","kid":"private-detail","use":"sig","alg":"RS256"}]}
+                """;
+        String result = check();
+        assertTrue(result.contains("授权服务和公钥可达，尚未验证账号"), result);
+        assertFalse(result.contains(PRIVATE));
+    }
+
     @Test void statusesAreVisibleWithoutRedirectTargetsOrResponseBodies() throws Exception {
         configStatus = 307;
         keysStatus = 403;
