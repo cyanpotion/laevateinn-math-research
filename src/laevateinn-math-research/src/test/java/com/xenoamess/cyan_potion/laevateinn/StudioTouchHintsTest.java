@@ -20,7 +20,7 @@ final class StudioTouchHintsTest {
     private static final List<Spot> SPOTS = List.of(
             new Spot("face", 1110, 261, 1158, 246),
             new Spot("clip", 1120, 146, 1158, 143),
-            new Spot("greenbook", 333, 636, 371, 595),
+            new Spot("greenbook", 333, 636, 371, 614),
             new Spot("bookmark", 1250, 745, 1178, 660));
 
     private static int[] crop(BufferedImage image, int x, int y, int w, int h) {

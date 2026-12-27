@@ -10,7 +10,7 @@ import java.awt.Polygon;
 enum StudioTouchHints {
     FACE("face", "轻触脸颊", 1110, 261, 1158, 246),
     CLIP("clip", "双环发夹", 1120, 146, 1158, 143),
-    BOOK("greenbook", "绿皮誊本", 333, 636, 371, 595),
+    BOOK("greenbook", "绿皮誊本", 333, 636, 371, 614),
     MARK("bookmark", "折角书签", 1250, 745, 1178, 660);
 
     private static final StudioTouchHints[] ALL = values();
