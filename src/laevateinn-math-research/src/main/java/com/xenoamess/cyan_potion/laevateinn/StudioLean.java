@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
@@ -83,7 +84,7 @@ final class StudioLean {
         environment(text, paper, preference, nativeRoot);
         if (receipt.isPresent()) return text.append("\n本次只回读本版已有结果，未启动工具，未重新签发回执。").toString();
         draft(text, paper, latest);
-        materials(text, paper);
+        materials(text, paper, pendingCount(notebook, paperId, latest, profile));
         return text.append("\n本次盘点不出具核验回执。是否隔离按实际重放记录。")
                 .append("\n本次未运行程序。Lean 证明未重放，Palomar 本机 Comparator 未执行。")
                 .append("\n全文覆盖、公理和同版证明仍需逐项核对。官方核验未执行。").toString();
@@ -225,7 +226,21 @@ final class StudioLean {
         }
     }
 
-    private static void materials(StringBuilder text, Path root) {
+    private static int pendingCount(Notebook notebook, String id, int latest, Path profile) {
+        if (profile == null || latest < 1) return 0;
+        try {
+            return ClaimDesk.pendingCount(notebook, id, latest, profile);
+        } catch (IOException | IllegalArgumentException unavailable) {
+            // Missing, unreadable or stale annotations cannot establish an excerpt count.
+            return 0;
+        }
+    }
+
+    private static void materials(StringBuilder text, Path root, int pending) {
+        if (pending > 0) {
+            text.append("\n待审候选  ·  本版有 ").append(pending)
+                    .append(" 项正文摘录，尚未核定，未附 Lean 证明草案。请到「研究助手 → 数学结论 → 整理结论」逐项核对。");
+        }
         var registered = new HashSet<String>();
         text.append("\n结论清单  ·  ");
         boolean known = false;
@@ -240,7 +255,9 @@ final class StudioLean {
             known = !registered.isEmpty();
             text.append(known ? "已登记 " + registered.size() + " 项，覆盖范围待核" : "清单为空");
         } catch (IOException e) {
-            text.append("请补齐 claims.json，核对编号和目标是否唯一。逐条对照正文，检查有无漏登。");
+            if (pending > 0 && e instanceof NoSuchFileException)
+                text.append("尚未登记。核对独立声明并完成全文核定后，程序会在重放时登记清单。");
+            else text.append("请补齐 claims.json，核对编号和目标是否唯一。逐条对照正文，检查有无漏登。");
         }
 
         String challenge = "Challenge";

@@ -31,6 +31,8 @@ public final class ProofStage implements Stage {
     private static final String FORMAT = "请只提交 claims 清单和可选的 declarations 声明草案，不接受模型提供的核验结果。";
     private static final String EMPTY = "本版尚无核定清单。请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。";
     private static final String MISSING = "仅有结论清单，缺少证明。请在下一轮重交完整 claims，为每个目标补齐 declarations 的声明与证明。";
+    private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
+    private static final String PIN = "请在研究记录中固定本篇 Lean 版本。";
     // ProofDraft.assemble requires a single draft covering every target in the inventory.
     private static final int MAX_DRAFT_TARGETS = 1000;
     private static final String DRAFT_LIMIT = "本版清单超出 Lean 证明候选的 " + MAX_DRAFT_TARGETS
@@ -141,7 +143,7 @@ public final class ProofStage implements Stage {
         for (String gap : report.localGaps()) {
             if (CONTINUE.contains(gap) || !nativeFailureAdvice(gap).isEmpty())
                 return "上轮本机核对发现：" + gap + "\n";
-            if (gap.equals("请在研究记录中固定本篇 Lean 版本。"))
+            if (gap.equals(PIN))
                 return "上轮本机未确认本篇 Lean 版本，版本锁由本机另行核对。\n";
         }
         return "";
@@ -201,8 +203,12 @@ public final class ProofStage implements Stage {
         if (store.readEvidence(c.id(), "research/proofs/candidates/v" + c.edition() + ".json", MAX).isPresent()
                 || store.readEvidence(c.id(), "lean/Challenge.lean", MAX).isPresent()
                 || store.readEvidence(c.id(), "lean/Solution.lean", MAX).isPresent()) return Evidence.awaiting(c, REVIEW);
-        if (LeanToolchains.readLock(store.open(c.id()).directory()).isEmpty())
-            return Evidence.awaiting(c, "请在研究记录中固定本篇 Lean 版本。");
+        if (LeanToolchains.readLock(store.open(c.id()).directory()).isEmpty()) {
+            // Pinning the toolchain cannot supply a missing Challenge. Keep both local actions visible.
+            if (MISSING.equals(problem))
+                return new Evidence(c.revision(), List.of(), List.of(MISSING_CHALLENGE, PIN), true);
+            return Evidence.awaiting(c, PIN);
+        }
         return Evidence.missing(c, problem);
     }
 
@@ -340,9 +346,9 @@ public final class ProofStage implements Stage {
         if (approved.isEmpty()) {
             var gaps = new ArrayList<String>();
             if (store.readEvidence(c.id(), "lean/Challenge.lean", MAX).isEmpty())
-                gaps.add("缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。");
+                gaps.add(MISSING_CHALLENGE);
             gaps.add(REVIEW);
-            if (LeanToolchains.readLock(root).isEmpty()) gaps.add("请在研究记录中固定本篇 Lean 版本。");
+            if (LeanToolchains.readLock(root).isEmpty()) gaps.add(PIN);
             return new Evidence(c.revision(), List.of(), gaps, true);
         }
         String policy = rules(c);

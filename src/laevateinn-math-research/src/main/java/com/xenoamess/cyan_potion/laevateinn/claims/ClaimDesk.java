@@ -199,14 +199,35 @@ public final class ClaimDesk {
         return Optional.of(ClaimForm.parse(content, page.lines));
     }
 
-    /** Step four only. Point into the authorized manuscript without sharing the form or any free text. */
-    public static String pendingLocations(Notebook notebook, String id, int edition, Path profile) throws IOException {
+    private record PendingRows(Page page, List<Entry> rows, List<String> body) {}
+
+    private static Optional<PendingRows> pendingRows(Notebook notebook, String id, int edition, Path profile)
+            throws IOException {
         var page = editable(notebook, id, edition, new ClaimStore(profile));
         if (page.saved() || page.priorUnavailable
-                || ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines).isPresent()) return "";
+                || ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines).isPresent()) return Optional.empty();
         var rows = proposedRows(profile, page).orElse(List.of());
-        if (rows.isEmpty()) return "";
+        if (rows.isEmpty()) return Optional.empty();
         var body = notebook.draft(id, edition).orElseThrow(IOException::new).body().lines().toList();
+        for (var row : rows) {
+            if (row.lines().size() != 1 || row.statement().isBlank()
+                    || !body.get(row.line() - 1).contains(row.statement())) return Optional.empty();
+        }
+        return Optional.of(new PendingRows(page, rows, body));
+    }
+
+    /** Count only unsaved excerpts for this manuscript, excluding proposals with a proof draft. */
+    public static int pendingCount(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        return pendingRows(notebook, id, edition, profile).map(pending -> pending.rows.size()).orElse(0);
+    }
+
+    /** Step four only. Point into the authorized manuscript without sharing the form or any free text. */
+    public static String pendingLocations(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        var pending = pendingRows(notebook, id, edition, profile);
+        if (pending.isEmpty()) return "";
+        var page = pending.get().page;
+        var rows = pending.get().rows;
+        var body = pending.get().body;
         var out = new StringBuilder("本版待审候选共 ").append(rows.size()).append(" 项，未核定，无证明草案。")
                 .append("按清单顺序列出正文行，方括号内为从 1 起的原文字符范围，箭头指向建议的证明起始行。")
                 .append("仅供定位，请复核原文、前提和证据，重交完整清单和证明。\n");
@@ -216,7 +237,6 @@ public final class ClaimDesk {
             if (out.length() > 3800) break;
             String line = body.get(row.line() - 1);
             int start = line.indexOf(row.statement());
-            if (row.lines().size() != 1 || row.statement().isBlank() || start < 0) return "";
             out.append(++shown).append(" L").append(row.line());
             if (line.indexOf(row.statement(), start + 1) < 0) {
                 int first = line.codePointCount(0, start);
