@@ -1,4 +1,4 @@
-"""Recompile and replay the six marked-path extensions. No player papers or receipts."""
+"""Recompile and replay marked-path proofs. No player papers or receipts."""
 from __future__ import annotations
 
 import argparse
@@ -13,9 +13,11 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 CONFIG = runpy.run_path(str(HERE.parent / "probe_native_lean.py"))
 ALLOWED = set(CONFIG["AXIOMS"])
-DEPENDENCIES = ("Sum", "Weights", "Series", "MarkedSeries")
-MODULES = {"ReversalSum": 22, "Bivariate": 16, "Substitution": 18,
-           "Complementary": 8, "Gaps": 13, "GapExamples": 19}
+DEPENDENCIES = ("Sum", "Weights", "Series", "MarkedSeries", "Alternation", "Triple")
+MODULES = {"Extras": 9, "ChoosePositions": 3, "RestorePositions": 9,
+           "ProductCount": 9, "FirstSum": 9, "ReversalSum": 22, "Bivariate": 16,
+           "Substitution": 18, "Complementary": 8, "Gaps": 13, "GapExamples": 19,
+           "Pointing": 8}
 AUDIT = re.compile(r"'([^']+)' (?:does not depend on any axioms|depends on axioms: \[([^\]]+)\])")
 
 
@@ -55,6 +57,13 @@ def check_export(path: Path, expected: list[str]) -> None:
                 raise ValueError("Unexpected axiom in export")
     if missing := set(expected) - found:
         raise ValueError(f"Missing theorems in export: {sorted(missing)}")
+    # Check the routes in the exported dependency closure. All three proofs
+    # use the same enumerations, but must not reuse the inversion mean.
+    if path.stem in {"FirstSum", "ReversalSum", "Substitution"}:
+        forbidden = {"D05.inversions", "D05.twice_sum", "D05.mean_inversions", "Coeff.twice_fixed",
+                     "Coeff.fixed_rat", "Coeff.twice_total", "Coeff.A09", "MarkedSeries.coefficient"}
+        if shortcuts := forbidden.intersection(names.values()):
+            raise ValueError(f"Unexpected dependencies in {path.stem}: {sorted(shortcuts)}")
 
 
 def replay(tools: Path, build: Path) -> None:
