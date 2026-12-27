@@ -31,6 +31,8 @@ class LocalLoginExclusionTest {
     private static final String MARKER = "synthetic-renewal-bytes";
     private static final String DRAW_ID = "6b897c22-8c8a-4654-918c-5498c44a89ff";
     private static final String DRAW = DRAW_ID + "\tDIRECT\t1\treq_local_draw\tresp_local_draw\t17\t\t";
+    private static final String STOP_REASON = "ACCEPTED:GENERATING:SEARCH:INTERRUPTED_STREAM";
+    private static final String STOP = "v1\t" + DRAW_ID + "\t" + STOP_REASON + "\t" + "ca".repeat(32);
     private static final String BINDING = "{\"host\":\"urn:uuid:62940f6c-0d26-4705-b334-5c7733f30fc5\","
             + "\"client\":\"" + CLIENT + "\",\"subjectHash\":\"" + "a".repeat(64) + "\"}";
     @TempDir Path root;
@@ -45,15 +47,25 @@ class LocalLoginExclusionTest {
 
     private static void checkPublic(String value) {
         for (String label : List.of(GUARD, REGISTRATION, "renewal.bin", CLIENT, MARKER,
-                "draw-requests", DRAW_ID, "req_local_draw", "resp_local_draw")) {
+                "draw-requests", "draw-stops", DRAW_ID, "req_local_draw", "resp_local_draw", STOP_REASON)) {
             assertFalse(value.contains(label), label);
         }
+    }
+
+    private static void writeDrawRecords(Path profile) throws IOException {
+        ProfileFiles.write(profile, "draw-requests", DRAW_ID, DRAW.getBytes(UTF_8));
+        ProfileFiles.write(profile, "draw-stops", DRAW_ID, STOP.getBytes(UTF_8));
+    }
+
+    private static void checkDrawRecords(Path profile) throws IOException {
+        assertEquals(DRAW, Files.readString(profile.resolve("draw-requests").resolve(DRAW_ID)));
+        assertEquals(STOP, Files.readString(profile.resolve("draw-stops").resolve(DRAW_ID)));
     }
 
     @Test void registeredPlayerCanCopyAndExportWithoutBundlingTheLocalLogin() throws Exception {
         Path profile = root.resolve("player");
         Path account = registration(profile.resolve(ACCOUNT));
-        ProfileFiles.write(profile, "draw-requests", DRAW_ID, DRAW.getBytes(UTF_8));
+        writeDrawRecords(profile);
         var book = new Notebook(root, profile);
         String id = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable").id();
         book.saveDraft(id, "Trees", "A tree has no cycles.");
@@ -82,7 +94,7 @@ class LocalLoginExclusionTest {
         preview.export(output, new ReproductionBundle.Approval(digest, true));
         assertEquals(preview.receipt(), ReproductionBundle.verify(output, digest));
         checkArchive(output);
-        assertEquals(DRAW, Files.readString(profile.resolve("draw-requests").resolve(DRAW_ID)));
+        checkDrawRecords(profile);
         assertEquals(BINDING, Files.readString(account.resolve(REGISTRATION)));
         assertEquals(MARKER, Files.readString(account.resolve(RENEWAL)));
         assertEquals(0, Files.size(account.resolve(GUARD)));
@@ -92,7 +104,7 @@ class LocalLoginExclusionTest {
         assumeTrue(TexCompiler.available());
         Path profile = root.resolve("player");
         Path account = registration(profile.resolve(ACCOUNT));
-        ProfileFiles.write(profile, "draw-requests", DRAW_ID, DRAW.getBytes(UTF_8));
+        writeDrawRecords(profile);
         Path game = Path.of(".");
         var book = new Notebook(game, profile, root.resolve("shelf"));
         String id = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable").id();
@@ -103,7 +115,7 @@ class LocalLoginExclusionTest {
         assertTrue(report.contains(LocalReproduction.archiveDigest(output)));
         checkPublic(report);
         checkArchive(output);
-        assertEquals(DRAW, Files.readString(profile.resolve("draw-requests").resolve(DRAW_ID)));
+        checkDrawRecords(profile);
         assertEquals(MARKER, Files.readString(account.resolve(RENEWAL)));
     }
 
