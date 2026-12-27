@@ -322,16 +322,19 @@ class CodexAppServerTest {
     }
 
     @Test
-    void rejectsMissingNonzeroOrCoercedRetryLimits() throws IOException {
-        var provider = JSON.createObjectNode().put("request_max_retries", 0).put("stream_max_retries", 0);
+    void confirmsNativeRetryLimitsWithoutAcceptingCoercedOrOverflowingValues() throws IOException {
+        var provider = JSON.createObjectNode().put("request_max_retries", 4).put("stream_max_retries", 5);
         CodexProcess.verifyRetryPolicy(provider);
         for (String field : List.of("request_max_retries", "stream_max_retries")) {
             var invalid = provider.deepCopy();
             invalid.remove(field);
             assertThrows(IOException.class, () -> CodexProcess.verifyRetryPolicy(invalid));
-            invalid.put(field, 1);
-            assertThrows(IOException.class, () -> CodexProcess.verifyRetryPolicy(invalid));
-            invalid.put(field, "0");
+            int expected = provider.path(field).intValue();
+            for (long bad : List.of(0L, -1L, 9L - expected, (1L << 32) + expected)) {
+                invalid.put(field, bad);
+                assertThrows(IOException.class, () -> CodexProcess.verifyRetryPolicy(invalid));
+            }
+            invalid.put(field, Integer.toString(expected));
             assertThrows(IOException.class, () -> CodexProcess.verifyRetryPolicy(invalid));
         }
     }
@@ -351,8 +354,8 @@ class CodexAppServerTest {
         assertTrue(builder.command().containsAll(List.of("stdio://", "shell_environment_policy.inherit='none'",
                 "features.shell_tool=false", "features.code_mode=false", "sandbox_mode='read-only'")));
         String provider = "model_providers." + CodexProcess.PROVIDER + ".";
-        assertTrue(builder.command().containsAll(List.of(provider + "request_max_retries=0",
-                provider + "stream_max_retries=0")));
+        assertTrue(builder.command().containsAll(List.of(provider + "request_max_retries=4",
+                provider + "stream_max_retries=5")));
         var env = builder.environment();
         assertFalse(env.containsKey("PATH"));
         assertFalse(env.containsKey("OPENAI_API_KEY"));

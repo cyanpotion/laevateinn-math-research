@@ -23,6 +23,9 @@ import java.util.stream.Collectors;
 final class CodexProcess {
     static final String PROVIDER = "openai_chatgpt_plan";
     private static final String API = "https://api.openai.com/v1";
+    // Match unmodified Codex 0.180.0. Transport recovery stays inside the authorized turn.
+    private static final int REQUEST_RETRIES = 4;
+    private static final int STREAM_RETRIES = 5;
     private static final List<String> DISABLED = List.of(
             "shell_tool", "unified_exec", "shell_snapshot", "shell_snapshot_v2", "code_mode",
             "js_repl", "apply_patch_freeform", "view_image", "apps", "plugins", "hooks",
@@ -72,7 +75,7 @@ final class CodexProcess {
                 provider + "name='ChatGPT plan'", provider + "base_url='" + API + "'",
                 provider + "env_key='ACCESS_TOKEN'", provider + "wire_api='responses'",
                 provider + "requires_openai_auth=false", provider + "supports_websockets=false",
-                provider + "request_max_retries=0", provider + "stream_max_retries=0",
+                provider + "request_max_retries=" + REQUEST_RETRIES, provider + "stream_max_retries=" + STREAM_RETRIES,
                 "cli_auth_credentials_store='ephemeral'", "mcp_oauth_credentials_store='file'",
                 "shell_environment_policy.inherit='none'", "shell_environment_policy.exclude=['*']",
                 "sandbox_mode='read-only'", "approval_policy='never'",
@@ -268,13 +271,15 @@ final class CodexProcess {
         }
     }
 
-    /** A dropped request or stream must return control to the game for an explicit decision. */
     static void verifyRetryPolicy(JsonNode provider) throws IOException {
-        for (String field : List.of("request_max_retries", "stream_max_retries")) {
-            JsonNode limit = provider.path(field);
-            if (!limit.isIntegralNumber() || limit.bigIntegerValue().signum() != 0) {
-                throw new IOException("Codex did not confirm zero retries for " + field);
-            }
+        verifyRetryLimit(provider, "request_max_retries", REQUEST_RETRIES);
+        verifyRetryLimit(provider, "stream_max_retries", STREAM_RETRIES);
+    }
+
+    private static void verifyRetryLimit(JsonNode provider, String field, int expected) throws IOException {
+        JsonNode limit = provider.path(field);
+        if (!limit.isIntegralNumber() || !limit.canConvertToInt() || limit.intValue() != expected) {
+            throw new IOException("Codex did not confirm the bundled retry limit for " + field);
         }
     }
 
