@@ -48,16 +48,19 @@ public final class ResearchAgent implements AutoCloseable {
     public static final class RoundFailure extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
         private final Delivery delivery;
-        private final boolean usageLimited;
+        private final CodexAppServer.FailureKind failureKind;
 
-        private RoundFailure(Delivery delivery, boolean usageLimited, String message) {
+        private RoundFailure(Delivery delivery, CodexAppServer.FailureKind failureKind, String message) {
             super(message);
             this.delivery = delivery;
-            this.usageLimited = usageLimited;
+            this.failureKind = failureKind;
         }
 
         public Delivery delivery() { return delivery; }
-        public boolean usageLimited() { return usageLimited; }
+        public boolean usageLimited() { return failureKind == CodexAppServer.FailureKind.USAGE_LIMIT; }
+
+        /** A structured rate limit alone cannot establish that the registration exhausted its quota. */
+        public boolean rateLimited() { return failureKind == CodexAppServer.FailureKind.RATE_LIMIT; }
     }
 
     /** Monotonic reads and watchdog waits share one time source. */
@@ -77,7 +80,7 @@ public final class ResearchAgent implements AutoCloseable {
         Thread watchdog;
         volatile boolean interruptedByDeadline;
         Delivery delivery = Delivery.REJECTED;
-        boolean usageLimited;
+        CodexAppServer.FailureKind failureKind;
         boolean pauseWriteFailed;
 
         RoundState(long started) { this.started = started; }
@@ -99,7 +102,7 @@ public final class ResearchAgent implements AutoCloseable {
         }
 
         void terminal(CodexAppServer.Completion result) {
-            usageLimited = result.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT;
+            failureKind = result.failureKind();
             if (result.acceptedBeforeFailure()) delivery = Delivery.ACCEPTED;
             if (delivery == Delivery.ACCEPTED) return;
             delivery = switch (result.failureKind()) {
@@ -110,7 +113,7 @@ public final class ResearchAgent implements AutoCloseable {
         }
 
         RoundFailure failure(String localMessage) {
-            return new RoundFailure(delivery, usageLimited, delivery == Delivery.UNKNOWN
+            return new RoundFailure(delivery, failureKind, delivery == Delivery.UNKNOWN
                     ? "本轮受理状态不明，请先核对原请求，不能直接重发。" : localMessage);
         }
     }
@@ -216,7 +219,7 @@ public final class ResearchAgent implements AutoCloseable {
     /**
      * Run once with only the approved question and draft. The timeout bounds the completion wait.
      * Deltas are previews. The return value is a proposal, never a verification or a workflow decision.
-     * An explicit service usage stop raises RoundFailure with this request's delivery evidence.
+     * An explicit usage stop or rate limit raises RoundFailure with this request's delivery evidence.
      */
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
@@ -338,10 +341,13 @@ public final class ResearchAgent implements AutoCloseable {
                     completed = session;
                     stage = Stage.FINISHED;
                 }
-                if (round.usageLimited) {
+                if (round.failureKind == CodexAppServer.FailureKind.USAGE_LIMIT) {
                     throw round.failure(round.pauseWriteFailed
                             ? "此账号已达 ChatGPT 用量上限，暂停状态未写入本机档案，请在「管理用量」核对。"
                             : "此账号已达 ChatGPT 用量上限，请在「管理用量」核对。");
+                }
+                if (round.failureKind == CodexAppServer.FailureKind.RATE_LIMIT) {
+                    throw round.failure("Codex 请求受限，无法确认账号用量是否耗尽。请核对用量，未自动重发。");
                 }
                 if (result.failureKind() == CodexAppServer.FailureKind.AUTHORIZATION) {
                     throw new IOException("本次研究的 ChatGPT 授权已失效，未采用回复。");
@@ -436,7 +442,7 @@ public final class ResearchAgent implements AutoCloseable {
             });
             // A failed local pause write cannot undo the server's receipt or turn it into a disconnect.
             round.terminal(result);
-            if (round.usageLimited) {
+            if (round.failureKind == CodexAppServer.FailureKind.USAGE_LIMIT) {
                 try {
                     opened.markUsageLimited();
                 } catch (IOException | RuntimeException failed) {

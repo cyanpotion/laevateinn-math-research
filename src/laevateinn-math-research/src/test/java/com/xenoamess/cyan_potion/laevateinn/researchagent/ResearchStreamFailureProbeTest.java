@@ -70,13 +70,19 @@ class ResearchStreamFailureProbeTest {
         return new RuleLoader(rules);
     }
 
-    private static void rejectForUsage(HttpExchange exchange) throws IOException {
+    private static void reject(HttpExchange exchange, boolean sharing) throws IOException {
         exchange.getResponseHeaders().set("Content-Type", "application/json");
-        exchange.getResponseHeaders().set("x-codex-primary-used-percent", "37");
-        exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
-        byte[] body = """
+        if (!sharing) {
+            exchange.getResponseHeaders().set("x-codex-primary-used-percent", "37");
+            exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
+        }
+        // Version 0.180.0 strips the sharing error code and emits only responseTooManyFailedAttempts (429).
+        String error = sharing ? """
+                {"error":{"code":"subscription_sharing_usage_limit_exceeded","type":"invalid_request_error","message":"synthetic"}}
+                """ : """
                 {"error":{"type":"usage_limit_reached","message":"synthetic","resets_at":4102444800}}
-                """.getBytes(StandardCharsets.UTF_8);
+                """;
+        byte[] body = error.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(429, body.length);
         exchange.getResponseBody().write(body);
     }
@@ -84,12 +90,22 @@ class ResearchStreamFailureProbeTest {
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void quotaErrorStillStopsTheRequestWhenTheReportedWindowHasCapacity(boolean discussion, @TempDir Path home)
             throws Exception {
+        initialRejection(discussion, home, false);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void sharingErrorReducedToHttp429DoesNotPauseTheAccount(boolean discussion, @TempDir Path home)
+            throws Exception {
+        initialRejection(discussion, home, true);
+    }
+
+    private static void initialRejection(boolean discussion, Path home, boolean sharing) throws Exception {
         var notices = new ArrayList<String>();
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         CodexRoundProbeTest.runLocal(home.resolve("native"), exchange -> {
             try (exchange) {
                 requests.add(new ObjectMapper().readTree(exchange.getRequestBody()));
-                rejectForUsage(exchange);
+                reject(exchange, sharing);
             }
         }, server -> {
             try (var agent = new ResearchAgent(home.resolve("runs"), UUID.randomUUID(), discussionRules(home),
@@ -102,9 +118,11 @@ class ResearchStreamFailureProbeTest {
                     else agent.executeMeteredRound(new Message("Synthetic test.", "One request."), timeout,
                             ignored -> fail());
                 });
-                assertTrue(failure.usageLimited());
+                assertEquals(!sharing, failure.usageLimited());
+                assertEquals(sharing, failure.rateLimited());
+                assertFalse(failure.getMessage().contains("synthetic"));
                 assertEquals(ResearchAgent.Delivery.REJECTED, failure.delivery());
-                assertEquals(List.of("Codex 5小时余约63%", "stop"), notices);
+                assertEquals(sharing ? List.of() : List.of("Codex 5小时余约63%", "stop"), notices);
             }
         });
         assertEquals(1, requests.size());
@@ -115,7 +133,8 @@ class ResearchStreamFailureProbeTest {
         assertTrue(request.path("input").toString().contains("One request."));
     }
 
-    @Test void quotaAfterSteerCannotEraseAnAcceptedDiscussion(@TempDir Path home) throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void quotaAfterSteerCannotEraseAnAcceptedDiscussion(boolean sharing, @TempDir Path home) throws Exception {
         var requests = new LinkedBlockingQueue<HttpExchange>();
         var previews = new LinkedBlockingQueue<String>();
         var stops = new AtomicInteger();
@@ -135,12 +154,13 @@ class ResearchStreamFailureProbeTest {
                     try (var next = requests.poll(10, TimeUnit.SECONDS)) {
                         assertNotNull(next);
                         next.getRequestBody().readAllBytes();
-                        rejectForUsage(next);
+                        reject(next, sharing);
                     }
                     var failure = reply.get(10, TimeUnit.SECONDS);
-                    assertTrue(failure.usageLimited());
+                    assertEquals(!sharing, failure.usageLimited());
+                    assertEquals(sharing, failure.rateLimited());
                     assertEquals(ResearchAgent.Delivery.ACCEPTED, failure.delivery());
-                    assertEquals(1, stops.get());
+                    assertEquals(sharing ? 0 : 1, stops.get());
                     assertTrue(requests.isEmpty());
                 }
             }

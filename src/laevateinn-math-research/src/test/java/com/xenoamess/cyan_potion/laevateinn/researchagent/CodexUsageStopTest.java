@@ -83,6 +83,7 @@ class CodexUsageStopTest {
             var failure = assertInstanceOf(RoundFailure.class,
                     submit(discussion, STOP, () -> accounts.markUsageLimited(owner), ignored -> fail()));
             assertTrue(failure.usageLimited());
+            assertFalse(failure.rateLimited());
             assertEquals(Delivery.REJECTED, failure.delivery());
             assertEquals(other, accounts.preferredForNewTask().orElseThrow());
             var restored = SyntheticAccounts.open(root).profiles();
@@ -120,12 +121,35 @@ class CodexUsageStopTest {
         }
     }
 
-    @Test void aRateLimitOrUntrustedMessageNeverPausesAnAccount() throws Exception {
+    @Test void aStructuredRateLimitPreservesDeliveryWithoutPausingTheAccount() throws Exception {
         for (boolean discussion : List.of(true, false)) {
-            for (String info : List.of("\"rateLimitExceeded\"", "null", "{\"httpConnectionFailed\":{\"httpStatusCode\":429}}")) {
-                var failure = submit(discussion, STOP.replace("\"usageLimitExceeded\"", info),
-                        () -> fail("No explicit usage stop"), ignored -> fail());
-                if (failure instanceof RoundFailure round) assertFalse(round.usageLimited());
+            for (String info : List.of("\"rateLimitExceeded\"", "{\"httpConnectionFailed\":{\"httpStatusCode\":429}}",
+                    "{\"responseTooManyFailedAttempts\":{\"httpStatusCode\":429}}")) {
+                for (String before : List.of("", MESSAGE, USAGE)) {
+                    var failure = assertInstanceOf(RoundFailure.class,
+                            submit(discussion, before + STOP.replace("\"usageLimitExceeded\"", info),
+                                    () -> fail("A rate limit cannot pause the registration"), ignored -> fail()));
+                    assertTrue(failure.rateLimited());
+                    assertFalse(failure.usageLimited());
+                    assertEquals(before.isEmpty() ? Delivery.REJECTED : Delivery.ACCEPTED, failure.delivery());
+                    assertTrue(failure.getMessage().contains("核对用量"));
+                }
+            }
+        }
+    }
+
+    @Test void untrustedDiagnosticsCannotEstablishEitherLimit() throws Exception {
+        for (boolean discussion : List.of(true, false)) {
+            for (String info : List.of("null", "\"unauthorized\"", "{\"httpConnectionFailed\":{\"httpStatusCode\":503}}")) {
+                String frames = STOP.replace("\"usageLimitExceeded\"", info)
+                        .replace("private usageLimitExceeded", "private rateLimitExceeded 429 usageLimitExceeded");
+                var failure = submit(discussion, frames, () -> fail("No explicit usage stop"), ignored -> fail());
+                if (discussion) assertFalse(failure instanceof RoundFailure);
+                else {
+                    var round = assertInstanceOf(RoundFailure.class, failure);
+                    assertFalse(round.usageLimited());
+                    assertFalse(round.rateLimited());
+                }
             }
         }
     }
