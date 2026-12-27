@@ -276,7 +276,7 @@ public final class ApprovalSession implements AutoCloseable {
                 if (matchesTurn(params) && !params.path("delta").asText("").isEmpty()) unexpectedTool();
             }
             case "serverRequest/resolved" -> {
-                if (!closed && (!params.has("turnId") || matchesTurn(params))) {
+                if (!params.has("turnId") || matchesTurn(params)) {
                     resolve(params.path("requestId"));
                 }
             }
@@ -331,13 +331,15 @@ public final class ApprovalSession implements AutoCloseable {
     private void resolve(JsonNode id) {
         if (!validId(id)) {
             findings.add(Finding.MALFORMED);
+            if (closed) findings.add(Finding.AFTER_CLOSE);
             return;
         }
         String key = hash(id.toString());
         Entry entry = entries.get(key);
         if (entry == null) {
             findings.add(Finding.UNMATCHED_RESOLUTION);
-        } else {
+            if (closed) findings.add(Finding.AFTER_CLOSE);
+        } else if (!closed) {
             entries.put(key, new Entry(entry.target(), entry.action(), entry.startedAtMs(),
                     entry.callbackHash(), true, entry.outcome()));
         }
@@ -410,8 +412,9 @@ public final class ApprovalSession implements AutoCloseable {
 
     /** Take a detached snapshot suitable for local review, without exposing native identifiers. */
     public synchronized Report report() {
-        return new Report(scope, hash(threadId), hash(turnId), closed, new ArrayList<>(entries.values()),
-                new ArrayList<>(reviews.values()), findings);
+        // Bind the turn to this session even when the report has no request targets.
+        return new Report(scope, hash(threadId), hash(sessionId + "\n" + turnId), closed,
+                new ArrayList<>(entries.values()), new ArrayList<>(reviews.values()), findings);
     }
 
     /** Check a final audit snapshot against this attempt, including any contradictions observed since capture. */
