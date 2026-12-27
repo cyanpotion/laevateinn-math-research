@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.bibdesk;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -63,6 +64,9 @@ final class BibText {
     }
 
     static String checked(String field, String value) {
+        if (field.equals("title") && value.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c))) {
+            throw new Invalid("文献须提供非空 title 字段。");
+        }
         if (field.equals("doi")) {
             value = DOI_PREFIX.matcher(value).replaceFirst("").toLowerCase(Locale.ROOT);
             if (!value.matches("(?U)10\\.[0-9]{4,9}/[^\\s?#{}]+")) throw new Invalid("请核对 DOI 字段格式。");
@@ -108,24 +112,24 @@ final class BibText {
             if (!validKey(key)) throw new Invalid("第 " + keyLine + " 行，请使用不超过 96 位的英文数字键，可含点、下划线、冒号及加减号。");
             require(',');
             var fields = new TreeMap<String, String>();
-            int doiLine = 0;
+            var fieldLines = new HashMap<String, Integer>();
             while (!take(close)) {
                 int fieldLine = lineNumber();
                 String field = word();
-                if (field.equals("doi")) {
-                    if (doiLine != 0) throw new Invalid("第 " + fieldLine + " 行与第 " + doiLine
-                            + " 行重复填写 DOI，请核实版本并只保留一个 DOI。");
-                    doiLine = fieldLine;
+                boolean retained = FIELDS.contains(field);
+                if (retained) {
+                    Integer first = fieldLines.putIfAbsent(field, fieldLine);
+                    if (first != null) throw new Invalid("第 " + fieldLine + " 行与第 " + first
+                            + (field.equals("doi") ? " 行重复填写 DOI，请核实版本并只保留一个 DOI。" : " 行含重复字段，请先核对。"));
                 }
                 require('=');
-                String value = value(FIELDS.contains(field));
-                if (FIELDS.contains(field) && !value.isEmpty()) {
+                String value = value(retained);
+                if (retained && !value.isEmpty()) {
                     try {
-                        value = checked(field, value);
+                        fields.put(field, checked(field, value));
                     } catch (Invalid error) {
                         throw new Invalid("第 " + fieldLine + " 行，" + error.getMessage());
                     }
-                    if (fields.put(field, value) != null) throw new Invalid("第 " + fieldLine + " 行，同一条目含重复字段，请先核对。");
                 }
                 if (!take(',')) {
                     require(close);
@@ -133,7 +137,8 @@ final class BibText {
                 }
             }
             if (!fields.containsKey("title")) throw new Invalid("第 " + keyLine + " 行的文献须提供非空 title 字段。");
-            works.add(new Located(new Work(type, key, java.util.Collections.unmodifiableMap(fields)), keyLine, doiLine));
+            works.add(new Located(new Work(type, key, java.util.Collections.unmodifiableMap(fields)), keyLine,
+                    fieldLines.getOrDefault("doi", 0)));
             skip();
         }
         return works;
@@ -190,6 +195,8 @@ final class BibText {
                 i++;
             } else if (depth == 0 && c == (opening == '{' ? '}' : '"')) {
                 String value = input.substring(start, i - 1).strip().replaceAll("\\s+", " ");
+                // Stripping a final TeX control space would make the backslash escape the closing brace on disk.
+                if (value.endsWith("\\")) value += " ";
                 if (retained && value.codePoints().anyMatch(ch -> Character.isISOControl(ch)
                         || Character.getType(ch) == Character.FORMAT || Character.getType(ch) == Character.SURROGATE)) {
                     throw syntax();

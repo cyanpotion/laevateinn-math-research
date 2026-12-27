@@ -18,6 +18,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Pasted RIS only. Ignore accession IDs, notes, links, attachments and other non-bibliographic tags. */
 final class RisText {
     private static final Pattern TAG = Pattern.compile("([A-Z][A-Z0-9])[ \\t]+-[ \\t]*(.*)");
+    private static final Pattern OTHER_INPUT = Pattern.compile("^(?:@|(?:查看|引用|查找|目录)\\s*=)");
     private final int line;
     private final String type;
     private final TreeMap<String, String> fields = new TreeMap<>();
@@ -33,16 +34,38 @@ final class RisText {
     static List<Located> entries(String paste) {
         var entries = new ArrayList<Located>();
         RisText current = null;
+        String pending = null;
+        var content = new StringBuilder();
+        int fieldLine = 0;
+        int fieldIndent = 0;
         int number = 0;
         for (var lines = paste.lines().iterator(); lines.hasNext();) {
             number++;
-            String row = lines.next().strip();
+            String raw = lines.next();
+            String unpadded = raw.stripLeading();
+            int indent = raw.length() - unpadded.length();
+            String row = unpadded.stripTrailing();
             if (row.isEmpty() || row.startsWith("%")) continue;
             if (current == null && row.startsWith("\ufeff")) row = row.substring(1).stripLeading();
             var match = TAG.matcher(row);
-            if (!match.matches()) throw invalid(number, "请逐行填写 RIS 标签及内容，勿混入指令或其他格式。");
+            // A wrapped line starts under the value column of "TI  - ". Never turn a fragment
+            // of a private note into another field just because it resembles a tag.
+            boolean tagged = match.matches();
+            if (pending != null && indent >= fieldIndent + 6) {
+                if (tagged || OTHER_INPUT.matcher(row).find())
+                    throw invalid(number, "续行疑似标签或指令，请对齐各行标签并移除其他格式。");
+                content.append(' ').append(row);
+                continue;
+            }
+            if (!tagged) throw invalid(number, "请逐行填写 RIS 标签及内容，勿混入指令或其他格式。");
+            if (pending != null) {
+                String joined = content.toString().strip().replaceAll("\\s+", " ");
+                if (!joined.isEmpty()) current.add(pending, joined, fieldLine);
+                pending = null;
+                content.setLength(0);
+            }
             String tag = match.group(1);
-            String value = match.group(2).strip().replaceAll("\\s+", " ");
+            String value = match.group(2).strip();
             if (tag.equals("TY")) {
                 if (current != null) throw invalid(number, "前一条缺少 ER 结束行。");
                 if (entries.size() == 10_000) throw invalid(number, "最多可收录 10000 条书目。");
@@ -53,8 +76,11 @@ final class RisText {
                 if (!value.isEmpty()) throw invalid(number, "ER 结束行不能附加内容。");
                 entries.add(current.finish());
                 current = null;
-            } else if (!value.isEmpty()) {
-                current.add(tag, value, number);
+            } else {
+                pending = tag;
+                fieldLine = number;
+                fieldIndent = indent;
+                content.append(value);
             }
         }
         if (current != null) throw invalid(current.line, "本条缺少 ER 结束行。");

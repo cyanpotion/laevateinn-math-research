@@ -80,9 +80,14 @@ final class ZoteroMetadata {
 
     private static Work work(JsonNode data, String type, String key) {
         var fields = new TreeMap<String, String>();
-        for (String field : List.of("title", "volume", "pages", "edition", "series", "publisher", "institution"))
+        String title = data.path("title").textValue();
+        if (title == null || title.isBlank())
+            throw new Invalid("缺少题名");
+        put(fields, "title", title);
+        for (String field : List.of("volume", "pages", "edition", "series", "publisher", "institution"))
             put(fields, field, data.path(field).asText(""));
-        if (!fields.containsKey("title")) throw new Invalid("缺少题名");
+        // Dropping a malformed DOI would silently change how the library identifies this edition.
+        if (data.hasNonNull("DOI") && !data.path("DOI").isTextual()) throw new Invalid("DOI 格式异常");
         put(fields, "doi", data.path("DOI").asText(""));
         put(fields, "isbn", data.path("ISBN").asText(""));
         put(fields, "issn", data.path("ISSN").asText(""));
@@ -93,19 +98,28 @@ final class ZoteroMetadata {
         put(fields, "school", data.path("university").asText(""));
         var year = YEAR.matcher(data.path("date").asText(""));
         if (year.find()) put(fields, "year", year.group());
+        if (data.hasNonNull("creators") && !data.path("creators").isArray()) throw new Invalid("作者列表格式异常");
         for (var creator : data.path("creators")) {
-            String role = creator.path("creatorType").asText("");
+            String role = creator.path("creatorType").textValue();
+            if (role == null || role.isBlank()) throw new Invalid("作者或编辑类型不完整");
             if (!"author".equals(role) && !"editor".equals(role)) continue;
-            String name = creator.path("name").asText("").strip();
+            String name = namePart(creator, "name");
             if (name.isEmpty()) {
-                String family = creator.path("lastName").asText("").strip();
-                String given = creator.path("firstName").asText("").strip();
+                String family = namePart(creator, "lastName");
+                String given = namePart(creator, "firstName");
                 name = family.isEmpty() ? given : given.isEmpty() ? family : family + ", " + given;
             }
             if (name.isEmpty()) throw new Invalid("作者或编辑信息不完整");
             put(fields, role, fields.containsKey(role) ? fields.get(role) + " and " + name : name);
         }
         return new Work(type, key, fields);
+    }
+
+    private static String namePart(JsonNode creator, String field) {
+        if (!creator.hasNonNull(field)) return "";
+        String text = creator.path(field).textValue();
+        if (text == null) throw new Invalid("作者或编辑姓名格式异常");
+        return text.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c)) ? "" : text.strip();
     }
 
     private static void put(Map<String, String> fields, String name, String value) {
