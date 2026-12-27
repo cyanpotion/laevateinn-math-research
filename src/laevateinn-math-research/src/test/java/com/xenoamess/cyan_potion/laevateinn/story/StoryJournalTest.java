@@ -91,6 +91,55 @@ class StoryJournalTest {
         assertEquals(100, reopened.affection());
     }
 
+    @Test void lowerCareerSnapshotAllowsReplaysButNeverUnlocksANewChapter() throws IOException {
+        var journal = session(0);
+        journal.open(100, 100, false);
+        int ending = StoryBook.chapters().size() - 1;
+        for (int i = 0; i < ending; i++) skip(journal, i);
+        String before = Files.readString(file());
+
+        var reopened = session(1);
+        reopened.open(0, 0, false);
+        for (int i = 0; i < ending; i++) {
+            assertTrue(reopened.available(i));
+            skip(reopened, i);
+        }
+        assertFalse(reopened.ended());
+        assertThrows(IllegalStateException.class, () -> reopened.begin(ending));
+        assertEquals(before, Files.readString(file()));
+
+        reopened.open(100, 100, false);
+        skip(reopened, ending);
+        String complete = Files.readString(file());
+        reopened.open(0, 0, false);
+        assertTrue(reopened.ended());
+        reopened.begin(ending);
+        readToLast(reopened);
+        reopened.finish(false);
+        assertEquals(complete, Files.readString(file()));
+    }
+
+    @Test void failedReopenCannotExposePreviousInvitationsOrProgress() throws IOException {
+        var journal = session(0);
+        journal.open(100, 100, true);
+        var invitation = journal.invitation();
+        assertNotNull(invitation);
+        skip(journal, 0);
+        String saved = Files.readString(file());
+        Files.writeString(file(), "{}");
+        assertThrows(IOException.class, () -> journal.open(100, 100, true));
+        assertNull(journal.invitation());
+        assertThrows(IllegalStateException.class, () -> journal.beginMoment(invitation));
+        assertFalse(journal.read(0));
+        assertFalse(journal.available(1));
+        assertEquals("{}", Files.readString(file()));
+
+        Files.writeString(file(), saved);
+        journal.open(100, 100, true);
+        assertTrue(journal.read(0));
+        assertNull(journal.invitation());
+    }
+
     @Test void aChoiceReplySurvivesClosingAndReplayNeverMovesAnotherBookmark() throws IOException {
         var journal = session(0);
         journal.open(30, 30, false);

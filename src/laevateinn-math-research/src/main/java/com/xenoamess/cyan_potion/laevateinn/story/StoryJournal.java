@@ -72,8 +72,9 @@ public final class StoryJournal {
         close();
         this.affection = affection;
         this.papers = papers;
-        record = decode(ProfileFiles.read(profile, CATEGORY, FILE, LIMIT));
         invitation = null;
+        record = Progress.EMPTY;
+        record = decode(ProfileFiles.read(profile, CATEGORY, FILE, LIMIT));
         if (checkedThisSession || !spontaneous) return;
         checkedThisSession = true;
         var today = LocalDate.now(clock);
@@ -102,6 +103,8 @@ public final class StoryJournal {
     /** The two bookmarks celebrate distinct papers. Affection alone cannot unlock them. */
     public boolean available(int index) {
         if (index < 0 || index >= StoryBook.chapters().size() || index > record.read.size()) return false;
+        // A restored notebook can outlive the career snapshot that unlocked a first reading.
+        if (read(index)) return true;
         var chapter = StoryBook.chapters().get(index);
         return switch (chapter.id()) {
             case "bookmarks", "ending" -> papers >= chapter.threshold();
