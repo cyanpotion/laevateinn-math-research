@@ -2,9 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.topics;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
-import com.xenoamess.cyan_potion.laevateinn.toolcheck.ResearchTools;
 
-import java.io.File;
 import java.io.IOException;
 import java.net.IDN;
 import java.net.URI;
@@ -14,43 +12,30 @@ import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
+import static com.xenoamess.cyan_potion.laevateinn.topics.TopicRatingTable.CANDIDATES;
+import static com.xenoamess.cyan_potion.laevateinn.topics.TopicRatingTable.DIMENSIONS;
+import static com.xenoamess.cyan_potion.laevateinn.topics.TopicRatingTable.REVIEWS;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-/** Validates untrusted model rows and runs the audited public tool in a new batch directory. */
+/** Validates untrusted model rows and archives the pinned reference rubric without executing it. */
 final class TopicReview {
     private static final String TOOL_SHA256 = "59a384d1765f2bd0ab26787d1ba777157f8f08bed5c20f0af87e96028ee3d60d";
-    // Only the pinned tool computes grades. No model text, filenames or TSV values enter the command.
-    private static final String CHECK_DECISIONS = """
-            from pathlib import Path
-            import runpy
-            tool = runpy.run_path('review_topics.py')
-            proposals = tool['read_table'](Path('proposals.tsv'), tool['REVIEWS'])
-            with Path('bands.tsv').open('x', encoding='utf-8') as out:
-                for key, row in proposals.items():
-                    points = [int(row[d]) if row[d] else None for d in tool['DIMENSIONS']]
-                    frozen = row['冻结理由'] not in ('', '—')
-                    band = tool['rate'](points, frozen)[-1]
-                    print(key, band, sep='\\t', file=out)
-            """;
     private static final Pattern GRADE = Pattern.compile(
             "^\\| (T\\d+) \\| [^|]* \\| (\\d+|—) \\| ([ABCDX]|待补) \\| (\\d+ [ABCDX]|—) \\| .*", Pattern.DOTALL);
-    private static final List<String> DIMENSIONS = List.of(
-            "问题动机", "新增内容", "数学后果", "适用范围", "文献排查", "先导证据", "证明路线", "形式化可行性");
     // Keep the authority within one citation, even next to punctuation in Chinese prose.
     private static final Pattern SOURCE = Pattern.compile(
             "https?://(\\[[^\\]\\s/]+\\]|[\\p{L}\\p{N}\\p{M}.-]+)((?::[0-9]+)?/[^\\s<>\"\\]),;|，。；、（）《》“”]+)",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS);
     private static final Pattern LOCATOR = Pattern.compile("[\\p{L}\\p{N}\\p{S}]");
     private final Path folder;
-    private final Path interpreter;
 
     // Read both scores from the checked report, never from a model-supplied grade or a second formula.
     record Assessment(String total, String grade, String conservative) {
@@ -108,7 +93,6 @@ final class TopicReview {
 
     TopicReview(Path publicRules, Path folder) throws IOException {
         this.folder = folder;
-        interpreter = python();
         // Recheck after the request. Only stage the exact bytes verified here.
         Files.write(folder.resolve("review_topics.py"), verifiedScript(publicRules, null), StandardOpenOption.CREATE_NEW);
     }
@@ -116,7 +100,6 @@ final class TopicReview {
     static void preflight(Path publicRules, String expectedScriptDigest) throws IOException {
         if (expectedScriptDigest == null) throw new IOException("第 0 步规范中缺少选题工具，请检查公共包。");
         verifiedScript(publicRules, expectedScriptDigest);
-        preflight();
     }
 
     private static byte[] verifiedScript(Path publicRules, String expectedScriptDigest) throws IOException {
@@ -246,17 +229,7 @@ final class TopicReview {
         if (!node.isTextual() || node.textValue().length() > 8192 || node.textValue().contains("\0")) {
             throw new IllegalArgumentException("字段无效 " + field);
         }
-        // Match the Python reviewer's str.strip(), including non-breaking spaces and NEL.
-        // Otherwise one padded placeholder can invalidate the whole TSV, or a blank veto can freeze a card.
-        String value = node.textValue();
-        int start = 0, end = value.length();
-        while (start < end && reviewSpace(value.charAt(start))) start++;
-        while (end > start && reviewSpace(value.charAt(end - 1))) end--;
-        return value.substring(start, end);
-    }
-
-    private static boolean reviewSpace(char c) {
-        return Character.isWhitespace(c) || Character.isSpaceChar(c) || c == '\u0085';
+        return TopicRatingTable.strip(node.textValue());
     }
 
     static String text(JsonNode item, String field) {
@@ -295,11 +268,13 @@ final class TopicReview {
         if (rows.stream().allMatch(row -> row.mode() == DecisionMode.EXPLICIT && row.decision().equals("未入选"))) {
             return rows.stream().map(row -> new Review(row, row.decision())).toList();
         }
-        String header = Files.readString(folder.resolve("reviews.tsv"));
-        Files.writeString(folder.resolve("proposals.tsv"), header + String.join("", rows.stream()
-                .map(row -> row.reviewLine(row.decision())).toList()), StandardOpenOption.CREATE_NEW);
-        execute(List.of("-c", CHECK_DECISIONS));
-        List<String> bands = Files.readAllLines(folder.resolve("bands.tsv"));
+        String submitted = TopicRatingTable.header(REVIEWS) + String.join("", rows.stream()
+                .map(row -> row.reviewLine(row.decision())).toList());
+        Path table = Files.writeString(folder.resolve("proposals.tsv"), submitted, StandardOpenOption.CREATE_NEW);
+        String output = TopicRating.bands(folder);
+        verify(table, submitted);
+        verify(Files.writeString(folder.resolve("bands.tsv"), output, StandardOpenOption.CREATE_NEW), output);
+        List<String> bands = output.lines().toList();
         if (bands.size() != rows.size()) throw new IOException("选题预核行数不符");
         List<Review> eligible = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
@@ -311,8 +286,7 @@ final class TopicReview {
             }
             String band = result[1];
             String decision = row.decisionFor(band);
-            if (decision.equals("未入选") || band.equals("A")
-                    || (decision.equals("条件预研") && band.equals("B"))) {
+            if (TopicRating.accepts(decision, band)) {
                 eligible.add(new Review(row, decision));
             } else {
                 issues.add(row.key() + " 的处置 " + row.decision() + " 与 " + band + " 档不符");
@@ -322,18 +296,44 @@ final class TopicReview {
     }
 
     Map<String, Assessment> review(List<Row> proposals, List<String> issues) throws IOException {
-        run("--init");
-        List<Review> rows = checkDecisions(proposals, issues);
-        if (rows.isEmpty()) return Map.of();
-        Files.writeString(folder.resolve("candidates.tsv"), String.join("", rows.stream()
-                .map(r -> r.row().candidateLine()).toList()), StandardOpenOption.APPEND);
-        Files.writeString(folder.resolve("reviews.tsv"), String.join("", rows.stream()
-                .map(r -> r.row().reviewLine(r.decision())).toList()), StandardOpenOption.APPEND);
-        run();
-        run("--check");
+        Path log = folder.resolve("review.log");
+        try (var writer = Files.newBufferedWriter(log, StandardOpenOption.CREATE_NEW)) {
+            try {
+                List<Review> rows = checkDecisions(proposals, issues);
+                // The original tool used platform newlines for headers and the game wrote quoted rows with LF.
+                String candidates = TopicRatingTable.header(CANDIDATES) + String.join("", rows.stream()
+                        .map(r -> r.row().candidateLine()).toList());
+                String reviews = TopicRatingTable.header(REVIEWS) + String.join("", rows.stream()
+                        .map(r -> r.row().reviewLine(r.decision())).toList());
+                Path registered = Files.writeString(folder.resolve("candidates.tsv"), candidates, StandardOpenOption.CREATE_NEW);
+                Path reviewed = Files.writeString(folder.resolve("reviews.tsv"), reviews, StandardOpenOption.CREATE_NEW);
+                if (rows.isEmpty()) return Map.of();
+                Path report = folder.resolve("topic-review.md");
+                String rendered = TopicRating.render(folder).replace("\n", System.lineSeparator());
+                Files.writeString(report, rendered, StandardOpenOption.CREATE_NEW);
+                writer.write(report + System.lineSeparator());
+                verify(registered, candidates);
+                verify(reviewed, reviews);
+                verify(report, rendered);
+                writer.write(report + System.lineSeparator());
+                return assessments(rows, rendered);
+            } catch (IOException failure) {
+                writer.write("审核失败 " + failure.getMessage() + System.lineSeparator());
+                throw new IOException("选题工具未通过，请查看 " + log, failure);
+            }
+        }
+    }
 
+    private static void verify(Path path, String expected) throws IOException {
+        byte[] bytes = expected.getBytes(UTF_8);
+        if (!Arrays.equals(bytes, RecoveryFiles.read(path.toAbsolutePath().normalize(), bytes.length))) {
+            throw new IOException("选题表与审核结果不一致");
+        }
+    }
+
+    private static Map<String, Assessment> assessments(List<Review> rows, String rendered) throws IOException {
         Map<String, Assessment> grades = new HashMap<>();
-        for (String line : Files.readAllLines(folder.resolve("topic-review.md"))) {
+        for (String line : rendered.lines().toList()) {
             var match = GRADE.matcher(line);
             if (!match.matches()) continue;
             var assessment = new Assessment(match.group(2), match.group(3), match.group(4));
@@ -350,96 +350,5 @@ final class TopicReview {
             }
         }
         return grades;
-    }
-
-    private static Path python() throws IOException {
-        return python(System.getProperty("laevateinn.python", ""), System.getenv("PATH"));
-    }
-
-    static Path python(String override, String searchPath) throws IOException {
-        if (!override.isBlank()) {
-            Path path = ResearchTools.searchDirectory(override);
-            if (!executable(path)) {
-                throw new IOException("laevateinn.python 须指向可执行的 Python 3.11 或更高版本的绝对路径。");
-            }
-            return path;
-        }
-        String executable = File.separatorChar == '\\' ? "python.exe" : "python3";
-        for (String entry : (searchPath == null ? "" : searchPath).split(File.pathSeparator)) {
-            Path directory = ResearchTools.searchDirectory(entry);
-            if (directory == null) continue;
-            Path path = directory.resolve(executable);
-            if (executable(path)) return path;
-        }
-        throw new IOException("未找到 Python 3.11 或更高版本，可用 -Dlaevateinn.python 指定解释器绝对路径。");
-    }
-
-    private static boolean executable(Path path) {
-        try {
-            return path != null && Files.isRegularFile(path) && Files.isExecutable(path) && Files.size(path) > 0;
-        } catch (IOException ignored) {
-            return false;
-        }
-    }
-
-    private static ArrayList<String> command(Path interpreter) {
-        return new ArrayList<>(List.of(interpreter.toString(), "-I", "-S", "-B", "-X", "utf8"));
-    }
-
-    // Check the interpreter and the modules used by the grader, without executing the script or writing a batch.
-    static void preflight() throws IOException {
-        var command = command(python());
-        command.add("-c");
-        command.add("import argparse, csv, pathlib, runpy, sys; sys.stdout.write('ready' if sys.version_info >= (3, 11) else '')");
-        Process process = null;
-        try {
-            process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            if (!process.waitFor(8, TimeUnit.SECONDS)) throw new IOException();
-            try (var output = process.getInputStream()) {
-                if (process.exitValue() != 0 || !"ready".equals(new String(output.readNBytes(6), UTF_8))) {
-                    throw new IOException();
-                }
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("已中断选题工具预检。");
-        } catch (IOException e) {
-            throw new IOException("选题工具无法启动，请确认 Python 3.11 或更高版本及其标准库可用。");
-        } finally {
-            if (process != null && process.isAlive()) process.destroyForcibly();
-        }
-    }
-
-    private void run(String... flags) throws IOException {
-        var args = new ArrayList<>(List.of("review_topics.py", folder.toString()));
-        args.addAll(List.of(flags));
-        execute(args);
-    }
-
-    private void execute(List<String> arguments) throws IOException {
-        var command = command(interpreter);
-        command.addAll(arguments);
-        Path log = folder.resolve("review.log");
-        var builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true)
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
-        for (String name : List.of("TMPDIR", "TEMP", "TMP")) {
-            builder.environment().put(name, folder.toString());
-        }
-        Process process = builder.start();
-        try {
-            if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                throw new IOException("选题审核超时");
-            }
-            if (process.exitValue() != 0) {
-                throw new IOException("选题工具未通过，请查看 " + log);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("已中断选题审核", e);
-        } finally {
-            if (process.isAlive()) {
-                process.destroyForcibly();
-            }
-        }
     }
 }
