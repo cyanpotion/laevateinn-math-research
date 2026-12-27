@@ -112,9 +112,10 @@ public final class OpeningStage implements Stage {
                 再以 # Introduction 开始引言，后文给出定义、完整定理与论证。Proof 单独起行。
                 引用标记须与所引主张同行同句，放在句末标点之前，不要另起一行。例如 Trees are connected [1].
                 从 1 开始按 prior 索引，每条都要引用，编号范围须展开如 [1][2]。不要再附书目，本机会追加 # References。
-                正文为普通段落，区间、下标等数学记号须放在公式内。
-                节标题用 # 至 ###，公式只用 $...$ 或 $$...$$，不用文档命令、宏、程序或署名。核心缺口如实报告。
-                """;
+                正文为普通段落，节标题用 # 至 ###。不用文档命令、环境、宏、程序或署名。核心缺口如实报告。
+                区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
+                JSON 字符串中每个反斜杠写两次，例如 "$\\\\frac{1}{n}$"。提交前逐个核对命令，未列出的改用基本符号或英文说明。
+                """ + ArticleSource.formulaSyntax();
     }
 
     @Override public String context(Context context) {

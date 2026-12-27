@@ -28,7 +28,8 @@ public final class ArticleSource {
     private static final int MAX_SOURCE = 4 * 1024 * 1024;
     private static final String[] SECTIONS = {"", "\\section*{", "\\subsection*{", "\\subsubsection*{"};
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}&&[^\\n\\r\\t]]");
-    private static final Set<String> MATH = Set.of(("""
+    // Keep the command groups in a stable order for the authoring instructions.
+    private static final String MATH_NAMES = """
             alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa varkappa lambda mu
             nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega
             Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega
@@ -49,9 +50,22 @@ public final class ArticleSource {
             left right middle big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr
             langle rangle lfloor rfloor lceil rceil lvert rvert lVert rVert vert Vert backslash
             dots ldots cdots vdots ddots quad qquad displaystyle textstyle scriptstyle scriptscriptstyle
-            """).strip().split("\\s+"));
+            """.strip();
+    private static final Set<String> MATH = Set.of(MATH_NAMES.split("\\s+"));
+    private static final String MATH_ESCAPES = "{}|,;:! %&#_$";
+    private static final String MATH_RESERVED = "$%#&@";
+    private static final int MAX_MATH_DEPTH = 64;
 
     private ArticleSource() { }
+
+    /** Compact formula syntax for authors, derived from the same limits and names as the renderer. */
+    public static String formulaSyntax() {
+        return """
+                公式花括号须配对，最多嵌套 %s 层。禁用 ^^ 和裸字符「%s」。反斜杠只能接下列命令名或「%s」中的单个字符（含空格）。
+                字母命令仅限以下名称，区分大小写，表中省略前导反斜杠。
+                %s
+                """.formatted(MAX_MATH_DEPTH, MATH_RESERVED, MATH_ESCAPES, MATH_NAMES);
+    }
 
     /**
      * Encode plain notes into a self-contained article. The comment trailer preserves original
@@ -168,7 +182,7 @@ public final class ArticleSource {
         for (int i = start; i < end;) {
             char c = text.charAt(i++);
             if (c == '\\') {
-                if (i < end && "{}|,;:! %&#_$".indexOf(text.charAt(i)) >= 0) {
+                if (i < end && MATH_ESCAPES.indexOf(text.charAt(i)) >= 0) {
                     out.append(c).append(text.charAt(i++));
                     continue;
                 }
@@ -179,7 +193,7 @@ public final class ArticleSource {
                 out.append(text, word - 1, i);
                 continue;
             }
-            if (c == '{' && ++depth > 64 || c == '}' && --depth < 0 || "$%#&@".indexOf(c) >= 0
+            if (c == '{' && ++depth > MAX_MATH_DEPTH || c == '}' && --depth < 0 || MATH_RESERVED.indexOf(c) >= 0
                     || c == '^' && i < end && text.charAt(i) == '^') {
                 throw new IOException("请检查公式分组、特殊字符或过深嵌套。");
             }
