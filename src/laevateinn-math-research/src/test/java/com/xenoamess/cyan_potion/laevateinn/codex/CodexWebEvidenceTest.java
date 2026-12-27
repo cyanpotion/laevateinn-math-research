@@ -225,6 +225,30 @@ final class CodexWebEvidenceTest {
             "items":[{"type":"agentMessage","id":"message","phase":"final_answer","text":"verified"}]}}}
             """.strip().replace("\n", "") + "\n";
 
+    @Test void aRetrySummaryNeedsBothFreshSearchConfirmationsAndANewMessageStart(@TempDir Path root)
+            throws Exception {
+        String previous = frames("page", FIRST) + PENDING_ANSWER + """
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"message","phase":"final_answer","text":"stale"}}}
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}
+                """;
+        String fresh = frames("page", SECOND);
+        String complete = fresh + PENDING_ANSWER;
+        for (String events : List.of(complete, fresh, PENDING_ANSWER,
+                frame(START, start("page")) + frame(UI, ui("page", SECOND)) + PENDING_ANSWER,
+                frame(START, start("page")) + frame(RAW, raw("page", SECOND)) + PENDING_ANSWER)) {
+            try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, previous + events + SUMMARY, true)) {
+                server.startRoundThread("chosen", "Read a public page.");
+                server.startTurn("Check.", "high");
+                var answer = server.awaitCompletion(Duration.ofSeconds(3), ignored -> fail());
+                boolean valid = events.equals(complete);
+                assertEquals(valid, answer.successful());
+                assertEquals(valid ? "verified" : "", answer.text());
+                assertEquals(valid ? List.of(SECOND) : List.of(), answer.searchSources());
+                assertThrows(IndexOutOfBoundsException.class, () -> pipe.sent(2));
+            }
+        }
+    }
+
     @Test void theOriginalConsumerCanFinishFromTheMatchingNativeSummary(@TempDir Path root) throws Exception {
         try (var pool = Executors.newVirtualThreadPerTaskExecutor();
              var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, "", true)) {

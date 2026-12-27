@@ -7,7 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** One turn only. Codex 0.180.0 reports even failed page opens as completed UI items. */
+/** One attempt only. Codex 0.180.0 reports even failed page opens as completed UI items. */
 final class CodexWebEvidence {
     private static final class Call {
         final long start;

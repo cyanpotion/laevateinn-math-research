@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -31,6 +32,8 @@ final class CodexWebSearchProbeTest {
     private static final String QUERY = "https://www.rfc-editor.org/rfc/rfc9111.html";
 
     private record Call(String status, Map<String, ?> action) {}
+    private record Attempt(boolean terminal, String answer, Call... calls) {}
+    private record Stream(String sse, List<Object> output) {}
     private static final Call SEARCH = new Call("completed", Map.of("type", "search", "query", QUERY,
             "queries", List.of(QUERY), "sources", List.of(Map.of("type", "url", "url", QUERY))));
     private static final Call OPEN = new Call("completed", Map.of("type", "open_page", "url", OPENED));
@@ -38,7 +41,7 @@ final class CodexWebSearchProbeTest {
             "pattern", "HTTP"));
 
     @Test void confirmedPageActionsReachTheFinalAnswer(@TempDir Path root) throws Exception {
-        var result = run(root, true, SEARCH, OPEN, FIND);
+        var result = run(root, List.of(new Attempt(true, ANSWER, SEARCH, OPEN, FIND)));
         assertTrue(result.successful());
         assertEquals(ANSWER, result.text());
         assertEquals(List.of(OPENED, FOUND), result.searchSources());
@@ -48,7 +51,7 @@ final class CodexWebSearchProbeTest {
 
     @Test void aUrlInTheQueryDoesNotProveThatCodexOpenedIt(@TempDir Path root) throws Exception {
         // 0.180.0 drops action.sources when converting a search into an app-server event.
-        var result = run(root, true, SEARCH);
+        var result = run(root, List.of(new Attempt(true, ANSWER, SEARCH)));
         assertTrue(result.successful());
         assertEquals(ANSWER, result.text());
         assertTrue(result.searchSources().isEmpty());
@@ -56,13 +59,14 @@ final class CodexWebSearchProbeTest {
 
     @Test void aFailedPageCanStillEmitItemCompletedButCannotSupplyASource(@TempDir Path root) throws Exception {
         // The rawResponseItem/completed event retains the status omitted from item/completed.
-        var result = run(root, true, new Call("failed", OPEN.action()), FIND);
+        var result = run(root, List.of(new Attempt(true, ANSWER, new Call("failed", OPEN.action()), FIND)));
         assertTrue(result.successful());
         assertEquals(List.of(FOUND), result.searchSources());
     }
 
     @Test void disconnectAfterTheLastItemDiscardsThePreviewAndSources(@TempDir Path root) throws Exception {
-        var result = run(root, false, OPEN);
+        // One turn/start, followed by the original POST and all five native stream retries.
+        var result = run(root, Collections.nCopies(6, new Attempt(false, ANSWER, OPEN)));
         assertFalse(result.successful());
         assertEquals("failed", result.status());
         assertTrue(result.acceptedBeforeFailure());
@@ -70,41 +74,83 @@ final class CodexWebSearchProbeTest {
         assertTrue(result.searchSources().isEmpty());
     }
 
-    private static CodexAppServer.Completion run(Path root, boolean terminal, Call... calls) throws Exception {
+    @Test void aRetryCanReuseTheSearchAndMessageIdsForNewEvidence(@TempDir Path root) throws Exception {
+        var result = run(root, List.of(new Attempt(false, "Discard this preview.", OPEN),
+                new Attempt(true, ANSWER, FIND)));
+        assertTrue(result.successful());
+        assertEquals(ANSWER, result.text());
+        assertEquals(List.of(FOUND), result.searchSources());
+    }
+
+    @Test void aRetryWithoutAConfirmedPageCannotBorrowEarlierEvidence(@TempDir Path root) throws Exception {
+        var result = run(root, List.of(new Attempt(false, "Discard this preview.", OPEN),
+                new Attempt(true, ANSWER)));
+        assertTrue(result.successful());
+        assertEquals(ANSWER, result.text());
+        assertTrue(result.searchSources().isEmpty());
+    }
+
+    private static CodexAppServer.Completion run(Path root, List<Attempt> attempts) throws Exception {
         var requests = new ConcurrentLinkedQueue<JsonNode>();
         var completion = new AtomicReference<CodexAppServer.Completion>();
-        String response = response(terminal, calls);
+        var streams = new ArrayList<Stream>();
+        for (var attempt : attempts) streams.add(response(attempt));
         CodexRoundProbeTest.runLocal(root, true, exchange -> {
             try (exchange) {
                 requests.add(JSON.readTree(exchange.getRequestBody()));
-                CodexRoundProbeTest.stream(exchange, response);
+                var stream = streams.get(Math.min(requests.size(), streams.size()) - 1);
+                CodexRoundProbeTest.stream(exchange, stream.sse());
             }
         }, server -> {
             server.startRoundThread("gpt-5.4", INSTRUCTIONS);
             server.startTurn(INPUT, "high");
             var preview = new StringBuilder();
             var expected = new ArrayList<>(List.of(Phase.CONNECTED, Phase.ACCEPTED));
-            for (var call : calls) {
-                expected.add(Phase.SEARCHING);
-                if (call.status().equals("completed")) expected.add(Phase.SEARCHED);
+            var expectedAtText = new ArrayList<List<Phase>>();
+            for (var attempt : attempts) {
+                if (!expectedAtText.isEmpty()) expected.add(Phase.RETRYING);
+                for (var call : attempt.calls()) {
+                    expected.add(Phase.SEARCHING);
+                    if (call.status().equals("completed")) expected.add(Phase.SEARCHED);
+                }
+                expectedAtText.add(List.copyOf(expected));
             }
             var phases = new ArrayList<Phase>();
-            completion.set(server.awaitCompletion(Duration.ofSeconds(15), new ResponseActivity() {
-                @Override public void activity(Phase phase) { phases.add(phase); }
+            var previews = new ArrayList<String>();
+            completion.set(server.awaitCompletion(Duration.ofSeconds(45), new ResponseActivity() {
+                @Override public void activity(Phase phase) {
+                    phases.add(phase);
+                    if (phase == Phase.RETRYING) {
+                        previews.add(preview.toString());
+                        preview.setLength(0);
+                    }
+                }
                 @Override public void accept(String delta) {
-                    assertEquals(expected, phases);
+                    assertEquals(expectedAtText.get(previews.size()), phases);
                     preview.append(delta);
                 }
             }));
             assertEquals(expected, phases);
-            assertEquals(ANSWER, preview.toString());
+            previews.add(preview.toString());
+            assertEquals(attempts.stream().map(Attempt::answer).toList(), previews);
         });
-        assertEquals(1, requests.size());
-        CodexRoundProbeTest.checkRequest(root, requests.remove(), true, INSTRUCTIONS, INPUT);
+        assertEquals(attempts.size(), requests.size());
+        var first = requests.remove();
+        CodexRoundProbeTest.checkRequest(root, first, true, INSTRUCTIONS, INPUT);
+        // Completed items remain in native retry context even without response.completed.
+        // They are neither a second user instruction nor evidence for the next answer.
+        var expectedInput = JSON.createArrayNode();
+        first.path("input").forEach(expectedInput::add);
+        int index = 0;
+        for (var request : requests) {
+            for (var item : streams.get(index++).output()) expectedInput.add(JSON.<JsonNode>valueToTree(item));
+            assertEquals(expectedInput, request.path("input"));
+        }
         return completion.get();
     }
 
-    private static String response(boolean terminal, Call[] calls) throws IOException {
+    private static Stream response(Attempt attempt) throws IOException {
+        var calls = attempt.calls();
         var stream = new StringBuilder();
         var output = new ArrayList<Object>();
         event(stream, Map.of("type", "response.created", "response", Map.of("id", "resp_test", "status", "in_progress")));
@@ -125,17 +171,17 @@ final class CodexWebSearchProbeTest {
         var content = message.putArray("content");
         event(stream, Map.of("type", "response.output_item.added", "output_index", calls.length, "item", message));
         event(stream, Map.of("type", "response.output_text.delta", "item_id", "msg_test",
-                "output_index", calls.length, "content_index", 0, "delta", ANSWER));
-        content.addObject().put("type", "output_text").put("text", ANSWER);
+                "output_index", calls.length, "content_index", 0, "delta", attempt.answer()));
+        content.addObject().put("type", "output_text").put("text", attempt.answer());
         event(stream, Map.of("type", "response.output_item.done", "output_index", calls.length, "item", message));
         output.add(message);
-        if (terminal) {
+        if (attempt.terminal()) {
             var usage = Map.of("input_tokens", 11, "input_tokens_details", Map.of("cached_tokens", 2),
                     "output_tokens", 7, "output_tokens_details", Map.of("reasoning_tokens", 3), "total_tokens", 18);
             event(stream, Map.of("type", "response.completed", "response", Map.of("id", "resp_test",
                     "status", "completed", "output", output, "usage", usage)));
         }
-        return stream.toString();
+        return new Stream(stream.toString(), output);
     }
 
     private static void event(StringBuilder stream, Map<String, ?> data) throws IOException {

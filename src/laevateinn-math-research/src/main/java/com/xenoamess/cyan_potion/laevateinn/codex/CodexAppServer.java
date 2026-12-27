@@ -696,6 +696,11 @@ public final class CodexAppServer implements AutoCloseable {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
                     pendingSearches.clear();
+                    // Native retries can reuse both IDs. Require a new page and answer even
+                    // when the interrupted attempt already emitted both item completions.
+                    if (searches != null) searches = new CodexWebEvidence();
+                    finalMessage = null;
+                    answerStarted = 0;
                     // The original app-server retries within this turn and can replay a prefix.
                     // Drop the preview without starting a second application request.
                     signal(onDelta, Phase.RETRYING);
