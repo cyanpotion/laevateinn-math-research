@@ -16,6 +16,13 @@ public final class SyntheticAdvisor {
         return new Advisor(home, accounts, id -> new AdvisorService.Registered(accounts, id, client));
     }
 
+    /** Simulate a remembered desktop sign-in, including a fresh roster on every open. */
+    public static Advisor remembered(Path home, Path profile, int port) throws IOException {
+        var accounts = SyntheticAccounts.restore(profile, id -> SyntheticAccounts.Refresh.OK);
+        var client = LoopbackResponses.open(port);
+        return new Advisor(home, accounts, id -> new AdvisorService.Registered(accounts, id, client), true);
+    }
+
     /** Only exercise registration and login. No model catalog or Responses endpoint is started. */
     public static Advisor open(Path home, Path profile, SyntheticAccounts.Login login) throws IOException {
         var accounts = SyntheticAccounts.open(profile, login);
