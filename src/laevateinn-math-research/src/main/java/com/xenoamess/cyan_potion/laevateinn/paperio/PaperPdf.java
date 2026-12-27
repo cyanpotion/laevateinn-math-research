@@ -1,5 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.paperio;
 
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSInteger;
+import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdfparser.PDFParser;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -17,6 +20,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 
 /**
  * Local reading and draft previews. The caller selects an authorized path.
@@ -143,6 +149,7 @@ public final class PaperPdf {
                 throw new IOException("PDF preview is too large. Reduce the zoom level.");
             }
             PDFRenderer renderer = new PDFRenderer(document);
+            renderer.setAnnotationsFilter(annotation -> false);
             renderer.setSubsamplingAllowed(true);
             return new Preview(renderer.renderImage(pageIndex, scale), count);
         });
@@ -178,6 +185,7 @@ public final class PaperPdf {
             if (count < 1 || count > MAX_PAGES) {
                 throw new IOException("PDF must contain 1 to " + MAX_PAGES + " pages.");
             }
+            checkPageCounts(document.getPages().getCOSObject());
             int actual = 0;
             for (PDPage page : document.getPages()) {
                 PDRectangle crop = page.getCropBox();
@@ -196,6 +204,42 @@ public final class PaperPdf {
         } catch (RuntimeException e) {
             throw new IOException("Unable to read this PDF.", e);
         }
+    }
+
+    // PDFBox iterates all leaves for text extraction, but uses each subtree's Count to locate a preview.
+    // Check every branch even when the root count agrees with the number of leaves.
+    private static void checkPageCounts(COSDictionary root) throws IOException {
+        var pending = new ArrayDeque<COSDictionary>();
+        var seen = Collections.newSetFromMap(new IdentityHashMap<COSDictionary, Boolean>());
+        pending.add(root);
+        seen.add(root);
+        while (!pending.isEmpty()) {
+            var branch = pending.removeLast();
+            var kids = branch.getCOSArray(COSName.KIDS);
+            if (kids == null) throw new IOException("Invalid PDF page tree.");
+            int remaining = checkedCount(branch);
+            for (int i = 0; i < kids.size(); i++) {
+                if (!(kids.getObject(i) instanceof COSDictionary child) || !seen.add(child)) {
+                    throw new IOException("Invalid PDF page tree.");
+                }
+                if (child.containsKey(COSName.KIDS) || COSName.PAGES.equals(child.getCOSName(COSName.TYPE))) {
+                    remaining -= checkedCount(child);
+                    pending.add(child);
+                } else {
+                    remaining--;
+                }
+                if (remaining < 0) throw new IOException("Inconsistent PDF page count.");
+            }
+            if (remaining != 0) throw new IOException("Inconsistent PDF page count.");
+        }
+    }
+
+    private static int checkedCount(COSDictionary branch) throws IOException {
+        if (!(branch.getDictionaryObject(COSName.COUNT) instanceof COSInteger count)
+                || count.longValue() < 0 || count.longValue() > MAX_PAGES) {
+            throw new IOException("Invalid PDF page count.");
+        }
+        return count.intValue();
     }
 
     @FunctionalInterface

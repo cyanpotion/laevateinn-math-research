@@ -147,7 +147,10 @@ public final class PdfDisclosure {
             risks.add(Risk.ATTACHMENT);
         }
         var annotations = dict.getDictionaryObject(COSName.ANNOTS);
-        if (COSName.ANNOT.equals(type) || annotations != null
+        // Type is optional. A removed comment can still be referenced by the structure tree.
+        boolean untypedAnnotation = type == null && dict.getCOSArray(COSName.RECT) != null
+                && dict.getCOSName(COSName.SUBTYPE) != null;
+        if (COSName.ANNOT.equals(type) || untypedAnnotation || annotations != null
                 && (!(annotations instanceof COSArray items) || items.size() > 0)) {
             risks.add(Risk.ANNOTATION);
         }
