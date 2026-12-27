@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 
 import java.awt.Color;
 import java.io.IOException;
+import java.util.function.Supplier;
 
 /** Desktop-only login. Merely displaying this form creates no OAuth request or clipboard entry. */
 final class StudioLoginChoice {
@@ -12,6 +13,7 @@ final class StudioLoginChoice {
             MUTED = new Color(0x51645b), RULE = new Color(0xcfb985);
     private int index;
     private Profile row;
+    Supplier<StudioLoginLink> newLink = StudioLoginLink::new;
     private StudioLoginLink link;
     private boolean waiting, copied;
     private String status = "";
@@ -71,7 +73,7 @@ final class StudioLoginChoice {
         }
 
         var owner = row.id();
-        var attempt = copy ? new StudioLoginLink() : null;
+        var attempt = copy ? newLink.get() : null;
         ChatGptAuth.Browser destination = copy ? attempt : ChatGptAuth.Browser.system();
         waiting = true;
         link = attempt;

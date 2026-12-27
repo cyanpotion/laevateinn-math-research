@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.accounts;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Browser;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -16,17 +17,25 @@ public final class SyntheticAccounts {
 
     /** Exercise the real roster without creating an OAuth client or opening a browser. */
     public static ChatGptAccounts open(Path directory) throws IOException {
-        return open(directory, false, id -> Refresh.OK);
+        return open(directory, null);
+    }
+
+    @FunctionalInterface public interface Login {
+        void authorize(UUID owner, Browser browser) throws IOException, InterruptedException;
+    }
+
+    public static ChatGptAccounts open(Path directory, Login login) throws IOException {
+        return open(directory, false, id -> Refresh.OK, login);
     }
 
     public enum Refresh { OK, OFFLINE, EXPIRED }
 
     /** Model the first token refresh after restoring previously verified local registrations. */
     public static ChatGptAccounts restore(Path directory, Function<UUID, Refresh> refresh) throws IOException {
-        return open(directory, true, refresh);
+        return open(directory, true, refresh, null);
     }
 
-    private static ChatGptAccounts open(Path directory, boolean remember, Function<UUID, Refresh> refresh)
+    private static ChatGptAccounts open(Path directory, boolean remember, Function<UUID, Refresh> refresh, Login login)
             throws IOException {
         return new ChatGptAccounts(directory, remember, path -> new ChatGptAccounts.Session() {
             private Account current;
@@ -42,6 +51,11 @@ public final class SyntheticAccounts {
 
             @Override public Optional<Account> account() {
                 return Optional.ofNullable(current);
+            }
+
+            @Override public Account login(Browser browser) throws IOException, InterruptedException {
+                if (login != null) login.authorize(UUID.fromString(path.getFileName().toString()), browser);
+                return login();
             }
 
             @Override public Account login() throws IOException {

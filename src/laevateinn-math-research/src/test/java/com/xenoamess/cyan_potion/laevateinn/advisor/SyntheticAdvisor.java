@@ -15,4 +15,11 @@ public final class SyntheticAdvisor {
         var client = LoopbackResponses.open(port);
         return new Advisor(home, accounts, id -> new AdvisorService.Registered(accounts, id, client));
     }
+
+    /** Only exercise registration and login. No model catalog or Responses endpoint is started. */
+    public static Advisor open(Path home, Path profile, SyntheticAccounts.Login login) throws IOException {
+        var accounts = SyntheticAccounts.open(profile, login);
+        var client = LoopbackResponses.open(0);
+        return new Advisor(home, accounts, id -> new AdvisorService.Registered(accounts, id, client));
+    }
 }
