@@ -4,20 +4,56 @@ import com.xenoamess.cyan_potion.laevateinn.migration.CollectionMigration;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** A verified local copy and a subsequent switch are independent, user-confirmed actions. */
 final class StudioTransfer {
     private StudioTransfer() { }
 
+    // Reject network paths before DesktopPaths resolves any existing ancestor.
+    static Path localTarget(String input) {
+        String text = input.strip();
+        if (text.startsWith("\\\\") || text.startsWith("//")) return null;
+        try {
+            Path target = Path.of(text);
+            if (!target.isAbsolute() || target.getParent() == null || target.toString().startsWith("\\\\")
+                    || !target.normalize().equals(target)) return null;
+            return target;
+        } catch (InvalidPathException invalid) {
+            return null;
+        }
+    }
+
+    private static String targetIssue(Path home, Path profile, Path target) {
+        try {
+            DesktopPaths.checkCollection(home, profile, target);
+            if (Files.exists(target, NOFOLLOW_LINKS)) return "目标已存在，空目录也不能使用。请另填一个新目录名。";
+            if (!Files.isDirectory(target.getParent(), NOFOLLOW_LINKS) || !Files.isWritable(target.getParent())) {
+                return "请先建好可写的父目录，最后一级新目录留给游戏创建。";
+            }
+            return null;
+        } catch (IOException | SecurityException unavailable) {
+            return "无法核对目录或档案。请检查权限，并避开源码、构建输出和公共规范包。";
+        }
+    }
+
     static void request(ResearchSession room, Path home, Path profile) {
         Path source = room.collection;
         if (!idle(room, source)) return;
         room.edit("复制论文库 · 填入尚不存在的新目录绝对路径", "", input -> {
-            Path target = Path.of(input.strip());
             if (!idle(room, source)) return;
-            DesktopPaths.checkCollection(home, profile, target);
+            Path target = localTarget(input);
+            if (target == null) {
+                room.message = "请填写新目录的本机绝对路径，勿使用网络共享路径。";
+                return;
+            }
             room.async("只读核对论文库、Git 历史和目标空间…", () -> {
+                String issue = targetIssue(home, profile, target);
+                if (issue != null) return () -> room.message = issue;
                 CollectionMigration.Preview preview;
                 try {
                     preview = CollectionMigration.preview(source, target, profile);
@@ -30,16 +66,18 @@ final class StudioTransfer {
                             + "\n\n确认后复制以上材料。原目录保持不变。";
                     room.edit("核对后复制到本机新目录", prompt, answer -> {
                         if (!idle(room, source) || !answer.equals(prompt)) return;
-                        DesktopPaths.checkCollection(home, profile, target);
-                        copy(room, source, target, preview);
+                        copy(room, home, profile, source, target, preview);
                     });
                 };
             });
         });
     }
 
-    private static void copy(ResearchSession room, Path source, Path target, CollectionMigration.Preview preview) {
+    private static void copy(ResearchSession room, Path home, Path profile, Path source, Path target,
+                             CollectionMigration.Preview preview) {
         room.async("复制本机文件并核对各版论文和 Git 历史…", () -> {
+            String issue = targetIssue(home, profile, target);
+            if (issue != null) return () -> room.message = issue;
             CollectionMigration.Verified copy;
             try {
                 copy = preview.copy();

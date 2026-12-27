@@ -32,6 +32,21 @@ final class StudioLegacy {
                         } catch (IOException | RuntimeException unavailable) {
                             return () -> s.message = "无法读取清单，请检查权限、来源目录及论文库是否相互独立。";
                         }
+                        var rows = plan.rows();
+                        if (rows.stream().noneMatch(LegacyImport.Row::selectable)) {
+                            var report = new StringBuilder(rows.isEmpty()
+                                    ? "未发现候选旧稿。请核对所选工作区是否包含 papers 目录及各篇原稿。"
+                                    : "本次清单没有可选项。请按提示核对原件后重新扫描。");
+                            for (var row : rows) {
+                                report.append("\n#").append(row.number()).append("  ·  ").append(row.detail());
+                            }
+                            return () -> {
+                                if (!available(s, book)) return;
+                                s.reportFromHere(report.toString());
+                                s.reportTitle = "旧稿扫描";
+                                s.message = "本次只读扫描，未导入旧稿。";
+                            };
+                        }
                         return () -> {
                             if (!available(s, book)) return;
                             s.edit("在首行填写编号或范围，例如「选择=1,3-5」。其余保持原样，下一步核对复制范围。",

@@ -5,11 +5,13 @@ import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Citat
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Entry;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
 import com.xenoamess.cyan_potion.laevateinn.recovery.CollectionRecovery;
+import com.xenoamess.cyan_potion.laevateinn.recovery.CollectionRecovery.Issue;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.toolcheck.ResearchTools;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -153,10 +155,28 @@ final class StudioChecks {
                 .append(" 版。未执行命令或修改文件。");
         if (report.recognized() == 0) text.append("\n尚无已核实的论文清单。");
         if (!report.findings().isEmpty()) {
-            var counts = new java.util.EnumMap<CollectionRecovery.Issue, Integer>(CollectionRecovery.Issue.class);
-            for (var finding : report.findings()) counts.merge(finding.issue(), 1, Integer::sum);
-            counts.forEach((issue, count) -> text.append('\n').append(count).append(" 处  ·  ").append(issue.advice()));
+            var counts = new EnumMap<Issue, Map<String, Integer>>(Issue.class);
+            for (var finding : report.findings()) {
+                counts.computeIfAbsent(finding.issue(), _ -> new LinkedHashMap<>())
+                        .merge(recoveryPart(finding), 1, Integer::sum);
+            }
+            counts.forEach((issue, parts) -> parts.forEach((part, count) ->
+                    text.append('\n').append(count).append(" 处  ·  ").append(part).append(issue.advice())));
         }
         return text.append("\n本次未核对题卡绑定和完整 Git 历史。").toString();
+    }
+
+    // The source and PDF can have opposite recovery directions. Show only fixed labels.
+    private static String recoveryPart(CollectionRecovery.Finding finding) {
+        return switch (finding.issue()) {
+            case MISSING_EDITION, ALTERED_EDITION, WORKING_COPY, MATCHING_ARCHIVE, MATCHING_WORKING -> {
+                String location = finding.location();
+                if (location.endsWith("/main.tex")) yield "源码  ·  ";
+                if (location.endsWith("/main.pdf")) yield "PDF  ·  ";
+                if (location.endsWith("/build.json")) yield "构建记录  ·  ";
+                yield "";
+            }
+            default -> "";
+        };
     }
 }
