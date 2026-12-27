@@ -173,7 +173,8 @@ final class StudioDraw {
     }
 
     String description() {
-        return model.slug() + " · " + model.effort() + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
+        return "Responses 直连 · 必须进行网页检索 · " + model.slug() + " · " + model.effort()
+                + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
 
     String preview() { return draw.preview(); }

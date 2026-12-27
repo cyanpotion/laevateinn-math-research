@@ -78,7 +78,8 @@ final class StudioSingleDrawJourneyTest {
             var request = JSON.readTree(exchange.getRequestBody());
             calls.add(request);
             String input = request.at("/input/0/content").asText();
-            if (calls.size() != 1 || !exchange.getRequestURI().getPath().equals("/v1/responses")
+            if (calls.size() != 1 || !"POST".equals(exchange.getRequestMethod())
+                    || !exchange.getRequestURI().getPath().equals("/v1/responses")
                     || !input.contains("目标 1 张") || !input.contains("缺额 1 张")) {
                 exchange.sendResponseHeaders(409, -1);
                 return;
@@ -166,6 +167,7 @@ final class StudioSingleDrawJourneyTest {
         assertTrue(advisor.followPriority());
         advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
 
+        String preview = StudioDraw.prepare(room, room.profile, 1, FOCUS, 1).preview();
         click("draw_1");
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
@@ -178,7 +180,11 @@ final class StudioSingleDrawJourneyTest {
         await(() -> !calls.isEmpty());
         var request = calls.getFirst();
         assertEquals("required", request.path("tool_choice").textValue());
+        assertEquals(1, request.path("tools").size());
+        assertEquals("web_search", request.at("/tools/0/type").textValue());
         String input = request.at("/input/0/content").asText();
+        assertEquals(preview, input);
+        assertFalse(input.contains("Responses 直连"));
         assertTrue(input.contains(FOCUS));
         assertTrue(input.contains("目标 1 张，已收录 0 张，缺额 1 张"));
         assertTrue(input.contains("检索，目标 1 张"));
