@@ -212,8 +212,9 @@ public final class ResponsesClient implements AutoCloseable {
                           boolean webSearch, Map<String, String> documents, int maxRequests,
                           Consumer<String> delta, Consumer<String> onDocumentRead)
             throws IOException, InterruptedException {
-        return respond(accessToken, slug, effort, instructions, prompt, webSearch ? Search.OPTIONAL : Search.DISABLED,
-                documents, maxRequests, delta, onDocumentRead, ignored -> { }, null);
+        return respond(accessToken, slug, effort, instructions, List.of(), prompt,
+                webSearch ? Search.OPTIONAL : Search.DISABLED, documents, maxRequests, delta, onDocumentRead,
+                ignored -> { }, null);
     }
 
     /**
@@ -230,8 +231,21 @@ public final class ResponsesClient implements AutoCloseable {
     public Result respondOnce(String token, String slug, String effort, String instructions, String input,
                               boolean requireSearch, Consumer<String> delta, Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
-        return respond(token, slug, effort, instructions, input, requireSearch ? Search.REQUIRED : Search.DISABLED,
-                Map.of(), 1, delta, ignored -> { }, ignored -> { }, windows);
+        return respondOnce(token, slug, effort, instructions, List.of(), input, requireSearch, delta, windows);
+    }
+
+    /**
+     * Stream one chat request, replaying only the explicitly approved, completed turns in chronological
+     * order. Each question and answer keeps its original role. The current input is a separate user
+     * message. No previous response ID or server-side conversation is attached.
+     */
+    public Result respondOnce(String token, String slug, String effort, String instructions,
+                              List<ChatTurns.Turn> history, String input, boolean requireSearch,
+                              Consumer<String> delta, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        return respond(token, slug, effort, instructions, history, input,
+                requireSearch ? Search.REQUIRED : Search.DISABLED, Map.of(), 1, delta,
+                ignored -> { }, ignored -> { }, windows);
     }
 
     /** A request may be in flight without a server acknowledgment. HTTP 200 alone is insufficient. */
@@ -252,14 +266,16 @@ public final class ResponsesClient implements AutoCloseable {
     public Result respondRound(String token, String slug, String effort, String instructions, String input,
                                boolean requireSearch, Consumer<String> delta, Consumer<Progress> progress,
                                Consumer<UsageWindows> windows) throws IOException, InterruptedException {
-        return respond(token, slug, effort, instructions, input, requireSearch ? Search.SOURCED : Search.DISABLED,
-                Map.of(), 1, delta, ignored -> { }, Objects.requireNonNull(progress), windows);
+        return respond(token, slug, effort, instructions, List.of(), input,
+                requireSearch ? Search.SOURCED : Search.DISABLED, Map.of(), 1, delta,
+                ignored -> { }, Objects.requireNonNull(progress), windows);
     }
 
     private enum Search { DISABLED, OPTIONAL, REQUIRED, SOURCED }
 
-    private Result respond(String accessToken, String slug, String effort, String instructions, String prompt,
-                           Search search, Map<String, String> documents, int maxRequests,
+    private Result respond(String accessToken, String slug, String effort, String instructions,
+                           List<ChatTurns.Turn> history, String prompt, Search search,
+                           Map<String, String> documents, int maxRequests,
                            Consumer<String> delta, Consumer<String> onDocumentRead, Consumer<Progress> progress,
                            Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
@@ -271,16 +287,13 @@ public final class ResponsesClient implements AutoCloseable {
         if (slug.isBlank() || effort.isBlank() || prompt.isBlank()) {
             throw new IllegalArgumentException("Model, reasoning effort and prompt are required");
         }
-        if ((long) instructions.length() + prompt.length() > ResponseBounds.REQUEST_BYTES) {
-            throw new Failure(Kind.INCOMPLETE, "input_too_long");
-        }
         Map<String, String> approved = Map.copyOf(documents);
         var previews = new ResponseBounds(delta);
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
         request.putObject("reasoning").put("effort", effort);
         ArrayNode input = request.putArray("input");
-        input.addObject().put("role", "user").put("content", prompt);
+        ChatTurns.append(input, history, prompt, instructions.length());
         if (search != Search.DISABLED || !approved.isEmpty()) {
             ArrayNode tools = request.putArray("tools");
             if (search != Search.DISABLED) {
