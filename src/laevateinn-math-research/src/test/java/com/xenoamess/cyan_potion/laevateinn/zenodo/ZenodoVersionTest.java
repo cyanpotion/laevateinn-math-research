@@ -5,6 +5,8 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.Proxy;
@@ -196,6 +198,117 @@ public final class ZenodoVersionTest {
             assertEquals(1, server.requests.stream().filter("PUT /api/files/123/main.pdf"::equals).count());
             assertEquals(1, server.requests.stream().filter("PUT /api/files/124/main.pdf"::equals).count());
         }
+    }
+
+    @Test void restoringAnotherParentDuringLookupCannotReserveAnUnsentVersion(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        Receipt prior;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            prior = publish(client, plan(client, home, null));
+        }
+        var previousDoi = Files.writeString(home.resolve("previous-doi"), prior.doi());
+        var pdf = Files.write(home.resolve("v2.pdf"), PaperPdf.draft("Trees", "v2"));
+        server.requests.clear();
+        try (var client = new ZenodoClient(Site.SANDBOX, "mock".toCharArray(), (request, limit) -> {
+            var reply = server.send(request, limit);
+            Files.writeString(previousDoi, "10.5072/zenodo.120");
+            return reply;
+        })) {
+            var next = client.prepare("paper", "v2", pdf, metadata("v2"), prior, () -> {
+                if (!prior.doi().equals(Files.readString(previousDoi))) throw new IOException("Parent changed");
+            });
+            var journal = new PublicationJournal(home.resolve("journal"), "account", Site.SANDBOX,
+                    "paper", "v2", next.sha256());
+            assertThrows(IOException.class, () -> journal.publish(client, next,
+                    new Review(next.sha256(), "work", "audit", true), Confirmation.PUBLIC_RELEASE));
+            assertEquals(List.of("GET /api/deposit/depositions/123"), server.requests);
+            assertTrue(journal.history().isEmpty());
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"/api/deposit/depositions/124", "/api/files/124/main.pdf",
+            "/api/deposit/depositions/124/actions/publish"})
+    void aFormChangedWhileResolvingTheRouteCannotWriteToTheNewVersion(String target, @TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        Receipt prior;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            prior = publish(client, plan(client, home, null));
+        }
+        boolean publishing = target.endsWith("/publish");
+        var routes = new ProxySelector() {
+            boolean changed;
+            @Override public List<Proxy> select(URI destination) {
+                // Each inherited resource is read first. The second visit selects the route for its PUT.
+                if (target.equals(destination.getPath()) && (publishing || server.requests.contains("GET " + target))) {
+                    changed = true;
+                }
+                return List.of(Proxy.NO_PROXY);
+            }
+            @Override public void connectFailed(URI uri, SocketAddress address, IOException error) { fail(); }
+        };
+        try (var client = new ZenodoClient(Site.SANDBOX, "mock".toCharArray(), routes, server::send)) {
+            var pdf = Files.write(home.resolve("v2.pdf"), PaperPdf.draft("Trees", "v2"));
+            var next = client.prepare("paper", "v2", pdf, metadata("v2"), prior, () -> {
+                if (routes.changed) throw new IOException("Form changed");
+            });
+            var saved = new ArrayList<Receipt>();
+            assertThrows(IOException.class, () -> client.publish(next, new Review(next.sha256(), "work", "audit", true),
+                    Confirmation.PUBLIC_RELEASE, saved::add));
+            assertTrue(routes.changed);
+            assertEquals(publishing ? Stage.UPLOADED : Stage.DRAFT, saved.getLast().stage());
+            assertFalse(server.requests.contains("PUT " + target));
+            assertFalse(server.requests.contains("POST /api/deposit/depositions/124/actions/publish"));
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"pdf", "form"})
+    void recoveryCannotVerifyAReplacedEditionAfterDownloadingItsPublicCopy(String change, @TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        Receipt prior;
+        PublicationJournal journal;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            prior = publish(client, plan(client, home, null));
+            var next = plan(client, home, prior);
+            journal = new PublicationJournal(home.resolve("journal"), "account", Site.SANDBOX,
+                    "paper", "v2", next.sha256());
+            server.lost = true;
+            assertThrows(IOException.class, () -> journal.publish(client, next,
+                    new Review(next.sha256(), "work", "audit", true), Confirmation.PUBLIC_RELEASE));
+        }
+        var interrupted = journal.history();
+        assertEquals(Stage.PUBLISHING, interrupted.getLast().receipt().stage());
+        var pdf = home.resolve("v2.pdf");
+        var original = Files.readAllBytes(pdf);
+        var form = Files.writeString(home.resolve("approved-form"), "v2");
+        server.requests.clear();
+        try (var client = new ZenodoClient(Site.SANDBOX, "mock".toCharArray(), (request, limit) -> {
+            var reply = server.send(request, limit);
+            if (request.uri().getPath().endsWith("/content")) {
+                if (change.equals("pdf")) Files.write(pdf, Files.readAllBytes(home.resolve("v1.pdf")));
+                else Files.writeString(form, "v1");
+            }
+            return reply;
+        })) {
+            var next = client.prepare("paper", "v2", pdf, metadata("v2"), prior, () -> {
+                if (!"v2".equals(Files.readString(form))) throw new IOException("Form changed");
+            });
+            assertThrows(IOException.class, () -> journal.verifyPublic(client, next));
+            assertEquals(interrupted, journal.history());
+        }
+        Files.write(pdf, original);
+        Files.writeString(form, "v2");
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var next = client.prepare("paper", "v2", pdf, metadata("v2"), prior, () -> {});
+            var receipt = journal.verifyPublic(client, next);
+            assertEquals(Stage.VERIFIED, receipt.stage());
+            assertEquals("10.5072/zenodo.124", receipt.doi());
+            assertEquals(prior.conceptDoi(), receipt.conceptDoi());
+        }
+        assertEquals(List.of("GET /api/records/124", "GET /api/records/124/files/main.pdf/content",
+                "GET /api/records/124", "GET /api/records/124/files/main.pdf/content"), server.requests);
     }
 
     @Test void aForbiddenVersionActionOrLaterWriteCanNeverReopenCreation(@TempDir Path home) throws IOException {

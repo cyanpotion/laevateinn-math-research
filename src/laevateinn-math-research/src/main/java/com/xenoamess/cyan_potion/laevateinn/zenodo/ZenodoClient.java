@@ -412,6 +412,8 @@ public final class ZenodoClient implements AutoCloseable {
         // A read-only parent lookup cannot have created a draft. Reserve only after it succeeds.
         JsonNode parent = plan.previous == null ? null : versionParent(plan.previous);
         Recheck reserve = () -> {
+            // A restored parent journal or an edit during the lookup must not leave a phantom creation.
+            if (parent != null) plan.unchangedPdf();
             if (!reserveEdition(plan)) {
                 throw new IOException("本版已有发布操作，请核对原草稿或公开记录。");
             }
@@ -444,7 +446,8 @@ public final class ZenodoClient implements AutoCloseable {
         checkDraft(draft, plan, id, plan.previous == null ? 0 : 1);
         String file = api.filePath(draft);
         byte[] pdf = plan.unchangedPdf();
-        api.upload(file, pdf);
+        // Resolving the route can block while a different window changes the approved edition.
+        api.upload(file, pdf, plan::unchangedPdf);
         checkpoint.accept(receipt(plan, Stage.UPLOADED, id));
         if (!Arrays.equals(pdf, api.download(file, plan.size))) {
             throw new IOException("远端 PDF 与预览文件不符。");
@@ -462,8 +465,8 @@ public final class ZenodoClient implements AutoCloseable {
             throw new IOException("上传期间草稿归属或元数据已更改。");
         }
         checkFile(readback, plan);
-        plan.unchangedPdf();
         api.publish(path, () -> {
+            plan.unchangedPdf();
             checkpoint.accept(receipt(plan, Stage.PUBLISHING, id));
             plan.unchangedPdf();
         });
@@ -541,8 +544,7 @@ public final class ZenodoClient implements AutoCloseable {
             throw new IOException("继承文件与上次公开记录不符，请核对草稿。");
         }
         checkFile(draft, inherited.length, digest("MD5", inherited));
-        plan.unchangedPdf();
-        var updated = api.json("PUT", next, body, 200);
+        var updated = api.json("PUT", next, body, 200, plan::unchangedPdf);
         if (identifier(updated.path("id")) != id || identifier(updated.path("owner")) != owner
                 || identifier(updated.path("conceptrecid")) != series || !files.equals(updated.path("files"))
                 || !file.equals(api.filePath(updated))) throw new IOException("新版草稿在上传前已被更改。");
@@ -584,6 +586,8 @@ public final class ZenodoClient implements AutoCloseable {
         if (!plan.sha256.equals(digest("SHA-256", published))) {
             throw new IOException("公开 PDF 与本次发布版本不一致。");
         }
+        // A successful remote read cannot verify an edition replaced locally during that read.
+        plan.unchangedPdf();
         return new Receipt(site, plan.edition.paperId, plan.edition.version, plan.sha256,
                 Stage.VERIFIED, depositId, doi, concept);
     }

@@ -139,8 +139,8 @@ final class ZenodoApi implements AutoCloseable {
         throw new IOException("无法解析 Zenodo 回执，请核对远端状态。");
     }
 
-    void upload(String path, byte[] pdf) throws IOException {
-        Reply reply = request("PUT", path, pdf, JSON_LIMIT, NO_RESERVATION);
+    void upload(String path, byte[] pdf, ZenodoClient.Recheck beforeSend) throws IOException {
+        Reply reply = request("PUT", path, pdf, JSON_LIMIT, beforeSend);
         if (reply.status != 200) {
             check(reply, 201);
         }
