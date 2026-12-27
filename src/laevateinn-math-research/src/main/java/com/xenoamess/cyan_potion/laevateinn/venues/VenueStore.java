@@ -74,6 +74,11 @@ final class VenueStore {
     }
 
     @FunctionalInterface
+    interface Before {
+        void check() throws IOException;
+    }
+
+    @FunctionalInterface
     interface After<T> {
         T run() throws IOException;
     }
@@ -82,8 +87,12 @@ final class VenueStore {
         save(expectedToken, form, () -> null);
     }
 
-    // Keep the policy file and its follow-up journal decision in the same writer order.
     <T> T save(String expectedToken, String form, After<T> after) throws IOException {
+        return save(expectedToken, form, () -> {}, after);
+    }
+
+    // Check live inputs, replace the form and register the decision in one writer order.
+    <T> T save(String expectedToken, String form, Before before, After<T> after) throws IOException {
         if (form == null || form.length() > LIMIT || !UTF_8.newEncoder().canEncode(form)
                 || form.getBytes(UTF_8).length > LIMIT) throw new IOException("选刊表单内容无效或过长");
         // A fresh generation prevents a stale editor from succeeding after a change and a revert.
@@ -95,6 +104,7 @@ final class VenueStore {
             try (var channel = FileChannel.open(directory.resolve("write.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
                  var _ = channel.lock()) {
                 if (!read().token().equals(expectedToken)) throw new IOException("选刊记录已变更，请重开表单");
+                before.check();
                 Path temp = Files.createTempFile(directory, "save-", ".tmp");
                 try {
                     Files.writeString(temp, digest(key + payload) + "\n" + payload, UTF_8, WRITE, NOFOLLOW_LINKS);

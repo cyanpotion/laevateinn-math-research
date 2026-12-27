@@ -15,6 +15,7 @@ import static com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.*;
 /** Use the desk's parser and planner without granting a model authority over player preferences. */
 public final class VenueAutomation {
     private static final Set<Use> ACTUAL = Set.of(Use.RESEARCH, Use.WRITING);
+    private final Notebook notebook;
     private final JournalPlanner planner;
     private final VenueStore store;
     private final VenueStore.Snapshot snapshot;
@@ -24,6 +25,7 @@ public final class VenueAutomation {
     private final Decision local;
 
     public VenueAutomation(Notebook notebook, String id, int edition, Path home, Path profile) throws IOException {
+        this.notebook = notebook;
         this.id = id;
         revision = VenueDesk.revision(notebook, id, edition);
         planner = VenueDesk.planner(home, profile);
@@ -154,8 +156,16 @@ public final class VenueAutomation {
         @Override public String toString() { return "Reservation[本机首投计划]"; }
     }
 
+    private void requireCurrentRevision() throws IOException {
+        int latest = notebook.store().open(id).versions().size();
+        if (!revision.equals(VenueDesk.revision(notebook, id, latest)))
+            throw new IOException("稿件已更新，请在最新版重新核对首投计划。");
+    }
+
     /** Never overwrite a manually edited policy table or issue an override from an agent response. */
     public Reservation reserve(Plan proposal, String rulesDigest, boolean refreshGenerated) throws IOException {
+        if (!id.equals(proposal.request().paperId()) || !revision.equals(proposal.request().revision()))
+            throw new IOException("首投计划与本篇稿件或版本不符，请重新核对。");
         proposal.selected();
         if (!proposal.decision().rulesDigest().equals(rulesDigest)
                 || !proposal.decision().playerChoice().equals(local.playerChoice())) {
@@ -167,7 +177,10 @@ public final class VenueAutomation {
                 throw new IOException("与人工首投信息不一致，请核对期刊标识与路线。");
         }
         String preserved = saved == null || refreshGenerated ? proposal.survey() : snapshot.form();
-        return store.save(snapshot.token(), preserved, () -> {
+        requireCurrentRevision();
+        // Another window may have reserved a newer edition while we waited for the writer lock.
+        // Its form has an independent token, but the slot is shared across editions.
+        return store.save(snapshot.token(), preserved, this::requireCurrentRevision, () -> {
             var decision = planner.select(proposal.request());
             var read = compare(proposal.survey());
             var verified = store.read();
