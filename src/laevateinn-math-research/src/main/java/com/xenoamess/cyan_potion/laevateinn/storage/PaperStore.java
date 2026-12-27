@@ -90,6 +90,15 @@ public final class PaperStore {
 
     /** Start a new paper, or reopen the existing identity without changing its title or history. */
     public Paper create(String id, String title) throws IOException {
+        return create(id, title, true);
+    }
+
+    /** Never adopt an existing workspace, even after a failed profile link or a directory rename. */
+    public Paper createNew(String id, String title) throws IOException {
+        return create(id, title, false);
+    }
+
+    private Paper create(String id, String title, boolean reopen) throws IOException {
         validateId(id);
         if (title == null || title.isBlank()) {
             throw new IOException("请填写论文题名");
@@ -97,6 +106,7 @@ public final class PaperStore {
         Files.createDirectories(collection);
         var existing = find(id);
         if (existing.isPresent()) {
+            if (!reopen) throw new IOException("本集合中已有同编号论文，请重新核对");
             return existing.get();
         }
         Path shelf = collection.toRealPath();
@@ -250,6 +260,17 @@ public final class PaperStore {
     /** One local topic comparison pass. Enumerating the entries does not touch manuscripts, PDFs or Git. */
     public List<TopicArchive> topicArchives() throws IOException {
         return scan(null, Integer.MAX_VALUE, TopicArchive::new);
+    }
+
+    /** Read-only duplicate scan for a new identity. A damaged default destination is occupied too. */
+    public List<TopicArchive> topicArchivesForNewPaper(String id) throws IOException {
+        validateId(id);
+        var papers = topicArchives();
+        if (!Files.notExists(collection.resolve("paper-" + id), LinkOption.NOFOLLOW_LINKS)
+                || papers.stream().anyMatch(paper -> paper.id().equals(id))) {
+            throw new IOException("本集合中已有同编号论文或目录，请重新核对");
+        }
+        return papers;
     }
 
     /** Fixed, bounded inputs from one registered archive. Callers cannot supply their own root or file names. */

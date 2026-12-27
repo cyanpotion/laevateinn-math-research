@@ -292,6 +292,45 @@ public final class TopicPool {
         return update(id, card -> card.status(false, card.paperId()));
     }
 
+    /** Local repository initialization only. Do not re-enter the pool or acquire a collection lock here. */
+    @FunctionalInterface
+    public interface Opening<T> {
+        T create() throws IOException;
+    }
+
+    /** Inspect the current card without editing it or reserving a paper. */
+    public void checkUnopened(Card expected, String paperId) throws IOException {
+        unopened(cards(), expected, paperId);
+    }
+
+    /** Serialize the final authorization check, workspace creation and link across player windows. */
+    public <T> T openAndLink(Card expected, String paperId, Opening<T> opening) throws IOException {
+        return change(state -> {
+            int index = unopened(state.cards, expected, paperId);
+            T result = opening.create();
+            state.cards.set(index, expected.status(false, paperId));
+            return result;
+        });
+    }
+
+    private static int unopened(List<Card> cards, Card expected, String paperId) throws IOException {
+        if (expected == null || expected.id() == null || expected.id().isBlank() || expected.paperId() == null
+                || expected.started() || expected.trashed() || "冻结".equals(expected.grade())
+                || paperId == null || paperId.isBlank()) {
+            throw new IOException("请重新选择尚未开题、未丢弃且未冻结的题卡");
+        }
+        int index = -1;
+        for (int i = 0; i < cards.size(); i++) {
+            Card card = cards.get(i);
+            if (paperId.equals(card.paperId())) throw new IOException("题卡已关联论文，请重新核对");
+            if (!expected.id().equals(card.id())) continue;
+            if (index >= 0 || !expected.equals(card)) throw new IOException("题卡已变化，请重新核对");
+            index = i;
+        }
+        if (index < 0) throw new IOException("找不到待开题的题卡");
+        return index;
+    }
+
     /** Link a paper after the caller's opening review. Replaying the same link is safe. */
     public Card markStarted(String id, String paperId) throws IOException {
         if (paperId == null || paperId.isBlank()) {

@@ -195,8 +195,33 @@ public final class Notebook {
     public synchronized Paper start(String cardId, String leanVersion, int limit) throws IOException {
         if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
         Card card = openingCard(cardId);
-        if (card.started()) return openCard(card, leanVersion, limit);
-        return withOpeningLock(() -> openCard(openingCard(cardId), leanVersion, limit));
+        if (card.started()) return openCard(card, leanVersion, limit, false);
+        return withOpeningLock(() -> openCard(openingCard(cardId), leanVersion, limit, false));
+    }
+
+    /** The original stable workspace ID, including any previously established link. */
+    public static String paperId(Card card) {
+        return card.started() ? card.paperId()
+                : UUID.nameUUIDFromBytes(("paper:" + card.id()).getBytes(UTF_8)).toString();
+    }
+
+    private String unopenedId(Card expected) throws IOException {
+        if (expected == null || expected.id() == null || expected.paperId() == null) throw new IOException("缺少待开题的题卡");
+        String id = paperId(expected);
+        topics.checkUnopened(expected, id);
+        return id;
+    }
+
+    /** Preview only. Do not open a repository or acquire the collection's writable opening lock. */
+    public synchronized void checkQueued(Card expected) throws IOException {
+        checkDuplicate(unopenedId(expected), expected, true);
+    }
+
+    /** The queue grants permission to create this exact new paper once, never to resume one. */
+    public synchronized Paper startQueued(Card expected, String leanVersion, int limit) throws IOException {
+        if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
+        unopenedId(expected);
+        return withOpeningLock(() -> openCard(expected, leanVersion, limit, true));
     }
 
     private <T> T withOpeningLock(EditionWrite<T> opening) throws IOException {
@@ -224,18 +249,24 @@ public final class Notebook {
         return card;
     }
 
-    private Paper openCard(Card card, String leanVersion, int limit) throws IOException {
-        String cardId = card.id();
-        // A retry between creating the repository and linking the profile must find the same paper.
-        String id = card.started() ? card.paperId()
-                : UUID.nameUUIDFromBytes(("paper:" + cardId).getBytes(UTF_8)).toString();
+    private Paper openCard(Card card, String leanVersion, int limit, boolean newOnly) throws IOException {
+        String id = paperId(card);
         var choice = card.started() || leanVersion == null || leanVersion.isBlank()
                 ? LeanToolchains.latest() : LeanToolchains.choose(leanVersion);
-        if (!card.started()) checkDuplicate(id, card);
-        Paper paper = card.started() ? store.open(id) : store.create(id, card.title());
+        if (card.started()) return initialize(card, id, choice, limit, false);
+        checkDuplicate(id, card, newOnly);
+        // Lock order is collection, then pool, then paper. Recheck the exact card after the
+        // potentially long archive scan and prevent reappraisal until the link is durable.
+        return topics.openAndLink(card, id, () -> initialize(card, id, choice, limit, newOnly));
+    }
+
+    private Paper initialize(Card card, String id, LeanToolchains.Selection choice, int limit, boolean newOnly)
+            throws IOException {
+        Paper paper = card.started() ? store.open(id)
+                : newOnly ? store.createNew(id, card.title()) : store.create(id, card.title());
         var prior = state(id);
         if (prior.isPresent()) {
-            if (prior.get().imported() || !cardId.equals(prior.get().origin().id())) {
+            if (newOnly || prior.get().imported() || !card.id().equals(prior.get().origin().id())) {
                 throw new IOException("论文已关联其他来源");
             }
         } else {
@@ -245,13 +276,10 @@ public final class Notebook {
             var offline = LeanToolchains.offline();
             if (LeanToolchains.readLock(paper.directory()).isEmpty()
                     && LeanToolchains.resolve(choice, offline).isPresent()) {
-                // A second window can pin this same card before the workflow is linked.
+                // An interrupted manual opening may already have pinned this card.
                 LeanToolchains.pinPending(store, id, choice, offline);
             }
             write(new State(id, false, card, ResearchRun.start(id, 1, limit)), Optional.empty());
-        }
-        if (!card.started()) {
-            topics.markStarted(cardId, id);
         }
         return paper;
     }
@@ -265,10 +293,10 @@ public final class Notebook {
         }
     }
 
-    private void checkDuplicate(String id, Card card) throws IOException {
-        var papers = store.topicArchives();
-        // The original profile link may have failed after the workspace was initialized.
-        if (papers.stream().anyMatch(paper -> paper.id().equals(id))) return;
+    private void checkDuplicate(String id, Card card, boolean newOnly) throws IOException {
+        var papers = newOnly ? store.topicArchivesForNewPaper(id) : store.topicArchives();
+        // A manual opening can recover a lost profile link. A queued opening must never do so.
+        if (!newOnly && papers.stream().anyMatch(paper -> paper.id().equals(id))) return;
         var keys = List.of(topicKey(card.title()), topicKey(card.question()));
         if (topics.knownOnPastShelf(card)) throw new DuplicateTopic(true);
         if (localTopicsForDeduplication(papers).stream().map(Notebook::topicKey).anyMatch(keys::contains))
