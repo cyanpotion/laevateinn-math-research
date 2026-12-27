@@ -277,6 +277,11 @@ public final class TopicDraw {
         NO_ANSWER("检索已结束，未收到可用正文"),
         TIMEOUT("等待检索服务超时"),
         CONNECTION("检索服务连接异常"),
+        CODEX_RPC("与本机 Codex 通信失败"),
+        CODEX_RPC_TIMEOUT("等待本机 Codex 回应超时"),
+        CODEX_REJECTED("Codex 拒绝了本轮检索请求"),
+        CODEX_RESTRICTED("本轮 Codex 检索受限"),
+        CODEX_SERVICE("Codex 检索服务异常"),
         UNKNOWN("检索连接失败或未收到完整回复");
 
         private final String description;

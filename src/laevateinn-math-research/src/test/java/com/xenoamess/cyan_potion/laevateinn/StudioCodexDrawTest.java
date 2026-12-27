@@ -4,11 +4,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.ConnectionFailure;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.FailureDiagnostic;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -95,6 +102,54 @@ class StudioCodexDrawTest {
         });
         return new TopicDraw(room.notebook.topics(), owner, room.collection, 1, "图论", Map.of(),
                 room.notebook.topicShelf(), () -> approved, search, 1);
+    }
+
+    @Test void aLostStreamShowsOnlyTheCategoryAndLeavesAnUnconfirmedReservationOnDisk() throws Exception {
+        var draw = single("");
+        server.events = """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed",
+                "error":{"message":"private %s https://private.invalid/?token=test",
+                "codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":null}}}}}}
+                """.formatted(owner).strip().replace("\n", "") + "\n";
+        var result = draw.run(draw.preview(), output::next);
+        assertTrue(result.message().contains("检索回复传输中断。本轮未确认，已停止"), result::message);
+        assertFalse(result.message().contains("private"));
+        assertFalse(result.message().contains(owner.toString()));
+        assertTrue(output.finishTranscript().isEmpty());
+        assertEquals(0, result.batch().registered());
+        assertEquals(1, result.batch().deficit());
+        assertEquals("turn/start", server.pipe.sent(1).path("method").asText());
+        assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
+
+        var reopened = new Notebook(home, room.profile, room.collection);
+        assertTrue(reopened.topics().batches().isEmpty());
+        assertTrue(reopened.topics().cards().isEmpty());
+        var pending = new TopicDraw(reopened.topics(), owner, room.collection, 1, "图论", Map.of(),
+                reopened.topicShelf(), () -> approved, request -> fail("Reopening cannot send a request"), 1);
+        assertTrue(pending.preview().contains("上次请求未取得完整审核记录"));
+        assertTrue(pending.preview().contains("第 2 组，第 1 次"));
+        assertFalse(pending.preview().contains("private"));
+        assertEquals(1, launches);
+    }
+
+    @Test void timeLimitsAndLocalRpcFailuresRemainDistinctFromServiceFailures() {
+        assertEquals(DrawProblem.TIMEOUT, StudioCodexDraw.problem(FailureDiagnostic.Local.DEADLINE));
+        assertEquals(DrawProblem.CODEX_RPC_TIMEOUT, StudioCodexDraw.problem(
+                new FailureDiagnostic.Exchange(Stage.REPLY, Reason.DEADLINE)));
+        assertEquals(DrawProblem.CODEX_RPC, StudioCodexDraw.problem(
+                new FailureDiagnostic.Exchange(Stage.COMPLETION, Reason.DISCONNECTED)));
+        assertEquals(DrawProblem.CODEX_REJECTED, StudioCodexDraw.problem(
+                new FailureDiagnostic.Exchange(Stage.REPLY, Reason.REJECTED)));
+        assertEquals(DrawProblem.INVALID_STREAM, StudioCodexDraw.problem(
+                new FailureDiagnostic.Exchange(Stage.COMPLETION, Reason.MALFORMED)));
+        assertEquals(DrawProblem.CONNECTION, StudioCodexDraw.problem(
+                new FailureDiagnostic.Turn(FailureKind.FAILED, ConnectionFailure.STREAM_CONNECTION, 0)));
+        assertEquals(DrawProblem.CODEX_SERVICE, StudioCodexDraw.problem(
+                new FailureDiagnostic.Turn(FailureKind.TEMPORARY, ConnectionFailure.NONE, 503)));
+        assertEquals(DrawProblem.CODEX_RESTRICTED, StudioCodexDraw.problem(
+                new FailureDiagnostic.Turn(FailureKind.RATE_LIMIT, ConnectionFailure.NONE, 0)));
+        assertEquals(DrawProblem.UNKNOWN, StudioCodexDraw.problem(
+                new FailureDiagnostic.Turn(FailureKind.FAILED, ConnectionFailure.NONE, 0)));
     }
 
     @Test void nativeToolActivityReachesTheWaitingPanelBeforeAnyPublicText() throws Exception {

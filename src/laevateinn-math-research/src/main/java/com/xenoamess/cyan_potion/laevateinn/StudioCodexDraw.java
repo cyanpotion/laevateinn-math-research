@@ -7,7 +7,9 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.FailureDiagnostic;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -58,12 +60,42 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
             // Only the native tool receipts count. A URL in the candidate JSON proves nothing.
             if (reply.searchSources().isEmpty()
                     || reply.searchSources().stream().anyMatch(url -> ResponsesClient.publicPage(url).isEmpty())) {
-                throw new MissingEvidence();
+                throw new SearchFailure(DrawProblem.SEARCH_UNVERIFIED);
             }
             if (!preview.visible) preview.accept(reply.text());
             activity(Phase.COMPLETED);
             return reply.text();
+        } catch (ResearchAgent.RoundFailure failure) {
+            throw new SearchFailure(problem(failure.diagnostic()));
         }
+    }
+
+    // Display only the protocol category. No failure can release a reservation or authorize another search.
+    static DrawProblem problem(FailureDiagnostic diagnostic) {
+        return switch (diagnostic) {
+            case FailureDiagnostic.Local local -> switch (local) {
+                case DEADLINE -> DrawProblem.TIMEOUT;
+                case CANCELLED, OTHER -> DrawProblem.UNKNOWN;
+            };
+            case FailureDiagnostic.Exchange rpc -> switch (rpc.reason()) {
+                case CLOSED, DISCONNECTED, WRITE_FAILED -> DrawProblem.CODEX_RPC;
+                case DEADLINE -> DrawProblem.CODEX_RPC_TIMEOUT;
+                case MISMATCH, OVERFLOW, MALFORMED -> DrawProblem.INVALID_STREAM;
+                case REJECTED -> DrawProblem.CODEX_REJECTED;
+            };
+            case FailureDiagnostic.Turn turn -> switch (turn.connection()) {
+                case STREAM_DISCONNECTED -> DrawProblem.INTERRUPTED_STREAM;
+                case HTTP_CONNECTION, STREAM_CONNECTION -> DrawProblem.CONNECTION;
+                case ATTEMPTS_EXHAUSTED -> DrawProblem.CODEX_SERVICE;
+                case NONE -> switch (turn.kind()) {
+                    case NO_FINAL_ANSWER -> DrawProblem.NO_ANSWER;
+                    case TEMPORARY -> DrawProblem.CODEX_SERVICE;
+                    case AUTHORIZATION, MODEL, RATE_LIMIT, USAGE_LIMIT, RESTRICTED -> DrawProblem.CODEX_RESTRICTED;
+                    case INTERRUPTED -> DrawProblem.INCOMPLETE;
+                    case NONE, FAILED -> DrawProblem.UNKNOWN;
+                };
+            };
+        };
     }
 
     // Token refresh and native startup can outlive the approval. Check both outgoing messages.
@@ -97,8 +129,10 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
         }
     }
 
-    private static final class MissingEvidence extends IOException implements TopicDraw.SearchNotice {
+    private static final class SearchFailure extends IOException implements TopicDraw.SearchNotice {
         private static final long serialVersionUID = 1L;
-        @Override public TopicDraw.DrawProblem drawProblem() { return TopicDraw.DrawProblem.SEARCH_UNVERIFIED; }
+        private final DrawProblem problem;
+        SearchFailure(DrawProblem problem) { this.problem = problem; }
+        @Override public DrawProblem drawProblem() { return problem; }
     }
 }
