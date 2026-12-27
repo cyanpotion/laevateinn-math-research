@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -107,8 +108,15 @@ public final class RevisionDesk {
     }
 
     private static Round currentRound(Path profile, String paperId) throws IOException {
-        for (var t : new SubmissionLedger(profile).timelines().reversed()) {
+        var history = new SubmissionLedger(profile).timelines();
+        for (var attempt : SubmissionLedger.asOf(history, Instant.now()).reversed()) {
+            var t = attempt.current();
             if (!paperId.equals(t.registration().paperId())) continue;
+            // A future first delivery reserves a plan, but cannot yet select a comparison edition.
+            if (t.events().isEmpty()) {
+                String key = t.registration().id() + "/planned/" + attempt.deferred().getFirst().id();
+                return new Round(UUID.nameUUIDFromBytes(key.getBytes(UTF_8)).toString(), 0, t);
+            }
             // Keep the existing key for a revision decision. Awaiting a decision and closed submissions
             // also need distinct keys: only a paper with no registration may use the offline binding.
             for (var event : t.events().reversed()) {

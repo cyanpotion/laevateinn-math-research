@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /** Native manuscript editor. Only the game thread owns the session and uncommitted text. */
@@ -26,8 +27,13 @@ final class StudioArticle {
 
     // A failed edit belongs to one paper and one operation. Never rebase it onto a newer edition.
     private record Slot(Path directory, String id, boolean formal) { }
-    private record Buffer(int edition, String original, String value) { }
+    private record Buffer(int edition, Optional<Notebook.Draft> original, String value) { }
     private final Map<Slot, Buffer> buffers = new HashMap<>();
+
+    // Quick notes saved through save_draft may have a multiline title. The editor reserves one line for it.
+    private static String editorTitle(Notebook.Draft draft) {
+        return draft.title().replaceAll("\\R", " ");
+    }
 
     /** Recognize the canonical source independently of the availability of a build receipt. */
     static boolean isArticle(Notebook book, Paper paper, int edition) throws IOException {
@@ -63,11 +69,11 @@ final class StudioArticle {
                     && run.equals(s.run) && screen == s.screen && editable(s);
         }
 
-        String text() throws IOException {
+        Optional<Notebook.Draft> draft() throws IOException {
             if (!run.equals(current(book, paper, edition))) throw new IOException(CHANGED);
             var draft = book.draft(paper.id());
             if (draft.isPresent() != (edition > 0)) throw new IOException(CHANGED);
-            return draft.map(d -> d.title() + "\n" + d.body()).orElse("");
+            return draft;
         }
     }
 
@@ -79,7 +85,7 @@ final class StudioArticle {
         var selected = new Selection(s.notebook, s.paper, s.edition, s.run, s.screen);
         var slot = new Slot(s.paper.directory(), s.paper.id(), formal);
         var pending = buffers.get(slot);
-        String original = selected.text();
+        var original = selected.draft();
         if (pending != null && (pending.edition != s.edition || !pending.original.equals(original))) {
             s.edit("这份暂存基于旧稿，请先复制需要的内容，再从最新版改稿。确认后清除暂存，取消保留。不会写入论文。",
                     pending.value, ignored -> buffers.remove(slot, pending));
@@ -91,8 +97,14 @@ final class StudioArticle {
         }
         String caption = (pending == null ? "" : "已取回上次未保存的输入。\n")
                 + (formal ? FORMAL : QUICK) + "\n只在本机保存新版本，不上传，不推进研究步骤。";
+        String title = original.map(StudioArticle::editorTitle).orElse("");
+        if (original.isPresent() && !original.get().title().equals(title)) {
+            caption += formal ? "\n原题分行，正式稿将用单行标题，请核对首行。"
+                    : "\n原题合并为一行显示，首行不改会保留原题分行。";
+        }
+        String initial = pending == null ? original.map(d -> title + "\n" + d.body()).orElse("") : pending.value;
         // Capture the text before the selection check: even a late callback must be recoverable.
-        s.editor.request(caption, pending == null ? original : pending.value, value -> {
+        s.editor.request(caption, initial, value -> {
             var input = new Buffer(selected.edition, original, value);
             buffers.put(slot, input);
             if (!selected.matches(s)) {
@@ -112,13 +124,15 @@ final class StudioArticle {
         }
         Paper result;
         try {
-            if (!input.original.equals(selected.text())) return () -> s.message = CHANGED + RETRY;
+            if (!input.original.equals(selected.draft())) return () -> s.message = CHANGED + RETRY;
             if (slot.formal) {
                 result = selected.book.saveArticle(slot.id, input.edition, lines[0].strip(), lines[1]);
             } else {
                 checkQuick(selected.book, selected.paper, input.edition);
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                result = selected.book.saveDraft(slot.id, input.edition, lines[0].strip(), lines[1]);
+                String title = input.original.filter(d -> editorTitle(d).equals(lines[0]))
+                        .map(Notebook.Draft::title).orElse(lines[0].strip());
+                result = selected.book.saveDraft(slot.id, input.edition, title, lines[1]);
             }
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
