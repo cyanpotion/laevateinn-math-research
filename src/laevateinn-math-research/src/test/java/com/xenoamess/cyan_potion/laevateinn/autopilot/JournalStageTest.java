@@ -299,6 +299,22 @@ class JournalStageTest {
         assertThrows(IOException.class, () -> JournalStage.firstChoice(context));
     }
 
+    @Test void unknownFindingsNeedTheFieldSpecificValueBeforeAReservation() throws IOException {
+        for (String field : List.of("本稿录用区间", "名额", "冷却适用", "费用", "AI研究")) {
+            var data = sample();
+            first(data).put(field, "未查明");
+            var rejected = apply(data);
+            assertTrue(rejected.receipts().isEmpty(), field);
+            assertFalse(rejected.gaps().isEmpty(), field);
+        }
+        assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+        String prompt = StageReply.instruction(stage.format(context, false));
+        assertTrue(prompt.contains("「未查明」写在来源的核查结果中"));
+        assertTrue(prompt.contains("本稿录用区间填「无法估计」"));
+        assertTrue(prompt.contains("名额、冷却天数、冷却适用、触发条件和费用填「未知」"));
+    }
+
     @Test void documentedUnknownLimitsAndUnsupportedEstimatesAreNotConvertedToZeros() throws IOException {
         var data = sample();
         first(data).put("本稿录用区间", "无法估计").put("不确定性", "没有同类稿件的独立数据")

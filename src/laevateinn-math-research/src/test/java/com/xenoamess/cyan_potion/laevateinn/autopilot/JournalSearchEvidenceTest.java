@@ -65,13 +65,13 @@ class JournalSearchEvidenceTest {
     @Test void unresolvedFindingsStayVisibleWithAndWithoutReturnedPages() throws IOException {
         var data = JournalStageTest.sample();
         ((ObjectNode) data.at("/routes/0")).put("AI研究", "未知").put("名额", "未知")
-                .put("冷却适用", "未知").put("本稿录用区间", "无法估计");
+                .put("冷却适用", "未知").put("触发条件", "未查明").put("本稿录用区间", "无法估计");
         ((ObjectNode) data.at("/routes/2")).put("费用", "未知");
         for (String[] pages : List.of(new String[]{PAGE}, new String[0])) {
             assertTrue(apply(data, pages).gaps().isEmpty());
             String report = report();
             assertTrue(report.contains(pages.length == 0 ? "另有 33 栏需补核" : "其中 33 栏的网址在清单中"));
-            assertTrue(report.contains("第 1 条 · Example 1 · regular，仍未查明的项目有AI研究、名额、冷却适用"));
+            assertTrue(report.contains("第 1 条 · Example 1 · regular，仍未查明的项目有AI研究、名额、冷却适用、触发条件"));
             assertTrue(report.contains("第 1 条 · Example 1 · regular，本稿录用概率无法估计"));
             assertTrue(report.contains("第 3 条 · Example 3 · regular，仍未查明的项目有费用"));
             assertFalse(report.contains("合成检索依据"));

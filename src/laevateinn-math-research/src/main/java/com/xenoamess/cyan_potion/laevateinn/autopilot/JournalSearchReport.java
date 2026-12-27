@@ -70,7 +70,8 @@ final class JournalSearchReport {
                     .append(String.join("、", invalid)).append("。\n");
             if (!missing.isEmpty()) followUp.append("- ").append(label).append("，请打开登记页核对原文和适用范围。涉及")
                     .append(String.join("、", missing)).append("。\n");
-            var unknown = POLICIES.stream().filter(key -> "未知".equals(fields.get(key))).toList();
+            var unknown = POLICIES.stream().filter(key ->
+                    "未知".equals(fields.get(key)) || "未查明".equals(fields.get(key))).toList();
             if (!unknown.isEmpty()) followUp.append("- ").append(label).append("，仍未查明的项目有")
                     .append(String.join("、", unknown)).append("。请核对适用条款和检索范围。\n");
             if ("无法估计".equals(fields.get("本稿录用区间")))
