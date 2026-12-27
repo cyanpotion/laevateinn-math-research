@@ -11,6 +11,7 @@ import java.net.URI;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -29,7 +30,10 @@ import java.util.regex.Pattern;
  * No credentials, catalog, or conversation are cached between calls.
  */
 public final class ResponsesClient implements AutoCloseable {
-    private static final Pattern ASTRA = Pattern.compile("gpt-([0-9]{1,9}(?:\\.[0-9]{1,9})*)-astra");
+    private static final Pattern ASTRA = Pattern.compile("gpt-([0-9]++(?:\\.[0-9]++)*+)-astra");
+    private static final Pattern VERSION_PART = Pattern.compile("0*([0-9]++)");
+    private static final Comparator<String> NUMERIC_ORDER = Comparator.comparingInt(String::length)
+            .thenComparing(Comparator.naturalOrder());
     private final ResponseTransport transport;
 
     /** Connects exclusively to the public API. */
@@ -173,12 +177,14 @@ public final class ResponsesClient implements AutoCloseable {
     /** Selects the newest numbered, stable Astra. Never downgrades to satisfy xhigh. */
     public static Model latestAstra(List<Model> catalog) throws Failure {
         Model latest = null;
-        int[] newest = {};
+        String[] newest = {};
         for (Model model : catalog) {
             var matcher = ASTRA.matcher(model.slug());
             if (matcher.matches()) {
-                int[] version = Arrays.stream(matcher.group(1).split("\\.")).mapToInt(Integer::parseInt).toArray();
-                if (Arrays.compare(version, newest) > 0) {
+                // Compare significant digits by length then value, without a machine integer limit.
+                String[] version = VERSION_PART.matcher(matcher.group(1)).results()
+                        .map(part -> part.group(1)).toArray(String[]::new);
+                if (Arrays.compare(version, newest, NUMERIC_ORDER) > 0) {
                     newest = version;
                     latest = model;
                 }
