@@ -405,6 +405,27 @@ class StudioRevealTest {
     }
 
     @Test
+    void savedRoomPreferenceSelectsTheStaticPresentationWhenTheDeskStartsAReveal(@TempDir Path home)
+            throws IOException {
+        var profile = home.resolve("profile");
+        StudioRoomOptions.save(profile, new StudioRoomOptions().template().replace("减少揭牌动效=关", "减少揭牌动效=开"));
+        try (var room = new ResearchSession(home, profile, false)) {
+            room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            long before = System.nanoTime();
+            room.showBatch(batch(10));
+            long end = System.nanoTime() + room.reveal.durationNanos();
+            int changes = 0;
+            for (long at = before; at < end; at += 25_000_000) {
+                if (room.reveal.redraw(at)) changes++;
+            }
+            assertEquals(3, changes);
+            room.execute("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
+            assertFalse(room.state().path("revealing").asBoolean());
+            assertTrue(room.options.reduceRevealMotion());
+        }
+    }
+
+    @Test
     void skippingKeepsSavedTopicsAndTheActualDeficit(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.execute("press", JSON.createObjectNode().put("id", "pool"));
