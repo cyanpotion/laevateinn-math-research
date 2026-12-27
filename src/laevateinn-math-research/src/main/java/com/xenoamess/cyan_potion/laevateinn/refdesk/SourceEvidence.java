@@ -65,14 +65,22 @@ final class SourceEvidence {
     }
 
     private static Map<String, String> keys(Report index) {
+        return keys(index, null);
+    }
+
+    private static Map<String, String> keys(Report index, Map<String, String> hiddenByLocation) {
         var keys = new LinkedHashMap<String, String>();
         for (var citation : index.citations()) {
             var at = citation.keyAt();
             if (citation.bibliographyOnly() || !"main.tex".equals(at.file())) continue;
+            String location = "L" + at.line() + ":" + at.column();
             String key = citation.key();
             // A manuscript can contain private identifiers. Keep the position when a key is unsafe.
-            if (!KEY.matcher(key).matches() || PRIVATE.matcher(key).find()) key = "键_" + (keys.size() + 1);
-            keys.put("L" + at.line() + ":" + at.column(), key);
+            if (!KEY.matcher(key).matches() || PRIVATE.matcher(key).find()) {
+                if (hiddenByLocation != null) hiddenByLocation.put(location, key);
+                key = "键_" + (keys.size() + 1);
+            }
+            keys.put(location, key);
         }
         return keys;
     }
@@ -205,7 +213,8 @@ final class SourceEvidence {
 
     /** Counts and fixed gap labels only. Manual locations may contain sensitive text, so use ordinals. */
     static String status(Report index, String text) {
-        var keys = keys(index);
+        var hiddenByLocation = new HashMap<String, String>();
+        var keys = keys(index, hiddenByLocation);
         var notes = read(keys, text);
         int saved = notes.size();
         for (var entry : keys.entrySet()) {
@@ -221,8 +230,10 @@ final class SourceEvidence {
                 sources++;
                 String source = item.source().replaceFirst("(?i)^(?:https?://(?:dx\\.)?doi\\.org/|doi:)", "");
                 if (DOI.matcher(source).matches()) source = source.toLowerCase(Locale.ROOT);
-                String other = firstKey.putIfAbsent(source, item.site().key());
-                if (other != null && !other.equals(item.site().key()) && ++duplicates <= 8) {
+                // Compare the manuscript keys locally. A position label can change or match a literal key.
+                String key = hiddenByLocation.getOrDefault(item.site().anchor(), item.site().key());
+                String other = firstKey.putIfAbsent(source, key);
+                if (other != null && !other.equals(key) && ++duplicates <= 8) {
                     lines.append('\n').append(label).append("  不同键指向同一来源，核对是否重复收录。");
                 }
             }
