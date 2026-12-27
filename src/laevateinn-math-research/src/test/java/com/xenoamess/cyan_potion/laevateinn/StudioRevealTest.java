@@ -26,7 +26,7 @@ class StudioRevealTest {
     private static final long START = 712_384_100_000L;
 
     @Test
-    void skipsEmptyDrawsAndNeverHoldsControlsAfterSixSeconds() throws IOException {
+    void skipsEmptyDrawsAndReleasesASingleGroupWithinSixSeconds() throws IOException {
         var empty = new StudioReveal(batch(0), START);
         var reveal = new StudioReveal(batch(10), START);
         assertFalse(empty.active(START));
@@ -71,12 +71,12 @@ class StudioRevealTest {
         var reveal = new StudioReveal(batch(100), START);
         canvas.g = canvas.frame.createGraphics();
         try {
-            reveal.paint(canvas, START + 1_400_000_000L);
+            reveal.paint(canvas, START + 4_400_000_000L);
             int first = canvas.frame.getRGB(300, 187);
-            reveal.paint(canvas, START + 5_580_000_000L);
+            reveal.paint(canvas, START + 42_100_000_000L);
             int last = canvas.frame.getRGB(300, 187);
             assertNotEquals(first, last);
-            reveal.paint(canvas, START + 1_400_000_000L);
+            reveal.paint(canvas, START + 4_400_000_000L);
             assertEquals(first, canvas.frame.getRGB(300, 187));
         } finally {
             canvas.g.dispose();
@@ -139,7 +139,7 @@ class StudioRevealTest {
             assertFalse(reveal.firstGolden(START + 1_050_000_000L));
             assertTrue(reveal.firstGolden(START + 5_500_000_000L));
             assertFalse(reveal.firstGolden(START + 5_550_000_000L));
-            assertFalse(new StudioReveal(batch(size), START).firstGolden(START + 6_000_000_000L));
+            assertFalse(new StudioReveal(batch(size), START).firstGolden(START + reveal.durationNanos()));
         }
     }
 
@@ -149,9 +149,9 @@ class StudioRevealTest {
         var reveal = new StudioReveal(batch(100), START);
         canvas.g = canvas.frame.createGraphics();
         try {
-            // Each group takes 460 ms. At half-turn a flipping card would be edge-on.
+            // The fold covers both faces at the midpoint, without an edge-on flash.
             for (int group = 1; group < 10; group++) {
-                reveal.paint(canvas, START + 1_050_000_000L + 460_000_000L * group + 57_500_000L);
+                reveal.paint(canvas, START + 1_550_000_000L + 4_100_000_000L * group + 270_000_000L);
                 var paper = new Color(canvas.frame.getRGB(164, 350));
                 assertTrue(paper.getRed() > 200 && paper.getGreen() > 180, "group " + group);
             }
@@ -185,7 +185,7 @@ class StudioRevealTest {
         var reappraised = new Batch("batch", 100, "数学", "2026-01-01", 20,
                 cards, List.of(), "", Map.of(), Map.of());
         assertEquals(paintHash(canvas, original, 3000, totals), paintHash(canvas, reappraised, 3000, totals));
-        assertNotEquals(paintHash(canvas, original, 5400, totals), paintHash(canvas, reappraised, 5400, totals));
+        assertNotEquals(paintHash(canvas, original, 8300, totals), paintHash(canvas, reappraised, 8300, totals));
     }
 
     @Test
@@ -197,11 +197,11 @@ class StudioRevealTest {
                 false, false, "", "", "", "", "batch"));
         var changed = new Batch("batch", 100, "数学", "2026-01-01", 12, cards, List.of(), "", Map.of(), Map.of());
         var previous = new Rectangle(117, 167, 194, 255);
-        assertNotEquals(paintHash(canvas, original, 3349, previous), paintHash(canvas, changed, 3349, previous));
-        // Exactly halfway through the 4.6-second sequence there are only two new slots.
+        assertNotEquals(paintHash(canvas, original, 5649, previous), paintHash(canvas, changed, 5649, previous));
+        // The second group begins with just two new slots, both centred.
         var current = new Rectangle(487, 316, 211, 264);
-        assertEquals(paintHash(canvas, original, 3350, current), paintHash(canvas, changed, 3350, current));
-        assertEquals(paintHash(canvas, original, 3510, current), paintHash(canvas, changed, 3510, current));
+        assertEquals(paintHash(canvas, original, 5650, current), paintHash(canvas, changed, 5650, current));
+        assertEquals(paintHash(canvas, original, 5810, current), paintHash(canvas, changed, 5810, current));
     }
 
     @Test
@@ -210,12 +210,82 @@ class StudioRevealTest {
         var draw = batch(98);
         var replay = new StudioReveal(draw, START);
         var facesAndSummary = new Rectangle(90, 150, 1260, 710);
-        for (int ms : new int[]{1430, 4920, 5610, 1430, 5620}) {
+        for (int ms : new int[]{1430, 4920, 6041, 25280, 40180, 6168, 1430, 41700}) {
             assertEquals(paintHash(canvas, draw, ms, facesAndSummary),
                     paintHash(canvas, replay, ms, facesAndSummary));
         }
-        assertTrue(replay.active(START + 5_899_999_999L));
-        assertFalse(replay.active(START + 5_900_000_000L));
+        assertTrue(replay.active(START + 42_799_999_999L));
+        assertFalse(replay.active(START + 42_800_000_000L));
+    }
+
+    @Test
+    void timeBudgetTracksRealGroupsAndNeedsNoRepaintsDuringReading() {
+        for (int count : List.of(0, 1, 10, 11, 30, 91, 100)) {
+            int groups = Math.ceilDiv(count, 10);
+            var reveal = new StudioReveal(batch(count), START);
+            long duration = count == 0 ? 0 : (1800L + 4100L * groups) * 1_000_000;
+            assertEquals(duration, reveal.durationNanos());
+            assertFalse(reveal.redraw(START - 1));
+            for (int i = 0; i < groups; i++) {
+                long next = START + (1550L + 4100L * i) * 1_000_000;
+                assertTrue(reveal.redraw(next));
+                assertFalse(reveal.redraw(next));
+                assertTrue(reveal.redraw(next + 2_400_000_000L));
+                assertFalse(reveal.redraw(next + 4_099_999_999L));
+            }
+            if (groups > 0) assertTrue(reveal.redraw(START + duration - 200_000_000L));
+            assertFalse(reveal.redraw(START + duration));
+        }
+    }
+
+    @Test
+    void noFutureGoldCanAffectEarlierGroupFramesBadgesOrCues() throws IOException {
+        var canvas = new StudioCanvas();
+        var cards = new ArrayList<Card>();
+        for (int i = 0; i < 100; i++) cards.add(new Card("t" + i, "选题 " + i, "问题", "图论", "来源", "B",
+                false, false, "", "", "", "", "batch"));
+        var plain = new Batch("batch", 100, "数学", "2026-01-01", 100, cards, List.of(), "", Map.of(), Map.of());
+        cards.set(99, new Card("t99", "最后一张", "问题", "图论", "来源", "A",
+                false, false, "", "", "", "", "batch"));
+        var rare = new Batch("batch", 100, "数学", "2026-01-01", 100, cards, List.of(), "", Map.of(), Map.of());
+        var full = new Rectangle(0, 0, 1440, 900);
+        var top = new Rectangle(470, 105, 500, 40);
+        assertEquals(paintHash(canvas, plain, 5100, full), paintHash(canvas, rare, 5100, full));
+        assertEquals(paintHash(canvas, plain, 39583, full), paintHash(canvas, rare, 39583, full));
+        assertEquals(paintHash(canvas, plain, 40123, top), paintHash(canvas, rare, 40123, top));
+        assertNotEquals(paintHash(canvas, plain, 40124, top), paintHash(canvas, rare, 40124, top));
+        var reveal = new StudioReveal(rare, START);
+        long last = START + 40_124_000_000L;
+        assertFalse(reveal.firstGolden(last - 1));
+        assertTrue(reveal.firstGolden(last));
+        assertFalse(reveal.firstGolden(last + 1));
+    }
+
+    @Test
+    void openingHidesThePoolCompletelyAndLongTitlesShowTheirLastLine() throws IOException {
+        var canvas = new StudioCanvas();
+        var draw = batch(10);
+        var whole = new Rectangle(0, 0, 1440, 900);
+        int opening = paintHash(canvas, draw, 0, whole);
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            canvas.g.setColor(Color.MAGENTA);
+            canvas.g.fillRect(0, 0, 1440, 900);
+            new StudioReveal(draw, START).paint(canvas, START);
+            assertEquals(opening, Arrays.hashCode(canvas.frame.getRGB(0, 0, 1440, 900, null, 0, 1440)));
+        } finally {
+            canvas.g.dispose();
+        }
+        var cards = new ArrayList<>(draw.cards());
+        String title = "公平集券机制的任意概率反转与指定胜负次序及其离散";
+        int[] hashes = new int[2];
+        for (int i = 0; i < 2; i++) {
+            cards.set(0, new Card("c0", title + (i == 0 ? "结构" : "边界"), "问题", "图论", "来源", "B",
+                    false, false, "", "", "", "", "batch"));
+            var changed = new Batch("batch", 10, "数学", "2026-01-01", 10, cards, List.of(), "", Map.of(), Map.of());
+            hashes[i] = paintHash(canvas, changed, 5100, new Rectangle(120, 284, 189, 20));
+        }
+        assertNotEquals(hashes[0], hashes[1]);
     }
 
     @Test

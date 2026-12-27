@@ -10,60 +10,57 @@ import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.RadialGradientPaint;
+import java.awt.RenderingHints;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
 
 /** A time-based overlay of one saved draw. Painting never reads the pool or requests research. */
 final class StudioReveal {
-    private static final long DURATION = 5_900_000_000L;
-    private static final long FADE = 250_000_000L;
+    private static final long OPENING = 1_550_000_000L, FADE = 250_000_000L;
+    private static final long GROUP = 4_100_000_000L, TURN = 540_000_000L, SPREAD = 1_134_000_000L;
+    private static final long TRACE = 700_000_000L, FRAME = 33_333_333L;
     private static final Material[] MATERIALS = Material.values();
     private static final Color INK = new Color(0x133C35), CREAM = new Color(0xFFF6DD);
     private static final Color GOLD = new Color(0xF5D38B), BRASS = new Color(0xAA8042);
     private static final Font STAMP = new Font(Font.SERIF, Font.BOLD, 37);
-    private static final RadialGradientPaint BOARD = new RadialGradientPaint(720, 440, 803,
-            new float[]{0, 0.7f, 1}, new Color[]{new Color(0xF321554B, true),
-            new Color(0xF40D342F, true), new Color(0xFB051C1A, true)});
+    private static final BufferedImage BOARD = board(), BACK = back();
+    private static final Color SHADOW = new Color(0x58050E0B, true);
+    private static final Color FOIL = new Color(0x74FFFFDB, true);
+    private static final BasicStroke GOLD_LINE = line(2.6f), PLAIN_LINE = line(1.7f);
 
     private final Batch batch;
-    private final long start;
+    private final long start, duration;
     private final int groups;
-    private final Material best;
-    private final long openingNanos;
-    private long goldenAt = Long.MAX_VALUE;
+    private long goldenAt = Long.MAX_VALUE, lastFrame = Long.MIN_VALUE;
     private boolean heard;
-    private final Material[] badges;
+    private final Material[] badges, best;
     private final int[][] totals;
     private final String[] summaries;
-    // A wipe needs the previous and current groups only. Nothing survives this particular reveal.
-    private final Face[] faces = new Face[20];
+    // A fold completely covers the old face before the new face occupies the same surface.
+    private final Face[] faces = new Face[10];
     private record Face(int index, BufferedImage pixels) {}
 
     StudioReveal(Batch batch, long startNanos) {
         this.batch = batch;
         start = startNanos;
-        groups = (batch.cards().size() + 9) / 10;
-        openingNanos = groups == 1 ? 1_550_000_000L : 1_050_000_000L;
+        groups = Math.ceilDiv(batch.cards().size(), 10);
+        duration = groups == 0 ? 0 : OPENING + GROUP * groups + FADE;
         badges = new Material[batch.cards().size()];
         totals = new int[badges.length + 1][];
         totals[0] = new int[MATERIALS.length];
-        Material highest = null;
+        best = new Material[groups];
         for (int i = 0; i < badges.length; i++) {
             Material badge = Material.valueOf(batch.cards().get(i).badge());
             badges[i] = badge;
+            int group = i / 10;
             if (badge == Material.A && goldenAt == Long.MAX_VALUE) {
-                int group = i / 10;
-                int count = Math.min(10, badges.length - group * 10);
-                double delay = (groups == 1 ? 0.37 : 0.14) * (i % 10) / Math.max(1, count - 1);
-                double phase = group + delay + (groups == 1 ? 0.15 : 0.25);
-                goldenAt = openingNanos + (long) Math.ceil(phase * (DURATION - FADE - openingNanos) / groups);
+                goldenAt = OPENING + group * GROUP + delay(i % 10, count(group)) + TURN;
             }
             totals[i + 1] = totals[i].clone();
             totals[i + 1][badge.ordinal()]++;
-            if (badge != Material.X && (highest == null || badge.compareTo(highest) < 0)) highest = badge;
+            if (badge != Material.X && (best[group] == null || badge.compareTo(best[group]) < 0)) best[group] = badge;
         }
-        best = highest;
         summaries = new String[groups];
         for (int i = 0; i < groups; i++) {
             String progress = groups > 1 ? "第 " + (i + 1) + " / " + groups + " 组     ·     " : "";
@@ -72,15 +69,43 @@ final class StudioReveal {
         }
     }
 
+    private int count(int group) { return Math.min(10, badges.length - group * 10); }
+
+    private static long delay(int slot, int count) {
+        return SPREAD * slot / Math.max(1, count - 1);
+    }
+
+    private int group(long elapsed) {
+        return Math.min(groups - 1, (int) (Math.max(0, elapsed - OPENING) / GROUP));
+    }
+
+    long durationNanos() { return duration; }
+
     boolean firstGolden(long nowNanos) {
-        if (heard || !active(nowNanos) || nowNanos - start < goldenAt) return false;
+        long elapsed = nowNanos - start;
+        if (heard || !active(nowNanos) || elapsed < goldenAt || group(elapsed) != group(goldenAt)) return false;
         heard = true;
+        lastFrame = Long.MIN_VALUE;
         return true;
     }
 
     boolean active(long nowNanos) {
         long elapsed = nowNanos - start;
-        return groups > 0 && elapsed >= 0 && elapsed < DURATION;
+        return elapsed >= 0 && elapsed < duration;
+    }
+
+    /** Cap the animated portion at 30 fps and reuse the settled frame while the player reads. */
+    boolean redraw(long nowNanos) {
+        if (!active(nowNanos)) return false;
+        long elapsed = nowNanos - start;
+        int group = group(elapsed);
+        long local = elapsed - OPENING - group * GROUP;
+        int count = count(group);
+        boolean settled = local >= delay(count - 1, count) + TURN + TRACE;
+        long frame = settled && elapsed < duration - FADE ? -1L - group : elapsed / FRAME;
+        if (frame == lastFrame) return false;
+        lastFrame = frame;
+        return true;
     }
 
     void paint(StudioCanvas c, long nowNanos) {
@@ -91,38 +116,35 @@ final class StudioReveal {
         c.g = g;
         try {
             long elapsed = nowNanos - start;
-            double seconds = elapsed / 1e9;
-            double opening = openingNanos / 1e9;
-            // Select a group directly from the clock, even if the last paint was several groups ago.
-            long interval = DURATION - FADE - openingNanos;
-            long offset = Math.max(0L, elapsed - openingNanos) * groups;
-            int group = Math.min(groups - 1, (int) (offset / interval));
-            int first = group * 10;
-            int count = Math.min(10, batch.cards().size() - first);
-            float alpha = (float) (ease(seconds / 0.19) * ease((DURATION - elapsed) / (double) FADE));
+            int group = group(elapsed);
+            long local = elapsed - OPENING - group * GROUP;
+            int first = group * 10, count = count(group);
+            float alpha = (float) ease((duration - elapsed) / (double) FADE);
             g.setComposite(AlphaComposite.SrcOver.derive(alpha));
-            g.setPaint(BOARD);
-            g.fillRect(0, 0, 1440, 900);
+            // The pool underneath already contains the new cards. Hide it even on the first frame.
+            g.drawImage(BOARD, 0, 0, 1440, 900, null);
             g.setColor(BRASS);
             g.drawRoundRect(26, 24, 1388, 852, 27, 27);
             g.drawRoundRect(32, 30, 1376, 840, 22, 22);
-            c.title("选题揭晓", 636, 104, 42, CREAM);
+            c.title("选题揭晓", 636, 93, 42, CREAM);
             c.text("登记  " + batch.registered() + "  题", 75, 95, 20, GOLD);
             Font summaryFont = g.getFont().deriveFont(21f);
-            divider(g, 440, 600, 89);
-            divider(g, 840, 1000, 89);
-            orbit(g, seconds, opening);
-            double phase = (offset - group * interval) / (double) interval;
-            double trace = groups == 1 ? ease((phase - 0.52) / 0.26) : ease((phase - 0.39) / 0.53);
+            divider(g, 440, 600, 78);
+            divider(g, 840, 1000, 78);
+            double opening = Math.min(1, elapsed / (double) OPENING);
+            if (opening < 1) orbit(g, elapsed / 1e9, OPENING / 1e9);
+            long settledAt = delay(count - 1, count) + TURN;
+            double trace = ease((local - settledAt) / (double) TRACE);
+            groupBadges(c, group, local >= settledAt);
             int revealed = first;
             for (int i = 0; i < count; i++) {
-                double delay = (groups == 1 ? 0.37 : 0.14) * i / Math.max(1, count - 1);
-                double turn = ease((phase - delay) / (groups == 1 ? 0.15 : 0.25));
-                if (turn == 1) revealed++;
-                double arrival = ease((seconds / opening - 0.44 - 0.01 * i) / 0.46);
-                double appear = ease((seconds / opening - 0.024 * i) / 0.24);
+                long time = local - delay(i, count);
+                double turn = ease(time / (double) TURN);
+                if (time >= TURN) revealed++;
+                double arrival = ease((opening - 0.44 - 0.01 * i) / 0.46);
+                double appear = ease((opening - 0.024 * i) / 0.24);
                 if (appear > 0 && alpha > 0) {
-                    deal(c, i, count, seconds, arrival, appear, turn, group, trace, alpha);
+                    deal(c, i, count, elapsed / 1e9, arrival, appear, turn, group, trace, alpha);
                 }
             }
             if (revealed > 0) distribution(c, revealed);
@@ -134,6 +156,29 @@ final class StudioReveal {
         } finally {
             c.g = base;
             g.dispose();
+        }
+    }
+
+    private void groupBadges(StudioCanvas c, int current, boolean complete) {
+        var g = c.g;
+        int first = 720 - (groups - 1) * 24;
+        g.setColor(BRASS);
+        g.drawLine(first, 124, 1440 - first, 124);
+        for (int i = 0; i < groups; i++) {
+            int x = first + 48 * i;
+            boolean done = i < current || i == current && complete;
+            var material = done ? best[i] : null;
+            g.setColor(material == null ? INK : material.paper);
+            g.fillOval(x - 13, 111, 26, 26);
+            g.setColor(i == current ? CREAM : BRASS);
+            g.drawOval(x - 13, 111, 26, 26);
+            if (i == current) g.drawOval(x - 16, 108, 32, 32);
+            if (done) {
+                var badge = material == null ? Material.X : material;
+                c.text(badge.name(), x - 6, 130, 16, material == null ? CREAM : badge.ink);
+            } else {
+                c.text(Integer.toString(i + 1), x - (i < 9 ? 5 : 9), 130, 15, i == current ? CREAM : GOLD);
+            }
         }
     }
 
@@ -149,9 +194,28 @@ final class StudioReveal {
         }
     }
 
+    private static BufferedImage board() {
+        var image = new BufferedImage(360, 225, BufferedImage.TYPE_INT_RGB);
+        var g = image.createGraphics();
+        try {
+            g.setPaint(new RadialGradientPaint(180, 110, 201, new float[]{0, 0.7f, 1},
+                    new Color[]{new Color(0x21554B), new Color(0x0D342F), new Color(0x051C1A)}));
+            g.fillRect(0, 0, 360, 225);
+            var dust = new Color(0x627658);
+            for (int i = 0; i < 82; i++) {
+                g.setColor(i % 3 == 0 ? BRASS : dust);
+                g.fillRect(16 + (173 * i) % 325, 34 + (233 * i) % 157, 1, 1);
+            }
+        } finally {
+            g.dispose();
+        }
+        return image;
+    }
+
     private static void orbit(Graphics2D parent, double seconds, double opening) {
         Graphics2D g = (Graphics2D) parent.create();
         try {
+            g.setComposite(AlphaComposite.SrcOver.derive((float) ease((opening - seconds) / 0.42)));
             g.translate(720, 449);
             double sweep = ease(seconds / (opening * 0.58));
             g.setStroke(new BasicStroke(1.35f));
@@ -172,13 +236,6 @@ final class StudioReveal {
         } finally {
             g.dispose();
         }
-        for (int i = 0; i < 76; i++) {
-            double pulse = 0.5 + 0.5 * Math.sin(i * 4.31 + seconds * 3);
-            parent.setColor(new Color(255, 223, 150, (int) (70 + 158 * pulse)));
-            double x = 61 + (173 * i) % 1300 + 17 * Math.cos(seconds + i);
-            double y = 131 + (233 * i) % 632 + 16 * Math.sin(seconds * 1.6 + 2 * i);
-            star(parent, x, y, (i % 5 == 0 ? 6 : 2.5) * pulse);
-        }
     }
 
     private void deal(StudioCanvas c, int i, int count, double seconds, double arrived,
@@ -190,39 +247,39 @@ final class StudioReveal {
             int columns = i < 5 ? Math.min(5, count) : count - 5;
             double x = (i % 5 - (columns - 1) / 2.0) * 252;
             double y = count <= 5 ? 0 : i < 5 ? -152 : 152;
-            double angle = Math.PI * 2 * i / count + seconds * 0.74;
-            double radius = count == 1 ? 0 : 246 * appear;
-            double pulse = group == 0 ? Math.sin(Math.PI * turn) : 0;
+            double pulse = group == 0 && turn < 1 ? Math.sin(Math.PI * turn) : 0;
             double scale = (0.28 + 0.2 * appear) * (1 - arrived) + arrived * (count <= 4 ? 1.09 : 1.0);
-            g.translate(720 + x * arrived + radius * Math.sin(angle) * (1 - arrived),
-                    449 + y * arrived - radius * Math.cos(angle) * (1 - arrived) - 8 * pulse);
-            g.rotate((1 - arrived) * Math.sin(angle) * 0.34);
+            if (arrived == 1) {
+                g.translate(720 + x, 449 + y - 8 * pulse);
+            } else {
+                double angle = Math.PI * 2 * i / count + seconds * 0.74;
+                double radius = count == 1 ? 0 : 246 * appear * (1 - arrived);
+                g.translate(720 + x * arrived + radius * Math.sin(angle), 449 + y * arrived - radius * Math.cos(angle));
+                g.rotate((1 - arrived) * Math.sin(angle) * 0.34);
+            }
             g.setComposite(AlphaComposite.SrcOver.derive((float) (alpha * appear)));
-            // Only flip the first set. A hundred-card draw would otherwise collapse and
-            // re-illuminate most of the screen ten times in under five seconds.
-            double width = group == 0 ? Math.max(0.035, Math.abs(Math.cos(Math.PI * turn))) : 1;
+            // Keep the paper visible across groups. Only the first group turns edge-on.
+            double width = pulse > 0 ? Math.max(0.035, Math.abs(Math.cos(Math.PI * turn))) : 1;
             g.scale(scale * width, scale);
-            g.setColor(new Color(0x58050E0B, true));
+            g.setColor(SHADOW);
             g.fillRoundRect(-106, -132, 224, 278, 20, 20);
             int index = group * 10 + i;
             if (group > 0 && turn < 1) {
                 // A short final group is re-centred. An old card moved to a new slot looks like
                 // a duplicate draw, so wipe from a neutral back in that layout.
-                if (count == 10) face(c, index - 10);
-                else back(g);
-                if (turn > 0) {
-                    g.clipRect(-112, -139, (int) (224 * turn), 278);
-                    face(c, index);
-                }
+                if (turn > 0.5) face(c, index);
+                else if (count == 10) face(c, index - 10);
+                else g.drawImage(BACK, -112, -139, null);
+                if (turn > 0) fold(g, turn);
             } else if (turn >= 0.5) {
                 float fade = (float) (0.35 + 0.65 * ease((turn - 0.5) * 3));
                 g.setComposite(AlphaComposite.SrcOver.derive(alpha * fade));
                 face(c, index);
             } else {
-                back(g);
+                g.drawImage(BACK, -112, -139, null);
             }
             Material material = badges[index];
-            if (trace > 0 && material == best) frame(g, material, trace);
+            if (trace > 0 && material == best[group]) frame(g, material, trace);
             if (group == 0 && turn > 0.5 && turn < 1) {
                 g.setColor(material == Material.A ? GOLD : material.paper);
                 star(g, 103, -128, 16 * pulse);
@@ -234,11 +291,30 @@ final class StudioReveal {
         }
     }
 
+    private static void fold(Graphics2D g, double turn) {
+        int edge = (int) (448 * (turn > 0.5 ? turn - 0.5 : turn)) - 112;
+        var clip = g.getClip();
+        if (turn > 0.5) g.clipRect(edge, -139, 112 - edge, 278);
+        else g.clipRect(-112, -139, edge + 112, 278);
+        g.setColor(CREAM);
+        g.fillRoundRect(-112, -139, 224, 278, 20, 20);
+        g.setColor(BRASS);
+        g.drawRoundRect(-106, -133, 212, 266, 17, 17);
+        star(g, 0, 0, 18);
+        g.setClip(clip);
+        g.setColor(GOLD);
+        g.drawLine(edge, -130, edge, 130);
+    }
+
+    private static BasicStroke line(float thickness) {
+        return new BasicStroke(thickness, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
+    }
+
     private static void frame(Graphics2D g, Material material, double trace) {
         // Tied cards close their four corners together, then hold the line without pulsing.
         boolean gold = material == Material.A;
         g.setColor(gold ? GOLD : material.paper);
-        g.setStroke(new BasicStroke(gold ? 2.6f : 1.7f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.setStroke(gold ? GOLD_LINE : PLAIN_LINE);
         for (int x = -1; x <= 1; x += 2) {
             for (int y = -1; y <= 1; y += 2) {
                 int dx = (int) Math.round(116 * (1 - trace)) * x;
@@ -248,9 +324,28 @@ final class StudioReveal {
                 if (gold) star(g, 116 * x, 143 * y, 4 + 6 * Math.sin(trace * Math.PI));
             }
         }
+        if (gold && trace < 1) {
+            int x = (int) (trace * 274) - 151;
+            g.clipRect(-100, -129, 200, 66);
+            g.setColor(FOIL);
+            g.fillPolygon(new int[]{x, x + 17, x + 41, x + 24}, new int[]{-63, -63, -129, -129}, 4);
+        }
     }
 
-    private static void back(Graphics2D g) {
+    private static BufferedImage back() {
+        var image = new BufferedImage(224, 278, BufferedImage.TYPE_INT_ARGB_PRE);
+        var g = image.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.translate(112, 139);
+            drawBack(g);
+        } finally {
+            g.dispose();
+        }
+        return image;
+    }
+
+    private static void drawBack(Graphics2D g) {
         g.setPaint(new GradientPaint(-100, -130, new Color(0x286658), 85, 120, INK));
         g.fillRoundRect(-112, -139, 224, 278, 20, 20);
         g.setColor(GOLD);
@@ -340,17 +435,37 @@ final class StudioReveal {
         };
         c.lines(note, -86, 108, 176, 16, 1, ink);
         String title = card.title().strip();
-        // Balance short Chinese titles so a single character is not stranded on the last line.
-        if (title.length() <= 16 && title.chars().allMatch(cp -> Character.isIdeographic(cp))) {
-            int rows = Math.ceilDiv(title.length(), 8);
+        // Balance two or three rows for long titles without taking space from the question.
+        if (title.length() <= 33 && title.chars().allMatch(Character::isIdeographic)) {
+            int size = title.length() <= 18 ? 20 : title.length() <= 30 ? 18 : 16;
+            int rows = Math.ceilDiv(title.length(), 180 / size);
             int perLine = Math.ceilDiv(title.length(), Math.max(1, rows));
-            var metrics = g.getFontMetrics(g.getFont().deriveFont(20f));
+            var metrics = g.getFontMetrics(g.getFont().deriveFont((float) size));
             for (int i = 0; i < rows; i++) {
                 String line = title.substring(i * perLine, Math.min(title.length(), (i + 1) * perLine));
-                c.text(line, -metrics.stringWidth(line) / 2, -17 + 14 * (2 * i - rows + 1), 20, INK);
+                c.text(line, -metrics.stringWidth(line) / 2, -18 + 11 * (2 * i - rows + 1), size, INK);
             }
         } else {
-            c.lines(title, -86, -31, 176, 19, 2, INK);
+            var metrics = g.getFontMetrics(g.getFont().deriveFont(19f));
+            int width = metrics.stringWidth(title);
+            if (width > 348) {
+                c.lines(title, -89, -40, 182, 16, 3, INK);
+            } else {
+                // Keep a Latin word together when a break between words fits both rows.
+                int split = -1, longest = 177;
+                if (width > 176 && !title.contains("\n")) {
+                    for (int at = title.indexOf(' '); at > 0; at = title.indexOf(' ', at + 1)) {
+                        int extent = Math.max(metrics.stringWidth(title.substring(0, at)),
+                                metrics.stringWidth(title.substring(at + 1)));
+                        if (extent < longest) {
+                            split = at;
+                            longest = extent;
+                        }
+                    }
+                }
+                if (split > 0) title = title.substring(0, split) + "\n" + title.substring(split + 1);
+                c.lines(title, -89, -31, 182, 19, 2, INK);
+            }
         }
     }
 

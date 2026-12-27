@@ -462,9 +462,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         soundtrack();
         if (reveal != null) {
             long now = System.nanoTime();
-            if (!reveal.active(now)) reveal = null;
-            else if (reveal.firstGolden(now)) music.cue("gold");
-            revision++;
+            if (!reveal.active(now)) {
+                reveal = null;
+                revision++;
+            } else {
+                if (reveal.firstGolden(now)) music.cue("gold");
+                if (reveal.redraw(now)) revision++;
+            }
         }
         ResearchAgent agent = running;
         boolean active = agent != null && agent.running();
