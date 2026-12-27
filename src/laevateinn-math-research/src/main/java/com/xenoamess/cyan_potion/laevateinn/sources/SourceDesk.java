@@ -46,13 +46,19 @@ public final class SourceDesk {
     private static final List<String> KEYS = List.of("操作", "编号", "题名", "来源", "版本", "用途", "页码", "PDF", "确认码", "关键词");
     private static final Pattern PAGES = Pattern.compile("([1-9][0-9]{0,2})(?:-([1-9][0-9]{0,2}))?");
     private static final Pattern DOI = Pattern.compile("(?i)(?:doi:\\s*|https?://(?:dx\\.)?doi\\.org/)?(10\\.\\d{4,9}/\\S+)");
+    private static final Pattern REFERENCE = Pattern.compile("^\\[[1-9][0-9]{0,3}]\\h+(.+)\\h+(https://\\S+)$");
     private static final int LIMIT = 1024 * 1024;
     private static final int PDF_LIMIT = 32 * 1024 * 1024;
 
     private SourceDesk() { }
 
     private record Source(String title, String origin, String version, String purpose, String pages, String path,
-                          int count, String sha256, String identity) { }
+                          int count, String sha256, String identity) {
+        boolean sameDocument(Source other) {
+            return version.equals(other.version) && path.equals(other.path)
+                    && identity.equals(other.identity) && sha256.equals(other.sha256);
+        }
+    }
     private record Archive(String scope, String checksum, Map<String, Source> items) { }
 
     /** Check only previously registered files for this saved edition. No path or free text leaves the profile. */
@@ -60,7 +66,8 @@ public final class SourceDesk {
             throws IOException {
         Path file = index(notebook, paperId, edition, profile);
         var sources = read(file);
-        if (sources.isEmpty()) return "第 " + edition + " 版还没有资料。请在本机登记一份前作 PDF 和页码。";
+        if (sources.isEmpty()) return "第 " + edition + " 版还没有资料。请在本机登记一份前作 PDF 和页码。"
+                + (edition > 1 ? "\n若书目与上版相同，可在「登记资料」中选择「沿用」，按编号逐份确认。" : "");
         StringBuilder text = new StringBuilder("资料档案 · 第 ").append(edition).append(" 版\n");
         for (var item : sources.entrySet()) {
             Source source = item.getValue();
@@ -192,8 +199,7 @@ public final class SourceDesk {
         for (Source source : entries.values()) {
             if (!key.equals(originKey(source.origin))) continue;
             // Separate registrations can authorize non-contiguous pages of the same file.
-            if (selected != null && (!selected.version.equals(source.version) || !selected.path.equals(source.path)
-                    || !selected.identity.equals(source.identity) || !selected.sha256.equals(source.sha256))) {
+            if (selected != null && !selected.sameDocument(source)) {
                 return new Lookup(Availability.AMBIGUOUS);
             }
             selected = source;
@@ -273,6 +279,25 @@ public final class SourceDesk {
         items.forEach((id, item) -> form.append("\n# ").append(id).append(" · ").append(item.title)
                 .append(" · ").append(item.origin).append(" · ").append(item.version).append(" · ").append(item.purpose)
                 .append(" · 第 ").append(item.pages).append(" 页\n# SHA-256 ").append(item.sha256).append('\n'));
+        if (edition > 1) {
+            // Opening the native editor reads the previous registry, never the PDFs it points to.
+            try {
+                var previous = read(index(notebook, paperId, edition - 1, profile));
+                if (previous.keySet().stream().anyMatch(id -> !items.containsKey(id))) {
+                    form.append("\n# 上版登记（第 ").append(edition - 1).append(" 版）。下列资料尚未沿用。\n")
+                            .append("# 两版书目相同且原件未变时，填「操作=沿用」和一个上版编号，其余留空。\n")
+                            .append("# 核对页码、版本和原件摘要，再按提示填确认码。仅授权本机查原页，不沿用核验结论。\n");
+                    previous.forEach((id, item) -> {
+                        if (!items.containsKey(id)) form.append("# ").append(id).append(" · ").append(item.title)
+                                .append(" · ").append(item.origin).append(" · ").append(item.version)
+                                .append(" · 第 ").append(item.pages).append(" 页 · SHA-256 ")
+                                .append(item.sha256).append('\n');
+                    });
+                }
+            } catch (IOException unavailable) {
+                form.append("\n# 上版登记无法核对，请直接登记本版资料。\n");
+            }
+        }
         return form.toString();
     }
 
@@ -285,6 +310,9 @@ public final class SourceDesk {
         var items = read(file);
         if (fields.get("操作").equals("查找") || fields.get("操作").equals("定位")) {
             return lookup(items, fields);
+        }
+        if (fields.get("操作").equals("沿用")) {
+            return reuse(notebook, paperId, edition, profile, file, items, fields);
         }
         Source old = items.get(id);
         boolean remove = "移除".equals(fields.get("操作"));
@@ -325,6 +353,77 @@ public final class SourceDesk {
         return remove ? "已移除 " + id + " 的登记。没有删除或读取 PDF。"
                 : "已登记 " + id + " · " + reason + "\n第 " + next.pages + " 页，共 " + next.count
                 + " 页\nSHA-256 " + next.sha256 + "\n原件留在本机。" + related(items, id, next);
+    }
+
+    // The old permission is scoped to one edition. Copy only a player-selected pointer, never a verdict.
+    private static String reuse(Notebook notebook, String paperId, int edition, Path profile, Path file,
+                                Map<String, Source> items, Map<String, String> fields) throws IOException {
+        checkCancelled();
+        if (!List.of("操作", "编号", "确认码").containsAll(fields.keySet())) {
+            return "沿用只填上版编号和确认码。要更换文件或页码，请在本版另行登记。";
+        }
+        String id = fields.get("编号");
+        if (edition < 2) return "本篇没有上一版，请直接登记资料。";
+        if (items.containsKey(id)) return "本版已登记这个编号，未覆盖现有资料。";
+        Path previous = index(notebook, paperId, edition - 1, profile);
+        Source source = read(previous).get(id);
+        if (source == null) return "上版没有这个编号，未沿用资料。";
+        String key = originKey(source.origin);
+        String oldRow = key == null ? "" : referenceRow(notebook, paperId, edition - 1, key);
+        if (oldRow.isEmpty() || !oldRow.equals(referenceRow(notebook, paperId, edition, key))) {
+            return "两版没有唯一且相同的书目与公开来源。请核对本版参考文献并重新登记。";
+        }
+        if (items.values().stream().anyMatch(other -> key.equals(originKey(other.origin)) && !source.sameDocument(other))) {
+            return "本版同一来源已经登记了不同的文件或版本，请先核对资料档案。";
+        }
+        try {
+            if (verifiedBytes(source) == null) return "上版原件或内容已变，请核对本版原件和页码后重新登记。";
+        } catch (IOException | SecurityException unavailable) {
+            checkCancelled();
+            return "上版原件无法核对，请检查读取权限并在本版重新登记。";
+        }
+        checkCancelled();
+        String token = hash(JSON.writeValueAsBytes(List.of("reuse", previous.toString(), file.toString(),
+                id, source, items))).substring(0, 12);
+        if (!token.equals(fields.get("确认码"))) {
+            return "尚未沿用。请核对 " + id + " 从第 " + (edition - 1) + " 版到第 " + edition + " 版的登记。"
+                    + "\n原件第 " + source.pages + " 页，共 " + source.count + " 页。SHA-256 " + source.sha256
+                    + "\n仅限本机核对原页，仍须重新核验引用。确认时再填「操作=沿用」和相同编号，另填\n确认码=" + token;
+        }
+        if (!file.equals(latest(notebook, paperId, edition, profile))
+                || !previous.equals(index(notebook, paperId, edition - 1, profile))
+                || !source.equals(read(previous).get(id))) {
+            return "稿件或上版资料已经变化，未沿用。请重新打开并核对。";
+        }
+        var changed = new TreeMap<>(items);
+        changed.put(id, source);
+        checkCancelled();
+        write(file, items, changed);
+        return "第 " + edition + " 版已沿用 " + id + " 的登记。仅授权在本机核对原件第 " + source.pages
+                + " 页。没有复制或发送 PDF，引用仍须重新核验。";
+    }
+
+    // The same public link may lead to another revision. Match the bibliographic description too,
+    // allowing a renumbered entry but never substituting a mention in the body for a reference.
+    private static String referenceRow(Notebook notebook, String paperId, int edition, String key) throws IOException {
+        var draft = notebook.draft(paperId, edition);
+        if (draft.isEmpty()) return "";
+        boolean references = false;
+        String description = "";
+        for (String line : draft.get().body().split("\\R")) {
+            String text = line.strip();
+            if (text.equalsIgnoreCase("# References")) {
+                if (references) return "";
+                references = true;
+            } else if (references && !text.isEmpty()) {
+                var match = REFERENCE.matcher(text);
+                if (!match.matches()) return "";
+                if (!key.equals(originKey(match.group(2)))) continue;
+                if (!description.isEmpty()) return "";
+                description = SourcePages.normalize(match.group(1));
+            }
+        }
+        return description;
     }
 
     private static String related(Map<String, Source> items, String id, Source next) {
@@ -409,8 +508,8 @@ public final class SourceDesk {
             }
         }
         fields.values().removeIf(String::isEmpty);
-        if (!List.of("登记", "移除", "查找", "定位").contains(fields.getOrDefault("操作", ""))) {
-            throw new IOException("操作请填登记、移除、查找或定位。");
+        if (!List.of("登记", "移除", "查找", "定位", "沿用").contains(fields.getOrDefault("操作", ""))) {
+            throw new IOException("操作请填登记、移除、查找、定位或沿用。");
         }
         boolean query = fields.get("操作").equals("查找") || fields.get("操作").equals("定位");
         if (!query && fields.containsKey("关键词")) throw new IOException("仅查找和定位时填写关键词。");
