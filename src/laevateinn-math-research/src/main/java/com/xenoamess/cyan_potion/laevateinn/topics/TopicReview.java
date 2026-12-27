@@ -6,6 +6,8 @@ import com.xenoamess.cyan_potion.laevateinn.toolcheck.ResearchTools;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.IDN;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -42,7 +44,11 @@ final class TopicReview {
             "^\\| (T\\d+) \\| [^|]* \\| (\\d+|—) \\| ([ABCDX]|待补) \\| (\\d+ [ABCDX]|—) \\| .*", Pattern.DOTALL);
     private static final List<String> DIMENSIONS = List.of(
             "问题动机", "新增内容", "数学后果", "适用范围", "文献排查", "先导证据", "证明路线", "形式化可行性");
-    private static final Pattern SOURCE = Pattern.compile("https?://[^/\\s]+/\\S+", Pattern.CASE_INSENSITIVE);
+    // Keep the authority within one citation, even next to punctuation in Chinese prose.
+    private static final Pattern SOURCE = Pattern.compile(
+            "https?://(\\[[^\\]\\s/]+\\]|[\\p{L}\\p{N}\\p{M}.-]+)((?::[0-9]+)?/[^\\s<>\"\\]),;|，。；、（）《》“”]+)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS);
+    private static final Pattern LOCATOR = Pattern.compile("[\\p{L}\\p{N}\\p{S}]");
     private final Path folder;
     private final Path interpreter;
 
@@ -175,7 +181,28 @@ final class TopicReview {
     }
 
     static boolean hasSource(Row row) {
-        return SOURCE.matcher(row.source()).find() || SOURCE.matcher(row.evidence()).find();
+        return hasSource(row.source()) || hasSource(row.evidence());
+    }
+
+    private static boolean hasSource(String text) {
+        var links = SOURCE.matcher(text);
+        while (links.find()) {
+            try {
+                // IDN and URI validate locally without resolving a host or following a link.
+                String host = links.group(1);
+                if (!host.startsWith("[")) host = IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES);
+                URI url = URI.create("//" + host + links.group(2));
+                if (url.getHost() == null || url.getPort() == 0 || url.getPort() > 65535) continue;
+                if (locator(url.getPath()) || locator(url.getQuery()) || locator(url.getFragment())) return true;
+            } catch (IllegalArgumentException malformed) {
+                // A later reference in the same field can still locate the paper.
+            }
+        }
+        return false;
+    }
+
+    private static boolean locator(String part) {
+        return part != null && !part.equals("/待填") && LOCATOR.matcher(part).find();
     }
 
     private static String optional(JsonNode item, String field) {
