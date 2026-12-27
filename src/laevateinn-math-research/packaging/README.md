@@ -5,13 +5,13 @@
 在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
 
 ```powershell
-$env:TEMP = $env:TMP = $env:TMPDIR = 'F:\cp-audit-tmp\laevateinn-package'
+$env:TEMP = $env:TMP = $env:TMPDIR = 'F:\cyan_potion\tmp\laevateinn-package'
 [void][IO.Directory]::CreateDirectory($env:TEMP)
 $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
-.\scripts\package-laevateinn.ps1 -Platform windows -OutputDir 'F:\releases\Laevateinn-windows-x64'
+.\scripts\package-laevateinn.ps1 -Platform windows -OutputDir 'F:\cyan_potion\releases\Laevateinn-windows-x64'
 ```
 
-输出位置必须是 F 盘上的新目录。脚本在同一卷创建临时目录，校验完成后才将成品放到指定位置。遇到缺件或已有目录会停止，保留原有文件。请使用干净可信的安装介质与构建输入。
+输出位置须为 F 盘仓库内或 `F:\cyan_potion\` 下的新目录。脚本在同一卷创建临时目录，校验完成后才将成品放到指定位置。遇到缺件或已有目录会停止，保留原有文件。请使用干净可信的安装介质与构建输入。
 
 | 参数 | 选择的输入 |
 | --- | --- |
@@ -23,7 +23,7 @@ $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
 ## Linux 发行目录
 
 ```powershell
-.\scripts\package-laevateinn.ps1 -Platform linux -JreDir 'F:\runtimes\temurin-25-linux-x64' -OutputDir 'F:\releases\Laevateinn-linux-x64'
+.\scripts\package-laevateinn.ps1 -Platform linux -JreDir 'F:\cyan_potion\runtimes\temurin-25-linux-x64' -OutputDir 'F:\cyan_potion\releases\Laevateinn-linux-x64'
 ```
 
 提前在本地 Maven 仓库的相同版本目录准备 `natives-linux` 分类的 LWJGL jar。脚本按目标平台选择原生库，缺少对应文件时停止。复制运行时请保留其目录结构、模块许可及版权声明。Windows 文件系统可能无法保留 Linux 可执行权限，传输后按发行目录内 `README.txt` 恢复权限，在发行目录执行 `bash Laevateinn.sh`。**未在 Linux 测试验收。**
@@ -33,11 +33,11 @@ $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
 ```powershell
 $packaging = '.\src\laevateinn-math-research\packaging'
 py -3 -I -B -X utf8 "$packaging\test_package.py" -v
-node "$packaging\verify-windows.mjs" 'F:\releases\Laevateinn-windows-x64'
-node "$packaging\verify-windows.mjs" 'F:\releases\Laevateinn-windows-x64' --headless
+node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows-x64'
+node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows-x64' --headless
 ```
 
-验证脚本使用 Node.js 和仓库的引擎 MCP 客户端。每种模式用同一份隔离档案启动两次。第二次通过 F3 进入书架，再从原题卡打开论文。核对版数、步骤和权限，确保未新增论文或自动发起委托。在 F 盘临时目录内按 `SHA256SUMS` 校验并另存一份启动文件，只运行该副本。它从其他工作目录启动 `Laevateinn.cmd`，使用含中文、空格和 `æ` 的独立安装路径与测试档案，离线手录一道题并保存第一版，打开本步规范，检查事件、截图与存档。查看 `rules.png` 中规则包的就绪提示。加 `--headless` 时使用英文安装目录，验证无窗口启动路径。
+验证时请沿用首段命令设置的 F 盘临时目录和 JVM 参数。验证脚本使用 Node.js 和仓库的引擎 MCP 客户端。每种模式用同一份隔离档案启动两次。第二次通过 F3 进入书架，再从原题卡打开论文。核对版数、步骤和权限，确保未新增论文或自动发起委托。在 F 盘临时目录内按 `SHA256SUMS` 校验并另存一份启动文件，只运行该副本。它从其他工作目录启动 `Laevateinn.cmd`，使用含中文、空格和 `æ` 的独立安装路径与测试档案，离线手录一道题并保存第一版，打开本步规范，检查事件、截图与存档。查看 `rules.png` 中规则包的就绪提示。加 `--headless` 时使用英文安装目录，验证无窗口启动路径。
 
 ## 交付前核对
 

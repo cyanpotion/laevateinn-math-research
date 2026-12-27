@@ -54,14 +54,23 @@ function Get-LaevateinnJvmDirectory([string]$Directory) {
     } catch {
         # A volume may lack 8.3 names, or scripting support may be unavailable.
     }
-    $fallback = Join-Path 'F:\cp-audit-tmp' ('laevateinn-jvm-' + [Guid]::NewGuid().ToString('N'))
+    $fallback = Join-Path 'F:\cyan_potion\tmp' ('laevateinn-jvm-' + [Guid]::NewGuid().ToString('N'))
     Write-Warning "系统代码页无法表示启动目录，Java 缓存改用独立目录 $fallback"
     return $fallback
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $moduleRoot = Join-Path $repoRoot 'src/laevateinn-math-research'
-$javaTmp = Join-Path $moduleRoot 'target/tmp'
+function Test-LaevateinnOutputDirectory([string]$Directory) {
+    if ($Directory -notmatch '^F:[\\/]') { return $false }
+    $full = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
+    return $full.StartsWith('F:\cyan_potion\', [StringComparison]::OrdinalIgnoreCase) -or
+        $full.StartsWith("$repoRoot\", [StringComparison]::OrdinalIgnoreCase)
+}
+
+$javaTmp = if (Test-LaevateinnOutputDirectory $env:TEMP) {
+    [IO.Path]::GetFullPath($env:TEMP)
+} else { 'F:\cyan_potion\tmp\laevateinn-run' }
 . (Join-Path $PSScriptRoot 'runtime-classpath.ps1')
 $java = Get-RuntimeJavaCommand
 if (-not (Get-Command -Name $java -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -75,7 +84,9 @@ if ($Session) {
     # Give each automation run its own installation, player data and JVM caches.
     $Session = $paths.GetUnresolvedProviderPathFromPSPath($Session)
     $runDir = [IO.Path]::GetDirectoryName($Session)
-    if ($runDir -notmatch '^F:\\.+') { throw '-Session requires a dedicated run directory on F:.' }
+    if (-not (Test-LaevateinnOutputDirectory $runDir)) {
+        throw '-Session requires a dedicated directory under F:\cyan_potion or the F: workspace.'
+    }
     $HomeDir = if ($HomeDir) { $HomeDir.TrimEnd('\') } else { Join-Path $runDir 'game' }
     $ProfileDir = if ($ProfileDir) { $ProfileDir.TrimEnd('\') } else { Join-Path $runDir 'profile' }
     foreach ($directory in $HomeDir, $ProfileDir) {

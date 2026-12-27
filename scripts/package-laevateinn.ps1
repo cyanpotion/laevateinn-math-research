@@ -13,11 +13,22 @@ $root = Split-Path -Parent $PSScriptRoot
 $module = Join-Path $root 'src/laevateinn-math-research'
 $paths = $ExecutionContext.SessionState.Path
 $destination = $paths.GetUnresolvedProviderPathFromPSPath($OutputDir)
-if ($destination -notmatch '^F:\\.+') { throw 'Choose a new release directory on F:.' }
+function Test-LaevateinnOutputDirectory([string]$Directory) {
+    if ($Directory -notmatch '^F:[\\/]') { return $false }
+    $full = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
+    return $full.StartsWith('F:\cyan_potion\', [StringComparison]::OrdinalIgnoreCase) -or
+        $full.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)
+}
+
+if (-not (Test-LaevateinnOutputDirectory $destination)) {
+    throw 'Choose a new release directory under F:\cyan_potion or the F: workspace.'
+}
 
 $previous = $env:TEMP, $env:TMP, $env:TMPDIR, $env:JAVA_TOOL_OPTIONS
 try {
-    $tempDir = if ($env:TEMP -match '^F:\\.+') { $env:TEMP } else { 'F:\cp-audit-tmp\laevateinn-package' }
+    $tempDir = if (Test-LaevateinnOutputDirectory $env:TEMP) {
+        [IO.Path]::GetFullPath($env:TEMP)
+    } else { 'F:\cyan_potion\tmp\laevateinn-package' }
     $env:TEMP = $env:TMP = $env:TMPDIR = [IO.Directory]::CreateDirectory($tempDir).FullName
     $env:JAVA_TOOL_OPTIONS = ('"-Djava.io.tmpdir=' + $env:TEMP + '"')
 

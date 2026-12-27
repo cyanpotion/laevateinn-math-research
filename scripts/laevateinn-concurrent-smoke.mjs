@@ -309,8 +309,10 @@ async function sharedCollection(directory) {
 
 if (isMainThread) {
   const { values } = parseArgs({ options: { 'artifacts-dir': { type: 'string' } } });
-  const target = resolve(values['artifacts-dir'] ?? 'F:/cp-audit-tmp');
-  assert.match(target, /^F:\\/i, 'Use a Windows artifacts directory on F:');
+  const target = resolve(values['artifacts-dir'] ?? 'F:/cyan_potion/tmp/laevateinn-concurrent-smoke');
+  const inWorkspace = target.toLowerCase().startsWith(root.toLowerCase() + '\\');
+  assert.ok(/^F:\\/i.test(target) && (inWorkspace || /^F:\\cyan_potion\\.+/i.test(target)),
+    'Use an artifacts directory under F:\\cyan_potion or the F: workspace.');
   await mkdir(target, { recursive: true });
   const artifacts = await mkdtemp(resolve(target, 'laevateinn-concurrent-'));
   console.log('Artifacts ' + artifacts);

@@ -12,8 +12,10 @@ const { values: { headless = false, 'artifacts-dir': output } } = parseArgs({
   options: { headless: { type: 'boolean' }, 'artifacts-dir': { type: 'string' } },
 });
 const runtime = headless ? 'headless' : 'native';
-const target = resolve(output ?? 'F:/cp-audit-tmp');
-assert.match(target, /^F:\\/i, 'Use a Windows artifacts directory on F:');
+const target = resolve(output ?? 'F:/cyan_potion/tmp/laevateinn-smoke');
+const inWorkspace = target.toLowerCase().startsWith(root.toLowerCase() + '\\');
+assert.ok(/^F:\\/i.test(target) && (inWorkspace || /^F:\\cyan_potion\\.+/i.test(target)),
+  'Use an artifacts directory under F:\\cyan_potion or the F: workspace.');
 const moduleName = 'laevateinn-math-research';
 const classPath = runtimeClassPath(moduleName, 'engine-mcp', 'base');
 await mkdir(target, { recursive: true });
