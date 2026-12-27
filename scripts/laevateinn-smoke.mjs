@@ -201,6 +201,7 @@ async function exercise(client, state, tag) {
   assert.equal(state.shortcuts.F2, 'pool');
   assert.equal(state.shortcuts['ALT+2'], 'pool');
   await key('F2', { screen: 'POOL' });
+  await click('reveal_replay', { screen: 'POOL', cards: 0, revealing: false });
   await key('F1', { screen: 'ROOM' });
   await click('more', { screen: 'MORE' });
   await click('resources', { screen: 'RESOURCES' });

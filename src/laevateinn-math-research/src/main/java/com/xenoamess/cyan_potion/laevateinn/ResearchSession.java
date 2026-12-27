@@ -529,6 +529,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         render();
         var result = JSON.createObjectNode().put("runtime", nativeMode ? "native" : "headless")
                 .put("screen", screen.name()).put("revision", revision).put("trash", trash)
+                .put("revealing", reveal != null)
                 .put("cards", cards.size()).put("papers", papers.size()).put("selected", selected)
                 .put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
@@ -747,6 +748,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "rest" -> message = rest.toggle();
             case "last_page" -> lastPage();
             case "reveal_skip" -> skipReveal();
+            case "reveal_replay" -> {
+                var recent = notebook.topics().latestReveal();
+                if (recent.isEmpty()) {
+                    message = "还没有联网抽取并收录的题卡。手录题目仍在思维池。";
+                } else {
+                    var batch = recent.get();
+                    playReveal(batch);
+                    message = "已重播最近收录的 " + batch.cards().size() + " 张历史题卡。未联网或更改思维池。";
+                }
+            }
             case "card_detail" -> { detailPage = 0; navigate(Screen.CARD); }
             case "card_close" -> navigate(Screen.POOL);
             case "card_next", "diff_next" -> detailPage++;
@@ -1462,6 +1473,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
     }
 
+    private void playReveal(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
+        reveal = new StudioReveal(batch, System.nanoTime());
+        music.cue("draw");
+    }
+
     void showBatch(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
         // A search can finish while the player is reading a different card or the trash.
         if (screen == Screen.POOL && !trash) {
@@ -1473,8 +1489,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             if (!batch.cards().isEmpty()) {
                 selected = 0;
-                reveal = new StudioReveal(batch, System.nanoTime());
-                music.cue("draw");
+                playReveal(batch);
             }
         }
         message = "收录 " + batch.cards().size() + " 张，缺额 " + batch.deficit() + " 张。";

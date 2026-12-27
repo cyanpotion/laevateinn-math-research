@@ -26,8 +26,10 @@ final class StudioPool {
 
     static void paint(StudioCanvas c, ResearchSession s) {
         c.title("思维池", 87, 170, 36, INK);
-        c.text(s.trash ? "垃圾桶" : "选题簿", 213, 167, 18, GOLD);
-        if (!s.trash) {
+        if (s.trash) c.text("垃圾桶", 213, 167, 18, GOLD);
+        else {
+            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 238, 136, 144, 44, false, false);
+            else c.text("选题簿", 213, 167, 18, GOLD);
             c.button("weights", "领域配比", 393, 136, 144, 44, false, true);
             c.button("add", "手录琉璃卡", 548, 136, 152, 44, true, true);
         }

@@ -78,7 +78,7 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 | 命令 | 作用 |
 | --- | --- |
 | `ui_click`、`ui_key` | 输入 1440 × 900 逻辑坐标或快捷键。`state.shortcuts` 给出当前导航绑定，例如 `F2` 对应 `pool`。键位编辑只接受桌面输入 |
-| `press` | 操作当前 `state.controls` 里的非本机专用控件 |
+| `press` | 操作当前 `state.controls` 里的非本机专用控件。`reveal_replay` 仅读取上次历史揭牌，`state.revealing` 为真时可用 `reveal_skip` 跳过 |
 | `add_topic` | 在思维池增加 `title`、`question` |
 | `save_draft` | 在可写的最新笔记上保存 `title` 和 `body`，生成纯文本 PDF 预览。不运行 TeX，不能编译或替换正式稿 |
 | `instruct` | 保存一条本篇 `text` 指令 |
