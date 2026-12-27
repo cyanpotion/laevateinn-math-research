@@ -59,6 +59,7 @@ final class StudioConsentTest {
         var dialog = preview(new StudioConsent(profile), PAPER);
         assertEquals(PAYLOAD, dialog.text());
         assertTrue(dialog.title().contains(A.alias()));
+        assertTrue(dialog.title().contains("可能消耗 ChatGPT 方案用量"));
         assertFalse(dialog.title().contains("example.test"));
         assertFalse(Files.exists(index()));
         dialog.action().accept("edited");
@@ -139,15 +140,62 @@ final class StudioConsentTest {
         }
     }
 
+    @Test void sameLabelAndVerificationTimeCannotTransferASingleApprovalToANewLogin() throws Exception {
+        var consent = new StudioConsent(profile);
+        var verified = Optional.of(java.time.Instant.EPOCH);
+        var replacement = account(A.id(), A.alias());
+        for (String scope : List.of("topics", PAPER)) {
+            var first = new Profile(A.id(), A.alias(), A.identity(), verified, true, false);
+            active = first;
+            Prompt pending = preview(consent, scope);
+            active = new Profile(A.id(), A.alias(), replacement.identity(), verified, true, false);
+            assertEquals(first, active);
+            assertNotSame(first.identity().orElseThrow(), active.identity().orElseThrow());
+            pending.confirm();
+            assertTrue(sent.isEmpty());
+            assertFalse(Files.exists(index()));
+            assertTrue(status.contains("重新预览"));
+        }
+    }
+
+    @Test void reauthenticationAtSwitchHandoffRestoresTheOriginalPaperOwner() throws Exception {
+        checkInvalidatedSwitch(account(B.id(), B.alias()));
+    }
+
+    @Test void aNewPreviewDuringTheBindingWriteCancelsTheEarlierHandoff() throws Exception {
+        var consent = new StudioConsent(profile);
+        consent.request(() -> {
+            if (Files.exists(index())) {
+                try {
+                    preview(consent, "topics");
+                } catch (IOException error) {
+                    throw new AssertionError(error);
+                }
+            }
+            return List.of(A);
+        }, (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)), message -> status = message,
+                PAPER, "检查本次资料", PAYLOAD, sent::add);
+        dialogs.getLast().confirm();
+        assertEquals(2, dialogs.size());
+        assertTrue(sent.isEmpty());
+        assertFalse(Files.exists(index()));
+        dialogs.getLast().confirm();
+        assertEquals(List.of(PAYLOAD), sent);
+        assertFalse(Files.readString(index()).contains(PAPER));
+    }
+
     @Test void revokedPlanAtHandoffDoesNotReplaceTheEarlierBinding() throws Exception {
+        checkInvalidatedSwitch(new Profile(B.id(), B.alias(), Optional.of(new Account("same@example.test", false)),
+                Optional.empty(), true, false));
+    }
+
+    private void checkInvalidatedSwitch(Profile replacement) throws Exception {
         var consent = new StudioConsent(profile);
         preview(consent, PAPER).confirm();
         String original = Files.readString(index());
-        var revoked = new Profile(B.id(), B.alias(), Optional.of(new Account("same@example.test", false)),
-                Optional.empty(), true, false);
         consent.request(() -> {
             try {
-                return List.of(Files.readString(index()).equals(original) ? B : revoked);
+                return List.of(Files.readString(index()).equals(original) ? B : replacement);
             } catch (IOException error) {
                 throw new AssertionError(error);
             }
@@ -204,6 +252,7 @@ final class StudioConsentTest {
         dialogs.getLast().action().accept("edited draft");
         Prompt confirmation = dialogs.getLast();
         assertTrue(confirmation.text().contains(scope), confirmation.text());
+        assertTrue(confirmation.text().contains("可能消耗 ChatGPT 方案用量"));
         assertFalse(confirmation.text().contains(PAYLOAD) || confirmation.text().contains("edited draft"));
         confirmation.confirm();
         assertEquals(List.of(PAYLOAD, "edited draft"), sent);

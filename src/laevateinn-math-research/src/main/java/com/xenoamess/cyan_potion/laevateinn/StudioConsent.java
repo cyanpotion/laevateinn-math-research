@@ -139,18 +139,20 @@ final class StudioConsent {
         UUID owner = selected.id();
         String alias = selected.alias();
         String previous = read().path(scope).textValue();
-        dialog.show("仅本次 · 账号「" + alias + "」 · " + dialogTitle, payload, approved -> {
+        String description = dialogTitle + " · 可能消耗 ChatGPT 方案用量";
+        dialog.show("仅本次 · 账号「" + alias + "」 · " + description, payload, approved -> {
             long confirmation = preview + 1;
             if (!ticket.compareAndSet(preview, confirmation)) return;
-            if (!unchanged(accounts, selected, status)) return;
+            if (!sameLogin(accounts, selected, status)) return;
             boolean topics = scope.equals("topics");
             if (approved.isBlank() || topics && !payload.equals(approved)) {
                 status.accept("内容为空或选题清单已改动，请重新预览。未发送。");
                 return;
             }
             ResearchSession.Edit submit = value -> {
-                if (ticket.compareAndSet(confirmation, confirmation + 1)) {
-                    submit(scope, previous, selected, accounts, status, value, onApproved);
+                long handoff = confirmation + 1;
+                if (ticket.compareAndSet(confirmation, handoff)) {
+                    submit(handoff, scope, previous, selected, accounts, status, value, onApproved);
                 }
             };
             if (previous == null || previous.equals(owner.toString())) {
@@ -160,8 +162,8 @@ final class StudioConsent {
             String range = topics ? "选题记录" : "这篇论文";
             String notice = range + "当前关联其他账号。\n\n确认后改用「" + alias
                     + "」发送刚核对的内容。仅本次有效。"
-                    + "\n\n上一步的发送说明\n" + dialogTitle
-                    + "\n\n本机只记住此范围关联的注册编号。以后发送仍须逐次确认。"
+                    + "\n\n上一步的发送说明\n" + description
+                    + "\n\n本机只记住此范围关联的注册编号。下次发起任务仍须确认。"
                     + "\n取消或修改本页说明将保留原关联，不发送本次资料。";
             dialog.show("确认改用新账号发送", notice, answer -> {
                 if (notice.equals(answer)) {
@@ -182,13 +184,6 @@ final class StudioConsent {
             active = profile;
         }
         return active;
-    }
-
-    private static boolean unchanged(Supplier<List<Profile>> accounts, Profile expected, Consumer<String> status) {
-        // Re-login can reuse a registration UUID. Compare the live snapshot without recording it.
-        if (expected.equals(current(accounts))) return true;
-        status.accept("当前账号或授权状态已变化，请重新预览。未发送。");
-        return false;
     }
 
     private ObjectNode read() throws IOException {
@@ -226,23 +221,26 @@ final class StudioConsent {
         }
     }
 
-    private void submit(String scope, String expected, Profile selected, Supplier<List<Profile>> accounts,
+    private void submit(long handoff, String scope, String expected, Profile selected, Supplier<List<Profile>> accounts,
                         Consumer<String> status, String approved, ResearchSession.Edit onApproved) throws IOException {
         withIndex(index -> {
+            if (ticket.get() != handoff) return;
             if (!Objects.equals(index.path(scope).textValue(), expected)) {
                 status.accept("此范围的账号关联已变化，请重新预览。未发送。");
                 return;
             }
-            if (!unchanged(accounts, selected, status)) return;
+            if (!sameLogin(accounts, selected, status) || ticket.get() != handoff) return;
             String owner = selected.id().toString();
             if (!owner.equals(expected)) {
                 save(index.deepCopy().put(scope, owner));
-                // The grant may have been revoked while persisting. Restore the prior
-                // association while we still own the writer lock, before any handoff.
-                if (!unchanged(accounts, selected, status)) {
-                    restore(index);
-                    return;
+                // A re-login or a newer preview can supersede the approval during the write.
+                boolean accepted = false;
+                try {
+                    accepted = sameLogin(accounts, selected, status) && ticket.get() == handoff;
+                } finally {
+                    if (!accepted) restore(index);
                 }
+                if (!accepted) return;
             }
             // Serialize the local handoff with the binding, not the asynchronous network request.
             onApproved.accept(approved);
