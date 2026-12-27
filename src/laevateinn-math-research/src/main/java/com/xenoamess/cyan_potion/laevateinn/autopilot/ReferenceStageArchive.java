@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -15,6 +16,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Receipt;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 
@@ -47,7 +49,48 @@ final class ReferenceStageArchive {
         var record = JSON.createObjectNode().put("session", value.requestId()).put("searched", value.searched())
                 .put("started", value.started().toString()).put("submitted", value.submitted().toString())
                 .put("blindReadOnly", value.blindReadOnly()).put("meaning", value.meaning().name());
+        if ("audit".equals(value.data().path("mode").textValue())) {
+            compareCorrections(value, record.putObject("correctionSearch"));
+        }
         return record.set("data", value.data().deepCopy());
+    }
+
+    /** Advisory only. Compare one reader's own search metadata, without retaining unrelated URLs. */
+    private static void compareCorrections(Answer answer, ObjectNode report) {
+        var pages = new HashSet<String>();
+        for (String url : answer.searchSources()) ResponsesClient.publicPage(url).ifPresent(pages::add);
+        report.put("sourceCount", pages.size()).put("note", "仅对照本次检索列出的页面，忽略查询参数与片段。"
+                + "网址相同不能证明已读原文、书目属实或没有勘误。未匹配不等于未检索，须回到原文核对。");
+        var checks = report.putArray("checks");
+        int listed = 0;
+        int budget = 16_384;
+        var rows = answer.data().path("rows");
+        if (rows.isArray()) for (var row : rows) {
+            String id = row.path("id").asText("");
+            if (!id.matches("R[1-9][0-9]{0,3}")) continue;
+            if (checks.size() == 1000) {
+                report.put("incomplete", true);
+                break;
+            }
+            var detail = checks.addObject().put("id", id);
+            var page = ResponsesClient.publicPage(row.path("corrections").textValue());
+            if (page.isEmpty()) {
+                detail.put("status", "待核 · 勘误网址不可比对");
+                continue;
+            }
+            String url = page.orElseThrow();
+            if (url.length() <= budget) {
+                detail.put("page", url);
+                budget -= url.length();
+            }
+            if (pages.contains(url)) {
+                detail.put("status", "本次检索列出该页");
+                listed++;
+            } else {
+                detail.put("status", pages.isEmpty() ? "待核 · 无可用检索来源清单" : "待核 · 本次检索未列出该页");
+            }
+        }
+        report.put("listed", listed).put("pending", checks.size() - listed);
     }
 
     static String digest(JsonNode item) throws IOException {

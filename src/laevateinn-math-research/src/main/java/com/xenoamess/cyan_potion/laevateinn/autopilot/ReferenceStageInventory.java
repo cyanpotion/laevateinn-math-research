@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Citation;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
@@ -10,26 +11,30 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Reference;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Use;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdfparser.PDFParser;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.text.PDFTextStripper;
 
 import java.io.IOException;
+import java.io.StringWriter;
 import java.net.URI;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** The editor uses one numbered reference per line and one bracketed marker per occurrence. */
 record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> works, List<String> origins,
-                               List<Occurrence> uses) {
+                               List<Occurrence> uses, Map<String, Site> sites) {
     private static final Pattern ENTRY = Pattern.compile("^\\[([1-9][0-9]{0,3})]\\h+(.+)\\h+(https://\\S+)$");
     private static final Pattern MARKER = Pattern.compile("\\[([1-9][0-9]{0,3})]");
     private static final Pattern UNKNOWN = Pattern.compile("\\[\\h*[0-9?]|\\\\(?:cite|bibitem)|\\?\\?");
@@ -37,6 +42,34 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     private static final Pattern YEAR = Pattern.compile("\\b[12][0-9]{3}\\b");
 
     record Occurrence(String id, int number, int line, int column, String text) {}
+
+    /** One-based manuscript coordinates. PDF pages refer to the paper, never an outside source. */
+    record Site(int line, int column, int page) {
+        String locator() { return line + ":" + column + " P" + page; }
+    }
+
+    // Consume every printed numeric bracket, including indices in formulae. Only recognized
+    // bibliography entries and prose citations subsequently receive audit IDs.
+    private static final class Pages {
+        private static final String MISMATCH = "正文与 PDF 的引用数量或编号顺序不一致，须重建并复核。";
+        private final Matcher raw;
+        private final Map<Integer, Integer> byOffset = new HashMap<>();
+
+        Pages(String body) { raw = MARKER.matcher(body); }
+
+        void collect(CharSequence page, int number) throws IOException {
+            var printed = MARKER.matcher(page);
+            while (printed.find()) {
+                require(raw.find() && raw.group().equals(printed.group()), MISMATCH);
+                byOffset.put(raw.start(), number);
+            }
+        }
+
+        Map<Integer, Integer> finish() throws IOException {
+            require(!raw.find(), MISMATCH);
+            return byOffset;
+        }
+    }
 
     static ReferenceStageInventory read(Context c) throws IOException {
         return read(c.notebook(), c.id(), c.edition(), c.revision());
@@ -54,20 +87,30 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 + "\n" + sha(built.orElseThrow())).getBytes(UTF_8));
         try (var input = new RandomAccessReadBuffer(pdf); var document = new PDFParser(input).parse(false)) {
             require(!document.isEncrypted() && document.getNumberOfPages() <= 500, "无法逐页核对本版 PDF。");
-            return scan(manifest, digest, article.body(), new PDFTextStripper().getText(document));
+            String body = article.body().replace("\r\n", "\n");
+            var pages = new Pages(body);
+            var buffer = new StringWriter();
+            new PDFTextStripper() {
+                @Override protected void endPage(PDPage page) throws IOException {
+                    super.endPage(page);
+                    pages.collect(buffer.getBuffer(), getCurrentPageNo());
+                    buffer.getBuffer().setLength(0);
+                }
+            }.writeText(document, buffer);
+            return parse(manifest, digest, body, pages.finish());
         }
     }
 
     static ReferenceStageInventory scan(String manifest, String pdfHash, String body, String pdf) throws IOException {
-        var index = parse(manifest, pdfHash, body);
-        require(MARKER.matcher(body).results().map(m -> m.group()).toList()
-                .equals(MARKER.matcher(pdf).results().map(m -> m.group()).toList()),
-                "正文与 PDF 的引用数量或编号顺序不一致，须重建并复核。");
-        return index;
+        String normalized = body.replace("\r\n", "\n");
+        var pages = new Pages(normalized);
+        int page = 1;
+        for (String text : pdf.split("\f", -1)) pages.collect(text, page++);
+        return parse(manifest, pdfHash, normalized, pages.finish());
     }
 
     static void checkStructure(String body) throws IOException {
-        parse("", "", body);
+        parse("", "", body, Map.of());
     }
 
     static boolean https(String url) {
@@ -101,7 +144,8 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         return result.toString();
     }
 
-    private static ReferenceStageInventory parse(String manifest, String pdfHash, String body) throws IOException {
+    private static ReferenceStageInventory parse(String manifest, String pdfHash, String body,
+                                                 Map<Integer, Integer> pages) throws IOException {
         String[] lines = body.split("\\R");
         String[] masked = prose(body).split("\\R", -1);
         boolean bibliography = false;
@@ -109,7 +153,11 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         var origins = new ArrayList<String>();
         var uses = new ArrayList<Occurrence>();
         var seen = new HashSet<String>();
+        var sites = new HashMap<String, Site>();
+        int nextOffset = 0;
         for (int index = 0; index < lines.length; index++) {
+            int offset = nextOffset;
+            nextOffset += lines[index].length() + 1;
             String line = lines[index].strip();
             if (line.isEmpty()) continue;
             if (line.equalsIgnoreCase("# References") && !bibliography) {
@@ -124,13 +172,18 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 require(seen.add(origin) && https(origin), "书目来源重复或含私人标识，请逐条核对。");
                 var dois = DOI.matcher(line).results().map(m -> m.group().replaceFirst("[.,;]+$", "")).toList();
                 require(dois.size() <= 1, "同一条目提供多个 DOI，请逐个核验并整理后复查。");
-                works.add(new Reference("R" + row.group(1), true, dois, ""));
+                String id = "R" + row.group(1);
+                int start = lines[index].indexOf('[');
+                sites.put(id, new Site(index + 1, start + 1, pages.getOrDefault(offset + start, 0)));
+                works.add(new Reference(id, true, dois, ""));
                 origins.add(origin);
             } else {
                 var marker = MARKER.matcher(masked[index]);
                 while (marker.find()) {
-                    uses.add(new Occurrence("C" + (uses.size() + 1), Integer.parseInt(marker.group(1)),
-                            index + 1, marker.start() + 1, line));
+                    String id = "C" + (uses.size() + 1);
+                    var site = new Site(index + 1, marker.start() + 1, pages.getOrDefault(offset + marker.start(), 0));
+                    sites.put(id, site);
+                    uses.add(new Occurrence(id, Integer.parseInt(marker.group(1)), site.line(), site.column(), line));
                 }
                 require(!UNKNOWN.matcher(marker.replaceAll("")).find(), "正文含无法清点的引用，请逐条用 [1][2] 形式标示。");
             }
@@ -143,7 +196,38 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             cited.add(use.number);
         }
         require(cited.size() == works.size(), "存在未引用的书目，请核对文中用途。");
-        return new ReferenceStageInventory(manifest, pdfHash, List.copyOf(works), List.copyOf(origins), List.copyOf(uses));
+        require(pages.isEmpty() || sites.values().stream().allMatch(site -> site.page() > 0),
+                "无法核定本版引文所在的 PDF 页码。");
+        return new ReferenceStageInventory(manifest, pdfHash, List.copyOf(works), List.copyOf(origins),
+                List.copyOf(uses), Map.copyOf(sites));
+    }
+
+    /** Rebuild from the frozen article alone. The URL budget never drops an R or C coordinate. */
+    String material() {
+        var result = new StringBuilder("冻结稿引文索引（R 书目，C 引文）。行:列从英文正文首行第 1 列起，"
+                + "不计标题，P 是本稿 PDF 页序。每条 R 的出处取该行末尾链接。\n");
+        int budget = 4096;
+        for (int i = 0; i < works.size(); i++) {
+            String id = works.get(i).id();
+            result.append(id).append(' ').append(sites.get(id).locator());
+            String origin = origins.get(i);
+            if (origin.length() <= budget && publicPointer(origin)) {
+                result.append(' ').append(origin);
+                budget -= origin.length();
+            }
+            result.append('\n');
+        }
+        for (var site : uses) {
+            result.append(site.id).append(" R").append(site.number).append(' ')
+                    .append(sites.get(site.id).locator()).append('\n');
+        }
+        return result.toString();
+    }
+
+    // Only repeat simple bibliography links. Do not copy query strings, local hosts or access parameters.
+    private static boolean publicPointer(String origin) {
+        return origin.length() <= 180 && !origin.contains("?") && !origin.contains("#")
+                && ResponsesClient.publicPage(origin).isPresent();
     }
 
     Inventory inventory(Freeze freeze, Map<String, Use> classifications, Set<String> previous) throws IOException {
@@ -151,7 +235,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         for (var site : uses) {
             Use use = classifications.get(site.id);
             require(use != null, site.id + " 缺少引用类型。");
-            citations.add(new Citation(site.id, site.line + ":" + site.column, site.text, "R" + site.number, use));
+            citations.add(new Citation(site.id, sites.get(site.id).locator(), site.text, "R" + site.number, use));
         }
         var basis = new EnumMap<Metric, String>(Metric.class);
         if (works.stream().allMatch(work -> work.dois().isEmpty())) basis.put(Metric.DOI, "本版书目未提供 DOI。");

@@ -28,6 +28,8 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageTable
 public final class ReferenceStage implements Stage {
     private static final String AUDIT = """
             逐篇打开一手来源，全文核对漏引及每个主张。发现一标多主张时列为待核，修订时拆成多个标记。
+            用冻结稿索引逐条回到正文和书目，自行复点并查漏引。索引的 P 是本稿页序，不能填作所引原文页码。
+            登记的来源 PDF 仅在本机核对，不随请求发送。请依法查阅同版公开原文及上下文，不能以检索摘要替代。
             短引须能在登记范围内定位到唯一一页。遇到“缺原文”请核对版本、页码和逐字短引，不得编造。
             data.mode="audit"，rows 数组每行含 id、quote（对应来源 PDF 一页内的 10 至 200 字符连续短引）、
             locator（页码、章节及版本）、checks（键为适用的指标名，值为 {"result":"PASS|FAIL|PENDING","basis":"逐项依据"}）。
@@ -81,6 +83,24 @@ public final class ReferenceStage implements Stage {
         return reviewDue(context) || ReferenceStageArchive.previous(context).initial() != null;
     }
 
+    /** Both readers receive the same mechanical index. The sealed table stays in coordinator context only. */
+    @Override public String material(Context c, boolean independent) throws IOException {
+        var run = c.run();
+        if (run.step() != 6 || c.edition() < 1 || run.status() != ResearchRun.Status.PENDING
+                || !run.pending().revision().equals(c.revision())
+                || run.pending().instructionCount() != run.instructions().size()) return "";
+        c.ensureCurrent();
+        if (reviewDue(c)) return "";
+        try {
+            var index = ReferenceStageInventory.read(c);
+            c.ensureCurrent();
+            return index.material();
+        } catch (ReferenceStageInventory.Missing | UnavailableBuild unavailable) {
+            // Permit repair, but never offer an incomplete or stale concordance to either reviewer.
+            return "";
+        }
+    }
+
     @Override public String context(Context c) throws IOException {
         if (reviewDue(c)) return "当前版本缺少同版审稿依据，先补审，再重新初核和盲核。\n" + new ReviewStage().context(c);
         var previous = ReferenceStageArchive.previous(c);
@@ -132,6 +152,8 @@ public final class ReferenceStage implements Stage {
             }
             index = ReferenceStageInventory.read(c);
             packet.put("manifest", index.manifest()).put("pdf", index.pdfHash());
+            var sites = packet.putObject("manuscriptSites");
+            index.sites().forEach((id, site) -> sites.put(id, site.locator()));
             if (independent == null) return seal(c, coordinator, previous.issues(), packet, index);
             return compare(c, coordinator, independent, previous, packet, index);
         } catch (ReferenceStageInventory.Missing | UnavailableBuild failure) {

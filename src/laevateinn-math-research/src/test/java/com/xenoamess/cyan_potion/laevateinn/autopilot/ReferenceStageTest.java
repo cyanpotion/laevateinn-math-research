@@ -77,12 +77,16 @@ class ReferenceStageTest {
     }
 
     private Context ready(boolean formal) throws Exception {
+        return ready(formal, BODY);
+    }
+
+    private Context ready(boolean formal, String body) throws Exception {
         assumeTrue(!formal || TexCompiler.available(), "A local TeX engine is needed to exercise actual edition receipts");
         var profile = root.resolve("profile");
         var notebook = new Notebook(root, profile);
         String id = notebook.start(notebook.topics().add("A tree", "Is it connected?").id(), "").id();
-        if (formal) notebook.saveArticle(id, 0, "Trees", BODY);
-        else notebook.saveDraft(id, 0, "Trees", BODY);
+        if (formal) notebook.saveArticle(id, 0, "Trees", body);
+        else notebook.saveDraft(id, 0, "Trees", body);
         var run = notebook.run(id).orElseThrow();
         String revision = Stage.revisionOf(notebook, id);
         while (run.step() < 6) {
@@ -115,7 +119,7 @@ class ReferenceStageTest {
     }
 
     private Path register(Context c, String id, String origin) throws IOException {
-        var pdf = Files.write(root.resolve("local-example-" + id + ".pdf"), PaperPdf.draft("Property", QUOTE));
+        var pdf = Files.write(root.resolve("local-example-" + id + ".pdf"), PaperPdf.draft("Property", QUOTE + "\nPrivateSourceOnly"));
         String form = SourceDesk.template(c.notebook(), c.id(), c.edition(), HOME, c.profile())
                 .replace("\n编号=\n", "\n编号=" + id + "\n")
                 .replace("\n题名=\n", "\n题名=Tree properties\n")
@@ -149,6 +153,117 @@ class ReferenceStageTest {
         }
     }
 
+    @Test void locationsRespectPageBreaksFormulaeCrLfAndRepeatedMarkers() throws Exception {
+        String body = "See $a[2]$.\r\n  Trees [1][1].\r\n\r\n# References\r\n   [1] A. Example 2025. " + ORIGIN;
+        var index = ReferenceStageInventory.scan("manifest", "hash", body, "[2]\f[1]\f[1]\f[1]");
+        assertEquals(3, index.sites().size());
+        assertEquals("2:9 P2", index.sites().get("C1").locator());
+        assertEquals("2:12 P3", index.sites().get("C2").locator());
+        assertEquals("5:4 P4", index.sites().get("R1").locator());
+        String material = index.material();
+        assertTrue(material.contains("C1 R1 2:9 P2\nC2 R1 2:12 P3"));
+        assertTrue(material.contains("R1 5:4 P4 " + ORIGIN));
+        assertFalse(material.contains("manifest"));
+        assertThrows(IOException.class, () -> ReferenceStageInventory.scan("", "", body, "[1]\f[2]\f[1]\f[1]"));
+        assertThrows(IOException.class, () -> ReferenceStageInventory.scan("", "", body, "[2]\f[1]\f[1]"));
+        var query = ReferenceStageInventory.scan("", "", body + "?private=extra", "[2][1][1][1]");
+        assertFalse(query.material().contains("private"));
+        assertTrue(query.material().contains("R1 5:4 P1\n"));
+    }
+
+    @Test void longBibliographiesKeepEveryCoordinateWithinTheLinkBudget() throws Exception {
+        var body = new StringBuilder("The works are related ");
+        for (int i = 1; i <= 500; i++) body.append('[').append(i).append(']');
+        body.append(".\n# References");
+        for (int i = 1; i <= 500; i++) {
+            body.append("\n[").append(i).append("] A. Example 2025. ").append(ORIGIN).append('/').append(i);
+        }
+        var index = ReferenceStageInventory.scan("", "", body.toString(), body.toString());
+        String material = index.material();
+        assertEquals(1001, material.lines().count());
+        assertTrue(material.contains("R500 502:1 P1\n"));
+        assertTrue(material.contains("C500 R500 "));
+        assertTrue(material.length() < 25_000);
+    }
+
+    @Test void blindAndCoordinatorReceiveOnlyFrozenCoordinatesBeforeComparingTheirOwnFindings() throws Exception {
+        String body = BODY.replace("# References", "A simple path is finite.\n\n".repeat(90) + "# References");
+        var c = ready(true, body);
+        var pdf = register(c);
+        var index = ReferenceStageInventory.read(c);
+        String material = index.material();
+        assertEquals(1, index.sites().get("C1").page());
+        assertTrue(index.sites().get("R1").page() > 1, material);
+        String firstNote = "初核示例的私有依据";
+        String secondNote = "盲核示例的独立依据";
+        var script = new ResearchPilot.Channel() {
+            int calls;
+            @Override public boolean valid() { return true; }
+            @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                                  boolean independent, int step) {
+                var sources = independent ? List.of("https://example.org/unrelated-page")
+                        : List.of("https://EXAMPLE.ORG:443/trees/history?extra=search-only#part",
+                        ORIGIN + "/other?sig=private-only");
+                return new ResearchPilot.Response(send(request, message, search, independent, step), sources);
+            }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                calls++;
+                assertTrue(calls <= 3);
+                assertTrue(search);
+                assertEquals(6, step);
+                assertEquals(calls == 2, independent);
+                assertTrue(message.input().contains(material));
+                assertFalse(message.instructions().contains(material));
+                for (String secret : List.of("PrivateSourceOnly", pdf.getFileName().toString(),
+                        root.toString(), index.manifest(), index.pdfHash())) {
+                    assertFalse(message.input().contains(secret));
+                    assertFalse(message.instructions().contains(secret));
+                }
+                boolean comparing = calls == 3;
+                assertEquals(comparing, message.input().contains(firstNote));
+                assertEquals(comparing, message.input().contains(secondNote));
+                assertFalse(message.instructions().contains(firstNote));
+                var reply = JSON.createObjectNode();
+                if (comparing) {
+                    reply.put("status", "BLOCKED").put("summary", "本轮对照待核。").put("quote", "待核");
+                    reply.set("data", compare());
+                } else {
+                    reply.put("status", "COMPLETE").put("summary", "本轮核对已完成。").put("quote", "已完成");
+                    var audit = table();
+                    var check = (ObjectNode) audit.at("/rows/0/checks/CORRECTIONS");
+                    check.put("basis", independent ? secondNote : firstNote);
+                    reply.set("data", audit);
+                }
+                reply.putArray("gaps");
+                return reply.toString();
+            }
+        };
+        try (var pilot = new ResearchPilot(c.notebook(), HOME, c.profile(), 1, Map.of(6, stage), ignored -> {})) {
+            var result = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(120, TimeUnit.SECONDS);
+            assertEquals(3, script.calls);
+            assertEquals(2, result.used());
+            assertEquals(ResearchRun.Status.BLOCKED, result.status());
+            for (var event : result.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList()) {
+                var packet = ReferenceStageArchive.committed(c.notebook(), c.id(), event);
+                var sites = packet.path("manuscriptSites");
+                assertEquals(index.sites().get("R1").locator(), sites.path("R1").asText());
+                assertEquals(index.sites().get("C1").locator(), sites.path("C1").asText());
+                boolean blind = packet.has("blind");
+                var search = packet.path(blind ? "blind" : "coordinator").path("correctionSearch");
+                assertEquals(1, search.path("sourceCount").asInt());
+                assertEquals(blind ? 0 : 1, search.path("listed").asInt());
+                assertEquals(blind ? 1 : 0, search.path("pending").asInt());
+                assertEquals("R1", search.at("/checks/0/id").asText());
+                assertEquals(ORIGIN + "/history", search.at("/checks/0/page").asText());
+                assertEquals(blind, search.at("/checks/0/status").asText().contains("待核"));
+                assertFalse(packet.toString().contains("private-only"));
+                assertFalse(packet.toString().contains("search-only"));
+                assertFalse(packet.toString().contains("unrelated-page"));
+                if (blind) assertFalse(packet.path("coordinator").has("correctionSearch"));
+            }
+        }
+    }
+
     @Test void commitsInitialThenRequiresFreshBlindReviewAndLocalPdfMatch() throws Exception {
         var c = start();
         assertFalse(stage.needsIndependent(c));
@@ -167,6 +282,11 @@ class ReferenceStageTest {
         Path head = c.notebook().store().open(c.id()).directory().resolve(".git/refs/heads/master");
         String before = Files.readString(head);
         var sealed = stage.apply(first, audit, null);
+        var recorded = ReferenceStageArchive.committed(first.notebook(), first.id(), finish(first, sealed).history().getLast());
+        var search = recorded.at("/coordinator/correctionSearch");
+        assertEquals(0, search.path("sourceCount").intValue());
+        assertEquals(1, search.path("pending").intValue());
+        assertTrue(search.at("/checks/0/status").asText().contains("无可用检索来源清单"));
         assertTrue(sealed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL), sealed.gaps().toString());
         assertNotEquals(before, Files.readString(head));
         assertEquals(first.run(), first.notebook().run(first.id()).orElseThrow());
