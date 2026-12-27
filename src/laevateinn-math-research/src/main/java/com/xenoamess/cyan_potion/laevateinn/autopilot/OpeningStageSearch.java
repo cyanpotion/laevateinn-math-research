@@ -19,6 +19,8 @@ import java.util.regex.Pattern;
 /** A record of the search and the model's comparisons, never a claim that the cited sources were independently read. */
 record OpeningStageSearch(String report, String references, int count, boolean covered) {
     private static final int MAX_SOURCES = 128;
+    private static final int MAX_FIELD = 1500;
+    private static final int MAX_SEARCH_ITEMS = 32;
     private static final Pattern INVALID = Pattern.compile("[\\p{C}\\p{Zl}\\p{Zp}]");
     private static final Pattern YEAR = Pattern.compile("(?<![0-9])[12][0-9]{3}(?![0-9])");
     private static final Pattern ABSENT = Pattern.compile("[\\p{P}\\p{Z}]*暂?无[\\p{P}\\p{Z}]*");
@@ -27,9 +29,9 @@ record OpeningStageSearch(String report, String references, int count, boolean c
             + "|未核实|未核对|未查阅|待核|未提供|待确认)[\\p{P}\\p{Z}]*");
 
     static OpeningStageSearch parse(JsonNode data, LocalDate date, List<String> searchSources) throws IOException {
-        String channels = field(data, "channels");
-        String terms = field(data, "terms");
-        String limits = field(data, "limits");
+        String channels = searchField(data, "channels");
+        String terms = searchField(data, "terms");
+        String limits = searchField(data, "limits");
         JsonNode works = data.path("prior");
         if (!works.isArray() || works.isEmpty() || works.size() > 100) {
             throw new IOException("请列出最强前作及其他引用文献，每篇注明原文位置和适用范围。");
@@ -92,17 +94,41 @@ record OpeningStageSearch(String report, String references, int count, boolean c
         return pages;
     }
 
+    // Some replies list search details as separate strings. Only these three descriptive
+    // fields may be joined. Never flatten a publication, source URL or manuscript field.
+    private static String searchField(JsonNode data, String key) throws IOException {
+        JsonNode items = data.path(key);
+        if (!items.isArray()) return field(data, key);
+        if (items.isEmpty() || items.size() > MAX_SEARCH_ITEMS) throw invalidField(key);
+        var joined = new StringJoiner("、");
+        for (var item : items) {
+            if (!item.isTextual() || item.textValue().length() > MAX_FIELD
+                    || INVALID.matcher(item.textValue()).find()) throw invalidField(key);
+            String part = checked(item.textValue().strip(), key);
+            if (items.size() > 1 && ABSENT.matcher(part).matches()) throw invalidField(key);
+            if (joined.add(part).length() > MAX_FIELD) throw invalidField(key);
+        }
+        return checked(joined.toString(), key);
+    }
+
     static String field(JsonNode object, String key) throws IOException {
         JsonNode node = object.path(key);
-        String value = node.isTextual() ? node.textValue().strip() : "";
-        if (value.isBlank() || value.length() > 1500 || INVALID.matcher(value).find()
+        return checked(node.isTextual() ? node.textValue().strip() : "", key);
+    }
+
+    private static String checked(String value, String key) throws IOException {
+        if (value.isBlank() || value.length() > MAX_FIELD || INVALID.matcher(value).find()
                 || value.codePoints().noneMatch(Character::isLetterOrDigit)
                 || EMPTY.matcher(Normalizer.normalize(value, Normalizer.Form.NFKC)).matches()
                 || !key.equals("limits") && ABSENT.matcher(value).matches()) {
-            throw new IOException("请核对开题资料的 " + key + " 栏，须用一行实质内容填写。");
+            throw invalidField(key);
         }
         OutboundMaterial.check(value, true);
         return value;
+    }
+
+    private static IOException invalidField(String key) {
+        return new IOException("请核对开题资料的 " + key + " 栏，须用一行实质内容填写。");
     }
 
     // No link is requested by this parser. Never put a signed or credential-bearing address into the paper.
