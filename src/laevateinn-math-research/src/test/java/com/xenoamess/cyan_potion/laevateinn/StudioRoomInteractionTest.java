@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -23,11 +24,12 @@ final class StudioRoomInteractionTest {
 
     @Test void privateRoomSettingsSurviveReopeningAndLeaveTheResearchDeskUsable() throws Exception {
         Path profile = home.resolve("player");
+        var canvas = new StudioCanvas();
         var touchPoints = new HashMap<String, JsonNode>();
         int[] lit;
         try (var session = new ResearchSession(home, profile, false)) {
             at(session, "ROOM");
-            lit = windowLight(session);
+            lit = windowLight(canvas, session);
             for (String id : TOUCH) {
                 var button = control(session, id);
                 var point = JSON.createObjectNode().put("x", button.get("x").asInt()).put("y", button.get("y").asInt());
@@ -45,7 +47,7 @@ final class StudioRoomInteractionTest {
         StudioRoomOptions.save(profile, "触碰=关\n动态光照=关\n按时问候=关");
         try (var session = new ResearchSession(home, profile, false)) {
             at(session, "ROOM");
-            var unlit = windowLight(session);
+            var unlit = windowLight(canvas, session);
             assertFalse(Arrays.equals(lit, unlit), "The room still renders the timed light layer");
             assertEquals("研究室已就绪。", session.message);
             for (var point : touchPoints.values()) {
@@ -94,7 +96,7 @@ final class StudioRoomInteractionTest {
             go(session, "daily", "DAILY");
             go(session, "rest", "DAILY");
             go(session, "room", "ROOM");
-            assertArrayEquals(unlit, windowLight(session));
+            assertArrayEquals(unlit, windowLight(canvas, session));
             for (String id : TOUCH) assertNull(control(session, id));
             go(session, "desk", "DESK");
             assertEquals(paper, session.paper.id());
@@ -106,9 +108,10 @@ final class StudioRoomInteractionTest {
         }
     }
 
-    private static int[] windowLight(ResearchSession session) {
-        // A patch of the right-hand window clear of controls, the bookmark and dialogue.
-        return session.render().getRGB(1250, 210, 150, 120, null, 0, 150);
+    private static int[] windowLight(StudioCanvas canvas, ResearchSession session) {
+        // The tower's minute hand crosses this patch even with lighting off. Keep the clock fixed.
+        canvas.paint(session, LocalDateTime.of(2026, 12, 28, 1, 43));
+        return canvas.frame.getRGB(1250, 210, 150, 120, null, 0, 150);
     }
 
     private static JsonNode control(ResearchSession session, String id) {
