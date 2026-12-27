@@ -7,6 +7,8 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -138,6 +140,40 @@ class TopicRecheckTest {
         assertEquals(List.of(original, first, second, third), pool().batches());
         assertEquals(4, pool().batches().stream().map(Batch::id).distinct().count());
         assertEquals(third, pool().latestReveal().orElseThrow());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {SOURCE, "原文待查"})
+    void incompleteReviewCannotMakeAnUnverifiedClearanceRescuable(String source) throws Exception {
+        var original = seed();
+        var card = original.discards().getFirst();
+        var cited = new Sources(List.of(SOURCE + "-other"), List.of(SOURCE));
+        var candidate = row("clear", FOUND).put("source", source);
+        if (source.equals(SOURCE)) candidate.withArray("points").set(4, JSON.nullNode());
+        var batch = confirmed(preview(card, reply(candidate), cited), cited);
+        assertEquals(1, batch.pendingCount(), batch::selectionSummary);
+        assertEquals(0, batch.rejectedCount());
+        assertTrue(batch.cards().isEmpty());
+        var pending = pool().discards().getFirst();
+        assertTrue(pending.pendingReview());
+        assertEquals(card.id(), pending.id());
+        assertTrue(pending.reason().contains("打开记录"));
+        assertTrue(pending.reason().contains(source.equals(SOURCE) ? "八项原分待补" : "缺少可定位的前作链接"));
+        assertThrows(IllegalArgumentException.class, () -> pool().rescue(card.id()));
+        var verified = row("clear", "已查原文定理二及附录，仍未覆盖奇数阶。");
+        var admitted = confirmed(preview(pending, reply(verified), VISITED), VISITED);
+        assertEquals(card.id(), admitted.cards().getFirst().id());
+        assertEquals(List.of(original, batch, admitted), pool().batches());
+    }
+
+    @Test void anExistingFreezeStillAppliesWhenTheRecheckLacksAnOpenedSource() throws Exception {
+        var card = seed().discards().getFirst();
+        var frozen = row("duplicate", "附录已覆盖奇数阶。").put("freeze", "已覆盖");
+        pool().accept(1, "图论", List.of(), reply(frozen));
+        var cited = new Sources(List.of(), List.of(SOURCE));
+        var batch = confirmed(preview(card, reply(row("clear", FOUND)), cited), cited);
+        assertEquals(1, batch.rejectedCount());
+        assertTrue(batch.discards().getFirst().reason().contains("旧题已冻结"));
     }
 
     @Test void oneUnchangedQuestionAndNewEvidenceAreMandatory() throws Exception {

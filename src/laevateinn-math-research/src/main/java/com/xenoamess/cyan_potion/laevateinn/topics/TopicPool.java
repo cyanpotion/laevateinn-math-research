@@ -595,6 +595,8 @@ public final class TopicPool {
                 throw new IOException("复核缺少与原文匹配的打开记录，保留待核题。");
             }
         }
+        boolean unverifiedClearance = pending != null && rows.getFirst().overlap().equals("clear")
+                && (sources == null || !TopicRecheck.opened(rows.getFirst(), sources));
         // Snapshot reappraisals before scoring. The review holds no profile lock.
         Map<String, Card> originals = new HashMap<>();
         if (reservation != null) {
@@ -677,10 +679,7 @@ public final class TopicPool {
                 var assessment = grades.get(row.key());
                 if (assessment == null) continue; // A conflicting decision was rejected and logged before review.
                 String grade = assessment.grade();
-                String exclusion = exclusion(row, grade, papers, freezes, state.frozen);
-                if (pending != null && exclusion == null && (sources == null || !TopicRecheck.opened(row, sources))) {
-                    exclusion = "与前作的重合情况待核";
-                }
+                String exclusion = exclusion(row, grade, papers, freezes, state.frozen, unverifiedClearance);
                 Integer index = history.ids.get(row.previousId());
                 Card previous = index == null ? null : state.cards.get(index);
                 if (exclusion == null && reservation != null && reservation.taken().contains(row.previousId())) {
@@ -750,8 +749,11 @@ public final class TopicPool {
             if (pending != null && !withheld.isEmpty()) {
                 var face = withheld.getFirst();
                 String note = face.reason();
-                if (rows.getFirst().overlap().equals("clear") && (sources == null || !TopicRecheck.opened(rows.getFirst(), sources))) {
+                if (unverifiedClearance) {
                     note += "\n本轮未取得与原文链接匹配的打开记录。";
+                    var row = rows.getFirst();
+                    String missing = missingReviewData(row, grades.get(row.key()).grade());
+                    if (missing != null) note += "\n" + missing;
                 }
                 withheld = List.of(new Card(pending.id(), face.title(), face.question(), face.field(), face.source(),
                         face.grade(), false, false, "", face.evidence(), note, face.condition(), id));
@@ -810,8 +812,14 @@ public final class TopicPool {
         }
     }
 
+    private static String missingReviewData(TopicReview.Row row, String grade) {
+        if (!TopicReview.hasSource(row)) return "缺少可定位的前作链接";
+        if (grade.equals("待补")) return "八项原分待补";
+        return null;
+    }
+
     private static String exclusion(TopicReview.Row row, String grade, Set<String> papers,
-                                    Set<String> vetoes, Set<String> frozen) {
+                                    Set<String> vetoes, Set<String> frozen, boolean unverifiedClearance) {
         String title = key(row.title());
         String question = key(row.question());
         if (vetoes.contains(title) || vetoes.contains(question)) {
@@ -821,9 +829,10 @@ public final class TopicPool {
             return "旧题已冻结，缺少复评依据";
         }
         if (row.overlap().equals("duplicate")) return "与前作重复";
-        if (row.overlap().equals("uncertain")) return "与前作的重合情况待核";
-        if (!TopicReview.hasSource(row)) return "缺少可定位的前作链接";
-        if (grade.equals("待补")) return "八项原分待补";
+        // Missing review data must not make an unresolved question rescuable as an F card.
+        if (row.overlap().equals("uncertain") || unverifiedClearance) return "与前作的重合情况待核";
+        String missing = missingReviewData(row, grade);
+        if (missing != null) return missing;
         if (title.isBlank() || question.isBlank()) return "缺少有效题名或问题";
         if (papers.contains(title) || papers.contains(question)) return "与已知论文重复";
         return null;
