@@ -8,7 +8,13 @@ import java.util.regex.Pattern;
 /** Recognize loose player records even when copied outside the original protected profile. */
 final class ProfileRecords {
     private static final Set<String> NAMES = Set.of("last-reading.tsv", "reading-bookmarks", "send-accounts.json",
-            "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock", "draw-requests");
+            "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock", "draw-requests",
+            "revision-recovery");
+    // RevisionRecovery v1 starts with RVC, a version byte and a 32-byte checksum. Look for
+    // the title and the start of the body, or a long title prefix within the scanner's overlap.
+    private static final String REVISION = "RVC\001";
+    private static final Pattern MANUSCRIPT = Pattern.compile(
+            "[\\t\\P{Cc}]{1,255}+\\n[\\t\\n\\r\\P{Cc}]|[\\t\\P{Cc}]{256}");
     private static final String UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
     // Match short, distinctive record fields, including those spanning the scanner's 512-character overlap.
     // Ordinary TSV tables and unrelated network research must remain eligible.
@@ -39,7 +45,8 @@ final class ProfileRecords {
             + "\"approvals\"\\s{0,16}:\\s{0,16}\\{"
             // Git tree entries retain the original names even after a file disappears from the worktree.
             + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks"
-            + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock|draw-requests)\\x00");
+            + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock|draw-requests)\\x00"
+            + "|40000 (?i:revision-recovery)\\x00");
 
     private ProfileRecords() { }
 
@@ -54,6 +61,25 @@ final class ProfileRecords {
     }
 
     static boolean contains(String text) {
-        return RECORD.matcher(text).find();
+        return RECORD.matcher(text).find() || revision(text);
+    }
+
+    private static boolean revision(String text) {
+        for (int at = text.indexOf(REVISION); at >= 0; at = text.indexOf(REVISION, at + REVISION.length())) {
+            // CredentialCheck decodes binary blocks as UTF-8. A replacement character may
+            // represent one to three bytes. Try only boundaries that could end the checksum.
+            int min = 0, max = 0;
+            for (int i = at + REVISION.length(); i < text.length() && min < 32;) {
+                int cp = text.codePointAt(i);
+                i += Character.charCount(cp);
+                int width = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+                min += cp == 0xfffd ? 1 : width;
+                max += width;
+                if (min <= 32 && max >= 32 && MANUSCRIPT.matcher(text).region(i, text.length()).lookingAt()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }
