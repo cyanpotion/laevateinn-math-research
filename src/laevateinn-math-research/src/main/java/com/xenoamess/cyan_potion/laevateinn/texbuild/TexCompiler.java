@@ -81,8 +81,8 @@ public final class TexCompiler {
      */
     public static Result compile(String title, String body, String source) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
-        String canonical = ArticleSource.write(title, body);
-        if (!canonical.equals(source) || !safeArticle(title, body, canonical)) {
+        String canonical = ArticleSource.regenerate(title, body, source);
+        if (!safeArticle(title, body, canonical)) {
             throw new IOException("仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。");
         }
         return compileValidated(canonical);

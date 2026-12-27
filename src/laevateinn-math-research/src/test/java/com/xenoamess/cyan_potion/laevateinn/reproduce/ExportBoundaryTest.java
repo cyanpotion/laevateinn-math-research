@@ -20,6 +20,24 @@ import static org.junit.jupiter.api.Assertions.*;
 class ExportBoundaryTest {
     @TempDir Path home;
 
+    @Test void layoutBreaksCannotHideSensitiveTextWithinAWebAddress() throws Exception {
+        String base = "See https://example.org/";
+        String secret = "x".repeat(40);
+        for (String suffix : List.of("notes?access_token=" + secret, "sk-" + secret, "notes?api\\_key=" + secret)) {
+            String source = ArticleSource.write("Paths", base + suffix);
+            assertFalse(source.contains(secret));
+            var failure = assertThrows(IOException.class,
+                    () -> ExportChecks.disclosure(Map.of(Material.SOURCE, source.getBytes(UTF_8))));
+            assertFalse(failure.getMessage().contains(secret));
+        }
+        var safe = ArticleSource.write("Paths", base + "~reader/part_a.pdf");
+        assertEquals(ReproductionBundle.DISCLOSURE, ExportChecks.disclosure(Map.of(Material.SOURCE, safe.getBytes(UTF_8))));
+        var location = ArticleSource.write("Paths", base + "notes?path=/users/synthetic/data");
+        assertTrue(ExportChecks.disclosure(Map.of(Material.SOURCE, location.getBytes(UTF_8))).contains("源码含疑似本机路径"));
+        var identity = ArticleSource.write("Paths", base + "reader@example.org");
+        assertTrue(ExportChecks.disclosure(Map.of(Material.SOURCE, identity.getBytes(UTF_8))).contains("源码含疑似身份"));
+    }
+
     @Test void anonymousArticlesMayUseCompleteFunctionMappingsButNeverHideLocalPaths() throws IOException {
         String formula = "Consider $f:\\mathbb{R}\\to\\mathbb{R}$ and $T:\\mathcal{H}\\rightarrow X$.";
         byte[] article = ArticleSource.write("Linear maps", formula).getBytes(UTF_8);

@@ -12,10 +12,18 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Canonical article template. Only explicitly delimited, allow-listed math becomes TeX commands. */
 public final class ArticleSource {
-    private static final String START = """
+    private static final String LEGACY_START = """
             % Mathematical Days article v1
             \\documentclass[11pt]{article}
             \\usepackage{amsmath,amssymb}
+            \\title{""";
+    // Only the typewriter font uses the ASCII apostrophe mapping. Keep ordinary prose unchanged.
+    private static final String WRAPPED_START = """
+            % Mathematical Days article v2
+            \\documentclass[11pt]{article}
+            \\usepackage{amsmath,amssymb}
+            \\pdfglyphtounicode{tfm:cmtt10/quoteright}{0027}
+            \\emergencystretch=3em
             \\title{""";
     private static final String BODY = """
             }
@@ -28,6 +36,7 @@ public final class ArticleSource {
     private static final int MAX_SOURCE = 4 * 1024 * 1024;
     private static final String[] SECTIONS = {"", "\\section*{", "\\subsection*{", "\\subsubsection*{"};
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}&&[^\\n\\r\\t]]");
+    private static final Pattern WEB = Pattern.compile("(?i)https?://[a-z0-9](?:[a-z0-9._~:/?#@!&'()*+,;=%-]|\\\\[%&#_])*+");
     // Keep the command groups in a stable order for the authoring instructions.
     private static final String MATH_NAMES = """
             alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa varkappa lambda mu
@@ -76,15 +85,29 @@ public final class ArticleSource {
      * @throws IOException for unsafe, ambiguous or excessively large material
      */
     public static String write(String title, String body) throws IOException {
+        return write(title, body, false);
+    }
+
+    /** Regenerate an archived template from the manuscript, accepting only an exact match. */
+    public static String regenerate(String title, String body, String archived) throws IOException {
+        String source = write(title, body, archived != null && archived.startsWith(LEGACY_START));
+        if (!source.equals(archived)) throw new IOException("仅可编译本程序生成的独立英文稿，请核对排版版本和正文。");
+        return source;
+    }
+
+    private static String write(String title, String body, boolean legacy) throws IOException {
         if (title == null || body == null || title.isBlank() || body.isBlank() || title.length() > 1024
                 || body.length() > 1_000_000 || title.contains("\n") || title.contains("\r")
                 || UNSAFE.matcher(title).find() || UNSAFE.matcher(body).find()) {
             throw new IOException("请提供单行标题和非空英文正文，移除不可见字符并检查稿件长度。");
         }
-        var out = new StringBuilder(START);
-        render(out, title, false);
+        var out = new StringBuilder(LEGACY_START);
+        render(out, title, false, false);
         out.append(BODY);
-        render(out, body.replace("\r\n", "\n").replace('\r', '\n'), true);
+        // Preserve the exact v1 bytes and receipts for manuscripts unaffected by layout changes.
+        if (render(out, body.replace("\r\n", "\n").replace('\r', '\n'), true, !legacy)) {
+            out.replace(0, LEGACY_START.length(), WRAPPED_START);
+        }
         out.append(END);
         String raw = Base64.getEncoder().encodeToString((title + "\n" + body).getBytes(UTF_8));
         for (int i = 0; i < raw.length(); i += 76) {
@@ -102,7 +125,9 @@ public final class ArticleSource {
      * @return the original title and body if a fresh encoding matches every character
      */
     public static Optional<Draft> read(String source) {
-        if (!source.startsWith(START) || source.length() > MAX_SOURCE) return Optional.empty();
+        if (source.length() > MAX_SOURCE || !(source.startsWith(WRAPPED_START) || source.startsWith(LEGACY_START))) {
+            return Optional.empty();
+        }
         int end = source.lastIndexOf(END);
         if (end < 0) return Optional.empty();
         var encoded = new StringBuilder();
@@ -116,14 +141,17 @@ public final class ArticleSource {
             int split = raw.indexOf('\n');
             if (split <= 0) return Optional.empty();
             Draft draft = new Draft(raw.substring(0, split), raw.substring(split + 1));
-            return source.equals(write(draft.title(), draft.body())) ? Optional.of(draft) : Optional.empty();
+            regenerate(draft.title(), draft.body(), source);
+            return Optional.of(draft);
         } catch (IllegalArgumentException | IOException invalid) {
             return Optional.empty();
         }
     }
 
-    private static void render(StringBuilder out, String text, boolean sections) throws IOException {
+    private static boolean render(StringBuilder out, String text, boolean sections, boolean wrap) throws IOException {
         boolean heading = false;
+        boolean wrapped = false;
+        var web = WEB.matcher(text);
         for (int i = 0; i < text.length();) {
             if (out.length() > MAX_SOURCE) throw new IOException("排版后的源码过长。");
             char c = text.charAt(i);
@@ -162,12 +190,20 @@ public final class ArticleSource {
                     throw new IOException("请检查数学公式起止符。标题和行内公式不能跨行或放置独立公式。");
                 }
                 out.append(display ? "\\[" : "\\(");
-                formula(out, text, start, end);
+                wrapped |= formula(out, text, start, end, wrap && !display && !heading);
                 out.append(display ? "\\]" : "\\)");
                 i = end + closing.length();
                 continue;
             }
             if (c == '\\') throw new IOException("请将数学命令放入公式，正文只允许普通文字和分节标题。");
+            if (wrap && !heading && (c == 'h' || c == 'H') && web.region(i, text.length()).lookingAt()) {
+                int end = web.end();
+                while (".,;:!?".indexOf(text.charAt(end - 1)) >= 0) end--;
+                url(out, text, i, end);
+                wrapped = true;
+                i = end;
+                continue;
+            }
             String symbol = symbol(c);
             if (symbol != null) out.append("\\ensuremath{").append(symbol).append('}');
             else if ("#$%&_{}^~".indexOf(c) >= 0) out.append(DraftSource.escape(String.valueOf(c)));
@@ -175,10 +211,37 @@ public final class ArticleSource {
             i++;
         }
         if (heading) out.append('}');
+        return wrapped;
     }
 
-    private static void formula(StringBuilder out, String text, int start, int end) throws IOException {
+    // OT1 typewriter has real ASCII tilde and underscore glyphs. Keep line breaks discretionary
+    // so copying a wrapped path never picks up an extra hyphen or a substituted text accent.
+    private static void url(StringBuilder out, String text, int start, int end) throws IOException {
+        out.append("\\texttt{");
+        int last = start + (text.charAt(start + 4) == ':' ? 7 : 8);
+        for (int i = start; i < end; i++) {
+            if (out.length() > MAX_SOURCE) throw new IOException("排版后的源码过长。");
+            char c = text.charAt(i);
+            if (c == '\\') c = text.charAt(++i); // WEB accepts only the existing escaped punctuation.
+            switch (c) {
+                case '~' -> out.append("\\char126{}");
+                case '_' -> out.append("\\char95{}");
+                case '#', '%', '&' -> out.append('\\').append(c);
+                default -> out.append(c);
+            }
+            if (i >= last && i + 1 < end && ("/-_.?&=#".indexOf(c) >= 0 || i - last >= 11)) {
+                // Cancel the stretch unless the line actually breaks here. Even a whole line
+                // of monospaced glyphs then has room to end before the margin.
+                out.append("\\hfil\\penalty0\\hfilneg{}");
+                last = i + 1;
+            }
+        }
+        out.append('}');
+    }
+
+    private static boolean formula(StringBuilder out, String text, int start, int end, boolean wrap) throws IOException {
         int depth = 0;
+        boolean wrapped = false;
         for (int i = start; i < end;) {
             char c = text.charAt(i++);
             if (c == '\\') {
@@ -200,8 +263,13 @@ public final class ArticleSource {
             String symbol = symbol(c);
             if (symbol != null) out.append('{').append(symbol).append('}');
             else out.append(c);
+            if (wrap && depth == 0 && c == ',' && i - 2 >= start && text.charAt(i - 2) == ')') {
+                out.append("\\allowbreak ");
+                wrapped = true;
+            }
         }
         if (depth != 0) throw new IOException("公式中的花括号不成对。");
+        return wrapped;
     }
 
     private static String symbol(char c) {

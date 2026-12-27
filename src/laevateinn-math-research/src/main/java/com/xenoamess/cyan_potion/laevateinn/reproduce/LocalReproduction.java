@@ -73,14 +73,15 @@ public final class LocalReproduction {
             throw new Notice("当前复现规范未就绪，请核对所选规范库与私人摘录核准。");
         }
         var draft = book.draft(id, edition).orElseThrow(() -> new Notice("该版本缺少可重建的英文稿，请先保存正文。"));
-        var source = clean(draft);
         boolean compiled = book.store().readBuildRecord(id, edition, 65536).isPresent();
-        if (compiled && (!book.articleBuildVerified(id, edition) || !source.equals(book.store().readVersion(id, edition)))) {
+        String archived = book.store().readVersion(id, edition);
+        if (compiled && !book.articleBuildVerified(id, edition)) {
             throw new Notice("无法核对这版排版记录，请检查本机存档。");
         }
-        if (!compiled && ArticleSource.read(book.store().readVersion(id, edition)).isPresent()) {
+        if (!compiled && ArticleSource.read(archived).isPresent()) {
             throw new Notice("已排版稿件缺少本版构建记录，不能按手录笔记重建。");
         }
+        String source = clean(draft, compiled ? archived : null);
         return new Preview(id, edition, RebuiltZip.digest(source.getBytes(UTF_8)), rules, compiled, draft,
                 selectedRules, selection);
     }
@@ -94,7 +95,7 @@ public final class LocalReproduction {
         }
     }
 
-    private static String clean(Notebook.Draft draft) throws Notice {
+    private static String clean(Notebook.Draft draft, String archived) throws Notice {
         String text = draft.title() + "\n" + draft.body();
         try {
             OutboundMaterial.check(text, true);
@@ -103,7 +104,8 @@ public final class LocalReproduction {
                     || text.codePoints().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)) {
                 throw new IOException();
             }
-            String source = ArticleSource.write(draft.title(), draft.body());
+            String source = archived == null ? ArticleSource.write(draft.title(), draft.body())
+                    : ArticleSource.regenerate(draft.title(), draft.body(), archived);
             if (!ExportChecks.disclosure(Map.of(Material.SOURCE, source.getBytes(UTF_8)))
                     .equals(ReproductionBundle.DISCLOSURE)) throw new IOException();
             return source;
@@ -126,7 +128,9 @@ public final class LocalReproduction {
         ReproductionBundle.checkArchiveName(target);
         int version = approved.edition();
         if (!approved.equals(preview(book, id, version, home))) throw new Notice("稿件或规范已变化，请重新核对。");
-        var result = compile(approved.draft());
+        String source = clean(approved.draft(), approved.compiled() ? book.store().readVersion(id, version) : null);
+        if (!approved.sourceSha256().equals(RebuiltZip.digest(source.getBytes(UTF_8)))) throw new IOException();
+        var result = compile(approved.draft(), source);
         byte[] pdf = result.pdf();
         if (approved.compiled()) {
             byte[] saved = book.store().readPdf(id, version, Material.PDF.limit);
@@ -134,7 +138,7 @@ public final class LocalReproduction {
         }
         String engine = result.log().lines().filter(s -> s.startsWith("engine=")).findFirst()
                 .orElseThrow(IOException::new).substring("engine=".length());
-        var pack = new RebuiltZip(version, approved.rulesSha256(), engine, approved.draft(), pdf);
+        var pack = new RebuiltZip(version, approved.rulesSha256(), engine, approved.draft(), pdf, source);
         if (!key.equals(directory(parent))) throw new IOException();
         Path partial = Files.createTempFile(parent, ".anonymous-", ".tmp");
         Object fileKey = RecoveryFiles.fileKey(partial);
@@ -170,7 +174,7 @@ public final class LocalReproduction {
     public static String verify(Path home, Path file, String approvedDigest) throws IOException, InterruptedException {
         String policy = bundledRules(home);
         var pack = RebuiltZip.read(file, approvedDigest);
-        var result = compile(pack.draft);
+        var result = compile(pack.draft, clean(pack.draft, pack.source()));
         byte[] replay = result.pdf();
         int count = compare(pack.pdf, replay);
         if (!policy.equals(bundledRules(home)) || !approvedDigest.equals(archiveDigest(file))) throw new IOException();
@@ -182,8 +186,8 @@ public final class LocalReproduction {
                 + "摘要不能证明来源身份。\nZIP SHA-256\n" + approvedDigest;
     }
 
-    private static TexCompiler.Result compile(Notebook.Draft draft) throws IOException, InterruptedException {
-        String source = clean(draft);
+    private static TexCompiler.Result compile(Notebook.Draft draft, String source)
+            throws IOException, InterruptedException {
         if (!TexCompiler.available()) throw new Notice(DEPENDENCIES);
         try {
             return TexCompiler.compile(draft.title(), draft.body(), source);

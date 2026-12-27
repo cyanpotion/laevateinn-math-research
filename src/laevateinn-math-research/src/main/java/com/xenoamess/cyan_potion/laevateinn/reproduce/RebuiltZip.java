@@ -85,11 +85,16 @@ final class RebuiltZip {
     private final byte[] manifest;
 
     RebuiltZip(int edition, String rules, String engine, Notebook.Draft draft, byte[] pdf) throws IOException {
-        this(edition, rules, engine, draft, pdf, false);
+        this(edition, rules, engine, draft, pdf, ArticleSource.write(draft.title(), draft.body()));
+    }
+
+    RebuiltZip(int edition, String rules, String engine, Notebook.Draft draft, byte[] pdf, String archived)
+            throws IOException {
+        this(edition, rules, engine, draft, pdf, archived, false);
     }
 
     private RebuiltZip(int edition, String rules, String engine, Notebook.Draft draft, byte[] pdf,
-                       boolean legacyInstructions) throws IOException {
+                       String archived, boolean legacyInstructions) throws IOException {
         if (edition < 1 || !rules.matches("[a-f0-9]{64}") || !Set.of("MiKTeX-pdflatex", "TeX-Live-pdflatex").contains(engine)
                 || pdf.length < 8 || pdf.length > Material.PDF.limit) throw new IOException();
         this.edition = edition;
@@ -97,13 +102,17 @@ final class RebuiltZip {
         this.engine = engine;
         this.draft = draft;
         this.pdf = pdf;
-        String tex = ArticleSource.write(draft.title(), draft.body());
+        String tex = ArticleSource.regenerate(draft.title(), draft.body(), archived);
         source = tex.getBytes(UTF_8);
         readme = !legacyInstructions && tex.contains("\\$") ? DOLLAR_README : README;
         manifest = JSON.writeValueAsBytes(new Manifest(2, edition, engine, rules, List.of(
                 describe("README.md", "text/markdown", readme),
                 describe(Material.SOURCE.path, Material.SOURCE.type, source),
                 describe(Material.PDF.path, Material.PDF.type, pdf))));
+    }
+
+    String source() {
+        return new String(source, UTF_8);
     }
 
     void write(OutputStream output) throws IOException {
@@ -136,7 +145,7 @@ final class RebuiltZip {
             byte[] pdf = entry(zip, Material.PDF.path, Material.PDF.limit);
             if (zip.getNextEntry() != null || metadata == null) throw new IOException();
             var rebuilt = new RebuiltZip(metadata.path("edition").asInt(), metadata.path("rulesSha256").asText(),
-                    metadata.path("engine").asText(), draft, pdf, legacy);
+                    metadata.path("engine").asText(), draft, pdf, source, legacy);
             // Reject alternate local/central names, appended payloads and even harmless-looking extra fields.
             var digest = sha256();
             rebuilt.write(new DigestOutputStream(OutputStream.nullOutputStream(), digest));

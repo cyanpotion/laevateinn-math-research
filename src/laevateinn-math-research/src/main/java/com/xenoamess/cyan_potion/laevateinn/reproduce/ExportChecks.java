@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.reproduce;
 
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
@@ -67,9 +68,10 @@ final class ExportChecks {
     }
 
     // The raw scan also covers uncompressed metadata. Compressed page streams need a text-layer check.
-    private static boolean checkCredentials(Map<Material, byte[]> selection, List<String> findings) throws IOException {
+    private static boolean checkCredentials(Map<Material, byte[]> selection, String source, List<String> findings)
+            throws IOException {
         for (var item : selection.entrySet()) {
-            String text = item.getKey() == Material.SOURCE ? unescape(new String(item.getValue(), UTF_8))
+            String text = item.getKey() == Material.SOURCE ? unescape(source)
                     : new String(item.getValue(), ISO_8859_1);
             if (CREDENTIAL.matcher(text).find()) throw new IOException(SENSITIVE);
         }
@@ -153,9 +155,15 @@ final class ExportChecks {
 
     static String disclosure(Map<Material, byte[]> selection) throws IOException {
         var findings = new ArrayList<String>();
-        boolean complete = checkCredentials(selection, findings);
+        // URL glyphs and discretionary breaks can split a sensitive string. Retain the raw scan
+        // and also inspect the original prose only when the entire article can be regenerated.
+        String source = "";
         if (selection.containsKey(Material.SOURCE)) {
-            String source = new String(selection.get(Material.SOURCE), UTF_8);
+            String tex = new String(selection.get(Material.SOURCE), UTF_8);
+            source = ArticleSource.read(tex).map(draft -> tex + "\n" + draft.title() + "\n" + draft.body()).orElse(tex);
+        }
+        boolean complete = checkCredentials(selection, source, findings);
+        if (selection.containsKey(Material.SOURCE)) {
             if (LOCATION.matcher(unescape(MAPPING_FORMULA.matcher(source).replaceAll(" "))).find()) {
                 findings.add("源码含疑似本机路径");
             }
