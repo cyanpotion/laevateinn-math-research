@@ -6,11 +6,51 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StudioTimelineTest {
     private static final String PRIVATE = "Bearer not-for-the-screen";
+    private static final String OPTIMIZATION = "需核实同刊估计达标或主线已讲透且无可执行改进";
+
+    private static ResearchRun optimization(List<String> unresolved, int localCount) {
+        var pending = ResearchRun.start(PRIVATE, 3, 1).dispatch("v1", PRIVATE);
+        var receipts = StepReport.required(3).stream()
+                .map(check -> new StepReport.Receipt(check, "v1", PRIVATE, PRIVATE)).toList();
+        var report = new StepReport("v1", "已完成", StepReport.Meaning.COMPLETE,
+                "已完成", unresolved, receipts, localCount);
+        return pending.finish(pending.pending().id(), report);
+    }
+
+    @Test
+    void theOptimizationStageAndTheReceiptCheckDescribeOneOutstandingItem() {
+        var capped = optimization(List.of(OPTIMIZATION), 1);
+        for (var run : List.of(capped, capped.pause(), capped.extend(), capped.skip())) {
+            String text = StudioTimeline.report(run);
+            assertEquals(1, text.lines().filter(line -> line.contains("需核对录用目标或主线收束依据")).count());
+            assertTrue(text.contains("仍有 1 项待核"));
+            assertFalse(text.contains("另有 1 项") || text.contains("2 项") || text.contains(PRIVATE));
+        }
+        // Both local records stay in their original positions for replay and approval.
+        assertEquals(List.of(OPTIMIZATION, OPTIMIZATION), capped.gaps());
+        var event = capped.history().getLast();
+        assertEquals(List.of(OPTIMIZATION), event.report().localGaps());
+        assertEquals(List.of(OPTIMIZATION), StudioReview.localChecks(event));
+    }
+
+    @Test
+    void aMatchingModelGapOrUnattributedLegacyGapStillCountsSeparately() {
+        for (var capped : List.of(optimization(List.of(OPTIMIZATION), 0),
+                optimization(List.of(OPTIMIZATION, OPTIMIZATION), 1))) {
+            for (var run : List.of(capped, capped.skip())) {
+                String text = StudioTimeline.report(run);
+                assertTrue(text.contains("仍有 2 项待核"));
+                assertTrue(text.contains("另有 1 项，详情未在此展开"));
+                assertFalse(text.contains(OPTIMIZATION) || text.contains(PRIVATE));
+            }
+        }
+    }
 
     @Test
     void neverDisplayModelSuppliedLocalCheckLabelsEvenAfterSkipping() {

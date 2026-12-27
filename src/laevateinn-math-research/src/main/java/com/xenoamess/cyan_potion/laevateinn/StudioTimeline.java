@@ -14,6 +14,7 @@ import java.util.stream.Collectors;
 final class StudioTimeline {
     private static final int EVENTS = 24;
     private static final int GAPS = 10;
+    private static final String OPTIMIZATION_GAP = "需核实同刊估计达标或主线已讲透且无可执行改进";
     private static final String[] STEPS = {"选题", "开题与初稿", "选刊", "迭代优化", "本机形式化",
             "审计与修稿", "核验参考文献", "梳理经验与上架"};
     private static final Map<String, String> GAP_LABELS = gapLabels();
@@ -62,8 +63,9 @@ final class StudioTimeline {
         var target = currentTarget(run.history());
         if (!skipped.isEmpty()) appendSkipped(text, target);
         if (!run.gaps().isEmpty() && !skippedSteps.contains(run.step())) {
-            text.append("\n\n本步缺口与待核记录  ·  ").append(run.gaps().size()).append(" 项");
-            appendGaps(text, run.gaps(), target);
+            var gaps = summary(run.gaps(), target);
+            text.append("\n\n本步缺口与待核记录  ·  ").append(gaps.count()).append(" 项");
+            appendGaps(text, gaps);
         }
 
         int size = run.history().size();
@@ -183,10 +185,11 @@ final class StudioTimeline {
         for (int i = 0; i < history.size(); i++) {
             var event = history.get(i);
             if (event.action() != ResearchRun.Action.SKIP || event.step() < 0 || event.step() >= STEPS.length) continue;
+            var gaps = summary(event.gaps(), history.subList(0, i));
             text.append("\n· 第 ").append(event.step()).append(" 步  ").append(STEPS[event.step()])
                     .append("  ·  第 ").append(event.group()).append(" 组已达上限，仍有 ")
-                    .append(event.gaps().size()).append(" 项待核");
-            appendGaps(text, event.gaps(), history.subList(0, i));
+                    .append(gaps.count()).append(" 项待核");
+            appendGaps(text, gaps);
         }
     }
 
@@ -212,7 +215,7 @@ final class StudioTimeline {
             case INTERRUPT -> "受理后中断，未取得结果" + StudioReview.transportReason(history, index);
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
-            case RETRY -> retryLabel(event) + "，仍有 " + event.gaps().size() + " 项待核";
+            case RETRY -> retryLabel(event) + "，仍有 " + summary(event).count() + " 项待核";
             case BLOCK -> "收到答复，本轮遇到阻碍";
             case PASS -> "本步验收通过";
             case PAUSE -> "暂停研究";
@@ -220,7 +223,8 @@ final class StudioTimeline {
             case RESUME -> event.attempt() == null ? "恢复研究" : "恢复研究，保留原请求，未重发";
             case RECOVER -> "已解除阻碍，保留本组计数";
             case EXTEND -> "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组";
-            case SKIP -> "本组已达上限，人工跳过，保留 " + event.gaps().size() + " 项缺口";
+            case SKIP -> "本组已达上限，人工跳过，保留 "
+                    + summary(event.gaps(), history.subList(0, index)).count() + " 项缺口";
             case COLLISION -> "撞题，等候决定";
             case RECHECK -> "上架前未能确认引用核验仍适用，需重核引用";
             case REAUDIT -> "人工返回第 6 步，从初核重新核验引用，旧审计保留";
@@ -240,32 +244,42 @@ final class StudioTimeline {
         };
     }
 
-    // A model may quote exact local check labels. Count its gaps, but only label the
-    // verifier's own suffix, including when a skip has moved it into the history.
-    private static List<String> checks(List<String> gaps, List<ResearchRun.Event> history) {
+    private record GapSummary(int count, List<String> checks) {}
+
+    private static GapSummary summary(ResearchRun.Event event) {
+        var report = event.report();
+        if (report == null) return new GapSummary(event.gaps().size(), List.of());
+        var checks = StudioReview.localChecks(event);
+        // The optimization stage and the final receipt check can flag the same missing evidence.
+        // Only merge a proven local pair. Model text and unattributed legacy entries still count.
+        boolean repeated = event.step() == 3 && report.localGaps().contains(OPTIMIZATION_GAP)
+                && checks.contains(OPTIMIZATION_GAP);
+        return new GapSummary(event.gaps().size() - (repeated ? 1 : 0), checks);
+    }
+
+    // Only label the verifier's own suffix, including after a skip.
+    private static GapSummary summary(List<String> gaps, List<ResearchRun.Event> history) {
         for (var event : history.reversed()) {
             if (!event.gaps().equals(gaps)) break;
             switch (event.action()) {
-                case RETRY, BLOCK -> {
-                    return event.report() == null ? List.of() : StudioReview.localChecks(event);
-                }
+                case RETRY, BLOCK -> { return summary(event); }
                 case PAUSE, STOP, RESUME, EXTEND, RECOVER, DISPATCH, UNKNOWN, INSTRUCT -> { }
-                default -> { return List.of(); }
+                default -> { return new GapSummary(gaps.size(), List.of()); }
             }
         }
-        return List.of();
+        return new GapSummary(gaps.size(), List.of());
     }
 
-    private static void appendGaps(StringBuilder text, List<String> gaps, List<ResearchRun.Event> history) {
+    private static void appendGaps(StringBuilder text, GapSummary gaps) {
         int shown = 0;
-        for (String gap : checks(gaps, history)) {
+        for (String gap : gaps.checks()) {
             String label = GAP_LABELS.get(gap);
             if (label != null) {
                 text.append("\n    · ").append(label);
                 if (++shown == GAPS) break;
             }
         }
-        if (shown < gaps.size()) text.append("\n    另有 ").append(gaps.size() - shown).append(" 项，详情未在此展开。");
+        if (shown < gaps.count()) text.append("\n    另有 ").append(gaps.count() - shown).append(" 项，详情未在此展开。");
     }
 
     // Unknown gaps may be free text from a rejected request, a private document or a player.
@@ -281,7 +295,7 @@ final class StudioTimeline {
         labels.put("回复仍含条件或未完成事项，请核对全文", "回复仍含条件或未完成事项");
         labels.put("请核对盲核会话和表格的独立性", "需核对盲核会话和表格的独立性");
         labels.put("须在两次独立轮次分别提交审稿记录", "需两轮独立审稿记录");
-        labels.put("需核实同刊估计达标或主线已讲透且无可执行改进", "需核对录用目标或主线收束依据");
+        labels.put(OPTIMIZATION_GAP, "需核对录用目标或主线收束依据");
         return Map.copyOf(labels);
     }
 }
