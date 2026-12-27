@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Read-only discussion of one disputed claim. The caller approves anonymous excerpts, isolates
@@ -204,9 +205,21 @@ public final class Roundtable {
         }
     }
 
+    // A copied non-breaking space or an isolated variation selector cannot stand in for a reply.
+    // Check presence only, preserving the original spacing and symbols in mathematical text.
+    private static final Pattern INVISIBLE = Pattern.compile(
+            "[\\p{Z}\\p{Cc}\\p{Cf}\\p{InVariation_Selectors}\\p{InVariation_Selectors_Supplement}]*");
+
+    /** Apply the same presence check to a live seat and to restored manual minutes. */
+    public static boolean hasVisibleText(String value) {
+        return value != null && !INVISIBLE.matcher(value).matches();
+    }
+
     private static void required(String... values) {
         for (String value : values) {
-            if (value == null || value.isBlank()) throw new IllegalArgumentException("圆桌缺少必填内容");
+            if (!hasVisibleText(value)) {
+                throw new IllegalArgumentException("圆桌缺少必填内容");
+            }
         }
     }
 

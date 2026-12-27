@@ -372,7 +372,7 @@ public final class MeetingDesk {
     }
 
     private static String checked(String text) throws IOException {
-        if (text == null || text.isBlank() || text.length() > 400
+        if (!Roundtable.hasVisibleText(text) || text.length() > 400
                 || PRIVATE.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).find()) {
             throw new IOException("每项请写 1 至 400 字的单行短句，移除路径、凭据和个人资料。");
         }
