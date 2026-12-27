@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Round;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler.Result;
@@ -258,6 +259,13 @@ public final class ResearchPilot implements AutoCloseable {
             sending = false;
             accepted = true;
             var response = receive(raw, request, started, search, false, round);
+            try {
+                // Use the actual request snapshot, even if its source changed while we waited.
+                RuleHistory.remember(profile, run.step(), round.rules());
+            } catch (IOException | SecurityException unavailable) {
+                // The workflow already persists the rules digest. An optional local file list
+                // must not turn a paid answer into a retry, or authorize any evidence.
+            }
             check(ctx, round, grant);
             update(ctx, "核对结果并保存本篇证据");
             var parsed = response.parsed();

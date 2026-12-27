@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
@@ -193,6 +194,11 @@ final class ResearchPilotFlowTest {
             assertEquals(8, result.total());
             assertEquals(11, channel.requests.size());
             assertEquals(7, result.history().stream().filter(e -> e.action() == Action.PASS).count());
+            var library = new RuleLoader(home.resolve("math_research_public"));
+            for (int step = 1; step <= 7; step++) {
+                var snapshot = library.snapshot(step, RuleLoader.Role.COORDINATOR);
+                assertEquals(snapshot.hashes(), RuleHistory.sources(profile, step, snapshot.digest()).orElseThrow());
+            }
             var lesson = new LessonBook(home).inspect(notebook.store(), id, 1);
             assertEquals(1, lesson.lessons().size());
             assertTrue(lesson.indexed() && lesson.checklistReady());

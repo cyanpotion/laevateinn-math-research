@@ -1446,7 +1446,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "tools_scan" -> StudioChecks.tools(shelfRoot);
                 case "excerpt_index" -> StudioAssistantUsage.report(source, selectedBook.id(), version, home, profile);
                 case "timeline" -> StudioTimeline.report(journal) + "\n\n" + StudioStepChecklist.report(journal);
-                case "step_rules" -> StudioRules.report(home, journal.step());
+                case "step_rules" -> StudioRules.report(home, profile, journal);
                 case "proof_status" -> StudioLean.report(source, selectedBook.id(), preference, profile);
                 case "submissions" -> StudioSubmissions.report(profile, selectedBook.id());
                 default -> StudioAssistantActions.report(id.substring("helper_".length()), source, selectedBook.id(), version, home, profile);

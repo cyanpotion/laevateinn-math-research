@@ -3,7 +3,9 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
@@ -32,6 +34,14 @@ final class StudioRules {
     private StudioRules() { }
 
     static String report(Path home, int step) throws IOException {
+        return report(home, step, null, null);
+    }
+
+    static String report(Path home, Path profile, ResearchRun run) throws IOException {
+        return report(home, run.step(), profile, run);
+    }
+
+    private static String report(Path home, int step, Path profile, ResearchRun run) throws IOException {
         if (step < 0 || step >= STEPS.length) return "公共研究规范  ·  请选择第 0 至 7 步。" + SCOPE;
         String heading = "公共研究规范  ·  第 " + step + " 步  " + STEPS[step];
         Loaded selection;
@@ -67,12 +77,65 @@ final class StudioRules {
         if (tool != null && !paths.contains(tool)) {
             report.append("\n评分工具未列入本步依赖，请核对 rules.json 中的 ").append(tool).append("。");
         }
+        if (run != null) comparison(report, profile, run, snapshot);
         report.append("\n规则版本  ·  SHA-256\n").append(snapshot.digest()).append(SCOPE)
                 .append("\n\n来源  ·  相对于 ").append(BUNDLE).append(" 的路径与摘要前 12 位");
         report.append("\n步骤编号仅表示清单的直接引用。其他步骤的链接与正文未在此逐一核对。");
         snapshot.hashes().forEach((path, hash) -> report.append('\n').append(hash, 0, 12).append("  ")
                 .append(source(path)).append("  ·  ").append(selection.origin(path)));
         return report.toString();
+    }
+
+    private static void comparison(StringBuilder out, Path profile, ResearchRun run, RuleLoader.Snapshot current) {
+        out.append("\n\n本步上次答复  ·  ");
+        for (var event : run.history().reversed()) {
+            if (event.step() != run.step() || event.action() == ResearchRun.Action.DERIVE
+                    || event.action() == ResearchRun.Action.REAUDIT) break;
+            if (event.attempt() == null || event.report() == null) continue;
+            var sent = event.attempt();
+            out.append("第 ").append(sent.group()).append(" 组第 ").append(sent.number()).append(" 轮");
+            String previous = sent.rulesVersion();
+            if (previous.equals(current.digest())) {
+                out.append("，规范版本一致。\n");
+                return;
+            }
+            if (!previous.matches("[a-f0-9]{64}")) {
+                out.append("，旧版摘要不可核对。\n");
+                return;
+            }
+            out.append("\n规范已变化，请重新核对受影响的依据。原版本 ").append(previous, 0, 12);
+            try {
+                var saved = RuleHistory.sources(profile, run.step(), previous);
+                if (saved.isPresent()) {
+                    changes(out, saved.get(), current.hashes());
+                    return;
+                }
+            } catch (IOException | SecurityException unavailable) {
+                // A damaged comparison record is not a failure of the live rules.
+            }
+            out.append("\n没有可核实的历史文件清单，只能比较整体版本。\n");
+            return;
+        }
+        out.append("本阶段还没有收到可比较的答复。\n");
+    }
+
+    private static void changes(StringBuilder out, Map<String, String> before, Map<String, String> now) {
+        int count = 0;
+        for (var item : now.entrySet()) {
+            String prior = before.get(item.getKey());
+            if (item.getValue().equals(prior)) continue;
+            if (++count <= 16) {
+                out.append(prior == null ? "\n新增  " : "\n修改  ").append(source(item.getKey())).append("  ");
+                if (prior != null) out.append(prior, 0, 12).append(" → ");
+                out.append(item.getValue(), 0, 12);
+            }
+        }
+        for (String old : before.keySet()) {
+            if (!now.containsKey(old) && ++count <= 16) out.append("\n不再引用  ").append(source(old));
+        }
+        if (count == 0) out.append("\n文件摘要相同，依赖顺序或版本算法已变化。");
+        if (count > 16) out.append("\n另有 ").append(count - 16).append(" 项变化。");
+        out.append('\n');
     }
 
     private static String scope(int step) {
