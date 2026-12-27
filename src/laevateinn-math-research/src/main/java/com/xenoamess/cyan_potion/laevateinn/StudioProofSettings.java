@@ -9,15 +9,16 @@ import java.util.Optional;
 
 /** Native-only editor. No tool discovery, installation, account access or proof execution. */
 final class StudioProofSettings {
+    static final String NATIVE_ROOT = "laevateinn.proof.nativeRoot";
     private static final String DISTRIBUTION = "WSL发行版=";
     private static final String ROOT = "工具链根目录=";
     private static final String FORMAT = "未保存。请保留 WSL发行版= 和 工具链根目录= 两行，按顺序填写。";
-    private static final String LINUX = """
-            Linux 使用 Elan 已安装的工具链。请先在「研究记录 → 固定 Lean」核对本篇版本。
-            工具链默认位于 ~/.elan/toolchains。自定义安装可在启动游戏前设置绝对路径 ELAN_HOME。
-            请使用与论文目录分开的实际目录，备齐 bin、lib 和支持嵌套隔离的 bubblewrap。
-            这里无需 WSL 设置。打开说明不会安装、启动工具或修改版本。
-            只在本机进行 Lean 与 Palomar Comparator 检查，不代表 Palomar 官方核验。
+    static final String LINUX = """
+            请先在「研究记录 → 固定 Lean」核对本篇版本。默认查找 Elan 中已安装的同版工具链。
+            Linux 默认使用 /usr/bin/bwrap 隔离重放。没有 bubblewrap 或默认程序不可执行时，原生检查本版受限证明草案。
+            可用启动属性 laevateinn.proof.nativeRoot 指定含 bin 和 lib 的绝对根目录，优先使用原生检查。
+            原生运行没有沙箱，请只选择你信任且与论文目录分开的工具链。无需 WSL 设置。
+            打开说明不会安装或启动工具。实际重放会记录隔离方式。盘点不出具回执，本机检查不代表 Palomar 官方核验。
             """;
 
     private StudioProofSettings() {}
@@ -30,7 +31,7 @@ final class StudioProofSettings {
             session.reportTitle = "证明环境 · Linux";
             session.message = "重放时按本篇版本锁查找工具链。本页只提供说明，未运行核验。";
         } else {
-            session.message = "本机证明环境支持 Windows 的专用 WSL 2 和原生 Linux。未运行核验。";
+            session.message = "本机证明环境支持 Windows 和 Linux。未运行核验。";
         }
     }
 
@@ -42,29 +43,39 @@ final class StudioProofSettings {
             session.message = "未能安全读取证明环境。请核对本机档案和权限，原设置已保留。";
             return;
         }
-        session.edit("证明环境 · Windows / WSL 2 · 仅保存在本机，保存只检查格式",
+        session.edit("证明环境 · Windows · 可选 WSL 2 隔离 · 仅保存在本机，保存只检查格式",
                 template(previous), form -> session.message = session.researchInProgress()
                         ? "未保存。研究任务已开始，请稍后重新打开「证明环境」。"
                         : save(profile, previous, form));
     }
 
     private static String template(Optional<ProofEnvironment> previous) {
-        String status = ProofEnvironment.overridden()
-                ? """
-                  # 启动参数优先。缺项或无效时不会改用下方设置。
-                  # 要使用下方设置，请移除 laevateinn.proof.wsl 和 laevateinn.proof.toolchain 启动属性后重启。
-                  """
-                : "# 请填写可信的专用 WSL 2 发行版和其中的工具链根目录。\n";
-        return status + DISTRIBUTION + previous.map(ProofEnvironment::distribution).orElse("") + "\n"
+        String status = launchNotice(false);
+        return (status.isEmpty() ? "" : "# " + status + "\n") + """
+                # Windows 默认用 Elan 中与本篇锁定版本相同的工具链，原生检查受限证明草案。
+                # 原生运行没有沙箱，请只使用你信任的工具链。可用启动属性 laevateinn.proof.nativeRoot 指定绝对根目录。
+                # 该属性优先于档案设置，不能与 laevateinn.proof.wsl 或 laevateinn.proof.toolchain 同时指定。
+                # 如需隔离，成对填写下方 WSL 2 设置。选用隔离后若检查失败，不会自动切回原生。
+                """ + DISTRIBUTION + previous.map(ProofEnvironment::distribution).orElse("") + "\n"
                 + ROOT + previous.map(ProofEnvironment::toolchainRoot).orElse("") + "\n" + """
                 # 两项一起填写，或一起留空清除本机设置。示例为 LeanProof 和 /opt/lean。
                 # 发行版名最长 64 字符，以英文字母或数字开头，可另用点、下划线和连字符。
                 # 根目录须在 /opt/ 或 /usr/local/ 下，末尾不加 /、/bin 或 /lib。请勿粘贴命令。
                 # 路径最长 1024 字符。每段限 255 个英文字母、数字、下划线、加号、点或连字符，不能以点或连字符开头。
-                # 请预先备好支持嵌套隔离的 bubblewrap 和与本篇版本锁一致的 Linux 工具链。
+                # 选用 WSL 2 时，请在发行版内备好支持嵌套隔离的 bubblewrap 和与本篇版本锁一致的 Linux 工具链。
                 # 保存不启动 WSL，不安装或检查程序，也不改变新论文默认版本或本篇版本锁。
-                # 后续仅在本机运行 Lean 与 Palomar Comparator，不代表 Palomar 官方核验。
+                # 重放会记录实际隔离方式。Lean 与 Palomar Comparator 本机检查不代表 Palomar 官方核验。
                 """;
+    }
+
+    private static String launchNotice(boolean saved) {
+        if (System.getProperty(NATIVE_ROOT) != null) {
+            return ProofEnvironment.overridden()
+                    ? "原生与 WSL 启动参数冲突，请保留一种方式后重启。"
+                    : "已指定原生工具链，本次优先使用启动参数，忽略档案中的 WSL 设置。";
+        }
+        if (!ProofEnvironment.overridden()) return "";
+        return saved ? "本次仍以启动参数为准。" : "WSL 启动参数优先。缺项或无效时不会改用下方设置。";
     }
 
     private static String save(Path profile, Optional<ProofEnvironment> previous, String form) {
@@ -92,6 +103,6 @@ final class StudioProofSettings {
             return "未能确认保存。档案可能已变化或无法写入，请重新打开「证明环境」核对。";
         }
         String action = empty ? "已清除档案中的 WSL 设置。" : "已保存本机证明环境。";
-        return action + (ProofEnvironment.overridden() ? "本次仍以启动参数为准。" : "") + "未启动 WSL，未运行核验。";
+        return action + launchNotice(true) + "未启动 WSL，未运行核验。";
     }
 }

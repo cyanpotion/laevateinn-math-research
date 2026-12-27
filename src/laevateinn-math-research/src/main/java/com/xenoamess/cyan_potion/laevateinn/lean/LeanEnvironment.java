@@ -27,9 +27,18 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private static final int MANIFEST_LIMIT = 1024 * 1024;
 
-    /** A detected helper still requires a sandbox self-test for the selected Lake version. */
+    /** Passive isolation inventory. The actual replay records whether it used isolation. */
     public enum Sandbox {
-        NATIVE_UNSUPPORTED, BUBBLEWRAP_MISSING, SELF_TEST_REQUIRED
+        NATIVE_UNSUPPORTED, BUBBLEWRAP_MISSING, SELF_TEST_REQUIRED;
+
+        /** File discovery does not verify the toolchain or issue a replay receipt. */
+        public String description() {
+            return switch (this) {
+                case NATIVE_UNSUPPORTED -> "Windows 可原生检查受限草案，也可选用 WSL 2 隔离";
+                case BUBBLEWRAP_MISSING -> "未发现 bubblewrap，可用可信工具链原生检查受限草案";
+                case SELF_TEST_REQUIRED -> "已发现 bubblewrap，仍需自检隔离能力";
+            };
+        }
     }
 
     private static String requestedVersion(Path paperRoot, LeanToolchains.Selection choice) throws IOException {
@@ -217,11 +226,8 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
         if (leanExport.isEmpty()) {
             notes.add("未找到 leanexport");
         }
-        notes.add("Comparator 未执行，" + switch (sandbox) {
-            case NATIVE_UNSUPPORTED -> "请配置本机 Linux 隔离环境并单独自检";
-            case BUBBLEWRAP_MISSING -> "缺少可用的 bubblewrap";
-            case SELF_TEST_REQUIRED -> "请自检 Lake 比较功能与 bubblewrap 隔离能力";
-        });
+        notes.add("Comparator 未执行，盘点不出具核验回执");
+        notes.add(sandbox.description());
         return String.join("。", notes);
     }
 }

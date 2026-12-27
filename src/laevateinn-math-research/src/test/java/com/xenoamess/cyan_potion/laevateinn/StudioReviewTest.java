@@ -68,10 +68,14 @@ class StudioReviewTest {
         for (String issue : List.of(
                 "Windows 未配置专用 WSL 核验环境和本篇 Linux 工具链，未运行本机重放。",
                 "缺少本篇的 Linux 工具链或 bubblewrap 隔离环境，未获得本机核验结果。",
+                "所选隔离环境缺少本篇的 Linux 工具链或 bubblewrap。可改用本机原生工具链。",
+                "本篇版本锁与本机 Lean 或 Lake 版本不符，或工具无法启动。",
+                "当前 Lake 未提供可核实的比较功能。",
                 "本篇版本锁与隔离环境的 Lean 或 Lake 版本不符，或工具无法启动。")) {
             for (String view : both(blocked(4, 2, 2, SENSITIVE, issue))) {
                 assertTrue(view.contains("研究记录 → 形式化准备"));
-                assertTrue(view.contains("专用 WSL") && view.contains("bubblewrap"));
+                assertTrue(view.contains("原生检查") && view.contains("若选用 WSL 隔离"));
+                assertFalse(view.contains("专用 WSL"));
             }
         }
         for (String view : both(blocked(4, 2, 1, "本机证明环境配置无效，请在研究设置中重新核对。"))) {
@@ -81,6 +85,25 @@ class StudioReviewTest {
         for (String view : both(blocked(5, 1, 1, "本版缺少有效的本机形式化补验，请核对本版结论清单与证明材料。"))) {
             assertTrue(view.contains("形式化准备") && view.contains("整理结论"));
             assertFalse(view.contains("专用 WSL"));
+        }
+    }
+
+    @Test void nativeReplayToolchainAndRestrictedInputFailuresHaveSeparateRemedies() {
+        String tools = "未找到与本篇锁匹配的原生 Lean 工具链，请安装同版 Elan 工具链或指定可信的原生工具链根目录。";
+        String input = "原生检查仅接受本版受限声明生成的完整题面、解答、配置与公理检查。请重新核对证明草案。";
+        for (String view : both(blocked(4, 2, 1, tools))) {
+            assertTrue(view.contains("形式化准备") && view.contains("laevateinn.proof.nativeRoot"));
+            assertFalse(view.contains("WSL"));
+        }
+        for (String view : both(blocked(4, 2, 1, input))) {
+            assertTrue(view.contains("受限证明草案") && view.contains("整理结论"));
+            assertFalse(view.contains("WSL"));
+        }
+        for (String view : both(blocked(4, 2, 0, input, tools))) {
+            assertFalse(view.contains("受限证明草案") || view.contains("laevateinn.proof.nativeRoot"));
+        }
+        for (String view : both(blocked(4, 2, 1, "请只指定一套启动参数，选择原生工具链或 WSL。"))) {
+            assertTrue(view.contains("启动参数冲突") && view.contains("成对的 WSL 启动参数"));
         }
     }
 

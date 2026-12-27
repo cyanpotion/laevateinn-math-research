@@ -44,7 +44,11 @@ class StudioProofSettingsTest {
             var selection = room.lean;
             room.editor = (title, form, accept) -> {
                 assertTrue(title.contains("仅保存在本机"));
+                assertTrue(title.contains("可选 WSL"));
                 assertTrue(form.contains(BLANK));
+                assertTrue(form.contains("默认用 Elan") && form.contains("你信任的工具链"));
+                assertTrue(form.contains("原生运行没有沙箱") && form.contains("受限证明草案"));
+                assertTrue(form.contains("不会自动切回原生"));
                 assertTrue(form.contains("不代表 Palomar 官方核验"));
                 assertTrue(form.contains("不启动 WSL"));
             };
@@ -68,6 +72,44 @@ class StudioProofSettingsTest {
             assertTrue(room.message.contains("清除"));
             assertSame(selection, room.lean);
             assertFalse(Files.exists(root.resolve("game/researches")));
+        }
+    }
+
+    @Test void linuxGuideAllowsNativeReviewWithoutAnIsolationHelper() {
+        String guide = StudioProofSettings.LINUX;
+        assertTrue(guide.contains("没有 bubblewrap") && guide.contains("原生检查本版受限证明草案"));
+        assertTrue(guide.contains("laevateinn.proof.nativeRoot"));
+        assertTrue(guide.contains("盘点不出具回执"));
+    }
+
+    @Test void nativePropertyOverridesSavedWslButConflictsWithExplicitWsl() throws IOException {
+        String key = "laevateinn.proof.nativeRoot";
+        String wsl = "laevateinn.proof.wsl";
+        String previous = System.setProperty(key, root.resolve("PRIVATE-tools").toString());
+        String oldWsl = System.clearProperty(wsl);
+        try (var room = room()) {
+            ProofEnvironment.save(profile(), Optional.empty(), Optional.of(SAVED));
+            room.editor = (title, form, accept) -> {
+                assertTrue(form.contains("忽略档案中的 WSL 设置") && form.contains(INPUT));
+                assertFalse(form.contains("PRIVATE-tools"));
+                accept.accept(form);
+            };
+            StudioProofSettings.editWindows(room, profile());
+            assertTrue(room.message.contains("优先使用启动参数"));
+            System.setProperty(wsl, "PRIVATE-Launch");
+            room.editor = (title, form, accept) -> {
+                assertTrue(form.contains("启动参数冲突"));
+                assertFalse(form.contains("PRIVATE"));
+                accept.accept(form);
+            };
+            StudioProofSettings.editWindows(room, profile());
+            assertTrue(room.message.contains("启动参数冲突"));
+            assertEquals(Optional.of(SAVED), ProofEnvironment.load(profile()));
+        } finally {
+            if (previous == null) System.clearProperty(key);
+            else System.setProperty(key, previous);
+            if (oldWsl == null) System.clearProperty(wsl);
+            else System.setProperty(wsl, oldWsl);
         }
     }
 

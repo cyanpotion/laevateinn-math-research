@@ -20,14 +20,14 @@ public record ProofEnvironment(String distribution, String toolchainRoot) {
     private static final String FILE = "wsl.json";
     private static final int MAX_BYTES = 4096;
     private static final String INVALID = "本机证明环境配置无效，请在研究设置中重新核对。";
-    private static final String UNSET = "Windows 未配置专用 WSL 核验环境和本篇 Linux 工具链，未运行本机重放。";
+    private static final String UNSET = "选用 WSL 隔离时须同时指定发行版和 Linux 工具链根目录，未运行本机重放。";
     private static final Pattern PART = Pattern.compile("[a-zA-Z0-9_+][-a-zA-Z0-9._+]{0,254}");
 
     public ProofEnvironment {
         distribution = clean(distribution);
         toolchainRoot = clean(toolchainRoot);
         if (!distribution.matches("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}"))
-            throw new IllegalArgumentException("请填写专用 WSL 发行版名，限 64 个英文字符，以字母或数字开头。");
+            throw new IllegalArgumentException("请填写 WSL 发行版名，限 64 个英文字符，以字母或数字开头。");
         if (toolchainRoot.length() > 1024 || !(toolchainRoot.startsWith("/opt/") || toolchainRoot.startsWith("/usr/local/")))
             throw new IllegalArgumentException("请填写 /opt/ 或 /usr/local/ 下的 Linux 工具链根目录。");
         for (String segment : toolchainRoot.substring(1).split("/", -1)) {

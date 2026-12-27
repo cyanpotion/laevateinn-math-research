@@ -11,9 +11,11 @@ import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains.Selection;
 import com.xenoamess.cyan_potion.laevateinn.lean.NativeLeanInventory;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.toolcheck.ResearchTools;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -52,11 +54,25 @@ final class StudioLean {
             text.append(label(preference)).append("，手动指定。版本号仅表示选择，安装情况需另行确认。");
         }
         text.append("更改偏好不会改写本篇版本锁。");
-        if (File.separatorChar == '\\') wsl(text, ProofEnvironment.status(profile, paper));
-        environment(text, paper, preference);
+        String nativeRoot = System.getProperty(StudioProofSettings.NATIVE_ROOT);
+        if (nativeRoot != null && ProofEnvironment.overridden()) {
+            text.append("\n原生与 WSL 启动参数冲突，请保留一种方式后重启。");
+        } else if (nativeRoot != null) {
+            text.append("\n本机重放  ·  已用启动属性 laevateinn.proof.nativeRoot 指定原生工具链，优先于档案设置。");
+        } else if (File.separatorChar == '\\') {
+            windows(text, ProofEnvironment.status(profile, paper));
+        } else if ("Linux".equals(System.getProperty("os.name"))) {
+            text.append("\nLinux 本机重放  ·  ").append(Files.isExecutable(Path.of("/usr/bin/bwrap"))
+                    ? "系统默认 bubblewrap 可执行，计划隔离重放。隔离能力仍待自检。"
+                    : "系统默认 bubblewrap 不可用，计划原生检查受限证明草案。");
+        }
+        text.append("\n原生运行没有沙箱，仅限本版受限证明草案。请使用你信任且与本篇锁一致的工具链。");
+        if (File.separatorChar == '\\') text.append("\n比较隔离  ·  未启动 WSL，未探测发行版内的程序。");
+        environment(text, paper, preference, nativeRoot);
         draft(text, paper, latest);
         materials(text, paper);
-        return text.append("\n本次未运行程序。Lean 证明未重放，Palomar 本机 Comparator 未执行。")
+        return text.append("\n本次盘点不出具核验回执。是否隔离按实际重放记录。")
+                .append("\n本次未运行程序。Lean 证明未重放，Palomar 本机 Comparator 未执行。")
                 .append("\n全文覆盖、公理和同版证明仍需逐项核对。官方核验未执行。").toString();
     }
 
@@ -64,18 +80,18 @@ final class StudioLean {
         return choice.version() + (choice.prerelease() ? "（预发布版）" : "");
     }
 
-    private static void wsl(StringBuilder text, ProofEnvironment.Status status) {
-        text.append("\nWindows 本机重放  ·  专用 WSL 2。").append(switch (status) {
-            case UNSET -> "尚未配置。请在「研究设置 → 证明环境」填写发行版和工具链根目录。";
-            case SAVED -> "档案已保存发行版和工具链根目录。仅确认配置格式。";
-            case OVERRIDE -> "启动参数已成对指定，本次优先使用启动参数。仅确认配置格式。";
+    private static void windows(StringBuilder text, ProofEnvironment.Status status) {
+        text.append("\nWindows 本机重放  ·  ").append(switch (status) {
+            case UNSET -> "默认使用 Elan 中的同版工具链原生检查。可在「研究设置 → 证明环境」选用 WSL 2 隔离。";
+            case SAVED -> "档案已保存 WSL 2 隔离设置。仅确认配置格式。";
+            case OVERRIDE -> "WSL 2 已成对指定，本次优先使用启动参数。仅确认配置格式。";
             case PARTIAL_OVERRIDE -> "启动参数缺一项。请补齐或移除两项后重启，不会回退到档案设置。";
             case INVALID_OVERRIDE -> "启动参数格式无效。请修正或移除两项后重启，不会回退到档案设置。";
             case UNREADABLE -> "无法安全读取档案设置。请核对「研究设置 → 证明环境」及本机档案权限。";
         });
-        text.append("\n比较隔离  ·  未启动 WSL，未探测发行版内的 Lean、Lake、leanexport、leanchecker 或 bubblewrap。")
-                .append("重放时使用发行版内与本篇锁一致的工具链。")
-                .append("\n当前 Lake 的内置隔离不支持原生 Windows。第 4 步仍需专用 WSL 2，原生编译盘点不出具核验回执。");
+        if (status != ProofEnvironment.Status.UNSET) {
+            text.append("选用 WSL 后需在发行版内准备同版工具链和 bubblewrap，检查失败不会自动切回原生。");
+        }
     }
 
     private static void mathlib(StringBuilder text, Selection locked, Optional<String> pin) {
@@ -90,7 +106,7 @@ final class StudioLean {
         }
     }
 
-    private static void environment(StringBuilder text, Path paper, Selection preference) {
+    private static void environment(StringBuilder text, Path paper, Selection preference, String nativeRoot) {
         Selection locked;
         try {
             locked = LeanToolchains.readLock(paper).map(LeanToolchains::choose).orElse(null);
@@ -109,8 +125,20 @@ final class StudioLean {
         if (!preference.version().equals("stable") && !preference.version().equals(locked.version())) {
             text.append("新论文偏好与本篇版本锁不同，本篇沿用锁定版本。");
         }
+        Selection selected = preference.version().equals(locked.version()) ? preference : locked;
+        if (nativeRoot != null) {
+            if (ProofEnvironment.overridden()) return;
+            Path root = ResearchTools.searchDirectory(nativeRoot);
+            Path collection = paper.getParent();
+            if (root == null || root.startsWith(collection) || collection.startsWith(root)) {
+                text.append("\n原生工具链根目录无效，请指定与论文集合分开的本机绝对目录。不会回退。");
+                return;
+            }
+            selected = LeanToolchains.local(locked.version(), root);
+        }
         if (File.separatorChar == '\\') {
-            text.append("\nWindows 原生编译  ·  ").append(NativeLeanInventory.discover(paper, preference, locked).summary());
+            text.append("\nWindows 原生编译文件盘点  ·  ").append(NativeLeanInventory.discover(paper, selected, locked).summary());
+            if (nativeRoot == null) text.append("搜索路径中的文件不决定重放使用的工具链。");
             try {
                 mathlib(text, locked, LeanEnvironment.workspaceMathlib(paper, locked));
             } catch (IOException | IllegalArgumentException unavailable) {
@@ -118,7 +146,6 @@ final class StudioLean {
             }
             return;
         }
-        Selection selected = preference.version().equals(locked.version()) ? preference : locked;
         String location = selected.localRoot().isEmpty() ? System.getenv("ELAN_HOME") : selected.localRoot();
         if (location == null || location.isBlank()) location = System.getProperty("user.home", "");
         if (location.startsWith("\\\\") || location.startsWith("//")) {
@@ -136,11 +163,7 @@ final class StudioLean {
             }
             if (env.leanExport().isEmpty()) text.append("比较前请补齐同版 leanexport。");
             mathlib(text, locked, env.mathlibToolchain());
-            text.append("\n比较隔离  ·  ").append(switch (env.sandbox()) {
-                case NATIVE_UNSUPPORTED -> "请配置本机 Linux 隔离环境并单独自检";
-                case BUBBLEWRAP_MISSING -> "缺少可用的 bubblewrap";
-                case SELF_TEST_REQUIRED -> "已发现 bubblewrap，仍需自检隔离能力";
-            });
+            text.append("\n比较隔离  ·  搜索路径盘点，").append(env.sandbox().description()).append("。");
         } catch (IOException | IllegalArgumentException e) {
             text.append("\n本机环境  ·  未能读取，请复核本篇锁与本机工具链。");
         }

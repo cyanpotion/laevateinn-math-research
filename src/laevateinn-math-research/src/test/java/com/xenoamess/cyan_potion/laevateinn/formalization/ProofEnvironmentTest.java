@@ -40,7 +40,8 @@ class ProofEnvironmentTest {
         ProofEnvironment.save(home, Optional.empty(), Optional.of(LOCAL));
         assertEquals(OTHER, ProofEnvironment.select(home, paper, OTHER.distribution(), OTHER.toolchainRoot()));
         assertEquals(OTHER, ProofEnvironment.select(null, paper, OTHER.distribution(), OTHER.toolchainRoot()));
-        assertThrows(IOException.class, () -> ProofEnvironment.select(home, paper, OTHER.distribution(), null));
+        var partial = assertThrows(IOException.class, () -> ProofEnvironment.select(home, paper, OTHER.distribution(), null));
+        assertTrue(partial.getMessage().contains("选用 WSL 隔离时须同时指定"));
         assertThrows(IOException.class, () -> ProofEnvironment.select(home, paper, null, OTHER.toolchainRoot()));
         assertThrows(IOException.class, () -> ProofEnvironment.select(home, paper, "", ""));
         assertThrows(IOException.class, () -> ProofEnvironment.select(home, paper, "--help", OTHER.toolchainRoot()));

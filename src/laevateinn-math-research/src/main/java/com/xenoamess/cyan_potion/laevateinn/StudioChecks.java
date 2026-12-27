@@ -141,7 +141,8 @@ final class StudioChecks {
             if (candidate.version().isBlank()) text.append("版本未知");
             else text.append(candidate.versionSource()).append(' ').append(candidate.version());
         }
-        return text.append("\n\n尚未核对依赖与隔离条件，未进行本机形式化检查。").toString();
+        return text.append("\n\n仅盘点工具文件，未核实依赖，未进行本机形式化检查。")
+                .append("受限证明草案可用可信工具链原生检查。重放时记录实际隔离方式。").toString();
     }
 
     static String library(Path collection) {

@@ -13,6 +13,19 @@ import static org.junit.jupiter.api.Assertions.*;
 class LeanEnvironmentTest {
     @TempDir Path root;
 
+    @Test void isolationHelperAvailabilityIsNotAReplayReceiptOrAPrerequisiteForNativeDrafts() {
+        for (var helper : LeanEnvironment.Sandbox.values()) {
+            var report = new LeanEnvironment("v4.10.0", Optional.empty(), Optional.empty(), Optional.empty(),
+                    false, Optional.empty(), helper).description();
+            assertTrue(report.contains("Comparator 未执行") && report.contains("盘点不出具核验回执"));
+            if (helper == LeanEnvironment.Sandbox.SELF_TEST_REQUIRED) {
+                assertTrue(report.contains("仍需自检隔离能力"));
+            } else {
+                assertTrue(report.contains("原生检查受限草案"));
+            }
+        }
+    }
+
     private LeanEnvironment inventory() throws IOException {
         return LeanEnvironment.inspect(root, LeanToolchains.local("4.10.0", root.resolve("compiler")));
     }
