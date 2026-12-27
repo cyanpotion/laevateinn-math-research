@@ -121,12 +121,11 @@ final class StudioResources {
         return subscription(true, false, signedIn.stream().anyMatch(p -> p.enabled() && p.usageLimited()));
     }
 
-    static String runtime(boolean present, boolean windows) {
+    static String runtime(boolean present) {
         String version = CodexAppServer.REQUIRED_VERSION;
         // A regular file in the expected location is not proof of its version or integrity.
         if (present) return "Codex 要求 " + version + "  ·  已找到文件，请在「研究设置」检查 Codex    ·    Shell 关闭";
-        return "缺少 Codex " + version + "。发行包见 README.txt，源码版 " + (windows ? "python" : "python3")
-                + " -I -B tools/install_codex.py";
+        return "缺少 Codex " + version + "。发行包见 README.txt，源码版见 docs/getting-started.md";
     }
 
     static String queue(int delegated, int running) {
@@ -167,7 +166,7 @@ final class StudioResources {
         if (profiles.stream().anyMatch(p -> p.identity().isPresent())) {
             c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);
         }
-        c.lines(runtime(s.codex.installed(), java.io.File.separatorChar == '\\'), 83, 397, 740, 17, 1, MUTED);
+        c.lines(runtime(s.codex.installed()), 83, 397, 740, 17, 1, MUTED);
         row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());
         row(c, 464, s.canSteer() ? "可插话" : "当前操作", !s.progress.isBlank() ? s.progress
                 : s.drawing() ? "正在后台抽卡，结束后可调整研究调度。" : "暂无前台操作");

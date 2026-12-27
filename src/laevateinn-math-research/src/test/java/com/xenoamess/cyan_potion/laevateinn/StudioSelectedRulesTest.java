@@ -73,7 +73,8 @@ final class StudioSelectedRulesTest {
         selection.choosePrivate(library);
         selection.approve(selection.preview("checks.md", "2"));
         var report = StudioRules.report(home, profile, ResearchRun.start("paper", 5));
-        assertTrue(report.contains("脚本摘要") && report.contains("受信任的内置工具") && report.contains("未运行 Python"));
+        assertTrue(report.contains("脚本摘要") && report.contains("内置评分器") && report.contains("未执行脚本"));
+        assertFalse(report.contains("Python"));
         assertFalse(report.contains("render_review_zh") || report.contains("local-script") || report.contains("公共"));
     }
 

@@ -3,7 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.toolcheck;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.Isolated;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.File;
 import java.io.IOException;
@@ -20,7 +21,6 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 import static org.junit.jupiter.api.Assertions.*;
 
-@Isolated("The synthetic laevateinn.python must never be visible to concurrent scoring or topic tests")
 class ResearchToolsTest {
     private static final boolean WINDOWS = File.separatorChar == '\\';
 
@@ -119,14 +119,14 @@ class ResearchToolsTest {
     }
 
     @Test
-    void malformedPathLinesCannotBecomeInventoryRowsAndWindowsNameCaseKeepsTheHint() throws IOException {
-        Path bin = root.resolve("system/Python 工具");
+    void malformedPathLinesCannotBecomeInventoryRowsAndWindowsAcceptsMixedCase() throws IOException {
+        Path bin = root.resolve("system/Git 工具");
         for (String invalid : List.of(bin + "\r\n", bin + "\u2028next", "\n\"" + bin + "\"")) {
             assertNull(searchDirectory(invalid));
         }
-        Path python = binary(bin, WINDOWS ? "PyThOn3.13" : "python3.13");
-        var tools = search().collect(Map.of(Tool.PYTHON, python), Map.of(), List.of());
-        assertEquals("3.13", find(tools, Tool.PYTHON).candidates().getFirst().version());
+        Path git = binary(bin, WINDOWS ? "GiT" : "git");
+        var tools = search().collect(Map.of(Tool.GIT, git), Map.of(), List.of());
+        assertEquals(git, find(tools, Tool.GIT).candidates().getFirst().path());
     }
 
     @Test
@@ -148,12 +148,12 @@ class ResearchToolsTest {
 
     @Test
     void quotedPathEntriesKeepSpacesWithoutFallingBackToTheWorkingDirectory() throws IOException {
-        Path bin = root.resolve("system/Python Tools/Native 3");
-        Path python = binary(bin, "python");
+        Path bin = root.resolve("system/TeX Tools/Native 3");
+        Path tex = binary(bin, "xelatex");
         String entry = WINDOWS ? "  \"" + bin + "\"  " : bin.toString();
         assertEquals(bin, searchDirectory(entry));
-        assertEquals(python, find(search(searchDirectory(entry)).collect(Map.of(), Map.of(), List.of()),
-                Tool.PYTHON).candidates().getFirst().path());
+        assertEquals(tex, find(search(searchDirectory(entry)).collect(Map.of(), Map.of(), List.of()),
+                Tool.TEX).candidates().getFirst().path());
         for (String invalid : List.of("", ".", "bin path", "\"\"", "\".\"", "\"bin path\"",
                 "\"" + bin + "\" --option", bin + "/../other")) {
             assertNull(searchDirectory(invalid));
@@ -206,7 +206,7 @@ class ResearchToolsTest {
     @Test
     void pathInjectionPaperPathsScriptsAndWorkspaceNeverAuthorizeDiscovery() throws IOException {
         Path workspace = root.resolve("workspace");
-        Path python = binary(workspace, "python");
+        Path bibtex = binary(workspace, "bibtex");
         Path unknown = root.resolve("untrusted");
         Path git = binary(unknown, "git");
         Path safe = root.resolve("system/bin");
@@ -215,7 +215,7 @@ class ResearchToolsTest {
         Path relative = Path.of("bin", "biber");
         Path traversal = root.resolve("system/../untrusted");
         var inventory = search(unknown, workspace, safe, traversal, Path.of(".")).collect(
-                Map.of(Tool.PYTHON, python, Tool.BIBER, relative), Map.of(Tool.GIT, git), List.of());
+                Map.of(Tool.BIBTEX, bibtex, Tool.BIBER, relative), Map.of(Tool.GIT, git), List.of());
         assertTrue(inventory.stream().noneMatch(Finding::found));
         assertTrue(find(inventory, Tool.COMPARATOR).description().contains("本机比较未执行"));
     }
@@ -280,33 +280,15 @@ class ResearchToolsTest {
     }
 
     @Test
-    void versionedPythonNameIsExplicitlyOnlyAHint() throws IOException {
-        Path python = binary(root.resolve("chosen"), "python3.13");
-        var inventory = search().collect(Map.of(Tool.PYTHON, python), Map.of(), List.of());
-        var finding = find(inventory, Tool.PYTHON);
-        assertEquals("3.13", finding.candidates().getFirst().version());
-        assertTrue(finding.description().contains("文件名推测"));
-        assertTrue(finding.description().contains("未验证"));
-    }
-
-    @Test
-    void reviewInterpreterPropertyIsVisibleButCannotOverrideTheCollectionExclusion() throws IOException {
-        Path configured = binary(root.resolve("selected tools"), "python");
-        Path explicit = binary(root.resolve("another"), "python");
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void legacyInterpreterPreferenceDoesNotAddAPlayerRequirement() throws IOException {
+        Path configured = binary(root.resolve("selected tools"), "python3.13");
         String previous = System.setProperty("laevateinn.python", configured.toString());
         try {
-            var discovered = find(discover(), Tool.PYTHON);
-            assertEquals(configured, discovered.candidates().getFirst().path());
-            assertEquals(Origin.PLAYER, discovered.candidates().getFirst().origin());
-            if (WINDOWS) {
-                System.setProperty("laevateinn.python", "  \"" + configured + "\"  ");
-                assertEquals(configured, find(discover(), Tool.PYTHON).candidates().getFirst().path());
-            }
-            var preferred = discover(null, null, Map.of(Tool.PYTHON, explicit), Map.of());
-            assertEquals(explicit, find(preferred, Tool.PYTHON).candidates().getFirst().path());
-            var blocked = discover(root, null, Map.of(), Map.of());
-            assertTrue(find(blocked, Tool.PYTHON).candidates().stream()
-                    .noneMatch(candidate -> candidate.path().startsWith(root)));
+            var inventory = discover();
+            assertTrue(inventory.stream().noneMatch(f -> f.tool().label().equals("Python")));
+            assertTrue(inventory.stream().flatMap(f -> f.candidates().stream())
+                    .noneMatch(candidate -> candidate.path().equals(configured)));
         } finally {
             if (previous == null) System.clearProperty("laevateinn.python");
             else System.setProperty("laevateinn.python", previous);
@@ -318,15 +300,14 @@ class ResearchToolsTest {
         Path programs = root.resolve("system/Programs");
         Path git = binary(programs.resolve("Git/cmd"), "git");
         Path tex = binary(programs.resolve("MiKTeX/miktex/bin/x64"), "xelatex");
-        Path python = binary(programs.resolve("Python/Python312"), "python");
-        binary(programs.resolve("Python/other-project"), "python");
-        Path onPath = binary(root.resolve("system/bin"), "python");
+        Path ignored = binary(programs.resolve("Python/Python312"), "git");
+        Path onPath = binary(root.resolve("system/bin"), "git");
         var plan = search(onPath.getParent()).withUserInstalls(programs);
+        assertFalse(plan.bins().contains(ignored.getParent()));
         var found = plan.collect(Map.of(), Map.of(), List.of());
-        assertEquals(git, find(found, Tool.GIT).candidates().getFirst().path());
+        assertEquals(List.of(onPath, git),
+                find(found, Tool.GIT).candidates().stream().map(Candidate::path).toList());
         assertEquals(tex, find(found, Tool.TEX).candidates().getFirst().path());
-        assertEquals(List.of(onPath, python),
-                find(found, Tool.PYTHON).candidates().stream().map(Candidate::path).toList());
         var hidden = new Search(plan.systemRoots(), List.of(), List.of(programs), null).withUserInstalls(programs);
         assertTrue(hidden.collect(Map.of(), Map.of(), List.of()).stream().noneMatch(Finding::found));
     }

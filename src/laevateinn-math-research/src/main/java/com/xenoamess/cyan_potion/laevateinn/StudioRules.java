@@ -31,7 +31,7 @@ final class StudioRules {
     private static final String BUNDLE = "math_research_public";
     private static final String[] STEPS = {"选题", "开题与初稿", "选刊", "迭代优化", "本机形式化",
             "审计与修稿", "核验参考文献", "梳理经验与上架"};
-    private static final String SCOPE = "\n本次仅检查本机规则资料，未联网、未运行 Python，也未核验论文。";
+    private static final String SCOPE = "\n本次仅检查本机规则资料，未联网、未执行脚本，也未核验论文。";
 
     private StudioRules() { }
 
@@ -80,18 +80,18 @@ final class StudioRules {
         report.append('。');
         if (step == 6) report.append("\n协调者与独立复核者的提示词已分节读取，依赖版本一致。");
         report.append("\n本机适用范围  ·  ").append(scope(step));
-        String tool = switch (step) {
+        String referenceScript = switch (step) {
             case 0 -> "analysis/review_topics.py";
             case 5 -> "analysis/render_review_zh.py";
             default -> null;
         };
         if (snapshot.privateSource()) {
             report.append("\n本步只使用已核准的私人摘录。此处不显示摘录正文和文件名。");
-            if (tool != null || scripts > 0) {
-                report.append("\n私人脚本仅计算摘要，不会执行。评分前仍需核对脚本和量表，只能使用受信任的内置工具。");
-            }
-        } else if (tool != null && !paths.contains(tool)) {
-            report.append("\n评分工具未列入本步依赖，请核对 rules.json 中的 ").append(tool).append("。");
+        } else if (referenceScript != null && !paths.contains(referenceScript)) {
+            report.append("\n评分对照脚本未列入本步依赖，请核对 rules.json 中的 ").append(referenceScript).append("。");
+        }
+        if (referenceScript != null || scripts > 0) {
+            report.append("\n脚本仅供对照。核对脚本摘要和量表后，由内置评分器计算分数。");
         }
         if (run != null) comparison(report, profile, run, snapshot);
         report.append("\n规则版本  ·  SHA-256\n").append(snapshot.digest()).append(SCOPE);

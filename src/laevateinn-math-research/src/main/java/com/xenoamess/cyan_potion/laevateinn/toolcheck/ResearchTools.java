@@ -27,8 +27,6 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
  */
 public final class ResearchTools {
     private static final boolean WINDOWS = File.separatorChar == '\\';
-    private static final Pattern PYTHON_VERSION = Pattern.compile("python(3\\.\\d+(?:\\.\\d+)?)(?:\\.exe)?",
-            WINDOWS ? Pattern.CASE_INSENSITIVE : 0);
     private static final Pattern LINE_BREAK = Pattern.compile("\\R");
     private static final Pattern TEX_YEAR = Pattern.compile("(?i)/texlive/(20\\d\\d)/");
 
@@ -37,7 +35,6 @@ public final class ResearchTools {
     /** Requirements are independent. C++ is optional and a paper may use either bibliography tool. */
     public enum Tool {
         GIT("Git", "git"),
-        PYTHON("Python", "python3", "python"),
         CPP("C++", "g++", "clang++", "cl"),
         TEX("LaTeX", "xelatex", "lualatex", "pdflatex", "latex", "tectonic"),
         BIBTEX("BibTeX", "bibtex"),
@@ -65,8 +62,7 @@ public final class ResearchTools {
             if (WINDOWS) {
                 name = name.toLowerCase(Locale.ROOT);
             }
-            return names.contains(name) || this == PYTHON && PYTHON_VERSION.matcher(name).matches()
-                    && WINDOWS == name.endsWith(".exe");
+            return names.contains(name);
         }
     }
 
@@ -157,7 +153,7 @@ public final class ResearchTools {
             Path apps = path(System.getenv("LOCALAPPDATA"));
             if (apps != null) {
                 programs = apps.resolve("Programs");
-                for (String product : List.of("Python", "MiKTeX", "Git")) {
+                for (String product : List.of("MiKTeX", "Git")) {
                     roots.add(programs.resolve(product));
                 }
             }
@@ -187,13 +183,6 @@ public final class ResearchTools {
         if (elan != null && plan.safe(elan.resolve("toolchains")) && !Files.isSymbolicLink(elan.resolve("toolchains"))) {
             checkCancellation();
             installed = LeanToolchains.installed();
-        }
-        // TopicReview and ReviewTool both honor this explicit local interpreter. Include the same
-        // choice in discovery without bypassing executable checks or the collection exclusion.
-        Path interpreter = searchDirectory(System.getProperty("laevateinn.python"));
-        if (interpreter != null && !chosen.containsKey(Tool.PYTHON)) {
-            chosen = new LinkedHashMap<>(chosen);
-            chosen.put(Tool.PYTHON, interpreter);
         }
         return plan.collect(chosen, paper, installed);
     }
@@ -255,19 +244,6 @@ public final class ResearchTools {
             var all = new LinkedHashSet<>(bins);
             all.add(programs.resolve("Git/cmd"));
             all.add(programs.resolve("MiKTeX/miktex/bin/x64"));
-            Path python = programs.resolve("Python");
-            if (system(python) && safe(python) && Files.isDirectory(python, NOFOLLOW_LINKS)) {
-                try (var entries = Files.newDirectoryStream(python)) {
-                    int examined = 0;
-                    for (Path child : entries) {
-                        checkCancellation();
-                        if (++examined > 64) break;
-                        if (child.getFileName().toString().matches("Python3[0-9]{1,2}(?:-32)?")) all.add(child);
-                    }
-                } catch (IOException | java.nio.file.DirectoryIteratorException ignored) {
-                    // A missing interpreter must not hide Git or a LaTeX engine.
-                }
-            }
             return new Search(systemRoots, List.copyOf(all), excluded, managedBin);
         }
 
@@ -350,7 +326,7 @@ public final class ResearchTools {
             }
             try {
                 Path real = file.toRealPath();
-                // Distro symlinks such as /usr/bin/python3 -> python3.13 stay inside approved roots.
+                // Distro symlinks must stay inside approved roots.
                 if (!file.equals(real) && (!system(file) || !system(real) || !safe(real))) {
                     return;
                 }
@@ -369,14 +345,14 @@ public final class ResearchTools {
                     }
                 }
                 BinaryInfo.inspect(real, WINDOWS).ifPresent(version -> found.put(file,
-                        candidate(tool, file, real, origin, version, elan)));
+                        candidate(tool, file, origin, version, elan)));
             } catch (IOException ignored) {
                 // A missing or inaccessible candidate does not block any unrelated research tool.
             }
         }
     }
 
-    private static Candidate candidate(Tool tool, Path file, Path real, Origin origin, String version,
+    private static Candidate candidate(Tool tool, Path file, Origin origin, String version,
                                        LeanToolchains.Selection elan) {
         // A numeric Windows file version cannot express RC numbers or a nightly date.
         if (elan != null && elan.prerelease()) {
@@ -387,10 +363,6 @@ public final class ResearchTools {
         }
         if (elan != null) {
             return new Candidate(file, origin, elan.version(), "所属 Lean 工具链");
-        }
-        var python = PYTHON_VERSION.matcher(real.getFileName().toString());
-        if (tool == Tool.PYTHON && python.matches()) {
-            return new Candidate(file, origin, python.group(1), "文件名推测");
         }
         var tex = TEX_YEAR.matcher(file.toString().replace('\\', '/'));
         if ((tool == Tool.TEX || tool == Tool.BIBTEX || tool == Tool.BIBER) && tex.find()) {

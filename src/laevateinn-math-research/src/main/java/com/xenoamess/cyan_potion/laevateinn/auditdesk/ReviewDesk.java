@@ -258,11 +258,11 @@ public final class ReviewDesk {
         var rules = new ReviewScorer(gameHome, profile).snapshot();
         return binding(profile, paperId, revision, rules.digest(), snapshot.digest()) + "\n"
                 + ID + "\n# 每轮填写唯一的本机审稿编号。先独立审阅，再转录意见和依据。\n"
-                + "# 确认后使用本机公共 Python 评分器。档案保留原文，请勿填写账号、密钥或私人路径。\n"
+                + "# 确认后由内置评分器复算。档案保留原文，请勿填写账号、密钥或私人路径。\n"
                 + ScoreForm.template(root, rules).stripTrailing() + DIVIDER + ReviewIssues.template(comments(history));
     }
 
-    /** Validate a blind sheet before requesting a revision. No scorer process or history write here. */
+    /** Validate a blind sheet before requesting a revision. No scoring or history write here. */
     public static void checkScores(Path gameHome, Path profile, String paperId, String revision, String form)
             throws IOException {
         var sheet = Sheet.read(form);
@@ -270,7 +270,7 @@ public final class ReviewDesk {
         ScoreForm.parse(gameHome.resolve("math_research_public"), rules, paperId, revision, sheet.id(), sheet.scores());
     }
 
-    /** Recheck the frozen material and score the submitted sheet using the approved public tool. */
+    /** Recheck the frozen material and score the submitted sheet using the built-in scorer. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                               String form) throws IOException {
         var sheet = Sheet.read(form);

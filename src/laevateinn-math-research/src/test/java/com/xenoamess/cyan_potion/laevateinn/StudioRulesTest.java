@@ -38,7 +38,7 @@ final class StudioRulesTest {
         Files.setLastModifiedTime(manifest, modified);
         assertTrue(StudioRules.report(home, 1).contains("iteration.md  ·  第 1、3、5 步入口"));
         String audit = StudioRules.report(home, 5);
-        assertTrue(audit.contains("评分工具未列入本步依赖"));
+        assertTrue(audit.contains("评分对照脚本未列入本步依赖"));
         assertTrue(audit.contains("analysis/render_review_zh.py"));
         assertTrue(audit.contains("量表变动后先按新版复评"));
     }
@@ -53,7 +53,7 @@ final class StudioRulesTest {
         assertTrue(result.contains("本篇锁定的 Lean 版本"));
         assertTrue(result.contains("官方核验未执行"));
         assertTrue(result.contains("无须公开预印本"));
-        assertFalse(result.contains("评分工具"));
+        assertFalse(result.contains("内置评分器"));
     }
 
     @Test void allInstalledStepsReportTheActualRevisionAndRelativeSources() throws IOException {
@@ -71,7 +71,9 @@ final class StudioRulesTest {
             assertEquals(step == 6, report.contains("独立复核者"));
             assertFalse(report.contains("ZENODO_RELEASE_GUIDE"));
             assertFalse(report.contains(Path.of(".").toRealPath().toString()));
-            assertTrue(report.contains("未运行 Python"));
+            assertTrue(report.contains("未执行脚本"));
+            assertFalse(report.contains("Python"));
+            if (step == 0 || step == 5) assertTrue(report.contains("内置评分器"));
         }
     }
 

@@ -60,6 +60,8 @@ class ReviewDeskTest {
 
         String first = fill(ReviewDesk.template(book, id, 1, HOME, profile), "round-1")
                 .replaceFirst("(?m)^意见=", "意见=未注明有限性的位置");
+        assertTrue(first.contains("内置评分器"));
+        assertFalse(first.contains("Python"));
         ReviewDesk.save(book, id, 1, HOME, profile, first.replace("\n", "\r\n"));
         String report = ReviewDesk.report(book, id, 1, HOME, profile);
         assertTrue(report.contains("待修 1 条"), report);

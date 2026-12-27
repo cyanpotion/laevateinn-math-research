@@ -205,6 +205,7 @@ class StudioChecksTest {
     @Test void toolsShowMetadataOnlyAndNeverShareCandidatePaths() {
         String text = StudioChecks.tools(temp);
         for (Tool tool : Tool.values()) assertTrue(text.contains(tool.label()));
+        assertFalse(text.contains("Python"));
         assertTrue(text.contains("未运行程序"));
         assertTrue(text.contains("未进行本机形式化检查"));
         assertTrue(text.contains("受限证明草案可用可信工具链原生检查"));

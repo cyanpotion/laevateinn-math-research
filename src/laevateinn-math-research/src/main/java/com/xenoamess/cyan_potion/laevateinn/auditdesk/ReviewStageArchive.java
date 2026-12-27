@@ -47,7 +47,7 @@ public final class ReviewStageArchive {
         return result;
     }
 
-    /** Use the same template binding, issue tracking and pinned Python scorer as the desktop. */
+    /** Use the same template binding, issue tracking and built-in scorer as the desktop. */
     public static Round save(Notebook notebook, String id, int edition, Path home, Path profile,
                              String reviewId, String form) throws IOException {
         require(automatic(reviewId) && reviewId.equals(ReviewDesk.Sheet.read(form).id()));

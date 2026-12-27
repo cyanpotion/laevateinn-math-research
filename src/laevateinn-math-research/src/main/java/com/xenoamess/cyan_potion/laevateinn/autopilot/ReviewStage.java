@@ -29,11 +29,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Each independent assessment belongs to the pre-edit edition. A revision starts a new pair. */
 public final class ReviewStage implements Stage {
+    public static final String PREPARATION_FAILED = "审稿规范或评分依据不可用，请核对第 5 步所选规范和内置量表。";
+
     static final class Unavailable extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
 
         Unavailable() {
-            super("审稿规范已变或评分工具不可用，请核对第 5 步所选规范、内置量表和 Python 环境。");
+            super(PREPARATION_FAILED);
         }
     }
 
@@ -44,7 +46,7 @@ public final class ReviewStage implements Stage {
             var scorer = new ReviewScorer(c.home(), c.profile());
             if (stage instanceof ReferenceStage) {
                 if (c.run().skipped().contains(5)) return null;
-                // An ordinary citation audit may reuse a valid pair without a Python installation.
+                // An ordinary citation audit may reuse a valid pair without rescoring.
                 var policy = scorer.snapshot();
                 if (current(c)) return policy.digest();
             }
