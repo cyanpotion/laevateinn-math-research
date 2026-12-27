@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Slot;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Tier;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
@@ -98,21 +99,21 @@ public final class JournalStage implements Stage {
         var prior = store.readEvidence(context.id(), FILE, MAX_RECORD);
         var priorReport = store.readEvidence(context.id(), JournalSearchReport.FILE, MAX_RECORD);
         var desk = desk(context, context.edition());
-        VenueAutomation.Plan proposal;
+        Survey proposal;
         List<Map<String, String>> routes;
         try {
             routes = routes(coordinator.data(), LocalDate.now());
             proposal = survey(desk, routes);
-            proposal.selected();
+            proposal.plan().selected();
         } catch (IOException | IllegalArgumentException incomplete) {
             return Evidence.missing(context, incomplete instanceof IOException
                     ? incomplete.getMessage() : "选刊结果的政策或数字字段不完整。");
         }
         context.ensureCurrent();
-        if (!proposal.decision().rulesDigest().equals(run.pending().rulesVersion()))
+        if (!proposal.plan().decision().rulesDigest().equals(run.pending().rulesVersion()))
             return Evidence.missing(context, "公共选刊规范在本轮发生变化，请重新检索。");
         boolean generated = !desk.hasRecord() || prior.isPresent() && generatedByStage(prior.get(), desk);
-        var reservation = desk.reserve(proposal, run.pending().rulesVersion(), generated);
+        var reservation = desk.reserve(proposal.plan(), run.pending().rulesVersion(), generated);
         var chosen = reservation.plan();
         var assessment = chosen.selected();
         var choice = choice(chosen, context.revision(), coordinator.data());
@@ -124,7 +125,8 @@ public final class JournalStage implements Stage {
         if (bytes.length > MAX_RECORD) return Evidence.missing(context, "请精简逐刊核查记录。");
         String hash = digest(bytes);
         byte[] report = JournalSearchReport.render(context.edition(), chosen.decision().date(), hash,
-                routes, chosen.request().options().indexOf(assessment.candidate()), coordinator.searchSources())
+                routes, chosen.request().options().indexOf(assessment.candidate()), coordinator.searchSources(),
+                proposal.journals())
                 .getBytes(UTF_8);
         context.ensureCurrent();
         store.saveEvidenceIf(context.id(), FILE, prior, bytes, () -> {
@@ -175,6 +177,9 @@ public final class JournalStage implements Stage {
                 if (parts.length != 4 || parts[1].isBlank()
                         || checked != null && !parts[2].strip().equals(checked.toString()))
                     throw new IOException("请逐项提供当日核查的" + key + "与条款定位。");
+                // Require a public citation for new surveys. Older archives keep their original receipt.
+                if (checked != null && ResponsesClient.publicPage(parts[0].strip()).isEmpty())
+                    throw new IOException("请为第 " + (result.size() + 1) + " 条的" + key + "提供可比对的公开网址。");
                 findings.add(parts[1].strip());
                 if (checked != null && parts[3].strip().compareTo(checked.toString()) < 0)
                     throw new IOException("请重新核查已过期的" + key + "。");
@@ -190,12 +195,18 @@ public final class JournalStage implements Stage {
         return result;
     }
 
-    /** Count journals, not routes, before reservation and when replaying a saved survey. */
-    private static VenueAutomation.Plan survey(VenueAutomation desk, List<Map<String, String>> routes) throws IOException {
+    private record Survey(VenueAutomation.Plan plan, List<List<Integer>> journals) {}
+
+    /** Use the same journal identities for the three tiers and for cross-checking the search report. */
+    private static Survey survey(VenueAutomation desk, List<Map<String, String>> routes) throws IOException {
         var plan = desk.survey(routes);
-        record Group(Set<String> keys, EnumSet<Tier> tiers) {}
+        record Group(Set<String> keys, EnumSet<Tier> tiers, List<Integer> rows) {}
         var groups = new ArrayList<Group>();
-        for (var option : plan.request().options()) {
+        var options = plan.request().options();
+        for (int i = 0; i < options.size(); i++) {
+            var option = options.get(i);
+            var rows = new ArrayList<Integer>();
+            rows.add(i);
             var journal = option.target().journal();
             var keys = new HashSet<String>();
             keys.add("name/" + journalKey(journal.name()));
@@ -208,9 +219,10 @@ public final class JournalStage implements Stage {
                 if (Collections.disjoint(keys, group.keys())) continue;
                 keys.addAll(group.keys());
                 tiers.addAll(group.tiers());
+                rows.addAll(group.rows());
                 it.remove();
             }
-            groups.add(new Group(keys, tiers));
+            groups.add(new Group(keys, tiers, rows));
         }
         // Up to twelve routes. Three groups alone are insufficient if two tiers share a sole candidate.
         for (var main : groups) {
@@ -218,7 +230,8 @@ public final class JournalStage implements Stage {
             for (var stretch : groups) {
                 if (stretch == main || !stretch.tiers().contains(Tier.STRETCH)) continue;
                 for (var backup : groups)
-                    if (backup != main && backup != stretch && backup.tiers().contains(Tier.BACKUP)) return plan;
+                    if (backup != main && backup != stretch && backup.tiers().contains(Tier.BACKUP))
+                        return new Survey(plan, groups.stream().map(Group::rows).toList());
             }
         }
         throw new IOException("请为冲刺、主投、备选各列一本不同期刊。同刊的别名、不同发表路线或共用 ISSN 的记录只算一本。");
@@ -290,7 +303,7 @@ public final class JournalStage implements Stage {
         if (edited || newForm || !archive.slot().equals(digest(slot.evidence().getBytes(UTF_8)))) {
             return manualChoice(context, slot, archive.edition(), newForm, false);
         }
-        var plan = survey(original, routes(archive.data(), null));
+        var plan = survey(original, routes(archive.data(), null)).plan();
         if (!plan.checkedSlot().equals(slot) || !plan.decision().rulesDigest().equals(archive.rules()))
             throw new IOException("首投建议或第 2 步规范有变化。");
         var result = choice(plan, archive.revision(), archive.data());
