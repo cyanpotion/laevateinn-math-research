@@ -289,6 +289,38 @@ final class StudioAutoStartTest {
         assertTrue(calls.isEmpty());
     }
 
+    @Test void derivativeApprovalShowsOnlyTheInstructionsSentForTheNewTarget() throws Exception {
+        String previous = "原题只研究路径图。";
+        String current = "新题扩展到所有树。";
+        press("desk");
+        var pending = saved().instruct("original", previous).dispatch("v1", "opening");
+        var overlap = new StepReport.Receipt(StepReport.Check.OVERLAP, "v1", "check", "paper §5");
+        room.checkpoint(pending.finish(pending.pending().id(), new StepReport("v1", "已有前作覆盖。",
+                StepReport.Meaning.COLLISION, "已有前作覆盖。", List.of(), List.of(overlap))));
+        press("research_record");
+        var decision = preview("manual_review");
+        decision.accept().accept(decision.text().replaceFirst("选择=", "选择=A"));
+        assertEquals(Action.DERIVE, saved().history().getLast().action());
+        press("desk");
+        preview("note").accept().accept(current);
+        preview("note").accept().accept(STEER);
+        assertEquals(List.of(previous, current, STEER),
+                saved().instructions().stream().map(ResearchRun.Instruction::text).toList());
+
+        var approval = preview("auto_start");
+        assertFalse(approval.text().contains(previous));
+        assertTrue(approval.text().contains(current + "\n" + STEER));
+        assertTrue(calls.isEmpty());
+        approval.confirm();
+        assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
+        // The synthetic answer has no independently archived derivative goal.
+        settle(Status.COLLISION);
+        assertEquals(1, calls.size());
+        var input = calls.getFirst().input();
+        assertFalse(input.contains(previous));
+        assertEquals(JSON.valueToTree(List.of(current, STEER)), JSON.readTree(input).path("玩家补充指令"));
+    }
+
     @Test void paperModelPinIsPreviewedAndSentWithoutChangingOtherResearch() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> press("paper_models"));
         var old = preview("auto_start");

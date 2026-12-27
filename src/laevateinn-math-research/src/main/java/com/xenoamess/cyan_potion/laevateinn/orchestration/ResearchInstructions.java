@@ -10,7 +10,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -281,6 +280,14 @@ public final class ResearchInstructions {
         };
     }
 
+    /** The approval preview and coordinator share the instructions since the last change of research target. */
+    public static List<String> currentTargetInstructions(ResearchRun run) {
+        return run.history().reversed().stream()
+                .takeWhile(event -> event.action() != ResearchRun.Action.DERIVE)
+                .filter(event -> event.action() == ResearchRun.Action.INSTRUCT)
+                .map(event -> event.instruction().text()).toList().reversed();
+    }
+
     private static String coordinatorInput(ResearchRun run, Material material) throws IOException {
         var data = new LinkedHashMap<String, Object>();
         OutboundMaterial.check(material.revision(), false);
@@ -302,14 +309,12 @@ public final class ResearchInstructions {
             data.put("本篇获准资料", paper.context());
             data.put("冻结原始材料", paper.frozen());
         }
-        var instructions = new ArrayList<String>();
         var skipped = new LinkedHashMap<Integer, List<String>>();
         ResearchRun.Event lastResult = null;
         ResearchRun.Event rejected = null;
         for (var event : run.history()) {
             switch (event.action()) {
                 case DERIVE -> {
-                    instructions.clear();
                     skipped.clear();
                     lastResult = null;
                     rejected = null;
@@ -321,7 +326,6 @@ public final class ResearchInstructions {
                     rejected = null;
                     data.put("重新核验", "玩家已要求从第 6 步初核重新开始，旧引用核验结论不继承。");
                 }
-                case INSTRUCT -> instructions.add(event.instruction().text());
                 case SKIP -> skipped.put(event.step(), OutboundMaterial.gaps(event.gaps()));
                 case REJECT -> {
                     if (event.step() == run.step()) rejected = event;
@@ -340,6 +344,7 @@ public final class ResearchInstructions {
         if (rejected != null) {
             data.put(lastResult == null ? "上轮判定" : "最近派发未受理", outcome(rejected, material.revision()));
         }
+        var instructions = currentTargetInstructions(run);
         for (String instruction : instructions) OutboundMaterial.check(instruction, false);
         data.put("玩家补充指令", instructions);
         data.put("人工跳过步骤与缺口", skipped);

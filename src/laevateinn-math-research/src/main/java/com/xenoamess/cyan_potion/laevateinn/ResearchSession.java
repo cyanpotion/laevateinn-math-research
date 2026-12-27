@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
@@ -2126,7 +2127,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var source = notebook;
         var id = expected.id();
         var manuscript = source.draft(id).map(d -> d.title() + "\n" + d.body()).orElse("尚未生成初稿");
-        var notes = expected.instructions().stream().map(ResearchRun.Instruction::text).toList();
+        var notes = ResearchInstructions.currentTargetInstructions(expected);
         return """
                 仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。当前每步每组最多 %d 轮。
                 执行方式　%s

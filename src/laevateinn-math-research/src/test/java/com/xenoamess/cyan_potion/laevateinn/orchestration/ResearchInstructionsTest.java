@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.orchestration;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -103,7 +104,7 @@ class ResearchInstructionsTest {
 
     @Test
     void continuationsCarryCurrentDecisionAndVersionWithoutRawReportOrReviewerLeaks() throws Exception {
-        var pending = ResearchRun.start("p", 6, 1).dispatch("rev-0", "old-rules");
+        var pending = ResearchRun.start("p", 6, 1).instruct("initial", "先看附录").dispatch("rev-0", "old-rules");
         var incomplete = new StepReport("rev-0", "隐私原句", StepReport.Meaning.INCOMPLETE, "隐私原句",
                 List.of("C7 缺原文"), List.of());
         var next = pending.finish(pending.pending().id(), incomplete).extend();
@@ -117,6 +118,8 @@ class ResearchInstructionsTest {
 
         var changed = pending.instruct("urgent", "新指令").finish(pending.pending().id(), incomplete).extend();
         var changedInput = assembly.prepare(changed, PAPER).coordinator().input();
+        var notes = new ObjectMapper().readTree(changedInput).path("玩家补充指令");
+        assertEquals(List.of("先看附录", "新指令"), notes.valueStream().map(JsonNode::textValue).toList());
         assertTrue(changedInput.contains("旧提案已隔离"));
         assertFalse(changedInput.contains("答复判读"));
         assertFalse(changedInput.contains("C7 缺原文"));
