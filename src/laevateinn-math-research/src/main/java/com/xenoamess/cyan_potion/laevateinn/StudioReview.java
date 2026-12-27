@@ -23,6 +23,7 @@ final class StudioReview {
     private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
     private static final String INCOMPLETE = "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";
+    private static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
     private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。若显示用量暂停，请先查「管理用量」，"
             + "确认可用后选原账号点「核对后恢复」。";
     private static final String REAUTHORIZE = "恢复账号不会重发请求。新任务首选不会接手本篇。"
@@ -216,6 +217,7 @@ final class StudioReview {
     }
 
     private static String advice(int step, String gap) {
+        if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
         if (step < 4 || step > 6) return "";
         // Derive available choices exclusively from the saved status, even on a revised edition.
         if (step == 5 || step == 6) {

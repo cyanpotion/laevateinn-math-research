@@ -36,6 +36,24 @@ class StudioReviewTest {
         return views;
     }
 
+    @Test void heldReplyGuidanceRequiresTheExactLocalDiagnosisAndNeverQuotesTheAnswer() {
+        String notice = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
+        for (int step = 1; step <= 7; step++) {
+            var pending = ResearchRun.start(SENSITIVE, step, step == 7 ? 1 : 2).dispatch("v1", SENSITIVE);
+            var report = new StepReport("v1", SENSITIVE, StepReport.Meaning.BLOCKED, SENSITIVE,
+                    List.of(SENSITIVE, notice), List.of(), 1);
+            var held = pending.pause().finish(pending.pending().id(), report);
+            for (var run : List.of(held, held.resume(), held.stop())) {
+                for (String view : both(run)) assertTrue(view.contains(notice + "已计入本组次数，不会自动重发。"));
+            }
+        }
+        for (var other : List.of(blocked(1, 2, 0, notice), blocked(1, 2, 1, notice, SENSITIVE),
+                blocked(1, 2, 1, notice + SENSITIVE), blocked(0, 2, 1, notice),
+                blocked(1, 2, 1, notice).recover())) {
+            for (String view : both(other)) assertFalse(view.contains(notice));
+        }
+    }
+
     @Test void proofPromptsExplainTheIndependentPlayerDecisionsOnlyWhenLocallyRecorded() {
         var waiting = blocked(4, 2, 1, CHECKLIST, CANDIDATE);
         for (String view : both(waiting)) {
