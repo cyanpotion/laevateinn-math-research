@@ -17,6 +17,7 @@ import java.util.function.Consumer;
 interface AdvisorService extends AutoCloseable {
     Optional<ChatGptAuth.Account> account();
     void login() throws IOException, InterruptedException;
+    default void login(ChatGptAuth.Browser browser) throws IOException, InterruptedException { login(); }
     boolean logout();
     List<Model> models() throws IOException, InterruptedException;
     String reply(String slug, String effort, String instructions, String input, boolean search,
@@ -38,6 +39,10 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public void login() throws IOException, InterruptedException {
             auth.login();
+        }
+
+        @Override public void login(ChatGptAuth.Browser browser) throws IOException, InterruptedException {
+            auth.loginWith(browser);
         }
 
         @Override public boolean logout() {
@@ -74,6 +79,10 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public void login() throws IOException, InterruptedException {
             accounts.login(owner);
+        }
+
+        @Override public void login(ChatGptAuth.Browser browser) throws IOException, InterruptedException {
+            accounts.login(owner, browser);
         }
 
         @Override public boolean logout() {
