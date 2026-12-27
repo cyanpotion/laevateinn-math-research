@@ -170,6 +170,18 @@ async function exercise(client, state, tag) {
 
   expect({ cards: 0, papers: 0, status: 'NONE' });
   await capture('01-room');
+  const season = state.season;
+  const seasons = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
+  const start = seasons.indexOf(season);
+  assert.ok(start >= 0 && !state.seasonPreview);
+  for (let shift = 1; shift <= seasons.length; shift++) {
+    const next = seasons[(start + shift) % seasons.length];
+    await click('tower', { screen: 'ROOM', season: next, seasonPreview: shift < seasons.length,
+      papers: 0, cards: 0, status: 'NONE' });
+    await capture('01-window-' + next.toLowerCase());
+  }
+  await click('tower', { screen: 'ROOM', seasonPreview: true });
+  passed(runtime + ' clock tower cycles all four seasons and restores the original window');
   const story = { screen: 'STORY', cards: 0, papers: 0 };
   await click('story', story);
   assert.equal(state.story.view, 'INDEX');
@@ -187,6 +199,7 @@ async function exercise(client, state, tag) {
   assert.equal(state.story.reply, true);
   await key('ESCAPE', story);
   await key('ESCAPE', { screen: 'ROOM', cards: 0, papers: 0 });
+  expect({ screen: 'ROOM', season, seasonPreview: false });
   passed(runtime + ' story unlock, choice and bookmark without research side effects');
 
   await click('career', { screen: 'CAREER' });

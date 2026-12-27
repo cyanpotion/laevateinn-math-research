@@ -40,4 +40,11 @@ final class ResearchSceneTest {
         assertFalse(ResearchScene.acceptsInput(false, true, 4, 5));
         assertTrue(ResearchScene.acceptsInput(false, true, 5, 5));
     }
+
+    @Test void anotherWindowOrAPendingTextDialogInterruptsActiveRoomEffects() {
+        assertTrue(ResearchScene.roomFocused(false, GLFW_TRUE));
+        assertFalse(ResearchScene.roomFocused(false, GLFW_FALSE));
+        assertFalse(ResearchScene.roomFocused(true, GLFW_TRUE));
+        assertFalse(ResearchScene.roomFocused(true, GLFW_FALSE));
+    }
 }

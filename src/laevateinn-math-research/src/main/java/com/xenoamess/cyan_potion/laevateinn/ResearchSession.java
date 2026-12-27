@@ -37,16 +37,23 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
-    private boolean foreground;
+    private boolean foreground, attentive;
     long windowFrame = -1;
+    final StudioSeasons.Tour tour = new StudioSeasons.Tour();
 
     /** Background work continues when a minimized room stops playing its soundtrack. */
     public void audioVisible(boolean visible) {
-        foreground = nativeMode && visible;
+        audioVisible(visible, visible);
     }
 
-    private boolean hearTower(java.time.LocalDateTime now) {
-        return foreground && screen == Screen.ROOM && !rest.resting() && options.audibleAt(now.toLocalTime())
+    /** Keep the room soundtrack in visible windows. Reserve new tower cues and motion for active play. */
+    public void audioVisible(boolean visible, boolean focused) {
+        foreground = nativeMode && visible;
+        attentive = foreground && focused;
+    }
+
+    boolean hearTower(java.time.LocalDateTime now) {
+        return attentive && screen == Screen.ROOM && !rest.resting() && options.audibleAt(now.toLocalTime())
                 && worker == null && reveal == null && expression() == StudioTouch.Expression.LISTENING;
     }
 
@@ -417,6 +424,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (next == Screen.REPLY && screen != next) returnTo = screen;
         accounts.cancelDrag();
         reaction = StudioTouch.Expression.LISTENING;
+        tour.reset();
         screen = next;
         message = switch (screen) {
             case PAPER_TOOLS, REPORT -> "本地检查只提示能发现的问题。还要复核数学内容。";
@@ -455,7 +463,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         long clockNanos = System.nanoTime();
         settleExpression(clockNanos);
-        long nextFrame = foreground && screen == Screen.ROOM && options.motion()
+        long nextFrame = attentive && screen == Screen.ROOM && options.motion()
                 && options.season() != StudioRoomOptions.Season.OFF ? StudioSeasons.tick(clockNanos) : -1;
         if (windowFrame != nextFrame) {
             windowFrame = nextFrame;
@@ -537,7 +545,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
                 .put("formalArticle", formalArticle).put("autoResearch", automating())
                 .put("busy", worker != null).put("shellEnabled", false).put("quitting", quit);
-        if (screen == Screen.ROOM) result.put("expression", expression().name());
+        if (screen == Screen.ROOM) {
+            var current = options.seasonFor(java.time.LocalDate.now());
+            result.put("expression", expression().name()).put("season", tour.view(current).name())
+                    .put("seasonPreview", tour.touring(current));
+        }
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
         if (!cards.isEmpty()) result.put("badge", cards.get(selected).badge());
         if (paper != null) result.put("kind", kind.name()).put("versions", paper.versions().size());
@@ -789,6 +801,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "scroll_up" -> readOffset = Math.max(0, readOffset - StudioReader.STRIDE);
             case "reply" -> navigate(Screen.REPLY);
             case "back" -> navigate(returnTo);
+            case "tower" -> message = tour.advance(options.seasonFor(java.time.LocalDate.now()));
             case "face", "clip", "greenbook", "bookmark" -> {
                 if (options.touch() && !rest.resting()) {
                     int count = touches.getOrDefault(id, 0);

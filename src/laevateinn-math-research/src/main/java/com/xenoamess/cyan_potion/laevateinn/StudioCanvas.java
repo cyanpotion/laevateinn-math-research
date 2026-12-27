@@ -171,7 +171,8 @@ final class StudioCanvas {
 
     private void room(ResearchSession s) {
         var now = java.time.LocalDateTime.now();
-        StudioSeasons.paint(g, s.options.seasonFor(now.toLocalDate()), now.toLocalTime(), s.windowFrame);
+        var current = s.options.seasonFor(now.toLocalDate());
+        StudioSeasons.paint(g, s.tour.view(current), now.toLocalTime(), s.windowFrame);
         s.career.decorate(g);
         if (s.options.lighting()) StudioLight.paint(g, now.getHour());
         title("与莱雯婷博士一起的", 88, 155, 30, GOLD);
@@ -213,6 +214,10 @@ final class StudioCanvas {
                 case "bookmark" -> hint("折角书签", 1190, 674);
                 default -> { }
             }
+        }
+        if (current != StudioRoomOptions.Season.OFF) {
+            area("tower", 1371, 167, 68, 127, false);
+            if (hover.equals("tower")) hint("四季窗景", 1246, 192);
         }
         if (hover.equals("books")) hint("翻开书架", 151, 565);
     }

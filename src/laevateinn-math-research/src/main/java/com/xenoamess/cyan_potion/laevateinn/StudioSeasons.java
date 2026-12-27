@@ -37,6 +37,49 @@ final class StudioSeasons {
 
     private StudioSeasons() {}
 
+    /** A tour starts with the next season and ends at the configured view, without changing the clock. */
+    static final class Tour {
+        private static final java.util.List<Season> YEAR =
+                java.util.List.of(Season.SPRING, Season.SUMMER, Season.AUTUMN, Season.WINTER);
+        private Season start;
+        private int offset;
+
+        Season view(Season current) {
+            return current == start && offset != 0 ? YEAR.get((YEAR.indexOf(start) + offset) % YEAR.size()) : current;
+        }
+
+        boolean touring(Season current) {
+            return current == start && offset != 0;
+        }
+
+        void reset() {
+            offset = 0;
+            start = null;
+        }
+
+        String advance(Season current) {
+            if (!YEAR.contains(current)) {
+                reset();
+                return "";
+            }
+            if (start != current) {
+                start = current;
+                offset = 0;
+            }
+            if (++offset == YEAR.size()) {
+                reset();
+                return "绕了一圈，又回到今天了。你看，钟才走了这么一点。";
+            }
+            return switch (view(current)) {
+                case SPRING -> "春天。花瓣落进窗台的水洼，一圈一圈的波纹碰到了一起。";
+                case SUMMER -> "夏天。树影把窗格分成了许多小块，我数到一半，风就来了。";
+                case AUTUMN -> "秋天。那片银杏叶，刚好够夹在我们还没读完的那一页。";
+                case WINTER -> "冬天。新雪把小路都藏起来了，只有脚印还记得路。";
+                default -> throw new IllegalStateException();
+            };
+        }
+    }
+
     /** Eight quiet steps per second, repeated on a common two-minute cycle. Negative ticks disable motion. */
     static long tick(long nanos) {
         return Math.floorMod(Math.floorDiv(nanos, 125_000_000L), 960);

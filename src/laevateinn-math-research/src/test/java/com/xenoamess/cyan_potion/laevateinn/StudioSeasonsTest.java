@@ -87,10 +87,12 @@ final class StudioSeasonsTest {
             session.options = options(Season.OFF);
             canvas.paint(session);
             var controls = List.copyOf(canvas.controls);
+            assertTrue(controls.stream().noneMatch(button -> button.id().equals("tower")));
             var original = canvas.frame.getRGB(0, 0, 1440, 900, null, 0, 1440);
             session.options = options(Season.WINTER);
             canvas.paint(session);
-            assertEquals(controls, canvas.controls);
+            assertEquals(1, canvas.controls.stream().filter(button -> button.id().equals("tower")).count());
+            assertEquals(controls, canvas.controls.stream().filter(button -> !button.id().equals("tower")).toList());
             var winter = canvas.frame.getRGB(0, 0, 1440, 900, null, 0, 1440);
             assertChangesWithin(original, winter, new Rectangle(1152, 0, 288, 522));
             for (var button : controls) {
@@ -105,6 +107,32 @@ final class StudioSeasonsTest {
 
     private static StudioRoomOptions options(Season season) {
         return new StudioRoomOptions(true, false, false, null, null, 0, true, season, false);
+    }
+
+    @Test void mutedWindowMotionRequiresFocusAndResumesAfterTheTray(@TempDir Path home) throws IOException {
+        try (var room = new ResearchSession(home, home.resolve("profile"), true)) {
+            for (var season : SEASONS) {
+                room.options = new StudioRoomOptions(true, false, false, null, null, 0, true, season, true);
+                room.audioVisible(true, true);
+                room.tick();
+                assertTrue(room.windowFrame >= 0);
+                room.audioVisible(true, false);
+                room.tick();
+                assertEquals(-1, room.windowFrame);
+                room.audioVisible(false, true);
+                room.tick();
+                assertEquals(-1, room.windowFrame);
+                room.audioVisible(true, true);
+                room.tick();
+                assertTrue(room.windowFrame >= 0);
+            }
+            room.options = options(Season.SPRING);
+            room.tick();
+            assertEquals(-1, room.windowFrame);
+            room.options = new StudioRoomOptions(true, false, false, null, null, 0, true, Season.OFF, true);
+            room.tick();
+            assertEquals(-1, room.windowFrame);
+        }
     }
 
     @Test void respectsCallerClipAndGraphicsState() {

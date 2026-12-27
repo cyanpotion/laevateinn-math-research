@@ -31,6 +31,29 @@ class StudioBellsTest {
         assertFalse(clock.crossing(SIX.plusDays(1).plusNanos(1), true));
     }
 
+    @Test void losingFocusAtSixDoesNotClaimTheBellOrCatchUpOnReturn() throws Exception {
+        // Exercise eligibility without running the audio loop.
+        try (var room = new ResearchSession(profile.resolve("game"), profile.resolve("player"), true)) {
+            var clock = new StudioBells();
+            room.audioVisible(true, true);
+            assertTrue(room.hearTower(SIX.minusSeconds(1)));
+            assertFalse(clock.crossing(SIX.minusSeconds(1), room.hearTower(SIX.minusSeconds(1))));
+            room.audioVisible(true, false);
+            assertFalse(room.hearTower(SIX));
+            assertFalse(clock.crossing(SIX, room.hearTower(SIX)));
+            room.audioVisible(true, true);
+            assertTrue(room.hearTower(SIX.plusSeconds(1)));
+            assertFalse(clock.crossing(SIX.plusSeconds(1), room.hearTower(SIX.plusSeconds(1))));
+
+            room.audioVisible(false, true);
+            assertFalse(room.hearTower(SIX));
+            room.audioVisible(true, true);
+            var tomorrow = SIX.plusDays(1);
+            assertFalse(clock.crossing(tomorrow.minusSeconds(1), room.hearTower(tomorrow.minusSeconds(1))));
+            assertTrue(clock.crossing(tomorrow, room.hearTower(tomorrow)));
+        }
+    }
+
     @Test void onlyOneWindowMayClaimTheDateAndUnreadableHistoryStaysIntact() throws Exception {
         var day = SIX.toLocalDate();
         try (var tasks = Executors.newVirtualThreadPerTaskExecutor()) {
