@@ -34,6 +34,29 @@ final class LoopbackLogin {
     private static final String PATH = "/auth/callback";
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Base64.Encoder BASE64 = Base64.getUrlEncoder().withoutPadding();
+    private static final String CLEAR_QUERY = "history.replaceState(null, '', location.pathname);";
+    private static final String STYLE = """
+            body{margin:0;background:#faf6e9;color:#143e37;font:1.1rem/1.7 system-ui,sans-serif}
+            main{max-width:32rem;margin:12vh auto;padding:1.5rem}
+            h1{font-size:1.6rem}p{margin:.7rem 0}small{color:#52645a}
+            """;
+    // Neither the page nor its policy depends on any callback parameter or authorization outcome.
+    private static final byte[] PAGE = """
+            <!doctype html>
+            <html lang="zh-CN"><head><meta charset="utf-8">
+            <script>%s</script>
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>请返回研究室</title><style>%s</style></head>
+            <body><main>
+            <h1>请返回游戏查看登录结果</h1>
+            <p>研究室已收到浏览器的回复。现在可以关闭这个标签页。</p>
+            <noscript><p>当前未启用脚本，地址栏可能仍含临时授权信息。</p></noscript>
+            <p><small>为保护账号安全，请勿复制或转发本页网址。</small></p>
+            </main></body></html>
+            """.formatted(CLEAR_QUERY, STYLE).getBytes(UTF_8);
+    private static final String POLICY = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+    private static final String PAGE_POLICY = POLICY + "; script-src 'sha256-" + cspHash(CLEAR_QUERY)
+            + "'; style-src 'sha256-" + cspHash(STYLE) + "'";
 
     interface Browser {
         void open(URI uri) throws IOException, InterruptedException;
@@ -54,8 +77,16 @@ final class LoopbackLogin {
     }
 
     static String digest(String value) {
+        return BASE64.encodeToString(sha256(value));
+    }
+
+    private static String cspHash(String value) {
+        return Base64.getEncoder().encodeToString(sha256(value));
+    }
+
+    private static byte[] sha256(String value) {
         try {
-            return BASE64.encodeToString(MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8)));
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8));
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
@@ -190,29 +221,37 @@ final class LoopbackLogin {
         boolean valid = "GET".equals(exchange.getRequestMethod()) && PATH.equals(uri.getRawPath())
                 && !uri.isAbsolute() && uri.getRawQuery() != null && !callback.isDone()
                 && ("127.0.0.1:" + exchange.getLocalAddress().getPort()).equals(exchange.getRequestHeaders().getFirst("Host"));
-        if (valid) {
-            for (String pair : uri.getRawQuery().split("&")) {
-                String[] fields = pair.split("=", 2);
-                if (fields.length != 2 || params.put(URLDecoder.decode(fields[0], UTF_8),
-                        URLDecoder.decode(fields[1], UTF_8)) != null) {
-                    valid = false;
-                    break;
-                }
-            }
-            valid &= state.equals(params.get("state"))
-                    && OpenAiOidc.ISSUER.equals(params.getOrDefault("iss", OpenAiOidc.ISSUER));
-        }
+        if (valid) valid = parseCallback(uri.getRawQuery(), params);
         try (exchange) {
-            exchange.getResponseHeaders().set("Cache-Control", "no-store");
-            exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
-            exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=UTF-8");
-            byte[] message = (valid ? "请返回游戏查看登录结果。 You can close this tab." : "Invalid callback.").getBytes(UTF_8);
+            var headers = exchange.getResponseHeaders();
+            headers.set("Cache-Control", "no-store");
+            headers.set("Referrer-Policy", "no-referrer");
+            headers.set("Content-Security-Policy", valid ? PAGE_POLICY : POLICY);
+            headers.set("X-Frame-Options", "DENY");
+            headers.set("X-Content-Type-Options", "nosniff");
+            headers.set("Cross-Origin-Opener-Policy", "same-origin");
+            headers.set("Content-Type", valid ? "text/html; charset=UTF-8" : "text/plain; charset=UTF-8");
+            byte[] message = valid ? PAGE : "Invalid callback.".getBytes(UTF_8);
             exchange.sendResponseHeaders(valid ? 200 : 400, message.length);
             exchange.getResponseBody().write(message);
         } finally {
             if (valid) {
                 callback.complete(params);
             }
+        }
+    }
+
+    private boolean parseCallback(String query, Map<String, String> params) {
+        try {
+            for (String pair : query.split("&")) {
+                String[] fields = pair.split("=", 2);
+                if (fields.length != 2 || params.put(URLDecoder.decode(fields[0], UTF_8),
+                        URLDecoder.decode(fields[1], UTF_8)) != null) return false;
+            }
+            return state.equals(params.get("state"))
+                    && OpenAiOidc.ISSUER.equals(params.getOrDefault("iss", OpenAiOidc.ISSUER));
+        } catch (IllegalArgumentException malformed) {
+            return false;
         }
     }
 }
