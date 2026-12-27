@@ -21,7 +21,9 @@ public record NativeLeanInventory(boolean lean, boolean lake, boolean leanexport
     public enum Version { NOT_FOUND, UNREADABLE, UNMARKED, LABEL_MATCH, CONFLICT }
 
     private static final String ELAN_PREFIX = "leanprover--lean4---";
-    private static final Pattern ARCHIVE = Pattern.compile("(?i)lean-(.+)-windows(?:_[a-z0-9_]+)?");
+    // A custom directory such as lean-local-windows carries no version label.
+    private static final Pattern ARCHIVE = Pattern.compile(
+            "(?i)lean-(v?\\d+\\..*|nightly-\\d.*|stable)-windows(?:_[a-z0-9_]+)?");
     private static final NativeLeanInventory NONE = absent(Version.NOT_FOUND);
 
     private static NativeLeanInventory absent(Version reason) {
@@ -45,7 +47,7 @@ public record NativeLeanInventory(boolean lean, boolean lake, boolean leanexport
             return absent(Version.UNREADABLE);
         }
         var bin = toolchainRoot.resolve("bin");
-        boolean lib = directory(toolchainRoot.resolve("lib"));
+        boolean lib = directory(toolchainRoot.resolve("lib/lean"));
         Version version = markers(toolchainRoot, tag);
         // Elan proxies look like tool binaries but can download a toolchain on invocation.
         if (!directory(bin) || !Files.notExists(bin.resolve("elan.exe"), NOFOLLOW_LINKS)) {
@@ -139,8 +141,8 @@ public record NativeLeanInventory(boolean lean, boolean lake, boolean leanexport
         if (!lake) missing.add("lake.exe");
         if (!leanexport) missing.add("leanexport.exe");
         if (!leanchecker) missing.add("leanchecker.exe");
-        if (!lib) missing.add("lib 目录");
-        String files = filesPresent() ? "四个程序文件和 lib 目录均存在。"
+        if (!lib) missing.add("lib 下的 lean 目录");
+        String files = filesPresent() ? "四个程序文件和 lib 下的 lean 目录均存在。"
                 : "未找到或未能安全读取 " + String.join("、", missing) + "。";
         return files + switch (version) {
             case NOT_FOUND -> "未定位到独立的原生工具链。";

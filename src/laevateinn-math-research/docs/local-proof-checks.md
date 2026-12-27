@@ -42,7 +42,7 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 
 1. 打开论文，在「研究桌 → 研究记录 → 固定 Lean」确认本篇版本。默认 `stable` 取核对过的最新正式版，不自动选 RC。离线时可填写确切版本。见[版本锁说明](getting-started.md#开题后固定本篇的-lean-版本)。
 2. 查看本篇目录的 `lean/lean-toolchain`。固定后沿用这个版本。切换新论文的默认值不改变旧稿。若选了预发布版，也须能从实际 Lean 和 Lake 输出中核实相同标记。无法核实时停止。
-3. 根据下表确认默认运行方式。若本次启动明确指定了工具链，先核对下方的启动属性。游戏不自动安装工具。请使用可信、专用的工具链，不从论文包运行安装程序。工具链根目录下应有 `bin/lean`、`bin/lake`、`bin/leanexport`、`bin/leanchecker` 和配套的 `lib`。Windows 原生工具带 `.exe` 后缀。
+3. 根据下表确认默认运行方式。若本次启动明确指定了工具链，先核对下方的启动属性。游戏不自动安装工具。请使用可信、专用的工具链，不从论文包运行安装程序。工具链根目录下应有 `bin/lean`、`bin/lake`、`bin/leanexport`、`bin/leanchecker` 和配套的 `lib/lean` 库目录。Windows 原生工具带 `.exe` 后缀。
 
 | 当前环境 | 第 4 步怎样运行 |
 | --- | --- |
@@ -53,7 +53,9 @@ py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py -
 
 ### 指定原生工具链
 
-要明确选择原生核对，在启动游戏时用 JVM 属性 `laevateinn.proof.nativeRoot` 指定可信工具链的绝对路径，填包含 `bin` 和 `lib` 的根目录。请使用与论文目录分开的实际目录。默认采用原生模式时，游戏查找本机 Elan 中与本篇版本锁匹配的已安装版本。
+要明确选择原生核对，在启动游戏时用 JVM 属性 `laevateinn.proof.nativeRoot` 指定可信工具链的绝对路径，填包含 `bin` 和 `lib/lean` 的根目录。请使用与论文目录分开的实际目录。默认采用原生模式时，游戏查找本机 Elan 中与本篇版本锁匹配的已安装版本。
+
+Windows 可使用自定义目录名，例如 `lean-local-windows`。文件盘点时，游戏对照发行包或 Elan 目录名中的版本标记及工具链根目录下的 `lean-toolchain` 文件。没有标记时仍可尝试重放。即使盘点显示文件齐全，重放时仍须核对 Lean 和 Lake 的实际版本输出与本篇锁一致。
 
 **启动属性优先于档案设置。** 显式指定 `nativeRoot` 后，本次启动会忽略档案中保存的 WSL 设置。它不能与下面的两个 WSL 启动属性同时指定。要重新使用档案设置，移除启动属性后重启。以下示例在 Windows 发行目录中用 PowerShell 执行，请换成与本篇版本一致的目录。
 

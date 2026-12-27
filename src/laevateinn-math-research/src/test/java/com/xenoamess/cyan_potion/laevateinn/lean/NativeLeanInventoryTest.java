@@ -19,7 +19,7 @@ final class NativeLeanInventoryTest {
     private Path tools(String name) throws IOException {
         Path root = home.resolve(name);
         Files.createDirectories(root.resolve("bin"));
-        Files.createDirectories(root.resolve("lib"));
+        Files.createDirectories(root.resolve("lib/lean"));
         for (String namePart : List.of("lean", "lake", "leanexport", "leanchecker")) {
             // No valid executable is needed for a metadata-only check.
             Files.writeString(root.resolve("bin/" + namePart + ".exe"), "synthetic metadata");
@@ -47,11 +47,36 @@ final class NativeLeanInventoryTest {
         assertThrows(IllegalArgumentException.class, () -> NativeLeanInventory.inspect(root, "stable"));
     }
 
+    @Test void customWindowsFolderNamesDoNotOverrideExplicitVersionChecks() throws IOException {
+        Path root = tools("lean-local-windows");
+        var report = NativeLeanInventory.inspect(root, LOCK);
+        assertTrue(report.filesPresent());
+        assertEquals(Version.UNMARKED, report.version());
+        Files.writeString(root.resolve("lean-toolchain"), LOCK + "-rc1");
+        assertEquals(Version.CONFLICT, NativeLeanInventory.inspect(root, LOCK).version());
+        assertEquals(Version.UNREADABLE, NativeLeanInventory.inspect(tools("lean-4.bad-windows"), LOCK).version());
+    }
+
+    @Test void emptyLibDoesNotSatisfyTheReplayLibraryRequirement() throws IOException {
+        Path root = tools("lean-local");
+        Path library = root.resolve("lib/lean");
+        Files.delete(library);
+        assertTrue(Files.isDirectory(root.resolve("lib")));
+        var report = NativeLeanInventory.inspect(root, LOCK);
+        assertTrue(report.lean() && report.lake() && report.leanexport() && report.leanchecker());
+        assertFalse(report.lib());
+        assertFalse(report.filesPresent());
+        assertTrue(report.summary().contains("lib 下的 lean 目录"));
+        Files.writeString(library, "stub");
+        assertFalse(NativeLeanInventory.inspect(root, LOCK).filesPresent());
+    }
+
     @Test void incompleteAndAliasedFilesCannotBeCountedAsAnInstallation() throws IOException {
         Path root = tools("PRIVATE generic");
         assertEquals(Version.UNMARKED, NativeLeanInventory.inspect(root, LOCK).version());
         Files.writeString(root.resolve("bin/lean.exe"), "");
         Files.delete(root.resolve("bin/leanchecker.exe"));
+        Files.delete(root.resolve("lib/lean"));
         Files.delete(root.resolve("lib"));
         Files.createDirectory(root.resolve("bin/leanchecker.exe"));
         var report = NativeLeanInventory.inspect(root, LOCK);
