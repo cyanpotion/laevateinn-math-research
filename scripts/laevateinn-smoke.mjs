@@ -130,6 +130,26 @@ async function exercise(client, state, tag) {
       expect({ screen, cards, papers, versions, edition, busy: false, shellEnabled: false });
     }
   }
+  const watchDesktop = ['watch_settings', 'watch_history', 'watch_check'];
+  async function checkWatch(origin, frame) {
+    const { cards, papers, edition, versions, page, status } = state;
+    const paper = { cards, papers, edition, versions, page, status };
+    expect({ screen: origin });
+    assert.equal(control('literature_watch').nativeOnly, false);
+    await press('literature_watch', { screen: 'LITERATURE_WATCH', ...paper });
+    assert.equal(control('watch_back').nativeOnly, false);
+    await capture(frame);
+    await rejectDesktopActions(...watchDesktop);
+    for (const id of watchDesktop) {
+      const { x, y } = control(id);
+      await assert.rejects(client.command('ui_click', { x, y }), /Research room action unavailable/);
+      state = await client.state();
+      expect({ screen: 'LITERATURE_WATCH', ...paper, busy: false, shellEnabled: false });
+    }
+    await press('watch_back', { screen: origin, ...paper });
+    assert.ok(visible('literature_watch') && !visible('watch_back'));
+    passed(runtime + ' literature watch returns to ' + origin + ' and rejects desktop-only actions');
+  }
   async function advancePrologueUntil(id) {
     for (let page = 0; !visible(id); page++) {
       assert.ok(page < 64, 'Prologue did not reach ' + id);
@@ -164,6 +184,11 @@ async function exercise(client, state, tag) {
       assert.ok(command.description.includes('CARD_SKINS'), 'Missing skin gallery guidance for ' + name);
       assert.deepEqual(Object.keys(command.inputSchema.properties), fields);
       assert.equal(command.inputSchema.additionalProperties, false);
+    }
+    if (name === 'press') {
+      for (const term of ['SETTINGS', 'PAPER_TOOLS', 'literature_watch', 'LITERATURE_WATCH', 'watch_back']) {
+        assert.ok(command.description.includes(term), 'Missing literature watch guidance for ' + term);
+      }
     }
   }
   const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
@@ -423,6 +448,7 @@ async function exercise(client, state, tag) {
   await rejectDesktopActions('codex', 'discuss', 'edit', 'compile_article', 'folder', 'auto_start', 'target_rate');
   await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await capture('04b-tools');
+  await checkWatch('PAPER_TOOLS', '04b-watch-paper');
   await rejectDesktopActions('tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
   for (const id of ['preflight', 'citations', 'check_library']) {
     await click(id, { screen: 'REPORT' });
@@ -502,8 +528,14 @@ async function exercise(client, state, tag) {
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
-  await rejectDesktopActions('proof_settings', 'copy_collection');
-  await rejectDesktopActions('identity', 'login', 'usage', 'collection', 'releases', 'verify_codex', 'schedule', 'copy_collection');
+  for (const id of ['login', 'logout']) {
+    assert.ok(!visible(id), 'Obsolete shortcut on SETTINGS: ' + id);
+    await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
+  }
+  state = await client.state();
+  expect({ screen: 'SETTINGS', busy: false, shellEnabled: false, papers: 1, versions: 2 });
+  await rejectDesktopActions('proof_settings', 'identity', 'usage', 'collection', 'releases', 'verify_codex', 'schedule', 'copy_collection');
+  await checkWatch('SETTINGS', '07a-watch-settings');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');
@@ -519,6 +551,11 @@ async function exercise(client, state, tag) {
     assert.ok(events.some(event => event.command === name && event.result.ok), 'Missing event ' + name);
   }
   assert.ok(!events.some(event => event.arguments.id === 'add' || event.arguments.key === 'CTRL+V'));
+  const watchEvents = events.filter(event => event.command === 'press'
+    && ['literature_watch', 'watch_back', ...watchDesktop, 'login', 'logout', 'usage'].includes(event.arguments.id));
+  assert.deepEqual(watchEvents.map(event => event.arguments.id),
+    ['literature_watch', 'watch_back', 'literature_watch', 'watch_back']);
+  assert.ok(watchEvents.every(event => event.result.ok));
   await writeFile(resolve(artifacts, 'events.json'), JSON.stringify(events, null, 2));
   passed(runtime + ' successful commands recorded by the MCP bridge');
 }
