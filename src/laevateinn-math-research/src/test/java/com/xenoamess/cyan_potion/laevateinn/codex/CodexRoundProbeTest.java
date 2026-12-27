@@ -2,21 +2,27 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Actual native round against one local synthetic stream, without an account, live model or user files. */
+/** Native rounds against local synthetic streams, without an account, live model or user files. */
 @EnabledIfSystemProperty(named = "laevateinn.codex.executable", matches = ".+")
 class CodexRoundProbeTest {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -34,21 +40,14 @@ class CodexRoundProbeTest {
 
             """;
 
-    @Test void nativeServerEmitsOnlyTheApprovedMessagesAndCompletesAnEphemeralRound(@TempDir Path root)
-            throws Exception {
-        String instructions = "  Independent review.\n只交报告。\n";
-        String input = "  Frozen synthetic statement.\n";
-        var requests = new ConcurrentLinkedQueue<JsonNode>();
+    @FunctionalInterface
+    private interface Round {
+        void run(CodexAppServer server) throws Exception;
+    }
+
+    private static void runLocal(Path root, HttpHandler responses, Round round) throws Exception {
         var fixture = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        fixture.createContext("/v1/responses", exchange -> {
-            try (exchange) {
-                requests.add(JSON.readTree(exchange.getRequestBody()));
-                byte[] data = STREAM.getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
-                exchange.sendResponseHeaders(200, data.length);
-                exchange.getResponseBody().write(data);
-            }
-        });
+        fixture.createContext("/v1/responses", responses);
         fixture.start();
         try {
             String loopback = "http://127.0.0.1:" + fixture.getAddress().getPort() + "/v1";
@@ -68,41 +67,118 @@ class CodexRoundProbeTest {
                 var config = rpc.request("config/read", Map.of("includeLayers", false)).path("config");
                 assertEquals(loopback, config.path("model_providers").path(CodexProcess.PROVIDER)
                         .path("base_url").textValue());
-                server.startRoundThread("gpt-5.4", instructions);
-                server.startTurn(input, "high");
-                var delta = new StringBuilder();
-                var result = server.awaitCompletion(Duration.ofSeconds(15), delta::append);
-                assertTrue(result.successful());
-                assertEquals(11, result.inputTokens());
-                assertEquals(7, result.outputTokens());
-                assertEquals("{\"done\":true}", result.text());
-                assertEquals(result.text(), delta.toString());
-            }
-            assertEquals(1, requests.size());
-            var request = requests.remove();
-            assertEquals("gpt-5.4", request.path("model").textValue());
-            assertEquals("high", request.at("/reasoning/effort").textValue());
-            assertTrue(request.path("stream").booleanValue());
-            assertFalse(request.path("store").asBoolean(true));
-            var messages = request.path("input");
-            assertEquals(2, messages.size());
-            assertEquals("developer", messages.at("/0/role").textValue());
-            assertEquals(instructions, messages.at("/0/content/0/text").textValue());
-            assertEquals("user", messages.at("/1/role").textValue());
-            assertEquals(input, messages.at("/1/content/0/text").textValue());
-            assertEquals(1, messages.at("/0/content").size());
-            assertEquals(1, messages.at("/1/content").size());
-            assertFalse(request.toString().contains("codex-home"));
-            assertFalse(request.toString().contains(root.getFileName().toString()));
-            assertFalse(request.toString().contains("unused-loopback-probe"));
-            // This release can advertise an interactive question, which CodexStdio declines.
-            for (var tool : request.path("tools")) {
-                assertEquals("message_user", tool.path("name").textValue());
-                assertEquals(1, tool.path("tools").size());
-                assertEquals("request_user_input", tool.at("/tools/0/name").textValue());
+                round.run(server);
             }
         } finally {
             fixture.stop(0);
         }
+    }
+
+    private static void checkRequest(Path root, JsonNode request, String... inputs) {
+        assertEquals("gpt-5.4", request.path("model").textValue());
+        assertEquals("high", request.at("/reasoning/effort").textValue());
+        assertTrue(request.path("stream").booleanValue());
+        assertFalse(request.path("store").asBoolean(true));
+        var messages = request.path("input");
+        assertEquals(inputs.length, messages.size());
+        for (int i = 0; i < inputs.length; i++) {
+            assertEquals(i == 0 ? "developer" : "user", messages.path(i).path("role").textValue());
+            assertEquals(1, messages.path(i).path("content").size());
+            assertEquals(inputs[i], messages.path(i).at("/content/0/text").textValue());
+        }
+        assertFalse(request.toString().contains("codex-home"));
+        assertFalse(request.toString().contains(root.getFileName().toString()));
+        assertFalse(request.toString().contains("unused-loopback-probe"));
+        // This release can advertise an interactive question, which CodexStdio declines.
+        for (var tool : request.path("tools")) {
+            assertEquals("message_user", tool.path("name").textValue());
+            assertEquals(1, tool.path("tools").size());
+            assertEquals("request_user_input", tool.at("/tools/0/name").textValue());
+        }
+    }
+
+    private static void stream(HttpExchange exchange, String data) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+        exchange.sendResponseHeaders(200, 0);
+        exchange.getResponseBody().write(data.getBytes(StandardCharsets.UTF_8));
+        exchange.getResponseBody().flush();
+    }
+
+    @Test void nativeServerEmitsOnlyTheApprovedMessagesAndCompletesAnEphemeralRound(@TempDir Path root)
+            throws Exception {
+        String instructions = "  Independent review.\n只交报告。\n";
+        String input = "  Frozen synthetic statement.\n";
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        runLocal(root, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                stream(exchange, STREAM);
+            }
+        }, server -> {
+            server.startRoundThread("gpt-5.4", instructions);
+            server.startTurn(input, "high");
+            var delta = new StringBuilder();
+            var result = server.awaitCompletion(Duration.ofSeconds(15), delta::append);
+            assertTrue(result.successful());
+            assertEquals(11, result.inputTokens());
+            assertEquals(7, result.outputTokens());
+            assertEquals("{\"done\":true}", result.text());
+            assertEquals(result.text(), delta.toString());
+        });
+        assertEquals(1, requests.size());
+        checkRequest(root, requests.remove(), instructions, input);
+    }
+
+    @Test void repeatedSteersReplaceOpenStreamsAndKeepOnlyTheFinalAnswerAndReportedUsage(@TempDir Path root)
+            throws Exception {
+        String instructions = "Check a synthetic statement.";
+        String input = "Test the strict bound.";
+        String correction = "  改成非严格不等式。\n";
+        String followUp = "请补充等号情形。\n";
+        String partial = """
+                data: {"type":"response.created","response":{"id":"resp_old","status":"in_progress"}}
+
+                data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_old","role":"assistant","phase":"final_answer","content":[]}}
+
+                data: {"type":"response.output_text.delta","item_id":"msg_old","output_index":0,"content_index":0,"delta":"old preview"}
+
+                """;
+        var requests = new LinkedBlockingQueue<HttpExchange>();
+        runLocal(root, requests::add, server -> {
+            server.startRoundThread("gpt-5.4", instructions);
+            server.startTurn(input, "high");
+            var preview = new LinkedBlockingQueue<String>();
+            var result = new FutureTask<>(() -> server.awaitCompletion(Duration.ofSeconds(30), preview::add));
+            Thread.startVirtualThread(result);
+            try (var first = requests.poll(10, TimeUnit.SECONDS)) {
+                assertNotNull(first);
+                checkRequest(root, JSON.readTree(first.getRequestBody()), instructions, input);
+                stream(first, partial);
+                assertEquals("old preview", preview.poll(10, TimeUnit.SECONDS));
+                server.steer(correction);
+                // Leave the first stream open. The native server must accept the correction
+                // and issue a new POST without waiting for the old response to complete.
+                try (var next = requests.poll(10, TimeUnit.SECONDS)) {
+                    assertNotNull(next);
+                    checkRequest(root, JSON.readTree(next.getRequestBody()), instructions, input, correction);
+                    stream(next, partial.replace("old", "intermediate"));
+                    assertEquals("intermediate preview", preview.poll(10, TimeUnit.SECONDS));
+                    server.steer(followUp);
+                    try (var last = requests.poll(10, TimeUnit.SECONDS)) {
+                        assertNotNull(last);
+                        checkRequest(root, JSON.readTree(last.getRequestBody()), instructions, input, correction, followUp);
+                        stream(last, STREAM);
+                    }
+                }
+                var answer = result.get(10, TimeUnit.SECONDS);
+                assertTrue(answer.successful());
+                assertEquals("{\"done\":true}", answer.text());
+                assertEquals(answer.text(), String.join("", preview));
+                // Neither abandoned stream emitted response.completed or a usage report.
+                assertEquals(11, answer.inputTokens());
+                assertEquals(7, answer.outputTokens());
+                assertTrue(requests.isEmpty());
+            }
+        });
     }
 }
