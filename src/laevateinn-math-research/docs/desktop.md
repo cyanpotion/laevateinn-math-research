@@ -11,11 +11,12 @@
 | 离线写第一篇 | [思维池 → 手动指定选题 → 写论文](manual/first-paper.md)。每篇开一个本机 Git 仓库，重选同一张卡可以接着写 |
 | 排版公式、连续追问或切换对话 | [研究桌排版与临时聊天](manual/desk-and-chat.md)。排版用本机 pdfLaTeX，发送聊天消息需授权 ChatGPT 账号 |
 | 配置 ChatGPT 连接 | 在[研究设置 → 网络代理](#网络代理)选择连接方式。未登录也能测试授权服务是否可达 |
-| 让博士找题 | 在「思维池」设置领域配比，[确认一次抽卡请求](thought-pool.md#确认一次抽卡请求)。选择目标张数（1、10、30 或 100），实际合格多少就收多少、揭多少，不拆分、不补抽 |
+| 让博士找题 | 在「思维池」设置领域配比，[确认一次抽卡请求](thought-pool.md#确认一次抽卡请求)。选择目标张数（1、10、30 或 100），保留全部合格题卡。游戏不为展示废牌增加检索数量，不拆批、不补抽 |
 | 查看抽卡进度 | [等待页](thought-pool.md#查看抽卡进度和灵感实录)显示本次请求的进度和最近服务事件。保活只表示服务有回应。点「后台抽卡」后可聊天、研究已有题目或读 PDF。在思维池点「查看抽卡」返回等待页 |
-| 查看抽卡结果 | 后台完成后，在思维池点「查看结果」。点「查看完整题目」核对问题和依据，丢弃的卡可从垃圾桶恢复。空格或 Esc 可跳过[揭牌](thought-pool.md#审核与揭牌) |
-| 抽卡没有揭牌 | 若[没有题卡入池](thought-pool.md#抽卡没有收录题卡时)，先看结束提示和「回看实录」里的审核理由。若[请求中断](thought-pool.md#请求中断后怎样核对)，只能查询或接续原请求，不能重新生成 |
-| 更换题卡样式 | 在[思维池 → 卡牌外观](thought-pool.md#更换卡牌外观)全屏比较十套样式。默认「晨昏学院」。方向键选样式，Tab 或空格换预览面，Enter 应用，Esc 取消 |
+| 查看抽卡结果 | 后台完成后，在思维池点「查看结果」。入池卡和有内容的落选题一起[揭牌](thought-pool.md#审核与揭牌)，空格或 Esc 可跳过演出。点「查看完整题目」核对问题和依据 |
+| 查看落选题 | 在「思维池 → [F 废牌](thought-pool.md#查看和捞回-f-废牌)」看题目和落选原因，冻结题也在其中。点「捞回思维池」后仍标为 F，保留原判和风险。可用 `评级=F` 查找并逐张「手动开题」，不能加入研究队列。自己丢弃的卡从「垃圾桶」找回 |
+| [入池为零](thought-pool.md#抽卡没有收录题卡时) | 如果只有 F 废牌，仍会揭牌。没有可展示的卡时，先看结束提示和「回看实录」里的审核理由。若[请求中断](thought-pool.md#请求中断后怎样核对)且结果未确认，入池数仍未知 |
+| 更换题卡样式 | 在[思维池 → 卡牌外观](thought-pool.md#更换卡牌外观)全屏比较十套样式。默认「晨昏学院」。方向键选样式，Tab 或空格按 A、B、C、D、F、X、牌背的顺序切换预览，Enter 应用，Esc 取消 |
 | 委托博士写论文 | 选题开题后，进[研究桌 → 研究记录 → 自动研究](automatic-research.md)。可以直接委托第一稿 |
 | 查看新文献和被引线索 | 在[研究设置 → 文献跟踪](#文献跟踪)选公开索引，也可以从已打开论文的「工具」进入 |
 | 查看稿件和文件 | 点桌上的书或「论文书架」，选稿后点书页放大，上下滚动、左右翻页、Esc 退出。点「打开目录」取文件。导入本机 PDF 时，可点「选择文件」用系统文件选择器回填绝对路径，也可手动粘贴。取消选取保留原输入，点「确认」才会导入只读副本 |
@@ -166,9 +167,10 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 | `press` 打开临时聊天 | 未登录且无私人内容时，在研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions` 只统计有问答或非空白草稿的历史对话。离线空白预览中，重复新建后仍为 0。`state.chatTurns`、`state.chatContext` 分别表示当前可回看轮数和准备带上的轮数。`state.chatHistory` 表示列表是否打开。MCP 只可在空白离线聊天中导航，不能登录、输入正文、复制、删除或发送消息 |
 | `press` 打开网络代理 | 依次传入 `{"id":"settings"}`、`{"id":"network"}`，可读取 `state.screen=NETWORK`，状态中不显示手动代理地址。按 Esc 返回。设置代理、打开手动编辑框和测试连接仅限本机，MCP 不能通过此页发起网络请求 |
 | `press` 打开文献跟踪 | 从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限玩家在本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
-| `add_topic` | 在选题簿用 `title` 和 `question` 手录题卡。`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
+| `press` 查看或捞回 F 废牌 | 在 `POOL` 用 `discard_view` 打开或离开废牌列表，核对 `state.discards`。用 `previous`、`next` 翻看，`card_detail` 查看题目和原因。只有 `discard_rescue` 会捞回当前题，保留 F 标记和风险 |
+| `add_topic` | 在选题簿用 `title` 和 `question` 手录题卡。`state.discards`、`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
 | `press` 的队列按钮 | 选题簿用 `queue_add`、`queue_open`。队列里可用 `queue_add_all`、`queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和批量授权限桌面本人操作 |
-| `filter_topics` | 在选题簿或垃圾桶用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。`state.poolQueueOpen` 和 `state.revealing` 均须为假。`poolTotal` 是当前选题簿或垃圾桶的总数，`cards` 是匹配数，`poolFiltered` 表示是否筛选。用 `press` 触发 `clear_topic_filter` 清空 |
+| `filter_topics` | 在选题簿或垃圾桶用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。`state.discards`、`state.poolQueueOpen` 和 `state.revealing` 均须为假。用 `评级=F` 查已捞回的题。`poolTotal` 是当前选题簿或垃圾桶的总数，`cards` 是匹配数，`poolFiltered` 表示是否筛选。用 `press` 触发 `clear_topic_filter` 清空 |
 | `save_draft` | 在可写的最新笔记上保存 `title` 和 `body`，生成纯文本 PDF 预览。不运行 TeX，不能编译或替换正式稿 |
 | `instruct` | 保存一条本篇 `text` 指令 |
 | `quit` | 退出当前测试窗口 |
@@ -187,7 +189,7 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 
 1. 在 `POOL` 的选题簿发送 `{"id":"card_skins"}`，确认 `state.screen` 变为 `CARD_SKINS`。初始 `state.skinPreview` 与 `state.cardSkin` 相同，`state.skinView` 为 `a`。页面用合成题预览，不触发抽题。
 2. 用 `skin_pick_<key>` 选择样式，例如 `skin_pick_orbit`。检查 `state.skinPreview` 变为 `orbit`，已应用的样式暂时不变。
-3. 用 `skin_view_a`、`skin_view_b`、`skin_view_c`、`skin_view_d`、`skin_view_x` 或 `skin_view_back` 切换预览。`state.skinView` 分别为 `a`、`b`、`c`、`d`、`x`、`back`。
+3. 用 `skin_view_a`、`skin_view_b`、`skin_view_c`、`skin_view_d`、`skin_view_f`、`skin_view_x` 或 `skin_view_back` 切换预览。`state.skinView` 分别为 `a`、`b`、`c`、`d`、`f`、`x`、`back`。
 4. `skin_cancel` 保留原样式。`skin_apply` 保存所选样式。取消或保存成功后回到 `POOL`，`skinPreview` 和 `skinView` 只在选择页出现。应用后用同一玩家档案重启，检查 `state.cardSkin` 仍是所选值，题目和评级不变。
 
 | 样式 | `key` | 样式 | `key` |
