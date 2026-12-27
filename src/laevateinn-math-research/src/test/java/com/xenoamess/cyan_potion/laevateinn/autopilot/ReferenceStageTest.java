@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
@@ -22,6 +23,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -72,12 +76,13 @@ class ReferenceStageTest {
         return data;
     }
 
-    private Context start() throws Exception {
-        assumeTrue(TexCompiler.available(), "A local TeX engine is needed to exercise actual edition receipts");
+    private Context ready(boolean formal) throws Exception {
+        assumeTrue(!formal || TexCompiler.available(), "A local TeX engine is needed to exercise actual edition receipts");
         var profile = root.resolve("profile");
         var notebook = new Notebook(root, profile);
         String id = notebook.start(notebook.topics().add("A tree", "Is it connected?").id(), "").id();
-        notebook.saveArticle(id, 0, "Trees", BODY);
+        if (formal) notebook.saveArticle(id, 0, "Trees", BODY);
+        else notebook.saveDraft(id, 0, "Trees", BODY);
         var run = notebook.run(id).orElseThrow();
         String revision = Stage.revisionOf(notebook, id);
         while (run.step() < 6) {
@@ -87,7 +92,13 @@ class ReferenceStageTest {
             }
             run = run.skip();
         }
-        return pending(notebook, profile, run);
+        notebook.saveRun(id, run);
+        return new Context(notebook, HOME, profile, run, 1, 70, revision);
+    }
+
+    private Context start() throws Exception {
+        var c = ready(true);
+        return pending(c.notebook(), c.profile(), c.run());
     }
 
     private Context pending(Notebook notebook, Path profile, ResearchRun ready) throws Exception {
@@ -100,11 +111,15 @@ class ReferenceStageTest {
     }
 
     private Path register(Context c) throws IOException {
-        var pdf = Files.write(root.resolve("local-example.pdf"), PaperPdf.draft("Property", QUOTE));
+        return register(c, "S1", ORIGIN);
+    }
+
+    private Path register(Context c, String id, String origin) throws IOException {
+        var pdf = Files.write(root.resolve("local-example-" + id + ".pdf"), PaperPdf.draft("Property", QUOTE));
         String form = SourceDesk.template(c.notebook(), c.id(), c.edition(), HOME, c.profile())
-                .replace("\n编号=\n", "\n编号=S1\n")
+                .replace("\n编号=\n", "\n编号=" + id + "\n")
                 .replace("\n题名=\n", "\n题名=Tree properties\n")
-                .replace("\n来源=\n", "\n来源=" + ORIGIN + "\n")
+                .replace("\n来源=\n", "\n来源=" + origin + "\n")
                 .replace("\n版本=\n", "\n版本=v1\n")
                 .replace("\n用途=\n", "\n用途=Definition\n")
                 .replace("\n页码=\n", "\n页码=1\n")
@@ -115,8 +130,9 @@ class ReferenceStageTest {
     }
 
     private ResearchRun finish(Context c, Evidence checked) {
-        var report = new StepReport(checked.revision(), "本轮核验已完成。", Meaning.COMPLETE, "已完成",
-                checked.gaps(), checked.receipts());
+        var report = new StepReport(checked.revision(), "本轮核验已完成。",
+                checked.requiresPlayer() ? Meaning.BLOCKED : Meaning.COMPLETE, "已完成",
+                checked.gaps(), checked.receipts(), checked.gaps().size());
         return c.run().finish(c.run().pending().id(), checked.revision(), report);
     }
 
@@ -141,8 +157,13 @@ class ReferenceStageTest {
         var noSource = stage.apply(c, audit, null);
         assertTrue(noSource.gaps().contains("R1 缺原文"), noSource.gaps().toString());
         assertTrue(noSource.receipts().stream().noneMatch(r -> r.check() == Check.INITIAL));
-        var first = pending(c.notebook(), c.profile(), finish(c, noSource));
+        assertTrue(noSource.requiresPlayer());
+        assertTrue(noSource.gaps().stream().anyMatch(ReferenceStage::sourceGuidance));
+        var blocked = finish(c, noSource);
+        assertEquals(ResearchRun.Status.BLOCKED, blocked.status());
+        var first = pending(c.notebook(), c.profile(), blocked.recover());
         var source = register(first);
+        Files.delete(register(first, "S2", ORIGIN + "/unrelated"));
         Path head = c.notebook().store().open(c.id()).directory().resolve(".git/refs/heads/master");
         String before = Files.readString(head);
         var sealed = stage.apply(first, audit, null);
@@ -158,6 +179,7 @@ class ReferenceStageTest {
             assertTrue(stage.apply(second, comparison, invalid).receipts().isEmpty());
         }
         var checked = stage.apply(second, comparison, answer(table(), "two", 12, true));
+        assertFalse(checked.requiresPlayer());
         assertEquals(List.of(), checked.gaps());
         var completed = finish(second, checked);
         assertEquals(7, completed.step());
@@ -176,6 +198,105 @@ class ReferenceStageTest {
         assertThrows(IOException.class, () -> ReferenceStage.verifyPublication(c.notebook(), c.id(), passed));
     }
 
+    @Test void missingRegistrationStopsAutomaticRequestsEvenIfAuditOmitsItsRows() throws Exception {
+        var c = ready(true);
+        var script = new ResearchPilot.Channel() {
+            int calls;
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                calls++;
+                assertEquals(6, step);
+                assertTrue(search);
+                assertFalse(independent);
+                var reply = JSON.createObjectNode().put("status", "COMPLETE").put("summary", "本轮初核已完成。")
+                        .put("quote", "已完成");
+                reply.putArray("gaps");
+                reply.putObject("data").put("mode", "audit").putArray("rows");
+                return reply.toString();
+            }
+        };
+        try (var pilot = new ResearchPilot(c.notebook(), HOME, c.profile(), 1, Map.of(6, stage), ignored -> {})) {
+            var result = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(100, TimeUnit.SECONDS);
+            assertEquals(1, script.calls);
+            assertEquals(1, result.used());
+            assertEquals(ResearchRun.Status.BLOCKED, result.status());
+            var reopened = new Notebook(root, c.profile()).run(c.id()).orElseThrow();
+            assertEquals(result, reopened);
+            var last = reopened.history().getLast();
+            assertEquals(ResearchRun.Action.BLOCK, last.action());
+            var report = last.report();
+            assertEquals(Meaning.BLOCKED, report.meaning());
+            assertTrue(report.localGaps().stream().anyMatch(ReferenceStage::sourceGuidance));
+            assertTrue(report.localGaps().stream().anyMatch(gap -> gap.contains("登记资料")));
+            assertEquals(List.of(Check.COMMIT), report.receipts().stream().map(StepReport.Receipt::check).toList());
+            var saved = ReferenceStageArchive.committed(c.notebook(), c.id(), last);
+            assertEquals(JSON.valueToTree(report.localGaps()), saved.path("sourceGaps"));
+        }
+    }
+
+    @Test void previewOnlyNeedsFormalBuildEvenWhenAllSourcesAreAvailable() throws Exception {
+        var ready = ready(false);
+        var c = pending(ready.notebook(), ready.profile(), ready.run());
+        register(c);
+        var result = stage.apply(c, answer(table(), "initial", 3, false), null);
+        assertEquals(ResearchRun.Status.BLOCKED, finish(c, result).status());
+        assertEquals(List.of(ReferenceStageInventory.UnavailableBuild.GUIDANCE), result.gaps());
+        assertFalse(result.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL));
+    }
+
+    @Test void missingManuscriptPdfAfterSealCannotBeReplacedBySourceEvidence() throws Exception {
+        var c = start();
+        register(c);
+        var seal = stage.apply(c, answer(table(), "initial", 3, false), null);
+        var second = pending(c.notebook(), c.profile(), finish(c, seal));
+        Files.delete(c.notebook().store().pdf(c.id(), c.edition()).orElseThrow());
+        var result = stage.apply(second, answer(compare(), "reviewer", 9, false), answer(table(), "blind", 6, true));
+        assertEquals(ResearchRun.Status.BLOCKED, finish(second, result).status());
+        assertEquals(List.of(ReferenceStageInventory.UnavailableBuild.GUIDANCE), result.gaps());
+        assertFalse(result.receipts().stream().anyMatch(r -> r.check() == Check.FINAL_FILES));
+    }
+
+    @Test void changedRegisteredFileAfterSealingPausesTheBlindRoundWithoutLeakingItsPath() throws Exception {
+        var c = start();
+        var file = register(c);
+        var seal = stage.apply(c, answer(table(), "initial", 3, false), null);
+        var second = pending(c.notebook(), c.profile(), finish(c, seal));
+        assertTrue(stage.needsIndependent(second));
+        Files.write(file, PaperPdf.draft("Replacement", QUOTE));
+        var failed = stage.apply(second, answer(compare(), "reviewer", 9, false), answer(table(), "blind", 6, true));
+        assertTrue(failed.requiresPlayer());
+        assertEquals(ResearchRun.Status.BLOCKED, finish(second, failed).status());
+        assertTrue(failed.gaps().stream().filter(ReferenceStage::sourceGuidance)
+                .anyMatch(gap -> gap.startsWith("R1 ") && gap.contains("失效")));
+        assertFalse(failed.gaps().toString().contains(file.getFileName().toString()));
+        assertFalse(failed.gaps().toString().contains(ORIGIN));
+        assertEquals(List.of(Check.COMMIT), failed.receipts().stream().map(StepReport.Receipt::check).toList());
+    }
+
+    @Test void unavailableSourcesAreGroupedByCauseAndOnlyFixedLocalDetailsAreRecognized() throws Exception {
+        var c = start();
+        register(c);
+        register(c, "S2", ORIGIN);
+        String body = BODY.replace("[1].", "[1][2][3][4].")
+                + "\n[2] A. Example. Paths. 2025. https://example.org/paths?restricted"
+                + "\n[3] A. Example. Stars. 2025. https://example.org/stars"
+                + "\n[4] A. Example. Edges. 2025. https://example.org/edges";
+        var index = ReferenceStageInventory.scan("test", "test", body, body);
+        var gaps = ReferenceStageSources.gaps(c, index);
+        var details = gaps.stream().filter(ReferenceStage::sourceGuidance).toList();
+        assertEquals(3, details.size(), gaps.toString());
+        assertTrue(details.stream().anyMatch(s -> s.startsWith("R1 ") && s.contains("多个文件")));
+        assertTrue(details.stream().anyMatch(s -> s.startsWith("R2 ") && s.contains("权限")));
+        assertTrue(details.stream().anyMatch(s -> s.startsWith("R3、R4 ") && s.contains("尚未在本版登记")));
+        assertFalse(ReferenceStage.sourceGuidance(null));
+        for (var line : details) {
+            assertFalse(ReferenceStage.sourceGuidance(line + " secret"));
+            assertFalse(ReferenceStage.sourceGuidance("S1 " + line));
+            assertFalse(ReferenceStage.sourceGuidance(line.replace("R", "C")));
+            assertFalse(ReferenceStage.sourceGuidance(line.replace("R", "R0")));
+        }
+    }
+
     @Test void missingBlindEvidenceCannotPassByAssertingSuccess() throws Exception {
         var c = start();
         register(c);
@@ -185,28 +306,37 @@ class ReferenceStageTest {
         ((ObjectNode) blind.path("rows").get(1)).put("quote", "Every tree contains a cycle");
         var evidence = stage.apply(second, answer(compare(), "reviewer", 9, false), answer(blind, "blind", 6, true));
         assertTrue(evidence.gaps().contains("C1 缺原文"), evidence.gaps().toString());
+        assertFalse(evidence.requiresPlayer());
         assertEquals(6, finish(second, evidence).step());
+        assertEquals(ResearchRun.Status.READY, finish(second, evidence).status());
         assertFalse(evidence.receipts().stream().anyMatch(r -> r.check() == Check.BLIND));
     }
 
     @Test void changesAreCompiledButDoNotReuseEarlierChecks() throws Exception {
         var c = start();
+        register(c);
         var data = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
                 .put("body", BODY.replace("Every tree", "Each tree")).put("reason", "合成样例中澄清术语，原文来源第一段。");
         data.putArray("issues").add("C1");
         var edited = stage.apply(c, answer(data, "revision", 10, false), null);
         assertNotEquals(c.revision(), edited.revision());
+        assertFalse(edited.requiresPlayer());
         assertTrue(c.notebook().articleBuildVerified(c.id(), 2));
         assertEquals(BODY, c.notebook().draft(c.id(), 1).orElseThrow().body());
         var current = pending(c.notebook(), c.profile(), finish(c, edited));
         assertFalse(stage.needsIndependent(current));
         assertTrue(stage.context(current).contains("C1"));
         assertThrows(IOException.class, () -> stage.apply(c, answer(data, "old", 11, false), null));
-        register(current);
         var newTable = table();
         ((ObjectNode) newTable.path("rows").get(1)).put("claim", "Each tree is connected");
-        var sealed = stage.apply(current, answer(newTable, "revised-first", 12, false), null);
-        var next = pending(current.notebook(), current.profile(), finish(current, sealed));
+        var oldConsent = stage.apply(current, answer(newTable, "old-consent", 11, false), null);
+        assertTrue(oldConsent.requiresPlayer());
+        assertTrue(oldConsent.gaps().stream().anyMatch(line -> line.contains("尚未在本版登记")));
+        assertTrue(oldConsent.receipts().stream().noneMatch(r -> r.check() == Check.INITIAL));
+        var currentEdition = pending(current.notebook(), current.profile(), finish(current, oldConsent).recover());
+        register(currentEdition);
+        var sealed = stage.apply(currentEdition, answer(newTable, "revised-first", 12, false), null);
+        var next = pending(current.notebook(), current.profile(), finish(currentEdition, sealed));
         assertTrue(stage.needsIndependent(next));
         var audit = stage.apply(next, answer(compare(), "reviewer", 16, false),
                 answer(newTable, "revised-second", 14, true));

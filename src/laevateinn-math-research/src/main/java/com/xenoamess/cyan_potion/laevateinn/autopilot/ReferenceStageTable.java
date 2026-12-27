@@ -45,14 +45,20 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
 
     private static <T extends Enum<T>> T member(Class<T> type, String name) throws IOException {
         for (T item : type.getEnumConstants()) if (item.name().equals(name)) return item;
-        throw new IOException("引用类型、核验指标或结论不明确。");
+        throw new ReferenceStageInventory.Missing("引用类型、核验指标或结论不明确。");
     }
 
     private static String source(Context c, String origin, JsonNode item, String id) throws IOException {
         String quote = field(item, "quote");
-        var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(), origin, quote);
-        require(page.isPresent(), id + " 缺原文");
-        return page.orElseThrow();
+        try {
+            var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(), origin, quote);
+            if (page.isPresent()) return page.orElseThrow();
+        } catch (java.io.InterruptedIOException cancelled) {
+            throw cancelled;
+        } catch (IOException | SecurityException unreadable) {
+            // Recheck the current registration without copying sensitive errors into the audit.
+        }
+        throw new ReferenceStageInventory.Missing(id + " 缺原文");
     }
 
     static ReferenceStageTable read(Context c, ReferenceStageInventory index, Freeze freeze,

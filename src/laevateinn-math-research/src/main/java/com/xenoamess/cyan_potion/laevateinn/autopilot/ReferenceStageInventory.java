@@ -43,9 +43,8 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     }
 
     static ReferenceStageInventory read(Notebook notebook, String id, int edition, String revision) throws IOException {
-        var article = notebook.draft(id, edition).orElseThrow(() ->
-                new IOException("缺少可编辑的英文正文，不能核定引文清单。"));
-        require(notebook.articleBuildVerified(id, edition), "请先编译本版英文稿并核对构建记录。");
+        if (!compiled(notebook, id, edition)) throw new UnavailableBuild();
+        var article = notebook.draft(id, edition).orElseThrow(UnavailableBuild::new);
         byte[] pdf = notebook.store().readPdf(id, edition, 32 * 1024 * 1024);
         byte[] source = notebook.store().readVersion(id, edition).getBytes(UTF_8);
         var built = notebook.store().readBuildRecord(id, edition, 1024 * 1024);
@@ -169,6 +168,22 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
+    }
+
+    static boolean compiled(Notebook notebook, String id, int edition) throws IOException {
+        try {
+            return notebook.articleBuildVerified(id, edition);
+        } catch (java.io.InterruptedIOException cancelled) {
+            throw cancelled;
+        } catch (IOException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    static final class UnavailableBuild extends IOException {
+        private static final long serialVersionUID = 1L;
+        static final String GUIDANCE = "本版正式稿 PDF 或构建记录无法核实，请核对存档后使用「正式排版」或「编辑正式稿」重新编译。";
+        UnavailableBuild() { super(GUIDANCE); }
     }
 
     static final class Missing extends IOException {
