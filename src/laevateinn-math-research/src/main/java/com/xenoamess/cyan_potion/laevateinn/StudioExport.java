@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.reproduce.LocalReproduction;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
 
@@ -116,6 +117,103 @@ final class StudioExport {
         });
     }
 
+    static void rebuild(ResearchSession s, Path home) {
+        if (s.paper == null || s.edition < 1 || s.edition > s.paper.versions().size()
+                || s.kind == Notebook.Kind.IMPORTED) {
+            s.message = "请先选择已保存的英文稿。仅有 PDF 无法重新排版。";
+            return;
+        }
+        var paper = s.paper;
+        var book = s.notebook;
+        int edition = s.edition;
+        var origin = s.screen;
+        s.edit("脱敏复现包 · 填写论文集合外的新 ZIP 绝对路径", "", value -> {
+            if (value == null || value.isBlank()) return;
+            Path target;
+            Object folder;
+            try {
+                target = destination(value, paper.directory().getParent());
+                folder = directoryKey(target);
+                ReproductionBundle.checkArchiveName(target);
+            } catch (IOException | InvalidPathException invalid) {
+                s.message = "请选择论文集合外已有的本机文件夹，并填写全新的 ZIP 文件绝对路径。";
+                return;
+            }
+            runLocal(s, "正在核对本版排版材料…", () -> {
+                var preview = LocalReproduction.preview(book, paper.id(), edition, home);
+                String consent = "第 " + edition + " 版 · 仅在本机运行 pdfLaTeX，不联网，不执行包内脚本。\n"
+                        + "导出英文说明、摘要清单、无署名的源码和新 PDF。源码尾注含同一标题和正文的编码。\n"
+                        + "请核对下面的全部文字，确认没有个人资料、私人通信或凭据。自动检查可能遗漏正文中的身份。\n"
+                        + "保持本页原样确认。如需更正，请取消，另存新稿。\n" + target
+                        + "\n源码 SHA-256\n" + preview.sourceSha256() + "\n\n" + preview.draft().title()
+                        + "\n" + preview.draft().body();
+                return () -> {
+                    if (s.paper != paper || s.notebook != book || s.edition != edition || s.screen != origin) {
+                        s.message = "已离开原稿，未导出。";
+                        return;
+                    }
+                    s.edit("授权本机重建及复编 · 核对全部正文后确认", consent, accepted -> {
+                        if (!consent.equals(accepted)) {
+                            s.message = "确认内容有变，未导出。";
+                            return;
+                        }
+                        runLocal(s, "正在新目录重建并核对每页…", () -> {
+                            if (!folder.equals(directoryKey(target))) throw new IOException();
+                            String result = LocalReproduction.export(book, paper.id(), home, preview, target);
+                            return () -> show(s, result);
+                        });
+                    });
+                };
+            });
+        });
+    }
+
+    static void verify(ResearchSession s, Path home) {
+        s.edit("核验脱敏复现包 · 填写已有 ZIP 绝对路径", "", value -> {
+            if (value == null || value.isBlank()) return;
+            Path file;
+            try {
+                file = destination(value, null);
+            } catch (InvalidPathException invalid) {
+                s.message = "请填写已有脱敏复现包的本机 ZIP 绝对路径。";
+                return;
+            }
+            runLocal(s, "正在核对本机 ZIP 摘要…", () -> {
+                String hash = LocalReproduction.archiveDigest(file);
+                String consent = "请与原始 ZIP 摘要核对。确认后仅在新临时目录重编受限英文稿，"
+                        + "不运行包内脚本，不联网，不改动原包或论文。\n仅支持脱敏复现包，不支持原稿快照。\n"
+                        + file + "\nZIP SHA-256\n" + hash;
+                return () -> s.edit("授权本机重编 · 保持摘要原样确认", consent, accepted -> {
+                    if (!consent.equals(accepted)) {
+                        s.message = "确认内容有变，未运行核验。";
+                        return;
+                    }
+                    runLocal(s, "正在独立重编并比对 PDF…", () -> {
+                        String result = LocalReproduction.verify(home, file, hash);
+                        return () -> show(s, result);
+                    });
+                });
+            });
+        });
+    }
+
+    private static void runLocal(ResearchSession s, String status, ResearchSession.Job work) {
+        s.async(status, () -> {
+            try {
+                return work.execute();
+            } catch (LocalReproduction.Notice notice) {
+                return () -> show(s, notice.getMessage());
+            } catch (IOException | RuntimeException failure) {
+                return () -> show(s, "未完成。请检查文件完整性、权限、路径及版本。需使用脱敏复现包，原稿快照无法重编。");
+            }
+        });
+    }
+
+    private static void show(ResearchSession s, String result) {
+        s.reportFromHere(result);
+        s.reportTitle = "本机排版复现";
+    }
+
     private static ReproductionBundle preview(ResearchSession s, Set<Material> selected) {
         try {
             return ReproductionBundle.preview(s.notebook.store(), s.paper.id(), s.edition, selected);
@@ -141,7 +239,7 @@ final class StudioExport {
         if (!file.isAbsolute() || !file.equals(file.normalize()) || value.startsWith("\\\\") || value.startsWith("//")
                 || value.codePoints().anyMatch(c -> Character.isISOControl(c) || Character.getType(c) == Character.FORMAT
                         || Character.getType(c) == Character.LINE_SEPARATOR || Character.getType(c) == Character.PARAGRAPH_SEPARATOR)
-                || file.startsWith(collection)
+                || collection != null && file.startsWith(collection)
                 || !value.toLowerCase(Locale.ROOT).endsWith(".zip") || !Files.isDirectory(file.getParent(), NOFOLLOW_LINKS)) {
             throw new InvalidPathException("", "请选择本机的新 ZIP 路径");
         }

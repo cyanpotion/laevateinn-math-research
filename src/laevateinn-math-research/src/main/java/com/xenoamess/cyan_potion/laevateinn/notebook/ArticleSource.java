@@ -82,7 +82,12 @@ public final class ArticleSource {
         return out.toString();
     }
 
-    static Optional<Draft> read(String source) {
+    /**
+     * Accept only the complete canonical article, including its reversible manuscript trailer.
+     * @param source candidate TeX text to check without executing it
+     * @return the original title and body if a fresh encoding matches every character
+     */
+    public static Optional<Draft> read(String source) {
         if (!source.startsWith(START) || source.length() > MAX_SOURCE) return Optional.empty();
         int end = source.lastIndexOf(END);
         if (end < 0) return Optional.empty();

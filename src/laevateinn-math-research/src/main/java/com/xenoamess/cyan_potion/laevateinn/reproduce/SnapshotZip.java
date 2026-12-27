@@ -108,7 +108,7 @@ final class SnapshotZip {
         }
     }
 
-    private static void put(ZipOutputStream zip, String path, byte[] bytes) throws IOException {
+    static void put(ZipOutputStream zip, String path, byte[] bytes) throws IOException {
         var entry = new ZipEntry(path);
         entry.setTimeLocal(LocalDateTime.of(2000, 1, 1, 0, 0));
         entry.setMethod(ZipEntry.STORED);
@@ -181,11 +181,11 @@ final class SnapshotZip {
         }
     }
 
-    private static Entry describe(String path, String mediaType, byte[] bytes) {
+    static Entry describe(String path, String mediaType, byte[] bytes) {
         return new Entry(path, mediaType, bytes.length, HexFormat.of().formatHex(sha256().digest(bytes)));
     }
 
-    private static MessageDigest sha256() {
+    static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException impossible) {
