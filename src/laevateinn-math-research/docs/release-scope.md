@@ -170,6 +170,10 @@ Windows x64 发行包 `0fec6bbff` 在无窗口模式下通过 MCP 打开[旧版�
 - **研究与证明。** 上一份 `cc220b2cf` 135 刊版在 Windows 无窗口下从单抽运行至上架，原版 Codex 协议替身耗时 124.9 秒，Responses 本机回环耗时 116.4 秒。两次都用合成稿走完 0 至 7 步，重开仍为第 2 版。本机实际执行 MiKTeX、Lean 4.37.1 与 Comparator，各核对两个目标。真实订阅结果另见[同题开题和选刊续组](harness-comparison.md)。
 - **断流。** 用原版程序接本机回环，分别检查[研究断流](../src/test/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchStreamFailureProbeTest.java)和[插话后断流](../src/test/java/com/xenoamess/cyan_potion/laevateinn/SinglePaperSteeringJourneyTest.java)。同一轮内五次重连均会清空旧预览，缺少终帧时不生成通过凭据。重开未重发。一次本机授权不能用来推定[远端计费次数](access-inventory.md)。
 
+### 投稿责任声明的修复验收
+
+`bc0c71ea2` 保留 136 刊整表，修正对作者将来投稿义务的判定。[真实回复回放和合成对照](harness-comparison.md#第-5-组选刊)分别记录。114 项联合测试通过，未跳过。另行执行正反两项完整调度测试，均通过。两平台包与 `c8be7de05` 相比，仅游戏 JAR 及清单变化。Windows 真实窗口与无窗口重新各跑一轮，分别核对首次 35 个事件及重开 6 个事件。Linux 仅验证打包和文件清单。修复后尚未以真实订阅取得第 2 步的全部凭据。
+
 ## Windows 验收清单
 
 首版游戏的规则测试、脚本测试、真实引擎窗口测试与人工验收都在 Windows 开展。按运行方式分别留证。打包阶段可以检查发行文件清单，不能据此填写 Linux 运行结果。下列清单包含上表尚未覆盖的人工验收场景。
