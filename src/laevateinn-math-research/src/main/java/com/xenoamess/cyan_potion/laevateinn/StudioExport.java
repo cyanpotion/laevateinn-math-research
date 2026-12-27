@@ -53,7 +53,7 @@ final class StudioExport {
         var single = choose ? null : preview(s, available);
         if (!choose && single == null) return;
         s.message = "第 " + edition + " 稿尚未导出。核对清单并确认后才会保存到本机。";
-        String prompt = "本机复现包 · 首行填新 ZIP 绝对路径"
+        String prompt = "导出原稿快照 · 首行填新 ZIP 绝对路径"
                 + (choose ? " · 默认两份，第二行可填「仅 PDF」或「仅源码」"
                 : available.contains(Material.PDF) ? " · 仅 PDF" : " · 仅源码");
         dialog.edit(prompt, "", value -> {
@@ -92,12 +92,7 @@ final class StudioExport {
                 s.message = "请填写论文集合外的新 ZIP 绝对路径，目标文件夹须已存在。";
                 return;
             }
-            try {
-                ReproductionBundle.checkArchiveName(target);
-            } catch (IOException invalidName) {
-                s.message = "目标文件重名、文件名不适用或无法访问。请换一个较短的新文件名，原文件会保留。";
-                return;
-            }
+            if (!checkArchiveName(s, target)) return;
             var bundle = choose ? preview(s, selected) : single;
             if (bundle == null) return;
             String summary = summary(bundle, selected, target);
@@ -109,7 +104,7 @@ final class StudioExport {
                 try {
                     if (!folder.equals(directoryKey(target))) throw new IOException();
                     bundle.export(target, new ReproductionBundle.Approval(bundle.receipt().archiveSha256(), true));
-                    s.message = "第 " + edition + " 稿复现包已在本机保存并核对。未上传，未运行复现实验。";
+                    s.message = "第 " + edition + " 版原稿快照已在本机保存并核对。未上传，未运行复现实验。";
                 } catch (IOException failure) {
                     s.message = "导出未完成，本次确认已失效。请核对存档、文件名及权限后重新预览。";
                 }
@@ -127,6 +122,7 @@ final class StudioExport {
         var book = s.notebook;
         int edition = s.edition;
         var origin = s.screen;
+        s.message = "第 " + edition + " 版脱敏包尚未导出。核对正文并确认后才会重建。";
         s.edit("脱敏复现包 · 填写论文集合外的新 ZIP 绝对路径", "", value -> {
             if (value == null || value.isBlank()) return;
             Path target;
@@ -134,11 +130,11 @@ final class StudioExport {
             try {
                 target = destination(value, paper.directory().getParent());
                 folder = directoryKey(target);
-                ReproductionBundle.checkArchiveName(target);
             } catch (IOException | InvalidPathException invalid) {
                 s.message = "请选择论文集合外已有的本机文件夹，并填写全新的 ZIP 文件绝对路径。";
                 return;
             }
+            if (!checkArchiveName(s, target)) return;
             runLocal(s, "正在核对本版排版材料…", () -> {
                 var preview = LocalReproduction.preview(book, paper.id(), edition, home);
                 String consent = "第 " + edition + " 版 · 仅在本机运行 pdfLaTeX，不联网，不执行包内脚本。\n"
@@ -221,6 +217,18 @@ final class StudioExport {
             // Never copy an exception into the room. It may contain paths or document fragments.
             s.message = "无法核对第 " + s.edition + " 稿。请检查疑似凭据、存档完整性与大小，未导出。";
             return null;
+        }
+    }
+
+    private static boolean checkArchiveName(ResearchSession s, Path target) {
+        try {
+            ReproductionBundle.checkArchiveName(target);
+            return true;
+        } catch (IOException invalidName) {
+            s.message = Files.isDirectory(target, NOFOLLOW_LINKS)
+                    ? "ZIP 文件名与已有文件夹重名，未导出。请换一个文件名，原文件夹已保留。"
+                    : "目标与文件或文件夹重名、文件名不适用或无法访问。请换一个较短的新文件名，原件会保留。";
+            return false;
         }
     }
 
