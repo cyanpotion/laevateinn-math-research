@@ -17,6 +17,7 @@ final class StudioPool {
     private static final Color GOLD = new Color(0x865416);
     private static final Color MUTED = new Color(0x53665B);
     private static final double CARD_SCALE = 0.875;
+    private static final String MANUAL_TOPIC = "手动指定选题";
 
     private StudioPool() { }
 
@@ -28,10 +29,10 @@ final class StudioPool {
         }
         c.title("思维池", 87, 143, 34, INK);
         if (!s.trash) {
-            c.button("card_skins", "卡牌外观", 208, 110, 116, 40, false, false);
-            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 332, 110, 116, 40, false, false);
-            c.button("weights", "领域配比", 456, 110, 116, 40, false, true);
-            c.button("add", "手录琉璃卡", 580, 110, 131, 40, true, true);
+            c.button("card_skins", "卡牌外观", 208, 110, 110, 40, false, false);
+            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 326, 110, 110, 40, false, false);
+            c.button("weights", "领域配比", 444, 110, 110, 40, false, true);
+            c.button("add", MANUAL_TOPIC, 562, 110, 149, 40, true, true);
         }
         c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 719, 110, 116, 40, false, false);
 
@@ -84,12 +85,12 @@ final class StudioPool {
                         347, 427, 454, 20, 3, MUTED);
             } else {
                 c.title("从你的第一个问题开始", 346, 376, 30, INK);
-                c.lines("不用登录也能开题。点「手录琉璃卡」，首行写题名，换行写下研究问题。",
+                c.lines("不用登录也能开题。点「" + MANUAL_TOPIC + "」，首行写题名，换行写下研究问题。",
                         347, 427, 454, 20, 3, MUTED);
                 c.lines("想找灵感时，登录并授权后选上方的十连、三十连或一百连。确认资料后才会联网检索。",
                         347, 534, 454, 18, 3, GOLD);
             }
-            c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   手录题目        Tab   查看垃圾桶", 89, 670, 17, MUTED);
+            c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   " + MANUAL_TOPIC + "        Tab   查看垃圾桶", 89, 670, 17, MUTED);
             return;
         }
 

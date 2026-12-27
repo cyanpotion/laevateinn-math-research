@@ -168,7 +168,7 @@ final class StudioRules {
 
     private static String scope(int step) {
         return switch (step) {
-            case 0 -> "手录琉璃卡的 X 表示来源，量表里的 X 表示冻结。按实得数保留缺额。";
+            case 0 -> "题卡上的 X 表示选题由你手动指定，评级量表里的 X 表示冻结。按实得数保留缺额。";
             case 1 -> "先核查前作。核心问题被覆盖时，暂停等待玩家决定。稿件用英文，研究报告用中文。";
             case 2 -> "首投推荐还需核对费用、AI 政策和本机在投安排。推荐不触发投稿。";
             case 3 -> "优化目标按本篇设置。主线讲透时可凭依据收束，未达目标仍须注明。";
