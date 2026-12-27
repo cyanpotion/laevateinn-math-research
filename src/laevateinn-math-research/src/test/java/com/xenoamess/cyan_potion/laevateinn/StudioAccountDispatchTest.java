@@ -26,22 +26,37 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Account changes must respect a background delegation even if the foreground worker is idle. */
 class StudioAccountDispatchTest {
     private record Prompt(String text, Consumer<String> submit) {}
+    private static final String CATALOG = """
+            {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
+            "supported_reasoning_levels":["xhigh"]}]}
+            """;
 
-    @Test @Timeout(60)
-    void onlyReorderingIsAllowedUntilTheOriginalUsageStopSettles(@TempDir Path home) throws Exception {
-        Path profile = home.resolve("player");
+    private static void rules(Path home) throws IOException {
         Path rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}
                 """);
         Files.writeString(rules.resolve("opening.md"), "Check the synthetic question.");
+    }
+
+    private static void approveOne(ResearchSession room, ArrayDeque<Prompt> forms) {
+        press(room, "pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
+        press(room, "queue_open", "queue_add_all");
+        click(room, "queue_start");
+        var preview = forms.remove();
+        preview.submit.accept(preview.text);
+        assertTrue(room.queue.active() && room.progress.isEmpty());
+    }
+
+    @Test @Timeout(60)
+    void onlyReorderingIsAllowedUntilTheOriginalUsageStopSettles(@TempDir Path home) throws Exception {
+        Path profile = home.resolve("player");
+        rules(home);
         var calls = new CopyOnWriteArrayList<String>();
         var finish = new CountDownLatch(1);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/v1/models", exchange -> reply(exchange, """
-                {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
-                "supported_reasoning_levels":["xhigh"]}]}
-                """));
+        server.createContext("/v1/models", exchange -> reply(exchange, CATALOG));
         server.createContext("/v1/responses", exchange -> {
             calls.add(exchange.getRequestHeaders().getFirst("Authorization"));
             try {
@@ -63,19 +78,19 @@ class StudioAccountDispatchTest {
             advisor.login(owner);
             advisor.login(other);
             advisor.selectAccount(owner);
+            var original = advisor.profiles().getFirst().identity().orElseThrow();
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
             press(room, "settings", "accounts");
             click(room, "account_logout_0");
             var oldLogout = forms.remove();
-            press(room, "pool");
-            room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
-            press(room, "queue_open", "queue_add_all");
-            click(room, "queue_start");
-            var preview = forms.remove();
-            preview.submit.accept(preview.text);
-            press(room, "settings", "accounts");
-            assertTrue(room.queue.active() && room.progress.isEmpty());
+            approveOne(room, forms);
+            press(room, "settings");
+            click(room, "logout");
+            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
+            assertSame(original, advisor.profiles().getFirst().identity().orElseThrow());
+            assertTrue(calls.isEmpty());
+            press(room, "accounts");
             oldLogout.submit.accept("退出");
             assertTrue(room.message.contains("暂停递补"), () -> room.message);
             click(room, "account_down_0");
@@ -91,6 +106,14 @@ class StudioAccountDispatchTest {
             assertTrue(forms.isEmpty());
             click(room, "account_select_0");
             assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty());
+            press(room, "settings");
+            assertFalse(room.state().path("busy").asBoolean());
+            assertFalse(room.automating(), "No paper was opened in the foreground");
+            click(room, "logout");
+            assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty(), () -> room.message);
+            assertSame(original, advisor.profiles().getLast().identity().orElseThrow());
+            assertEquals(1, room.delegatedPapers());
+            press(room, "accounts");
             finish.countDown();
             await(room, () -> !room.researchInProgress());
             assertTrue(advisor.usageLimited());
@@ -104,6 +127,74 @@ class StudioAccountDispatchTest {
             assertEquals(List.of("Bearer synthetic-" + owner), calls);
         } finally {
             finish.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test @Timeout(45)
+    void reloginWaitsForQueuePauseAndTheForegroundCatalogCannotBeInterruptedByAccountActions(@TempDir Path home)
+            throws Exception {
+        var profile = home.resolve("player");
+        rules(home);
+        var requests = new CopyOnWriteArrayList<String>();
+        var release = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/", exchange -> {
+            requests.add(exchange.getRequestURI().getPath());
+            try {
+                if (!release.await(15, TimeUnit.SECONDS)) throw new IOException();
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                throw new IOException(stopped);
+            }
+            reply(exchange, CATALOG);
+        });
+        server.start();
+        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+             var room = new ResearchSession(home, profile, true, advisor)) {
+            var forms = new ArrayDeque<Prompt>();
+            room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
+            press(room, "settings");
+            assertThrows(IllegalArgumentException.class, () -> press(room, "login"));
+            click(room, "login");
+            await(room, () -> !requests.isEmpty());
+            var owner = advisor.selectedAccount().orElseThrow();
+            assertTrue(room.state().path("busy").asBoolean());
+            press(room, "accounts");
+            click(room, "account_logout_0");
+            assertTrue(room.message.contains("等待当前请求") && forms.isEmpty());
+            release.countDown();
+            await(room, () -> room.progress.isEmpty());
+            assertTrue(advisor.planEnabled());
+            approveOne(room, forms);
+
+            // Simulate loss of this live grant outside the UI, before the first queue tick.
+            assertTrue(advisor.logout(owner));
+            assertFalse(advisor.signedIn());
+            press(room, "settings");
+            click(room, "login");
+            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
+            press(room, "accounts");
+            click(room, "account_login_0");
+            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
+            assertTrue(advisor.profiles().getFirst().identity().isEmpty());
+            assertTrue(room.queue.active());
+            assertEquals(List.of("/v1/models"), requests);
+
+            press(room, "pool", "queue_open", "queue_pause", "settings");
+            click(room, "login");
+            await(room, () -> room.progress.isEmpty());
+            assertEquals(owner, advisor.selectedAccount().orElseThrow());
+            assertTrue(advisor.planEnabled());
+            assertFalse(room.researchInProgress());
+            assertThrows(IllegalArgumentException.class, () -> press(room, "logout"));
+            click(room, "logout");
+            await(room, () -> room.progress.isEmpty());
+            assertFalse(advisor.signedIn());
+            assertTrue(advisor.selectedAccount().isEmpty());
+            assertEquals(List.of("/v1/models", "/v1/models"), requests);
+        } finally {
+            release.countDown();
             server.stop(0);
         }
     }

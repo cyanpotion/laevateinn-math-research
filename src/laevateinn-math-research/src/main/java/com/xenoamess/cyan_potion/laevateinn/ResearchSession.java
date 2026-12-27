@@ -1358,18 +1358,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     };
                 });
             }
-            case "login" -> async("请在浏览器内完成登录和授权", () -> {
-                advisor.login();
-                return () -> message = advisor.planEnabled() ? "已获授权。符合条件的请求会使用 ChatGPT 方案或额度。"
-                        : "已登录，尚未启用 ChatGPT 方案。";
-            });
-            case "logout" -> async("正在断开连接", () -> {
-                boolean revoked = advisor.logout();
-                return () -> {
-                    reply = "";
-                    message = revoked ? "已退出。" : "本地已退出，远程撤销尚未确认。";
-                };
-            });
+            case "login", "logout" -> accounts.press(this, id);
             case "step_models", "paper_models" -> models.request(this, id.equals("paper_models"));
             case "models" -> async("正在获取模型", () -> {
                 int size = advisor.refreshModels().size();

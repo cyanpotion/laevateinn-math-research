@@ -35,6 +35,27 @@ final class StudioAccountActions {
             default -> { }
         }
         if (busy(s)) return;
+        // Settings shortcuts can replace the selected login or cancel outstanding requests.
+        if (id.equals("login") || id.equals("logout")) {
+            if (researchBusy(s)) return;
+            if (id.equals("login")) {
+                s.async("请在浏览器内完成登录和授权", () -> {
+                    s.advisor.login();
+                    return () -> s.message = s.advisor.planEnabled() ? "已获授权。符合条件的请求会使用 ChatGPT 方案或额度。"
+                            : "已登录，尚未启用 ChatGPT 方案。";
+                });
+            } else {
+                s.async("正在断开连接", () -> {
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    boolean revoked = s.advisor.logout();
+                    return () -> {
+                        clearReply(s);
+                        s.message = revoked ? "已退出。" : "本地已退出，远程撤销尚未确认。";
+                    };
+                });
+            }
+            return;
+        }
         if (id.equals("account_add")) {
             s.edit("添加本机账号别名  ·  请勿填写邮箱、密码或令牌", "", alias -> saveAlias(s, null, alias));
             return;
@@ -62,15 +83,19 @@ final class StudioAccountActions {
             case "rename" -> s.edit("修改本机账号别名  ·  请勿填写邮箱、密码或令牌", row.alias(), alias -> {
                 if (stillCurrent(s, index, row)) saveAlias(s, owner, alias);
             });
-            case "login" -> s.async("请在系统浏览器登录并授权", () -> {
-                s.advisor.login(owner);
-                return () -> {
-                    boolean enabled = s.advisor.profiles().stream().filter(p -> p.id().equals(owner))
-                            .anyMatch(p -> p.identity().isPresent() && p.identity().get().planEnabled());
-                    s.message = enabled ? "已登录并授权。点击「选用账号」启用本次登录。"
-                            : "已登录，尚未授权使用 ChatGPT 方案。";
-                };
-            });
+            case "login" -> {
+                // Advisor blocks dispatch during a browser login, even for another registration.
+                if (researchBusy(s)) return;
+                s.async("请在系统浏览器登录并授权", () -> {
+                    s.advisor.login(owner);
+                    return () -> {
+                        boolean enabled = s.advisor.profiles().stream().filter(p -> p.id().equals(owner))
+                                .anyMatch(p -> p.identity().isPresent() && p.identity().get().planEnabled());
+                        s.message = enabled ? "已登录并授权。点击「选用账号」启用本次登录。"
+                                : "已登录，尚未授权使用 ChatGPT 方案。";
+                    };
+                });
+            }
             case "select", "resume" -> {
                 boolean resume = parts[1].equals("resume");
                 if (row.identity().isEmpty() || !row.identity().get().planEnabled()
