@@ -73,6 +73,7 @@ final class StudioLibrary {
             }
             g.setColor(INK);
             g.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 16));
+            if (detail.isEmpty() && position.isEmpty()) position = offPagePosition(s, g.getFontMetrics());
             g.drawString(detail.isEmpty() ? position : detail, 92, 718);
             if (s.unavailable > 0 && count > 0) {
                 c.text("暂不可读 " + s.unavailable + " 条", 430, 677, 14, GOLD);
@@ -92,6 +93,19 @@ final class StudioLibrary {
         if (s.shelf > 0) c.button("previous", "上一页", 552, 651, 92, 38, false, false);
         if (count > 6) c.text((s.shelf + 1) + " / " + ((count + 5) / 6), 671, 676, 16, INK);
         if ((s.shelf + 1) * 6 < count) c.button("next", "下一页", 742, 651, 92, 38, false, false);
+    }
+
+    // Resuming an older draft after a restart leaves the shelf on its first page.
+    static String offPagePosition(ResearchSession s, FontMetrics metrics) {
+        if (s.paper == null) return "";
+        for (int i = 0; i < s.papers.size(); i++) {
+            if (i / 6 == s.shelf) continue;
+            String reading = position(s, s.papers.get(i));
+            if (reading.isEmpty()) continue;
+            String location = "研究桌   " + shortId(s.papers, i) + "（书架第 " + (i / 6 + 1) + " 页）";
+            return caption(metrics, location, reading);
+        }
+        return "";
     }
 
     static String hint(Kind kind, Paper book) {
