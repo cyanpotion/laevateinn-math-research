@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.base.GameManager;
@@ -15,10 +16,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -68,7 +71,7 @@ class StudioAccountDispatchTest {
         }
     }
 
-    private static void addAndLogin(ResearchSession room, ArrayDeque<Prompt> forms) throws InterruptedException {
+    private static UUID addAndLogin(ResearchSession room, ArrayDeque<Prompt> forms) throws InterruptedException {
         settings(room, false);
         press(room, "accounts");
         click(room, "account_add");
@@ -78,14 +81,21 @@ class StudioAccountDispatchTest {
         room.chatKey(GLFW_KEY_ENTER, 0);
         assertFalse(room.accounts.alias.active());
         assertEquals("合成账号", room.advisor.profiles().getFirst().alias());
+        var owner = room.advisor.profiles().getFirst().id();
         click(room, "account_login_0");
         assertTrue(room.advisor.profiles().getFirst().identity().isEmpty());
         click(room, "account_login_default");
-        await(room, () -> room.progress.isEmpty());
+        await(room, () -> room.progress.isEmpty() && owner.equals(room.advisor.selectedAccount().orElse(null)));
         assertTrue(room.advisor.profiles().getFirst().identity().isPresent());
-        assertTrue(room.advisor.selectedAccount().isEmpty());
-        settings(room, false);
-        press(room, "accounts");
+        assertTrue(room.advisor.profiles().getFirst().enabled());
+        assertFalse(room.state().path("controls").valueStream()
+                .anyMatch(row -> row.path("id").asText().startsWith("account_select_")));
+        return owner;
+    }
+
+    private static void awaitCatalog(ResearchSession room, UUID owner) throws InterruptedException {
+        await(room, () -> room.progress.isEmpty() && owner.equals(room.advisor.selectedAccount().orElse(null))
+                && room.advisor.listModels().size() == 2);
     }
 
     private static void checkModelProtection(ResearchSession room, ArrayDeque<Prompt> forms, String reason)
@@ -151,7 +161,7 @@ class StudioAccountDispatchTest {
     }
 
     @Test @Timeout(60)
-    void onlyReorderingIsAllowedUntilTheOriginalUsageStopSettles(@TempDir Path home) throws Exception {
+    void reorderingAndDisablingKeepTheDelegatedOwnerUntilTheUsageStopSettles(@TempDir Path home) throws Exception {
         Path profile = home.resolve("player");
         rules(home);
         var calls = new CopyOnWriteArrayList<String>();
@@ -180,8 +190,8 @@ class StudioAccountDispatchTest {
             var other = advisor.addAccount("新账号");
             advisor.login(owner);
             advisor.login(other);
-            settings(room, false);
-            advisor.selectAccount(owner);
+            awaitCatalog(room, owner);
+            settings(room, true);
             var original = advisor.profiles().getFirst().identity().orElseThrow();
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
@@ -206,10 +216,17 @@ class StudioAccountDispatchTest {
             room.chatKey(GLFW_KEY_ENTER, 0);
             assertSame(original, advisor.profiles().getFirst().identity().orElseThrow());
             assertTrue(room.message.contains("暂停递补"), () -> room.message);
-            click(room, "account_down_0");
+            var target = nativePoint(room, "account_drag_1");
+            int x = target.get("x").intValue(), y = target.get("y").intValue();
+            click(room, "account_drag_0");
+            room.hover(x, y);
+            assertEquals(owner, advisor.profiles().getFirst().id());
+            room.nativeRelease(x, y);
+            assertTrue(room.queue.active());
+            assertTrue(room.accounts.saving());
+            assertTrue(room.progress.isEmpty());
+            await(room, () -> !room.accounts.saving());
             assertEquals(other, advisor.profiles().getFirst().id());
-            click(room, "account_select_0");
-            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty());
             assertEquals(owner, advisor.selectedAccount().orElseThrow());
 
             await(room, () -> !calls.isEmpty());
@@ -219,8 +236,9 @@ class StudioAccountDispatchTest {
             assertFalse(room.accounts.alias.active());
             assertTrue(forms.isEmpty());
             assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty(), () -> room.message);
-            click(room, "account_select_0");
-            assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty());
+            saveAccountChange(room, "account_toggle_1");
+            assertFalse(advisor.profiles().getLast().enabled());
+            assertEquals(owner, advisor.selectedAccount().orElseThrow());
             settings(room, true);
             assertFalse(room.state().path("busy").asBoolean());
             assertFalse(room.automating(), "No paper was opened in the foreground");
@@ -230,20 +248,77 @@ class StudioAccountDispatchTest {
             press(room, "accounts");
             finish.countDown();
             await(room, () -> !room.researchInProgress());
-            assertTrue(advisor.usageLimited());
-            assertEquals(owner, advisor.selectedAccount().orElseThrow());
-            assertTrue(StudioAccounts.priorityHint(advisor.profiles()).contains("手动选用第 1 位"));
-            click(room, "account_select_0");
-            await(room, () -> room.progress.isEmpty());
-            assertEquals(other, advisor.selectedAccount().orElseThrow());
+            awaitCatalog(room, other);
             assertFalse(advisor.usageLimited());
+            assertFalse(advisor.profiles().getLast().enabled());
             assertTrue(advisor.profiles().getLast().usageLimited());
+            saveAccountChange(room, "account_toggle_1");
+            assertEquals(other, advisor.selectedAccount().orElseThrow());
+            assertTrue(advisor.profiles().getLast().enabled());
+            assertTrue(advisor.profiles().getLast().usageLimited());
+            saveAccountChange(room, "account_resume_1");
+            assertFalse(advisor.profiles().getLast().usageLimited());
+            assertEquals(other, advisor.selectedAccount().orElseThrow());
             assertEquals(List.of("Bearer synthetic-" + owner), calls);
             press(room, "settings", "model", "effort");
             assertEquals("alternate", advisor.model());
             assertEquals("high", advisor.effort());
         } finally {
             finish.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test @Timeout(45)
+    void pausedBatchDoesNotFollowTheNewlyPreferredAccount(@TempDir Path home) throws Exception {
+        var profile = home.resolve("player");
+        rules(home);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+             var room = new ResearchSession(home, profile, true, advisor)) {
+            var owner = advisor.addAccount("首位");
+            var other = advisor.addAccount("次位");
+            server.createContext("/v1/models", exchange -> {
+                String auth = exchange.getRequestHeaders().getFirst("Authorization");
+                reply(exchange, ("Bearer synthetic-" + other).equals(auth)
+                        ? CATALOG.replace("alternate", "other-only") : CATALOG);
+            });
+            server.start();
+            advisor.login(owner);
+            advisor.login(other);
+            awaitCatalog(room, owner);
+            assertEquals("alternate", advisor.listModels().getLast().slug());
+            var forms = new ArrayDeque<Prompt>();
+            room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
+            approveOne(room, forms);
+            // Pause before ticking the save so the unopened card retains its original association.
+            press(room, "queue_pause", "settings", "accounts");
+            saveAccountChange(room, "account_toggle_0");
+            awaitCatalog(room, other);
+            assertEquals("other-only", advisor.listModels().getLast().slug());
+            press(room, "pool", "queue_open");
+            click(room, "queue_start");
+            assertTrue(room.message.contains("逐篇复核"), () -> room.message);
+            assertTrue(forms.isEmpty());
+            assertFalse(room.queue.active());
+            assertTrue(room.notebook.store().list().isEmpty());
+
+            press(room, "settings", "accounts");
+            saveAccountChange(room, "account_toggle_1");
+            await(room, () -> advisor.selectedAccount().isEmpty());
+            assertTrue(advisor.listModels().isEmpty());
+            assertTrue(advisor.profiles().stream().allMatch(p -> p.identity().isPresent() && !p.enabled()));
+            saveAccountChange(room, "account_toggle_1");
+            awaitCatalog(room, other);
+            saveAccountChange(room, "account_toggle_0");
+            awaitCatalog(room, owner);
+            assertEquals("alternate", advisor.listModels().getLast().slug());
+            assertFalse(room.researchInProgress());
+            press(room, "pool", "queue_open");
+            click(room, "queue_start");
+            assertEquals(1, forms.size());
+            assertFalse(room.queue.active(), "Returning to the owner still requires a fresh approval");
+        } finally {
             server.stop(0);
         }
     }
@@ -266,9 +341,8 @@ class StudioAccountDispatchTest {
             room.nativeAccountInput(new GameWindow(manager));
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
-            addAndLogin(room, forms);
-            click(room, "account_select_0");
-            await(room, () -> room.progress.isEmpty());
+            var owner = addAndLogin(room, forms);
+            awaitCatalog(room, owner);
             settings(room, true);
             click(room, "step_models");
             var initial = forms.remove();
@@ -315,7 +389,7 @@ class StudioAccountDispatchTest {
                  var room = new ResearchSession(home, profile, true, advisor)) {
                 var owner = advisor.addAccount("合成账号");
                 advisor.login(owner);
-                advisor.selectAccount(owner);
+                awaitCatalog(room, owner);
                 var forms = new ArrayDeque<Prompt>();
                 room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
                 press(room, "pool");
@@ -358,7 +432,7 @@ class StudioAccountDispatchTest {
                  var room = new ResearchSession(home, profile, true, advisor)) {
                 var owner = advisor.profiles().getFirst().id();
                 advisor.login(owner);
-                advisor.selectAccount(owner);
+                awaitCatalog(room, owner);
                 press(room, "settings", "model");
                 assertEquals("alternate", advisor.model());
                 assertTrue(room.models.allowRefresh(room));
@@ -369,7 +443,7 @@ class StudioAccountDispatchTest {
     }
 
     @Test @Timeout(45)
-    void reloginWaitsForQueuePauseAndTheForegroundCatalogCannotBeInterruptedByAccountActions(@TempDir Path home)
+    void automaticCatalogLeavesAccountActionsFreeButReloginWaitsForQueuePause(@TempDir Path home)
             throws Exception {
         var profile = home.resolve("player");
         rules(home);
@@ -378,13 +452,14 @@ class StudioAccountDispatchTest {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/", exchange -> {
             requests.add(exchange.getRequestURI().getPath());
+            boolean first = requests.size() == 1;
             try {
                 if (!release.await(15, TimeUnit.SECONDS)) throw new IOException();
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
                 throw new IOException(stopped);
             }
-            reply(exchange, CATALOG);
+            reply(exchange, first ? CATALOG.replace("alternate", "obsolete") : CATALOG);
         });
         server.start();
         try (var manager = new GameManager();
@@ -393,16 +468,24 @@ class StudioAccountDispatchTest {
             room.nativeAccountInput(new GameWindow(manager));
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
-            addAndLogin(room, forms);
-            click(room, "account_select_0");
+            var owner = addAndLogin(room, forms);
             await(room, () -> !requests.isEmpty());
-            var owner = advisor.selectedAccount().orElseThrow();
-            assertTrue(room.state().path("busy").asBoolean());
+            assertFalse(room.state().path("busy").asBoolean());
+            assertTrue(room.progress.isEmpty());
+            assertTrue(advisor.listModels().isEmpty());
             click(room, "account_logout_0");
+            assertTrue(room.accounts.alias.active() && forms.isEmpty());
+            room.chatKey(GLFW_KEY_ESCAPE, 0);
             assertFalse(room.accounts.alias.active());
-            assertTrue(room.message.contains("等待当前请求") && forms.isEmpty());
+            // The original response must not populate the catalog after disable and re-enable.
+            saveAccountChange(room, "account_toggle_0");
+            await(room, () -> advisor.selectedAccount().isEmpty());
+            saveAccountChange(room, "account_toggle_0");
+            await(room, () -> owner.equals(advisor.selectedAccount().orElse(null)));
+            assertTrue(room.progress.isEmpty() && advisor.listModels().isEmpty());
             release.countDown();
-            await(room, () -> room.progress.isEmpty());
+            awaitCatalog(room, owner);
+            assertEquals("alternate", advisor.listModels().getLast().slug());
             assertTrue(advisor.planEnabled());
             approveOne(room, forms);
 
@@ -415,17 +498,14 @@ class StudioAccountDispatchTest {
             assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
             assertTrue(advisor.profiles().getFirst().identity().isEmpty());
             assertTrue(room.queue.active());
-            assertEquals(List.of("/v1/models"), requests);
+            assertEquals(List.of("/v1/models", "/v1/models"), requests);
 
             press(room, "pool", "queue_open", "queue_pause");
             settings(room, false);
             press(room, "accounts");
             click(room, "account_login_0");
             click(room, "account_login_default");
-            await(room, () -> room.progress.isEmpty());
-            click(room, "account_select_0");
-            await(room, () -> room.progress.isEmpty());
-            assertEquals(owner, advisor.selectedAccount().orElseThrow());
+            awaitCatalog(room, owner);
             assertTrue(advisor.planEnabled());
             assertFalse(room.researchInProgress());
             settings(room, true);
@@ -446,7 +526,7 @@ class StudioAccountDispatchTest {
             assertFalse(advisor.signedIn());
             assertTrue(advisor.selectedAccount().isEmpty());
             settings(room, false);
-            assertEquals(List.of("/v1/models", "/v1/models"), requests);
+            assertEquals(List.of("/v1/models", "/v1/models", "/v1/models"), requests);
         } finally {
             release.countDown();
             server.stop(0);
@@ -454,12 +534,17 @@ class StudioAccountDispatchTest {
     }
 
     @Test @Timeout(35)
-    void onlyDesktopCancelMayInterruptASelectionCatalogRequest(@TempDir Path home) throws Exception {
+    void onlyDesktopCancelMayInterruptAManualCatalogRefresh(@TempDir Path home) throws Exception {
         var profile = home.resolve("player");
+        var initial = new AtomicBoolean(true);
         var started = new CountDownLatch(1);
         var finish = new CountDownLatch(1);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", exchange -> {
+            if (initial.getAndSet(false)) {
+                reply(exchange, CATALOG);
+                return;
+            }
             try (exchange) {
                 started.countDown();
                 finish.await(25, TimeUnit.SECONDS);
@@ -474,10 +559,17 @@ class StudioAccountDispatchTest {
             room.nativeAccountInput(new GameWindow(manager));
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
-            addAndLogin(room, forms);
-            click(room, "account_select_0");
+            var owner = addAndLogin(room, forms);
+            awaitCatalog(room, owner);
+            settings(room, true);
+            click(room, "models");
             await(room, () -> started.getCount() == 0);
-            var owner = advisor.selectedAccount().orElseThrow();
+            assertTrue(room.state().path("busy").asBoolean());
+            assertFalse(room.progress.isEmpty());
+            press(room, "accounts");
+            click(room, "account_logout_0");
+            assertFalse(room.accounts.alias.active());
+            assertTrue(room.message.contains("等待当前请求") && forms.isEmpty());
             click(room, "cancel");
             assertTrue(room.progress.contains("正在取消"));
             await(room, () -> room.progress.isEmpty());
@@ -496,12 +588,23 @@ class StudioAccountDispatchTest {
         for (String id : ids) assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
     }
 
-    private static void click(ResearchSession room, String id) {
+    private static void saveAccountChange(ResearchSession room, String id) throws InterruptedException {
+        click(room, id);
+        assertTrue(room.accounts.saving(), id);
+        assertTrue(room.progress.isEmpty(), id);
+        await(room, () -> !room.accounts.saving());
+    }
+
+    private static ObjectNode nativePoint(ResearchSession room, String id) {
         var button = room.state().path("controls").valueStream()
                 .filter(row -> id.equals(row.path("id").textValue())).findFirst()
                 .orElseThrow(() -> new AssertionError("Missing " + id + " on " + room.screen));
         assertTrue(button.path("nativeOnly").asBoolean());
-        var at = JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
+        return JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
+    }
+
+    private static void click(ResearchSession room, String id) {
+        var at = nativePoint(room, id);
         if (id.startsWith("account_") || id.equals("cancel")) {
             assertThrows(IllegalArgumentException.class, () -> press(room, id));
             assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));

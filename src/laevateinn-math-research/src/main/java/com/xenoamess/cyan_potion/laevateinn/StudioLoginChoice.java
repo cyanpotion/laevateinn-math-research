@@ -82,12 +82,20 @@ final class StudioLoginChoice {
                 s.advisor.login(owner, destination);
             }
             return () -> {
-                boolean enabled = s.advisor.profiles().stream().filter(p -> p.id().equals(owner))
-                        .anyMatch(p -> p.identity().isPresent() && p.identity().get().planEnabled());
-                String login = s.advisor.remembered(owner) ? "已记住登录。" : "仅本次登录有效，重开后需重新登录。";
-                s.message = login + (enabled ? "已授权，请点「选用账号」。" : "请授权使用 ChatGPT 方案。");
+                s.message = s.advisor.profiles().stream().filter(p -> p.id().equals(owner))
+                        .map(p -> loginStatus(p, s.advisor.remembered(owner))).findFirst()
+                        .orElse("账号已变化，请重新核对。");
             };
         });
+    }
+
+    static String loginStatus(Profile profile, boolean remembered) {
+        if (profile.identity().isEmpty()) return "登录状态已变化，请重新核对。";
+        String login = remembered ? "已记住登录。" : "仅本次登录有效，重开后需重新登录。";
+        if (!profile.identity().orElseThrow().planEnabled()) return login + "请授权使用 ChatGPT 方案。";
+        if (profile.usageLimited()) return login + "此账号已暂停，请核对用量后恢复。";
+        if (!profile.enabled()) return login + "此账号已禁用，需要时可点「启用」。";
+        return login + "已授权。新任务按优先级自动使用已启用账号。";
     }
 
     void paint(StudioCanvas c, String progress) {
@@ -97,7 +105,7 @@ final class StudioLoginChoice {
         c.g.drawLine(290, 226, 826, 226);
         c.title(waiting ? copied ? "登录链接已复制" : link == null ? "请在浏览器中授权" : "正在准备登录链接"
                 : "选择登录方式", 94, 302, 38, INK);
-        String label = StudioAccounts.alias(row.alias(), c.metrics(21));
+        String label = StudioAccounts.accountAlias(row, c.metrics(21));
         c.lines("第 " + (index + 1) + " 位账号" + (label.isBlank() ? "" : "    /    " + label), 96, 347, 720, 21, 1, GOLD);
         c.text(StudioAccounts.LOGIN_REMINDER, 96, 390, 20, INK);
         if (!waiting) {

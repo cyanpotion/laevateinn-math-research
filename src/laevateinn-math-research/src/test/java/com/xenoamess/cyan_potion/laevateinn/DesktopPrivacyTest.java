@@ -4,12 +4,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -37,6 +42,7 @@ final class DesktopPrivacyTest {
                     var state = session.state();
                     assertEquals("ACCOUNTS", state.path("screen").asText());
                     assertFalse(state.path("busy").asBoolean());
+                    assertFalse(session.accounts.saving(), shortcut::toString);
                     assertTrue(control(state, "account_next").path("nativeOnly").asBoolean());
                     assertEquals(before, session.advisor.profiles(), shortcut::toString);
                     assertTrue(session.advisor.selectedAccount().isEmpty());
@@ -50,7 +56,7 @@ final class DesktopPrivacyTest {
             session.advisor.addAccount("Private lab");
             accounts(session);
             for (var args : List.of(key("ENTER").put("local", true), key("CTRL+V").put("nativeOnly", false),
-                    key("SPACE").put("id", "account_login_0"), key("account_select_0"))) {
+                    key("SPACE").put("id", "account_login_0"), key("account_toggle_0"))) {
                 assertThrows(IllegalArgumentException.class, () -> session.execute("ui_key", args));
                 assertFalse(session.input("ui_key", args).path("ok").asBoolean());
             }
@@ -74,7 +80,78 @@ final class DesktopPrivacyTest {
         }
     }
 
-    @Test void delayedReleaseAfterKeyboardNavigationCannotReorderOrActivateAnotherAccount() throws IOException {
+    @Test void screenshotsHideAccountAliasesAndUsageButAllowEmptySetupPages() throws Exception {
+        var profile = home.resolve("profile");
+        try (var advisor = SyntheticAdvisor.open(home, profile, 0);
+             var session = new ResearchSession(home, profile, false, advisor)) {
+            var frame = new BufferedImage(3, 2, BufferedImage.TYPE_INT_RGB);
+            frame.setRGB(0, 0, 0xff12ab34);
+            session.nativeCapture(() -> frame);
+            for (String page : List.of("settings", "accounts")) {
+                session.execute("press", id(page));
+                var screenshot = ImageIO.read(new ByteArrayInputStream(session.screenshot()));
+                assertEquals(frame.getRGB(0, 0), screenshot.getRGB(0, 0), page);
+            }
+
+            var owner = advisor.addAccount("Private lab");
+            accounts(session);
+            session.nativeCapture(() -> fail("Private account screens must bypass native capture"));
+            var mask = session.screenshot();
+            assertNotNull(ImageIO.read(new ByteArrayInputStream(mask)));
+            advisor.login(owner);
+            session.execute("press", id("settings"));
+            assertArrayEquals(mask, session.screenshot());
+            session.execute("press", id("accounts"));
+            assertArrayEquals(mask, session.screenshot());
+            var usage = control(session.state(), "account_limits");
+            assertTrue(usage.path("nativeOnly").asBoolean());
+            assertThrows(IllegalArgumentException.class, () -> session.execute("ui_click", point(usage)));
+            assertTrue(session.input("ui_click", point(usage)).path("ok").asBoolean());
+            assertEquals("REPORT", session.state().path("screen").asText());
+            assertTrue(session.report.contains("Private lab"));
+            assertFalse(session.state().toString().contains("Private lab"));
+            assertArrayEquals(mask, session.screenshot());
+        }
+    }
+
+    @Test void onlyDesktopClicksMayDisableOrReenableAnAccount() throws Exception {
+        var profile = home.resolve("profile");
+        try (var advisor = SyntheticAdvisor.open(home, profile, 0);
+             var session = new ResearchSession(home, profile, false, advisor)) {
+            var owner = advisor.addAccount("Private lab");
+            advisor.login(owner);
+            accounts(session);
+            for (boolean enabled : List.of(true, false)) {
+                var before = advisor.profiles();
+                assertEquals(enabled, before.getFirst().enabled());
+                var state = session.state();
+                assertFalse(state.toString().contains("Private lab"));
+                assertFalse(state.toString().contains(owner.toString()));
+                assertFalse(state.path("controls").valueStream()
+                        .anyMatch(row -> row.path("id").asText().startsWith("account_select_")));
+                var toggle = control(state, "account_toggle_0");
+                assertTrue(toggle.path("nativeOnly").asBoolean());
+                var at = point(toggle);
+                session.hover(at.get("x").intValue(), at.get("y").intValue());
+                assertThrows(IllegalArgumentException.class, () -> session.execute("press", id("account_toggle_0")));
+                assertThrows(IllegalArgumentException.class, () -> session.execute("ui_click", at));
+                assertThrows(IllegalArgumentException.class,
+                        () -> session.execute("ui_click", at.deepCopy().put("local", true)));
+                session.execute("ui_key", key("ENTER"));
+                session.execute("ui_key", key("SPACE"));
+                assertFalse(session.accounts.saving());
+                assertEquals(before, advisor.profiles());
+                assertTrue(session.input("ui_click", at).path("ok").asBoolean());
+                assertTrue(session.accounts.saving());
+                awaitAccountSave(session);
+                var after = advisor.profiles().getFirst();
+                assertNotEquals(enabled, after.enabled());
+                assertSame(before.getFirst().identity().orElseThrow(), after.identity().orElseThrow());
+            }
+        }
+    }
+
+    @Test void delayedReleaseAfterKeyboardNavigationCannotReorderOrActivateAnotherAccount() throws Exception {
         try (var session = open()) {
             session.advisor.addAccount("Original");
             session.advisor.addAccount("Other");
@@ -87,6 +164,8 @@ final class DesktopPrivacyTest {
                 var handle = point(control(state, "account_drag_0"));
                 var target = control(state, "account_login_1");
                 assertTrue(session.input("ui_click", handle).path("ok").asBoolean());
+                session.hover(target.get("x").intValue(), target.get("y").intValue());
+                assertEquals(before, session.advisor.profiles());
                 var args = key(route.key());
                 if (route.local()) session.input("ui_key", args);
                 else session.execute("ui_key", args);
@@ -94,6 +173,8 @@ final class DesktopPrivacyTest {
                 accounts(session);
                 // The OS may deliver the previous pointer-up only after the player reopens this view.
                 session.nativeRelease(target.get("x").intValue(), target.get("y").intValue());
+                assertFalse(session.accounts.saving(), route::toString);
+                awaitAccountSave(session);
                 assertEquals(before, session.advisor.profiles(), route::toString);
                 assertTrue(session.advisor.selectedAccount().isEmpty());
                 assertFalse(session.state().path("busy").asBoolean());
@@ -133,7 +214,7 @@ final class DesktopPrivacyTest {
                 assertFalse(state.toString().contains(row.id().toString()));
                 assertFalse(state.toString().contains(row.alias()));
             }
-            for (String action : List.of("account_select_0", "account_resume_1", "chat")) {
+            for (String action : List.of("account_select_0", "account_toggle_0", "account_resume_1", "chat")) {
                 assertThrows(IllegalArgumentException.class, () -> session.execute("press", id(action)), action);
             }
             // Even a genuine local chat click must return to setup instead of using a previous binding.
@@ -147,6 +228,16 @@ final class DesktopPrivacyTest {
 
     private ResearchSession open() throws IOException {
         return new ResearchSession(home, home.resolve("profile"), false);
+    }
+
+    private static void awaitAccountSave(ResearchSession session) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        do {
+            session.tick();
+            if (!session.accounts.saving()) return;
+            Thread.sleep(15);
+        } while (System.nanoTime() < deadline);
+        fail("Account save did not finish");
     }
 
     private static void accounts(ResearchSession session) {

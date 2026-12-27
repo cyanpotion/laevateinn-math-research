@@ -194,7 +194,7 @@ final class StudioChatPage {
             c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
         }
         String model = online ? s.advisor.model() + "   ·   " + s.advisor.effort()
-                : s.advisor.usageLimited() ? "用量受限，已暂停" : "选用账号后使用 ChatGPT 方案";
+                : s.advisor.usageLimited() ? "用量受限，已暂停" : "请登录并启用已授权的账号";
         if (!chat.busy()) c.area("chat_settings", 69, 824, 319, 39, true);
         c.lines(model, 75, 850, 305, 17, 1, hover.equals("chat_settings") ? WARM : MUTE);
         c.text("Enter 发送    Shift + Enter 换行    Esc 收起", 438, 850, 17, MUTE);

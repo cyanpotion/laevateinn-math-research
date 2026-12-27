@@ -66,7 +66,7 @@ final class StudioConsent {
         }
         Profile selected = current(accounts);
         if (selected == null) {
-            status.accept("请先选择已授权且未暂停的 ChatGPT 账号。本机关联不能代替授权。");
+            status.accept("新任务需要已启用、已授权且未暂停的 ChatGPT 账号。请在账号管理中核对。");
             return;
         }
         String owner = selected.id().toString();
@@ -121,8 +121,8 @@ final class StudioConsent {
 
     private static boolean sameLogin(Supplier<List<Profile>> accounts, Profile expected, Consumer<String> status) {
         Profile active = current(accounts);
-        // A new login may have the same label and millisecond timestamp as the grant it superseded.
-        if (expected.equals(active) && expected.identity().orElseThrow() == active.identity().orElseThrow()) return true;
+        // A meter update can arrive during the dialog without changing the approved login.
+        if (active != null && StudioAccountActions.sameProfile(active, expected)) return true;
         status.accept("当前账号或授权状态已变化，请重新预览。未发送。");
         return false;
     }
@@ -133,7 +133,7 @@ final class StudioConsent {
         if (scope == null || !SCOPE.matcher(scope).matches()) throw new IOException("发送范围无效。");
         Profile selected = current(accounts);
         if (selected == null) {
-            status.accept("请先选择已授权且未暂停的 ChatGPT 账号。本机关联不能代替授权。");
+            status.accept("新任务需要已启用、已授权且未暂停的 ChatGPT 账号。请在账号管理中核对。");
             return;
         }
         UUID owner = selected.id();
@@ -179,8 +179,7 @@ final class StudioConsent {
         Profile active = null;
         for (Profile profile : accounts.get()) {
             if (!profile.selected()) continue;
-            if (active != null || profile.usageLimited() || profile.identity().isEmpty()
-                    || !profile.identity().get().planEnabled()) return null;
+            if (active != null || !profile.availableForNewTask()) return null;
             active = profile;
         }
         return active;

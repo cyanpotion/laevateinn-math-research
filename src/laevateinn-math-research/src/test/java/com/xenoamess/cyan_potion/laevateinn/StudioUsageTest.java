@@ -34,9 +34,11 @@ class StudioUsageTest {
                 "x-codex-secondary-used-percent", List.of("88"),
                 "x-codex-secondary-window-minutes", List.of("10080")), (name, value) -> true);
         var selected = StudioAccountsTest.metered(now, true);
-        var profile = new Profile(selected.id(), selected.alias(), selected.identity(), selected.lastVerifiedAt(),
+        var profile = new Profile(selected.id(), "密码＝示例", selected.identity(), selected.lastVerifiedAt(),
                 true, true, selected.usageStoppedAt(), UsageWindows.fromHeaders(headers, now));
         String report = StudioAccounts.usageReport(profile, now);
+        assertTrue(report.contains("别名已隐藏"));
+        assertFalse(report.contains("示例"));
         assertTrue(report.contains("已暂停") && report.contains("「管理用量」"));
         assertTrue(report.contains("主窗口") && report.contains("副窗口") && report.contains("参考"));
         assertTrue(report.lines().count() <= 16);
@@ -53,7 +55,7 @@ class StudioUsageTest {
     }
 
     @Test @Timeout(30)
-    void nativeReportFollowsTheSelectedLoginAndReturnsToEitherOrigin(@TempDir Path home) throws Exception {
+    void nativeReportSeparatesAllLoginsBeforeSelectionAndReturnsToEitherOrigin(@TempDir Path home) throws Exception {
         var requests = new AtomicInteger();
         var reset = Instant.now().plusSeconds(3600);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -85,7 +87,8 @@ class StudioUsageTest {
             for (int i = 1; i <= 2; i++) {
                 var owner = advisor.addAccount("实验室" + i);
                 advisor.login(owner);
-                advisor.selectAccount(owner);
+                advisor.inspectModels(advisor.profiles().getLast());
+                assertTrue(advisor.selectedAccount().isEmpty());
                 assertEquals(i, requests.get());
                 for (var origin : List.of(Screen.ACCOUNTS, Screen.RESOURCES)) {
                     press(room, "more", origin == Screen.ACCOUNTS ? "accounts" : "resources");
@@ -95,16 +98,18 @@ class StudioUsageTest {
                         assertEquals(i, requests.get());
                     }
                     openLocally(room, origin);
-                    if (i == 1) {
-                        assertTrue(room.report.contains("Codex") && room.report.contains("5小时余约63%"));
-                        assertTrue(room.report.contains(localReset + " 重置"));
-                    } else {
-                        assertTrue(room.report.contains("尚未收到有效用量读数"));
-                        assertFalse(room.report.contains("%"));
-                        assertFalse(room.report.contains(localReset + " 重置"));
+                    String[] entries = room.report.split("实验室2", 2);
+                    assertEquals(i, entries.length);
+                    assertTrue(entries[0].contains("Codex") && entries[0].contains("5小时余约63%"));
+                    assertTrue(entries[0].contains(localReset + " 重置"));
+                    if (i == 2) {
+                        assertTrue(entries[0].contains("实验室1"));
+                        assertTrue(entries[1].contains("服务未返回用量"));
+                        assertFalse(entries[1].contains("%"));
+                        assertFalse(entries[1].contains(localReset + " 重置"));
                     }
                     var state = room.state().toString();
-                    assertFalse(state.contains("63%") || state.contains(localReset));
+                    assertFalse(state.contains("63%") || state.contains(localReset) || state.contains("实验室"));
                     for (String raw : List.of("x-codex-", "37.25", Long.toString(reset.getEpochSecond()),
                             owner.toString(), "same@example.test", "synthetic-")) {
                         assertFalse(room.report.contains(raw) || state.contains(raw));

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -20,7 +21,7 @@ final class AccountsUiTest {
     @TempDir Path home;
 
     @Test
-    void desktopButtonsAndDragReorderTheSameLocalAccounts() throws IOException {
+    void desktopButtonsAndDragReorderTheSameLocalAccounts() throws Exception {
         Path profile = home.resolve("profile");
         try (var session = new ResearchSession(home, profile, false)) {
             openAccounts(session);
@@ -29,14 +30,17 @@ final class AccountsUiTest {
             assertNull(control(session, "account_down_1"));
 
             click(session, "account_down_0");
+            awaitSave(session);
             assertOrder(session, SECOND, FIRST);
             click(session, "account_up_1");
+            awaitSave(session);
             assertOrder(session, FIRST, SECOND);
 
             var target = point(session, "account_drag_1");
             press(session, point(session, "account_drag_0"));
             assertOrder(session, FIRST, SECOND);
             release(session, target);
+            awaitSave(session);
             assertOrder(session, SECOND, FIRST);
         }
         try (var reopened = new ResearchSession(home, profile, false)) {
@@ -100,7 +104,20 @@ final class AccountsUiTest {
         assertEquals("ACCOUNTS", session.state().path("screen").asText());
     }
 
+    private static void awaitSave(ResearchSession session) throws InterruptedException {
+        assertTrue(session.accounts.saving());
+        assertFalse(session.state().path("busy").asBoolean());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        do {
+            session.tick();
+            if (!session.accounts.saving()) return;
+            Thread.sleep(10);
+        } while (System.nanoTime() < deadline);
+        fail("Account save timed out. " + session.message);
+    }
+
     private static void assertOrder(ResearchSession session, String first, String second) {
+        assertFalse(session.accounts.saving(), () -> session.message);
         var profiles = session.advisor.profiles();
         assertEquals(List.of(first, second), profiles.stream().map(Profile::alias).toList());
         assertTrue(profiles.stream().allMatch(p -> p.identity().isEmpty() && !p.selected()));

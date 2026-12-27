@@ -239,9 +239,13 @@ final class StudioChat {
 
     private void send(ResearchSession s) {
         if (busy() || !s.progress.isEmpty() || input.text().isBlank()) return;
+        if (s.accounts.saving()) {
+            hint = "正在保存账号设置，请稍候。";
+            return;
+        }
         if (!dialogue.available(s) || thread != dialogue.current()) {
             sync(s);
-            hint = "请先在研究设置中选用已授权的账号。";
+            hint = "请在账号管理中启用已授权的账号。";
             return;
         }
         if (!StudioDialogue.safe(input.text())) {

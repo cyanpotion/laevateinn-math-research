@@ -11,21 +11,42 @@ import java.util.UUID;
 
 /** Native-only account controls. Never keep a row number as the identity of an asynchronous action. */
 final class StudioAccountActions {
-    private record Drag(UUID id, List<Profile> rows, int page) { }
-
+    final StudioAccountRefresh refresh = new StudioAccountRefresh();
     final StudioAccountInput alias = new StudioAccountInput();
     final StudioLoginChoice login = new StudioLoginChoice();
     private int page;
-    private Drag drag;
+    private StudioAccountDrag drag;
+    private Thread writer;
+
+    boolean saving() { return writer != null; }
+
+    void close() {
+        if (writer != null) writer.interrupt();
+        refresh.close();
+    }
 
     int page() { return page; }
 
     void cancelDrag() { drag = null; }
 
+    boolean pointerMove(int x, int y) { return drag != null && drag.pointerMove(x, y); }
+
+    void anchor(int x, int y) {
+        if (drag != null) drag.anchor(x, y);
+    }
+
+    void paintDrag(StudioCanvas canvas) {
+        if (drag != null) drag.paint(canvas);
+    }
+
     void press(ResearchSession s, String id) throws IOException {
         cancelDrag();
         if (login.active()) {
             login.press(s, id);
+            return;
+        }
+        if (saving()) {
+            s.message = "正在保存账号设置，请稍候。";
             return;
         }
         switch (id) {
@@ -40,7 +61,7 @@ final class StudioAccountActions {
             }
             default -> { }
         }
-        if (busy(s)) return;
+        if (!id.startsWith("account_toggle_") && busy(s)) return;
         if (id.equals("models")) {
             if (!s.models.allowRefresh(s)) return;
             s.async("正在获取模型", () -> {
@@ -66,34 +87,29 @@ final class StudioAccountActions {
         UUID owner = row.id();
         switch (parts[1]) {
             case "drag" -> {
-                drag = new Drag(owner, profiles, page);
+                drag = new StudioAccountDrag(owner, profiles, page, index);
                 s.message = "把手柄拖到目标位置，松开即可调整优先级。";
             }
             case "up", "down" -> {
                 int target = index + (parts[1].equals("up") ? -1 : 1);
                 if (target >= 0 && target < profiles.size()) move(s, owner, target);
             }
-            case "rename" -> alias.open(row.alias(), value -> {
+            case "rename" -> alias.open(row.hasPrivateAlias() ? "" : row.alias(), value -> {
                 if (!stillCurrent(s, index, row)) return s.message;
                 return saveAlias(s, owner, value) ? "" : s.message;
             });
             case "login" -> {
                 if (!researchBusy(s)) login.show(index, row);
             }
-            case "select", "resume" -> {
-                boolean resume = parts[1].equals("resume");
-                if (row.identity().isEmpty() || !row.identity().get().planEnabled()
-                        || resume && (!row.selected() || !row.usageLimited())) {
+            case "toggle" -> {
+                if (row.identity().isEmpty()) throw new IllegalStateException();
+                save(s, () -> s.advisor.enableAccount(owner, !row.enabled()), page,
+                        row.enabled() ? "已禁用，登录已保留。" : "已启用。");
+            }
+            case "resume" -> {
+                if (row.identity().isEmpty() || !row.identity().get().planEnabled() || !row.usageLimited())
                     throw new IllegalStateException();
-                }
-                if (researchBusy(s)) return;
-                if (!row.selected()) clearReply(s);
-                s.async("正在核对所选账号及模型目录", () -> {
-                    if (resume) s.advisor.resumeAfterUsageCheck(owner);
-                    else s.advisor.selectAccount(owner);
-                    return () -> s.message = s.advisor.usageLimited() ? s.advisor.usageHint()
-                            : "已选定账号。请在研究设置中确认模型与推理强度。";
-                });
+                save(s, () -> s.advisor.resumeRegistration(owner), page, "已解除该账号的用量暂停。不会重发请求。");
             }
             case "logout" -> {
                 if (row.identity().isEmpty()) throw new IllegalStateException();
@@ -126,7 +142,7 @@ final class StudioAccountActions {
             if (owner == null) {
                 s.advisor.addAccount(alias);
                 page = StudioAccounts.pageCount(s.advisor.profiles().size()) - 1;
-                s.message = "已添加本机别名。请登录对应账号，授权后再选择使用。";
+                s.message = "已添加本机别名。登录并授权后按优先级使用。";
             } else {
                 s.advisor.renameAccount(owner, alias);
                 s.message = "已更新本机别名。";
@@ -139,10 +155,11 @@ final class StudioAccountActions {
     }
 
     void release(ResearchSession s, int x, int y) throws IOException {
-        Drag pending = drag;
+        StudioAccountDrag pending = drag;
         cancelDrag();
         if (pending == null || busy(s)) return;
-        int to = StudioAccounts.dropIndex(x, y, pending.rows().size(), pending.page());
+        pending.pointerMove(x, y);
+        int to = pending.target();
         if (to < 0 || page != pending.page() || pending.rows().get(to).id().equals(pending.id())
                 || !sameRows(s.advisor.profiles(), pending.rows())) {
             s.message = "未更改账号优先级。";
@@ -192,16 +209,49 @@ final class StudioAccountActions {
     }
 
     // Distinct browser grants can share a label and verification timestamp.
-    private static boolean sameProfile(Profile current, Profile shown) {
-        return current.equals(shown) && current.identity().orElse(null) == shown.identity().orElse(null);
+    static boolean sameProfile(Profile current, Profile shown) {
+        // A new usage sample is informational. Changing a grant or its dispatch permissions is not.
+        return current.id().equals(shown.id()) && current.alias().equals(shown.alias())
+                && current.identity().orElse(null) == shown.identity().orElse(null)
+                && current.lastVerifiedAt().equals(shown.lastVerifiedAt())
+                && current.selected() == shown.selected() && current.enabled() == shown.enabled()
+                && current.usageLimited() == shown.usageLimited()
+                && current.usageStoppedAt().equals(shown.usageStoppedAt());
     }
 
-    private void move(ResearchSession s, UUID owner, int target) throws IOException {
-        s.advisor.moveAccount(owner, target);
-        page = target / StudioAccounts.PAGE_SIZE;
+    private void move(ResearchSession s, UUID owner, int target) {
+        save(s, () -> s.advisor.moveAccount(owner, target), target / StudioAccounts.PAGE_SIZE, "优先级已保存。");
+    }
+
+    @FunctionalInterface private interface Edit { void apply() throws IOException; }
+
+    // The profile lock can be held by another process. Do not wait on it in the frame loop,
+    // and do not use the foreground research slot for an unrelated account edit.
+    private void save(ResearchSession s, Edit edit, int destination, String confirmation) {
+        if (saving()) return;
+        s.message = "正在保存账号设置…";
+        writer = Thread.ofVirtual().name("Save account preferences").start(() -> {
+            try {
+                edit.apply();
+                s.accountUpdate(() -> {
+                    writer = null;
+                    page = destination;
+                    updated(s, confirmation);
+                });
+            } catch (IOException | RuntimeException failed) {
+                s.accountUpdate(() -> {
+                    writer = null;
+                    s.message = "未保存账号设置，请核对账号状态和档案写入权限。";
+                });
+            }
+        });
+    }
+
+    private void updated(ResearchSession s, String confirmation) {
+        refresh.tick(s, System.nanoTime());
         int chat = StudioAccounts.chatPosition(s.advisor.profiles());
-        s.message = chat == 0 ? "优先级已保存。已选账号和进行中的任务保持不变。"
-                : "优先级已保存。新对话仍用第 " + chat + " 位，论文绑定和授权不变。";
+        s.message = confirmation + (s.researchInProgress() ? "进行中的任务保持原账号。"
+                : chat == 0 ? "当前没有可用账号。" : "新任务优先使用第 " + chat + " 位。");
     }
 
     private static void clearReply(ResearchSession s) {

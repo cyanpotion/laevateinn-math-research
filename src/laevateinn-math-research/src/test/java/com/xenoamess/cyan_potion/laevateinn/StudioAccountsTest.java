@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
@@ -44,19 +45,21 @@ class StudioAccountsTest {
                 profile("用量暂停", AUTHORIZED, true, true));
         var controls = paint(canvas, rows, 0);
         assertTrue(controls.containsAll(List.of("account_login_0", "account_login_1", "account_logout_1",
-                "account_select_2", "account_logout_2", "account_resume_3", "account_logout_3")));
+                "account_limits", "account_logout_2", "account_resume_3", "account_logout_3")));
         for (int i = 0; i < rows.size(); i++) {
             assertTrue(controls.contains("account_rename_" + i));
             assertEquals(i > 0, controls.contains("account_up_" + i));
             assertEquals(i < rows.size() - 1, controls.contains("account_down_" + i));
-            assertEquals(i == 2, controls.contains("account_select_" + i));
+            assertFalse(controls.contains("account_select_" + i));
+            assertEquals(i > 0, controls.contains("account_toggle_" + i));
             assertEquals(i == 3, controls.contains("account_resume_" + i));
         }
         assertFalse(controls.contains("account_logout_0"));
         assertFalse(controls.contains("account_login_2"));
         assertFalse(controls.contains("account_next"));
         var active = paint(canvas, List.of(profile("当前", AUTHORIZED, true, false)), 0);
-        assertEquals(Set.of("account_add", "account_usage", "account_limits", "account_logout_0", "account_rename_0"), active);
+        assertEquals(Set.of("account_add", "account_usage", "account_limits", "account_toggle_0",
+                "account_logout_0", "account_rename_0"), active);
     }
 
     @Test
@@ -66,7 +69,7 @@ class StudioAccountsTest {
         assertEquals(3, StudioAccounts.pageCount(rows.size()));
         var first = paint(canvas, rows, Integer.MIN_VALUE);
         assertTrue(first.contains("account_next"));
-        assertFalse(first.contains("account_limits"));
+        assertTrue(first.contains("account_limits"));
         assertFalse(first.contains("account_previous"));
         var middle = paint(canvas, rows, 1);
         assertTrue(middle.containsAll(List.of("account_previous", "account_next", "account_up_4", "account_down_7")));
@@ -75,7 +78,7 @@ class StudioAccountsTest {
             assertEquals(i, StudioAccounts.dropIndex(grip.x() + 6, grip.y() + 10, rows.size(), 1));
         }
         var last = paint(canvas, rows, Integer.MAX_VALUE);
-        assertTrue(last.containsAll(List.of("account_previous", "account_up_8", "account_select_8")));
+        assertTrue(last.containsAll(List.of("account_previous", "account_up_8", "account_toggle_8")));
         assertFalse(last.contains("account_down_8"));
         assertFalse(last.contains("account_next"));
         assertEquals(8, StudioAccounts.dropIndex(500, 250, 9, Integer.MAX_VALUE));
@@ -90,23 +93,24 @@ class StudioAccountsTest {
         var rows = IntStream.range(0, 9).mapToObj(i ->
                 profile("账号 " + i, i == 4 ? null : AUTHORIZED, i == 6, i == 6)).toList();
         paint(canvas, rows, 1);
-        var select = canvas.find("account_select_5");
+        var resume = canvas.find("account_resume_6");
         var login = canvas.find("account_login_4");
         for (var button : canvas.controls) {
-            if (!button.id().startsWith("account_drag_")) assertEquals(select.h(), button.h(), button.id());
+            if (!button.id().startsWith("account_drag_")) assertEquals(resume.h(), button.h(), button.id());
         }
-        assertEquals(select.x(), login.x());
-        assertEquals(select.x(), canvas.find("account_resume_6").x());
-        assertEquals(select.w() * 2 + 8, login.w());
+        assertEquals(resume.x(), login.x());
         assertEquals(login.x() + login.w() + 8, canvas.find("account_rename_4").x());
-        int x = select.x();
-        for (String name : List.of("select", "logout", "rename", "up", "down")) {
-            var button = canvas.find("account_" + name + "_5");
-            assertEquals(select.w(), button.w());
-            assertEquals(select.y(), button.y());
+        int x = resume.x() + resume.w() + 8;
+        for (String name : List.of("toggle", "logout", "rename", "up", "down")) {
+            var button = canvas.find("account_" + name + "_6");
+            var above = canvas.find("account_" + name + "_5");
+            assertEquals(above.w(), button.w());
+            assertEquals(above.x(), button.x());
+            assertEquals(resume.y(), button.y());
             assertEquals(x, button.x());
             x += button.w() + 8;
         }
+        assertEquals(StudioAccounts.RIGHT, x);
         var details = canvas.find("account_limits");
         assertEquals(details.x(), canvas.find("account_previous").x());
         assertEquals(details.x() + details.w() + 8, canvas.find("account_usage").x());
@@ -127,14 +131,14 @@ class StudioAccountsTest {
     }
 
     @Test
-    void selectedWorkspaceAndUsageStopStayVisibleWhenPagingAway() throws IOException {
+    void preferredWorkspaceAndLossOfAvailabilityStayVisibleWhenPagingAway() throws IOException {
         var canvas = new StudioCanvas();
         var rows = new ArrayList<>(IntStream.range(0, 4)
-                .mapToObj(i -> profile("研究组 " + i, AUTHORIZED, false, false)).toList());
+                .mapToObj(i -> profile("研究组 " + i, null, false, false)).toList());
         rows.add(profile("实验室", AUTHORIZED, true, false));
         var original = header(canvas, rows);
         var another = new Account("different@example.test", true);
-        rows.set(4, profile("实验室", another, true, false));
+        rows.set(4, profile("实验室", another, false, false));
         assertArrayEquals(original, header(canvas, rows));
         rows.set(4, profile("个人研究", another, true, false));
         assertFalse(Arrays.equals(original, header(canvas, rows)));
@@ -159,7 +163,8 @@ class StudioAccountsTest {
         var row = new Profile(UUID.randomUUID(), "实验室", Optional.empty(), Optional.of(Instant.EPOCH),
                 false, false);
         assertTrue(StudioAccounts.state(row).contains("本机浏览器重新登录"));
-        assertTrue(StudioAccounts.loginNote(row, true).contains("当前未登录"));
+        assertEquals("未登录", StudioAccounts.priorityLabel(row, false));
+        assertTrue(StudioAccounts.loginNote(row, true).contains("上次验证仅供参考"));
         assertFalse(StudioAccounts.loginNote(row, true).contains("已记住"));
         var paused = new Profile(row.id(), row.alias(), row.identity(), row.lastVerifiedAt(), false, true);
         assertTrue(StudioAccounts.state(paused).contains("重新登录"));
@@ -169,15 +174,16 @@ class StudioAccountsTest {
     @Test
     void rememberedSignInDoesNotPromiseUsageOrHideARequiredAuthorization() {
         var active = profile("个人", AUTHORIZED, true, false);
-        assertTrue(StudioAccounts.loginNote(active, true).contains("下次可直接选用"));
-        assertTrue(StudioAccounts.loginNote(active, false).contains("仅本次登录"));
+        assertTrue(StudioAccounts.loginNote(active, true).contains("已记住"));
+        assertTrue(StudioAccounts.loginNote(active, false).contains("仅限本次"));
         var restored = profile("恢复", AUTHORIZED, false, false);
-        assertTrue(StudioAccounts.priorityHint(List.of(restored)).startsWith("已登录并授权，请点「选用账号」"));
+        assertTrue(StudioAccounts.priorityHint(List.of(restored)).contains("首选第 1 位"));
         var paused = profile("个人", AUTHORIZED, true, true);
-        assertTrue(StudioAccounts.loginNote(paused, true).contains("核对用量"));
+        assertEquals(StudioAccounts.loginNote(active, true), StudioAccounts.loginNote(paused, true));
+        assertEquals("已暂停", StudioAccounts.priorityLabel(paused, false));
         var denied = profile("未授权", new Account("synthetic@example.test", false), false, false);
-        assertTrue(StudioAccounts.loginNote(denied, true).contains("仍需授权"));
-        assertFalse(StudioAccounts.loginNote(denied, true).contains("直接选用"));
+        assertTrue(StudioAccounts.loginNote(denied, true).contains("待授权"));
+        assertFalse(StudioAccounts.loginNote(denied, true).contains("已授权"));
         assertTrue(StudioAccounts.loginNote(profile("新账号", null, false, false), false).isEmpty());
     }
 
@@ -199,7 +205,7 @@ class StudioAccountsTest {
         assertEquals(before, after);
         var updated = canvas.frame.getRGB(0, 0, 900, 716, null, 0, 900);
         assertFalse(Arrays.equals(original, updated));
-        Rectangle note = new Rectangle(389, 219, 447, 25);
+        Rectangle note = new Rectangle(470, 219, 200, 30);
         for (int i = 0; i < updated.length; i++) {
             if (original[i] != updated[i]) assertTrue(note.contains(i % 900, i / 900));
         }
@@ -212,7 +218,7 @@ class StudioAccountsTest {
     }
 
     @Test
-    void longAliasesKeepSuffixesWithoutIntrudingOnSelectionOrLogin() throws IOException {
+    void longAliasesKeepSuffixesWithoutIntrudingOnPriorityOrLogin() throws IOException {
         var canvas = new StudioCanvas();
         String prefix = "实验室的数论研究工作区".repeat(4);
         var g = canvas.frame.createGraphics();
@@ -251,18 +257,18 @@ class StudioAccountsTest {
     void hiddenAndLiteralAliasesCollidingOnAnotherPageWarnInBothHeaderAndRow() throws IOException {
         var canvas = new StudioCanvas();
         var rows = new ArrayList<>(IntStream.range(0, 5)
-                .mapToObj(i -> profile("研究组 " + i, AUTHORIZED, false, false)).toList());
+                .mapToObj(i -> profile("研究组 " + i, null, false, false)).toList());
         rows.set(4, profile("private@example.test", AUTHORIZED, true, false));
         var unique = header(canvas, rows);
         var rename = canvas.find("account_rename_0");
         int before = canvas.frame.getRGB(rename.x() + 8, rename.y() + 8);
-        rows.set(0, profile("别名已隐藏", AUTHORIZED, false, false));
+        rows.set(0, profile("别名已隐藏", null, false, false));
         var collision = header(canvas, rows);
         assertFalse(Arrays.equals(unique, collision));
         assertNotEquals(before, canvas.frame.getRGB(rename.x() + 8, rename.y() + 8));
         rows.set(4, profile("another@example.test", AUTHORIZED, true, false));
         assertArrayEquals(collision, header(canvas, rows));
-        rows.set(0, profile("已改名", AUTHORIZED, false, false));
+        rows.set(0, profile("已改名", null, false, false));
         assertArrayEquals(unique, header(canvas, rows));
     }
 
@@ -295,42 +301,64 @@ class StudioAccountsTest {
         var other = profile("可用二", AUTHORIZED, false, false);
         var order = List.of(first, denied, stopped, paused, available, other);
         var hint = StudioAccounts.priorityHint(order);
-        assertTrue(hint.contains("新任务可手动选用第 5 位") && hint.contains("须另行确认"));
-        assertTrue(hint.contains("原任务不会转发"));
+        assertTrue(hint.contains("新任务按顺序使用已启用账号") && hint.contains("首选第 5 位"));
+        assertTrue(hint.contains("调整顺序不影响正在进行的任务"));
         assertFalse(hint.contains("example.test") || hint.contains(stopped.alias()));
-        assertTrue(StudioAccounts.priorityHint(List.of(first, denied, stopped, paused)).contains("不会自动重发"));
+        assertTrue(StudioAccounts.priorityHint(List.of(first, denied, stopped, paused)).contains("暂无可用账号"));
         assertTrue(StudioAccounts.priorityHint(List.of(first, denied, paused, available, other)).contains("首选第 4 位"));
         assertTrue(StudioAccounts.priorityHint(List.of(other, first, available, paused)).contains("首选第 1 位"));
     }
 
     @Test
-    void selectionHintIdentifiesTheChatOwnerAndTheFirstUsableAlternative() throws IOException {
-        var selected = profile("个人", AUTHORIZED, true, false);
-        var other = profile("实验室", AUTHORIZED, false, false);
-        var order = List.of(other, selected);
-        String before = StudioAccounts.priorityHint(order);
-        assertTrue(before.contains("第 2 位已选中") && before.contains("新对话仍用此账号"));
-        assertTrue(before.contains("首选第 1 位") && before.contains("该行「选用账号」"));
-
+    void priorityIsIndependentOfEarlierSelectionAndAccountsCanBeDisabledAcrossPages() throws IOException {
+        var first = profile("实验室", AUTHORIZED, false, false);
+        var other = profile("个人", AUTHORIZED, true, false);
+        var order = List.of(first, other);
+        assertEquals(1, StudioAccounts.chatPosition(order));
+        assertEquals("首选", StudioAccounts.priorityLabel(first, true));
+        assertEquals("顺序后备", StudioAccounts.priorityLabel(other, false));
         var canvas = new StudioCanvas();
         var actions = paint(canvas, order, 0);
-        assertTrue(actions.contains("account_select_0"));
-        assertFalse(actions.contains("account_select_1"));
-        var manual = List.of(profile("实验室", AUTHORIZED, true, false), profile("个人", AUTHORIZED, false, false));
-        String after = StudioAccounts.priorityHint(manual);
-        assertTrue(after.contains("第 1 位已选中") && after.contains("新对话使用此账号"));
-        actions = paint(canvas, manual, 0);
-        assertFalse(actions.contains("account_select_0"));
-        assertTrue(actions.contains("account_select_1"));
+        assertTrue(actions.containsAll(Set.of("account_toggle_0", "account_toggle_1")));
+        assertTrue(actions.stream().noneMatch(id -> id.startsWith("account_select_")));
+        var original = canvas.frame.getRGB(PANEL.x, PANEL.y, PANEL.width, PANEL.height, null, 0, PANEL.width);
+        var flipped = List.of(profile("实验室", AUTHORIZED, true, false), profile("个人", AUTHORIZED, false, false));
+        paint(canvas, flipped, 0);
+        assertArrayEquals(original, canvas.frame.getRGB(PANEL.x, PANEL.y, PANEL.width, PANEL.height, null, 0, PANEL.width));
+
+        var paused = profile("已暂停", AUTHORIZED, false, true);
+        var unavailable = List.of(disabled(first), paused, disabled(other), disabled(paused));
+        assertEquals(0, StudioAccounts.chatPosition(unavailable));
+        assertEquals("已禁用", StudioAccounts.priorityLabel(unavailable.getFirst(), false));
+        assertEquals("已禁用 · 已暂停", StudioAccounts.priorityLabel(unavailable.getLast(), false));
+        var rows = new ArrayList<>(unavailable);
+        rows.add(profile("首选", AUTHORIZED, false, false));
+        rows.add(disabled(profile("临时停用", AUTHORIZED, false, false)));
+        assertEquals(5, StudioAccounts.chatPosition(rows));
+        var page1 = paint(canvas, rows, 0);
+        assertTrue(page1.containsAll(Set.of("account_toggle_0", "account_resume_1", "account_toggle_1",
+                "account_resume_3", "account_toggle_3", "account_next")));
+        var page2 = paint(canvas, rows, 1);
+        assertTrue(page2.containsAll(Set.of("account_toggle_4", "account_toggle_5", "account_previous")));
+        assertFalse(page2.contains("account_toggle_0"));
+        var enable = canvas.find("account_toggle_5");
+        var disable = canvas.find("account_toggle_4");
+        assertNotEquals(canvas.frame.getRGB(enable.x() + 8, enable.y() + 8),
+                canvas.frame.getRGB(disable.x() + 8, disable.y() + 8));
         canvas.g = canvas.frame.createGraphics();
         try {
-            for (String line : List.of(before, after)) assertTrue(canvas.width(line, 17) <= 844 - 81, line);
+            for (var list : List.of(order, unavailable, rows)) {
+                String line = StudioAccounts.priorityHint(list);
+                assertTrue(canvas.width(line, 17) <= 844 - 81, line);
+            }
         } finally {
             canvas.g.dispose();
         }
-        var paused = profile("实验室", AUTHORIZED, false, true);
-        assertFalse(StudioAccounts.priorityHint(List.of(paused, selected)).contains("首选第 1 位"));
-        assertEquals(0, StudioAccounts.chatPosition(List.of(other, profile("暂停", AUTHORIZED, true, true))));
+    }
+
+    private static Profile disabled(Profile original) {
+        return new Profile(original.id(), original.alias(), original.identity(), original.lastVerifiedAt(),
+                original.selected(), original.usageLimited(), original.usageStoppedAt(), original.windows(), false);
     }
 
     @Test
@@ -367,11 +395,12 @@ class StudioAccountsTest {
     @Test
     void missingReadingAndExplicitLimitHaveDifferentNextActions() {
         var enabled = profile("实验室", AUTHORIZED, false, false);
-        assertTrue(StudioAccounts.state(enabled).contains("尚未选用"));
-        assertTrue(StudioAccounts.state(profile("当前", AUTHORIZED, true, false)).contains("尚未收到有效用量读数"));
+        assertTrue(StudioAccounts.loginNote(enabled, true).contains("已登录"));
+        assertTrue(StudioAccounts.state(enabled).contains("服务未返回用量"));
+        assertEquals(StudioAccounts.state(enabled), StudioAccounts.state(profile("当前", AUTHORIZED, true, false)));
         assertFalse(StudioAccounts.state(enabled).contains("%"));
         assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, true, true)).contains("恢复"));
-        assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, false, true)).contains("选用"));
+        assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, false, true)).contains("恢复"));
         assertTrue(StudioAccounts.state(profile("实验室", null, false, true)).contains("暂停"));
         assertTrue(StudioAccounts.state(profile("实验室", null, false, false)).contains("本机浏览器"));
         assertTrue(StudioAccounts.state(profile("实验室", new Account("x", false), false, false)).contains("授权"));
@@ -394,8 +423,8 @@ class StudioAccountsTest {
         var last = profile("备用", null, false, false);
         var row = twoWindows(now, "15", 1);
         paint(canvas, List.of(first, row, last), 0);
-        int y = canvas.find("account_select_1").y();
-        int x = canvas.find("account_select_1").x();
+        int y = canvas.find("account_toggle_1").y();
+        int x = canvas.find("account_login_2").x();
         int[] firstLine = canvas.frame.getRGB(147, y, x - 147, 24, null, 0, x - 147);
         int[] secondLine = canvas.frame.getRGB(147, y + 24, x - 147, 24, null, 0, x - 147);
         int[] controls = canvas.frame.getRGB(x, y, 844 - x, 48, null, 0, 844 - x);
@@ -418,6 +447,63 @@ class StudioAccountsTest {
                 (key, value) -> true);
         return new Profile(UUID.randomUUID(), "第二个账号", Optional.of(AUTHORIZED), Optional.of(Instant.EPOCH),
                 false, false, Optional.empty(), UsageWindows.fromHeaders(headers, now));
+    }
+
+    @Test
+    void allSignedInAccountsKeepTheirOwnReadingsAndAbsolutePositionsInTheReport() {
+        var now = Instant.now();
+        var current = metered(now, true);
+        var pending = new Profile(UUID.randomUUID(), "待授权", Optional.of(new Account("private@example.test", false)),
+                Optional.empty(), false, false, Optional.empty(), twoWindows(now, "46", 1).windows());
+        var hidden = profile("somebody＠example.test", AUTHORIZED, false, false);
+        var rows = List.of(profile("未登录的人", null, false, false), current, pending, hidden,
+                disabled(twoWindows(now, "73", 2)), profile("Bearer test-hidden-alias", AUTHORIZED, false, false));
+        String report = StudioAccounts.usageReport(rows, now);
+        assertFalse(report.contains("未登录的人") || report.contains("第 1 位"));
+        assertTrue(report.contains("第 2 位  ·  实验室  ·  已暂停"));
+        assertTrue(report.contains("第 3 位  ·  待授权"));
+        assertTrue(report.contains("第 4 位  ·  别名已隐藏  ·  首选"));
+        assertTrue(report.contains("第 5 位  ·  第二个账号  ·  已禁用"));
+        assertTrue(report.contains("5小时余约63%") && report.contains("5小时余约54%")
+                && report.contains("5小时余约27%") && report.contains("服务未返回用量"));
+        assertTrue(report.contains("第 6 位  ·  别名已隐藏"));
+        assertFalse(report.contains("example.test") || report.contains("test-hidden-alias"));
+        for (var row : rows) assertFalse(report.contains(row.id().toString()));
+        String stale = StudioAccounts.usageReport(rows, now.plusSeconds(300));
+        assertTrue(stale.contains("已过期") && stale.contains("服务未返回用量"));
+        assertFalse(stale.contains("%"));
+    }
+
+    @Test
+    void refreshStatusOnlyReplacesMissingReadingsOnEnabledRowsAndLeavesTheLoginAndButtonsIntact() throws IOException {
+        var canvas = new StudioCanvas();
+        var missing = profile("待查询", AUTHORIZED, false, false);
+        var now = Instant.now();
+        var rows = List.of(twoWindows(now, "20", 1), disabled(profile("禁用", AUTHORIZED, false, false)),
+                profile("暂停", AUTHORIZED, false, true), missing);
+        var before = paint(canvas, rows, 0);
+        int[] original = canvas.frame.getRGB(0, 0, 900, 716, null, 0, 900);
+        var checked = new ArrayList<UUID>();
+        assertEquals(before, paint(canvas, rows, 0, ignored -> false, id -> {
+            checked.add(id);
+            return "正在向服务请求最新的用量读数";
+        }));
+        assertEquals(List.of(missing.id()), checked);
+        int[] updated = canvas.frame.getRGB(0, 0, 900, 716, null, 0, 900);
+        assertFalse(Arrays.equals(original, updated));
+        var line = new Rectangle(147, canvas.find("account_toggle_3").y(), 384 - 147, 25);
+        for (int i = 0; i < updated.length; i++) {
+            if (original[i] != updated[i]) assertTrue(line.contains(i % 900, i / 900));
+        }
+        var expired = twoWindows(now.minusSeconds(301), "71", 1);
+        paint(canvas, List.of(expired, profile("未登录", null, false, false)), 0, ignored -> false, id -> {
+            assertEquals(expired.id(), id);
+            return "正在刷新用量";
+        });
+        int y = canvas.find("account_toggle_0").y();
+        var staleNote = canvas.frame.getRGB(147, y + 24, 229, 24, null, 0, 229);
+        paint(canvas, List.of(expired), 0);
+        assertArrayEquals(staleNote, canvas.frame.getRGB(147, y, 229, 24, null, 0, 229));
     }
 
     @Test
@@ -449,7 +535,7 @@ class StudioAccountsTest {
         assertTrue(paint(canvas, List.of(stopped), 0).containsAll(Set.of("account_limits", "account_resume_0")));
     }
 
-    @Test void settingsDistinguishSavedSignInFromSelectionAndNeverUseTheBrowserLabel() throws IOException {
+    @Test void settingsShowTheFirstEligibleAliasAndNeverUseTheBrowserLabel() throws IOException {
         var c = new StudioCanvas();
         var g = c.frame.createGraphics();
         try {
@@ -460,11 +546,12 @@ class StudioAccountsTest {
             var restricted = profile("暂停", AUTHORIZED, true, true);
             assertTrue(StudioAccounts.settingsStatus(List.of(), metrics).contains("添加账号"));
             assertTrue(StudioAccounts.settingsStatus(List.of(none), metrics).contains("尚未登录"));
-            assertEquals("已登录 1 个账号   ·   请在「账号管理」中点「选用账号」",
-                    StudioAccounts.settingsStatus(List.of(none, saved), metrics));
+            assertTrue(StudioAccounts.settingsStatus(List.of(none, saved), metrics).contains("第 2 位"));
             var line = StudioAccounts.settingsStatus(List.of(saved, current), metrics);
-            assertTrue(line.contains("个人") && line.contains("第 2 位"));
-            assertFalse(line.contains("实验室") || line.contains(AUTHORIZED.label()));
+            assertTrue(line.contains("新任务首选") && line.contains("实验室") && line.contains("第 1 位"));
+            assertFalse(line.contains("个人") || line.contains(AUTHORIZED.label()));
+            assertTrue(StudioAccounts.settingsStatus(List.of(disabled(saved), current), metrics).contains("第 2 位"));
+            assertTrue(StudioAccounts.settingsStatus(List.of(disabled(saved)), metrics).contains("均已禁用"));
             assertTrue(StudioAccounts.settingsStatus(List.of(restricted), metrics).contains("用量暂停"));
             var hidden = StudioAccounts.settingsStatus(List.of(profile(AUTHORIZED.label(), AUTHORIZED, true, false)), metrics);
             assertFalse(hidden.contains("@"));
@@ -489,12 +576,17 @@ class StudioAccountsTest {
     }
 
     private static Set<String> paint(StudioCanvas canvas, List<Profile> rows, int page, Predicate<UUID> remembered) {
+        return paint(canvas, rows, page, remembered, ignored -> "");
+    }
+
+    private static Set<String> paint(StudioCanvas canvas, List<Profile> rows, int page, Predicate<UUID> remembered,
+                                     Function<UUID, String> refreshStatus) {
         canvas.controls.clear();
         canvas.g = canvas.frame.createGraphics();
         try {
             canvas.g.setColor(new Color(0xFFFBEC));
             canvas.g.fill(PANEL);
-            StudioAccounts.paint(canvas, rows, page, remembered);
+            StudioAccounts.paint(canvas, rows, page, remembered, refreshStatus);
         } finally {
             canvas.g.dispose();
         }

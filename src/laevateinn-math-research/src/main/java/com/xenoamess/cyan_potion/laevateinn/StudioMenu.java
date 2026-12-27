@@ -22,7 +22,7 @@ final class StudioMenu {
         section(c, "02", "研究管理", 397);
         entry(c, "resources", "研究状态", s.progress.isEmpty()
                 ? "查看研究任务和本机的资源用量。" : "查看正在进行的请求和本机的资源用量。", 419, false);
-        entry(c, "accounts", "账号管理", "选择 ChatGPT 账号，核对授权和用量。", 486, false);
+        entry(c, "accounts", "账号管理", "调整账号优先级，核对授权和用量。", 486, false);
 
         section(c, "03", "使用帮助", 587);
         entry(c, "guide", "操作手册", "查看开题、选刊、取稿路线和各页面的快捷键。", 609, false);
@@ -55,7 +55,7 @@ final class StudioMenu {
 
         section(c, "04", "ChatGPT 方案", 642);
         c.text("手录、写稿和阅读可离线完成。联网抽题或讨论需先登录并授权 ChatGPT 方案。", 83, 673, 18, INK);
-        c.text("发送前请核对材料，请求会计入用量。到「账号管理」点「管理用量」查看。", 83, 699, 18, INK);
+        c.text("发送前请核对材料。到「账号管理」查看用量与重置时间。", 83, 699, 18, INK);
     }
 
     private static void section(StudioCanvas c, String number, String title, int y) {

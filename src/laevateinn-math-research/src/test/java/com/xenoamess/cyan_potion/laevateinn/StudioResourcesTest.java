@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
@@ -16,6 +17,8 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -66,7 +69,7 @@ final class StudioResourcesTest {
     @Test void subscriptionReadingsExpireAndNeverHideAnExplicitUsageStop() {
         assertTrue(StudioResources.subscription(false, false, false).contains("未登录"));
         assertTrue(StudioResources.subscription(true, false, false).contains("未授权"));
-        assertTrue(StudioResources.subscription(true, true, false).contains("尚未选用账号"));
+        assertTrue(StudioResources.subscription(true, true, false).contains("服务未返回用量"));
         String limited = StudioResources.subscription(true, true, true);
         assertTrue(limited.contains("用量限制，已暂停"));
         assertFalse(limited.contains("%"));
@@ -77,7 +80,28 @@ final class StudioResourcesTest {
         assertEquals(limited, StudioResources.subscription(StudioAccountsTest.metered(now, true), now));
     }
 
-    @Test void selectedRegistrationHasANativeDetailsButtonOnBothPages() throws Exception {
+    @Test void resourceMeterFollowsPriorityAndNeverBorrowsAnotherRegistrationsReading() {
+        var now = Instant.now();
+        var selected = StudioAccountsTest.metered(now, false);
+        var preferred = new Profile(UUID.randomUUID(), "首选", selected.identity(), Optional.empty(), false, false);
+        var disabled = new Profile(preferred.id(), preferred.alias(), preferred.identity(), Optional.empty(),
+                false, false, Optional.empty(), Optional.empty(), false);
+        var missing = StudioResources.subscription(List.of(preferred, selected), now, id -> "");
+        assertTrue(missing.contains("首选第 1 位") && missing.contains("服务未返回用量"));
+        assertFalse(missing.contains("%"));
+        var retry = StudioResources.subscription(List.of(preferred, selected), now,
+                id -> id.equals(preferred.id()) ? "刷新失败，稍后重试" : "");
+        assertTrue(retry.contains("刷新失败") && !retry.contains("服务未返回用量"));
+        var next = StudioResources.subscription(List.of(disabled, selected), now, id -> "正在刷新");
+        assertTrue(next.contains("首选第 2 位") && next.contains("Codex 5小时余约63%"));
+        assertTrue(StudioResources.subscription(List.of(disabled, selected), now.plusSeconds(300), id -> "正在刷新")
+                .contains("已过期"));
+        assertTrue(StudioResources.subscription(List.of(disabled), now, id -> "").contains("已禁用"));
+        assertTrue(StudioResources.subscription(List.of(disabled, StudioAccountsTest.metered(now, true)), now, id -> "")
+                .contains("用量限制，已暂停"));
+    }
+
+    @Test void signedInRegistrationHasANativeDetailsButtonOnBothPages() throws Exception {
         var profile = home.resolve("profile");
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", exchange -> {
@@ -102,11 +126,12 @@ final class StudioResourcesTest {
             advisor.login(owner);
             assertTrue(advisor.selectedAccount().isEmpty());
             assertTrue(advisor.profiles().getFirst().identity().isPresent());
-            assertFalse(Arrays.equals(signedOut, paint(room)), "The roster has a login awaiting selection");
-            advisor.selectAccount(owner);
+            assertFalse(Arrays.equals(signedOut, paint(room)), "A login already has access to usage details");
+            advisor.inspectModels(advisor.profiles().getFirst());
+            assertTrue(advisor.selectedAccount().isEmpty());
             var profileRow = advisor.profiles().getFirst();
             assertTrue(StudioResources.subscription(profileRow, Instant.now()).contains("Codex 5小时余约0%"));
-            assertFalse(advisor.usageLimited(), "A window measurement alone cannot pause this registration");
+            assertFalse(profileRow.usageLimited(), "A window measurement alone cannot pause this registration");
             paint(room);
             for (var route : List.of(List.of("settings", "accounts"), List.of("more", "resources"))) {
                 for (String id : route) room.execute("press", AutomationBridge.JSON.createObjectNode().put("id", id));
@@ -264,7 +289,7 @@ final class StudioResourcesTest {
         assertEquals(session.progress.isEmpty(), schedule != null);
         if (schedule != null) assertTrue(schedule.nativeOnly());
         var details = canvas.find("account_limits");
-        assertEquals(session.advisor.selectedAccount().isPresent(), details != null);
+        assertEquals(session.advisor.profiles().stream().anyMatch(p -> p.identity().isPresent()), details != null);
         if (details != null) assertTrue(details.nativeOnly());
         assertEquals(1 + (session.run == null ? 0 : 1) + (schedule == null ? 0 : 3)
                 + (details == null ? 0 : 1), canvas.controls.size());

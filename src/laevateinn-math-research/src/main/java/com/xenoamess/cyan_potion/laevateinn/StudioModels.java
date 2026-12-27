@@ -105,7 +105,7 @@ final class StudioModels {
         Profile selected = s.advisor.profiles().stream().filter(Profile::selected)
                 .filter(p -> s.advisor.selectedAccount().filter(p.id()::equals).isPresent() && !p.usageLimited())
                 .filter(p -> p.identity().filter(Account::planEnabled).isPresent()).findFirst()
-                .orElseThrow(() -> new IOException("请先选择已授权的账号，核对方案用量。"));
+                .orElseThrow(() -> new IOException("请先启用已授权的账号，核对方案用量。"));
         var key = new Paper(selected.id(), s.collection.toAbsolutePath().normalize(), paperId == null ? "" : paperId);
         return new Settings(key, selected.identity().orElseThrow(), registrations.getOrDefault(selected.id(), Map.of()),
                 papers.getOrDefault(key, Map.of()));

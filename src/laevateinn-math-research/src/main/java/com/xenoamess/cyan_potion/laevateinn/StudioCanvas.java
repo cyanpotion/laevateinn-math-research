@@ -181,6 +181,7 @@ final class StudioCanvas {
                 if (s.screen == ResearchSession.Screen.ROOM) room(s, now);
                 else interior(s);
                 dialogue(s);
+                if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
             if (s.reveal != null) s.reveal.paint(this, System.nanoTime());
         } finally {
@@ -286,7 +287,8 @@ final class StudioCanvas {
             case LECTURE -> StudioClockwork.lecture(this);
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
-            case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page(), s.advisor::remembered);
+            case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page(),
+                    s.advisor::remembered, s.accounts.refresh::status);
             case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage, s.cardSkin);
             case DIFF -> s.diff.paint(this, s.detailPage);
             case NETWORK -> s.connections.paint(this, s);

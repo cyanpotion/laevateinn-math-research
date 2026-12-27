@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -53,6 +55,23 @@ final class StudioConsentTest {
             assertTrue(sent.isEmpty());
             assertFalse(Files.exists(index()));
         }
+    }
+
+    @Test void disablingTheSelectedAccountBlocksNewPreviewsAndPendingApproval() throws IOException {
+        var consent = new StudioConsent(profile);
+        var pending = preview(consent, PAPER);
+        active = new Profile(A.id(), A.alias(), A.identity(), A.lastVerifiedAt(), true, false,
+                A.usageStoppedAt(), A.windows(), false);
+        pending.confirm();
+        assertTrue(status.contains("未发送"));
+        StudioConsent.Dialog blocked = (title, text, accepted) -> fail("Disabled account opened a preview");
+        consent.request(() -> List.of(active), blocked, message -> status = message,
+                PAPER, "讨论", PAYLOAD, sent::add);
+        assertTrue(status.contains("已启用"));
+        consent.requestBatch(() -> List.of(active), blocked, message -> status = message,
+                List.of(UUID.randomUUID().toString()), PAYLOAD, sent::add);
+        assertTrue(sent.isEmpty());
+        assertFalse(Files.exists(index()));
     }
 
     @Test void firstApprovalStoresOnlyTheScopeAndRegistrationAndNeverSkipsPreview() throws Exception {
@@ -101,6 +120,33 @@ final class StudioConsentTest {
         assertFalse(Files.readString(index()).contains(A.id().toString()));
     }
 
+    private static Profile withUsage(int used) throws IOException {
+        var sample = UsageWindows.fromNotification(new ObjectMapper().readTree("""
+                {"rateLimits":{"limitId":"codex","primary":{"usedPercent":%d,"windowDurationMins":300}}}
+                """.formatted(used)), Instant.now()).orElseThrow();
+        return new Profile(A.id(), A.alias(), A.identity(), A.lastVerifiedAt(), true, false,
+                A.usageStoppedAt(), Optional.of(sample));
+    }
+
+    @Test void updatedCodexWindowsDoNotInvalidateSingleOrBatchApproval() throws Exception {
+        var consent = new StudioConsent(profile);
+        var single = preview(consent, PAPER);
+        active = withUsage(50);
+        single.confirm();
+        assertEquals(List.of(PAYLOAD), sent);
+
+        String next = UUID.randomUUID().toString();
+        consent.requestBatch(() -> List.of(active),
+                (title, text, accepted) -> dialogs.add(new Prompt(title, text, accepted)), message -> status = message,
+                List.of(next), PAYLOAD, sent::add);
+        active = withUsage(100);
+        dialogs.getLast().confirm();
+        assertEquals(List.of(PAYLOAD, PAYLOAD), sent);
+        var data = new ObjectMapper().readTree(index().toFile());
+        assertEquals(A.id().toString(), data.path(PAPER).textValue());
+        assertEquals(A.id().toString(), data.path(next).textValue());
+    }
+
     @Test void changesDuringEitherDialogBlockTransmissionAndPreservePreviousBinding() throws Exception {
         var consent = new StudioConsent(profile);
         Prompt original = preview(consent, PAPER);
@@ -125,8 +171,9 @@ final class StudioConsentTest {
 
     @Test void reauthOrAccountRenameInvalidatesTheDisplayedChoiceWithoutLeakingTheIdentity() throws Exception {
         var consent = new StudioConsent(profile);
-        for (var change : List.of(account(A.id(), "新别名"),
-                new Profile(A.id(), A.alias(), A.identity(), Optional.of(java.time.Instant.EPOCH), true, false),
+        for (var change : List.of(new Profile(A.id(), "新别名", A.identity(), Optional.empty(), true, false),
+                new Profile(A.id(), A.alias(), A.identity(), Optional.empty(), false, false),
+                new Profile(A.id(), A.alias(), A.identity(), Optional.of(Instant.EPOCH), true, false),
                 new Profile(A.id(), A.alias(), Optional.of(new Account("other@example.test", true)),
                         Optional.empty(), true, false))) {
             active = A;
@@ -142,7 +189,7 @@ final class StudioConsentTest {
 
     @Test void sameLabelAndVerificationTimeCannotTransferASingleApprovalToANewLogin() throws Exception {
         var consent = new StudioConsent(profile);
-        var verified = Optional.of(java.time.Instant.EPOCH);
+        var verified = Optional.of(Instant.EPOCH);
         var replacement = account(A.id(), A.alias());
         for (String scope : List.of("topics", PAPER)) {
             var first = new Profile(A.id(), A.alias(), A.identity(), verified, true, false);

@@ -621,6 +621,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
         if (!quit && queue.tick()) revision++;
+        if (!quit && !accounts.saving() && accounts.refresh.tick(this, System.nanoTime())) revision++;
         pollLiterature();
         if (accounts.login.update(this)) revision++;
         if (accounts.alias.active() && accounts.alias.blink(attentive)) revision++;
@@ -671,6 +672,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Update pointer feedback in logical coordinates. */
     public void hover(int x, int y) {
+        if (screen == Screen.ACCOUNTS && accounts.pointerMove(x, y)) {
+            hovered = "";
+            revision++;
+            return;
+        }
         render();
         if (accounts.alias.active() && accounts.alias.drag(x, y)) revision++;
         if (chatOpen() && chat.drag(x, y)) revision++;
@@ -808,7 +814,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @Override public byte[] screenshot() throws IOException {
         var out = new ByteArrayOutputStream();
-        if (accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
+        boolean privateAccountPage = (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS)
+                && !advisor.profiles().isEmpty() || screen == Screen.REPORT && "用量详情".equals(reportTitle);
+        if (privateAccountPage || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
             var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
@@ -853,7 +861,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         accounts.alias.press(id, args.get("x").intValue(), args.get("y").intValue());
                     } else if (chatOpen() && local && (id.equals("chat_input") || id.isEmpty())) {
                         chat.click(id.equals("chat_input"), args.get("x").intValue(), args.get("y").intValue());
-                    } else if (!id.isEmpty()) press(id, local);
+                    } else if (!id.isEmpty()) {
+                        press(id, local);
+                        if (local && id.startsWith("account_drag_")) {
+                            accounts.anchor(args.get("x").intValue(), args.get("y").intValue());
+                        }
+                    }
                 }
                 case "ui_key" -> key(args.get("key").textValue(), local);
                 case "press" -> press(args.get("id").textValue(), local);
@@ -1383,6 +1396,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void external(String id) throws IOException {
+        if (accounts.saving() && !id.equals("exit_game") && !id.equals("cancel")) {
+            message = "正在保存账号设置，请稍候。";
+            return;
+        }
         if (id.equals("exit_game")) {
             exitRequest.run();
             return;
@@ -1397,8 +1414,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (id.equals("account_limits")) {
-            var profile = advisor.profiles().stream().filter(p -> p.selected()).findFirst().orElseThrow();
-            reportFromHere(StudioAccounts.usageReport(profile, java.time.Instant.now()));
+            reportFromHere(StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now()));
             reportTitle = "用量详情";
             message = "这里保留打开时的读数。查看详情不会额外发送请求。";
             return;
@@ -2067,6 +2083,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         });
     }
 
+    void accountUpdate(Runnable result) {
+        updates.add(() -> {
+            result.run();
+            revision++;
+        });
+    }
+
     @FunctionalInterface interface Job { Runnable execute() throws IOException, InterruptedException; }
 
     void async(String status, Job job) {
@@ -2106,6 +2129,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         task++;
         accounts.alias.cancel();
         accounts.login.close();
+        accounts.close();
         cancelWatch();
         queue.close();
         if (worker != null) worker.interrupt();

@@ -316,6 +316,7 @@ final class StudioQueueJourneyTest {
         var other = room.advisor.addAccount("另一合成账号");
         room.advisor.login(other);
         var stale = preview();
+        room.advisor.moveAccount(other, 0);
         room.advisor.selectAccount(other);
         stale.approve();
         room.tick();

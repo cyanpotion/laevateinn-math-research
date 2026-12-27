@@ -8,17 +8,20 @@ import com.xenoamess.cyan_potion.base.GameWindow;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -45,6 +48,7 @@ class StudioDualAccountJourneyTest {
     private record Request(String authorization, JsonNode body) {}
     private final List<Request> turns = new CopyOnWriteArrayList<>();
     private final List<String> catalogs = new CopyOnWriteArrayList<>();
+    private final CompletableFuture<Void> releaseCatalog = new CompletableFuture<>();
 
     private void reply(HttpExchange exchange) throws IOException {
         try (exchange) {
@@ -52,6 +56,7 @@ class StudioDualAccountJourneyTest {
             String payload;
             if (exchange.getRequestURI().getPath().equals("/v1/models")) {
                 catalogs.add(auth);
+                if (catalogs.size() == 1) releaseCatalog.orTimeout(30, TimeUnit.SECONDS).join();
                 payload = CATALOG;
             } else {
                 turns.add(new Request(auth, JSON.readTree(exchange.getRequestBody())));
@@ -64,17 +69,38 @@ class StudioDualAccountJourneyTest {
         }
     }
 
-    private static void click(ResearchSession room, String id) throws InterruptedException {
+    private static void press(ResearchSession room, String id) {
         var button = room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").textValue()))
                 .findFirst().orElseThrow(() -> new AssertionError(id + " on " + room.screen));
         var point = JSON.createObjectNode().put("x", button.path("x").intValue()).put("y", button.path("y").intValue());
         assertTrue(room.input("ui_click", point).path("ok").asBoolean(), id);
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-        while (!room.progress.isEmpty() && System.nanoTime() < deadline) {
-            room.tick();
-            Thread.sleep(5);
-        }
+    }
+
+    private static void click(ResearchSession room, String id) throws InterruptedException {
+        press(room, id);
+        await(room, id, () -> room.progress.isEmpty());
+    }
+
+    private static void saveAccountChange(ResearchSession room, String id) throws InterruptedException {
+        press(room, id);
+        assertTrue(room.accounts.saving(), id);
         assertTrue(room.progress.isEmpty(), id);
+        await(room, id, () -> !room.accounts.saving());
+    }
+
+    private static void await(ResearchSession room, String action, BooleanSupplier done) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        do {
+            room.tick();
+            if (done.getAsBoolean()) return;
+            Thread.sleep(5);
+        } while (System.nanoTime() < deadline);
+        fail(action + " on " + room.screen + " " + room.message);
+    }
+
+    private static void ready(ResearchSession room, UUID owner) throws InterruptedException {
+        await(room, "model catalog", () -> room.advisor.selectedAccount().filter(owner::equals).isPresent()
+                && !room.advisor.listModels().isEmpty());
     }
 
     private static void login(ResearchSession room, int row) throws InterruptedException {
@@ -92,8 +118,9 @@ class StudioDualAccountJourneyTest {
         login(room, row);
         var profile = room.advisor.profiles().get(row);
         assertEquals(alias, profile.alias());
+        assertTrue(profile.enabled());
         assertTrue(profile.availableForNewTask());
-        assertFalse(profile.selected());
+        assertEquals(row == 0, profile.selected());
         return profile.id();
     }
 
@@ -108,11 +135,12 @@ class StudioDualAccountJourneyTest {
         assertEquals(1, request.body().path("input").size());
         assertEquals(text, request.body().at("/input/0/content").textValue());
         assertFalse(request.body().has("previous_response_id"));
+        assertFalse(request.body().has("thread_id") || request.body().has("conversation"));
         assertEquals(List.of(new Turn(text, "answer-" + count)), room.chat.dialogue.context());
     }
 
-    @Test @Timeout(120)
-    void priorityNeverMovesAChatAndALimitedTurnCannotFollowAnotherLogin(@TempDir Path home) throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {true, false}) @Timeout(120)
+    void priorityChangesNeverCarryChatOrReplayALimitedTurn(boolean backupEnabled, @TempDir Path home) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", this::reply);
         server.createContext("/v1/responses", this::reply);
@@ -126,21 +154,33 @@ class StudioDualAccountJourneyTest {
             click(room, "settings");
             click(room, "accounts");
             UUID a = register(room, "个人", 0);
-            click(room, "account_select_0");
+            String first = "Bearer synthetic-" + a;
+            await(room, "first catalog request", () -> !catalogs.isEmpty());
+            assertEquals(List.of(first), catalogs);
+            assertEquals(a, advisor.selectedAccount().orElseThrow());
+            assertTrue(advisor.listModels().isEmpty());
+            assertFalse(room.state().path("busy").asBoolean());
+            assertFalse(room.researchInProgress());
+            releaseCatalog.complete(null);
+            ready(room, a);
             UUID b = register(room, "实验室", 1);
             assertNotEquals(a, b);
             assertEquals(advisor.profiles().getFirst().identity(), advisor.profiles().getLast().identity());
-            String first = "Bearer synthetic-" + a;
             String second = "Bearer synthetic-" + b;
-            click(room, "account_up_1");
-            assertEquals(List.of(b, a), advisor.profiles().stream().map(Profile::id).toList());
             assertEquals(a, advisor.selectedAccount().orElseThrow());
             click(room, "chat");
             click(room, "chat_new");
             firstMessage(room, "A only", first, 1);
+            room.chatText("A draft");
             click(room, "chat_close");
-            click(room, "account_select_0");
-            assertEquals(b, advisor.selectedAccount().orElseThrow());
+            saveAccountChange(room, "account_up_1");
+            assertEquals(List.of(b, a), advisor.profiles().stream().map(Profile::id).toList());
+            ready(room, b);
+            assertEquals(List.of(first, second), catalogs);
+            if (!backupEnabled) {
+                saveAccountChange(room, "account_toggle_1");
+                assertFalse(advisor.profiles().getLast().enabled());
+            }
             try (var approval = new StudioChannel(room, "trees", profile, 70, 1)) {
                 assertTrue(approval.valid());
                 click(room, "account_rename_0");
@@ -152,7 +192,11 @@ class StudioDualAccountJourneyTest {
                 assertEquals(b, advisor.selectedAccount().orElseThrow());
                 assertTrue(approval.valid());
                 click(room, "chat");
+                assertEquals(1, room.state().path("chatSessions").intValue());
                 firstMessage(room, "B only", second, 2);
+                for (var privateText : List.of("A only", "answer-1", "A draft")) {
+                    assertFalse(turns.getLast().body().toString().contains(privateText));
+                }
                 room.chatText("B follow-up");
                 click(room, "chat_send");
                 assertEquals(3, turns.size());
@@ -160,19 +204,31 @@ class StudioDualAccountJourneyTest {
                 assertEquals(second, limited.authorization());
                 assertEquals(List.of("B only", "answer-2", "B follow-up"), limited.body().path("input")
                         .valueStream().map(row -> row.path("content").textValue()).toList());
-                assertTrue(advisor.usageLimited());
-                assertEquals(b, advisor.selectedAccount().orElseThrow());
+                assertTrue(advisor.profiles().getFirst().usageLimited());
                 assertFalse(approval.valid());
-                assertEquals("B follow-up", room.chat.input.text());
+                if (!backupEnabled) {
+                    assertTrue(advisor.usageLimited());
+                    assertEquals(b, advisor.selectedAccount().orElseThrow());
+                    assertEquals("B follow-up", room.chat.input.text());
+                    room.chatKey(GLFW_KEY_ENTER, 0);
+                    assertFalse(room.chat.busy());
+                    click(room, "chat_login");
+                    saveAccountChange(room, "account_toggle_0");
+                    assertTrue(advisor.selectedAccount().isEmpty());
+                    assertTrue(advisor.profiles().getFirst().usageLimited());
+                    saveAccountChange(room, "account_toggle_0");
+                    saveAccountChange(room, "account_toggle_1");
+                }
+                ready(room, a);
+                if (!backupEnabled) click(room, "chat");
+                assertTrue(room.chat.input.text().isEmpty());
+                assertTrue(room.chat.question.isEmpty());
+                assertTrue(room.chat.partial.isEmpty());
                 room.chatKey(GLFW_KEY_ENTER, 0);
                 assertFalse(room.chat.busy());
-                click(room, "chat_login");
-                click(room, "account_select_1");
-                assertEquals(a, advisor.selectedAccount().orElseThrow());
                 assertFalse(advisor.usageLimited());
                 assertTrue(advisor.profiles().getFirst().usageLimited());
                 assertEquals(3, turns.size());
-                click(room, "chat");
                 assertEquals(1, room.state().path("chatSessions").intValue());
                 firstMessage(room, "A again", first, 4);
                 var sent = turns.getLast().body().toString();
@@ -182,17 +238,21 @@ class StudioDualAccountJourneyTest {
 
                 // Even a fresh login for the original registration needs explicit recovery and a new approval.
                 click(room, "chat_close");
+                var beforeLogin = backupEnabled ? List.of(first, second) : List.of(first, second, first);
+                assertEquals(beforeLogin, catalogs);
                 click(room, "account_logout_0");
                 room.chatText("退出");
                 click(room, "account_alias_save");
                 assertEquals("联合实验室", advisor.profiles().getFirst().alias());
                 assertEquals(a, advisor.selectedAccount().orElseThrow());
                 login(room, 0);
-                click(room, "account_select_0");
-                assertTrue(advisor.usageLimited());
-                assertEquals(List.of(first, second, first), catalogs);
-                click(room, "account_resume_0");
-                assertEquals(List.of(first, second, first, second), catalogs);
+                assertTrue(advisor.profiles().getFirst().usageLimited());
+                assertEquals(a, advisor.selectedAccount().orElseThrow());
+                assertEquals(beforeLogin, catalogs);
+                saveAccountChange(room, "account_resume_0");
+                ready(room, b);
+                assertEquals(beforeLogin.size() + 1, catalogs.size());
+                assertEquals(second, catalogs.getLast());
                 assertFalse(advisor.usageLimited());
                 assertFalse(approval.valid());
                 try (var renewed = new StudioChannel(room, "trees", profile, 70, 1)) {
@@ -201,6 +261,7 @@ class StudioDualAccountJourneyTest {
                 assertEquals(4, turns.size());
             }
         } finally {
+            releaseCatalog.complete(null);
             server.stop(0);
         }
     }

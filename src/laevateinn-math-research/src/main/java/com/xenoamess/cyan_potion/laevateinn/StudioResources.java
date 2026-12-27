@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
-import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -12,7 +11,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 
 /** A local snapshot. JVM figures describe this process only, never a paper or a Codex child. */
@@ -91,18 +93,32 @@ final class StudioResources {
         }
     }
 
-    static String subscription(boolean signedIn, boolean enabled, boolean limited) {
+    static String subscription(boolean signedIn, boolean authorized, boolean limited) {
         if (limited) return PAUSED;
-        return "ChatGPT  ·  " + (enabled ? "尚未选用账号，选用后接收用量" : signedIn ? "已登录，未授权" : "未登录");
+        return "ChatGPT  ·  " + (authorized ? "服务未返回用量" : signedIn ? "已登录，未授权" : "未登录");
     }
 
-    static String subscription(Profile selected, Instant now) {
-        if (selected.usageLimited()) return PAUSED;
-        if (selected.availableForNewTask()) {
-            var reading = selected.windows().flatMap(w -> w.summary(now));
-            if (reading.isPresent()) return reading.get() + "    ·    仅供参考";
+    static String subscription(Profile profile, Instant now) {
+        if (profile.usageLimited()) return PAUSED;
+        if (profile.availableForNewTask()) {
+            var reading = profile.windows().flatMap(w -> w.summary(now));
+            if (reading.isPresent()) return reading.get() + " · 仅供参考";
         }
-        return "ChatGPT  ·  " + StudioAccounts.state(selected, now);
+        return "ChatGPT  ·  " + StudioAccounts.state(profile, now);
+    }
+
+    static String subscription(List<Profile> profiles, Instant now, Function<UUID, String> refreshStatus) {
+        int preferred = StudioAccounts.chatPosition(profiles);
+        if (preferred > 0) {
+            String prefix = profiles.size() > 1 ? "首选第 " + preferred + " 位 · " : "";
+            var profile = profiles.get(preferred - 1);
+            String status = profile.windows().isEmpty() ? refreshStatus.apply(profile.id()) : "";
+            return prefix + (status.isBlank() ? subscription(profile, now) : "ChatGPT  ·  " + status);
+        }
+        var signedIn = profiles.stream().filter(p -> p.identity().isPresent()).toList();
+        if (signedIn.isEmpty()) return subscription(false, false, false);
+        if (signedIn.stream().noneMatch(Profile::enabled)) return "ChatGPT  ·  已登录账号均已禁用";
+        return subscription(true, false, signedIn.stream().anyMatch(p -> p.enabled() && p.usageLimited()));
     }
 
     static String runtime(boolean present, boolean windows) {
@@ -143,17 +159,13 @@ final class StudioResources {
 
         var ai = s.advisor;
         var profiles = ai.profiles();
-        var selected = ai.selectedAccount().flatMap(owner -> profiles.stream()
-                .filter(p -> p.selected() && p.id().equals(owner)).findFirst());
-        // Advisor.signedIn() only describes the selected sender. A saved login can still await selection.
-        String usage = selected.map(p -> subscription(p, Instant.now()))
-                .orElseGet(() -> profiles.isEmpty()
-                        ? subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited())
-                        : subscription(profiles.stream().anyMatch(p -> p.identity().isPresent()),
-                                profiles.stream().anyMatch(p -> p.identity().filter(Account::planEnabled).isPresent()), false));
+        String usage = profiles.isEmpty() ? subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited())
+                : subscription(profiles, Instant.now(), s.accounts.refresh::status);
         c.title("研究室任务", 81, 367, 24, INK);
-        c.lines(usage, 224, 365, 477, 18, 1, selected.filter(Profile::usageLimited).isPresent() ? GOLD : MUTED);
-        if (selected.isPresent()) c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);
+        c.lines(usage, 224, 365, 477, c.width(usage, 18) > 471 ? 16 : 18, 1, PAUSED.equals(usage) ? GOLD : MUTED);
+        if (profiles.stream().anyMatch(p -> p.identity().isPresent())) {
+            c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);
+        }
         c.lines(runtime(s.codex.installed(), java.io.File.separatorChar == '\\'), 83, 397, 740, 17, 1, MUTED);
         row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());
         row(c, 464, s.canSteer() ? "可插话" : "当前操作", s.progress.isBlank() ? "暂无前台操作" : s.progress);

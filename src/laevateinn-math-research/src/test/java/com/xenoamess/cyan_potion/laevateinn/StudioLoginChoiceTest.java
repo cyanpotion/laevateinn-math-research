@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Browser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -16,6 +18,8 @@ import java.awt.datatransfer.Transferable;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -82,12 +86,31 @@ class StudioLoginChoiceTest {
             if (room.accounts.login.active()) Thread.sleep(10);
         }
         assertTrue(room.progress.isEmpty());
-        assertTrue(room.advisor.selectedAccount().isEmpty());
         assertFalse(room.message.contains("local-fixture"));
         assertThrows(IOException.class, () -> callback.open(LINK));
     }
 
-    @Test void localRecopyAndSuccessfulLoginRetireTheLinkWithoutSelectingAnAccount() throws Exception {
+    @Test void loginFormHidesPrivateAliasesFromOlderRosters() throws IOException {
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            int[] hidden = loginLabel(canvas, "");
+            assertArrayEquals(hidden, loginLabel(canvas, "Bearer test-hidden-alias"));
+            assertArrayEquals(hidden, loginLabel(canvas, "密码＝示例"));
+            assertFalse(Arrays.equals(hidden, loginLabel(canvas, "实验室")));
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
+    private static int[] loginLabel(StudioCanvas canvas, String alias) {
+        var login = new StudioLoginChoice();
+        login.show(0, new Profile(UUID.randomUUID(), alias, Optional.empty(), Optional.empty(), false, false));
+        login.paint(canvas, "");
+        return canvas.frame.getRGB(96, 320, 720, 40, null, 0, 720);
+    }
+
+    @Test void successfulLoginRetiresTheLinkAndExplainsAutomaticPriority() throws Exception {
         try (var room = open(clipboard)) {
             awaitCopy(room);
             clipboard.setContents(new StringSelection("draft"), null);
@@ -101,7 +124,23 @@ class StudioLoginChoiceTest {
             assertEquals("", clipboard.getData(DataFlavor.stringFlavor));
             assertTrue(room.advisor.profiles().getFirst().identity().isEmpty());
             assertTrue(room.advisor.profiles().getLast().identity().isPresent());
+            assertEquals(registration, room.advisor.selectedAccount().orElseThrow());
+            assertTrue(room.message.contains("按优先级自动使用已启用账号"), room.message);
+            assertFalse(room.message.contains("选用账号"));
         }
+    }
+
+    @Test void loginDoesNotPromiseAutomaticUseForDisabledPausedOrUnauthorizedAccounts() {
+        var id = UUID.randomUUID();
+        var authorized = Optional.of(new Account("local@example.test", true));
+        var disabled = new Profile(id, "本机", authorized, Optional.empty(),
+                false, false, Optional.empty(), Optional.empty(), false);
+        var paused = new Profile(id, "本机", authorized, Optional.empty(), false, true);
+        var unapproved = new Profile(id, "本机", Optional.of(new Account("local@example.test", false)),
+                Optional.empty(), false, false);
+        assertTrue(StudioLoginChoice.loginStatus(disabled, true).contains("已禁用"));
+        assertTrue(StudioLoginChoice.loginStatus(paused, true).contains("核对用量后恢复"));
+        assertTrue(StudioLoginChoice.loginStatus(unapproved, false).contains("请授权"));
     }
 
     @ParameterizedTest
@@ -113,6 +152,7 @@ class StudioLoginChoiceTest {
             click(room, "cancel");
             awaitClosed(room);
             assertEquals(replaced ? "draft" : "", clipboard.getData(DataFlavor.stringFlavor));
+            assertTrue(room.advisor.selectedAccount().isEmpty());
             assertTrue(room.advisor.profiles().stream().allMatch(p -> p.identity().isEmpty()));
         }
     }
@@ -133,6 +173,7 @@ class StudioLoginChoiceTest {
             start(room);
             awaitClosed(room);
             assertFalse(busy.unavailable);
+            assertTrue(room.advisor.selectedAccount().isEmpty());
             assertTrue(room.advisor.profiles().stream().allMatch(p -> p.identity().isEmpty()));
             assertNull(busy.getContents(null));
         }

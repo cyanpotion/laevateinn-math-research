@@ -14,9 +14,11 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -47,13 +49,15 @@ final class StudioAccountActionsTest {
         }
     }
 
-    @Test void movingAcrossPagesPreservesTheRegistrationAndOrderOnDisk() throws IOException {
+    @Test void movingAcrossPagesPreservesTheRegistrationAndOrderOnDisk() throws Exception {
         try (var s = open()) {
             for (int i = 0; i < 6; i++) s.advisor.addAccount("A" + i);
             actions.press(s, "account_down_3");
+            await(s, () -> !actions.saving());
             assertEquals(1, actions.page());
             assertEquals("A3", aliases(s).get(4));
             actions.press(s, "account_up_4");
+            await(s, () -> !actions.saving());
             assertEquals(0, actions.page());
             assertEquals("A3", aliases(s).get(3));
             actions.press(s, "account_next");
@@ -63,6 +67,7 @@ final class StudioAccountActionsTest {
             actions.press(s, "account_drag_5");
             actions.release(s, 160, 250);
             actions.release(s, 160, 330);
+            await(s, () -> !actions.saving());
             actions.press(s, "account_previous");
             assertEquals(0, actions.page());
         }
@@ -72,57 +77,119 @@ final class StudioAccountActionsTest {
         }
     }
 
+    @Test void aConflictingSaveKeepsTheCurrentPageAndTheOtherWindowsEdits() throws Exception {
+        try (var s = open()) {
+            accountsPage(s);
+            var other = SyntheticAccounts.open(root.resolve("profile"));
+            other.rename(other.profiles().getLast().id(), "已改名");
+            click(s, point(s, "account_down_3"));
+            assertTrue(s.accounts.saving());
+            assertFalse(s.state().path("busy").asBoolean());
+            await(s, () -> !s.accounts.saving());
+            assertTrue(s.message.contains("未保存"), () -> s.message);
+            assertEquals(0, s.accounts.page());
+            assertEquals(List.of("A0", "A1", "A2", "A3", "A4"), aliases(s));
+        }
+        try (var reopened = open()) {
+            assertEquals(List.of("A0", "A1", "A2", "A3", "已改名"), aliases(reopened));
+        }
+    }
+
     @Test void staleDragOrDropOutsideTheListNeverMovesAnotherRegistration() throws IOException {
         try (var s = open()) {
             for (int i = 0; i < 5; i++) s.advisor.addAccount("A" + i);
             actions.press(s, "account_drag_1");
             actions.release(s, 160, 307);
+            assertFalse(actions.saving());
             actions.press(s, "account_drag_1");
             actions.cancelDrag();
             actions.release(s, 160, 250);
+            assertFalse(actions.saving());
             actions.press(s, "account_drag_1");
             actions.press(s, "account_next");
             actions.release(s, 160, 250);
+            assertFalse(actions.saving());
             assertEquals(List.of("A0", "A1", "A2", "A3", "A4"), aliases(s));
             actions.press(s, "account_previous");
             actions.press(s, "account_drag_1");
             s.advisor.moveAccount(s.advisor.profiles().get(2).id(), 0);
             actions.release(s, 160, 250);
+            assertFalse(actions.saving());
             assertEquals(List.of("A2", "A0", "A1", "A3", "A4"), aliases(s));
         }
     }
 
-    @Test void busyRequestPreventsAccountActivationAndInvalidatesPendingDrag() throws Exception {
+    @Test void busyRequestAllowsTogglingWithoutStartingLoginOrCompletingAPendingDrag() throws Exception {
         var finish = new CountDownLatch(1);
-        try (var s = open()) {
-            s.advisor.addAccount("one");
+        var profile = root.resolve("profile");
+        try (var advisor = SyntheticAdvisor.open(root, profile, (id, browser) -> { });
+             var s = new ResearchSession(root, profile, false, advisor)) {
+            var owner = s.advisor.addAccount("one");
             s.advisor.addAccount("two");
-            actions.press(s, "account_drag_1");
+            advisor.login(owner);
+            var grant = advisor.profiles().getFirst().identity().orElseThrow();
+            s.accounts.press(s, "account_drag_1");
             s.async("测试处理中", () -> {
                 finish.await(10, TimeUnit.SECONDS);
                 return () -> { };
             });
-            actions.release(s, 160, 250);
-            actions.press(s, "account_select_1");
-            actions.press(s, "account_down_0");
-            actions.saveAlias(s, null, "three");
-            assertEquals("测试处理中", s.progress);
-            assertTrue(s.advisor.selectedAccount().isEmpty());
+            s.accounts.release(s, 160, 250);
+            s.accounts.press(s, "account_login_1");
+            assertFalse(s.accounts.login.active());
+            s.accounts.press(s, "account_down_0");
+            assertFalse(s.accounts.saving());
+            s.accounts.saveAlias(s, null, "three");
             assertEquals(List.of("one", "two"), aliases(s));
+            s.accounts.press(s, "account_toggle_0");
+            await(s, () -> !s.accounts.saving());
+            assertFalse(advisor.profiles().getFirst().enabled());
+            s.accounts.press(s, "account_toggle_0");
+            await(s, () -> !s.accounts.saving());
+            assertTrue(advisor.profiles().getFirst().enabled());
+            assertSame(grant, advisor.profiles().getFirst().identity().orElseThrow());
+            assertEquals("测试处理中", s.progress);
         } finally {
             finish.countDown();
         }
     }
 
-    @Test void unsignedProfilesCannotBeActivatedOrResumed() throws IOException {
+    @Test void unsignedProfilesCannotBeToggledOrResumed() throws IOException {
         try (var s = open()) {
             s.advisor.addAccount("one");
-            assertThrows(IllegalStateException.class, () -> actions.press(s, "account_select_0"));
+            assertThrows(IllegalStateException.class, () -> actions.press(s, "account_toggle_0"));
             assertThrows(IllegalStateException.class, () -> actions.press(s, "account_resume_0"));
             assertThrows(IllegalStateException.class, () -> actions.press(s, "account_logout_0"));
+            assertFalse(actions.saving());
             assertTrue(s.advisor.selectedAccount().isEmpty());
             assertTrue(s.progress.isEmpty());
         }
+    }
+
+    @Test void acknowledgingAUsageStopDoesNotReenableADisabledLogin() throws Exception {
+        var profile = root.resolve("profile");
+        var roster = SyntheticAccounts.open(profile);
+        var owner = roster.add("暂停账号");
+        roster.login(owner);
+        roster.markUsageLimited(owner);
+        try (var advisor = SyntheticAdvisor.open(root, profile, (id, browser) -> { });
+             var s = new ResearchSession(root, profile, false, advisor)) {
+            advisor.login(owner);
+            click(s, point(s, "more"));
+            click(s, point(s, "accounts"));
+            click(s, point(s, "account_toggle_0"));
+            await(s, () -> !s.accounts.saving());
+            assertTrue(advisor.profiles().getFirst().usageLimited());
+            click(s, point(s, "account_resume_0"));
+            await(s, () -> !s.accounts.saving());
+            var row = advisor.profiles().getFirst();
+            assertFalse(row.usageLimited());
+            assertFalse(row.enabled());
+            assertTrue(row.identity().isPresent());
+            assertTrue(advisor.selectedAccount().isEmpty());
+        }
+        var saved = SyntheticAccounts.open(profile).profiles().getFirst();
+        assertFalse(saved.enabled());
+        assertFalse(saved.usageLimited());
     }
 
     @Test void anEditorConfirmationCannotFollowTheSameLabelToAnotherRegistration() throws Exception {
@@ -144,6 +211,10 @@ final class StudioAccountActionsTest {
         roster.select(second);
         assertFalse(StudioAccountActions.matches(roster.profiles(), 0, 0, shown));
         roster.select(first);
+        roster.setEnabled(first, false);
+        assertFalse(StudioAccountActions.matches(roster.profiles(), 0, 0, shown));
+        roster.setEnabled(first, true);
+        assertTrue(StudioAccountActions.matches(roster.profiles(), 0, 0, shown));
         roster.rename(first, "A2");
         assertFalse(StudioAccountActions.matches(roster.profiles(), 0, 0, shown));
     }
@@ -176,23 +247,48 @@ final class StudioAccountActionsTest {
             actions.press(s, "account_drag_1");
             s.advisor.renameAccount(s.advisor.profiles().getFirst().id(), "changed");
             actions.release(s, 160, 250);
+            assertFalse(actions.saving());
             assertEquals(List.of("changed", "two"), aliases(s));
             assertTrue(s.message.contains("未更改"));
         }
     }
 
+    private record Turn(String authorization, String model) { }
+
     @Test @Timeout(30)
-    void reorderedAccountsKeepTheChatOwnerUntilExplicitSelection() throws Exception {
-        var received = new CopyOnWriteArrayList<String>();
+    void newChatsUseTheFirstEnabledAccountAndItsOwnCatalogAfterReordering() throws Exception {
+        var profile = root.resolve("profile");
+        var roster = SyntheticAccounts.open(profile);
+        var personal = roster.add("个人");
+        var team = roster.add("实验室");
+        var first = new Turn("Bearer synthetic-" + personal, "gpt-6-astra");
+        var second = new Turn("Bearer synthetic-" + team, "gpt-7-astra");
+        var received = new CopyOnWriteArrayList<Turn>();
+        var inspecting = new CountDownLatch(1);
+        var respond = new CountDownLatch(1);
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/", exchange -> {
             try (exchange) {
                 boolean catalog = exchange.getRequestURI().getPath().equals("/v1/models");
-                if (!catalog) received.add(exchange.getRequestHeaders().getFirst("Authorization"));
+                String token = exchange.getRequestHeaders().getFirst("Authorization");
+                boolean personalCatalog = first.authorization().equals(token);
+                if (catalog) {
+                    inspecting.countDown();
+                    try {
+                        if (!respond.await(15, TimeUnit.SECONDS)) throw new IOException("Catalog timed out");
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException(stopped);
+                    }
+                    exchange.getResponseHeaders().set("x-codex-primary-used-percent", personalCatalog ? "20" : "75");
+                    exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
+                } else {
+                    received.add(new Turn(token, JSON.readTree(exchange.getRequestBody()).path("model").asText()));
+                }
                 byte[] payload = (catalog ? """
-                        {"models":[{"slug":"gpt-6-astra","visibility":"list","display_name":"Test",
+                        {"models":[{"slug":"%s","visibility":"list","display_name":"Test",
                          "supported_reasoning_levels":["xhigh"]}]}
-                        """ : """
+                        """.formatted(personalCatalog ? first.model() : second.model()) : """
                         data: {"type":"response.completed","response":{"status":"completed","output":[
                         data: {"type":"message","role":"assistant","status":"completed","content":[
                         data: {"type":"output_text","text":"合成回答"}]}]}}
@@ -203,67 +299,111 @@ final class StudioAccountActionsTest {
             }
         });
         server.start();
-        var profile = root.resolve("profile");
         try {
             var advisor = SyntheticAdvisor.open(root, profile, server.getAddress().getPort());
             try (var s = new ResearchSession(root, profile, false, advisor)) {
-                var personal = advisor.addAccount("个人");
-                var team = advisor.addAccount("实验室");
-                advisor.login(personal);
-                advisor.selectAccount(personal);
                 click(s, point(s, "more"));
                 click(s, point(s, "accounts"));
+                click(s, point(s, "account_login_0"));
+                click(s, point(s, "account_login_default"));
+                List<Profile> beforeMeter;
+                try {
+                    await(s, () -> !s.accounts.login.active() && inspecting.getCount() == 0);
+                    assertTrue(s.progress.isEmpty());
+                    assertFalse(s.state().path("busy").asBoolean());
+                    assertTrue(advisor.listModels().isEmpty());
+                    beforeMeter = advisor.profiles();
+                    assertTrue(beforeMeter.getFirst().windows().isEmpty());
+                } finally {
+                    respond.countDown();
+                }
+                awaitModel(s, personal, first.model());
+                assertTrue(advisor.profiles().getFirst().usageHint().contains("80%"));
+                assertTrue(StudioAccountActions.sameRows(advisor.profiles(), beforeMeter));
                 click(s, point(s, "account_login_1"));
                 assertTrue(s.progress.isEmpty());
                 assertFalse(advisor.profiles().get(1).identity().isPresent());
                 click(s, point(s, "account_login_default"));
-                waitForAccount(s);
+                await(s, () -> !s.accounts.login.active() && s.progress.isEmpty());
                 assertFalse(advisor.remembered(team));
-                assertTrue(s.message.contains("仅本次登录") && s.message.contains("选用账号"));
-                click(s, point(s, "account_drag_1"));
-                release(s, point(s, "account_drag_0"));
-                assertEquals(team, advisor.profiles().getFirst().id());
+                assertTrue(s.message.contains("仅本次登录") && s.message.contains("优先级"), () -> s.message);
+                assertTrue(advisor.profiles().stream().allMatch(Profile::availableForNewTask));
+                assertTrue(s.state().path("controls").valueStream()
+                        .noneMatch(c -> c.path("id").asText().startsWith("account_select_")));
+                await(s, () -> advisor.profiles().stream().allMatch(p -> p.windows().isPresent()));
+                assertTrue(advisor.profiles().getFirst().usageHint().contains("80%"));
+                assertTrue(advisor.profiles().getLast().usageHint().contains("25%"));
                 assertEquals(personal, advisor.selectedAccount().orElseThrow());
-                assertTrue(s.message.contains("新对话仍用第 2 位"));
                 assertEquals("合成回答", advisor.chat("第一次", ignored -> {}));
-                assertEquals(List.of("Bearer synthetic-" + personal), received);
+                assertEquals(List.of(first), received);
 
-                click(s, point(s, "account_select_0"));
-                waitForAccount(s);
-                assertEquals(team, advisor.selectedAccount().orElseThrow());
-                assertTrue(StudioAccounts.priorityHint(advisor.profiles()).contains("第 1 位已选中"));
+                click(s, point(s, "account_drag_1"));
+                var top = point(s, "account_drag_0");
+                s.hover(top.get("x").asInt(), top.get("y").asInt());
+                release(s, top);
+                await(s, () -> !s.accounts.saving());
+                assertEquals(team, advisor.profiles().getFirst().id());
+                awaitModel(s, team, second.model());
+                assertEquals(1, StudioAccounts.chatPosition(advisor.profiles()));
                 assertEquals("合成回答", advisor.chat("第二次", ignored -> {}));
-                assertEquals(List.of("Bearer synthetic-" + personal, "Bearer synthetic-" + team), received);
+                assertEquals(List.of(first, second), received);
+
+                var toggle = point(s, "account_toggle_0");
+                assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", toggle));
+                assertTrue(advisor.profiles().getFirst().enabled());
+                click(s, toggle);
+                await(s, () -> !s.accounts.saving());
+                assertFalse(advisor.profiles().getFirst().enabled());
+                assertTrue(advisor.profiles().getFirst().identity().isPresent());
+                awaitModel(s, personal, first.model());
+                assertEquals(2, StudioAccounts.chatPosition(advisor.profiles()));
+                assertEquals("合成回答", advisor.chat("第三次", ignored -> {}));
+                assertEquals(List.of(first, second, first), received);
             }
             var restarted = SyntheticAccounts.open(profile).profiles();
-            assertEquals("实验室", restarted.getFirst().alias());
+            assertEquals(List.of(team, personal), restarted.stream().map(Profile::id).toList());
+            assertFalse(restarted.getFirst().enabled());
+            assertTrue(restarted.getLast().enabled());
             assertEquals(0, StudioAccounts.chatPosition(restarted));
             assertTrue(restarted.stream().allMatch(row -> StudioAccounts.state(row).contains("重新登录")));
-            assertTrue(restarted.stream().allMatch(row -> StudioAccounts.loginNote(row, false).contains("当前未登录")));
+            assertTrue(restarted.stream().allMatch(row -> row.identity().isEmpty()
+                    && StudioAccounts.loginNote(row, false).contains("上次验证仅供参考")));
+            var restored = SyntheticAccounts.restore(profile, id -> SyntheticAccounts.Refresh.OK);
+            assertEquals(personal, restored.preferredForNewTask().orElseThrow());
         } finally {
             server.stop(0);
         }
     }
 
-    private static void waitForAccount(ResearchSession s) throws InterruptedException {
-        while (!s.progress.isEmpty()) {
-            Thread.sleep(10);
-            s.tick();
-        }
+    private static void awaitModel(ResearchSession s, UUID owner, String model) throws InterruptedException {
+        await(s, () -> s.advisor.selectedAccount().filter(owner::equals).isPresent()
+                && s.advisor.listModels().stream().anyMatch(m -> model.equals(m.slug())));
     }
 
-    @Test void visibleDragMovesOnceAndCannotBeInitiatedThroughAutomation() throws IOException {
+    private static void await(ResearchSession s, BooleanSupplier ready) throws InterruptedException {
+        long stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        do {
+            s.tick();
+            if (ready.getAsBoolean()) return;
+            Thread.sleep(10);
+        } while (System.nanoTime() < stop);
+        fail("Account state did not settle. " + s.progress + " " + s.message);
+    }
+
+    @Test void visibleDragMovesOnceAndCannotBeInitiatedThroughAutomation() throws Exception {
         try (var s = open()) {
             accountsPage(s);
             var handle = point(s, "account_drag_1");
             var top = point(s, "account_drag_0");
             assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", handle));
             release(s, top);
+            assertFalse(s.accounts.saving());
             assertEquals("A0", aliases(s).getFirst());
             click(s, handle);
             s.hover(top.get("x").asInt(), top.get("y").asInt());
             release(s, top);
             release(s, handle);
+            await(s, () -> !s.accounts.saving());
             assertEquals(List.of("A1", "A0", "A2", "A3", "A4"), aliases(s));
             assertTrue(s.advisor.selectedAccount().isEmpty());
         }
@@ -280,11 +420,13 @@ final class StudioAccountActionsTest {
             s.execute("press", JSON.createObjectNode().put("id", "more"));
             s.execute("press", JSON.createObjectNode().put("id", "accounts"));
             release(s, top);
+            assertFalse(s.accounts.saving());
             assertEquals("A0", aliases(s).getFirst());
             click(s, point(s, "account_drag_1"));
             click(s, point(s, "account_next"));
             click(s, point(s, "account_previous"));
             release(s, top);
+            assertFalse(s.accounts.saving());
             assertEquals("A0", aliases(s).getFirst());
         }
     }
@@ -297,6 +439,7 @@ final class StudioAccountActionsTest {
             // The OS may swallow the first button-up while the window is unfocused.
             click(s, JSON.createObjectNode().put("x", 1200).put("y", 650));
             release(s, top);
+            assertFalse(s.accounts.saving());
             assertEquals("A0", aliases(s).getFirst());
         }
     }
@@ -307,32 +450,31 @@ final class StudioAccountActionsTest {
             var top = point(s, "account_drag_0");
             click(s, point(s, "account_drag_1"));
             s.async("检查中", () -> () -> { });
-            long stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (!s.progress.isEmpty() && System.nanoTime() < stop) {
-                Thread.sleep(5);
-                s.tick();
-            }
-            assertTrue(s.progress.isEmpty());
+            await(s, () -> s.progress.isEmpty());
             release(s, top);
+            assertFalse(s.accounts.saving());
             assertEquals("A0", aliases(s).getFirst());
         }
     }
 
-    @Test void nativePageChangesKeepAbsoluteDropIndicesAndPersistTheSameRegistrations() throws IOException {
+    @Test void nativePageChangesKeepAbsoluteDropIndicesAndPersistTheSameRegistrations() throws Exception {
         List<Profile> expected;
         try (var s = open()) {
             accountsPage(s);
             s.advisor.addAccount("A5");
             click(s, point(s, "account_down_3"));
+            await(s, () -> !s.accounts.saving());
             assertEquals(1, s.accounts.page());
             click(s, point(s, "account_drag_5"));
             release(s, point(s, "account_drag_4"));
+            await(s, () -> !s.accounts.saving());
             assertEquals(List.of("A0", "A1", "A2", "A4", "A5", "A3"), aliases(s));
             click(s, point(s, "account_previous"));
             click(s, point(s, "account_next"));
             var target = point(s, "account_drag_5");
             click(s, point(s, "account_drag_4"));
             release(s, target);
+            await(s, () -> !s.accounts.saving());
             expected = s.advisor.profiles();
             assertEquals(List.of("A0", "A1", "A2", "A4", "A3", "A5"), aliases(s));
         }
@@ -350,6 +492,7 @@ final class StudioAccountActionsTest {
             click(s, point(s, "account_drag_1"));
             s.accounts.saveAlias(s, owner, "更新后");
             release(s, top);
+            assertFalse(s.accounts.saving());
             assertEquals(List.of("A0", "更新后", "A2", "A3", "A4"), aliases(s));
             assertEquals(owner, s.advisor.profiles().get(1).id());
         }
@@ -371,6 +514,7 @@ final class StudioAccountActionsTest {
                 release(s, point(s, "account_drag_0"));
             }
             assertTrue(s.state().path("busy").asBoolean());
+            assertFalse(s.accounts.saving());
             assertEquals("本机核对中", s.progress);
             assertEquals(first, s.advisor.profiles());
             assertTrue(s.advisor.selectedAccount().isEmpty());

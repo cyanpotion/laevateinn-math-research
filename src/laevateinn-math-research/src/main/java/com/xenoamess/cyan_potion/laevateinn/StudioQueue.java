@@ -215,7 +215,7 @@ final class StudioQueue implements AutoCloseable {
             return;
         }
         if (!room.advisor.planEnabled()) {
-            room.message = "请在研究设置中登录并选用已授权的 ChatGPT 账号。未开题。";
+            room.message = "请在账号管理中启用已授权的 ChatGPT 账号。未开题。";
             return;
         }
         var before = snapshot;

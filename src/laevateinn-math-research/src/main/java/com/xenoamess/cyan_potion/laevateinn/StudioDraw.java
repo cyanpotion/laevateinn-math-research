@@ -27,8 +27,8 @@ final class StudioDraw {
         if (advisor.refreshUsagePause()) throw new IOException(advisor.usageHint());
         var models = room.models.snapshot(room, "", 0);
         var choice = models.choice(0);
-        Profile selected = advisor.profiles().stream().filter(Profile::selected).findFirst()
-                .orElseThrow(() -> new IOException("请先选择已授权的账号。"));
+        Profile selected = advisor.profiles().stream().filter(Profile::selected).filter(Profile::availableForNewTask).findFirst()
+                .orElseThrow(() -> new IOException("请先在账号管理中启用已授权的账号。"));
         var identity = selected.identity().filter(account -> account.planEnabled() && !selected.usageLimited())
                 .orElseThrow(() -> new IOException("请先核对账号授权和用量。"));
         var owner = selected.id();
