@@ -133,6 +133,11 @@ final class TopicReview {
         String confidence = choice(item, "confidence", Set.of("高", "中", "低"));
         String decision = choice(item, "decision", Set.of("优先审议", "条件预研", "未入选"));
         String freeze = optional(item, "freeze");
+        // Preserve the reported conflict through scoring even if the response omits a separate veto.
+        if (overlap.equals("duplicate") && (freeze.isBlank() || freeze.equals("—"))
+                && (hasSource(source) || hasSource(evidence))) {
+            freeze = "本轮标记与前作重复，待复核";
+        }
         JsonNode points = item.path("points");
         if (!points.isArray() || points.size() != DIMENSIONS.size()) {
             throw new IllegalArgumentException("缺少八维原分");
