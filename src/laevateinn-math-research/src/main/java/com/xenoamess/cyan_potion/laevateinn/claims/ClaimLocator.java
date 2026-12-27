@@ -11,10 +11,11 @@ final class ClaimLocator {
 
     private static final String KIND = "(?i:theorem|lemma|proposition|corollary|claim|fact|counterexample|"
             + "construction|observation|identity|(?:(?:computer[- ]assisted|computational)\\h+)?result)";
+    private static final String NAME = "\\{([a-zA-Z][a-zA-Z0-9_-]{0,63}\\*?)}";
     private static final Pattern DECLARE = Pattern.compile(
-            "\\\\newtheorem\\*?\\h*\\{([a-zA-Z][a-zA-Z0-9_-]{0,63})}\\h*(?:\\[[^]]{1,64}]\\h*)?"
+            "\\\\newtheorem\\*?\\h*" + NAME + "\\h*(?:\\[[^]]{1,64}]\\h*)?"
             + "\\{\\h*(?i:main\\h+)?" + KIND + "\\h*}");
-    private static final Pattern ENVIRONMENT = Pattern.compile("\\\\begin\\h*\\{([a-zA-Z][a-zA-Z0-9_-]{0,63}\\*?)}");
+    private static final Pattern ENVIRONMENT = Pattern.compile("\\\\begin\\h*" + NAME);
     private static final Pattern BUILT_IN = Pattern.compile("(?:" + KIND + "|thm|lem|prop|cor|mainthm)\\*?");
     private static final String LABEL = "[*_]{0,3}(?i:main\\h++)?" + KIND;
     private static final Pattern MARKUP = Pattern.compile(
@@ -37,6 +38,8 @@ final class ClaimLocator {
         var declared = new HashSet<String>();
         String fence = null;
         String end = null;
+        String pending = null;
+        int firstLine = 0;
         for (int number = 1; lines.hasNext(); number++) {
             String line = lines.next().strip();
             if (end != null) {
@@ -47,6 +50,16 @@ final class ClaimLocator {
             if (fence != null) {
                 if (line.startsWith(fence) && marker.matches()) fence = null;
                 continue;
+            }
+            if (line.startsWith("%")) continue;
+            // TeX arguments may start on later lines. Keep the command's original source position.
+            int anchor = number;
+            if (pending != null) {
+                if (line.startsWith("{") || line.startsWith("[")) {
+                    line = pending + " " + line;
+                    anchor = firstLine;
+                }
+                pending = null;
             }
             if (marker.lookingAt()) {
                 fence = marker.group();
@@ -63,10 +76,19 @@ final class ClaimLocator {
                 continue;
             }
             // Use explicit theorem captions in document order only, never arbitrary environment names.
-            var declaration = DECLARE.matcher(line);
-            if (declaration.lookingAt()) {
-                declared.add(declaration.group(1));
-                continue;
+            if (line.startsWith("\\newtheorem") || line.startsWith("\\begin")) {
+                int comment = line.indexOf('%');
+                String command = comment < 0 ? line : line.substring(0, comment).stripTrailing();
+                var declaration = DECLARE.matcher(command);
+                if (declaration.lookingAt()) {
+                    declared.add(declaration.group(1));
+                    continue;
+                }
+                if (command.equals("\\begin") || declaration.hitEnd()) {
+                    pending = command;
+                    firstLine = anchor;
+                    continue;
+                }
             }
             var opening = ENVIRONMENT.matcher(line);
             boolean result = opening.lookingAt() && (declared.contains(opening.group(1))
@@ -77,7 +99,7 @@ final class ClaimLocator {
                 }
                 // An editor hint must not introduce extra form fields or invisible line breaks.
                 String heading = CONTROL.matcher(line).replaceAll(" ").replace('｜', '|');
-                results.add(new Candidate(number, heading));
+                results.add(new Candidate(anchor, heading));
             }
         }
         return List.copyOf(results);

@@ -13,6 +13,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -71,9 +72,38 @@ class ClaimMappingTest {
 
     @Test void distinguishesMissingAndDifferentMappingsWithoutRevealingNames() {
         String report = ClaimMapping.report(notebook, "A", 1, GAME,
-                List.of(entry("C2", "Private.A"), entry("C3", "")));
+                List.of(new ClaimForm.Entry("C2", List.of(2, 9), "Private claim", "无", List.of(), "", "Private.A"),
+                        new ClaimForm.Entry("PrivateId", 5, "Private note", "无", List.of(), "private path", "")));
         assertTrue(report.contains("声明名缺失或不同 1 项，仅本页有 1 项，仅登记表有 1 项"), report);
+        assertTrue(report.contains("Lean 声明名缺失或不同 · 正文第 2、9 行"), report);
+        assertTrue(report.contains("仅本页有 · 正文第 5 行"), report);
         assertFalse(report.contains("Private"));
+        assertFalse(report.contains("private"));
+    }
+
+    @Test void capsUnmatchedRowsEvenIfNoIdIsShared() {
+        var local = IntStream.rangeClosed(11, 19)
+                .mapToObj(n -> new ClaimForm.Entry("Local" + n, n, "Private claim", "无", List.of(), "", ""))
+                .toList();
+        String report = ClaimMapping.report(notebook, "A", 1, GAME, local);
+        assertTrue(report.contains("仅本页有 9 项，仅登记表有 2 项"), report);
+        assertTrue(report.contains("仅本页有 · 正文第 11、12、13、14、15、16、17、18… 行"), report);
+        assertFalse(report.contains("19"));
+        assertFalse(report.contains("Local"));
+        assertFalse(report.contains("文字相同"));
+    }
+
+    @Test void distinguishesBlankTargetsFromAnEmptyValidatedRegister() throws Exception {
+        String digest = JSON.readValue(Files.readAllBytes(registered), KnowledgeIndex.Manuscript.class).sourceSha256();
+        Files.write(registered, JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript("A", 1, digest,
+                List.of(claim("C1", "")))));
+        var local = List.of(entry("C1", ""));
+        String report = ClaimMapping.report(notebook, "A", 1, GAME, local);
+        assertTrue(report.contains("Lean 声明名缺失或不同 · 正文第 1 行"), report);
+        Files.write(registered, JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript("A", 1, digest, List.of())));
+        String empty = ClaimMapping.report(notebook, "A", 1, GAME, local);
+        assertTrue(empty.contains("本版登记清单为空"), empty);
+        assertTrue(empty.contains("仅本页有 · 正文第 1 行"), empty);
     }
 
     @Test void absentManifestCanBeReportedEvenBeforeThePublicRulesAreInstalled() throws Exception {

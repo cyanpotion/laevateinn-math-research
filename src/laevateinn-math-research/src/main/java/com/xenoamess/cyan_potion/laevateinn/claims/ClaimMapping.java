@@ -42,27 +42,34 @@ final class ClaimMapping {
                 var claim = hit.entry().claim();
                 targets.put(claim.id(), claim);
             }
-            if (targets.isEmpty()) return "本版登记清单为空，暂无可比对的 Lean 声明。";
-            int matched = 0, missing = 0, mismatch = 0;
+            if (targets.isEmpty()) return "本版登记清单为空，暂无可比对的 Lean 声明。"
+                    + positions("仅本页有", entries.stream().map(ClaimForm.Entry::displayLines).toList());
+            int matched = 0;
+            var missing = new ArrayList<String>();
+            var mismatch = new ArrayList<String>();
             var statements = new ArrayList<String>();
             var premises = new ArrayList<String>();
             for (var entry : entries) {
                 var claim = targets.remove(entry.id());
                 if (claim == null) {
-                    missing++;
+                    missing.add(entry.displayLines());
                     continue;
                 }
-                if (claim.target().isBlank() || !claim.target().equals(entry.lean())) mismatch++;
-                else matched++;
+                if (claim.target().isBlank() || !claim.target().equals(entry.lean())) {
+                    mismatch.add(entry.displayLines());
+                } else {
+                    matched++;
+                }
                 if (!claim.statement().equals(entry.statement())) statements.add(entry.displayLines());
                 String expected = claim.premises().isEmpty() ? "无" : String.join("；", claim.premises());
                 if (!expected.equals(entry.premises())) premises.add(entry.displayLines());
             }
-            String names = missing == 0 && mismatch == 0 && targets.isEmpty()
+            String names = missing.isEmpty() && mismatch.isEmpty() && targets.isEmpty()
                     ? "同版登记的 " + matched + " 项编号和 Lean 声明名均与本页一致，仍需核对命题并重放证明。"
-                    : "同版编号及 Lean 声明名一致 " + matched + " 项，声明名缺失或不同 " + mismatch
-                    + " 项，仅本页有 " + missing + " 项，仅登记表有 " + targets.size() + " 项。";
-            if (matched + mismatch == 0) return names;
+                    : "同版编号及 Lean 声明名一致 " + matched + " 项，声明名缺失或不同 " + mismatch.size()
+                    + " 项，仅本页有 " + missing.size() + " 项，仅登记表有 " + targets.size() + " 项。";
+            names += positions("Lean 声明名缺失或不同", mismatch) + positions("仅本页有", missing);
+            if (matched == 0 && mismatch.isEmpty()) return names;
             return names + differences("结论", statements) + differences("前提", premises)
                     + "\n只按登记原文逐字对照，仍须核对定义、量词和边界。";
         } catch (IOException | IllegalArgumentException unavailable) {
@@ -72,7 +79,12 @@ final class ClaimMapping {
 
     private static String differences(String field, List<String> rows) {
         if (rows.isEmpty()) return "\n同编号的" + field + "文字相同。";
-        return "\n同编号的" + field + "文字不同或待补 " + rows.size() + " 项 · 正文第 "
+        return positions("同编号的" + field + "文字不同或待补 " + rows.size() + " 项", rows);
+    }
+
+    private static String positions(String label, List<String> rows) {
+        if (rows.isEmpty()) return "";
+        return "\n" + label + " · 正文第 "
                 + String.join("、", rows.subList(0, Math.min(rows.size(), 8)))
                 + (rows.size() > 8 ? "…" : "") + " 行。";
     }
