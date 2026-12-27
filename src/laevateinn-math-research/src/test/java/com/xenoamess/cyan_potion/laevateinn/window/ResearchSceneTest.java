@@ -328,6 +328,20 @@ final class ResearchSceneTest {
         assertTrue(ResearchScene.acceptsInput(false, true, 5, 5));
     }
 
+    @Test void textPollsBetweenUploadsStayWithTheDisplayedEditor() {
+        for (int scope : new int[]{-100000001, -1, 7}) {
+            assertTrue(ResearchScene.acceptsEditorInput(false, true, 41, 42, scope, scope));
+            assertTrue(ResearchScene.acceptsEditorInput(false, true, 41, 120, scope, scope));
+            assertFalse(ResearchScene.acceptsEditorInput(false, true, 41, 42, scope, scope + 1));
+            assertFalse(ResearchScene.acceptsEditorInput(false, true, 41, 42, 0, scope));
+            assertFalse(ResearchScene.acceptsEditorInput(false, true, Long.MIN_VALUE, 42, scope, scope));
+            assertFalse(ResearchScene.acceptsEditorInput(false, false, 41, 42, scope, scope));
+            assertFalse(ResearchScene.acceptsEditorInput(true, true, 41, 42, scope, scope));
+        }
+        assertFalse(ResearchScene.acceptsEditorInput(false, true, 41, 42, 0, 0));
+        assertTrue(ResearchScene.acceptsEditorInput(false, true, 42, 42, 0, 0));
+    }
+
     @Test void anotherWindowOrAPendingExitWarningInterruptsActiveRoomEffects() {
         assertTrue(ResearchScene.roomFocused(false, GLFW_TRUE));
         assertFalse(ResearchScene.roomFocused(false, GLFW_FALSE));

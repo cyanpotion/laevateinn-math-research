@@ -47,6 +47,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     private final Picture picture = new Picture();
     private final IntBuffer pixels = BufferUtils.createIntBuffer(WIDTH * HEIGHT);
     private long uploadedRevision = Long.MIN_VALUE;
+    private int uploadedTextScope;
 
     /**
      * Attaches the shared controller and publishes the optional automation endpoint.
@@ -324,10 +325,18 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         return acceptsInput(warning.showing(), getGameWindow().isFramebufferDrawable(), uploadedRevision, session.revision());
     }
 
+    static boolean acceptsEditorInput(boolean warning, boolean drawable, long displayed, long current,
+                                      int displayedScope, int currentScope) {
+        // Edits can arrive across several polls between texture uploads. Only the same
+        // visible editor can accept them. History, clicks and room controls require a fresh frame.
+        return !warning && drawable && displayed != Long.MIN_VALUE
+                && (displayed == current || displayedScope != 0 && displayedScope == currentScope);
+    }
+
     private void textInput(Runnable edit) {
-        if (!acceptsInput()) return;
-        // One poll can commit multiple text and editing events. A prior edit advances the
-        // revision but the remaining events may still belong to the same input field.
+        if (!acceptsEditorInput(warning.showing(), getGameWindow().isFramebufferDrawable(),
+                uploadedRevision, session.revision(), uploadedTextScope, session.textScope())) return;
+        // LocalInput.queue also rechecks the field identity when draining the queue.
         inputs.add(() -> {
             if (warning.showing() || !getGameWindow().isFramebufferDrawable()) return;
             edit.run();
@@ -412,6 +421,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                 GamePerformanceProbe.endWork(GamePerformanceProbe.Work.TEXTURE_UPLOAD, started);
             }
             uploadedRevision = session.revision();
+            uploadedTextScope = session.textOpen() ? session.textScope() : 0;
         }
         picture.draw(getGameWindow());
         return true;
