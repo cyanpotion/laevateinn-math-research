@@ -51,9 +51,13 @@ class InstallSmokeTest {
         String digest = pins.getProperty("windows-x64");
         assertTrue(digest.matches("[0-9a-f]{64}"));
         String desktop = Files.readString(Path.of("docs/desktop.md")).replace('\\', '/');
-        assertTrue(desktop.contains("runtime/codex/" + VERSION));
-        assertTrue(desktop.contains(INSTALLER));
-        assertTrue(desktop.contains("--archive"));
+        String section = "检查与补装 Codex";
+        assertTrue(desktop.contains("](getting-started.md#检查与补装-codex)"));
+        String guide = Files.readString(Path.of("docs/getting-started.md")).replace('\\', '/');
+        assertTrue(guide.contains("# " + section));
+        assertTrue(guide.contains("runtime/codex/" + VERSION));
+        assertTrue(guide.contains(INSTALLER));
+        assertTrue(guide.contains("--archive"));
         String installer = Files.readString(Path.of(INSTALLER));
         assertTrue(installer.contains(digest));
         String runtime = Files.readString(Path.of("docs/agent-runtime.md"));
