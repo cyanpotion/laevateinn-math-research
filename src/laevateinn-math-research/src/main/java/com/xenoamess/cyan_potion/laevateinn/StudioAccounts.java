@@ -78,16 +78,17 @@ final class StudioAccounts {
         }
 
         boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
-        c.text(paused ? "已收到用量限制，相关账号已暂停。上限可能只针对本应用。"
-                : "Codex 读数仅供参考。请在「管理用量」核对 ChatGPT 方案用量。", 81, 633, 16, INK);
-        c.text(paused ? "先查「管理用量」，确认可用后选原账号点「核对后恢复」。"
-                : "到限后暂停此账号，请在「管理用量」核对后手动恢复。", 81, 655, 15, MUTED);
+        c.text(paused ? "账号已因用量限制暂停。请在「管理用量」核对方案和本游戏的额度。"
+                : "在「管理用量」查看 ChatGPT 方案和本游戏的额度。Codex 读数仅供参考。",
+                81, 634, 17, INK);
+        c.text(paused ? "确认可用后，选原账号点「核对后恢复」。"
+                : "到限后账号会暂停，手动恢复不会重发请求。", 81, 658, 16, MUTED);
         String signIn = "重启后需用浏览器重新登录。";
-        c.text(ambiguous ? "同名或隐藏请先「改名」。" + signIn : signIn + "恢复账号不会重发请求。",
-                81, 677, 15, ambiguous ? ALERT : MUTED);
+        c.text(ambiguous ? "别名相同或隐藏，请先改名。" + signIn : signIn + (paused ? "恢复后不会重发请求。" : ""),
+                81, 681, 16, ambiguous ? ALERT : MUTED);
         if (count > 0) {
-            c.text("已开题请到「研究记录 → 自动研究」逐篇授权。「研究队列」中已绑定的题卡用原账号点「批量授权」。",
-                    81, 701, 15, INK);
+            c.text("已开题请在「研究记录 → 自动研究」逐篇授权。已绑定的题卡请用原账号在队列中「批量授权」。",
+                    81, 705, 16, INK);
         }
         if (pages > 1) {
             if (page > 0) c.button("account_previous", "上一页", 547, 638, 92, 40, false, true);
@@ -138,7 +139,7 @@ final class StudioAccounts {
             if (!profile.selected()) continue;
             String page = accounts.size() > PAGE_SIZE ? " · 第 " + (i / PAGE_SIZE + 1) + " 页" : "";
             String status = profile.usageLimited() ? "暂停 · " : "";
-            c.lines(status + "选中第 " + (i + 1) + " 位" + page, 301, 139, 211, 15, 1,
+            c.lines(status + "选中第 " + (i + 1) + " 位" + page, 301, 138, 211, 16, 1,
                     profile.usageLimited() ? ALERT : MUTED);
             String label = display(names.get(i));
             c.text(label, 301, 164, 18, INK);
@@ -192,6 +193,17 @@ final class StudioAccounts {
                 .orElse(profile.identity().isPresent() ? "未记录验证时间" : "尚未验证");
     }
 
+    static String usageReport(Profile profile, Instant now) {
+        var details = profile.windows().map(meter -> meter.details(now)).orElseGet(List::of);
+        return "ChatGPT 方案与本游戏的额度\n"
+                + "点右上角「管理用量」，在浏览器中核对方案用量和应用上限。\n"
+                + (profile.usageLimited() ? "此账号已暂停。确认额度可用后，请到账号管理手动恢复。\n" : "")
+                + "\nCodex 窗口参考    ·    本机时间\n"
+                + (details.isEmpty() ? "当前没有有效的窗口读数。" : String.join("\n\n", details))
+                + "\n\n刷新模型、聊天或研究时，服务可能随回复附上窗口读数。"
+                + "\n账号列表和研究状态最多显示 5 分钟，窗口重置时提前失效。";
+    }
+
     private static void entry(StudioCanvas c, Profile profile, int index, int y, int count, String alias,
                               boolean duplicate, Instant now) {
         Graphics2D g = c.g;
@@ -214,8 +226,11 @@ final class StudioAccounts {
         c.text(display(alias), 147, y + 27, 20, INK);
         if (duplicate) c.text(active ? "选中·同名" : "同名", 312, y + 26, 15, ALERT);
         else if (active) c.text("已选中", 319, y + 26, 15, INK);
-        c.lines(state(profile, now), 147, y + 52, 236, 15, 1, limited ? ALERT : INK);
-        c.text(timestamp(profile), 147, y + 75, 14, MUTED);
+        String usage = state(profile, now);
+        int size = 17;
+        while (size > 14 && c.width(usage, size) > 230) size--;
+        c.lines(usage, 147, y + 53, 236, size, 1, limited ? ALERT : INK);
+        c.text(timestamp(profile), 147, y + 77, 16, MUTED);
 
         int top = y + 26;
         if (!signedIn) {

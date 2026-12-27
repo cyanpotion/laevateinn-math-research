@@ -97,6 +97,10 @@ final class StudioResources {
 
     static String subscription(Profile selected, Instant now) {
         if (selected.usageLimited()) return PAUSED;
+        if (selected.availableForNewTask()) {
+            var reading = selected.windows().flatMap(w -> w.summary(now));
+            if (reading.isPresent()) return reading.get() + "    ·    仅供参考";
+        }
         return "ChatGPT  ·  " + StudioAccounts.state(selected, now);
     }
 
@@ -123,7 +127,7 @@ final class StudioResources {
         c.title("研究状态", 80, 160, 36, INK);
         c.text("本机采样    " + TIME.format(LocalTime.now()), 273, 155, 18, MUTED);
         if (s.progress.isEmpty()) c.button("schedule", "研究调度", 514, 122, 147, 46, false, true);
-        c.button("resource_refresh", "刷新", 682, 122, 147, 46, true, false);
+        c.button("resource_refresh", "刷新本机读数", 682, 122, 147, 46, true, false);
 
         c.g.setColor(new Color(0xeee3cb));
         c.g.fillRoundRect(80, 193, 749, 90, 16, 16);
@@ -142,7 +146,7 @@ final class StudioResources {
         String usage = selected.map(p -> subscription(p, Instant.now()))
                 .orElseGet(() -> subscription(ai.signedIn(), ai.planEnabled(), ai.usageLimited()));
         c.title("研究室任务", 81, 367, 24, INK);
-        c.lines(usage, 224, 365, 477, 17, 1, selected.filter(Profile::usageLimited).isPresent() ? GOLD : MUTED);
+        c.lines(usage, 224, 365, 477, 18, 1, selected.filter(Profile::usageLimited).isPresent() ? GOLD : MUTED);
         if (selected.isPresent()) c.button("account_limits", "用量详情", 706, 340, 123, 36, false, true);
         c.lines(runtime(s.codex.installed(), java.io.File.separatorChar == '\\'), 83, 397, 740, 17, 1, MUTED);
         row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());

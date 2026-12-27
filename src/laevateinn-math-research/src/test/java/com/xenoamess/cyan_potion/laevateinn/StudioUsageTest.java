@@ -2,17 +2,21 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession.Screen;
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetSocketAddress;
+import java.net.http.HttpHeaders;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -21,6 +25,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** A desktop click may inspect a passive sample. Neither navigation nor automation may request one. */
 class StudioUsageTest {
+    @Test void planAndPassiveReadingsFitOnePageEvenWithBothWindowsAndAPause() throws Exception {
+        var now = Instant.now();
+        var headers = HttpHeaders.of(Map.of(
+                "x-codex-primary-used-percent", List.of("0"),
+                "x-codex-primary-window-minutes", List.of("9999999"),
+                "x-codex-primary-reset-at", List.of(Long.toString(now.plusSeconds(3600).getEpochSecond())),
+                "x-codex-secondary-used-percent", List.of("88"),
+                "x-codex-secondary-window-minutes", List.of("10080")), (name, value) -> true);
+        var selected = StudioAccountsTest.metered(now, true);
+        var profile = new Profile(selected.id(), selected.alias(), selected.identity(), selected.lastVerifiedAt(),
+                true, true, selected.usageStoppedAt(), UsageWindows.fromHeaders(headers, now));
+        String report = StudioAccounts.usageReport(profile, now);
+        assertTrue(report.contains("已暂停") && report.contains("「管理用量」"));
+        assertTrue(report.contains("主窗口") && report.contains("副窗口") && report.contains("参考"));
+        assertTrue(report.lines().count() <= 16);
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            for (String line : report.lines().toList()) {
+                // StudioCanvas.reply reserves six pixels when wrapping a 752-pixel report.
+                assertTrue(canvas.width(line, 19) <= 746, line);
+            }
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
     @Test @Timeout(30)
     void nativeReportFollowsTheSelectedLoginAndReturnsToEitherOrigin(@TempDir Path home) throws Exception {
         var requests = new AtomicInteger();
@@ -58,6 +89,11 @@ class StudioUsageTest {
                 assertEquals(i, requests.get());
                 for (var origin : List.of(Screen.ACCOUNTS, Screen.RESOURCES)) {
                     press(room, "more", origin == Screen.ACCOUNTS ? "accounts" : "resources");
+                    if (origin == Screen.RESOURCES) {
+                        press(room, "resource_refresh");
+                        assertTrue(room.message.contains("本机"));
+                        assertEquals(i, requests.get());
+                    }
                     openLocally(room, origin);
                     if (i == 1) {
                         assertTrue(room.report.contains("Codex") && room.report.contains("5小时余约63%"));

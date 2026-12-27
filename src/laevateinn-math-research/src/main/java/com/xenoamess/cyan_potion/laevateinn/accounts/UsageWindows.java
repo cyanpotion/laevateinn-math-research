@@ -103,8 +103,8 @@ public final class UsageWindows {
 
     /** Reset times are local. Omit expired samples instead of estimating the new window. */
     public List<String> details(Instant now) {
-        return current(now).map(w -> "Codex " + w.name + " · " + w.label() + " · "
+        return current(now).map(w -> "Codex " + w.name + "    ·    " + w.label() + "    ·    "
                 + (w.reset == null ? "未提供重置时间" : STAMP.format(w.reset) + " 重置")
-                + " · " + source + " " + STAMP.format(observed)).toList();
+                + "\n    来源与接收时间    " + source + " " + STAMP.format(observed)).toList();
     }
 }

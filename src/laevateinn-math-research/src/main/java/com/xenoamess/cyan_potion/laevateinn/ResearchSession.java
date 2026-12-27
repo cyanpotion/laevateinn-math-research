@@ -537,7 +537,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case DIFF -> "这里对照两版归档稿源。";
             case MORE, GUIDE -> "研究室的工具都在这里。";
             case ACCOUNTS -> "优先级可拖拽调整。切换账号前先核对正在进行的工作。";
-            case RESOURCES -> "这里显示的是本机实际读数。";
+            case RESOURCES -> advisor.planEnabled()
+                    ? "刷新只会更新本机读数。查看方案额度，请点「管理用量」。"
+                    : "这里可以查看本机资源和研究进度。";
             case PROLOGUE, STORY, CHAT, CARD_SKINS -> "";
             case ROOM -> welcome();
             case DAILY -> "今天要不要从桌角的一封信开始？";
@@ -1274,15 +1276,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (id.equals("account_limits")) {
             var profile = advisor.profiles().stream().filter(p -> p.selected()).findFirst().orElseThrow();
-            var now = java.time.Instant.now();
-            var details = profile.windows().map(meter -> meter.details(now)).orElseGet(java.util.List::of);
-            reportFromHere((profile.usageLimited() ? "此账号已暂停。请核对实际额度后再手动恢复。\n\n" : "")
-                    + (details.isEmpty() ? "本次连接尚无有效的 Codex 窗口读数。"
-                            : String.join("\n", details) + "\n以上是打开页面时的读数，时间按本机时区显示。")
-                    + "\n\n窗口读数只反映对应时段的 Codex 用量。ChatGPT 方案和本游戏的可用额度请点「管理用量」查看。"
-                    + "\n\n刷新模型、对话或研究时，服务可能附带窗口读数。游戏在五分钟内或该窗口重置前显示，以较早者为准。");
+            reportFromHere(StudioAccounts.usageReport(profile, java.time.Instant.now()));
             reportTitle = "用量详情";
-            message = "打开详情不会额外发送请求。可在「管理用量」查看官方用量页。";
+            message = "这里保留打开时的读数。查看详情不会额外发送请求。";
             return;
         }
         if (id.startsWith("account_")) {
