@@ -440,11 +440,11 @@ public final class PaperStore {
         // editor reopen only the exact prior text. Reads never run Git or clear a marker.
         Path marker = inside(paper.directory, PENDING);
         if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
-            Manifest prior = readManifest(marker);
-            boolean sameText = prior.versions.isEmpty()
+            Manifest visible = metadata(paper.directory, id);
+            boolean sameText = visible.versions.isEmpty()
                     ? draft.isEmpty() && Files.notExists(source, LinkOption.NOFOLLOW_LINKS)
-                    : digest(draft.getBytes(StandardCharsets.UTF_8)).equals(prior.versions.getLast().sourceSha256);
-            if (!sameText || !prior.id.equals(id) || !prior.equals(readManifest(inside(paper.directory, METADATA)))) {
+                    : digest(draft.getBytes(StandardCharsets.UTF_8)).equals(visible.versions.getLast().sourceSha256);
+            if (!sameText || !visible.equals(readManifest(inside(paper.directory, METADATA)))) {
                 throw new IOException("稿件保存曾中断，请先核对工作稿与本地 Git 历史");
             }
         }
@@ -635,8 +635,9 @@ public final class PaperStore {
             }
             try {
                 // Do not pair a newer paper's workflow with an older archive after a concurrent save.
-                if (!manifest.equals(metadata(root)) || !Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS)
-                        || !Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS)) {
+                if (!manifest.equals(metadata(root))
+                        || !Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS) && !committedDraft(root)
+                        || !Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS) && !committedEvidence(root)) {
                     workflow = null;
                     incomplete = true;
                 }
@@ -710,6 +711,33 @@ public final class PaperStore {
         return readEvidence(open(id).directory, relativePath, maxBytes);
     }
 
+    /**
+     * Read a bounded evidence file only when its bytes match the current local master tree.
+     * Absence also needs confirmation on both sides. Unverifiable histories, including packed
+     * objects and unconfirmed saves, fail closed. No process runs and no index is updated.
+     */
+    public Optional<byte[]> readCommittedEvidence(String id, String relative, int limit) throws IOException {
+        if (limit < 0) throw new IOException("证据读取上限不能为负数");
+        Path root = open(id).directory();
+        Path file = evidence(root, relative);
+        requirePublished(root);
+        if (!Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS) && !committedEvidence(root)) {
+            throw new IOException("本篇证据保存尚未核对");
+        }
+        var commit = new PaperCommit(root, null);
+        commit.after(METADATA, null);
+        metadata(root, id);
+        byte[] bytes = null;
+        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+            commit.stillPublished(relative, null, null);
+        } else {
+            bytes = RecoveryFiles.read(file, Math.min(limit, 64 << 20));
+            commit.after(relative, digest(bytes));
+        }
+        commit.finish();
+        return Optional.ofNullable(bytes);
+    }
+
     private static Optional<byte[]> readEvidence(Path root, String relativePath, int maxBytes) throws IOException {
         Path file = evidence(root, relativePath);
         Path marker = inside(root, PENDING_EVIDENCE);
@@ -718,6 +746,8 @@ public final class PaperStore {
                 if (!Files.notExists(marker, LinkOption.NOFOLLOW_LINKS)) {
                     var prior = priorEvidence(marker);
                     if (file.equals(evidence(root, prior.relative))) {
+                        String saved = committedEvidenceDigest(root, prior);
+                        if (saved != null) return Optional.of(verified(RecoveryFiles.read(file, maxBytes), saved));
                         return prior.sha256.equals("-") ? Optional.empty()
                                 : Optional.of(verified(RecoveryFiles.read(inside(root, PRIOR_EVIDENCE), maxBytes), prior.sha256));
                     }
@@ -736,8 +766,66 @@ public final class PaperStore {
 
     private static PriorEvidence priorEvidence(Path marker) throws IOException {
         var prior = JSON.readValue(RecoveryFiles.read(marker, MAX_METADATA_SIZE), PriorEvidence.class);
-        if (prior == null || prior.sha256 == null) throw new IOException("待核对的证据记录缺失");
+        if (prior == null || prior.sha256 == null || !prior.sha256.matches("-|[0-9a-f]{64}")) {
+            throw new IOException("待核对的证据记录缺失");
+        }
         return prior;
+    }
+
+    /**
+     * Read-only inspection of a surviving reservation. True only when the desk's actual last
+     * commit and its parent account for both sides of the interrupted evidence update.
+     */
+    public static boolean committedEvidence(Path root) {
+        try {
+            return committedEvidenceDigest(root, priorEvidence(inside(root, PENDING_EVIDENCE))) != null;
+        } catch (IOException | RuntimeException uncertain) {
+            return false;
+        }
+    }
+
+    /** A surviving marker still describes the actual tip. Other results may simply be unverifiable. */
+    public static boolean previousCommitIntact(Path root) {
+        try {
+            Path draft = inside(root, PENDING);
+            Path marker = inside(root, PENDING_EVIDENCE);
+            boolean hasDraft = !Files.notExists(draft, LinkOption.NOFOLLOW_LINKS);
+            boolean hasEvidence = !Files.notExists(marker, LinkOption.NOFOLLOW_LINKS);
+            if (hasDraft == hasEvidence) return false;
+            var commit = new PaperCommit(root, null);
+            if (hasDraft) {
+                readManifest(draft);
+                commit.stillPublished(METADATA, draft, null);
+            } else {
+                PriorEvidence prior = priorEvidence(marker);
+                evidence(root, prior.relative);
+                commit.after(METADATA, null);
+                commit.stillPublished(prior.relative, prior.sha256.equals("-") ? null : inside(root, PRIOR_EVIDENCE),
+                        prior.sha256);
+            }
+            commit.finish();
+            return true;
+        } catch (IOException | RuntimeException uncertain) {
+            return false;
+        }
+    }
+
+    private static String committedEvidenceDigest(Path root, PriorEvidence prior) {
+        try {
+            if (!Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS)) return null;
+            evidence(root, prior.relative);
+            var commit = new PaperCommit(root, "Save research evidence");
+            String metadata = commit.after(METADATA, null);
+            commit.before(METADATA, inside(root, METADATA), metadata);
+            Path backup = prior.sha256.equals("-") ? null : inside(root, PRIOR_EVIDENCE);
+            commit.before(prior.relative, backup, prior.sha256);
+            String saved = commit.after(prior.relative, null);
+            commit.finish();
+            if (saved.equals(prior.sha256) || !prior.equals(priorEvidence(inside(root, PENDING_EVIDENCE)))) return null;
+            return saved;
+        } catch (IOException | RuntimeException uncertain) {
+            return null;
+        }
     }
 
     @FunctionalInterface
@@ -780,7 +868,9 @@ public final class PaperStore {
             }
             Path source = inside(root, TEX);
             Path preview = inside(root, PDF);
-            git.checkClean(List.of(METADATA, TEX, PDF));
+            var paths = new ArrayList<>(List.of(METADATA, TEX, PDF));
+            if (!prior.versions.isEmpty()) paths.add(prior.versions.getLast().folder());
+            git.checkClean(paths);
             if (prior.versions.isEmpty()) {
                 if (!Files.notExists(source, LinkOption.NOFOLLOW_LINKS)
                         || !Files.notExists(preview, LinkOption.NOFOLLOW_LINKS)) {
@@ -798,6 +888,9 @@ public final class PaperStore {
                     verifyFile(inside(root, latest.folder() + "/" + BUILD), latest.buildSha256);
                 }
             }
+            if (!prior.equals(readManifest(draft)) && !committedDraft(root)) {
+                throw new IOException("稿件提交记录已变化，保留中断标记以供核对");
+            }
             Files.delete(draft);
         } else if (!Files.notExists(evidenceMarker, LinkOption.NOFOLLOW_LINKS)) {
             var record = priorEvidence(evidenceMarker);
@@ -805,13 +898,16 @@ public final class PaperStore {
             git.checkClean(List.of(record.relative));
             boolean absent = record.sha256.equals("-");
             Path backup = inside(root, PRIOR_EVIDENCE);
-            if (absent) {
-                if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
-                    throw new IOException("有未核实的新证据，请先核对本地 Git 历史");
+            if (committedEvidenceDigest(root, record) == null) {
+                // A failed commit can be retried only from the intact prior working copy.
+                if (absent) {
+                    if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("有未核实的新证据，请先核对本地 Git 历史");
+                    }
+                } else {
+                    verifyFile(backup, record.sha256);
+                    verifyFile(file, record.sha256);
                 }
-            } else {
-                verifyFile(backup, record.sha256);
-                verifyFile(file, record.sha256);
             }
             Files.delete(evidenceMarker);
             if (!absent) Files.delete(backup);
@@ -827,7 +923,7 @@ public final class PaperStore {
     }
 
     private static void requirePublished(Path root) throws IOException {
-        if (!Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS)) {
+        if (!Files.notExists(inside(root, PENDING), LinkOption.NOFOLLOW_LINKS) && !committedDraft(root)) {
             throw new IOException("此论文正在写入或保存曾中断。请核对工作稿、版本清单和本地 Git 历史再处理 .local/save-pending.json");
         }
     }
@@ -856,7 +952,40 @@ public final class PaperStore {
                 || !current.versions.subList(0, count).equals(prior.versions)) {
             throw new IOException("待核对的保存记录与论文清单不符");
         }
-        return prior;
+        return committedDraft(root, prior, current) ? current : prior;
+    }
+
+    /** Check a surviving draft reservation without running Git, editing files or clearing the marker. */
+    public static boolean committedDraft(Path root) {
+        try {
+            return committedDraft(root, readManifest(inside(root, PENDING)), readManifest(inside(root, METADATA)));
+        } catch (IOException | RuntimeException uncertain) {
+            return false;
+        }
+    }
+
+    private static boolean committedDraft(Path root, Manifest prior, Manifest current) {
+        int count = prior.versions.size();
+        if (current.versions.size() != count + 1 || !current.id.equals(prior.id) || !current.title.equals(prior.title)
+                || !current.versions.subList(0, count).equals(prior.versions)) return false;
+        try {
+            if (!Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS)) return false;
+            var edition = current.versions.getLast();
+            var commit = new PaperCommit(root, "Archive draft " + edition.number);
+            commit.before(METADATA, inside(root, PENDING), null);
+            commit.after(METADATA, null);
+            commit.after(TEX, edition.sourceSha256);
+            commit.after(edition.folder() + "/main.tex", edition.sourceSha256);
+            if (edition.pdfSha256 != null) {
+                commit.after(PDF, edition.pdfSha256);
+                commit.after(edition.folder() + "/main.pdf", edition.pdfSha256);
+            }
+            if (edition.buildSha256 != null) commit.after(edition.folder() + "/" + BUILD, edition.buildSha256);
+            commit.finish();
+            return prior.equals(readManifest(inside(root, PENDING))) && current.equals(readManifest(inside(root, METADATA)));
+        } catch (IOException | RuntimeException uncertain) {
+            return false;
+        }
     }
 
     private static Manifest readManifest(Path file) throws IOException {

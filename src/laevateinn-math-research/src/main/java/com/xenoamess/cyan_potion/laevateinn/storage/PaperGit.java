@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Only local history owned by the desk may be updated. Opening a book never invokes Git. */
 final class PaperGit {
-    private static final String CONFIG = """
+    static final String CONFIG = """
             [core]
             \trepositoryformatversion = 0
             \tbare = false
