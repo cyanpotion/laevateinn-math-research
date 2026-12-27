@@ -35,6 +35,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -343,6 +344,57 @@ class ChatGptAuthTest {
         assertNull(revoked);
         reopen(false);
         assertNoPlaintextCredentials();
+    }
+
+    @Test
+    void choiceIsRequiredBeforeCreatingARegistrationOrStartingLogin() {
+        var interactive = new ChatGptAuth(directory);
+        var failure = assertThrows(ChatGptAuth.LoginFailure.class, interactive::login);
+        assertTrue(failure.getMessage().contains("登录方式"));
+        assertFalse(Files.exists(directory.resolve("chatgpt-registration.json")));
+    }
+
+    @Test
+    void copiedLinkCanCompleteInAnotherLocalBrowserAfterTheHandlerReturns() throws Exception {
+        var link = new CompletableFuture<URI>();
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            var login = threads.submit(() -> auth.loginWith(link::complete));
+            try {
+                var url = link.get(5, TimeUnit.SECONDS);
+                assertFalse(login.isDone());
+                assertTrue(grants.isEmpty());
+                assertFalse(url.getRawQuery().contains("code_verifier"));
+                browse(url);
+                assertTrue(login.get(5, TimeUnit.SECONDS).planEnabled());
+            } finally {
+                login.cancel(true);
+            }
+        }
+        assertEquals("S256", params.get("code_challenge_method"));
+        assertEquals(params.get("code_challenge"), LoopbackLogin.digest(grants.getFirst().get("code_verifier")));
+        var saved = Files.readString(directory.resolve("chatgpt-registration.json"));
+        for (var field : List.of("state", "nonce", "code_challenge", "redirect_uri")) {
+            assertFalse(saved.contains(params.get(field)));
+        }
+        assertListenerClosed();
+    }
+
+    @Test
+    void freshLinkOnGrantRetryUsesTheSameChoiceOnlyForThatLogin() throws Exception {
+        tokenStatus = 400;
+        tokenFailure = Map.of("error", "invalid_grant");
+        var links = new CopyOnWriteArrayList<Map<String, String>>();
+        assertTrue(auth.loginWith(uri -> {
+            links.add(parse(uri.getRawQuery()));
+            if (links.size() == 2) tokenFailure = null;
+            browse(uri);
+        }).planEnabled());
+        assertEquals(2, links.size());
+        for (String field : List.of("state", "nonce", "code_challenge")) {
+            assertNotEquals(links.getFirst().get(field), links.getLast().get(field));
+        }
+        assertTrue(auth.login().planEnabled());
+        assertEquals(2, links.size());
     }
 
     @Test
@@ -694,6 +746,16 @@ class ChatGptAuthTest {
                 if (!login.isDone()) recovering.logout();
             }
         }
+    }
+
+    @Test
+    void unvisitedCopiedLinkTimesOutAndStopsAcceptingCallbacks() throws Exception {
+        var flow = new LoopbackLogin(Duration.ofSeconds(1));
+        var error = assertThrows(ChatGptAuth.LoginFailure.class, () -> flow.authorize(
+                uri -> params = parse(uri.getRawQuery()), "local-fixture", null, false));
+        assertTrue(error.getMessage().contains("超时"));
+        assertFalse(error.getMessage().contains(params.get("state")));
+        assertListenerClosed();
     }
 
     @Test

@@ -1,8 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn.auth;
 
 import com.sun.net.httpserver.HttpExchange;
-import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.LoginFailure;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Browser;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.LoginFailure;
 
 import java.awt.Desktop;
 import java.io.IOException;
@@ -60,10 +61,6 @@ final class LoopbackLogin {
     private static final String POLICY = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
     private static final String PAGE_POLICY = POLICY + "; script-src 'sha256-" + cspHash(CLEAR_QUERY)
             + "'; style-src 'sha256-" + cspHash(STYLE) + "'";
-
-    interface Browser {
-        void open(URI uri) throws IOException, InterruptedException;
-    }
 
     static void browse(URI uri) throws IOException {
         try {
@@ -210,9 +207,11 @@ final class LoopbackLogin {
             throw new LoginFailure("ChatGPT 登录已超时，请返回游戏重新登录。");
         } catch (ExecutionException e) {
             checkActive();
-            if (e.getCause() instanceof InterruptedException) throw new InterruptedException();
+            if (e.getCause() instanceof InterruptedException || e.getCause() instanceof CancellationException) {
+                throw new InterruptedException();
+            }
             if (e.getCause() instanceof Error error) throw error;
-            throw new LoginFailure("无法打开系统浏览器。请检查默认浏览器设置后重试。");
+            throw new LoginFailure("无法打开或复制登录链接，请重试或选择其他登录方式。");
         } finally {
             finish();
         }

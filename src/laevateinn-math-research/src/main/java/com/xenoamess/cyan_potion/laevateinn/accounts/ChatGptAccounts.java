@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.accounts;
 
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Browser;
 
 import java.io.IOException;
 import java.net.ProxySelector;
@@ -58,6 +59,7 @@ public final class ChatGptAccounts {
     interface Session {
         Optional<Account> account();
         Account login() throws IOException, InterruptedException;
+        default Account login(Browser browser) throws IOException, InterruptedException { return login(); }
         String accessToken() throws IOException, InterruptedException;
         boolean logout();
         default boolean restore() { return false; }
@@ -72,6 +74,10 @@ public final class ChatGptAccounts {
 
         public Account login() throws IOException, InterruptedException {
             return auth.login();
+        }
+
+        @Override public Account login(Browser browser) throws IOException, InterruptedException {
+            return auth.loginWith(browser);
         }
 
         public String accessToken() throws IOException, InterruptedException {
@@ -225,8 +231,13 @@ public final class ChatGptAccounts {
         return profiles().stream().filter(Profile::availableForNewTask).map(Profile::id).findFirst();
     }
 
-    /** Authenticates one registration. Successful login alone never changes the active account. */
+    /** For sessions with their own login handler. */
     public Account login(UUID id) throws IOException, InterruptedException {
+        return login(id, null);
+    }
+
+    /** Authenticates one registration with a one-time browser choice. Never changes the active account. */
+    public Account login(UUID id, Browser browser) throws IOException, InterruptedException {
         Slot slot;
         synchronized (this) {
             if (disconnected || Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -243,7 +254,7 @@ public final class ChatGptAccounts {
             slot.revision++;
         }
         try {
-            Account account = slot.session.login();
+            Account account = browser == null ? slot.session.login() : slot.session.login(browser);
             boolean closeOnly = false;
             try {
                 synchronized (this) {

@@ -21,6 +21,20 @@ import java.util.UUID;
  * Call login, accessToken and logout on worker threads.
  */
 public final class ChatGptAuth {
+    /**
+     * Receives one sensitive authorization URL on a worker thread. A retry delivers a fresh URL.
+     * Only hand it to the player's chosen local browser or clipboard. Never log or save it.
+     */
+    @FunctionalInterface
+    public interface Browser {
+        void open(URI uri) throws IOException, InterruptedException;
+
+        /** Use only when the player explicitly chooses the system browser. */
+        static Browser system() {
+            return LoopbackLogin::browse;
+        }
+    }
+
     /** Verified identity for display and the independently granted permission to use the plan. */
     public record Account(String label, boolean planEnabled) {}
 
@@ -68,7 +82,7 @@ public final class ChatGptAuth {
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private final Path registration;
-    private final LoopbackLogin.Browser browser;
+    private final Browser injectedBrowser;
     private final OpenAiOidc oidc;
     /** No bearer token, ID token or browser data is serialized. */
     private record Renewal(int version, Registration binding, String label, Set<String> scopes, String refresh) {
@@ -91,26 +105,26 @@ public final class ChatGptAuth {
 
     /** Routes OIDC requests through the session selector. The browser and loopback listener remain separate. */
     public ChatGptAuth(Path stateDirectory, ProxySelector proxy) {
-        this(stateDirectory, LoopbackLogin::browse, URI.create(OpenAiOidc.ISSUER), proxy);
+        this(stateDirectory, proxy, false);
     }
 
-    ChatGptAuth(Path directory, LoopbackLogin.Browser browser, URI server) {
+    ChatGptAuth(Path directory, Browser browser, URI server) {
         this(directory, browser, server, null);
     }
 
     /** Opt in to protected storage only on a player's own desktop, never for automation. */
     public ChatGptAuth(Path directory, ProxySelector proxy, boolean remember) {
-        this(directory, LoopbackLogin::browse, URI.create(OpenAiOidc.ISSUER), proxy, remember);
+        this(directory, null, URI.create(OpenAiOidc.ISSUER), proxy, remember);
     }
 
-    ChatGptAuth(Path directory, LoopbackLogin.Browser browser, URI server, ProxySelector proxy) {
+    ChatGptAuth(Path directory, Browser browser, URI server, ProxySelector proxy) {
         this(directory, browser, server, proxy, false);
     }
 
-    ChatGptAuth(Path directory, LoopbackLogin.Browser browser, URI server, ProxySelector proxy, boolean remember) {
+    ChatGptAuth(Path directory, Browser browser, URI server, ProxySelector proxy, boolean remember) {
         this.remember = remember;
         registration = directory.toAbsolutePath().normalize().resolve("chatgpt-registration.json");
-        this.browser = browser;
+        injectedBrowser = browser;
         oidc = proxy == null ? new OpenAiOidc(server) : new OpenAiOidc(server, proxy);
     }
 
@@ -196,9 +210,15 @@ public final class ChatGptAuth {
         }
     }
 
-    /** Start a fresh browser flow. Interrupt the caller to cancel a pending login. */
+    /** Only for a preconfigured browser. Desktop callers must choose a handler for each login. */
     public Account login() throws IOException, InterruptedException {
+        return loginWith(injectedBrowser);
+    }
+
+    /** Use this handler for this sign-in only. Interrupt the caller to cancel a pending login. */
+    public Account loginWith(Browser browser) throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        if (browser == null) throw new LoginFailure("请先选择 ChatGPT 登录方式。");
         LoopbackLogin flow;
         synchronized (this) {
             if (disconnected) throw new InterruptedException();

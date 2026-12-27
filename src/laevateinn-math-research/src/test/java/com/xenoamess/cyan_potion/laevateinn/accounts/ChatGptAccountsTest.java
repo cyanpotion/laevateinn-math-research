@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.accounts;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -141,6 +143,33 @@ class ChatGptAccountsTest {
     }
 
     @Test
+    void failedOrCancelledLinkHandoffNeitherLeaksTheUrlNorChangesTheRoster() throws IOException {
+        var accounts = new ChatGptAccounts(directory);
+        var owner = accounts.add("本机账号");
+        var profiles = accounts.profiles();
+        var roster = directory.resolve("accounts/roster.json");
+        var binding = directory.resolve("accounts").resolve(owner.toString()).resolve(FILE);
+        var originalRoster = Files.readAllBytes(roster);
+        var originalBinding = Files.readAllBytes(binding);
+        var failure = assertThrows(ChatGptAuth.LoginFailure.class, () -> accounts.login(owner, uri -> {
+            assertEquals("auth.openai.com", uri.getHost());
+            throw new IOException("private clipboard error " + uri);
+        }));
+        assertTrue(failure.getMessage().contains("复制"));
+        assertFalse(failure.getMessage().contains("private"));
+        assertFalse(failure.getMessage().contains("state="));
+        assertNull(failure.getCause());
+        var cancellation = assertThrows(InterruptedException.class, () -> accounts.login(owner, uri -> {
+            throw new CancellationException(uri.toString());
+        }));
+        assertNull(cancellation.getMessage());
+        assertNull(cancellation.getCause());
+        assertEquals(profiles, accounts.profiles());
+        assertArrayEquals(originalRoster, Files.readAllBytes(roster));
+        assertArrayEquals(originalBinding, Files.readAllBytes(binding));
+    }
+
+    @Test
     void registrationDirectoriesShareHostButKeepTheirClientsSeparate() throws Exception {
         var accounts = open();
         UUID one = accounts.add("个人研究");
@@ -210,7 +239,7 @@ class ChatGptAccountsTest {
         reopened.select(one);
         assertThrows(IOException.class, () -> reopened.accessToken(one));
         reopened.resumeAfterUsageCheck(one);
-        assertEquals("请在「管理用量」查看额度", reopened.profiles().getFirst().usageHint());
+        assertEquals("尚未收到有效用量读数", reopened.profiles().getFirst().usageHint());
         assertEquals(sessions.get(one).token, reopened.accessToken(one));
         assertFalse(open().profiles().getFirst().usageLimited());
     }
