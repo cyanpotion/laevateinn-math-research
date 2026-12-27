@@ -139,12 +139,21 @@ public final class VenueAutomation {
 
     public Plan survey(List<Map<String, String>> routes) throws IOException {
         directions();
+        return compare(render(routes, budget(), local.playerChoice()));
+    }
+
+    /** A read-only comparison after a profile move. Never use this instead of the writer token. */
+    public boolean matchesAutomaticForm(List<Map<String, String>> routes) throws IOException {
+        return saved != null && !saved.release() && local.playerChoice().isEmpty()
+                && snapshot.form().equals(render(routes, Budget.standard(), Optional.empty()));
+    }
+
+    private static String render(List<Map<String, String>> routes, Budget b, Optional<Target> preferred) throws IOException {
         var body = new StringBuilder("# 自动研究检索记录，请核对原文。没有投稿或付费。\n首投=");
-        if (local.playerChoice().isPresent()) {
-            var target = local.playerChoice().get();
+        if (preferred.isPresent()) {
+            var target = preferred.get();
             body.append(target.journal().name()).append(" | ").append(target.routeId());
         } else body.append("自动");
-        var b = budget();
         body.append("\n实际AI辅助=研究和写作\n费用偏好=").append(switch (b.preference()) {
             case FREE_ONLY -> "只投免费";
             case PREFER_FREE -> "优先免费";
@@ -163,7 +172,7 @@ public final class VenueAutomation {
             }
         }
         if (body.length() > 250_000) throw new IOException("请精简选刊记录，保留各项原文出处。");
-        return compare(body.toString());
+        return body.toString();
     }
 
     private Plan compare(String survey) throws IOException {

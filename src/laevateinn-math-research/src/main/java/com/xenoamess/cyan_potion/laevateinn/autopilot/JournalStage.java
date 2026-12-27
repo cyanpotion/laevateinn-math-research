@@ -346,12 +346,20 @@ public final class JournalStage implements Stage {
         var current = desk(context, context.edition());
         var slot = current.registered().orElseThrow(() -> new IOException("首投计划已取消，请重新选择。"));
         var original = context.edition() == archive.edition() ? current : desk(context, archive.edition());
-        boolean edited = !archive.generation().equals(generation(original));
+        boolean changedGeneration = !archive.generation().equals(generation(original));
         boolean newForm = context.edition() > archive.edition() && current.hasRecord();
-        if (edited || newForm || !archive.slot().equals(digest(slot.evidence().getBytes(UTF_8)))) {
+        if (newForm || !archive.slot().equals(digest(slot.evidence().getBytes(UTF_8)))) {
             return manualChoice(context, slot, archive.edition(), newForm, false);
         }
-        var plan = survey(original, routes(archive.data(), null)).plan();
+        // A directory move invalidates the path-bound editor token. Recover the original
+        // explanation only for the exact automatic form, never for an override or a new budget.
+        // The separate write check in generatedByStage still requires the current token.
+        if (changedGeneration && !archive.generated())
+            return manualChoice(context, slot, archive.edition(), false, false);
+        var rows = routes(archive.data(), null);
+        if (changedGeneration && !original.matchesAutomaticForm(rows))
+            return manualChoice(context, slot, archive.edition(), false, false);
+        var plan = survey(original, rows).plan();
         if (!plan.checkedSlot().equals(slot) || !plan.decision().rulesDigest().equals(archive.rules()))
             throw new IOException("首投建议或第 2 步规范有变化。");
         var result = choice(plan, archive.revision(), archive.data());
