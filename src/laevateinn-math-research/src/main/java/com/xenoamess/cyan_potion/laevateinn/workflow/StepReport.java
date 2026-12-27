@@ -136,6 +136,11 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             "“[^”]*”|「[^」]*」|‘[^’]*’|\"[^\"]*\"|《[^》]*》|`[^`]*`|(?m:^\\h*>.*$)");
     private static final Pattern RESOLVED = Pattern.compile(
             "(?:无|没有|不存在|不再有|零)(?:任何)?(?:未解决|未完成|待核|待修)的?(?:事项|项|问题|意见|错误)");
+    // A venue survey cannot attest the author's later submission or disclosure. Only exempt a
+    // complete disclaimer about those duties. Missing policy checks must still veto reservation.
+    private static final Pattern AUTHOR_DISCLAIMER = Pattern.compile(
+            "(?:^|(?<=[。！？；，\\n]))\\h*(?:本轮|本报告|本次选刊)?尚未(?:声称|宣称)"
+            + "(?:人类)?作者已(?:经)?(?:履行|完成)(?:这些|上述|全部|投稿前的)?(?:投稿|披露)?义务\\h*(?=[。！？；，\\n]|$)");
     // Match an asserted count as a whole clause, not a goal such as “待核项清零后即可结束”.
     private static final Pattern CITATION_ZERO = Pattern.compile(
             "(?m)(?:^|(?<=[，,。；;、]))\\h*(?:(?:三类错误[及和与])?待核项|未解决实质性引用错误(?:三类)?)"
@@ -175,6 +180,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
 
     private String completionConflict(int step) {
         String text = RESOLVED.matcher(reply.replaceAll("[*_~\\p{Cf}]", "")).replaceAll(" ");
+        if (step == 2) text = AUTHOR_DISCLAIMER.matcher(text).replaceAll(" ");
         if (step == 3) {
             if (uniqueCurrent(Check.TARGET) != null) {
                 if (uniqueCurrent(Check.EXHAUSTED) != null || reportsMissedTarget(text)) return OPTIMIZATION_GAP;

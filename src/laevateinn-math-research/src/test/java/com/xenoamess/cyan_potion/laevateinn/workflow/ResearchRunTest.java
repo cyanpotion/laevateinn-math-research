@@ -211,6 +211,23 @@ class ResearchRunTest {
     }
 
     @Test
+    void journalSurveyDoesNotClaimThatTheAuthorAlreadyMetSubmissionDuties() {
+        var run = ResearchRun.start("paper", 2, 1);
+        String summary = "投稿前须由作者完成匿名稿和 AI 披露。尚未声称作者已履行这些义务。三档比较及首投建议已完成。";
+        var complete = assessed(summary, verified(2));
+        assertTrue(complete.positiveConclusion(2));
+        assertEquals(3, send(run, complete).step());
+        assertFalse(complete.positiveConclusion(1));
+        assertEquals(Status.LIMIT, send(run, assessed(summary, List.of())).status());
+        for (var gap : List.of("费用尚未核实。", "尚未声称作者已履行这些义务所需的检查已完成。",
+                "尚未查明 AI 政策。", "仍需核对本刊名额。")) {
+            var incomplete = assessed(summary + gap, verified(2));
+            assertFalse(incomplete.positiveConclusion(2), gap);
+            assertEquals(Status.LIMIT, send(run, incomplete).status());
+        }
+    }
+
+    @Test
     void optionalOfficialVerificationDoesNotMaskLocalShortfalls() {
         var run = ResearchRun.start("paper", 4, 1);
         String report = "本机两项已完成，尚未进行 Palomar 官方核验。";
