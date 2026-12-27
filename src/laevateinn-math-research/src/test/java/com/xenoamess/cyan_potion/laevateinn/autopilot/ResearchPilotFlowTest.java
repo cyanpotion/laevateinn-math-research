@@ -100,6 +100,8 @@ final class ResearchPilotFlowTest {
             if (step == 5 || step == 6) {
                 assertNotNull(blind);
                 assertTrue(blind.blindReadOnly());
+                assertTrue(blind.searched());
+                assertEquals(step == 6, main.searched());
                 assertNotEquals(main.requestId(), blind.requestId());
                 assertEquals(blind.requestId(), blind.data().path("study").textValue());
             } else assertNull(blind);
@@ -134,7 +136,7 @@ final class ResearchPilotFlowTest {
             assertEquals(step, scheduledStep);
             if (independent) {
                 blind.add(step);
-                assertEquals(step == 6, search);
+                assertTrue(search);
                 assertEquals(TITLE + "\n" + BODY, message.input());
                 for (String hidden : List.of(QUESTION, STEER, "主任务专用资料", id)) {
                     assertFalse(message.instructions().contains(hidden));
@@ -202,6 +204,29 @@ final class ResearchPilotFlowTest {
             var lesson = new LessonBook(home).inspect(notebook.store(), id, 1);
             assertEquals(1, lesson.lessons().size());
             assertTrue(lesson.indexed() && lesson.checklistReady());
+        }
+    }
+
+    @Test void missingSearchEvidenceInterruptsStepFiveBeforeTheCoordinatorOrAnyAssessment() throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, 5).instruct("private", STEER));
+        var channel = new LocalChannel() {
+            @Override public ResearchPilot.Response sendObserved(UUID key, Message message, boolean search,
+                                                                  boolean independent, int step) throws IOException {
+                // A completed-looking answer cannot override the transport's missing search receipt.
+                send(key, message, search, independent, step);
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.ACCEPTED);
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var stopped = run(pilot, channel);
+            assertEquals(Status.BLOCKED, stopped.status());
+            assertEquals(5, stopped.step());
+            assertEquals(1, stopped.used());
+            assertEquals(Action.INTERRUPT, stopped.history().getLast().action());
+            assertTrue(stopped.gaps().stream().anyMatch(gap -> gap.contains("检索凭据")));
+            assertEquals(List.of(5), channel.blind);
+            assertTrue(channel.main.isEmpty());
+            assertTrue(applied.isEmpty());
         }
     }
 

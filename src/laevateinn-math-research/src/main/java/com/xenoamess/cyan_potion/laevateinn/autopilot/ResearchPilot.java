@@ -54,6 +54,7 @@ public final class ResearchPilot implements AutoCloseable {
 
     public interface Channel extends AutoCloseable {
         boolean valid();
+        /** A requested search requires completed tool evidence. Missing evidence after acceptance is an interruption. */
         String send(UUID request, Message message, boolean search, boolean independent, int step)
                 throws IOException, InterruptedException;
         default Response sendObserved(UUID request, Message message, boolean search, boolean independent, int step)
@@ -244,17 +245,17 @@ public final class ResearchPilot implements AutoCloseable {
             List<String> blindGaps = List.of();
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
                 if (round.independent().isEmpty()) return Result.rejected("缺少能交给复核人的匿名稿件。");
-                update(ctx, "独立只读复核");
+                update(ctx, "独立只读复核与公开检索");
                 var blind = format(ctx, round.independent().orElseThrow(), stage, true, null);
                 UUID request = UUID.randomUUID();
-                boolean search = run.step() == 6;
                 check(ctx, round, grant);
                 Instant started = Instant.now();
                 sending = true;
-                Response raw = grant.channel.sendObserved(request, blind, search, true, run.step());
+                // Independent reviewers need their own sourced search, even when the coordinator uses Codex.
+                Response raw = grant.channel.sendObserved(request, blind, true, true, run.step());
                 sending = false;
                 accepted = true;
-                Received response = receive(raw, request, started, search, true, round);
+                Received response = receive(raw, request, started, true, true, round);
                 second = response.answer();
                 if (second.meaning() != StepReport.Meaning.COMPLETE) {
                     var result = response.parsed();

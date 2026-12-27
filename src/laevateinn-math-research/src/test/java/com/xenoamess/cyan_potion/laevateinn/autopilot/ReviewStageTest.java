@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ReviewStageTest {
@@ -34,6 +36,9 @@ class ReviewStageTest {
     private static final String SENTENCE = "Consider a tree with two leaves.";
     private static final String SECOND = "Both leaves are endpoints.";
     private static final String BODY = SENTENCE + "\n" + SECOND;
+    private static final String ORIGIN = "https://example.org/trees";
+    private static final String CITED = BODY + "\nA leaf has degree one [1].\n\n# References\n"
+            + "[1] A. Example, Finite trees (2025). " + ORIGIN;
     private static final String ISSUE = "首行请注明树是有限的";
     private final Stage stage = new ReviewStage();
     @TempDir Path root;
@@ -47,11 +52,15 @@ class ReviewStageTest {
     }
 
     private Context start(boolean compiled, int limit) throws IOException, InterruptedException {
+        return start(compiled, limit, BODY);
+    }
+
+    private Context start(boolean compiled, int limit, String body) throws IOException, InterruptedException {
         var book = new Notebook(root, root);
         var paper = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable", limit);
         String id = paper.id();
-        if (compiled) book.saveArticle(id, 0, TITLE, BODY);
-        else book.saveDraft(id, TITLE, BODY);
+        if (compiled) book.saveArticle(id, 0, TITLE, body);
+        else book.saveDraft(id, TITLE, body);
         var run = ResearchRun.start(id, 4, limit);
         while (run.status() == ResearchRun.Status.READY) {
             run = run.dispatch("earlier", "previous");
@@ -113,6 +122,13 @@ class ReviewStageTest {
     private Evidence submit(Context c, ObjectNode blind, ObjectNode main) throws Exception {
         int number = c.run().history().size();
         return stage.apply(c, answer(main, "main-" + number, false), answer(blind, "reader-" + number, true));
+    }
+
+    private Evidence searched(Context c, ObjectNode blind, ObjectNode main) throws Exception {
+        int number = c.run().history().size();
+        var reader = new Answer(blind, "reader-" + number, true, Instant.EPOCH, Instant.EPOCH.plusSeconds(1),
+                true, StepReport.Meaning.COMPLETE, List.of(ORIGIN));
+        return stage.apply(c, answer(main, "main-" + number, false), reader);
     }
 
     private static Set<Check> checks(Evidence e) {
@@ -203,6 +219,82 @@ class ReviewStageTest {
         c = next(c, fresh);
         var repeated = submit(c, review(c, SENTENCE), coordination(SECOND));
         assertTrue(checks(repeated).contains(Check.EQUAL_REVIEWS));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void citedPaperRequiresASearchAndTheCodeForThisEditionEvenWithTheSameSources() throws Exception {
+        var c = start(true, 10, CITED);
+        var old = ReviewBasis.read(c).orElseThrow();
+        var blind = review(c, SECOND).put("basis", old.receiptId());
+        var unsearched = submit(c, blind, coordination(SENTENCE));
+        assertTrue(unsearched.receipts().isEmpty());
+        assertTrue(unsearched.gaps().stream().anyMatch(g -> g.contains("检索")));
+        assertTrue(searched(c, blind.deepCopy().put("basis", old.externalId()), coordination(SENTENCE))
+                .receipts().isEmpty());
+        assertFalse(Files.exists(root.resolve("reviews")));
+
+        var broken = coordination(SECOND).put("clear", false);
+        broken.putObject("replacement").put("title", TITLE).put("body", CITED.replace("one [1].", "one. [1]"));
+        var rejected = searched(c, blind, broken);
+        assertTrue(rejected.receipts().isEmpty());
+        assertTrue(rejected.gaps().stream().anyMatch(g -> g.contains("同句主张")));
+        assertFalse(Files.exists(root.resolve("reviews")));
+        assertEquals(1, c.notebook().store().open(c.id()).versions().size());
+
+        // Keep the quotes, bibliography and citation coordinates identical. Only the notation changes.
+        var edit = coordination(SECOND).put("clear", false);
+        edit.putObject("replacement").put("title", TITLE)
+                .put("body", CITED.replace("degree one", "degree $1$"));
+        c = next(c, searched(c, blind, edit));
+        assertEquals(2, c.edition());
+        var fresh = ReviewBasis.read(c).orElseThrow();
+        assertEquals(old.externalId(), fresh.externalId());
+        assertNotEquals(old.receiptId(), fresh.receiptId());
+        var stale = searched(c, blind, coordination(SENTENCE));
+        assertTrue(stale.receipts().isEmpty());
+        assertTrue(stale.gaps().stream().anyMatch(g -> g.contains("核对码")));
+        var first = searched(c, blind.deepCopy().put("basis", fresh.receiptId()), coordination(SENTENCE));
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(first));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void replayChecksTheOriginalBasisAndBothCommittedCopiesOfACompletedPair() throws Exception {
+        var c = start(true, 10, CITED);
+        var basis = ReviewBasis.read(c).orElseThrow();
+        assertEquals(basis.material(), stage.material(c, true));
+        var first = searched(c, review(c, SENTENCE).put("basis", basis.receiptId()), coordination(SECOND));
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(first));
+        c = next(c, first);
+        assertEquals(basis.material(), stage.material(c, true));
+        var second = searched(c, review(c, SECOND).put("basis", basis.receiptId()), coordination(SENTENCE));
+        assertEquals(StepReport.required(5), checks(second));
+        var finished = c.notebook().saveRun(c.id(), finish(c, second));
+        assertEquals(6, finished.step());
+        var book = new Notebook(root, root);
+        var replay = new Context(book, HOME, root, book.run(c.id()).orElseThrow(), c.edition(), 70, c.revision());
+        assertTrue(ReviewStage.current(replay));
+        String before = first.receipts().getFirst().source();
+        String latest = second.receipts().getFirst().source();
+        String foreign = "RV1-" + "0".repeat(64);
+        assertFalse(ReviewStageArchive.current(book, c.id(), c.edition(), HOME, root, latest, before,
+                basis.externalId(), foreign));
+        assertFalse(ReviewStageArchive.current(book, c.id(), c.edition(), HOME, root, latest, before,
+                "EXT1-" + "0".repeat(64), basis.receiptId()));
+        assertFalse(ReviewStageArchive.current(book, c.id(), c.edition(), HOME, root, latest, before, null, null));
+
+        for (var round : List.of(first, second)) {
+            String path = round.receipts().getFirst().location();
+            byte[] bytes = book.store().readCommittedEvidence(c.id(), path, 1 << 20).orElseThrow();
+            var record = JSON.readTree(bytes);
+            assertTrue(record.path("scores").asText().lines().anyMatch(("证据基准=" + basis.externalId())::equals));
+            assertTrue(record.path("issues").asText().lines().anyMatch(("# 本版核对码 " + basis.receiptId())::equals));
+            // Recommit only a different code, leaving the same raw and calculated scores.
+            String changed = new String(bytes, UTF_8).replace(basis.receiptId(), foreign);
+            book.store().saveEvidence(c.id(), path, changed.getBytes(UTF_8));
+            assertFalse(ReviewStage.current(replay));
+            book.store().saveEvidence(c.id(), path, bytes);
+            assertTrue(ReviewStage.current(replay));
+        }
     }
 
     @Test void handEnteredOpinionsNeverReachTheAutomaticPromptOrCloseByDeclaration() throws Exception {

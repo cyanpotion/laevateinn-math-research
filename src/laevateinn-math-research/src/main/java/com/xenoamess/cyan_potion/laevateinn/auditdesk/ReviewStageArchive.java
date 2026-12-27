@@ -69,10 +69,18 @@ public final class ReviewStageArchive {
 
     /** Re-read both desk and Git records when another stage wants to reuse a completed audit. */
     public static boolean current(Notebook notebook, String id, int edition, Path home, Path profile,
-                                  String reviewId, String previousId) throws IOException {
+                                  String reviewId, String previousId, String externalId, String receiptId) throws IOException {
         var history = new ReviewHistory(profile, id).read();
         if (history.size() < 2) return false;
         var last = history.getLast();
+        // Check both forms, even if their calculated scores happen to be identical.
+        for (var entry : history.subList(history.size() - 2, history.size())) {
+            String recorded = entry.result().input().evidenceBasis();
+            if (externalId != null) {
+                if (!externalId.equals(recorded) || !entry.comments().lines()
+                        .anyMatch(("# 本版核对码 " + receiptId)::equals)) return false;
+            } else if (recorded != null && recorded.startsWith("EXT1-")) return false;
+        }
         if (last.edition() != edition || !last.result().input().reviewId().equals(reviewId)
                 || !matches(notebook, id, last)
                 || !new ReviewScorer(home.resolve("math_research_public")).isCurrent(
@@ -117,7 +125,7 @@ public final class ReviewStageArchive {
         String reviewId = entry.result().input().reviewId();
         if (!automatic(reviewId)) return false;
         var bytes = bytes(entry);
-        var copy = notebook.store().readEvidence(id, path(reviewId), 1024 * 1024);
+        var copy = notebook.store().readCommittedEvidence(id, path(reviewId), 1024 * 1024);
         return copy.isPresent() && Arrays.equals(copy.get(), bytes);
     }
 

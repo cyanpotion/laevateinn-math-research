@@ -95,7 +95,7 @@ public final class ReferenceStage implements Stage {
                 || !run.pending().revision().equals(c.revision())
                 || run.pending().instructionCount() != run.instructions().size()) return "";
         c.ensureCurrent();
-        if (reviewDue(c)) return "";
+        if (reviewDue(c)) return new ReviewStage().material(c, independent);
         try {
             var index = ReferenceStageInventory.read(c);
             c.ensureCurrent();

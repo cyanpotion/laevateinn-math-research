@@ -202,7 +202,7 @@ final class AuditJourneyTest {
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());
             assertEquals(run.step(), scheduledStep);
-            assertEquals(run.step() == 6, search);
+            assertEquals(run.step() == 6 || independent && run.step() == 5, search);
             assertTrue(ids.add(request));
             String role = run.step() + "." + run.pending().number() + (independent ? ".independent" : ".main");
             calls.add(role);
@@ -221,7 +221,11 @@ final class AuditJourneyTest {
             switch (role) {
                 case "5.1.independent", "5.2.independent" -> {
                     assertTrue(message.instructions().contains(verified ? "同版 Lean 与本机 Comparator 核验记录" : "跳过本机形式化"));
-                    data = review(book, id, edition, home, profile, run.used() == 0 ? FIRST : boundary, verified);
+                    var binding = Pattern.compile("(?m)^本版核对码 (RV1-[a-f0-9]{64})$").matcher(material);
+                    assertTrue(binding.find(), "Each independent reader needs this edition's reference map");
+                    assertTrue(material.contains("外部文献基准 EXT1-"));
+                    data = review(book, id, edition, home, profile, run.used() == 0 ? FIRST : boundary, verified)
+                            .put("basis", binding.group(1));
                 }
                 case "5.1.main", "5.2.main" -> {
                     assertTrue(material.contains("核对树的连通性定义"));

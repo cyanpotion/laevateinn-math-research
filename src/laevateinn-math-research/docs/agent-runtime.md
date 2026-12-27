@@ -23,8 +23,8 @@
 | 问博士 | Responses，按预览发送本篇资料，只在第 1 步要求公开检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | Codex 讨论 | 每次确认新开一个只读 App Server 会话，不检索 | 可插话或取消，完整草稿可另行采纳，不计入自动轮次 |
 | 思维池抽题与补抽 | Responses，要求完成公开检索 | 游戏按规则审核并收卡，玩家选卡后才能开题 |
-| 自动研究第 1、2、3、6 步 | Responses，要求公开检索。第 6 步独立盲核和补审也走此通道 | 核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
-| 自动研究第 4、5、7 步 | 授权时发现游戏内已安装 Codex 就使用原版 App Server，否则用不带检索的 Responses | 同样由游戏验收。独立审稿人只能交报告 |
+| 自动研究第 1、2、3、6 步 | Responses，要求公开检索。第 5 步独立审稿、第 6 步独立盲核和补审也走此通道，每个独立请求单独计入预算 | 核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
+| 自动研究第 4、5、7 步的协调者 | 授权时发现游戏内已安装 Codex 就使用原版 App Server，否则用不带检索的 Responses | 同样由游戏验收。独立审稿人只能交报告 |
 
 [安装 Codex](getting-started.md)后可在「研究设置 → 检查 Codex」做本地探测。已选定 Codex 的请求若主程序摘要、版本或配置核验失败，就停下核对。不会调用系统 PATH 中的其他版本，也不会把该请求自动改发到另一个通道。
 
@@ -63,7 +63,7 @@
 ## 本机能执行什么
 
 - **写稿和归档**由 [Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)管理。游戏把英文段落、分节和允许的数学表达式转换为[固定 TeX 稿件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)，调用[本机 pdfLaTeX](../src/main/java/com/xenoamess/cyan_potion/laevateinn/texbuild/TexCompiler.java)，关闭 Shell escape，保存构建结果和本篇本地 Git 记录。不能提交任意 TeX 工程、命令行或实验脚本让 Codex 执行。
-- **第 4 步生成候选。** 未核定时，[ProofStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)接收与正文行号对应的 `claims` 和可选的 `declarations`。游戏按受限声明与策略格式检查全部目标，在本篇 Git 保存候选数据，由[本机预览](../src/main/java/com/xenoamess/cyan_potion/laevateinn/claims/ClaimDeskDraft.java)组装四份文件。玩家启用后仅补齐缺件，既有不同文件保留。核定后的请求只查漏项。实际通过须在[匹配的隔离环境](local-proof-checks.md)重放 Lean 与 Comparator，回读同版清单、规范、人工核定和逐项目标的交集。
+- **第 4 步生成候选。** 未核定时，[ProofStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)接收与正文行号对应的 `claims` 和可选的 `declarations`。游戏按受限声明与策略格式检查全部目标，在本篇 Git 保存候选数据，由[本机预览](../src/main/java/com/xenoamess/cyan_potion/laevateinn/claims/ClaimDeskDraft.java)组装四份文件。确认后补齐缺件或[更新先前启用的候选](claims-desktop.md#更换证明候选)，保留手改文件。核定后的请求只查漏项。实际通过须用[匹配的本机工具链](local-proof-checks.md)重放 Lean 与 Comparator。Windows 可以原生执行，隔离环境可选。还须回读同版清单、规范、人工核定和逐项目标的交集。
 - **第 5、6 步修订。** [ReviewStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReviewStage.java)使用[本机评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)核验公共脚本后用 Python 复算。两步只有协调者可以随修订稿附 `proofDraft`。新版编译和回读成功后，再核对第 4 步规范摘要、修订稿行号和全部声明。未跳过形式化时，无论是否取得新候选，均暂停等待玩家核定新版，在当前步骤补验。旧分数不能计入新版的两轮独立审稿。
 - **第 6 步复核。** [ReferenceStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStage.java)需要补审时按第 5 步的两种角色重读规范，占用第 6 步轮次。审稿依据齐备或已明确跳过审稿后，再全量初核、独立盲核和裁决。短引须在本版[已登记的来源 PDF](sources-desktop.md)中核对。若核验失败且能读出书目，[本机来源检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageSources.java)按书目编号查登记、权限、原件版本、文字层和歧义。查出缺件时暂停，不把本机路径或原文片段带进操作提示。材料可读取仍需逐条核实引文。
 - **授权边界**不包含任意 Shell、自由读写项目、加载玩家的 MCP 或插件、Palomar 官方核验、投稿、付款或公开预印本。要开放实验代码执行，仍需[单独的进程和文件隔离验收](codex-isolation.md)。

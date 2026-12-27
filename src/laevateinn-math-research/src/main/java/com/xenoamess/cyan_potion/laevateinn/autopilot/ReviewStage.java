@@ -31,6 +31,11 @@ public final class ReviewStage implements Stage {
     private static final Pattern PLACEHOLDER = Pattern.compile(
             "(?i)\\b(?:TODO|TBD|FIXME|proof (?:omitted|pending|to follow)|to be (?:completed|proved))\\b|待填|待补");
 
+    @Override public String material(Context c, boolean independent) throws IOException {
+        if (!independent) return "";
+        return ReviewBasis.read(c).map(ReviewBasis::material).orElse("");
+    }
+
     @Override public String format(Context c, boolean independent) throws IOException {
         String proof = c.run().skipped().contains(4) ? "玩家跳过本机形式化，保留未核验标记。"
                 : ProofStage.current(c) ? "本版已有同版 Lean 与本机 Comparator 核验记录。"
@@ -44,7 +49,11 @@ public final class ReviewStage implements Stage {
 
     @Override public String format(boolean independent) {
         if (independent) return """
-                只读独立评审本次冻结稿。data 给出 basis（外部原始文献基准，按文献编号排序）、
+                只读独立评审本次冻结稿。使用公开检索核对原始文献，不把检索摘要当作原文。
+                若匿名稿件的定位资料含本版核对码，data.basis 原样填写 RV1- 开头的完整核对码。
+                否则 basis 填写实际使用的外部文献对照编号，按文献编号排序。定位资料只用于匹配，
+                不能当作已核实的证据。贡献分请逐项写明结果编号、外部文献、原文位置和核对出的差异。
+                data 还须给出以下字段，
                 excerpt（原样摘录本轮复核的一处英文正文）、review（中文复核位置、理由及本轮实际验证范围）、
                 scores（对象）、issues（可执行的中文意见字符串数组，逐条写明位置、理由和建议）、
                 noAdvice 与 exhausted（分别表示无建设性意见、无实质提升空间的布尔值）。
@@ -106,6 +115,10 @@ public final class ReviewStage implements Stage {
         check(c);
         var draft = c.notebook().draft(c.id(), c.edition());
         if (draft.isEmpty()) return Evidence.missing(c, "请先核对可编辑的英文稿件。");
+        var basis = ReviewBasis.read(c).orElse(null);
+        if (basis != null && (!blind.searched() || !basis.receiptId().equals(blind.data().path("basis").textValue()))) {
+            return Evidence.missing(c, "独立评审未返回本版核对码或检索记录，请重新核查本版外部文献。");
+        }
         String reviewer = source(blind);
         String template = ReviewDesk.template(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
         ReviewStageArchive.Round round;
@@ -117,12 +130,14 @@ public final class ReviewStage implements Stage {
             var edit = data.path("replacement");
             require(edit.isNull() || edit.isObject() && !clear);
             replacement = edit.isNull() ? null : revised(edit, draft.get());
-            String form = sheet(template, reviewer, blind.data(), data, draft.get().body(), c,
+            String form = sheet(template, reviewer, blind.data(), data, draft.get().body(), c, basis,
                     ReviewStageArchive.outstanding(c.notebook(), c.id(), c.profile()));
             OutboundMaterial.check(form, true);
             check(c);
             if (step == 6) require(boundToReviewRules(c, main, blind));
             round = ReviewStageArchive.save(c.notebook(), c.id(), c.edition(), c.home(), c.profile(), reviewer, form);
+        } catch (ReferenceStageInventory.Missing incomplete) {
+            return Evidence.missing(c, incomplete.getMessage());
         } catch (IllegalArgumentException invalid) {
             return Evidence.missing(c, "请核对量表各项原分与依据、冻结稿原句、待修编号及修订稿格式。");
         }
@@ -154,7 +169,8 @@ public final class ReviewStage implements Stage {
                 check(c);
                 return new Evidence(c.revision(), receipts, gaps, true);
             } else if (!ReviewStageArchive.current(c.notebook(), c.id(), c.edition(), c.home(), c.profile(),
-                    reviewer, round.previousId())) {
+                    reviewer, round.previousId(), basis == null ? null : basis.externalId(),
+                    basis == null ? null : basis.receiptId())) {
                 return Evidence.missing(c, "补验期间审稿证据已变化，请重核本版。");
             } else {
                 receipts.add(new Receipt(Check.RECHECKED, c.revision(), source(main), round.location()));
@@ -195,8 +211,12 @@ public final class ReviewStage implements Stage {
                     || !match.getFirst().location().equals("research/reviews/" + match.getFirst().source() + ".json")) {
                 return false;
             }
-            if (latest != null) return ReviewStageArchive.current(c.notebook(), c.id(), c.edition(), c.home(),
-                    c.profile(), latest, match.getFirst().source());
+            if (latest != null) {
+                var basis = ReviewBasis.read(c).orElse(null);
+                return ReviewStageArchive.current(c.notebook(), c.id(), c.edition(), c.home(),
+                        c.profile(), latest, match.getFirst().source(), basis == null ? null : basis.externalId(),
+                        basis == null ? null : basis.receiptId());
+            }
             latest = match.getFirst().source();
         }
         return false;
@@ -325,7 +345,7 @@ public final class ReviewStage implements Stage {
     }
 
     private static String sheet(String template, String reviewer, JsonNode blind, JsonNode main, String current, Context c,
-                                Map<String, ReviewStageArchive.Issue> outstanding) throws IOException {
+                                ReviewBasis basis, Map<String, ReviewStageArchive.Issue> outstanding) throws IOException {
         int extra = c.run().step() == 6 ? 1 : 0;
         if (main.has("proofDraft")) require(main.path("replacement").isObject() && !c.run().skipped().contains(4));
         require(blind.size() == 7 + extra && main.size() == 5 + extra + (main.has("proofDraft") ? 1 : 0));
@@ -342,7 +362,7 @@ public final class ReviewStage implements Stage {
             } else if (line.equals("审稿编号=")) {
                 form.append(line).append(reviewer).append('\n');
             } else if (line.equals("证据基准=")) {
-                form.append(line).append(text(blind.path("basis"))).append('\n');
+                form.append(line).append(basis == null ? text(blind.path("basis")) : basis.externalId()).append('\n');
             } else if (line.equals("本轮复核=")) {
                 form.append(line).append(quote(blind, current)).append(" · ").append(judgment(blind.path("review"))).append('\n');
             } else if (line.startsWith("基础·") || line.startsWith("已验证贡献·")) {
@@ -363,6 +383,7 @@ public final class ReviewStage implements Stage {
         }
         require(count > 0 && count == scores.size());
         form.append("【审稿意见与复核】\n");
+        if (basis != null) form.append("# 本版核对码 ").append(basis.receiptId()).append('\n');
         for (var item : issues) form.append("意见=").append(judgment(item)).append('\n');
         form.append("无建设性意见=").append(noAdvice ? "是" : "否")
                 .append("\n无实质改进空间=").append(exhausted ? "是" : "否")
@@ -432,6 +453,7 @@ public final class ReviewStage implements Stage {
             require(!prior.body().contains(section) || body.contains(section));
         }
         OutboundMaterial.check(title + "\n" + body, true);
+        ReferenceStageInventory.preserveStructure(prior.body(), body);
         ArticleSource.write(title, body);
         return new Notebook.Draft(title, body);
     }
