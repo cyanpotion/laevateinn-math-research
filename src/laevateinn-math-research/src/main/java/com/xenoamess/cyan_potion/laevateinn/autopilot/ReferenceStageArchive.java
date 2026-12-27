@@ -134,11 +134,20 @@ final class ReferenceStageArchive {
 
     // After step six, pending.rulesVersion() belongs to the current stage, not the citation audit.
     static String currentAuditRules(Context c) throws IOException {
-        return new RuleLoader(c.home().resolve("math_research_public"))
-                .snapshot(6, RuleLoader.Role.COORDINATOR).digest();
+        var rules = RuleLoader.selected(c.home(), c.profile());
+        if (c.run().step() == 6 && c.run().pending() != null) {
+            rules = rules.requiringDigest(c.run().pending().rulesVersion());
+        }
+        var current = rules.snapshot(6, RuleLoader.Role.COORDINATOR);
+        // The bundled snapshot already checks both roles. Private excerpts are approved separately.
+        if (current.privateSource()) {
+            rules.requiringDigest(current.digest()).snapshot(6, RuleLoader.Role.INDEPENDENT);
+        }
+        return current.digest();
     }
 
     static Previous previous(Context c) throws IOException {
+        String policy = currentAuditRules(c);
         boolean fresh = true;
         for (var event : c.run().history().reversed()) {
             if (event.step() != 6 || event.action() == ResearchRun.Action.DERIVE) break;
@@ -154,7 +163,6 @@ final class ReferenceStageArchive {
             String attempt = event.attempt().id();
             JsonNode packet = committed(c.notebook(), c.id(), event);
             var issues = ReferenceStageIssues.stored(packet.path("issues"));
-            String policy = c.run().pending() == null ? currentAuditRules(c) : c.run().pending().rulesVersion();
             if (!fresh || !packet.path("sealed").asBoolean() || !c.revision().equals(packet.path("revision").textValue())
                     || !policy.equals(packet.path("rules").textValue())) {
                 return Previous.empty(issues);

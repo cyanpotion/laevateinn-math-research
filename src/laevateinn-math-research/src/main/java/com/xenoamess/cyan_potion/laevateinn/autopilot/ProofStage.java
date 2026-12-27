@@ -24,6 +24,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory
 /** Step 4 accepts only human-reviewed statements and local, source-bound replay artifacts. */
 public final class ProofStage implements Stage {
     private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final String RULES_CHANGED = "第 4 步规范已变更，请重新冻结并核对。";
     private static final int MAX = 8 * 1024 * 1024;
 
     @FunctionalInterface
@@ -196,7 +197,7 @@ public final class ProofStage implements Stage {
     }
 
     private static String rules(Context c) throws IOException {
-        return new RuleLoader(c.home().resolve("math_research_public")).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        return RuleLoader.selected(c.home(), c.profile()).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
     }
 
     private Evidence replay(Context c) throws IOException, InterruptedException {
@@ -217,7 +218,7 @@ public final class ProofStage implements Stage {
         }
         String policy = rules(c);
         if (c.run().step() == 4 && !policy.equals(c.run().pending().rulesVersion()))
-            return Evidence.missing(c, "第 4 步规范已变更，请重新冻结并核对。");
+            return Evidence.missing(c, RULES_CHANGED);
         var session = UUID.randomUUID().toString();
         Formalization.Inventory inventory;
         try {
@@ -227,6 +228,7 @@ public final class ProofStage implements Stage {
             return Evidence.awaiting(c, "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。");
         }
         guard(c);
+        if (!policy.equals(rules(c))) return Evidence.missing(c, RULES_CHANGED);
         var outcome = verifier.verify(c.profile(), root, inventory);
         guard(c);
         if (!approved.equals(review(c)) || !policy.equals(rules(c))
@@ -326,14 +328,13 @@ public final class ProofStage implements Stage {
             if (bytes.isEmpty()) return Optional.empty();
             var pin = JSON.readValue(bytes.get(), Pin.class);
             var approved = review(c);
-            if (approved.isEmpty() || !pin.policy().equals(rules(c))
-                    || !pin.review().equals(hash(JSON.writeValueAsBytes(approved.get())))) return Optional.empty();
+            if (approved.isEmpty() || !pin.review().equals(hash(JSON.writeValueAsBytes(approved.get())))) return Optional.empty();
             var inventory = read(c, approved.get(), pin.session(), false);
             if (!inventory.equals(JSON.readValue(load(c, pin.inventory()), Formalization.Inventory.class))) {
                 return Optional.empty();
             }
             var checked = verify(c, pin);
-            return checked.passed() && c.revision().equals(c.currentRevision())
+            return checked.passed() && c.revision().equals(c.currentRevision()) && pin.policy().equals(rules(c))
                     ? Optional.of(checked.summary()) : Optional.empty();
         } catch (IllegalArgumentException | IOException damaged) {
             return Optional.empty();

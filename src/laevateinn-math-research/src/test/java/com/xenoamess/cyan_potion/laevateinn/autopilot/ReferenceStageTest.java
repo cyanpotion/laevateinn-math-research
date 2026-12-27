@@ -6,10 +6,12 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -39,6 +41,7 @@ class ReferenceStageTest {
     private static final String BODY = "# Introduction\nEvery tree is connected [1].\n\n"
             + "# References\n[1] A. Example. Tree properties. 2025. " + ORIGIN;
     private static final Path HOME = Path.of("").toAbsolutePath();
+    private static final String PROMPT = "docs/research/REFERENCE_AUDIT_PROMPT.md";
     private final ReferenceStage stage = new ReferenceStage();
     @TempDir Path root;
 
@@ -108,12 +111,44 @@ class ReferenceStageTest {
     }
 
     private Context pending(Notebook notebook, Path profile, ResearchRun ready) throws Exception {
-        var rules = new RuleLoader(HOME.resolve("math_research_public")).snapshot(6, RuleLoader.Role.COORDINATOR);
+        var rules = RuleLoader.selected(HOME, profile).snapshot(6, RuleLoader.Role.COORDINATOR);
         String revision = Stage.revisionOf(notebook, ready.id());
         var pending = ready.dispatch(revision, rules.digest());
         notebook.saveRun(ready.id(), pending);
         int edition = notebook.store().open(ready.id()).versions().size();
         return new Context(notebook, HOME, profile, pending, edition, 70, revision);
+    }
+
+    static RuleSelection privateRules(Path home, Path profile) throws IOException {
+        var library = profile.resolveSibling("audit-rules");
+        Files.createDirectories(library.resolve("docs/research"));
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{
+                "4":["Proof.md"],
+                "5":["Review.md","docs/research/REVIEW_RUBRIC.md","docs/research/RESEARCH_REVIEW_V2.json",
+                     "analysis/render_review_zh.py"],
+                "6":["docs/research/REFERENCE_AUDIT_PROMPT.md","docs/research/REFERENCE_AUDIT.md",
+                     "docs/research/REFERENCE_AUDIT_TEMPLATE.md"]},
+                "sections":{"6":{"use":"自动修订并复核至通过","independent":"仅核验"}}}
+                """);
+        var choice = new RuleSelection(home, profile);
+        choice.choosePrivate(library);
+        for (var entry : Map.of("Proof.md", "EditionProof", "Review.md", "EditionReview",
+                "docs/research/REFERENCE_AUDIT.md", "Check the cited edition.",
+                "docs/research/REFERENCE_AUDIT_TEMPLATE.md", "List citations.").entrySet()) {
+            Files.writeString(library.resolve(entry.getKey()), "LocalOnly\n" + entry.getValue());
+            choice.approve(choice.preview(entry.getKey(), "2"));
+        }
+        Files.writeString(library.resolve(PROMPT), "LocalOnly\n## 自动修订并复核至通过\nEditionEditor\n## 仅核验\nEditionReader");
+        choice.approve(choice.preview(PROMPT, "2-3,4-5"));
+        Files.createDirectories(library.resolve("analysis"));
+        for (String file : List.of("docs/research/REVIEW_RUBRIC.md", "docs/research/RESEARCH_REVIEW_V2.json",
+                "analysis/render_review_zh.py")) {
+            Files.copy(home.resolve("math_research_public").resolve(file), library.resolve(file));
+        }
+        choice.approve(choice.preview("docs/research/REVIEW_RUBRIC.md", "1"));
+        choice.approve(choice.preview("docs/research/RESEARCH_REVIEW_V2.json", "1-3"));
+        return choice;
     }
 
     private Path register(Context c) throws IOException {
@@ -334,6 +369,70 @@ class ReferenceStageTest {
         String skipped = ReferenceAuditSummary.report(c.notebook(), c.id(), 1);
         assertTrue(skipped.contains("已跳过，未验证"));
         assertFalse(skipped.contains("通过") || skipped.contains("100%"));
+    }
+
+    @Test void bothPrivateRolesMustBeApprovedAndRemainCurrentAfterReservation() throws Exception {
+        var c = ready(false);
+        var choice = privateRules(HOME, c.profile());
+        choice.approve(choice.preview(PROMPT, "2-3"));
+        assertThrows(IOException.class, () -> stage.context(c));
+        choice.approve(choice.preview(PROMPT, "2-3,4-5"));
+        var first = pending(c.notebook(), c.profile(), c.run());
+        assertFalse(stage.needsIndependent(first));
+        choice.useBundled();
+        assertThrows(IOException.class, () -> stage.context(first));
+        assertThrows(IOException.class, () -> stage.apply(first, answer(table(), "initial", 1, false), null));
+        assertEquals(first.run(), first.notebook().run(first.id()).orElseThrow());
+    }
+
+    @Test void privateSealReopensOnlyForTheSameRulesAndStaysOutOfTheBlindRequest() throws Exception {
+        var c = ready(true);
+        var choice = privateRules(HOME, c.profile());
+        var first = pending(c.notebook(), c.profile(), c.run());
+        register(first);
+        var sealed = stage.apply(first, answer(table(), "initial", 1, false), null);
+        assertTrue(sealed.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL), sealed.gaps().toString());
+        var ready = finish(first, sealed);
+        c.notebook().saveRun(c.id(), ready);
+        var reopened = new Context(c.notebook(), HOME, c.profile(), ready, 1, 70, c.revision());
+        assertTrue(stage.needsIndependent(reopened));
+        var paper = new ResearchInstructions.Paper(c.id(), c.revision(), "Trees", "Is it connected?",
+                stage.context(reopened), BODY);
+        var round = new ResearchInstructions(RuleLoader.selected(HOME, c.profile())).prepare(ready, paper);
+        assertEquals(first.run().pending().rulesVersion(), round.rules().digest());
+        var blind = round.independent().orElseThrow();
+        assertTrue(round.coordinator().instructions().contains("EditionEditor"));
+        assertFalse(round.coordinator().instructions().contains("EditionReader"));
+        assertTrue(blind.instructions().contains("EditionReader"));
+        assertFalse(blind.instructions().contains("EditionEditor"));
+        assertTrue(round.coordinator().input().contains("合成样例书目"));
+        assertEquals(BODY, blind.input());
+        choice.useBundled();
+        assertFalse(stage.needsIndependent(reopened));
+        assertFalse(stage.context(reopened).contains("合成样例书目"));
+    }
+
+    @Test void privateSupplementaryReviewUsesApprovedTextAndKeepsItsDigestLocal() throws Exception {
+        var profile = root.resolve("profile");
+        var book = new Notebook(root, profile);
+        String id = book.start(book.topics().add("Trees", "Is it connected?").id(), "").id();
+        book.saveDraft(id, 0, "Trees", BODY);
+        var choice = privateRules(HOME, profile);
+        var c = pending(book, profile, ResearchRun.start(id, 6));
+        var rules = RuleLoader.selected(HOME, profile);
+        var review = rules.scoringSnapshot(5, RuleLoader.Role.COORDINATOR);
+        for (boolean independent : List.of(true, false)) {
+            var prompt = stage.format(c, independent);
+            assertTrue(prompt.contains("EditionReview"));
+            assertEquals(!independent, prompt.contains("EditionProof"));
+            assertFalse(prompt.contains("LocalOnly"));
+            assertFalse(prompt.contains("reviewRules"));
+            assertFalse(prompt.contains(review.digest()));
+        }
+        Files.writeString(choice.status().root().resolve("analysis/render_review_zh.py"), "# changed");
+        assertThrows(IOException.class, () -> stage.format(c, true));
+        choice.useBundled();
+        assertThrows(IOException.class, () -> stage.format(c, true));
     }
 
     @Test void commitsInitialThenRequiresFreshBlindReviewAndLocalPdfMatch() throws Exception {

@@ -5,12 +5,14 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
@@ -302,6 +304,58 @@ class ProofStageTest {
         assertTrue(evidence.gaps().isEmpty());
         assertTrue(ProofStage.current(c));
         return c;
+    }
+
+    private RuleSelection selectPrivateRules(Path library) throws IOException {
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"4":["MEMORY.md"]}}
+                """);
+        Files.writeString(library.resolve("MEMORY.md"), "Local notes\nCheck the declarations.\nCheck every premise.");
+        var choice = new RuleSelection(GAME, home);
+        choice.choosePrivate(library);
+        choice.approve(choice.preview("MEMORY.md", "2"));
+        return choice;
+    }
+
+    @Test void reservationsAndReopenedProofsFollowTheSelectedExcerpts(@TempDir Path library) throws Exception {
+        var original = firstOnly("A remark.");
+        var choice = selectPrivateRules(library);
+        assertFalse(ProofStage.current(original));
+        assertTrue(noTools().apply(original, proposal(EMPTY), null).receipts().isEmpty());
+
+        var policy = RuleLoader.selected(GAME, home).snapshot(4, RuleLoader.Role.COORDINATOR);
+        var next = original.run().reject(original.run().pending().id(), "重新预留").recover();
+        var run = original.notebook().saveRun(original.id(), next.dispatch(original.revision(), policy.digest()));
+        var selected = new Stage.Context(original.notebook(), GAME, home, run, 1, 80, original.revision());
+        var replay = new ProofStage(ProofStageTest::synthetic).apply(selected, proposal(EMPTY), null);
+        assertTrue(replay.gaps().isEmpty(), replay.gaps().toString());
+        assertTrue(ProofStage.current(selected));
+
+        choice.approve(choice.preview("MEMORY.md", "3"));
+        assertFalse(ProofStage.current(selected));
+        assertTrue(noTools().apply(selected, proposal(EMPTY), null).receipts().isEmpty());
+        choice.revoke("MEMORY.md");
+        assertFalse(ProofStage.current(selected));
+        choice.useBundled();
+        assertFalse(ProofStage.current(selected));
+    }
+
+    @Test void changingTheSourceDuringVerificationCannotPublishReceipts(@TempDir Path library) throws Exception {
+        var c = start();
+        approve(c);
+        save(c, "lean/Solution.lean", SOLUTION);
+        save(c, "lean/lake-manifest.json", MANIFEST);
+        save(c, "lean/comparator.json", CONFIG);
+        var stage = new ProofStage((root, inventory) -> {
+            var outcome = synthetic(root, inventory);
+            selectPrivateRules(library);
+            return outcome;
+        });
+        var interrupted = stage.apply(c, proposal(EMPTY), null);
+        assertTrue(interrupted.receipts().isEmpty());
+        assertFalse(interrupted.gaps().isEmpty());
+        new RuleSelection(GAME, home).useBundled();
+        assertFalse(ProofStage.current(c));
     }
 
     @Test void anotherTheoremOnTheSameLineRequiresReviewEvenAfterAnEmptyReplyOrAPreviousPass() throws Exception {

@@ -32,7 +32,7 @@ public final class ReviewStage implements Stage {
         @java.io.Serial private static final long serialVersionUID = 1L;
 
         Unavailable() {
-            super("审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。");
+            super("审稿规范已变或评分工具不可用，请核对第 5 步所选规范、内置量表和 Python 环境。");
         }
     }
 
@@ -40,14 +40,14 @@ public final class ReviewStage implements Stage {
     static String dispatchRules(Context c, Stage stage) throws Unavailable {
         if (!(stage instanceof ReviewStage || stage instanceof ReferenceStage)) return null;
         try {
-            var root = c.home().resolve("math_research_public");
+            var scorer = new ReviewScorer(c.home(), c.profile());
             if (stage instanceof ReferenceStage) {
                 if (c.run().skipped().contains(5)) return null;
                 // An ordinary citation audit may reuse a valid pair without a Python installation.
-                var policy = new RuleLoader(root).snapshot(5, RuleLoader.Role.INDEPENDENT);
+                var policy = scorer.snapshot();
                 if (current(c)) return policy.digest();
             }
-            return new ReviewScorer(root).preflight();
+            return scorer.preflight();
         } catch (IOException | SecurityException invalid) {
             throw new Unavailable();
         }
@@ -63,6 +63,11 @@ public final class ReviewStage implements Stage {
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
+        if (c.run().step() == 5 && c.run().pending() != null) {
+            var role = independent ? RuleLoader.Role.INDEPENDENT : RuleLoader.Role.COORDINATOR;
+            RuleLoader.selected(c.home(), c.profile()).requiringDigest(c.run().pending().rulesVersion())
+                    .scoringSnapshot(5, role);
+        }
         String proof = c.run().skipped().contains(4) ? "玩家跳过本机形式化，保留未核验标记。"
                 : ProofStage.current(c) ? "本版已有同版 Lean 与本机 Comparator 核验记录。"
                 : "本版暂无可核定的全量本机形式化记录。";
@@ -211,7 +216,6 @@ public final class ReviewStage implements Stage {
         if (c.edition() < 1 || c.run().skipped().contains(5) || c.notebook().run(c.id()).filter(c.run()::equals).isEmpty()
                 || !c.currentRevision().equals(c.revision())
                 || !c.notebook().articleBuildVerified(c.id(), c.edition())) return false;
-        var loader = new RuleLoader(c.home().resolve("math_research_public"));
         String rules = null;
         String latest = null;
         int step = 0;
@@ -226,7 +230,7 @@ public final class ReviewStage implements Stage {
             if (latest == null) {
                 if (event.step() == 6 && match.isEmpty()) continue;
                 step = event.step();
-                rules = loader.snapshot(step, RuleLoader.Role.COORDINATOR).digest();
+                rules = rulesVersion(c, step);
                 // A successful supplementary review still lacks the step-six reference checks.
                 var expected = step == 5 ? ResearchRun.Action.PASS : ResearchRun.Action.RETRY;
                 if (event.action() != expected || !event.report().gaps(5).isEmpty()) return false;
@@ -249,17 +253,21 @@ public final class ReviewStage implements Stage {
     }
 
     private static boolean boundToReviewRules(Context c, Answer main, Answer blind) throws IOException {
-        var loader = new RuleLoader(c.home().resolve("math_research_public"));
-        return loader.snapshot(5, RuleLoader.Role.COORDINATOR).digest().equals(main.data().path("reviewRules").textValue())
-                && loader.snapshot(5, RuleLoader.Role.INDEPENDENT).digest()
-                        .equals(blind.data().path("reviewRules").textValue());
+        String rules = rulesVersion(c, 5);
+        return rules.equals(main.data().path("reviewRules").textValue())
+                && rules.equals(blind.data().path("reviewRules").textValue())
+                && rules.equals(new ReviewScorer(c.home(), c.profile()).snapshot().digest());
+    }
+
+    private static String rulesVersion(Context c, int step) throws IOException {
+        if (step == 6) return ReferenceStageArchive.currentAuditRules(c);
+        return RuleLoader.selected(c.home(), c.profile()).scoringSnapshot(step, RuleLoader.Role.COORDINATOR).digest();
     }
 
     private static void check(Context c) throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         c.ensureCurrent();
-        var rules = new RuleLoader(c.home().resolve("math_research_public"));
-        if (!c.run().pending().rulesVersion().equals(rules.snapshot(c.run().step(), RuleLoader.Role.COORDINATOR).digest())) {
+        if (!c.run().pending().rulesVersion().equals(rulesVersion(c, c.run().step()))) {
             throw new IOException("审稿规范已变化，请重新冻结后复审。");
         }
     }
@@ -275,8 +283,8 @@ public final class ReviewStage implements Stage {
         return false;
     }
 
-    private static RuleLoader.Snapshot proofRules(Context c) throws IOException {
-        return new RuleLoader(c.home().resolve("math_research_public")).snapshot(4, RuleLoader.Role.COORDINATOR);
+    static RuleLoader.Snapshot proofRules(Context c) throws IOException {
+        return RuleLoader.selected(c.home(), c.profile()).snapshot(4, RuleLoader.Role.COORDINATOR);
     }
 
     /** Only the coordinator may supply a new, unapproved proof alongside a replacement manuscript. */
@@ -284,8 +292,9 @@ public final class ReviewStage implements Stage {
         if (c.run().skipped().contains(4)) return "";
         var policy = proofRules(c);
         return "\n仅在本轮改稿时，尽量为修订后的英文正文同步提供第 4 步候选。下列规范仅用于新稿证明草案。\n"
-                + policy.text() + "\n外层 data 可另加 proofDraft 对象，仅含 rulesVersion 和 data。"
-                + "rulesVersion 原样填 " + policy.digest() + "。以下 data 专指 proofDraft.data，行号按新正文计算。\n"
+                + policy.text() + "\n外层 data 可另加 proofDraft 对象，"
+                + (policy.privateSource() ? "仅含 data。" : "仅含 rulesVersion 和 data。rulesVersion 原样填 " + policy.digest() + "。")
+                + "以下 data 专指 proofDraft.data，行号按新正文计算。\n"
                 + new ProofStage().format(false)
                 + "\n不能忠实覆盖全部目标时省略整个 proofDraft。草案不替代本轮任务，不得声称已核定或已重放。";
     }

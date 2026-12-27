@@ -1,10 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -30,6 +32,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -183,6 +186,151 @@ final class ResearchPilotFlowTest {
         assertTrue(channel.closed);
         assertEquals(result, new Notebook(home, profile).run(id).orElseThrow());
         return result;
+    }
+
+    private RuleSelection privateRules() throws IOException {
+        var library = Files.createDirectory(home.resolve("my-local-library"));
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"1":["MEMORY.md"]}}
+                """);
+        Files.writeString(library.resolve("MEMORY.md"), "Local only\nCheck isolated vertices.");
+        var selection = new RuleSelection(home, profile);
+        selection.choosePrivate(library);
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        return selection;
+    }
+
+    @Test void currentPrivateSelectionSendsOnlyApprovedLinesAndPersistsOnlyItsDigest() throws Exception {
+        try (var pilot = pilot(ignored -> { })) {
+            privateRules();
+            var snapshot = RuleLoader.selected(home, profile).snapshot(1, RuleLoader.Role.COORDINATOR);
+            var channel = new LocalChannel() {
+                @Override String answer(int step, Message message) throws IOException {
+                    assertEquals(snapshot.digest(), notebook.run(id).orElseThrow().pending().rulesVersion());
+                    assertTrue(message.instructions().contains("Check isolated vertices."));
+                    for (String hidden : List.of("my-local-library", "MEMORY.md", "Local only", snapshot.digest())) {
+                        assertFalse((message.instructions() + message.input()).contains(hidden));
+                    }
+                    return BLOCKED;
+                }
+            };
+            var stopped = run(pilot, channel);
+            assertEquals(List.of(1), channel.main);
+            assertEquals(snapshot.digest(), stopped.history().getLast().attempt().rulesVersion());
+            assertTrue(RuleHistory.sources(profile, 1, snapshot.digest()).isEmpty());
+        }
+    }
+
+    @Test void revokedPrivateRuleCannotSilentlyUseAnAvailablePublicRule() throws Exception {
+        var selection = privateRules();
+        selection.revoke("MEMORY.md");
+        try (var pilot = pilot(ignored -> { })) {
+            var channel = new LocalChannel();
+            assertInstanceOf(IOException.class, assertThrows(ExecutionException.class, () -> run(pilot, channel)).getCause());
+            assertTrue(channel.requests.isEmpty());
+            assertTrue(notebook.run(id).orElseThrow().history().isEmpty());
+        }
+    }
+
+    @Test void reapprovingTheSameExcerptAfterReservationNeedsANewDelegation() throws Exception {
+        var selection = privateRules();
+        var channel = new LocalChannel();
+        try (var pilot = pilot(progress -> {
+            if (progress.activity().equals("研究与公开检索")) {
+                assertDoesNotThrow(() -> selection.approve(selection.preview("MEMORY.md", "2")));
+            }
+        })) {
+            var stopped = run(pilot, channel);
+            assertEquals(Action.REJECT, stopped.history().getLast().action());
+            assertEquals(0, stopped.total());
+            assertTrue(channel.requests.isEmpty());
+        }
+    }
+
+    @Test void changingToPublicWhileWaitingCannotApplyOrAutomaticallyRetryThePrivateReply() throws Exception {
+        var selection = privateRules();
+        var channel = new LocalChannel() {
+            @Override String answer(int step, Message message) throws IOException {
+                selection.useBundled();
+                return completed("{}");
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var stopped = run(pilot, channel);
+            assertEquals(List.of(1), channel.main);
+            assertEquals(Action.INTERRUPT, stopped.history().getLast().action());
+            assertEquals(Status.BLOCKED, stopped.status());
+            assertEquals(1, stopped.used());
+            assertTrue(applied.isEmpty());
+        }
+    }
+
+    @Test void onlyLocalCodeCanBindTheSupplementaryReviewAndProofDraftToPrivateRules() throws Exception {
+        var policies = new ResearchPilot.Policies("review", "proof", true);
+        var main = JsonNodeFactory.instance.objectNode();
+        main.putObject("proofDraft").putObject("data");
+        var independent = JsonNodeFactory.instance.objectNode();
+        policies.bindPrivate(main, false);
+        policies.bindPrivate(independent, true);
+        assertEquals("review", main.path("reviewRules").textValue());
+        assertEquals("review", independent.path("reviewRules").textValue());
+        assertEquals("proof", main.path("proofDraft").path("rulesVersion").textValue());
+        assertThrows(IOException.class, () -> policies.bindPrivate(independent.put("reviewRules", "forged"), true));
+        main.remove("reviewRules");
+        assertThrows(IOException.class, () -> policies.bindPrivate(main, false));
+    }
+
+    @Test void privateSupplementDispatchKeepsDigestsAndTheOtherRoleOutOfBothPrompts() throws Exception {
+        ReferenceStageTest.privateRules(home, profile);
+        var rules = RuleLoader.selected(home, profile);
+        var proof = rules.snapshot(4, RuleLoader.Role.COORDINATOR);
+        var review = rules.scoringSnapshot(5, RuleLoader.Role.COORDINATOR);
+        var audit = rules.snapshot(6, RuleLoader.Role.COORDINATOR);
+        notebook.saveRun(id, ResearchRun.start(id, 6).instruct("audit", STEER));
+        var channel = new LocalChannel() {
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                var prompt = message.instructions() + message.input();
+                assertEquals(audit.digest(), notebook.run(id).orElseThrow().pending().rulesVersion());
+                assertTrue(prompt.contains("EditionReview"));
+                assertEquals(independent, prompt.contains("EditionReader"));
+                assertEquals(!independent, prompt.contains("EditionEditor"));
+                assertEquals(!independent, prompt.contains("EditionProof"));
+                for (var hidden : List.of("LocalOnly", "audit-rules", "reviewRules", "rulesVersion",
+                        proof.digest(), review.digest(), audit.digest())) {
+                    assertFalse(prompt.contains(hidden));
+                }
+                return super.send(request, message, search, independent, step);
+            }
+
+            @Override String answer(int step, Message message) { return BLOCKED; }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(6, new ReferenceStage()), ignored -> { })) {
+            var stopped = run(pilot, channel);
+            assertEquals(List.of(6), channel.blind, stopped.gaps()::toString);
+            assertEquals(List.of(6), channel.main, stopped.gaps()::toString);
+            assertEquals(Status.BLOCKED, stopped.status());
+        }
+    }
+
+    @Test void changingOnlyThePrivateProofPolicyDuringSupplementStopsTheCoordinator() throws Exception {
+        var selection = ReferenceStageTest.privateRules(home, profile);
+        var proof = selection.status().root().resolve("Proof.md");
+        notebook.saveRun(id, ResearchRun.start(id, 6).instruct("audit", STEER));
+        var channel = new LocalChannel() {
+            @Override String review(int step, UUID request) {
+                assertDoesNotThrow(() -> Files.writeString(proof, "LocalOnly\nDifferentProof"));
+                return super.review(step, request);
+            }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(6, new ReferenceStage()), ignored -> { })) {
+            var stopped = run(pilot, channel);
+            assertEquals(List.of(6), channel.blind);
+            assertTrue(channel.main.isEmpty());
+            assertEquals(Action.INTERRUPT, stopped.history().getLast().action());
+            assertEquals(1, stopped.used());
+            assertFalse(stopped.gaps().toString().contains("Proof.md"));
+        }
     }
 
     @Test void sevenStepsUseTwoDistinctReviewRoundsAndBlindInputsThenWriteTheActualLesson() throws Exception {

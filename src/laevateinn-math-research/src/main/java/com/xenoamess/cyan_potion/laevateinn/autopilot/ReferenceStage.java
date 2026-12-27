@@ -68,22 +68,24 @@ public final class ReferenceStage implements Stage {
     }
 
     // A changed edition invalidates the scored pair. Do not silently reinstate a skipped review.
-    private static boolean reviewDue(Context c) throws IOException {
+    static boolean reviewDue(Context c) throws IOException {
         return !c.run().skipped().contains(5) && !ReviewStage.current(c);
     }
 
     private static RuleLoader.Snapshot reviewPolicy(Context c, boolean independent) throws IOException {
         var role = independent ? RuleLoader.Role.INDEPENDENT : RuleLoader.Role.COORDINATOR;
-        return new RuleLoader(c.home().resolve("math_research_public")).snapshot(5, role);
+        return RuleLoader.selected(c.home(), c.profile()).scoringSnapshot(5, role);
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
+        // Pin the citation reservation before attaching a proof draft or supplementary review policy.
+        ReferenceStageArchive.currentAuditRules(c);
         if (!reviewDue(c)) return format(independent) + (independent ? "" : ReviewStage.proofInstructions(c));
         var policy = reviewPolicy(c, independent);
         return "第 6 步内本轮仅补审本版论文。按下列第 5 步规则和表格审稿，补审完成填 COMPLETE，"
                 + "摘要只描述本轮审稿，引用全量核验另轮执行。\n" + policy.text()
                 + "\n" + new ReviewStage().format(c, independent)
-                + "\ndata 另加 reviewRules 字符串，原样填写本轮规范摘要 " + policy.digest();
+                + (policy.privateSource() ? "" : "\ndata 另加 reviewRules 字符串，原样填写本轮规范摘要 " + policy.digest());
     }
 
     @Override public boolean needsIndependent(Context context) throws IOException {
@@ -351,9 +353,6 @@ public final class ReferenceStage implements Stage {
     private static void check(Context c) throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         c.ensureCurrent();
-        var rules = new RuleLoader(c.home().resolve("math_research_public"));
-        if (!c.run().pending().rulesVersion().equals(rules.snapshot(6, RuleLoader.Role.COORDINATOR).digest())) {
-            throw new IOException("引用规范已经变化，请重新派发。");
-        }
+        ReferenceStageArchive.currentAuditRules(c);
     }
 }

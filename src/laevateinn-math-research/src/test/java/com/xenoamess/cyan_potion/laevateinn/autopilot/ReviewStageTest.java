@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -71,7 +72,7 @@ class ReviewStageTest {
 
     private Context reserve(Notebook book, ResearchRun ready) throws IOException {
         String id = ready.id();
-        String digest = new RuleLoader(HOME.resolve("math_research_public"))
+        String digest = RuleLoader.selected(HOME, root)
                 .snapshot(ready.step(), RuleLoader.Role.COORDINATOR).digest();
         var run = ready.dispatch(Stage.revisionOf(book, id), digest);
         book.saveRun(id, run);
@@ -133,6 +134,73 @@ class ReviewStageTest {
 
     private static Set<Check> checks(Evidence e) {
         return e.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet());
+    }
+
+    private RuleSelection selectLibrary(Path library) throws IOException {
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"4":["MEMORY.md"],"5":[
+                "docs/research/REVIEW_RUBRIC.md","docs/research/RESEARCH_REVIEW_V2.json","analysis/render_review_zh.py"]}}
+                """);
+        Files.writeString(library.resolve("MEMORY.md"), "Local annotation\nCheck the endpoints explicitly.");
+        for (var file : List.of("docs/research/REVIEW_RUBRIC.md", "docs/research/RESEARCH_REVIEW_V2.json",
+                "analysis/render_review_zh.py")) {
+            Files.createDirectories(library.resolve(file).getParent());
+            Files.copy(HOME.resolve("math_research_public").resolve(file), library.resolve(file));
+        }
+        var choice = new RuleSelection(HOME, root);
+        choice.choosePrivate(library);
+        choice.approve(choice.preview("MEMORY.md", "2"));
+        choice.approve(choice.preview("docs/research/REVIEW_RUBRIC.md", "1"));
+        choice.approve(choice.preview("docs/research/RESEARCH_REVIEW_V2.json", "1-3"));
+        return choice;
+    }
+
+    @Test void privateReviewRejectsChangedScorerAndSourceBeforeArchiving(@TempDir Path library) throws Exception {
+        var choice = selectLibrary(library);
+        var book = new Notebook(root, root);
+        var id = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable").id();
+        book.saveDraft(id, TITLE, BODY);
+        var c = reserve(book, ResearchRun.start(id, 5));
+        assertEquals(c.run().pending().rulesVersion(), ReviewStage.dispatchRules(c, stage));
+        var proof = ReviewStage.proofRules(c);
+        var instructions = stage.format(c, false);
+        assertTrue(instructions.contains("Check the endpoints explicitly."));
+        assertFalse(instructions.contains("Local annotation"));
+        assertFalse(instructions.contains(proof.digest()));
+        assertFalse(instructions.contains("rulesVersion"));
+        assertFalse(stage.format(c, true).contains("Check the endpoints explicitly."));
+        var reader = review(c, SECOND);
+        var main = coordination(SENTENCE);
+        Files.writeString(library.resolve("analysis/render_review_zh.py"), "# different local copy\n");
+        assertThrows(ReviewStage.Unavailable.class, () -> ReviewStage.dispatchRules(c, stage));
+        assertThrows(IOException.class, () -> submit(c, reader, main));
+        choice.useBundled();
+        assertThrows(IOException.class, () -> stage.format(c, false));
+        assertThrows(IOException.class, () -> stage.format(c, true));
+        assertThrows(IOException.class, () -> submit(c, reader, main));
+        assertFalse(Files.exists(root.resolve("reviews")));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void privateReviewPairReopensOnlyUnderItsSelectedRules(@TempDir Path library, @TempDir Path mirror) throws Exception {
+        var choice = selectLibrary(library);
+        var c = start(true);
+        var first = submit(c, review(c, SENTENCE), coordination(SECOND));
+        var saved = c.notebook().store().readEvidence(c.id(), first.receipts().getFirst().location()).orElseThrow();
+        assertEquals(c.run().pending().rulesVersion(), JSON.readTree(saved).path("rules").textValue());
+        c = next(c, first);
+        var second = submit(c, review(c, SECOND), coordination(SENTENCE));
+        assertEquals(StepReport.required(5), checks(second));
+        c.notebook().saveRun(c.id(), finish(c, second));
+        var book = new Notebook(root, root);
+        var replay = new Context(book, HOME, root, book.run(c.id()).orElseThrow(), c.edition(), 70, c.revision());
+        assertTrue(ReviewStage.current(replay));
+        assertEquals(c.run().pending().rulesVersion(), ReviewStage.dispatchRules(replay, new ReferenceStage()));
+        // Reapproving byte-identical files in a different library cannot transfer the scored pair.
+        selectLibrary(mirror);
+        assertFalse(ReviewStage.current(replay));
+        choice.useBundled();
+        assertFalse(ReviewStage.current(replay));
     }
 
     @Test void rejectsNonBlindReusedRequestsTamperedAnchorsAndInvalidFormsBeforeArchival() throws Exception {
