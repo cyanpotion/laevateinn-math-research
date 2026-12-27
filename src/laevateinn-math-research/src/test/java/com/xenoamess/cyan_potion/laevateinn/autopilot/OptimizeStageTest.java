@@ -99,6 +99,21 @@ class OptimizeStageTest {
         assertThrows(IOException.class, () -> read(sample("bound").put("impact", "私人记录 /home/player/draft")));
     }
 
+    @Test void boundaryGoalsArePercentagesAndNeverBypassTheEvidence() throws IOException {
+        for (int goal : List.of(0, 100)) {
+            var data = sample("bound").put("targetPercent", goal);
+            ((ObjectNode) data.path("estimate")).put("low", goal).put("high", goal);
+            assertEquals(Check.TARGET, OptimizeStageProposal.read(data, "bound", CHOICE, goal).ending(goal));
+            assertNull(OptimizeStageProposal.read(data.put("stop", "continue"), "bound", CHOICE, goal).ending(goal));
+            assertNull(OptimizeStageProposal.read(data.put("stop", "target").putNull("estimate"),
+                    "bound", CHOICE, goal).ending(goal));
+        }
+        for (int goal : List.of(-1, 101)) {
+            var data = sample("bound").put("targetPercent", goal);
+            assertThrows(IllegalArgumentException.class, () -> OptimizeStageProposal.read(data, "bound", CHOICE, goal));
+        }
+    }
+
     @Test void unknownCanCloseOnlyWithSubstantiatedMainlineReviewAndExplicitUnmetTarget() throws IOException {
         var data = exhausted(sample("bound"));
         assertThrows(IllegalArgumentException.class, () -> read(data));
@@ -115,6 +130,20 @@ class OptimizeStageTest {
         var unknown = new JournalStage.FirstChoice("Example 1", "regular", "三区", -1, -1,
                 "查无可比资料", "无法估计", "synthetic");
         assertThrows(IllegalArgumentException.class, () -> OptimizeStageProposal.read(sample("bound"), "bound", unknown, 35));
+    }
+
+    @Test void onlyCurrentClaimsCanVetoAnOtherwiseSupportedEnding() throws IOException {
+        var target = sample("bound");
+        assertNull(read(target.put("assessment", "本轮估计下界未达目标。")).ending(35));
+        assertEquals(Check.TARGET, read(target.put("assessment", "原稿未达目标，本轮下界已达标。")).ending(35));
+        var data = exhausted(target.putNull("estimate"));
+        assertNull(read(data.put("assessment", "本稿目前仍有实质性的改进空间。")).ending(35));
+        assertNull(read(data.put("assessment", "与原稿相比本版仍需**修**订主证明。")).ending(35));
+        data.put("assessment", "样本不足，录用区间无法估计。")
+                .put("weakness", "初稿仍需补充共享路径的边界情形")
+                .put("deferred", "无限图仍需补全另一套证明，暂不展开")
+                .put("impact", "原稿仍有证明缺口，修订后已覆盖共享边的所有情况。");
+        assertEquals(Check.EXHAUSTED, read(data).ending(35));
     }
 
     @Test void withdrawingAnUnsupportedRangeOnReplayAllowsOnlyMainlineClosure() throws IOException {
@@ -160,9 +189,13 @@ class OptimizeStageTest {
     }
 
     private static ResearchRun finish(Stage.Context context, Stage.Evidence evidence) {
+        return finish(context, evidence, "本轮完成");
+    }
+
+    private static ResearchRun finish(Stage.Context context, Stage.Evidence evidence, String summary) {
         return context.run().finish(context.run().pending().id(), evidence.revision(),
-                new StepReport(evidence.revision(), "本轮完成", StepReport.Meaning.COMPLETE,
-                        "本轮完成", evidence.gaps(), evidence.receipts()));
+                new StepReport(evidence.revision(), summary, StepReport.Meaning.COMPLETE,
+                        summary, evidence.gaps(), evidence.receipts()));
     }
 
     private ObjectNode bound(Stage.Context context) throws IOException {
@@ -234,6 +267,7 @@ class OptimizeStageTest {
         assertEquals(Set.of(Check.BUILD, Check.REVISIONS, Check.TARGET),
                 evidence.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
         assertEquals(context.currentRevision(), evidence.revision());
+        assertEquals(3, finish(context, evidence, "改稿完成，本稿录用估计下界仍未达到目标。").step());
         assertEquals(4, finish(context, evidence).step());
         assertEquals(context.run(), book.run(context.id()).orElseThrow());
         assertTrue(book.articleBuildVerified(context.id(), 2));
@@ -265,6 +299,34 @@ class OptimizeStageTest {
         var file = receipt.location().replace(".json", "-sources.md");
         book.store().saveEvidence(context.id(), file, "擅自替换".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         assertThrows(IOException.class, () -> OptimizeStage.searchReport(book, context.id(), event));
+    }
+
+    @Test void aDeclaredClosureCannotOverrideAnActionableGapInTheComparison() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var context = start();
+        var data = exhausted(bound(context).putNull("estimate"));
+        data.put("impact", "本轮只补充了路径定义，主证明仍需补充共享边的情形。");
+        var evidence = apply(context, data);
+        assertEquals(3, finish(context, evidence, "主线优化完成。").step());
+        assertTrue(context.notebook().articleBuildVerified(context.id(), 2));
+        assertFalse(evidence.receipts().stream().anyMatch(r -> r.check() == Check.EXHAUSTED));
+    }
+
+    @Test void aVerifiedClosureMayReportMissingTheGoalButCannotExcuseUnfinishedProofs() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var context = start();
+        var data = exhausted(bound(context));
+        ((ObjectNode) data.path("estimate")).put("low", 30);
+        var evidence = apply(context, data);
+        assertEquals(Check.EXHAUSTED, evidence.receipts().getLast().check());
+        assertEquals(3, finish(context, evidence, "本稿估计尚未达到目标，证明尚未完成。").step());
+        assertEquals(3, finish(context, evidence, "主证明尚未达标，初步修订完成。").step());
+        assertEquals(3, finish(context, evidence, "主线已讲透，尚未达目标，仍需补充例外情况。").step());
+        assertEquals(4, finish(context, evidence, "主线已讲透，录用率尚未达到目标，但无实质改进空间。").step());
+        var completed = finish(context, evidence, "本稿估计尚未达到 35% 的录用目标，但主线已讲透，无实质改进空间。");
+        assertEquals(4, completed.step());
+        var saved = context.notebook().saveRun(context.id(), completed);
+        assertEquals(4, saved.step());
     }
 
     private static String searchReport(Stage.Context context, Stage.Evidence evidence) throws IOException {

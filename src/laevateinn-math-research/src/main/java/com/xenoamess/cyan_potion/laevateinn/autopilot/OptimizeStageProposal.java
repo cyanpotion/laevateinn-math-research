@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 
 import java.io.IOException;
@@ -27,7 +28,10 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
                     + "(?:评分|分数|全刊录用率|总体录用率)(?:直接)?(?:折算|换算|转换)");
     private static final Pattern ACTIONABLE = Pattern.compile(
             "(?:仍|尚|还)(?:然)?(?:需|待)(?:要)?(?:修|改|重写|补|证明|核实|澄清|解决)|"
-                    + "(?:仍|还|尚)有(?:可执行的|实质性?)?(?:改进空间|改进建议|证明缺口)");
+                    + "(?:仍|还|尚)有(?:可执行的|实质性?的?)?(?:改进空间|改进建议|证明缺口)");
+    private static final Pattern PRIOR_CLAUSE = Pattern.compile(
+            "(?:^|[,;。!?\\n])\\h*(?:修订前|修改前|改稿前|原稿|上轮|上一轮|旧稿)[^,;。!?\\n]*?"
+            + "(?=$|[,;。!?\\n]|但|当前|现在|本轮|本版|修订后|修改后)");
     private static final Pattern PLACEHOLDER = Pattern.compile(
             "(?i)\\b(?:TODO|TBD|FIXME)\\b|待填|待补|^\\s*(?:无|略|同上|不详|未知|不适用)[。！]?\\s*$");
     private static final Pattern CHINESE = Pattern.compile("\\p{IsHan}");
@@ -64,7 +68,7 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
             var points = new HashSet<String>();
             for (var point : List.of(closure.correctness(), closure.originality(), closure.reproducibility(),
                     closure.fit(), closure.reason(), closure.risks())) {
-                require(!ACTIONABLE.matcher(point).find(), "排查中仍有可执行的改进，不能按主线收束。");
+                require(!ACTIONABLE.matcher(normalized(point)).find(), "排查中仍有可执行的改进，不能按主线收束。");
                 require(points.add(normalized(point)), "请分别说明各项排查结果、停止依据和剩余风险。");
             }
             require(estimate == null || estimate.low() < target, "估计已达标，不能同时声称主线收束且未达目标。");
@@ -106,9 +110,20 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
     }
 
     Check ending(int target) {
-        if (comparison.closure() != null) return Check.EXHAUSTED;
+        // Preserve the verified edit for the next round even if its stated conclusion conflicts
+        // with the comparison. The original weakness and deliberately deferred side topics do
+        // not by themselves imply that the current argument needs further work.
+        if (comparison.closure() != null) {
+            for (var note : List.of(comparison.impact(), comparison.assessment())) {
+                var current = PRIOR_CLAUSE.matcher(Normalizer.normalize(note, Normalizer.Form.NFKC)).replaceAll(" ");
+                if (ACTIONABLE.matcher(normalized(current)).find()) return null;
+            }
+            return Check.EXHAUSTED;
+        }
         Estimate estimate = comparison.estimate();
         return "target".equals(comparison.stop()) && estimate != null && estimate.low() >= target
+                && !StepReport.reportsMissedTarget(comparison.assessment())
+                && !StepReport.reportsMissedTarget(comparison.impact())
                 ? Check.TARGET : null;
     }
 

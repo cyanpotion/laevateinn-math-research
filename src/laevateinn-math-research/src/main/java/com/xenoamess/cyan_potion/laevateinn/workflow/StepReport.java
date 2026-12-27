@@ -143,6 +143,20 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
     private static final Pattern OPTIONAL_OFFICIAL = Pattern.compile(
             "(?:官方(?:核验|验证|检查)(?:尚未|未能|未)(?:执行|完成|进行)|"
             + "(?:尚未|未能|未)(?:执行|完成|进行)\\s*(?:Palomar\\s*)?官方(?:核验|验证|检查))");
+    private static final String OPTIMIZATION_GAP = "需核实同刊估计达标或主线已讲透且无可执行改进";
+    // The estimate may miss the goal even after the main argument has been exhausted.
+    // Only match the estimate clause. An unfinished proof elsewhere still vetoes the round.
+    private static final Pattern MISSED_TARGET = Pattern.compile(
+            "(?:^|[。,;:!?]|虽然?|但|本稿|本篇|本轮|当前)\\h*(?:的)?(?:同刊)?(?:录用(?:概率|率)?)?"
+            + "(?:估计)?(?:区间)?(?:的)?(?:下界|下限)?(?:仍然?|依然)?(?:尚未|未能?|还没(?:有)?|没有)"
+            + "(?:达标|(?:达到?|达成)\\h*(?:[0-9]{1,3}\\h*%\\h*的?)?(?:录用(?:概率|率)?)?目标(?:录用率)?)"
+            + "(?=$|[\\s。,;:!?]|但|且|也|仍)");
+
+    /** Both the main response and the local comparison must agree with a claimed target hit. */
+    public static boolean reportsMissedTarget(String text) {
+        return MISSED_TARGET.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)
+                .replaceAll("[*_~\\p{Cf}]", "")).find();
+    }
 
     private static final Pattern OPEN_REVIEW = Pattern.compile(
             "(?:^|[，。；：]|仍|还|尚|但|却|仍然|本轮|最新审稿)有\\s*(?:[一二两三四五六七八九十几多0-9]+\\s*[条项个])?"
@@ -161,6 +175,13 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
 
     private String completionConflict(int step) {
         String text = RESOLVED.matcher(reply.replaceAll("[*_~\\p{Cf}]", "")).replaceAll(" ");
+        if (step == 3) {
+            if (uniqueCurrent(Check.TARGET) != null) {
+                if (uniqueCurrent(Check.EXHAUSTED) != null || reportsMissedTarget(text)) return OPTIMIZATION_GAP;
+            } else if (uniqueCurrent(Check.EXHAUSTED) != null) {
+                text = MISSED_TARGET.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).replaceAll(" ");
+            }
+        }
         if (step == 4) text = OPTIONAL_OFFICIAL.matcher(text).replaceAll(" ");
         if (step == 6) text = CITATION_ZERO.matcher(text).replaceAll(" ");
         if (step == 5 && OPEN_REVIEW.matcher(text).find()) return "审稿仍有建设性意见或提高空间，须处理后复审";
@@ -224,7 +245,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             }
         }
         if (step == 3 && !verified.containsKey(Check.TARGET) && !verified.containsKey(Check.EXHAUSTED)) {
-            gaps.add("需核实同刊估计达标或主线已讲透且无可执行改进");
+            gaps.add(OPTIMIZATION_GAP);
         }
         if (step == 6 && verified.containsKey(Check.INITIAL) && verified.containsKey(Check.BLIND)) {
             Receipt first = verified.get(Check.INITIAL);
