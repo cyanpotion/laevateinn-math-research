@@ -16,7 +16,12 @@ final class ProfileRecords {
             "v1\\t" + UUID + "\\t[^\\s\\x00]{1,260}\\t[0-9a-f]{64}"                         // NetworkProxy
             + "|v1\\t[0-9a-f]{64}(?:\\t[0-9]{1,10}(?:\\t|\\r?\\n)|\\r?\\n)"            // StudioPageMarks
             + "|v2\\t[A-Za-z0-9_-]{1,96}\\t[0-9]{1,10}\\t[0-9]{1,10}\\t[0-9a-f]{64}" // StudioLibraryMark
-            + "|[,{]\"(?:topics|paper:topics|" + UUID + ")\":\"" + UUID + "\"[,}]"    // StudioConsent
+            // The old four-column reading record lacks a collection digest. Require a UUID
+            // to avoid confusing ordinary versioned research tables with a reading position.
+            + "|v1\\t" + UUID + "\\t[1-9][0-9]{0,9}\\t[0-9]{1,10}\\r?\\n"
+            // StudioConsent accepts formatted JSON as well as the compact form it writes.
+            + "|[,{]\\s{0,64}\"(?:topics|paper:topics|" + UUID + ")\"\\s{0,64}:\\s{0,64}\""
+            + UUID + "\"\\s{0,64}[,}]"
             // Git tree entries retain the original names even after a file disappears from the worktree.
             + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks)\\x00");
 

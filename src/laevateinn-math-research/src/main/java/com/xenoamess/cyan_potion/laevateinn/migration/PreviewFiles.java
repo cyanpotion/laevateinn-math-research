@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,7 +23,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 /** All reads stay on the explicitly selected local tree. Never consult Git or launch a process. */
 final class PreviewFiles {
     static final int MAX_METADATA = 1 << 20;
-    private static final int OVERLAP = 512;
+    private static final int OVERLAP = 512 * 4; // bytes for up to 512 UTF-8 or UTF-16 characters
     private static final boolean WINDOWS = java.io.File.separatorChar == '\\';
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)\\\\(?:author|affil|thanks|address|email|institute)\\b|orcid|pdfauthor|"
@@ -96,6 +97,20 @@ final class PreviewFiles {
         }
     }
 
+    private static Charset encoding(byte[] prefix) {
+        if (prefix.length >= 2) {
+            if (prefix[0] == -1 && prefix[1] == -2) return StandardCharsets.UTF_16LE;
+            if (prefix[0] == -2 && prefix[1] == -1) return StandardCharsets.UTF_16BE;
+        }
+        return StandardCharsets.UTF_8;
+    }
+
+    // A short read can split a UTF-16 code unit. Start the next window at an even byte offset.
+    private static int overlap(int length, Charset charset) {
+        int extra = charset == StandardCharsets.UTF_8 ? 0 : length % 2;
+        return Math.min(length, OVERLAP + extra);
+    }
+
     static Snapshot snapshot(Path path, BasicFileAttributes before, int maxPrefix) throws IOException {
         Object key = singleLinkKey(path);
         MessageDigest digest;
@@ -108,25 +123,27 @@ final class PreviewFiles {
         String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
         boolean scanText = !(name.endsWith(".pdf") || name.endsWith(".png")
                 || name.endsWith(".jpg") || name.endsWith(".jpeg"));
+        Charset charset;
         boolean sensitiveTail = false;
         try (var input = Files.newInputStream(path, NOFOLLOW_LINKS)) {
             if (input.readNBytes(prefix, 0, prefix.length) != prefix.length) throw new Rejected(Issue.FILE_CHANGED);
+            charset = encoding(prefix);
             digest.update(prefix);
             long left = before.size() - prefix.length;
             if (left > 0) {
                 // Keep a short overlap so a declaration split across two reads is still visible.
                 byte[] buffer = new byte[OVERLAP + 32 * 1024];
-                int carry = scanText ? Math.min(prefix.length, OVERLAP) : 0;
+                int carry = scanText ? overlap(prefix.length, charset) : 0;
                 System.arraycopy(prefix, prefix.length - carry, buffer, 0, carry);
                 while (left > 0) {
                     int n = input.read(buffer, carry, (int) Math.min(left, buffer.length - carry));
                     if (n < 0) throw new Rejected(Issue.FILE_CHANGED);
                     digest.update(buffer, carry, n);
                     left -= n;
-                    if (scanText && !sensitiveTail) {
+                    if (scanText) {
                         int end = carry + n;
-                        sensitiveTail = sensitive(new String(buffer, 0, end, StandardCharsets.UTF_8));
-                        carry = Math.min(end, OVERLAP);
+                        sensitiveTail = sensitive(new String(buffer, 0, end, charset), sensitiveTail);
+                        carry = overlap(end, charset);
                         System.arraycopy(buffer, end - carry, buffer, 0, carry);
                     }
                 }
@@ -146,8 +163,6 @@ final class PreviewFiles {
                 || name.equals("lean-toolchain"));
         String text;
         try {
-            var charset = prefix.length >= 2 && ((prefix[0] == -1 && prefix[1] == -2)
-                    || (prefix[0] == -2 && prefix[1] == -1)) ? StandardCharsets.UTF_16 : StandardCharsets.UTF_8;
             text = strict ? charset.newDecoder().decode(ByteBuffer.wrap(prefix)).toString() : new String(prefix, charset);
             if (strict && text.indexOf(0) >= 0) throw new CharacterCodingException();
             if (text.startsWith("\uFEFF")) text = text.substring(1);
@@ -155,11 +170,12 @@ final class PreviewFiles {
             throw new Rejected(maxPrefix == MAX_METADATA ? Issue.BAD_METADATA : Issue.UNREADABLE);
         }
         return new Snapshot(text, HexFormat.of().formatHex(digest.digest()),
-                sensitiveTail || sensitive(text));
+                sensitive(text, sensitiveTail));
     }
 
-    private static boolean sensitive(String text) throws IOException {
+    // An author warning can skip further identity matching, but every window still needs the privacy check.
+    private static boolean sensitive(String text, boolean identityFound) throws IOException {
         if (ProfileRecords.contains(text)) throw new Rejected(Issue.PRIVATE_OMITTED);
-        return SENSITIVE.matcher(text).find();
+        return identityFound || SENSITIVE.matcher(text).find();
     }
 }
