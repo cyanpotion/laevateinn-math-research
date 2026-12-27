@@ -14,6 +14,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler
 
@@ -158,11 +159,28 @@ def installation_lock(parent):
         os.close(fd)
 
 
+def _publish_windows(stage, destination):
+    """Wait briefly if a scanner still has the newly extracted files open."""
+    delays = (0.05, 0.1, 0.2, 0.4, 0.8)
+    for attempt in range(len(delays) + 1):
+        try:
+            stage.rename(destination)  # Windows rejects existing destinations atomically.
+            return
+        except OSError as error:
+            # Access denied, sharing violation or lock violation. Preserve persistent failures.
+            if (getattr(error, "winerror", None) not in (5, 32, 33) or
+                    attempt == len(delays) or os.path.lexists(destination)):
+                raise
+            time.sleep(delays[attempt])
+            checked_path(stage)
+            if os.path.lexists(destination):
+                raise FileExistsError("Codex destination appeared during installation.") from error
+
+
 def publish(stage, destination):
     """An atomic move that cannot replace even an empty destination created mid-install."""
     if os.name == "nt":
-        stage.rename(destination)  # Windows rejects existing destinations.
-        return
+        return _publish_windows(stage, destination)
     # Linux rename() can silently replace empty directories. Require RENAME_NOREPLACE
     # even when another program does not cooperate with the install lock.
     import ctypes

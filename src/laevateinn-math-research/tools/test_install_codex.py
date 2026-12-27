@@ -18,6 +18,12 @@ import install_codex as installer
 BINARY = b"synthetic Codex bytes"
 
 
+def windows_error(code):
+    error = PermissionError("simulated Windows rename failure")
+    error.winerror = code
+    return error
+
+
 def staged_install(root, package, archive, ready, release):
     """A separate installer, deliberately paused before publication."""
     extract = installer.extract
@@ -168,6 +174,62 @@ class InstallCodexTest(unittest.TestCase):
                 installer.install(self.root, spec, self.archive)
         self.assertEqual(list(self.parent.iterdir()), [self.destination])
         self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_windows_publication_retries_only_the_atomic_rename(self):
+        self.parent.mkdir(parents=True)
+        for code in (5, 32, 33):
+            with self.subTest(winerror=code):
+                stage = self.parent / "stage"
+                stage.mkdir()
+                (stage / "binary").write_bytes(BINARY)
+                destination = self.parent / str(code)
+                original = Path.rename
+                attempts = []
+
+                def busy_once(source, target):
+                    attempts.append((source, target))
+                    if len(attempts) == 1:
+                        raise windows_error(code)
+                    return original(source, target)
+
+                with patch.object(Path, "rename", busy_once), patch.object(installer.time, "sleep") as wait:
+                    installer._publish_windows(stage, destination)
+                wait.assert_called_once()
+                self.assertEqual(attempts, [(stage, destination)] * 2)
+                self.assertEqual((destination / "binary").read_bytes(), BINARY)
+
+    def test_windows_persistent_access_denial_is_bounded_and_propagated(self):
+        error = windows_error(5)
+        with patch.object(Path, "rename", side_effect=error) as rename, patch.object(installer.time, "sleep") as wait:
+            with self.assertRaises(PermissionError) as failed:
+                installer._publish_windows(self.root, self.destination)
+        self.assertIs(failed.exception, error)
+        self.assertEqual(rename.call_count, 6)
+        self.assertEqual(wait.call_count, 5)
+        self.assertLessEqual(sum(call.args[0] for call in wait.call_args_list), 2)
+        self.assertFalse(self.destination.exists())
+
+    def test_windows_destination_created_during_wait_stops_publication(self):
+        self.parent.mkdir(parents=True)
+        stage = self.parent / "stage"
+        stage.mkdir()
+        with patch.object(Path, "rename", side_effect=windows_error(32)) as rename, \
+                patch.object(installer.time, "sleep", side_effect=lambda _: self.destination.mkdir()):
+            with self.assertRaises(FileExistsError):
+                installer._publish_windows(stage, self.destination)
+        rename.assert_called_once()
+        self.assertTrue(stage.is_dir())
+        self.assertEqual(list(self.destination.iterdir()), [])
+
+    def test_windows_unrelated_errors_never_wait_or_retry(self):
+        for error in (windows_error(3), windows_error(87), windows_error(183), PermissionError("no winerror")):
+            with self.subTest(error=error), patch.object(Path, "rename", side_effect=error) as rename, \
+                    patch.object(installer.time, "sleep") as wait:
+                with self.assertRaises(OSError) as failed:
+                    installer._publish_windows(self.root, self.destination)
+                self.assertIs(failed.exception, error)
+                rename.assert_called_once()
+                wait.assert_not_called()
 
     def test_mismatched_version_is_rejected_before_staging(self):
         spec = replace(self.package(), version="0.180.0-rc.1")
