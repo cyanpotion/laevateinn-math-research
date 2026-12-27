@@ -22,6 +22,16 @@ final class ProfileRecords {
             // StudioConsent accepts formatted JSON as well as the compact form it writes.
             + "|[,{]\\s{0,64}\"(?:topics|paper:topics|" + UUID + ")\"\\s{0,64}:\\s{0,64}\""
             + UUID + "\"\\s{0,64}[,}]"
+            // WatchStore ends its settings with this fixed sequence, even with long lists of terms.
+            // A Git tree name alone cannot distinguish an unrelated watch.json from tracking/watch.json.
+            + "|\"budget\"\\s{0,16}:\\s{0,16}[0-9]{1,3}\\s{0,16},\\s{0,16}"
+            + "\"quietStart\"\\s{0,16}:\\s{0,16}[0-9]{1,2}\\s{0,16},\\s{0,16}"
+            + "\"quietEnd\"\\s{0,16}:\\s{0,16}[0-9]{1,2}\\s{0,16}\\}\\s{0,16},\\s{0,16}"
+            + "\"items\"\\s{0,16}:\\s{0,16}\\["
+            // RuleSelectionStore writes these after the local path, before any approved filenames.
+            + "|\"identity\"\\s{0,16}:\\s{0,16}\"(?:[0-9a-f]{64})?\"\\s{0,16},\\s{0,16}"
+            + "\"revision\"\\s{0,16}:\\s{0,16}\"" + UUID + "\"\\s{0,16},\\s{0,16}"
+            + "\"approvals\"\\s{0,16}:\\s{0,16}\\{"
             // Git tree entries retain the original names even after a file disappears from the worktree.
             + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks"
             + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock)\\x00");
@@ -30,8 +40,12 @@ final class ProfileRecords {
 
     static boolean named(Path entry) {
         String name = entry.getFileName().toString().toLowerCase(Locale.ROOT);
-        return NAMES.contains(name) || name.equals("proxy.tsv")
-                && entry.getParent().getFileName().toString().equalsIgnoreCase("network");
+        if (NAMES.contains(name)) return true;
+        if (entry.getNameCount() < 2) return false;
+        String parent = entry.getParent().getFileName().toString();
+        return name.equals("proxy.tsv") && parent.equalsIgnoreCase("network")
+                || name.equals("watch.json") && parent.equalsIgnoreCase("tracking")
+                || name.equals("selection.json") && parent.equalsIgnoreCase("rules");
     }
 
     static boolean contains(String text) {
