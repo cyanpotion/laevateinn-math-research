@@ -19,6 +19,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.topics.TopicRatingTable.CANDIDATES;
@@ -33,7 +34,7 @@ final class TopicReview {
             "^\\| (T\\d+) \\| [^|]* \\| (\\d+|—) \\| ([ABCDX]|待补) \\| (\\d+ [ABCDX]|—) \\| .*", Pattern.DOTALL);
     // Keep the authority within one citation, even next to punctuation in Chinese prose.
     private static final Pattern SOURCE = Pattern.compile(
-            "https?://(\\[[^\\]\\s/]+\\]|[\\p{L}\\p{N}\\p{M}.-]+)((?::[0-9]+)?/[^\\s<>\"\\]),;|，。；、（）《》“”]+)",
+            "https?://(\\[[^\\]\\s/]+\\]|[\\p{L}\\p{N}\\p{M}.-]+)((?::[0-9]+)?/[^\\s<>\"\\],;|，。；、（）《》“”]+)",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS);
     private static final Pattern LOCATOR = Pattern.compile("[\\p{L}\\p{N}\\p{S}]");
     private final Path folder;
@@ -201,11 +202,24 @@ final class TopicReview {
         return hasSource(row.source()) || hasSource(row.evidence());
     }
 
+    // A DOI can contain parentheses. Only an unmatched ')' closes the surrounding citation.
+    private static int sourceEnd(String text, Matcher link) {
+        int depth = 0;
+        for (int i = link.start(2); i < link.end(); i++) {
+            char c = text.charAt(i);
+            if (c == '(') depth++;
+            if (c == ')' && --depth < 0) return i;
+        }
+        return link.end();
+    }
+
     static Set<String> references(String text) {
         var pages = new HashSet<String>();
         var links = SOURCE.matcher(text);
-        while (links.find()) {
-            String url = links.group();
+        int end = 0;
+        while (links.find(end)) {
+            end = sourceEnd(text, links);
+            String url = text.substring(links.start(), end);
             int hash = url.indexOf('#');
             pages.add(hash < 0 ? url : url.substring(0, hash));
         }
@@ -214,12 +228,14 @@ final class TopicReview {
 
     private static boolean hasSource(String text) {
         var links = SOURCE.matcher(text);
-        while (links.find()) {
+        int end = 0;
+        while (links.find(end)) {
+            end = sourceEnd(text, links);
             try {
                 // IDN and URI validate locally without resolving a host or following a link.
                 String host = links.group(1);
                 if (!host.startsWith("[")) host = IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES);
-                URI url = URI.create("//" + host + links.group(2));
+                URI url = URI.create("//" + host + text.substring(links.start(2), end));
                 if (url.getHost() == null || url.getPort() == 0 || url.getPort() > 65535) continue;
                 if (locator(url.getPath()) || locator(url.getQuery()) || locator(url.getFragment())) return true;
             } catch (IllegalArgumentException malformed) {

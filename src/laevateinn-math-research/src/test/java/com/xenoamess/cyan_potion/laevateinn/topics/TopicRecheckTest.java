@@ -181,6 +181,8 @@ class TopicRecheckTest {
         var card = original.discards().getFirst();
         var candidate = row("clear", FOUND);
         for (String response : List.of(reply(), reply(candidate, candidate), reply(row("clear", ORIGINAL)),
+                reply(row("clear", "摘要\n未列出\u200B奇偶条件。")),
+                reply(candidate.deepCopy().put("change", "绕过旧题冻结的复评说明")),
                 reply(candidate.deepCopy().put("title", "偶数阶路径")),
                 reply(candidate.deepCopy().put("question", "奇数阶树有多少种匹配？")),
                 reply(candidate.deepCopy().put("field", "代数")),
@@ -235,6 +237,8 @@ class TopicRecheckTest {
         var solved = row("duplicate", "原文 " + SOURCE + " 只提出问题。后作 " + later + " 第 8 页已解决。")
                 .put("freeze", "原题 " + SOURCE + " 已由后作 " + later + " 覆盖。");
         var cited = new Sources(List.of(SOURCE + "#question"), List.of(later));
+        var ambiguous = solved.deepCopy().put("freeze", "后作已解决原题。");
+        assertFalse(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", ambiguous), cited));
         var draw = preview(card, reply(solved), cited);
         assertTrue(draw.run(draw.preview(), ignored -> { }).batch().cutoff().isEmpty());
         assertEquals(List.of(original), pool().batches());
@@ -261,6 +265,45 @@ class TopicRecheckTest {
             assertFalse(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", mismatch), both), incorrect);
         }
         var direct = row("duplicate", "经核对原文附录已有推导。").put("freeze", "见 " + SOURCE + "#appendix");
+        assertTrue(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", direct), VISITED));
+    }
+
+    @Test void anOpenedReplacementSourceMustAlsoMatchTheEvidenceAndFreeze() throws Exception {
+        var original = seed();
+        var card = original.discards().getFirst();
+        String later = "https://arxiv.org/pdf/2501.12345v2";
+        String earlier = "https://arxiv.org/pdf/2501.12345v1";
+        var visited = new Sources(List.of(later + "#page=8"), List.of(earlier));
+        var solved = row("duplicate", "后作 " + later + " 第 8 页推论 3.7 已覆盖。")
+                .put("source", later).put("freeze", "见 arXiv:2501.12345v2 推论 3.7。");
+        for (var invalid : List.of(
+                solved.deepCopy().put("freeze", "改引 " + earlier),
+                solved.deepCopy().put("freeze", "见 arXiv:2501.12345v1"),
+                solved.deepCopy().put("freeze", "后作已覆盖"),
+                solved.deepCopy().put("evidence", "旧版 " + earlier + " 仅提出问题。"))) {
+            assertFalse(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", invalid), visited));
+        }
+        var mismatch = solved.deepCopy().put("freeze", "见 arXiv:2501.12345v1");
+        var draw = preview(card, reply(mismatch), visited);
+        assertTrue(draw.run(draw.preview(), ignored -> { }).batch().cutoff().isEmpty());
+        assertEquals(List.of(original), pool().batches());
+        assertEquals(List.of(card), pool().discards());
+
+        var batch = confirmed(preview(card, reply(solved), visited), visited);
+        assertEquals(1, batch.rejectedCount());
+        assertEquals(later, batch.discards().getFirst().source());
+    }
+
+    @Test void anIndependentFreezeNeedsItsOwnCitedWorkAndAnOpenedSource() throws Exception {
+        var card = seed().discards().getFirst();
+        String correction = "https://example.org/correction";
+        var frozen = row("uncertain", "原文 " + SOURCE + " 定理二的修正见 " + correction + "。")
+                .put("freeze", "更正 " + correction + " 给出反例。");
+        var parsed = TopicReview.parse("T1", frozen);
+        assertFalse(TopicRecheck.supportsExclusion(card, parsed, VISITED));
+        assertFalse(TopicRecheck.supportsExclusion(card, parsed, new Sources(List.of(correction), List.of())));
+        assertTrue(TopicRecheck.supportsExclusion(card, parsed, new Sources(List.of(SOURCE, correction), List.of())));
+        var direct = frozen.deepCopy().put("freeze", "按原定义复算，三点路径即反例。");
         assertTrue(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", direct), VISITED));
     }
 

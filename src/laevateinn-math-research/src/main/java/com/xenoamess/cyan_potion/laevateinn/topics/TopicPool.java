@@ -629,6 +629,7 @@ public final class TopicPool {
             var eligible = new ArrayList<Proposal>();
             // A contradictory second assessment cannot override a veto in the same research response.
             Set<String> freezes = new HashSet<>();
+            Map<String, String> freezeReasons = new HashMap<>();
             var history = new History(state);
             Set<Integer> written = new HashSet<>();
             var past = PastShelves.read(folder.getParent());
@@ -646,6 +647,7 @@ public final class TopicPool {
                 // An invalid recommendation cannot cancel the underlying freeze.
                 var assessment = grades.get(row.key());
                 if (!row.frozen() && (assessment == null || !"X".equals(assessment.grade()))) continue;
+                freezeReasons.put(row.key(), row.freeze());
                 String title = key(row.title());
                 String question = key(row.question());
                 freezes.add(title);
@@ -675,6 +677,18 @@ public final class TopicPool {
                 }
             }
             state.frozen.addAll(freezes);
+            // These rows failed parsing or decision validation and will never reach exclusion().
+            // A missing score or field cannot make an unresolved question eligible for rescue.
+            Set<Integer> unscoredPending = new HashSet<>();
+            for (String issue : issues) {
+                int n = issueNumber(issue);
+                var item = candidates.path(n - 1);
+                if ("uncertain".equals(detail(item, "overlap", "")) && detail(item, "freeze", "").isEmpty()
+                        && !state.frozen.contains(key(detail(item, "title", "")))
+                        && !state.frozen.contains(key(detail(item, "question", "")))) {
+                    unscoredPending.add(n);
+                }
+            }
             for (var row : rows) {
                 var assessment = grades.get(row.key());
                 if (assessment == null) continue; // A conflicting decision was rejected and logged before review.
@@ -745,7 +759,7 @@ public final class TopicPool {
                 state.frozen.remove(key(row.question()));
             }
             issues.sort(Comparator.comparingInt(TopicPool::issueNumber));
-            var withheld = discarded(id, issues, candidates);
+            var withheld = discarded(id, issues, candidates, freezeReasons, unscoredPending);
             if (pending != null && !withheld.isEmpty()) {
                 var face = withheld.getFirst();
                 String note = face.reason();
@@ -771,8 +785,14 @@ public final class TopicPool {
         });
     }
 
-    // One face per rejected, identifiable candidate. Never turn a target shortfall into invented cards.
+    // Archive recovery follows the original issue. Never apply today's scoring or frozen list.
     private static List<Card> discarded(String id, List<String> issues, JsonNode candidates) {
+        return discarded(id, issues, candidates, Map.of(), Set.of());
+    }
+
+    // One face per rejected, identifiable candidate. Never turn a target shortfall into invented cards.
+    private static List<Card> discarded(String id, List<String> issues, JsonNode candidates,
+                                        Map<String, String> freezeReasons, Set<Integer> unscoredPending) {
         List<Card> result = new ArrayList<>();
         for (String issue : issues) {
             int n = issueNumber(issue);
@@ -782,13 +802,16 @@ public final class TopicPool {
             String question = detail(item, "question", "");
             if (key(title).isBlank() || key(question).isBlank()) continue;
             String reason = issue;
-            String freeze = detail(item, "freeze", "");
+            boolean unresolved = unscoredPending.contains(n);
+            if (unresolved) reason += "\n与前作的重合情况待核";
+            String freeze = freezeReasons.getOrDefault("T" + n, detail(item, "freeze", ""));
             if (!freeze.isEmpty()) reason += "\n冻结理由　" + freeze;
             String review = detail(item, "reason", "");
             if (!review.isEmpty()) reason += "\n初评意见　" + review;
             String cardId = UUID.nameUUIDFromBytes((id + "/T" + n).getBytes(StandardCharsets.UTF_8)).toString();
             result.add(new Card(cardId, title, question, detail(item, "field", "未注明领域"),
-                    detail(item, "source", ""), "F", false, false, "", detail(item, "evidence", "尚无审核依据"),
+                    detail(item, "source", ""), unresolved ? "待核" : "F", false, false, "",
+                    detail(item, "evidence", "尚无审核依据"),
                     reason, detail(item, "condition", "未注明复评条件"), id));
         }
         return List.copyOf(result);
@@ -994,6 +1017,17 @@ public final class TopicPool {
         }
     }
 
+    // Only a single-question recheck can reuse a previous face's ID for a discard.
+    // Admitted cards can later be reappraised and reworded, so this checks only withheld revisions.
+    private static boolean followsPending(Batch batch, Card card, Card previous) {
+        return previous.pendingReview() && !previous.batchId().equals(batch.id())
+                && batch.focus().equals("继续核查 " + card.id()) && batch.target() == 1 && batch.registered() == 1
+                && batch.cards().isEmpty() && batch.discards().size() == 1 && batch.issues().size() == 1
+                && batch.issues().getFirst().equals(card.reason().lines().findFirst().orElse(""))
+                && previous.title().equals(card.title()) && previous.question().equals(card.question())
+                && previous.field().equals(card.field()) && !previous.evidence().equals(card.evidence());
+    }
+
     private State read(JsonMapper reader) throws IOException {
         if (Files.notExists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
             return new State(new ArrayList<>(), new ArrayList<>(), new HashSet<>());
@@ -1018,11 +1052,15 @@ public final class TopicPool {
                     !e.getKey().matches("[0-9a-f]{64}") || e.getValue() == null || e.getValue().turns().isEmpty())
                     || state.cards.contains(null) || state.batches.contains(null)
                     || state.frozen.contains(null) || !state.validAliases()) throw new IOException();
+            var latest = new HashMap<String, Card>();
             for (Batch batch : state.batches) {
+                for (Card card : batch.cards()) latest.put(card.id(), card);
                 for (Card card : batch.discards()) {
                     if (!(card.grade().equals("F") || card.pendingReview()) || card.manual() || card.trashed() || card.started()
                             || !card.batchId().equals(batch.id()) || card.id().isBlank()
                             || key(card.title()).isBlank() || key(card.question()).isBlank()) throw new IOException();
+                    Card previous = latest.put(card.id(), card);
+                    if (previous != null && !followsPending(batch, card, previous)) throw new IOException();
                 }
             }
         } catch (IOException unreadable) {

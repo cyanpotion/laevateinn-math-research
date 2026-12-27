@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,6 +37,22 @@ class TopicReviewSourceTest {
             assertTrue(hasSource("未知", "前文。".repeat(1800) + "另见 " + valid + "。"), valid);
         }
         assertTrue(hasSource("https://:443/a", "旧址 https://example.org:65536/b，现见https://example.org/c"));
+    }
+
+    @Test void referencesKeepTheWholeDoiAndDropOnlyThePageAnchorAndCitationDelimiters() {
+        String doi = "https://doi.org/10.1016/0097-3165(90)90018-R";
+        String other = "https://doi.org/10.1016/0097-3165(90)90019-S";
+        String evidence = "[定理](" + doi + "#page=2)、[后作](" + other + ")，另见 (" + doi + ")";
+        assertEquals(Set.of(doi, other), TopicReview.references(evidence));
+        String nested = "https://example.org/paper(a(b)c)?version=2";
+        assertEquals(Set.of(nested), TopicReview.references("[原文](" + nested + ")"));
+    }
+
+    @Test void locatorsAreValidatedPastTheDoiParentheses() {
+        String malformed = "https://doi.org/10.1000/test(2)%zz";
+        assertFalse(hasSource(malformed, "第 2 节"));
+        assertFalse(hasSource("未知", "[原文](" + malformed + ")"));
+        assertTrue(hasSource("未知", "[原文](" + malformed + ")另见https://example.org/paper"));
     }
 
     @Test void onlyLocatableRowsUseDrawSlotsAndKeepTheOriginalEvidence(@TempDir Path profile) throws IOException {

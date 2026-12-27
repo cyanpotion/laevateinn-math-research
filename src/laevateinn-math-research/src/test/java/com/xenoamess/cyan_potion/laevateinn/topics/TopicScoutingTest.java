@@ -43,6 +43,16 @@ final class TopicScoutingTest {
         assertTrue(workflow.contains("证实已覆盖填 duplicate"));
     }
 
+    @Test void singleTopicDistinguishesPartialAnswersFromGroundsForFreezing() throws IOException {
+        var request = TopicPool.requestFor(1, "", List.of(), List.of(), Map.of(), Map.of(), "coverage-check");
+        for (var check : List.of("固定主问的对象、量词、参数范围和例外", "预印本修订、正式版及勘误", "按主问判定 overlap",
+                "局部覆盖须列明剩余范围", "附问未解也不能把已解决的主问当成新题", "仅重合待核时 freeze 留空",
+                "freeze 和 evidence 均写出该解答的实读 URL", "可复算的输入和违反的结论",
+                "评 0 分时必填冻结理由", "材料不足以判断时该项填 null")) {
+            assertTrue(request.contains(check), check);
+        }
+    }
+
     @Test void compareIndependentLeadsBeforeFollowingAnyOnePaper() {
         var workflow = TopicScouting.workflow();
         int leads = workflow.indexOf("独立线索");
