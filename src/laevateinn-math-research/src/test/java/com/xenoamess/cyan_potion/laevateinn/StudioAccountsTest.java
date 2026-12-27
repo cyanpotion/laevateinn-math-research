@@ -203,6 +203,24 @@ class StudioAccountsTest {
     }
 
     @Test
+    void priorityForNewTasksSkipsUnavailableRegistrationsAndNeverMovesTheStoppedPaper() {
+        var first = profile("第一位", null, false, false);
+        var denied = profile("未授权", new Account("private@example.test", false), false, false);
+        var stopped = profile("原账号", AUTHORIZED, true, true);
+        var paused = profile("已暂停", AUTHORIZED, false, true);
+        var available = profile("可用", AUTHORIZED, false, false);
+        var other = profile("可用二", AUTHORIZED, false, false);
+        var order = List.of(first, denied, stopped, paused, available, other);
+        var hint = StudioAccounts.priorityHint(order);
+        assertTrue(hint.contains("新任务可手动选用第 5 位") && hint.contains("须另行确认"));
+        assertTrue(hint.contains("原任务不会转发"));
+        assertFalse(hint.contains("example.test") || hint.contains(stopped.alias()));
+        assertTrue(StudioAccounts.priorityHint(List.of(first, denied, stopped, paused)).contains("不会自动重发"));
+        assertTrue(StudioAccounts.priorityHint(List.of(first, denied, paused, available, other)).contains("首选第 4 位"));
+        assertTrue(StudioAccounts.priorityHint(List.of(other, first, available, paused)).contains("首选第 1 位"));
+    }
+
+    @Test
     void unknownUsageAndExplicitLimitHaveDifferentNextActions() {
         var enabled = profile("实验室", AUTHORIZED, false, false);
         assertTrue(StudioAccounts.state(enabled).contains("剩余比例未知"));

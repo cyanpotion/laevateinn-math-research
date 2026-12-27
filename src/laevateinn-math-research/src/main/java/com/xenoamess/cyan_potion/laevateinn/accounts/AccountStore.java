@@ -163,7 +163,7 @@ final class AccountStore {
     void limit(UUID id, boolean value) throws IOException {
         Entry e = entry(id);
         if (!value) {
-            replace(e.withLimit(false, e.lastStop(), 0));
+            resume(e);
             return;
         }
         // A late usage stop must survive another window's edits, without reverting those edits.
@@ -177,6 +177,22 @@ final class AccountStore {
             return JSON.writeValueAsBytes(new Roster(host, updated));
         });
         observeStop(e, stop, receivedAt);
+    }
+
+    private void resume(Entry expected) throws IOException {
+        // Confirmation names the registration, not its row. Preserve another window's priority
+        // change only if every registration and stop marker still matches the reviewed snapshot.
+        var updated = new ArrayList<Entry>();
+        ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
+            Roster roster = decode(current);
+            if (!host.equals(roster.host()) || !new HashSet<>(entries).equals(new HashSet<>(roster.entries()))) {
+                throw changed();
+            }
+            updated.addAll(roster.entries());
+            updated.set(updated.indexOf(expected), expected.withLimit(false, expected.lastStop(), 0));
+            return JSON.writeValueAsBytes(new Roster(host, updated));
+        });
+        entries = List.copyOf(updated);
     }
 
     boolean pausedOnDisk(UUID id) throws IOException {

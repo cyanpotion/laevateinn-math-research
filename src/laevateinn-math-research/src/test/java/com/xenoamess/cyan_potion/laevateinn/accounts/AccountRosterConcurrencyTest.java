@@ -74,6 +74,47 @@ class AccountRosterConcurrencyTest {
         assertTrue(SyntheticAccounts.open(home).profiles().getFirst().usageLimited());
     }
 
+    @Test void aPriorityOnlyChangeDoesNotPreventExplicitRecoveryOrTransferTheTask() throws Exception {
+        var running = SyntheticAccounts.open(home);
+        var original = running.add("本篇账号");
+        var other = running.add("新任务账号");
+        running.login(original);
+        running.login(other);
+        running.select(original);
+        running.markUsageLimited(original);
+        var settings = SyntheticAccounts.open(home);
+        settings.move(other, 0);
+
+        assertThrows(IOException.class, () -> running.accessToken(original));
+        assertThrows(IOException.class, () -> running.accessToken(other));
+        running.resumeAfterUsageCheck(original);
+        assertEquals(List.of(other, original), running.profiles().stream().map(ChatGptAccounts.Profile::id).toList());
+        assertEquals(other, running.preferredForNewTask().orElseThrow());
+        assertTrue(running.profiles().getLast().selected());
+        assertEquals("synthetic-" + original, running.accessToken(original));
+        assertThrows(IOException.class, () -> running.accessToken(other));
+        var saved = SyntheticAccounts.open(home).profiles();
+        assertEquals(List.of(other, original), saved.stream().map(ChatGptAccounts.Profile::id).toList());
+        assertTrue(saved.stream().noneMatch(ChatGptAccounts.Profile::usageLimited));
+    }
+
+    @Test void aPriorityChangeCannotHideAChangedRegistration() throws Exception {
+        var running = SyntheticAccounts.open(home);
+        var original = running.add("本篇账号");
+        var other = running.add("实验室");
+        running.login(original);
+        running.select(original);
+        running.markUsageLimited(original);
+        var settings = SyntheticAccounts.open(home);
+        settings.move(other, 0);
+        settings.rename(original, "已在另一窗口更名");
+        assertThrows(IOException.class, () -> running.resumeAfterUsageCheck(original));
+        assertThrows(IOException.class, () -> running.accessToken(original));
+        var saved = SyntheticAccounts.open(home).profiles();
+        assertEquals("已在另一窗口更名", saved.getLast().alias());
+        assertTrue(saved.getLast().usageLimited());
+    }
+
     @Test void stopDeliveredToCancelledWorkerPersistsOnlyForTheOriginalRegistration() throws Exception {
         var running = SyntheticAccounts.open(home);
         var a = running.add("个人研究");
@@ -104,15 +145,19 @@ class AccountRosterConcurrencyTest {
     @Test void confirmationForAnOlderStopCannotClearANewerStop() throws Exception {
         var running = SyntheticAccounts.open(home);
         var a = running.add("个人研究");
+        var b = running.add("实验室");
         running.login(a);
         running.select(a);
         var other = SyntheticAccounts.open(home);
+        other.move(b, 0);
         running.markUsageLimited(a);
         other.markUsageLimited(a);
 
         assertThrows(IOException.class, () -> running.resumeAfterUsageCheck(a));
         assertThrows(IOException.class, () -> running.accessToken(a));
-        assertTrue(SyntheticAccounts.open(home).profiles().getFirst().usageLimited());
+        var saved = SyntheticAccounts.open(home).profiles();
+        assertEquals(List.of(b, a), saved.stream().map(ChatGptAccounts.Profile::id).toList());
+        assertTrue(saved.getLast().usageLimited());
     }
 
     @Test void staleRenameCannotClearAnotherWindowsPause() throws Exception {

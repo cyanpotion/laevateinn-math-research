@@ -50,10 +50,7 @@ final class StudioAccounts {
         c.title("ChatGPT 账号", 79, 159, 34, INK);
         c.button("account_usage", "管理用量", 572, 123, 128, 44, false, true);
         c.button("account_add", "添加账号", 713, 123, 131, 44, true, true);
-        c.text(count < 2 ? "登录并授权方案后，请点「选用账号」。已绑定的论文仍使用原账号。"
-                : count - start == 1 ? "本页只有一个账号。点「上移」可将它移至上一页。调序不切换账号。"
-                : "从上到下优先级递减。拖动左侧序号调整顺序，跨页可用「上移」「下移」。调序不切换账号。",
-                81, 195, 17, MUTED);
+        c.text(priorityHint(accounts), 81, 195, 17, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 207, RIGHT, 207);
         c.g.drawLine(LEFT, 612, RIGHT, 612);
@@ -86,6 +83,23 @@ final class StudioAccounts {
             c.text((page + 1) + " / " + pages, pages > 9 ? 654 : 670, 664, pages > 99 ? 15 : 17, INK);
             if (page + 1 < pages) c.button("account_next", "下一页", 752, 638, 92, 40, false, true);
         }
+    }
+
+    static String priorityHint(List<Profile> accounts) {
+        boolean stopped = accounts.stream().anyMatch(p -> p.selected() && p.usageLimited());
+        for (int i = 0; i < accounts.size(); i++) {
+            if (!accounts.get(i).availableForNewTask()) continue;
+            if (stopped) return "当前账号已暂停。新任务可手动选用第 " + (i + 1) + " 位，须另行确认。原任务不会转发。";
+            if (accounts.get(i).selected()) {
+                return accounts.size() == 1 ? "当前账号已选用。发送论文资料前仍需逐次核对授权。"
+                        : "第 " + (i + 1) + " 位已选中，也是新任务首选。拖动序号可调序，跨页点「上移」「下移」。";
+            }
+            if (accounts.size() == 1) break;
+            return "新任务首选第 " + (i + 1) + " 位，需手动选用。拖动序号调序，跨页点「上移」「下移」。";
+        }
+        if (stopped) return "当前账号已暂停。请先在「管理用量」核对。恢复后不会自动重发原请求。";
+        return accounts.size() < 2 ? "登录并授权方案后，请点「选用账号」。已绑定的论文仍使用原账号。"
+                : "从上到下优先级递减。拖动左侧序号调整顺序，跨页可用「上移」「下移」。调序不切换账号。";
     }
 
     private static String display(String alias) {

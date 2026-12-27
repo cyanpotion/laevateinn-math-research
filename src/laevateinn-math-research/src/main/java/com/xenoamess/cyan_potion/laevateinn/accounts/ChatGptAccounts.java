@@ -39,6 +39,11 @@ public final class ChatGptAccounts {
         public String usageHint() {
             return usageLimited ? "收到用量限制，已暂停。重置时间未知，请在「管理用量」核对后恢复。" : "剩余比例未知";
         }
+
+        /** A manual option for a new task. This cannot authorize or transfer an existing task. */
+        public boolean availableForNewTask() {
+            return !usageLimited && identity.filter(Account::planEnabled).isPresent();
+        }
     }
 
     interface Session {
@@ -143,8 +148,7 @@ public final class ChatGptAccounts {
         if (selected != null && slots.get(selected).limited) {
             return Optional.empty();
         }
-        return store.entries().stream().map(AccountStore.Entry::id)
-                .filter(id -> slots.get(id).authorized() && !slots.get(id).limited).findFirst();
+        return profiles().stream().filter(Profile::availableForNewTask).map(Profile::id).findFirst();
     }
 
     /** Authenticates one registration. Successful login alone never changes the active account. */
