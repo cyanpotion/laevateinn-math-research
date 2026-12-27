@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
-import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { createSmokeRun, setSmokeEnvironment, smokeTarget } from './laevateinn-smoke-paths.mjs';
 import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 
@@ -34,21 +35,13 @@ async function prepareGame(home) {
 async function launch(directory, tag, test, { home = resolve(directory, 'game'), saves = 0 } = {}) {
   const start = performance.now();
   const profile = resolve(directory, 'profile');
-  const temp = resolve(directory, 'tmp');
-  const user = resolve(directory, 'user');
-  const cache = resolve(directory, 'fontcache');
-  for (const path of [profile, temp, user, cache]) await mkdir(path, { recursive: true });
-  Object.assign(process.env, {
-    TEMP: temp, TMP: temp, TMPDIR: temp, HOME: user, USERPROFILE: user, CODEX_HOME: resolve(user, '.codex'),
-    JAVA_TOOL_OPTIONS: ['java.io.tmpdir=' + temp, 'user.home=' + user, 'pdfbox.fontcache=' + cache]
-      .map(property => '"-D' + property + '"').join(' '),
-  });
-  for (const key of ['_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete process.env[key];
+  await mkdir(profile, { recursive: true });
+  const jvm = await setSmokeEnvironment(directory);
   // DesktopPaths requires both the game and the private profile below the session's parent.
   // Shared writers use separate descriptors at the shared run root, never in each other's profile.
   const session = resolve(dirname(home), basename(directory) + '-' + tag + '-session.json');
   const classPath = runtimeClassPath(moduleName, 'engine-mcp', 'base');
-  const engine = spawnRuntimeJava(['-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
+  const engine = spawnRuntimeJava([...jvm, '-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
     '--headless', '--session', session, '--home', home, '--profile', profile],
     { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(done => engine.once('close', done));
@@ -309,13 +302,8 @@ async function sharedCollection(directory) {
 
 if (isMainThread) {
   const { values } = parseArgs({ options: { 'artifacts-dir': { type: 'string' } } });
-  const target = resolve(values['artifacts-dir'] ?? 'F:/cyan_potion/tmp/laevateinn-concurrent-smoke');
-  const inWorkspace = target.toLowerCase().startsWith(root.toLowerCase() + '\\');
-  assert.ok(/^F:\\/i.test(target) && (inWorkspace || /^F:\\cyan_potion\\.+/i.test(target)),
-    'Use an artifacts directory under F:\\cyan_potion or the F: workspace.');
-  await mkdir(target, { recursive: true });
-  const artifacts = await mkdtemp(resolve(target, 'laevateinn-concurrent-'));
-  console.log('Artifacts ' + artifacts);
+  const target = smokeTarget('laevateinn-concurrent-smoke', values['artifacts-dir']);
+  const { directory: artifacts } = await createSmokeRun(target, 'laevateinn-concurrent-');
   const start = performance.now();
   const results = await Promise.allSettled(['A', 'B'].map(async name => {
     const worker = new Worker(new URL(import.meta.url), { workerData: { name, directory: resolve(artifacts, name) } });

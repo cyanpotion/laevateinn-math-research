@@ -1,10 +1,11 @@
 // Run after build-laevateinn.ps1. Only --native opens a window. Both modes use a fresh local profile.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { createSmokeRun, smokeTarget } from './laevateinn-smoke-paths.mjs';
 import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 import { sampleScreenshotColors } from './screenshot-pixels.mjs';
@@ -14,23 +15,11 @@ const { values } = parseArgs({
 });
 assert.ok(!(values.headless && values.native), 'Choose either --headless or --native');
 const runtime = values.native ? 'native' : 'headless';
-const target = resolve(values['artifacts-dir'] ?? 'F:/cyan_potion/tmp/laevateinn-companion-smoke');
-assert.ok(/^F:\\/i.test(target) && (/^F:\\cyan_potion\\.+/i.test(target)
-  || target.toLowerCase().startsWith(root.toLowerCase() + '\\')), 'Use F:\\cyan_potion or the F: workspace');
+const target = smokeTarget('laevateinn-companion-smoke', values['artifacts-dir']);
 const classPath = runtimeClassPath('laevateinn-math-research', 'engine-mcp', 'base');
-await mkdir(target, { recursive: true });
-const run = await mkdtemp(resolve(target, 'companion-'));
-console.log('Artifacts ' + run);
+const { directory: run, jvm } = await createSmokeRun(target, 'companion-', !values.native);
 const home = resolve(run, 'game'), profile = resolve(run, 'profile');
-const temp = resolve(run, 'tmp'), user = resolve(run, 'user'), fonts = resolve(run, 'fontcache');
-for (const dir of [home, profile, temp, user, fonts]) await mkdir(dir);
-const jvm = ['-Djava.io.tmpdir=' + temp, '-Duser.home=' + user, '-Dpdfbox.fontcache=' + fonts];
-if (!values.native) jvm.push('-Djava.awt.headless=true');
-Object.assign(process.env, {
-  TEMP: temp, TMP: temp, TMPDIR: temp, USERPROFILE: user, HOME: user, CODEX_HOME: resolve(user, '.codex'),
-  JAVA_TOOL_OPTIONS: jvm.map(option => '"' + option + '"').join(' '),
-});
-for (const key of ['JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete process.env[key];
+for (const dir of [home, profile]) await mkdir(dir);
 
 const notebook = resolve(profile, 'story/notebook.json');
 const output = (name, data) => writeFile(resolve(run, name), JSON.stringify(data, null, 2));
@@ -56,7 +45,7 @@ function localDate(offset) {
 async function launch(tag, exercise, offset) {
   const session = resolve(run, tag + '-session.json');
   const encoded = path => Buffer.from(path, 'utf8').toString('base64');
-  const args = ['-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
+  const args = [...jvm, '-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
     '--session-base64', encoded(session), '--home-base64', encoded(home), '--profile-base64', encoded(profile)];
   if (!values.native) args.push('--headless');
   if (offset !== undefined) args.unshift('-Duser.timezone=GMT' + (offset > 0 ? '+' : '') + offset + ':00');

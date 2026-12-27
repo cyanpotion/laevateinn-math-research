@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { createSmokeRun, smokeTarget } from './laevateinn-smoke-paths.mjs';
 import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 import { sampleScreenshotColors } from './screenshot-pixels.mjs';
@@ -12,30 +13,14 @@ const { values: { headless = false, 'artifacts-dir': output, 'execution-only': e
   options: { headless: { type: 'boolean' }, 'artifacts-dir': { type: 'string' }, 'execution-only': { type: 'boolean' } },
 });
 const runtime = headless ? 'headless' : 'native';
-const target = resolve(output ?? 'F:/cyan_potion/tmp/laevateinn-smoke');
-const inWorkspace = target.toLowerCase().startsWith(root.toLowerCase() + '\\');
-assert.ok(/^F:\\/i.test(target) && (inWorkspace || /^F:\\cyan_potion\\.+/i.test(target)),
-  'Use an artifacts directory under F:\\cyan_potion or the F: workspace.');
+const target = smokeTarget('laevateinn-smoke', output);
 const moduleName = 'laevateinn-math-research';
 const classPath = runtimeClassPath(moduleName, 'engine-mcp', 'base');
-await mkdir(target, { recursive: true });
-const artifacts = await mkdtemp(resolve(target, 'laevateinn-' + runtime + '-'));
-console.log('Artifacts ' + artifacts);
+const { directory: artifacts, jvm } = await createSmokeRun(target, 'laevateinn-' + runtime + '-');
 const home = resolve(artifacts, '研究室 Lævateinn');
 const profile = resolve(artifacts, '玩家档案 Lævateinn');
-const temp = resolve(artifacts, 'tmp');
-const user = resolve(artifacts, 'user-home');
-const fonts = resolve(artifacts, 'fontcache');
-for (const dir of [home, profile, temp, user, fonts]) await mkdir(dir);
+for (const dir of [home, profile]) await mkdir(dir);
 await cp(resolve(root, 'src', moduleName, 'math_research_public'), resolve(home, 'math_research_public'), { recursive: true });
-
-// The stdio adapter and its JVM inherit this environment too.
-const jvm = ['-Djava.io.tmpdir=' + temp, '-Duser.home=' + user, '-Dpdfbox.fontcache=' + fonts];
-Object.assign(process.env, {
-  TEMP: temp, TMP: temp, TMPDIR: temp, USERPROFILE: user, HOME: user, CODEX_HOME: resolve(user, '.codex'),
-  JAVA_TOOL_OPTIONS: jvm.map(option => '"' + option + '"').join(' '),
-});
-for (const key of ['JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete process.env[key];
 
 const checks = [];
 const screenshots = [];

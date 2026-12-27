@@ -163,7 +163,15 @@ Windows 和 Linux 的[正式发行包](../packaging/README.md)均包含独立原
 
 ## Windows 验收
 
-在仓库根目录运行 `.\scripts\build-laevateinn.ps1`。随后运行 `node scripts/laevateinn-smoke.mjs --headless` 做无窗口测试，运行 `node scripts/laevateinn-smoke.mjs` 测真实窗口。脚本在 F 盘独立目录用合成题目，检查命令、事件、截图、重启、PDF 与 Git 版本。运行 `node scripts/laevateinn-concurrent-smoke.mjs` 验证两个隔离档案并行写入、切换历史版本和重启恢复。原生 Codex 额外验收见[协议测试](agent-runtime.md)。
+在仓库根目录运行 `.\scripts\build-laevateinn.ps1`，随后按需要选择验收入口。原生 Codex 额外验收见[协议测试](agent-runtime.md)。
+
+| 命令 | 验收内容 |
+| --- | --- |
+| `node scripts/laevateinn-smoke.mjs --headless` | 用合成题目检查命令、事件、截图、重启、PDF 与 Git 版本。去掉 `--headless` 测真实窗口 |
+| `node scripts/laevateinn-companion-smoke.mjs` | 无窗口检查研究室互动、剧情重播与重启续读。加 `--native` 测真实窗口 |
+| `node scripts/laevateinn-concurrent-smoke.mjs` | 无窗口验证两个隔离档案并行写入、切换历史版本和重启恢复 |
+
+三个脚本默认在 `Z:\cyan_potion\tmp\<脚本名>\` 下为每次运行创建独立目录。没有 Z 盘时改用仓库根目录下的 `target/tmp/<脚本名>/`。可用 `--artifacts-dir` 指定仓库内或任意盘根目录 `cyan_potion` 下的专用子目录。请避开游戏源码目录 `src/laevateinn-math-research/` 及其子目录。实际路径见启动时打印的 `Artifacts` 行。游戏和 MCP 子进程使用本次运行的临时目录和用户目录，测试档案、日志与截图也留在该次运行目录内。
 
 平时不会开启引擎自动化。使用 `-Session` 启动时请使用独立测试目录。**自动化能截屏，成功事件包含原始入参**，不要在测试档案放真实论文、账号或个人身份，也不要公开会话文件。
 
