@@ -69,7 +69,10 @@ final class StudioPool {
             c.text("恢复后，原有题目和审核记录会一同回到思维池。", 289, 243, 17, MUTED);
         } else if (drawing || result) {
             c.title("联网抽卡", 108, 244, 22, INK);
-            c.lines(s.drawStatus(), 223, 242, 454, 17, 1, INK);
+            String status = s.drawStatus();
+            if (drawing) status = status.replace(" · ", "\n"); // Keep the request ID together.
+            boolean twoLines = status.contains("\n") || c.width(status, 17) > 448;
+            c.lines(status, 223, twoLines ? 229 : 242, 454, 17, 2, INK);
             c.button("draw_view", result ? "查看结果" : "查看抽卡", 698, 214, 121, 43, true, true);
         } else {
             if (s.progress.isEmpty() && s.canReadDrawTranscript()) {
@@ -108,8 +111,8 @@ final class StudioPool {
                 String tip;
                 if (result) tip = "点上方「查看结果」，核对本次抽卡的收录情况。";
                 else if (drawing) tip = "抽卡正在后台进行。点上方「查看抽卡」，可以回到等待画面或阅读灵感实录。";
-                else if (!s.progress.isEmpty()) tip = "当前任务结束后，可以在上方选择抽卡次数。";
-                else tip = "想找灵感时，登录并授权后选上方的单抽、十连、三十连或一百连。确认资料后才会联网检索。";
+                else if (!s.progress.isEmpty()) tip = "当前任务结束后，可以在上方选择目标张数。";
+                else tip = "登录授权后，在上方选择目标张数。确认资料后只请求一次。单抽和连抽都按实际合格数收录，可能超过目标，也可能一张都没有。";
                 c.lines(tip, 347, 534, 454, 18, 3, GOLD);
             }
             c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   " + MANUAL_TOPIC + "        Tab   查看垃圾桶", 89, 670, 17, MUTED);

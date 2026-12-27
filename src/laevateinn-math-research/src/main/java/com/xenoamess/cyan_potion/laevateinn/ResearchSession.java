@@ -1393,10 +1393,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "reveal_replay" -> {
                 var recent = notebook.topics().latestReveal();
                 if (recent.isEmpty()) {
-                    message = "还没有联网抽取并收录的题卡。手录题目仍在思维池。";
+                    message = "最近一次抽卡没有可重播的题卡。手录和此前收录的题目仍在思维池。";
                 } else {
                     var batch = recent.get();
-                    playReveal(batch);
+                    playReveal(batch, true);
                     message = "已重播最近收录的 " + batch.cards().size() + " 张历史题卡。未联网或更改思维池。";
                 }
             }
@@ -2271,11 +2271,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void confirmDraw(int n, String focus) throws IOException {
         if (drawing() || hasDrawResult()) throw new IllegalStateException();
-        int attempts = schedule.attempts();
         var output = new StudioDraw.Output();
         StudioDraw draw;
         try {
-            draw = StudioDraw.prepare(this, profile, n, focus, attempts, output);
+            draw = StudioDraw.prepare(this, profile, n, focus, 1, output);
         } catch (StudioConsent.Unavailable blocked) {
             message = blocked.getMessage();
             return;
@@ -2316,7 +2315,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
                 if (output.stalled()) {
                     result = new TopicDraw.Result(result.batch(),
-                            "等待服务进展超时，已停止本次请求，未自动重发。已审核的题卡保留，请核对用量后再续抽。");
+                            "等待服务进展超时，已停止本次请求，未自动重发。已审核的题卡保留。");
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -2324,7 +2323,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             } catch (IOException | RuntimeException failure) {
                 result = new TopicDraw.Result(null, "抽卡未完成，请核对网络、授权与审核记录。");
             }
-            TopicDraw.Result ready = result;
+            TopicDraw.Result ready = (result.batch() == null || result.batch().cutoff().isBlank())
+                    ? new TopicDraw.Result(result.batch(), result.message() + output.requestNote()) : result;
             updates.add(() -> {
                 if (drawWait != panel) return;
                 drawResult = ready;
@@ -2353,8 +2353,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = result.message();
     }
 
-    private void playReveal(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
-        reveal = new StudioReveal(batch, System.nanoTime(), options.reduceRevealMotion(), cardSkin);
+    private void playReveal(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch, boolean replay) {
+        reveal = new StudioReveal(batch, System.nanoTime(), options.reduceRevealMotion(), cardSkin, replay);
         music.cue("draw");
     }
 
@@ -2369,10 +2369,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             if (!batch.cards().isEmpty()) {
                 selected = 0;
-                playReveal(batch);
+                playReveal(batch, false);
             }
         }
-        message = "收录 " + batch.cards().size() + " 张，缺额 " + batch.deficit() + " 张。";
+        message = "实际收录 " + batch.cards().size() + " 张。";
     }
 
     void sendChat(Object ticket, java.util.List<com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn> history,

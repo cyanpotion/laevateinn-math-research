@@ -10,9 +10,11 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
@@ -67,7 +69,7 @@ final class StudioDrawWaitJourneyTest {
                 {"format":1,"name":"math_research_public","common":[],
                  "steps":{"0":["draw.md","analysis/review_topics.py"]}}
                 """);
-        Files.writeString(rules.resolve("draw.md"), "Check ten synthetic path questions.");
+        Files.writeString(rules.resolve("draw.md"), "Check synthetic path questions.");
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(Thread::startVirtualThread);
         server.createContext("/", this::respond);
@@ -137,7 +139,8 @@ final class StudioDrawWaitJourneyTest {
             var reply = replies.get(index);
             boolean draw = request.body().path("tool_choice").asText().equals("required");
             String text = reply.text;
-            int split = draw ? text.indexOf("How many vertices") : text.length() / 2;
+            int split = draw ? text.indexOf("How many vertices") : -1;
+            if (split < 0) split = text.length() / 2;
             reply.first.orTimeout(30, TimeUnit.SECONDS).join();
             event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta")
                     .put("delta", text.substring(0, split)));
@@ -219,8 +222,8 @@ final class StudioDrawWaitJourneyTest {
         assertNull(room.drawWait);
     }
 
-    private void preview() {
-        click("draw_10");
+    private void preview(int target) {
+        click("draw_" + target);
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
         click("form_confirm");
@@ -232,7 +235,7 @@ final class StudioDrawWaitJourneyTest {
     void switchingViewsNeverResendsAndOnlyCompletionRevealsCards(Ending ending) throws Exception {
         var reply = new Reply(1, 10);
         replies.add(reply);
-        preview();
+        preview(10);
         assertTrue(calls.isEmpty());
         room.nativeCapture(() -> fail("A draw must not expose the native framebuffer"));
         mask = room.screenshot();
@@ -280,7 +283,7 @@ final class StudioDrawWaitJourneyTest {
         var history = List.of(new Turn(question, chat.text));
         replies.addAll(List.of(draw, chat));
 
-        preview();
+        preview(10);
         var privateScreen = room.screenshot();
         click("approval_confirm");
         await(() -> calls.size() == 1);
@@ -350,80 +353,144 @@ final class StudioDrawWaitJourneyTest {
         assertEquals(2, calls.size());
     }
 
-    private static void assertDeficitOnly(Request request, List<Card> reviewed) throws IOException {
-        var text = request.body().at("/input/0/content").asText();
-        assertTrue(text.contains("已收录 6 张，缺额 4 张"));
-        assertTrue(text.contains("检索，目标 4 张"));
-        var context = JSON.readTree(text.lines().toList().getLast());
+    private String confirmDraw(int target, Reply reply) throws Exception {
+        int previous = replies.size();
+        replies.add(reply);
+        preview(target);
+        assertEquals(previous, calls.size());
+        click("approval_confirm");
+        await(() -> calls.size() > previous);
+        assertEquals(previous + 1, calls.size());
+        var request = calls.getLast();
+        assertEquals("Bearer synthetic-" + owner, request.auth());
+        assertEquals("required", request.body().path("tool_choice").asText());
+        var input = request.body().at("/input/0/content").asText();
+        var context = JSON.readTree(input.lines().toList().getLast());
+        assertEquals(target, context.path("count").asInt());
         assertEquals(FOCUS, context.path("focus").textValue());
-        assertEquals(reviewed.stream().map(Card::title).toList(),
-                context.path("taken").valueStream().map(JsonNode::textValue).toList());
+        assertFalse(context.has("taken"));
+        return UUID.fromString(context.path("requestId").asText()).toString();
+    }
+
+    private void completeDraw(int target, Reply reply) throws Exception {
+        var requestId = confirmDraw(target, reply);
+        reply.first.complete(null);
+        reply.second.complete(null);
+        finish(reply, Ending.COMPLETE);
+        assertEquals(replies.size(), calls.size());
+        assertEquals(requestId, room.notebook.topics().latestReveal().orElseThrow().id());
+        assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
+        room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1, 2, 2", "1, 3, 3", "10, 8, 8", "10, 12, 12"})
+    void oneSearchRevealsTheActualReviewAndRestartOnlyReplaysIt(int target, int candidates, int accepted)
+            throws Exception {
+        completeDraw(target, new Reply(1, candidates));
+        var batch = room.notebook.topics().latestReveal().orElseThrow();
+        assertEquals(target, batch.target());
+        assertEquals(candidates, batch.registered());
+        assertEquals(accepted, batch.cards().size());
+        assertEquals(IntStream.rangeClosed(1, accepted).mapToObj(n -> "Paths of length " + n).toList(),
+                batch.cards().stream().map(Card::title).toList());
+        assertEquals(Math.max(0, target - accepted), batch.deficit());
+        assertEquals(accepted, room.state().path("cards").asInt());
+        assertEquals(1, calls.size());
+        room.close();
+
+        openRoom();
+        var pool = room.notebook.topics();
+        assertNull(room.drawWait);
+        assertFalse(room.state().path("revealing").asBoolean());
+        assertEquals(batch, pool.latestReveal().orElseThrow());
+        assertEquals(batch.cards(), pool.cards());
+        assertEquals(1, pool.batches().size());
+        room.execute("press", JSON.createObjectNode().put("id", "reveal_replay"));
+        assertTrue(room.state().path("revealing").asBoolean());
+        room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
+        assertEquals(1, calls.size());
+    }
+
+    @Test void emptySingleDrawStopsWithoutRetryingOrRevealingThePreviousCards() throws Exception {
+        completeDraw(1, new Reply(1, 2));
+        var previous = room.notebook.topics().latestReveal().orElseThrow();
+        var empty = new Reply(1, 0);
+        var requestId = confirmDraw(1, empty);
+        empty.first.complete(null);
+        empty.second.complete(null);
+        finish(empty, Ending.COMPLETE);
+        assertEquals(2, calls.size());
+        assertTrue(room.message.contains("收录 0 张"), () -> room.message);
+        assertFalse(room.state().path("revealing").asBoolean());
+        var latest = room.notebook.topics().batches().getLast();
+        assertEquals(requestId, latest.id());
+        assertNotEquals(previous.id(), latest.id());
+        assertEquals(1, latest.target());
+        assertEquals(0, latest.registered());
+        assertTrue(latest.cards().isEmpty());
+        room.close();
+
+        openRoom();
+        var pool = room.notebook.topics();
+        assertEquals(List.of(previous, latest), pool.batches());
+        assertEquals(previous.cards(), pool.cards());
+        assertTrue(pool.latestReveal().isEmpty());
+        room.execute("press", JSON.createObjectNode().put("id", "reveal_replay"));
+        assertFalse(room.state().path("revealing").asBoolean());
+        assertNull(room.drawWait);
+        assertEquals(2, calls.size());
     }
 
     @ParameterizedTest @EnumSource(value = Ending.class, names = { "CANCEL", "EOF" })
-    void restartingAfterAnInterruptedRefillRequiresConsentForOnlyTheMissingCards(Ending ending) throws Exception {
-        var initial = new Reply(1, 6);
-        var interrupted = new Reply(101, 104);
-        var resumed = new Reply(7, 10);
-        replies.addAll(List.of(initial, interrupted, resumed));
-        preview();
-        assertTrue(calls.isEmpty());
-        click("approval_confirm");
-        await(() -> calls.size() == 1);
+    void interruptedTenNeverResendsAndTheNextApprovalStartsAFreshTen(Ending ending) throws Exception {
+        completeDraw(10, new Reply(1, 8));
+        var first = room.notebook.topics().latestReveal().orElseThrow();
+        assertEquals(8, first.cards().size());
+
+        // The next ten starts from scratch, even with the same focus and two missing from the last draw.
+        var interrupted = new Reply(101, 110);
+        var interruptedId = confirmDraw(10, interrupted);
+        assertNotEquals(first.id(), interruptedId);
         click("draw_live");
         var empty = transcript();
-        var reviewed = streamText(initial, empty);
-        initial.finish.complete(true);
-        await(() -> calls.size() == 2);
-        var partial = room.notebook.topics().latestReveal().orElseThrow();
-        assertEquals(6, partial.cards().size());
-        assertEquals(4, partial.deficit());
-        assertDeficitOnly(calls.getLast(), partial.cards());
-
-        // Even well-formed text from the interrupted search is not a completed review.
-        streamText(interrupted, reviewed);
+        streamText(interrupted, empty);
         finish(interrupted, ending);
-        assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
+        assertFalse(room.state().path("revealing").asBoolean(), () -> room.message);
         assertEquals(2, calls.size());
         room.close();
 
         openRoom();
         var pool = room.notebook.topics();
-        assertEquals(partial, pool.latestReveal().orElseThrow());
-        assertEquals(6, pool.cards().size());
-        assertEquals(1, pool.batches().size());
         assertNull(room.drawWait);
-        preview();
+        assertEquals(first, pool.latestReveal().orElseThrow());
+        assertEquals(first.cards(), pool.cards());
+        assertEquals(1, pool.batches().size());
+        preview(10);
         click("approval_cancel");
         assertEquals(2, calls.size());
-        preview();
-        assertEquals(2, calls.size());
-        click("approval_confirm");
-        await(() -> calls.size() == 3);
-        var request = calls.getLast();
-        assertEquals("Bearer synthetic-" + owner, request.auth());
-        assertDeficitOnly(request, partial.cards());
-        var text = request.body().at("/input/0/content").asText();
-        assertTrue(text.contains("第 2 组，第 1 次"));
-        assertTrue(text.contains("上次请求未取得完整审核记录"));
-        assertFalse(request.body().toString().contains("Paths of length 101"));
+
+        var fresh = new Reply(11, 20);
+        var freshId = confirmDraw(10, fresh);
+        assertNotEquals(interruptedId, freshId);
+        var input = calls.getLast().body().at("/input/0/content").asText();
+        assertTrue(input.contains("可能已送达"));
+        assertFalse(input.contains("Paths of length 101"));
         click("draw_live");
         assertArrayEquals(empty, transcript());
-        streamText(resumed, empty);
-        finish(resumed, Ending.COMPLETE);
-
+        streamText(fresh, empty);
+        finish(fresh, Ending.COMPLETE);
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         room.execute("press", JSON.createObjectNode().put("id", "reveal_skip"));
         assertEquals(3, calls.size());
         assertEquals(2, pool.batches().size());
-        assertEquals(4, pool.batches().getLast().target());
-        var complete = pool.latestReveal().orElseThrow();
-        assertEquals(partial.id(), complete.id());
-        assertEquals(0, complete.deficit());
-        assertEquals(partial.cards(), complete.cards().subList(0, 6));
-        assertEquals(IntStream.rangeClosed(1, 10).mapToObj(n -> "Paths of length " + n).toList(),
-                complete.cards().stream().map(Card::title).toList());
-        assertEquals(10, pool.cards().size());
-        assertEquals(10, pool.cards().stream().map(Card::id).distinct().count());
+        var latest = pool.latestReveal().orElseThrow();
+        assertEquals(freshId, latest.id());
+        assertNotEquals(first.id(), latest.id());
+        assertEquals(10, latest.target());
+        assertEquals(IntStream.rangeClosed(11, 20).mapToObj(n -> "Paths of length " + n).toList(),
+                latest.cards().stream().map(Card::title).toList());
+        assertEquals(18, pool.cards().size());
+        assertEquals(18, pool.cards().stream().map(Card::id).distinct().count());
     }
 }

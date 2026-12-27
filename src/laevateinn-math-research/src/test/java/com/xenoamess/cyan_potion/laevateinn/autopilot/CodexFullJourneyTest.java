@@ -138,9 +138,12 @@ final class CodexFullJourneyTest {
             var server = new CodexJourney(room, AuditJourneyTest.ORIGIN);
             id = server.drawAndStart(plan.title(), plan.question());
             var draw = book.topics().latestReveal().orElseThrow();
+            assertEquals(List.of(draw), book.topics().batches());
             assertEquals(1, draw.target());
-            assertEquals(0, draw.deficit());
+            assertEquals(1, draw.registered());
+            assertEquals(1, draw.cards().size(), draw.issues()::toString);
             var card = draw.cards().getFirst();
+            assertEquals(draw.id(), card.batchId());
             assertFalse(card.manual());
             assertEquals("B", card.grade());
             assertEquals(AuditJourneyTest.ORIGIN, card.source());

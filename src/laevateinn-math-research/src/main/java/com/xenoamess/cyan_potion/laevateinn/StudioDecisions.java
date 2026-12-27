@@ -64,7 +64,7 @@ final class StudioDecisions {
                     : "已记录解除阻碍。本组还可用 " + (next.limit() - next.used()) + " 次。未自动发送请求。";
             case SKIP -> switch (next.status()) {
                 case SHELVED -> "已跳过第 7 步并上架。人工跳过的步骤仍列为未核验。";
-                case POOL -> "已跳过缺额，保留已核实的题卡，回到思维池。";
+                case POOL -> "已保留本次收录的题卡，回到思维池。";
                 default -> "已跳过第 " + decision.step() + " 步，缺口仍未核验。已进入第 " + next.step()
                         + " 步，未自动发送请求。";
             };

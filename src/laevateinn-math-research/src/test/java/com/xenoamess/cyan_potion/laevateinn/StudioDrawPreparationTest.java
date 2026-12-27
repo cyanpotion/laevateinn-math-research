@@ -96,7 +96,7 @@ class StudioDrawPreparationTest {
         }
     }
 
-    @Test void previewPinsTheSelectedWeightsAndLimitButAPauseStillStopsTheDraw() throws Exception {
+    @Test void previewPinsWeightsForOneSearchAndAPauseStillStopsTheDraw() throws Exception {
         var profile = home.resolve("player");
         try (var room = open(profile)) {
             var owner = room.advisor.addAccount("合成注册");
@@ -106,11 +106,14 @@ class StudioDrawPreparationTest {
             weights.save("选用==主方案\n方案==主方案\n图论=3\n概率论=2\n方案==备用\n代数");
             var before = room.notebook.topics().inventory();
             var draw = StudioDraw.prepare(room, profile, 10, "随机树", 2);
-            assertTrue(draw.description().startsWith("含补抽最多 2 轮，每轮单独请求，补齐即停"));
+            assertTrue(draw.description().startsWith("仅发起 1 轮检索，不自动补抽"));
             String preview = draw.preview();
-            assertTrue(preview.contains("最多再检索 2 次"));
+            assertTrue(preview.contains("目标 10 张，仅发起 1 次检索"));
+            assertTrue(preview.contains("可能多于或少于目标"));
+            assertFalse(preview.contains("最多再检索"));
             assertTrue(preview.contains("随机树"));
             assertTrue(preview.contains("\"targets\":{\"图论\":6,\"概率论\":4}"));
+            assertTrue(preview.contains("\"weights\":{\"图论\":3,\"概率论\":2}"));
             for (String local : List.of("主方案", "备用", "代数", "合成注册", owner.toString(), "same@example.test")) {
                 assertFalse(preview.contains(local), local);
             }
@@ -118,12 +121,14 @@ class StudioDrawPreparationTest {
             assertEquals(preview, draw.preview());
             var changed = StudioDraw.prepare(room, profile, 10, "随机树", 1);
             assertTrue(changed.preview().contains("\"targets\":{\"数论\":10}"));
+            assertNotEquals(preview.lines().findFirst(), changed.preview().lines().findFirst());
             assertThrows(IOException.class, () -> changed.run(preview, ignored -> fail()));
 
             SyntheticAccounts.open(profile).markUsageLimited(owner);
             var progress = new ArrayList<String>();
             var stopped = draw.run(preview, progress::add);
             assertTrue(progress.isEmpty(), progress.toString());
+            assertTrue(stopped.message().startsWith("实际收录 0 张。"));
             assertTrue(stopped.message().contains("授权"));
             assertTrue(room.advisor.usageLimited());
             room.advisor.resumeAfterUsageCheck(owner);

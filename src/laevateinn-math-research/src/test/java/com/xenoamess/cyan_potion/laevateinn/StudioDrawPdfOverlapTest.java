@@ -19,6 +19,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,9 +40,18 @@ final class StudioDrawPdfOverlapTest {
              "question":"Which cycles have odd length?","field":"图论",
              "source":"https://example.invalid/cycles","evidence":"第 2 节","overlap":"clear",
              "points":[4,4,4,4,4,4,4,4],"confidence":"中","decision":"未入选",
+             "reason":"需复核","condition":"核对推广"},
+             {"title":"Cycle matchings","question":"How many matchings does a cycle have?","field":"图论",
+             "source":"https://example.invalid/cycles","evidence":"第 3 节","overlap":"clear",
+             "points":[4,4,4,4,4,4,4,4],"confidence":"中","decision":"未入选",
+             "reason":"需复核","condition":"核对推广"},
+             {"title":"Ring colourings","question":"What is the chromatic polynomial of a cycle?","field":"图论",
+             "source":"https://example.invalid/cycles","evidence":"第 4 节","overlap":"clear",
+             "points":[4,4,4,4,4,4,4,4],"confidence":"中","decision":"未入选",
              "reason":"需复核","condition":"核对推广"}]}
             """;
-    private final CompletableFuture<JsonNode> request = new CompletableFuture<>();
+    private record Request(String id, JsonNode body) { }
+    private final CompletableFuture<Request> request = new CompletableFuture<>();
     private final CompletableFuture<Void> release = new CompletableFuture<>();
     private final AtomicInteger posts = new AtomicInteger();
     private ResearchSession room;
@@ -64,7 +74,7 @@ final class StudioDrawPdfOverlapTest {
                 .collect(Collectors.joining("\n"));
         pdf = Files.write(home.resolve("Integrals.pdf"), PaperPdf.draft("Integrals", body));
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/v1/responses", this::respond);
+        server.createContext("/", this::respond);
         server.start();
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
@@ -84,14 +94,16 @@ final class StudioDrawPdfOverlapTest {
 
     private void respond(HttpExchange exchange) throws IOException {
         try (exchange) {
-            if (posts.incrementAndGet() != 1 || !"POST".equals(exchange.getRequestMethod())) {
+            if (posts.incrementAndGet() != 1 || !"POST".equals(exchange.getRequestMethod())
+                    || !"/v1/responses".equals(exchange.getRequestURI().getPath())) {
+                request.completeExceptionally(new AssertionError("Unexpected draw request"));
                 exchange.sendResponseHeaders(409, -1);
                 return;
             }
             var body = JSON.readTree(exchange.getRequestBody());
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
-            request.complete(body);
+            request.complete(new Request(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"), body));
             release.orTimeout(40, TimeUnit.SECONDS).join();
             var done = JSON.createObjectNode().put("type", "response.completed");
             var output = done.putObject("response").put("status", "completed").putArray("output");
@@ -143,7 +155,13 @@ final class StudioDrawPdfOverlapTest {
         assertEquals(0, posts.get());
         click("approval_confirm");
         await(request::isDone);
-        assertTrue(request.join().at("/input/0/content").asText().contains("目标 1 张，已收录 0 张，缺额 1 张"));
+        var sent = request.join();
+        assertEquals("required", sent.body().path("tool_choice").textValue());
+        assertEquals("web_search", sent.body().at("/tools/0/type").textValue());
+        String input = sent.body().at("/input/0/content").asText();
+        var context = JSON.readTree(input.lines().toList().getLast());
+        assertEquals(1, context.path("count").asInt());
+        assertEquals(UUID.fromString(sent.id()).toString(), context.path("requestId").textValue());
         click("draw_background");
         if (existing == null) existing = importPdf();
         else click("library", "book_0");
@@ -178,8 +196,9 @@ final class StudioDrawPdfOverlapTest {
         click("reveal_skip");
         assertFalse(room.hasDrawResult());
         var cards = room.notebook.topics().cards();
-        assertEquals(1, cards.size());
-        assertEquals("Cycle parity", cards.getFirst().title());
+        assertEquals(List.of("Cycle parity", "Cycle matchings", "Ring colourings"),
+                cards.stream().map(card -> card.title()).toList());
+        assertTrue(cards.stream().allMatch(card -> sent.id().equals(card.batchId())));
         assertEquals(1, posts.get());
     }
 }

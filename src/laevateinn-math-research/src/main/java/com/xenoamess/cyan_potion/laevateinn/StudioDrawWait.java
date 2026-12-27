@@ -34,18 +34,15 @@ final class StudioDrawWait {
     private double reading = -1; // Follow the current bottom until the player scrolls up.
 
     StudioDrawWait(int count, long startNanos) {
-        target = "目标 " + count + " 张";
+        target = "目标 " + count + " 张  ·  按实际收录揭牌";
         start = startNanos;
     }
 
     boolean observing() { return observing; }
 
     void progress(String text) {
+        // The status label belongs to this request. Only transport events reset its clocks.
         progress = text;
-        if (cancelling) return;
-        // A deficit search starts a fresh stream. Keep the earlier transcript for review.
-        phase = null;
-        resetActivity();
     }
 
     private void resetActivity() {
@@ -80,16 +77,16 @@ final class StudioDrawWait {
     }
 
     String stage() {
-        if (cancelling) return "正在结束本轮请求";
+        if (cancelling) return "正在结束请求";
         return switch (phase) {
-            case null -> "正在准备本轮请求";
+            case null -> "正在准备请求";
             case CONNECTING -> "正在连接服务";
             case CONNECTED -> "已连接，等待首个事件";
-            case ACCEPTED -> onlyHeartbeats() ? "已受理 · 保活信号只表示服务有回应" : "本轮请求已启动";
+            case ACCEPTED -> onlyHeartbeats() ? "已受理 · 保活信号只表示服务有回应" : "请求已启动";
             case SEARCHING -> "网页检索工具正在工作";
             case SEARCHED -> "网页检索工具已完成一次操作";
             case GENERATING -> textAt == null ? "等待公开正文" : "已收到公开正文";
-            case COMPLETED -> "本轮响应已结束";
+            case COMPLETED -> "响应已结束";
             case HEARTBEAT -> "收到保活信号，等待受理";
             case STALLED -> "等待服务进展超时";
         };
@@ -236,7 +233,7 @@ final class StudioDrawWait {
         g.setColor(RULE);
         g.drawRoundRect(42, 98, 838, 638, 20, 20);
         boolean stalled = phase == Phase.STALLED && !cancelling;
-        c.title(cancelling ? "正在取消抽卡" : stalled ? "本轮接收超时" : "正在抽卡，请稍候", 74, 150, 36, INK);
+        c.title(cancelling ? "正在取消抽卡" : stalled ? "接收超时" : "正在抽卡，请稍候", 74, 150, 36, INK);
         if (elapsed / SECOND != second) {
             second = elapsed / SECOND;
             timing = target + "    ·    已用时 " + clock(second);
@@ -269,7 +266,7 @@ final class StudioDrawWait {
 
     String transcriptHeader(long now) {
         if (waitingForText() && acceptedAt != null) {
-            return "本轮受理后已等待 " + clock(Math.max(0, now - acceptedAt) / SECOND);
+            return "受理后已等待 " + clock(Math.max(0, now - acceptedAt) / SECOND);
         }
         return clipped ? "仅保留最近的文字" : "模型公开输出";
     }
@@ -277,11 +274,11 @@ final class StudioDrawWait {
     String emptyHint() {
         if (cancelling) return "已审核的题卡会保留。";
         return switch (phase) {
-            case null -> "本轮请求受理后，这里会显示等待时间。";
+            case null -> "请求受理后，这里会显示等待时间。";
             case CONNECTING, CONNECTED -> "等待服务确认受理后开始计时。";
             case HEARTBEAT -> "收到服务保活信号，仍在等待受理确认。";
             case ACCEPTED -> onlyHeartbeats() ? "受理后只收到保活信号，尚未收到网页检索进度。"
-                    : "本轮请求已启动，正在等待网页检索进度或公开正文。";
+                    : "正在等待网页检索进度或公开正文。";
             case SEARCHING -> "网页检索工具已启动，正在等待检索结果。";
             case SEARCHED -> "已收到一次检索操作的完成信号，正在等待公开正文。";
             case GENERATING -> "模型公开的回复会在这里逐段显示。";
@@ -353,7 +350,7 @@ final class StudioDrawWait {
         }
         String detail = activityDetail(now);
         if (detail.isEmpty()) detail = observing ? "题卡以本机审核结果为准。"
-                : "打开「灵感实录」可查看公开文字，题卡以审核结果为准。";
+                : "动画中的牌背仅作示意。打开「灵感实录」可查看公开文字。";
         centered(c, detail, 687, 17, MUTED);
         String help = observing ? (empty ? "" : "用滚轮回看，滚到底部恢复跟随。") + "按 Esc 返回动画。" : backgroundHint(now);
         centered(c, help + "取消无法撤回已发出的请求。", 716, 17, GOLD);

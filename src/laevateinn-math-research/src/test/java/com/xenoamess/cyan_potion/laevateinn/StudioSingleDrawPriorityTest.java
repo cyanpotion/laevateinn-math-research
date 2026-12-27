@@ -36,9 +36,13 @@ final class StudioSingleDrawPriorityTest {
             {"cutoff":"2026-01-01","candidates":[{"title":"Path parity",
               "question":"When does a path have odd order?","field":"图论","source":"%s",
               "evidence":"第 2 节","overlap":"clear","points":[4,4,4,4,4,4,4,4],"confidence":"中",
+              "decision":"未入选","reason":"需复核","condition":"核对推广"},
+             {"title":"Tree leaves","question":"Which trees have exactly three leaves?","field":"图论","source":"%s",
+              "evidence":"第 3 节","overlap":"clear","points":[4,4,4,4,4,4,4,4],"confidence":"中",
               "decision":"未入选","reason":"需复核","condition":"核对推广"}]}
-            """.formatted(SOURCE).strip();
-    private final CompletableFuture<Boolean> requested = new CompletableFuture<>();
+            """.formatted(SOURCE, SOURCE).strip();
+    private record Request(String id, JsonNode body) { }
+    private final CompletableFuture<Request> requested = new CompletableFuture<>();
     private final CompletableFuture<Boolean> release = new CompletableFuture<>();
     private final AtomicInteger calls = new AtomicInteger();
     private ResearchSession room;
@@ -53,16 +57,17 @@ final class StudioSingleDrawPriorityTest {
     private void respond(HttpExchange exchange, UUID owner) throws IOException {
         try (exchange) {
             if (calls.incrementAndGet() != 1 || !"/v1/responses".equals(exchange.getRequestURI().getPath())
-                    || !("Bearer synthetic-" + owner).equals(exchange.getRequestHeaders().getFirst("Authorization"))
-                    || !JSON.readTree(exchange.getRequestBody()).at("/input/0/content").asText()
-                    .contains("目标 1 张，已收录 0 张，缺额 1 张")) {
-                requested.complete(false);
+                    || !"POST".equals(exchange.getRequestMethod())
+                    || !("Bearer synthetic-" + owner).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                requested.completeExceptionally(new AssertionError("Unexpected request or account"));
                 exchange.sendResponseHeaders(409, -1);
                 return;
             }
+            var input = new Request(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"),
+                    JSON.readTree(exchange.getRequestBody()));
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
-            requested.complete(true);
+            requested.complete(input);
             if (!release.orTimeout(35, TimeUnit.SECONDS).join()) return;
             var done = JSON.createObjectNode().put("type", "response.completed");
             var output = done.putObject("response").put("status", "completed").putArray("output");
@@ -112,7 +117,12 @@ final class StudioSingleDrawPriorityTest {
         click("form_confirm");
         click("approval_confirm");
         await(requested::isDone);
-        assertTrue(requested.join());
+        var sent = requested.join();
+        assertEquals("required", sent.body().path("tool_choice").textValue());
+        assertEquals("web_search", sent.body().at("/tools/0/type").textValue());
+        var context = JSON.readTree(sent.body().at("/input/0/content").asText().lines().toList().getLast());
+        assertEquals(UUID.fromString(sent.id()).toString(), context.path("requestId").textValue());
+        assertEquals(1, context.path("count").asInt());
         click("draw_background");
         click("library");
         click("book_0");
@@ -146,9 +156,11 @@ final class StudioSingleDrawPriorityTest {
         assertNull(room.consent.binding(paper.id()));
         assertTrue(room.hasDrawResult(), room::drawStatus);
         var batch = room.notebook.topics().latestReveal().orElseThrow(() -> new AssertionError(room.drawStatus()));
+        assertEquals(context.path("requestId").textValue(), batch.id());
         assertEquals(1, batch.target());
-        assertEquals(1, batch.registered());
-        assertEquals("Path parity", batch.cards().getFirst().title());
+        assertEquals(2, batch.registered());
+        assertEquals(List.of("Path parity", "Tree leaves"), batch.cards().stream().map(card -> card.title()).toList());
+        assertTrue(batch.cards().stream().allMatch(card -> sent.id().equals(card.batchId())));
 
         click("reader_close");
         click("settings");

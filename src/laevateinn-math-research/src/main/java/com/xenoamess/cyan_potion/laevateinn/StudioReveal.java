@@ -34,6 +34,7 @@ final class StudioReveal {
     private static final BasicStroke GOLD_LINE = line(2.6f), PLAIN_LINE = line(1.7f);
 
     private final Batch batch;
+    private final String heading;
     private final StudioCardSkin skin;
     private BufferedImage reverse;
     private final boolean reducedMotion;
@@ -57,7 +58,12 @@ final class StudioReveal {
     }
 
     StudioReveal(Batch batch, long startNanos, boolean reducedMotion, StudioCardSkin skin) {
+        this(batch, startNanos, reducedMotion, skin, false);
+    }
+
+    StudioReveal(Batch batch, long startNanos, boolean reducedMotion, StudioCardSkin skin, boolean replay) {
         this.batch = batch;
+        heading = replay ? "重播揭牌" : "选题揭晓";
         this.skin = skin;
         this.reducedMotion = reducedMotion;
         start = startNanos;
@@ -80,9 +86,8 @@ final class StudioReveal {
         }
         summaries = new String[groups];
         for (int i = 0; i < groups; i++) {
-            String progress = groups > 1 ? "第 " + (i + 1) + " / " + groups + " 组     ·     " : "";
-            summaries[i] = progress + "本批入池  " + badges.length + " / " + batch.target()
-                    + "  张     ·     缺额  " + batch.deficit() + "  张";
+            String progress = groups > 1 ? "第 " + (i + 1) + " / " + groups + " 页     ·     " : "";
+            summaries[i] = progress + "实际收录  " + badges.length + "  张";
         }
     }
 
@@ -152,7 +157,7 @@ final class StudioReveal {
             g.setColor(BRASS);
             g.drawRoundRect(26, 24, 1388, 852, 27, 27);
             g.drawRoundRect(32, 30, 1376, 840, 22, 22);
-            c.title("选题揭晓", 636, 93, 42, CREAM);
+            c.title(heading, 636, 93, 42, CREAM);
             c.text("登记  " + batch.registered() + "  题", 75, 95, 20, GOLD);
             Font summaryFont = g.getFont().deriveFont(21f);
             divider(g, 440, 600, 78);
@@ -188,11 +193,14 @@ final class StudioReveal {
 
     private void groupBadges(StudioCanvas c, int current, boolean complete) {
         var g = c.g;
-        int first = 720 - (groups - 1) * 24;
+        // The saved cards can exceed the requested count. Keep the page markers clear of Skip.
+        int visible = Math.min(groups, 10);
+        int from = Math.clamp(current - visible / 2, 0, groups - visible);
+        int first = 720 - (visible - 1) * 24;
         g.setColor(BRASS);
         g.drawLine(first, 124, 1440 - first, 124);
-        for (int i = 0; i < groups; i++) {
-            int x = first + 48 * i;
+        for (int i = from; i < from + visible; i++) {
+            int x = first + 48 * (i - from);
             boolean done = i < current || i == current && complete;
             var material = done ? best[i] : null;
             g.setColor(material == null ? INK : material.paper);
@@ -204,7 +212,9 @@ final class StudioReveal {
                 var badge = material == null ? Material.X : material;
                 c.text(badge.name(), x - 6, 130, 16, material == null ? CREAM : badge.ink);
             } else {
-                c.text(Integer.toString(i + 1), x - (i < 9 ? 5 : 9), 130, 15, i == current ? CREAM : GOLD);
+                String page = Integer.toString(i + 1);
+                int size = page.length() > 2 ? 12 : 15;
+                c.text(page, x - c.width(page, size) / 2, 130, size, i == current ? CREAM : GOLD);
             }
         }
     }

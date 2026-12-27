@@ -9,7 +9,6 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -21,6 +20,9 @@ final class StudioDraw {
         private Long pendingAcceptance;
         private long lastEvent, lastPhase;
         private boolean stalled;
+        private String requestId = "";
+
+        String requestNote() { return requestId.isEmpty() ? "" : " 请求编号 " + requestId; }
 
         @Override public void activity(Phase event) {
             activity(event, System.nanoTime());
@@ -103,8 +105,8 @@ final class StudioDraw {
             if (batch == null || batch.cutoff().isBlank()) {
                 review.append("本次没有完整审核记录。");
             } else {
-                review.append("本批登记 ").append(batch.registered()).append(" 题，收录 ")
-                        .append(batch.cards().size()).append(" 张，缺额 ").append(batch.deficit()).append(" 张。");
+                review.append("本批登记 ").append(batch.registered()).append(" 题，实际收录 ")
+                        .append(batch.cards().size()).append(" 张。");
                 var issues = batch.issues();
                 for (int i = 0; i < Math.min(5, issues.size()); i++) {
                     review.append("\n").append(issues.get(i));
@@ -150,7 +152,10 @@ final class StudioDraw {
     private final Advisor.Choice model;
     private final boolean codex;
 
-    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex) {
+    private final StudioDrawRequest trace;
+
+    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex, StudioDrawRequest trace) {
+        this.trace = trace;
         this.draw = draw;
         this.model = model;
         this.codex = codex;
@@ -187,16 +192,20 @@ final class StudioDraw {
                 && (!codex || room.codex.installed()) && models.valid(room) && usageAvailable(advisor)
                 && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                 && owner.equals(account.id()) && account.identity().orElse(null) == identity);
+        var trace = new StudioDrawRequest(profile, output, codex, n);
         TopicDraw.PinnedSearch search = codex
-                ? new StudioCodexDraw(advisor, room.network, authorized, output, () ->
+                ? new StudioCodexDraw(advisor, room.network, authorized, trace, () ->
                         advisor.codex(owner, room.codex.verified(), profile.resolve("codex-draw"),
-                                UUID.randomUUID(), choice, true))
-                : (request, digest) -> advisor.draw(owner, request, output, choice, digest);
-        return new StudioDraw(new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
-                notebook.topicShelf(), authorized, search, attempts), choice, codex);
+                                trace.clientRequestId(), choice, true))
+                : (request, digest) -> advisor.draw(owner, request, trace, choice, digest);
+        var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
+                notebook.topicShelf(), authorized, search, attempts);
+        trace.bind(plan.requestId());
+        if (output instanceof Output panel) panel.requestId = plan.requestId().toString();
+        return new StudioDraw(plan, choice, codex, trace);
     }
 
-    // Another window can pause this account after the preview or between deficit searches.
+    // Another window can pause this account after the preview.
     private static boolean usageAvailable(Advisor advisor) {
         try {
             return !advisor.refreshUsagePause();
@@ -207,9 +216,7 @@ final class StudioDraw {
 
     String description() {
         String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页" : "Responses 直连 · 必须进行网页检索";
-        String calls = allowance() == 1 ? "仅发起 1 轮检索，不自动补抽"
-                : "含补抽最多 " + allowance() + " 轮，每轮单独请求，补齐即停";
-        return calls + " · " + route + " · " + model.slug() + " · " + model.effort()
+        return "仅发起 1 轮检索，不自动补抽 · " + route + " · " + model.slug() + " · " + model.effort()
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
 
@@ -218,6 +225,15 @@ final class StudioDraw {
     String preview() { return draw.preview(); }
 
     TopicDraw.Result run(String approved, Consumer<String> progress) throws IOException {
-        return draw.run(approved, progress);
+        TopicDraw.Result result;
+        try {
+            result = draw.run(approved, progress);
+        } finally {
+            trace.finish();
+        }
+        if (trace.saveFailed()) {
+            return new TopicDraw.Result(result.batch(), result.message() + "服务回执未能保存。");
+        }
+        return result;
     }
 }

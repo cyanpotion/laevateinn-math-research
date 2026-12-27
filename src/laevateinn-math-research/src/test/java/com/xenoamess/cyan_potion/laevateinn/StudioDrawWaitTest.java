@@ -18,11 +18,11 @@ final class StudioDrawWaitTest {
     private static final long START = 7_000_000_000L;
     private StudioCanvas canvas;
     private ResearchSession room;
-    private final StudioDrawWait wait = new StudioDrawWait(100, START);
+    private final StudioDrawWait wait = new StudioDrawWait(10, START);
 
     @BeforeEach void open(@TempDir Path home) throws Exception {
         room = new ResearchSession(home, home.resolve("player"), false);
-        wait.progress("已收录 30 / 100 张，检索缺额 70 张 · 本组第 2 / 5 次");
+        wait.progress("正在检索 10 张 · 请求 e05787c8-8142-4b12-84d2-72aa8bc07e80");
         canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         canvas.g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
@@ -79,6 +79,36 @@ final class StudioDrawWaitTest {
         return body(panel);
     }
 
+    @Test void backgroundDrawShowsTheRequestIdOnItsOwnLineWithoutMovingTheViewButton() {
+        room.screen = ResearchSession.Screen.POOL;
+        room.drawWait = wait;
+        room.drawBackground = true;
+        StudioPool.paint(canvas, room);
+        var status = pixels(223, 209, 454, 25);
+        var request = pixels(223, 234, 454, 25);
+        var view = canvas.find("draw_view");
+        assertNotNull(view);
+        canvas.controls.clear();
+        wait.progress("正在检索 10 张 · 请求 b1257027-1926-4332-bef4-bfb268fa0284");
+        StudioPool.paint(canvas, room);
+        assertArrayEquals(status, pixels(223, 209, 454, 25));
+        assertFalse(Arrays.equals(request, pixels(223, 234, 454, 25)));
+        assertEquals(view, canvas.find("draw_view"));
+    }
+
+    @Test void waitingAnimationIsIndependentOfTheTargetAndUnreviewedText() {
+        var single = new StudioDrawWait(1, START);
+        single.append("候选题 A、B、C");
+        for (long elapsed : new long[]{0, 3_000_000_000L}) {
+            paint(wait, elapsed);
+            var header = pixels(381, 112, 463, 44);
+            var animation = pixels(74, 211, 770, 349);
+            paint(single, elapsed);
+            assertFalse(Arrays.equals(header, pixels(381, 112, 463, 44)));
+            assertArrayEquals(animation, pixels(74, 211, 770, 349));
+        }
+    }
+
     @Test void defaultsToAnimationWithActualProgressAndAnIndependentClock() {
         assertFalse(wait.observing());
         paint(wait, 0);
@@ -92,7 +122,7 @@ final class StudioDrawWaitTest {
         room.progress = "聊天正在发送";
         paint(wait, 0);
         assertArrayEquals(progress, pixels(74, 161, 770, 40));
-        wait.progress("已收录 60 / 100 张，检索缺额 40 张 · 本组第 3 / 5 次");
+        wait.progress("正在审核候选题目");
         paint(wait, 999_999_999L);
         assertFalse(Arrays.equals(progress, pixels(74, 161, 770, 40)));
         assertArrayEquals(clock, pixels(510, 112, 334, 44));
@@ -132,8 +162,9 @@ final class StudioDrawWaitTest {
         paint(wait, 200_000_000_000L);
         assertTrue(wait.eventAge(START + 200_000_000_000L).endsWith(" 188 秒前"));
         assertFalse(Arrays.equals(empty, pixels(98, 261, 708, 286)));
-        wait.progress("本组第 3 / 5 次");
-        assertEquals("尚未收到服务事件", wait.eventAge(START + 201_000_000_000L));
+        wait.progress("正在关闭连接");
+        assertEquals("等待服务进展超时", wait.stage());
+        assertTrue(wait.eventAge(START + 201_000_000_000L).endsWith(" 189 秒前"));
     }
 
     @Test void phaseChangesLeaveTheTranscriptAloneAndCancellingDisablesBothExitButtons() {

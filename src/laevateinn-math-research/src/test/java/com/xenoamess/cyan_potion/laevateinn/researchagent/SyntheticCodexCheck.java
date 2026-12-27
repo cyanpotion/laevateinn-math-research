@@ -11,11 +11,22 @@ import java.util.function.Consumer;
 
 /** In-memory app-server with a controllable interval between thread/start and turn/start. */
 public final class SyntheticCodexCheck {
+    private final String threadId;
+    private final String turnId;
     public String events;
     public Runnable beforeTurn = () -> {};
     public Runnable released = () -> {};
     public SyntheticCodexPipe pipe;
     public CodexNetwork route;
+
+    public SyntheticCodexCheck() {
+        this("T", "A");
+    }
+
+    public SyntheticCodexCheck(String threadId, String turnId) {
+        this.threadId = threadId;
+        this.turnId = turnId;
+    }
 
     public ResearchAgent bind(ChatGptAccounts accounts, UUID owner, Path executable, Path state, UUID request,
                               RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
@@ -32,7 +43,7 @@ public final class SyntheticCodexCheck {
                     var grant = ResearchSession.grant(() -> accounts.profiles().stream()
                             .filter(p -> owner.equals(p.id()) && p.selected() && !p.usageLimited())
                             .findFirst().flatMap(ChatGptAccounts.Profile::identity));
-                    return new ResearchSession.Native(pipe.open(directory, events, webSearch),
+                    return new ResearchSession.Native(pipe.open(directory, events, webSearch, threadId, turnId),
                             () -> accounts.markUsageLimited(owner),
                             new java.util.function.BooleanSupplier() {
                                 private int checks;

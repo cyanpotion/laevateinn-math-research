@@ -265,10 +265,9 @@ final class FullJourneyTest {
         assertEquals(count, review.target());
         assertEquals(count, review.registered());
         assertTrue(Files.isRegularFile(Path.of(review.report())));
-        assertEquals(0, review.deficit(), review.issues()::toString);
+        assertEquals(count, review.cards().size(), review.issues()::toString);
         var draw = book.topics().latestReveal().orElseThrow();
-        assertNotEquals(review.id(), draw.id());
-        assertEquals(review.cards(), draw.cards());
+        assertEquals(review, draw);
         var card = draw.cards().stream().filter(c -> c.title().equals(article.title())).findFirst().orElseThrow();
         assertEquals(article.question(), card.question());
         assertFalse(card.manual() || card.started());

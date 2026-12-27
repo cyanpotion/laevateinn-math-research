@@ -49,6 +49,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
         var message = new Message(SEARCH + instructions, request);
         try (var agent = binding.open()) {
             agent.useNetwork(network);
+            if (output instanceof StudioDrawRequest trace) agent.observeTurn(trace::nativeTurn);
             try {
                 agent.verifyBeforeSend(() -> verify(digest, instructions));
             } catch (IllegalStateException closed) {

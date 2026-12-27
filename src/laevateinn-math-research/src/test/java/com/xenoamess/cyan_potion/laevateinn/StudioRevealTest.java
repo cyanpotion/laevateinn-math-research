@@ -31,8 +31,9 @@ class StudioRevealTest {
 
     @Test
     void skipsEmptyDrawsAndReleasesASingleGroupWithinSixSeconds() throws IOException {
-        var empty = new StudioReveal(batch(0), START);
+        var empty = new StudioReveal(batch(1, 0), START);
         var reveal = new StudioReveal(batch(10), START);
+        assertEquals(0, empty.durationNanos());
         assertFalse(empty.active(START));
         assertFalse(reveal.active(START - 1));
         assertTrue(reveal.active(START));
@@ -62,10 +63,51 @@ class StudioRevealTest {
                 assertEquals("reveal_skip", canvas.hit(skip.x() + 2, skip.y() + 2));
                 assertEquals("", canvas.hit(31, 31));
             }
-            assertEquals(2, batch.deficit());
+            assertEquals(8, batch.cards().size());
             assertEquals(batch(8), batch);
         } finally {
             original.dispose();
+        }
+    }
+
+    @Test
+    void theSummaryUsesTheActualCountAndTheLastPageShowsBothExtraCards() throws IOException {
+        var canvas = new StudioCanvas();
+        var footer = new Rectangle(330, 817, 780, 46);
+        var single = batch(1, 1);
+        var partial = new Batch("batch", 10, "数学", "2026-01-01", 2, single.cards(),
+                List.of("T2 与已知论文重复"), "", Map.of(), Map.of());
+        assertEquals(paintHash(canvas, single, 5100, footer), paintHash(canvas, partial, 5100, footer));
+        assertNotEquals(paintHash(canvas, partial, 5100, footer), paintHash(canvas, batch(10, 2), 5100, footer));
+
+        var saved = batch(10, 12);
+        var reveal = new StudioReveal(saved, START);
+        assertEquals(10_000_000_000L, reveal.durationNanos());
+        var extra = new Batch("batch", 1, "数学", "2026-01-01", 2, saved.cards().subList(10, 12),
+                List.of(), "", Map.of(), Map.of());
+        var center = new Rectangle(470, 294, 500, 310);
+        assertEquals(paintHash(canvas, extra, 5100, center), paintHash(canvas, reveal, 9200, center));
+    }
+
+    @Test
+    void aSingleRequestRevealsEverySavedFaceOnFirstPlayAndReplay() throws IOException {
+        var canvas = new StudioCanvas();
+        var center = new Rectangle(610, 315, 220, 268);
+        for (int count : List.of(2, 3)) {
+            var saved = batch(1, count);
+            var live = new StudioReveal(saved, START);
+            var replay = new StudioReveal(saved, START, true, StudioCardSkin.CAMPUS, true);
+            assertEquals(5_900_000_000L, live.durationNanos());
+            assertEquals(live.durationNanos(), replay.durationNanos());
+            for (int i = 0; i < count; i++) {
+                var card = new Batch("batch", 1, "数学", "2026-01-01", 1, List.of(saved.cards().get(i)),
+                        List.of(), "", Map.of(), Map.of());
+                var slot = new Rectangle(center);
+                slot.translate(252 * i - 126 * (count - 1), 0);
+                int expected = paintHash(canvas, card, 5100, center);
+                assertEquals(expected, paintHash(canvas, live, 5100, slot));
+                assertEquals(expected, paintHash(canvas, replay, 5100, slot));
+            }
         }
     }
 
@@ -497,12 +539,12 @@ class StudioRevealTest {
     }
 
     @Test
-    void skippingKeepsSavedTopicsAndTheActualDeficit(@TempDir Path home) throws IOException {
+    void skippingKeepsSavedTopicsAndReportsTheActualCount(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.execute("press", JSON.createObjectNode().put("id", "pool"));
             s.execute("add_topic", JSON.createObjectNode().put("title", "Tree paths").put("question", "Count paths"));
             var saved = s.notebook.topics().cards();
-            var draw = new Batch("batch", 30, "数学", "2026-01-01", 32, saved, List.of(), "", Map.of(), Map.of());
+            var draw = new Batch("batch", 10, "数学", "2026-01-01", saved.size(), saved, List.of(), "", Map.of(), Map.of());
             for (String action : List.of("SPACE", "ESCAPE", "reveal_skip")) {
                 s.showBatch(draw);
                 s.tick();
@@ -511,7 +553,7 @@ class StudioRevealTest {
                 else s.execute("ui_key", JSON.createObjectNode().put("key", action));
                 assertTrue(s.reveal == null);
                 assertEquals(ResearchSession.Screen.POOL, s.screen);
-                assertEquals("收录 1 张，缺额 29 张。", s.message);
+                assertEquals("实际收录 1 张。", s.message);
                 assertEquals(saved, s.notebook.topics().cards());
             }
         }
@@ -542,10 +584,14 @@ class StudioRevealTest {
     }
 
     private static Batch batch(int count) {
+        return batch(count > 10 ? 100 : 10, count);
+    }
+
+    private static Batch batch(int target, int count) {
         List<Card> cards = IntStream.range(0, count).mapToObj(i -> new Card("c" + i, "选题 " + i,
                 "问题", "图论", "来源", List.of("D", "C", "B", "A").get(i % 4),
                 i == 4, false, "", "", "", "", "batch")).toList();
-        return new Batch("batch", count > 10 ? 100 : 10, "数学", "2026-01-01", count,
+        return new Batch("batch", target, "数学", "2026-01-01", count,
                 cards, List.of(), "", Map.of(), Map.of());
     }
 }

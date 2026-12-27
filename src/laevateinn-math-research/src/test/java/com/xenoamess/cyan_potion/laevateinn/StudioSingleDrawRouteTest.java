@@ -18,7 +18,8 @@ final class StudioSingleDrawRouteTest {
 
     @Test void longModelKeepsDirectRouteAndRequiredSearchInThePinnedPreview(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
-        StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 1).template());
+        // The paper workflow's retry limit must never multiply a draw's search budget.
+        StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 9).template());
         new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         try (var room = new ResearchSession(home, profile, false, advisor)) {
@@ -40,7 +41,10 @@ final class StudioSingleDrawRouteTest {
             var preview = prompts.getFirst();
             assertTrue(preview.title().contains(slug + " · xhigh · 内置公共规范"));
             assertFalse(preview.title().contains("Codex"));
-            assertTrue(preview.text().contains("目标 1 张"));
+            assertTrue(preview.text().contains("目标 1 张，仅发起 1 次检索"));
+            assertTrue(preview.text().contains("单抽也可收录 0 张或多张"));
+            assertFalse(preview.text().contains("单抽最多收录 1 张"));
+            assertFalse(preview.text().contains("最多再检索"));
             assertFalse(preview.text().contains("Responses 直连"));
             assertFalse(room.drawing());
 

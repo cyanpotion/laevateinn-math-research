@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -17,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -41,7 +43,8 @@ final class StudioSingleDrawJourneyTest {
             "confidence":"中","decision":"未入选","reason":"需复核","condition":"核对推广",
             "points":[4,4,4,4,4,4,4,4]}]}
             """.formatted(TITLE, SOURCE).strip();
-    private final List<JsonNode> calls = new CopyOnWriteArrayList<>();
+    private record Request(String id, JsonNode body) { }
+    private final List<Request> calls = new CopyOnWriteArrayList<>();
     private final CompletableFuture<Void> first = new CompletableFuture<>();
     private final CompletableFuture<Void> second = new CompletableFuture<>();
     private final CompletableFuture<Boolean> finish = new CompletableFuture<>();
@@ -75,16 +78,15 @@ final class StudioSingleDrawJourneyTest {
 
     private void respond(HttpExchange exchange) throws IOException {
         try (exchange) {
-            var request = JSON.readTree(exchange.getRequestBody());
-            calls.add(request);
-            String input = request.at("/input/0/content").asText();
+            calls.add(new Request(exchange.getRequestHeaders().getFirst("X-Client-Request-Id"),
+                    JSON.readTree(exchange.getRequestBody())));
             if (calls.size() != 1 || !"POST".equals(exchange.getRequestMethod())
-                    || !exchange.getRequestURI().getPath().equals("/v1/responses")
-                    || !input.contains("目标 1 张") || !input.contains("缺额 1 张")) {
+                    || !exchange.getRequestURI().getPath().equals("/v1/responses")) {
                 exchange.sendResponseHeaders(409, -1);
                 return;
             }
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.getResponseHeaders().set("X-Request-Id", "req_single");
             exchange.sendResponseHeaders(200, 0);
             int split = answer.indexOf("\"question\"");
             first.orTimeout(30, TimeUnit.SECONDS).join();
@@ -95,7 +97,7 @@ final class StudioSingleDrawJourneyTest {
                     .put("delta", answer.substring(split)));
             if (!finish.orTimeout(30, TimeUnit.SECONDS).join()) return;
             var done = JSON.createObjectNode().put("type", "response.completed");
-            var output = done.putObject("response").put("status", "completed").putArray("output");
+            var output = done.putObject("response").put("id", "resp_single").put("status", "completed").putArray("output");
             output.addObject().put("type", "web_search_call").put("status", "completed")
                     .putObject("action").put("type", "search").putArray("sources")
                     .addObject().put("type", "url").put("url", SOURCE);
@@ -137,8 +139,12 @@ final class StudioSingleDrawJourneyTest {
         byte[] mask = drawOnce();
         assertFalse(room.state().path("revealing").asBoolean());
         assertTrue(room.notebook.topics().cards().isEmpty());
+        var batch = room.notebook.topics().batches().getFirst();
+        assertEquals(1, batch.target());
+        assertEquals(1, batch.registered());
+        assertTrue(batch.cards().isEmpty());
         click("draw_transcript");
-        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，收录 0 张，缺额 1 张。"));
+        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 0 张。"));
         assertTrue(room.report.contains("T1 与前作的重合情况待核\n\n模型公开输出"));
         assertTrue(room.report.contains(answer));
         assertArrayEquals(mask, room.screenshot());
@@ -179,16 +185,22 @@ final class StudioSingleDrawJourneyTest {
         byte[] mask = room.screenshot();
         click("approval_confirm");
         await(() -> !calls.isEmpty());
-        var request = calls.getFirst();
+        var request = calls.getFirst().body();
         assertEquals("required", request.path("tool_choice").textValue());
         assertEquals(1, request.path("tools").size());
         assertEquals("web_search", request.at("/tools/0/type").textValue());
         String input = request.at("/input/0/content").asText();
-        assertEquals(preview, input);
+        var context = JSON.readTree(input.lines().toList().getLast());
+        assertEquals(1, context.path("count").asInt());
+        assertEquals(FOCUS, context.path("focus").textValue());
+        String requestId = UUID.fromString(context.path("requestId").asText()).toString();
+        assertEquals(requestId, calls.getFirst().id());
+        // The independent preview and the approved draw differ only in their request IDs.
+        String previewId = JSON.readTree(preview.lines().toList().getLast()).path("requestId").asText();
+        assertNotEquals(previewId, requestId);
+        assertEquals(preview.replace(previewId, requestId), input);
         assertFalse(input.contains("Responses 直连"));
-        assertTrue(input.contains(FOCUS));
-        assertTrue(input.contains("目标 1 张，已收录 0 张，缺额 1 张"));
-        assertTrue(input.contains("检索，目标 1 张"));
+        assertTrue(input.contains("单抽也可收录 0 张或多张"));
         assertTrue(room.drawVisible());
         click("draw_live");
         assertTrue(room.drawWait.observing());
@@ -205,6 +217,13 @@ final class StudioSingleDrawJourneyTest {
 
         finish.complete(true);
         await(() -> !room.drawing());
+        assertEquals(1, calls.size());
+        var batches = room.notebook.topics().batches();
+        assertEquals(1, batches.size());
+        assertEquals(requestId, batches.getFirst().id());
+        var receipt = ProfileFiles.read(room.profile, "draw-requests", requestId, 4096).orElseThrow();
+        assertEquals(List.of(requestId, "DIRECT", "1", "req_single", "resp_single", "-1", "", ""),
+                List.of(new String(receipt, UTF_8).split("\t", -1)));
         return mask;
     }
 
@@ -223,7 +242,7 @@ final class StudioSingleDrawJourneyTest {
         assertTrue(room.canReadDrawTranscript());
         click("draw_transcript");
         assertEquals(ResearchSession.Screen.REPORT, room.screen);
-        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，收录 1 张，缺额 0 张。"));
+        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 1 张。"));
         assertTrue(room.report.contains(ANSWER));
         assertArrayEquals(mask, room.screenshot());
         assertFalse(room.state().toString().contains(TITLE));

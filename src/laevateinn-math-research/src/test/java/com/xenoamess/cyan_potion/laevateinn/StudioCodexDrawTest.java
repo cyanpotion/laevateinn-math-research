@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
@@ -83,13 +84,17 @@ class StudioCodexDrawTest {
     }
 
     private TopicDraw single(String evidence) throws Exception {
-        return single(evidence, output);
+        return draw(1, evidence, output);
     }
 
-    private TopicDraw single(String evidence, ResponseActivity preview) throws Exception {
+    private TopicDraw draw(int target, String evidence, ResponseActivity preview) throws Exception {
+        return draw(target, evidence, preview, ANSWER);
+    }
+
+    private TopicDraw draw(int target, String evidence, ResponseActivity preview, String answer) throws Exception {
         var accounts = SyntheticAccounts.restore(room.profile, id -> SyntheticAccounts.Refresh.OK);
         accounts.select(owner);
-        String text = new ObjectMapper().writeValueAsString(ANSWER);
+        String text = new ObjectMapper().writeValueAsString(answer);
         server.events = evidence + """
                 {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":%1$s}}
                 {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":%1$s}}}
@@ -100,8 +105,8 @@ class StudioCodexDrawTest {
             return server.bindRequest(accounts, owner, home.resolve("unused"), home.resolve("state"), UUID.randomUUID(),
                     room.notebook.rules(), "chosen", "high", true, ignored -> {});
         });
-        return new TopicDraw(room.notebook.topics(), owner, room.collection, 1, "图论", Map.of(),
-                room.notebook.topicShelf(), () -> approved, search, 1);
+        return new TopicDraw(room.notebook.topics(), owner, room.collection, target, "图论", Map.of(),
+                room.notebook.topicShelf(), () -> approved, search, 2);
     }
 
     @Test void aLostStreamShowsOnlyTheCategoryAndLeavesAnUnconfirmedReservationOnDisk() throws Exception {
@@ -125,7 +130,7 @@ class StudioCodexDrawTest {
         if (!info.isEmpty()) error.set("codexErrorInfo", json.readTree(info));
         server.events = frame + "\n";
         var result = draw.run(draw.preview(), output::next);
-        assertEquals("收录 0 张，缺额 1 张。" + reason + "。本轮未确认，已停止。请先核对请求是否送达。", result.message());
+        assertEquals("实际收录 0 张。" + reason + "。本轮未确认，已停止。请先核对请求是否送达。", result.message());
         assertTrue(output.finishTranscript().isEmpty());
         assertEquals(0, result.batch().registered());
         assertEquals(1, result.batch().deficit());
@@ -137,8 +142,10 @@ class StudioCodexDrawTest {
         assertTrue(reopened.topics().cards().isEmpty());
         var pending = new TopicDraw(reopened.topics(), owner, room.collection, 1, "图论", Map.of(),
                 reopened.topicShelf(), () -> approved, request -> fail("Reopening cannot send a request"), 1);
-        assertTrue(pending.preview().contains("上次请求未取得完整审核记录"));
-        assertTrue(pending.preview().contains("第 2 组，第 1 次"));
+        assertTrue(pending.preview().contains("可能已送达"));
+        assertTrue(pending.preview().contains("仅发起 1 次检索"));
+        assertNotEquals(draw.requestId(), pending.requestId());
+        assertTrue(pending.preview().contains("请求编号 " + pending.requestId()));
         assertFalse(pending.preview().contains("private"));
         assertEquals(1, launches);
     }
@@ -170,7 +177,7 @@ class StudioCodexDrawTest {
         String started = """
                 {"method":"turn/started","params":{"threadId":"T","turn":{"id":"A","status":"inProgress"}}}
                 """;
-        var draw = single(started + OPEN.formatted(PAGE), new ResponseActivity() {
+        var draw = draw(1, started + OPEN.formatted(PAGE), new ResponseActivity() {
             @Override public void activity(Phase phase) {
                 output.activity(phase);
                 output.drainActivity(panel);
@@ -191,16 +198,43 @@ class StudioCodexDrawTest {
         assertEquals(1, result.batch().cards().size(), result.message());
         assertEquals(List.of(Phase.CONNECTING, Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING,
                 Phase.SEARCHED, Phase.GENERATING, Phase.COMPLETED), List.copyOf(stages.keySet()));
-        assertEquals("本轮请求已启动", stages.get(Phase.ACCEPTED));
+        assertEquals("请求已启动", stages.get(Phase.ACCEPTED));
         assertEquals("网页检索工具正在工作", stages.get(Phase.SEARCHING));
         assertEquals("网页检索工具已完成一次操作", stages.get(Phase.SEARCHED));
         assertEquals("\n── " + panel.progress + " ──\n" + ANSWER, output.finishTranscript());
     }
 
-    @Test void oneVerifiedPageAndPublicTextReachTheExistingLocalReview() throws Exception {
-        var draw = single(OPEN.formatted(PAGE));
+    @Test void oneCodexRequestForASingleTargetCanDeliverTwoReviewedCards() throws Exception {
+        var json = new ObjectMapper();
+        var answer = (ObjectNode) json.readTree(ANSWER);
+        var candidates = answer.withArray("candidates");
+        var other = ((ObjectNode) candidates.get(0)).deepCopy();
+        other.put("title", "Matchings in the cube").put("question", "How many perfect matchings does the cube have?");
+        candidates.add(other);
+        var draw = draw(1, OPEN.formatted(PAGE), output, answer.toString());
+        var result = draw.run(draw.preview(), output::next);
+        assertEquals(1, launches);
+        assertEquals(1, result.batch().target());
+        assertEquals("实际收录 2 张。", result.message());
+        assertEquals(draw.requestId().toString(), result.batch().id());
+        assertEquals(List.of("Independent sets in the cube", "Matchings in the cube"),
+                result.batch().cards().stream().map(card -> card.title()).toList());
+        assertTrue(result.batch().issues().isEmpty());
+        assertEquals(draw.preview(), server.pipe.sent(1).at("/params/input/0/text").asText());
+        assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
+        assertEquals(result.batch(), room.notebook.topics().latestReveal().orElseThrow());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 10})
+    void oneVerifiedCandidateClosesTheAuthorizedSearchEvenBelowItsTarget(int target) throws Exception {
+        var draw = draw(target, OPEN.formatted(PAGE), output);
         assertEquals(0, launches);
         var result = draw.run(draw.preview(), output::next);
+        assertEquals(1, launches);
+        assertEquals(target, result.batch().target());
+        assertEquals("实际收录 1 张。", result.message());
+        assertEquals(draw.requestId().toString(), result.batch().id());
         assertEquals(1, result.batch().cards().size(), result.message());
         assertEquals(PAGE, result.batch().cards().getFirst().source());
         var thread = server.pipe.sent(0).path("params");
@@ -211,6 +245,7 @@ class StudioCodexDrawTest {
         assertTrue(instructions.contains("Compare one synthetic cube graph."));
         assertTrue(instructions.contains("web_search"));
         assertEquals(draw.preview(), server.pipe.sent(1).at("/params/input/0/text").asText());
+        assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
         assertTrue(output.drain().endsWith(ANSWER));
         assertTrue(output.finishTranscript().endsWith(ANSWER));
     }
@@ -223,7 +258,7 @@ class StudioCodexDrawTest {
         assertEquals(1, launches);
         var panel = new StudioDrawWait(1, System.nanoTime());
         output.drainActivity(panel);
-        assertNotEquals("本轮响应已结束", panel.stage());
+        assertNotEquals("响应已结束", panel.stage());
         assertTrue(output.drain().endsWith(ANSWER));
         assertTrue(result.message().contains("未收到可核验的网页检索记录"), result.message());
         assertFalse(result.message().contains("private"));
@@ -253,6 +288,7 @@ class StudioCodexDrawTest {
                 .resolve("bin"));
         Files.createFile(bin.resolve(java.io.File.separatorChar == '\\' ? "codex.exe" : "codex"));
         var draw = StudioDraw.prepare(room, room.profile, 1, "图论", 1);
+        assertTrue(draw.description().startsWith("仅发起 1 轮检索，不自动补抽"));
         assertTrue(draw.description().contains("原版 Codex"));
         assertTrue(draw.description().contains("chosen · high"));
         assertFalse(draw.preview().contains("原版 Codex"));

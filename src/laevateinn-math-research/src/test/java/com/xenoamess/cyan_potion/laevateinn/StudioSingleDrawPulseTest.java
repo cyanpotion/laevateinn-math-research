@@ -18,11 +18,11 @@ final class StudioSingleDrawPulseTest {
         output.activity(Phase.ACCEPTED, SECOND);
         output.activity(Phase.SEARCHING, SECOND);
         output.drainActivity(panel);
-        assertEquals("本轮受理后已等待 00:50", panel.transcriptHeader(51 * SECOND));
+        assertEquals("受理后已等待 00:50", panel.transcriptHeader(51 * SECOND));
         assertTrue(panel.emptyHint().contains("等待检索结果"));
         output.activity(Phase.HEARTBEAT, 53 * SECOND);
         output.drainActivity(panel);
-        assertEquals("本轮受理后已等待 01:00", panel.transcriptHeader(61 * SECOND));
+        assertEquals("受理后已等待 01:00", panel.transcriptHeader(61 * SECOND));
         assertEquals("最近一次服务事件 · 8 秒前", panel.eventAge(61 * SECOND));
     }
 
@@ -31,7 +31,7 @@ final class StudioSingleDrawPulseTest {
         output.activity(Phase.ACCEPTED, 0);
         output.activity(Phase.ACCEPTED, SECOND);
         output.drainActivity(panel);
-        assertEquals("本轮受理后已等待 00:50", panel.transcriptHeader(50 * SECOND));
+        assertEquals("受理后已等待 00:50", panel.transcriptHeader(50 * SECOND));
         assertEquals("最近一次服务事件 · 49 秒前", panel.eventAge(50 * SECOND));
     }
 
@@ -47,7 +47,7 @@ final class StudioSingleDrawPulseTest {
         panel.activity(Phase.ACCEPTED, 6 * SECOND);
         panel.activity(Phase.HEARTBEAT, 35 * SECOND);
         panel.activity(Phase.HEARTBEAT, 65 * SECOND);
-        assertEquals("本轮受理后已等待 01:04", panel.transcriptHeader(69 * SECOND));
+        assertEquals("受理后已等待 01:04", panel.transcriptHeader(69 * SECOND));
         assertEquals("最近一次服务事件 · 4 秒前", panel.eventAge(69 * SECOND));
         assertTrue(panel.emptyHint().contains("只收到保活信号"));
         assertFalse(panel.emptyHint().contains("检索已"));
@@ -81,7 +81,7 @@ final class StudioSingleDrawPulseTest {
                 assertArrayEquals(status, c.frame.getRGB(74, 570, 770, 32, null, 0, 770));
                 assertNotNull(c.find("draw_background"));
                 assertTrue(c.width(panel.emptyHint(), 18) <= 708);
-                assertEquals("本轮受理后已等待 04:27", panel.transcriptHeader(now));
+                assertEquals("受理后已等待 04:27", panel.transcriptHeader(now));
                 panel.activity(Phase.SEARCHED, now);
                 panel.activity(Phase.GENERATING, now + SECOND);
                 panel.append("公开正文");
@@ -114,7 +114,7 @@ final class StudioSingleDrawPulseTest {
 
     @Test void theLocalLabelOnABlankDeltaDoesNotCountAsPublicText() {
         var output = new StudioDraw.Output();
-        panel.progress("本轮抽卡");
+        panel.progress("正在检索 1 张");
         output.next(panel.progress);
         output.activity(Phase.ACCEPTED, SECOND);
         output.activity(Phase.GENERATING, 5 * SECOND);
@@ -125,26 +125,26 @@ final class StudioSingleDrawPulseTest {
         assertFalse(panel.stage().contains("已收到公开正文"));
     }
 
-    @Test void aLocalTimeoutDoesNotRefreshTheStreamAndANewRequestStartsFresh() {
+    @Test void progressAndLocalTimeoutDoNotRestartTheRequestClock() {
         panel.activity(Phase.ACCEPTED, 0);
         panel.activity(Phase.SEARCHING, SECOND);
         panel.activity(Phase.HEARTBEAT, 30 * SECOND);
-        assertEquals("本轮受理后已等待 03:00", panel.transcriptHeader(180 * SECOND));
+        panel.progress("等待服务回应");
+        assertEquals("受理后已等待 03:00", panel.transcriptHeader(180 * SECOND));
         panel.activity(Phase.STALLED, 180 * SECOND);
         assertEquals("最近一次服务事件 · 150 秒前", panel.eventAge(180 * SECOND));
         assertEquals("模型公开输出", panel.transcriptHeader(180 * SECOND));
         assertTrue(panel.emptyHint().contains("关闭连接"));
         assertEquals("", panel.activityDetail(180 * SECOND));
         assertEquals("", panel.backgroundHint(180 * SECOND));
-        panel.progress("准备重新请求");
-        assertEquals("尚未收到服务事件", panel.eventAge(181 * SECOND));
-        assertEquals("", panel.activityDetail(181 * SECOND));
-        assertEquals("模型公开输出", panel.transcriptHeader(181 * SECOND));
-        panel.activity(Phase.ACCEPTED, 182 * SECOND);
-        panel.activity(Phase.GENERATING, 183 * SECOND);
-        assertEquals("本轮受理后已等待 00:01", panel.transcriptHeader(183 * SECOND));
-        panel.activity(Phase.COMPLETED, 184 * SECOND);
-        assertEquals("模型公开输出", panel.transcriptHeader(185 * SECOND));
+    }
+
+    @Test void completionEndsTheWaitEvenWithoutPublicText() {
+        panel.activity(Phase.ACCEPTED, SECOND);
+        panel.activity(Phase.GENERATING, 2 * SECOND);
+        assertEquals("受理后已等待 00:01", panel.transcriptHeader(2 * SECOND));
+        panel.activity(Phase.COMPLETED, 3 * SECOND);
+        assertEquals("模型公开输出", panel.transcriptHeader(4 * SECOND));
     }
 
     @Test void cancellationStopsShowingWaitTimeWithoutResettingTheLastEvent() {

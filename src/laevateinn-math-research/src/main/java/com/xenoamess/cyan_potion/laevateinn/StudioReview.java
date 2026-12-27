@@ -551,7 +551,7 @@ final class StudioReview {
                             + run.limit() + " 次。", ResearchRun::extend),
                     new Choice("停下", "保留进度。恢复后仍须处理本组上限。", ResearchRun::stop),
                     new Choice("跳过", switch (run.step()) {
-                        case 0 -> "保留已核实的卡，带着缺额进入思维池。";
+                        case 0 -> "按实际合格数收录题卡，进入思维池。";
                         case 7 -> "保留未核实项，直接上架。";
                         default -> "保留未核实项，进入第 " + (run.step() + 1) + " 步。";
                     }, ResearchRun::skip));
