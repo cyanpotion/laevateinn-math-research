@@ -264,6 +264,26 @@ public final class TopicDraw {
         });
     }
 
+    /** Only locally defined categories may be displayed for a failed search. */
+    public enum DrawProblem {
+        INTERRUPTED_STREAM("检索回复传输中断"),
+        MISSING_COMPLETION("检索连接已关闭，未收到完成信号"),
+        INVALID_STREAM("检索回复的事件格式或顺序异常"),
+        INCOMPLETE("检索回复未完整生成"),
+        SEARCH_UNVERIFIED("未收到可核验的网页检索记录"),
+        NO_ANSWER("检索已结束，未收到可用正文"),
+        TIMEOUT("等待检索服务超时"),
+        CONNECTION("检索服务连接异常"),
+        UNKNOWN("检索连接失败或未收到完整回复");
+
+        private final String description;
+        DrawProblem(String description) { this.description = description; }
+    }
+
+    public interface SearchNotice {
+        DrawProblem drawProblem();
+    }
+
     // Never quote a search error, parser excerpt, local path or tool log in the player's status.
     private enum Stage {
         PREPARE, RESERVE, SEARCH, REVIEW;
@@ -272,7 +292,9 @@ public final class TopicDraw {
             return switch (this) {
                 case PREPARE -> "审核工具或第 0 步规范不可用，已停止。本次未发起检索。请核对 Python 和规范后重新预览。";
                 case RESERVE -> "本机进度或规范核对失败，已停止。本次未发起检索。请重新预览。";
-                case SEARCH -> "检索连接失败或未收到完整回复。本轮未确认，已停止。请先核对请求是否送达。";
+                case SEARCH -> (failure instanceof SearchNotice notice
+                        ? Objects.requireNonNullElse(notice.drawProblem(), DrawProblem.UNKNOWN) : DrawProblem.UNKNOWN)
+                        .description + "。本轮未确认，已停止。请先核对请求是否送达。";
                 case REVIEW -> failure instanceof JsonProcessingException || failure instanceof IllegalArgumentException
                         ? "选题返回格式未通过。本轮未确认，已停止。请核对检索日期和候选列表。"
                         : "本机审核未完成。本轮未确认，已停止。请检查审核工具、规范和本机记录。";

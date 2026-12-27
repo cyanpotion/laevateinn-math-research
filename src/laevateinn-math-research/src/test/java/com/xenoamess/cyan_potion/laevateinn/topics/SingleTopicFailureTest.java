@@ -54,6 +54,14 @@ class SingleTopicFailureTest {
         assertEquals(1, sent.get());
     }
 
+    @Test void typedErrorsShowTheSafeReasonAndNeverTheExceptionText() throws IOException {
+        class MissingEnd extends IOException implements TopicDraw.SearchNotice {
+            MissingEnd() { super(PRIVATE + owner + profile); }
+            @Override public TopicDraw.DrawProblem drawProblem() { return TopicDraw.DrawProblem.MISSING_COMPLETION; }
+        }
+        assertStopped(RULES, request -> { throw new MissingEnd(); }, "未收到完成信号。本轮未确认");
+    }
+
     @Test void searchErrorsCannotInjectUntrustedReasonsOrExposeRequestDetails() throws IOException {
         assertStopped(RULES, request -> {
             throw new IOException("返回格式未通过 " + owner + " " + profile + " " + request);

@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.advisor;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
@@ -16,6 +18,10 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.net.ProxySelector;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.net.http.HttpTimeoutException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
@@ -942,7 +948,9 @@ public final class Advisor implements AutoCloseable {
                     throw new Notice("原账号的选择或授权已变化，本轮回复未采用。");
                 }
             }
-            if (!readable(answer.text())) throw new Notice("未取得可读的回复，本轮结果未采用。");
+            if (!readable(answer.text())) {
+                throw new Notice("未取得可读的回复，本轮结果未采用。", DrawProblem.NO_ANSWER);
+            }
             return answer;
         } catch (Failure failure) {
             if (round != null) round.failed(failure);
@@ -1063,10 +1071,10 @@ public final class Advisor implements AutoCloseable {
                 }
                 if (!saved) throw new Notice("此账号已达用量上限，已暂停请求。暂停状态未写入本机档案。");
             }
-            throw new Notice(diagnostic(failure));
+            throw new Notice(diagnostic(failure), classify(failure));
         } catch (IOException | RuntimeException error) {
             checkActive();
-            throw new Notice(fallback);
+            throw new Notice(fallback, classify(error));
         } finally {
             synchronized (this) {
                 if (active.remove(Thread.currentThread()) == fetching) fetching = null;
@@ -1080,10 +1088,51 @@ public final class Advisor implements AutoCloseable {
         }
     }
 
+    private static DrawProblem classify(Exception error) {
+        if (error instanceof HttpTimeoutException || error instanceof SocketTimeoutException) {
+            return DrawProblem.TIMEOUT;
+        }
+        if (error instanceof SocketException || error instanceof UnknownHostException
+                || error instanceof javax.net.ssl.SSLException) return DrawProblem.CONNECTION;
+        if (!(error instanceof Failure failure)) return DrawProblem.UNKNOWN;
+        String code = Objects.toString(failure.code(), "");
+        return switch (failure.kind()) {
+            case INTERRUPTED -> switch (code) {
+                case "body_interrupted", "client_closed" -> DrawProblem.INTERRUPTED_STREAM;
+                case "stream_stalled" -> DrawProblem.TIMEOUT;
+                case "missing_completion" -> DrawProblem.MISSING_COMPLETION;
+                case "malformed_json", "conflicting_event", "conflicting_response", "missing_event_data",
+                        "sequence_gap" -> DrawProblem.INVALID_STREAM;
+                default -> DrawProblem.UNKNOWN;
+            };
+            case INCOMPLETE -> switch (code) {
+                case "web_search_unverified", "web_search_no_source" -> DrawProblem.SEARCH_UNVERIFIED;
+                case "no_answer" -> DrawProblem.NO_ANSWER;
+                case "invalid_delta", "invalid_message", "invalid_text_part", "invalid_completion",
+                        "invalid_streamed_call", "invalid_streamed_arguments", "truncated_arguments",
+                        "conflicting_streamed_call", "missing_streamed_call" -> DrawProblem.INVALID_STREAM;
+                case "input_too_long", "context_length_exceeded" -> DrawProblem.UNKNOWN;
+                default -> DrawProblem.INCOMPLETE;
+            };
+            case TEMPORARY -> "proxy_unavailable".equals(code) && failure.shape().equals("local")
+                    ? DrawProblem.CONNECTION : DrawProblem.UNKNOWN;
+            default -> DrawProblem.UNKNOWN;
+        };
+    }
+
     /** A vetted diagnostic suitable for the in-game status line. */
-    public static final class Notice extends IOException {
+    public static final class Notice extends IOException implements TopicDraw.SearchNotice {
         private static final long serialVersionUID = 1L;
-        Notice(String text) { super(text); }
+        private final DrawProblem drawProblem;
+
+        Notice(String text) { this(text, DrawProblem.UNKNOWN); }
+
+        private Notice(String text, DrawProblem drawProblem) {
+            super(text);
+            this.drawProblem = drawProblem;
+        }
+
+        @Override public DrawProblem drawProblem() { return drawProblem; }
     }
 
     private static String diagnostic(Failure failure) {

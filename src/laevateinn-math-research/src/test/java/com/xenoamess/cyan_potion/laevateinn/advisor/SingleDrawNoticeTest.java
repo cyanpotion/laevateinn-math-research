@@ -1,0 +1,169 @@
+package com.xenoamess.cyan_potion.laevateinn.advisor;
+
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.http.HttpTimeoutException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+import static com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
+
+@Timeout(10)
+class SingleDrawNoticeTest {
+    private static final String ACCEPTED = """
+            data: {"type":"response.created","response":{"id":"fixture"}}
+
+            : private-heartbeat
+
+            : private-heartbeat
+
+            """;
+    private static final String INTERRUPTED = "传输中断，本次结果未采用。";
+    private static final String FALLBACK = "请求未完成，请检查网络和方案授权后重试。";
+    @TempDir Path home;
+    private final List<Phase> phases = new ArrayList<>();
+    private final CountDownLatch heartbeats = new CountDownLatch(2);
+
+    @FunctionalInterface
+    private interface Reply {
+        String answer(Consumer<String> listener) throws IOException, InterruptedException;
+    }
+
+    private record Offline(Reply reply) implements AdvisorService {
+        @Override public Optional<Account> account() { return Optional.of(new Account("fixture", true)); }
+        @Override public void login() { }
+        @Override public boolean logout() { return true; }
+        @Override public void close() { }
+        @Override public List<Model> models() {
+            return List.of(new Model("gpt-6.3-astra", "fixture", List.of("high")));
+        }
+        @Override public String reply(String slug, String effort, String instructions, String input,
+                                      boolean search, Consumer<String> delta) throws IOException, InterruptedException {
+            assertTrue(search);
+            assertEquals("high", effort);
+            return reply.answer(delta);
+        }
+    }
+
+    private void check(Reply reply, DrawProblem expected, String text) throws Exception {
+        var rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md"]}}
+                """);
+        Files.writeString(rules.resolve("draw.md"), "Synthetic single draw.");
+        var listener = new ResponseActivity() {
+            @Override public void activity(Phase phase) {
+                phases.add(phase);
+                if (phase == Phase.HEARTBEAT) heartbeats.countDown();
+            }
+            @Override public void accept(String value) { fail("Unexpected public text"); }
+        };
+        try (var advisor = new Advisor(home, new Offline(reply))) {
+            advisor.refreshModels();
+            advisor.select("gpt-6.3-astra", "high");
+            var notice = assertThrows(Advisor.Notice.class, () -> advisor.draw("one card", listener));
+            assertEquals(expected, notice.drawProblem(), phases::toString);
+            assertEquals(text, notice.getMessage());
+            assertNull(notice.getCause());
+            assertFalse(phases.contains(Phase.COMPLETED));
+        }
+    }
+
+    private static Stream<Arguments> streams() {
+        return Stream.of(
+                arguments(MISSING_COMPLETION, "", INTERRUPTED),
+                arguments(INTERRUPTED_STREAM, "", INTERRUPTED),
+                arguments(INVALID_STREAM, "{\"type\":\"private-malformed\"", INTERRUPTED),
+                arguments(INCOMPLETE, """
+                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"private"}}}""",
+                        "回复不完整，本次结果未采用。"),
+                arguments(SEARCH_UNVERIFIED, """
+                        {"type":"response.completed","response":{"status":"completed","output":[]}}""",
+                        "未确认联网检索完成，本次结果未采用。"),
+                arguments(NO_ANSWER, """
+                        {"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","status":"completed"}]}}""",
+                        "回复不完整，本次结果未采用。"),
+                arguments(UNKNOWN, """
+                        {"type":"response.failed","response":{"error":{"code":"missing_completion","message":"private"}}}""",
+                        "服务未完成请求，请核对设置后重试。"));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("streams")
+    void failuresAfterAcceptanceKeepOnlyTheCategoryAndOriginalNotice(DrawProblem expected, String tail, String text)
+            throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var posts = new AtomicInteger();
+        byte[] bytes = (ACCEPTED + (tail.isEmpty() ? "" : "data: " + tail + "\n\n")).getBytes(UTF_8);
+        server.createContext("/v1/responses", exchange -> {
+            try (exchange) {
+                posts.incrementAndGet();
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.getResponseHeaders().set("Connection", "close");
+                exchange.sendResponseHeaders(200, bytes.length + (expected == INTERRUPTED_STREAM ? 1 : 0));
+                exchange.getResponseBody().write(bytes);
+                if (expected == INTERRUPTED_STREAM) {
+                    // Disconnect only after the two events reached the caller, never during the handshake.
+                    exchange.getResponseBody().flush();
+                    heartbeats.await(3, TimeUnit.SECONDS);
+                }
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        try (var client = LoopbackResponses.open(server.getAddress().getPort())) {
+            check(delta -> client.respondWithSearch("fixture", "gpt-6.3-astra", "high", "rules", "one card",
+                    delta).text(), expected, text);
+            assertEquals(1, posts.get());
+            assertTrue(phases.contains(Phase.ACCEPTED));
+            assertEquals(2, phases.stream().filter(phase -> phase == Phase.HEARTBEAT).count());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static Stream<Arguments> connectionFailures() {
+        return Stream.of(arguments(TIMEOUT, new HttpTimeoutException("private")),
+                arguments(CONNECTION, new ConnectException("private")),
+                arguments(UNKNOWN, new IOException("missing_completion private")));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("connectionFailures")
+    void connectionProblemsUseTypesOnly(DrawProblem expected, IOException error) throws Exception {
+        check(ignored -> { throw error; }, expected, FALLBACK);
+    }
+
+    @Test void unreadableTextAndUnclassifiedNoticesKeepTheirOriginalMessages() throws Exception {
+        check(ignored -> "\u200b", NO_ANSWER, "未取得可读的回复，本轮结果未采用。");
+        assertEquals(UNKNOWN, new Advisor.Notice("原提示").drawProblem());
+    }
+}
