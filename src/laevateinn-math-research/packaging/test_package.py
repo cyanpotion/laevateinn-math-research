@@ -168,7 +168,7 @@ class PackageTest(unittest.TestCase):
         files = {package.MAIN.replace(".", "/") + ".class": b"", "META-INF/MANIFEST.MF": b"",
                  "META-INF/LICENSE": b"", metadata + "/pom.properties": b"version=1",
                  metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
-                 package.PINS: "windows-x64=" + package.codex.PACKAGES["windows-x64"].executable_sha256}
+                 package.PINS: (resources / package.PINS).read_bytes()}
         files.update(dict.fromkeys(package.MUSIC, self.silent_wav(1)))
         for image in {"art/studio.png", *package.EXPRESSIONS, *package.TOPIC_CARDS, *package.DISCARD_CARDS}:
             files[image] = (resources / image).read_bytes()
@@ -183,6 +183,17 @@ class PackageTest(unittest.TestCase):
         for track in package.MUSIC:
             with self.subTest(track=track), (package.GAME / "src/main/resources" / track).open("rb") as stream:
                 package.check_music(stream, track)
+
+    def test_same_game_jar_needs_unique_codex_pins_for_both_targets(self):
+        pins = (package.GAME / "src/main/resources" / package.PINS).read_bytes().splitlines()
+        for platform in ("windows", "linux"):
+            key = (platform + "-x64").encode("ascii")
+            own = next(line for line in pins if line.startswith(key + b"="))
+            for case, lines in (("override", [*pins, key + b":wrong"]), ("missing-other", [own])):
+                with self.subTest(platform=platform, case=case):
+                    jar = self.game_jar(override={package.PINS: b"\r\n".join(lines)})
+                    with self.assertRaisesRegex(ValueError, "Codex executable pins"):
+                        package.game_jar(jar, self.root / f"{platform}-{case}", platform)
 
     def test_rejects_truncated_wav_even_with_valid_jar_crc(self):
         track = "laevateinn/music/bells.wav"
@@ -267,6 +278,71 @@ class PackageTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason) as error:
                     package.game_jar(jar, Path(stage), "windows")
                 self.assertIn(name, str(error.exception))
+
+    def test_indexes_embedded_third_party_notices_alongside_external_and_jar_licenses(self):
+        notices = ("META-INF/LICENSE", "META-INF/licenses/SDL_GameControllerDB.txt",
+                   "META-INF/FastDoubleParser-ThirdParty-LICENSE", "META-INF/licenses/asm-license.txt")
+        row = package.license_locations(Path("base-1.jar"), [*notices, "META-INF/MANIFEST.MF"])
+        self.assertCountEqual(["licenses/cyan_potion/LICENSE", *("jar!/" + n for n in notices)], row.split(", "))
+
+    def test_dependency_sources_are_pinned_to_the_staged_jar_and_kept_out_of_lib(self):
+        source = self.root / "repo"
+        source.mkdir()
+        jar, sources = source / "example-1.jar", source / "example-1-sources.jar"
+        jar.write_bytes(b"binary")
+        sources.write_bytes(b"source")
+        (source / "extra-sources.jar").write_bytes(b"unrelated")
+        directory = self.root / "licenses/dependencies"
+        directory.mkdir(parents=True)
+        (directory / "SOURCES.md").write_bytes(b"Source information")
+        (directory / "example.txt").write_bytes(b"Notice")
+        header = "jar\tsha256\tsource_sha256\tsource_url\tlicense\n"
+        record = f"{jar.name}\t{package.digest(jar)}\t{package.digest(sources)}\thttps://example.invalid\texample.txt\n"
+        with patch.object(package, "HERE", self.root):
+            for case, entries, error in (
+                ("ok", record, None),
+                ("missing", "", "Missing dependency"),
+                ("duplicate", record * 2, "duplicate dependency"),
+                ("invalid", record.replace("example.txt", "../example.txt"), "Unexpected"),
+                ("binary", record, "Dependency SHA-256"),
+                ("sources", record, "Source SHA-256"),
+            ):
+                with self.subTest(case=case):
+                    stage = self.root / case
+                    staged = package.copy(jar, stage / "lib" / jar.name)
+                    (directory / "SOURCES.tsv").write_text(header + entries, encoding="utf-8")
+                    if case == "binary":
+                        staged.write_bytes(b"changed")
+                    if case == "sources":
+                        sources.write_bytes(b"changed")
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            package.dependency_notices(stage, {jar.name: jar})
+                    else:
+                        locations = package.dependency_notices(stage, {jar.name: jar})
+                        for item in locations[jar.name].split(", "):
+                            self.assertTrue((stage / item).is_file(), item)
+                        self.assertEqual([staged], list((stage / "lib").iterdir()))
+                        self.assertEqual([stage / "licenses/dependencies" / sources.name],
+                                         list((stage / "licenses").rglob("*.jar")))
+
+    def test_checks_runtime_build_source_and_per_module_notices(self):
+        metadata = dict.fromkeys(["SOURCE", "SOURCE_REPO", "BUILD_SOURCE", "BUILD_SOURCE_REPO"], "present")
+        (self.root / "NOTICE").write_bytes(b"Notice")
+        for module in package.JAVA_MODULES | {"java.xml"}:
+            folder = self.root / "legal" / module
+            folder.mkdir(parents=True)
+            for name in ("LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO"):
+                (folder / name).write_bytes(b"Text")
+        package.check_runtime_notices(self.root, metadata)
+        with self.assertRaisesRegex(ValueError, "BUILD_SOURCE_REPO"):
+            package.check_runtime_notices(self.root, {**metadata, "BUILD_SOURCE_REPO": ""})
+        (self.root / "legal/java.xml/ASSEMBLY_EXCEPTION").unlink()
+        with self.assertRaisesRegex(ValueError, "java.xml/ASSEMBLY_EXCEPTION"):
+            package.check_runtime_notices(self.root, metadata)
+        (self.root / "NOTICE").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "NOTICE"):
+            package.check_runtime_notices(self.root, metadata)
 
     def test_native_label_requires_an_actual_windows_x64_library(self):
         path = self.root / "lwjgl" / "1" / "lwjgl-1-natives-windows.jar"

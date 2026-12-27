@@ -17,11 +17,17 @@
 | --- | --- |
 | `-OutputDir` | 可选。显式指定当前仓库或任一盘符根目录的 `cyan_potion` 下的新目录，如 `Z:\cyan_potion\releases\Laevateinn-test`。 |
 | `-GameJar` | 默认为本模块 `target` 下唯一的游戏 jar。指定时可使用另一份预构建成品。 |
-| `-ClassPathFile` | 默认为本模块 `target/runtime-classpath.txt`，内容为 Windows 上用分号分隔的绝对路径。保留 Maven 仓库目录结构和依赖旁的 POM 文件。 |
+| `-ClassPathFile` | 默认为本模块 `target/runtime-classpath.txt`，内容为 Windows 上用分号分隔的绝对路径。保留 Maven 仓库目录结构和下文所列的同版源码包。 |
 | `-JreDir` | 指向匹配目标系统的 Temurin 25 x64 JRE 或 JDK 根目录，默认用仓库 `.jdk/temurin-25`。 |
 | `-CodexArchive` | 必填。对应 Python 参数 `--codex-archive`。脚本按[安装器](../tools/install_codex.py)记录核对目标平台的压缩包和原版程序，缺失或校验失败时停止。 |
 
 源码版或需要修复缺失组件的安装仍可按[安装说明](../docs/getting-started.md)手动补装。打包脚本只接受本机原始压缩包，不复制已有安装目录或登录数据。
+
+## 准备依赖源码和许可
+
+[来源表](licenses/dependencies/SOURCES.tsv)列出了 11 个需要另附许可的 Java 依赖。请先按表中 `source_url` 准备同版 `-sources.jar`，放在本地 Maven 仓库相应运行库旁边。例如，`commonx-0.13.1.jar` 旁应有 `commonx-0.13.1-sources.jar`。源码包无需加入 `runtime-classpath.txt`。
+
+打包时逐一检查运行库与源码包的 SHA-256，附上[许可和来源说明](licenses/dependencies/SOURCES.md)，并补上 commonx 源码包缺少的两个 Java 9 变体。文件放在发行目录的 `licenses/dependencies/`，不加入游戏类路径。缺少文件、版本或摘要不符时停止。升级依赖时同步复核上游许可、源码和来源表。
 
 ## Linux 发行目录
 
@@ -47,8 +53,9 @@ $env:TEMP = $env:TMP = $env:TMPDIR = Join-Path $base 'tmp\laevateinn-package'
 [void][IO.Directory]::CreateDirectory($env:TEMP)
 $env:JAVA_TOOL_OPTIONS = ("$env:JAVA_TOOL_OPTIONS " + '"-Djava.io.tmpdir=' + $env:TEMP + '"').Trim()
 py -3 -I -B -X utf8 "$packaging\test_package.py" -v
+py -3 -I -B -X utf8 "$packaging\test_dependency_licenses.py" -v
 py -3 -I -B -X utf8 "$packaging\test_launch.py" -v LaunchTest
-node --test "$packaging\test_verify_inventory.mjs" "$packaging\test_verify_cleanup.mjs"
+node --test --test-concurrency=1 "$packaging\test_verify_inventory.mjs" "$packaging\test_verify_cleanup.mjs" "$packaging\test_verify_paper_command.mjs"
 ```
 
 打包完成后，在同一窗口中分别运行真实窗口和无窗口验证。
@@ -66,9 +73,9 @@ node "$packaging\verify-windows.mjs" $release --headless
 
 ## 交付前核对
 
-- `runtime/codex/0.180.0/` 随包提供原版程序、辅助程序和资源。Windows 验收在启动游戏前核对清单、[固定的主程序摘要](../src/main/resources/codex-0.180.0.properties)和 `codex.exe --version` 输出。
+- `runtime/codex/0.180.0/` 随包提供原版程序、辅助程序和资源。两个平台共用的游戏 JAR 必须完整保留[两份主程序摘要](../src/main/resources/codex-0.180.0.properties)。Windows 验收在启动游戏前核对清单中的全部 46 个 Codex 文件、主程序固定摘要和 `codex.exe --version` 输出。
 - `app/classpath.args` 使用有序相对路径，`lib/` 存放对应依赖。引擎启动需要 `settings/` 中的窗口设置、`resources/` 中的文字、图标与着色器和引擎字体。
 - 游戏 jar 必须包含三张研究室插画、序章和五段配乐与一段暮钟音效，六个音频文件均为双声道 16 位 PCM。自动化不验证扬声器播放效果。
 - 十套题卡皮肤各保留一张横排六格的 1344×278 图集，并配一张同名的 F 废牌 `art/topic-cards/discard/<key>.png`。废牌为 224×278 的非隔行 RGBA 图。打包时逐张核对文件名、PNG 签名、IHDR 和头部校验码。
-- 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `NOTICE` 及 `legal/` 核对来源和随附声明。没有内嵌声明的部分依赖使用本地 POM 中的许可名称及可用链接。正式分发前仍须复核第三方许可和源代码交付。
+- 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `release`、`NOTICE` 及 `legal/` 核对来源和随附声明。Windows 验收检查每个运行库是否列入许可索引、索引引用的外部文件是否在清单内。正式分发前仍须复核原生库的再发行条件和第三方源码交付，尤其是 Steam 原生组件、Temurin 和 Codex 随附组件。
 - 只分发尚未游玩、核对过摘要的发行目录。个人档案、旧安装、桌面设置、日志、论文及研究经验均不作为打包输入。维护公开规范时，先审查具体文件再增补白名单。

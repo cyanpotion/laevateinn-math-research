@@ -11,7 +11,6 @@ import sys
 import tarfile
 import tempfile
 import wave
-from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 HERE = Path(__file__).absolute().parent
@@ -36,6 +35,12 @@ DISCARD_CARDS = {f"art/topic-cards/discard/{key}.png" for key in CARD_SKINS}
 CARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 6 * 224, 278)
 DISCARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 224, 278)
 PUBLIC = {*rules.PACKAGE, *rules.OPTIONAL_TESTS}
+JAVA_MODULES = {"java.base", "java.desktop", "java.management", "java.net.http", "jdk.httpserver", "jdk.management"}
+# The commonx 0.13.1 Maven source jar omits its two Java 9 overrides.
+COMMONX_JAVA9 = {
+    "AtomicBooleanUtilsx.java": "59b0f9f683ec24ab1ee9bd5a1da44adc9988a572403b2200fa76bd1df8ebd72e",
+    "AtomicBooleanx.java": "6c30fb9cd0964430d960187267392327e0a69e476467c1f6f4eca6b1e9cc03a5",
+}
 
 
 def copy(source, destination):
@@ -158,9 +163,12 @@ def game_jar(source, stage, platform):
         version = re.search(r"(?m)^version=([\w.+-]+)\r?$", jar.read(metadata + "/pom.properties").decode())
         if not version:
             raise ValueError("Game version unavailable.")
-        package = codex.PACKAGES[platform + "-x64"]
-        if f"{platform}-x64={package.executable_sha256}" not in jar.read(PINS).decode().splitlines():
-            raise ValueError("The pinned Codex executable does not match the game jar.")
+        # Java Properties lets a later entry override a matching line. Both
+        # platforms ship the same jar and need the same unambiguous pins.
+        expected = [f"{target}={entry.executable_sha256}".encode("ascii")
+                    for target, entry in codex.PACKAGES.items()]
+        if sorted(jar.read(PINS).splitlines()) != sorted(expected):
+            raise ValueError(f"Expected the complete Codex executable pins in the {platform} game jar.")
         return name, version.group(1)
 
 
@@ -188,35 +196,59 @@ def check_binary(stream, platform, name):
 
 def license_locations(source, names):
     """Preserve notices inside jars and index them without exposing local repository paths."""
-    if source.name.startswith("lwjgl-"):
-        return "licenses/script/LWJGL3/LICENSE.md"
-    if source.name.startswith(("engine-mcp-", "base-")):
-        return "licenses/cyan_potion/LICENSE"
-    for prefix, directory in (("joml-", "JOML"), ("JXInput-", "JXINPUT")):
+    notices = []
+    for prefix, path in (("lwjgl-", "script/LWJGL3/LICENSE.md"), (("engine-mcp-", "base-"), "cyan_potion/LICENSE"),
+                         ("joml-", "script/JOML/LICENSE"), ("JXInput-", "script/JXINPUT/LICENSE")):
         if source.name.startswith(prefix):
-            return f"licenses/script/{directory}/LICENSE"
-    notices = sorted(n for n in names if re.fullmatch(
-        r"(?i)(?:META-INF/|license/)?(?:licen[cs]e|notice|copying|copyright)(?:[._-][\w.-]+)?", n))
-    if notices:
-        return ", ".join("jar!/" + item for item in notices)
-    pom = codex.checked_path(source.with_suffix(".pom"), directory=False)
-    metadata = ElementTree.parse(pom)
-    labels = []
-    for value in metadata.findall("./{*}licenses/{*}license"):
-        title = (value.findtext("{*}name") or "").strip()
-        url = (value.findtext("{*}url") or "").strip()
-        if re.fullmatch(r"[\w +.,()/-]{2,100}", title):
-            labels.append(title + (" " + url if re.fullmatch(r"https?://[\w./%+#~-]+", url) else ""))
-    if not labels:
-        raise ValueError(f"No embedded notices or Maven license declarations for {source.name}.")
-    return " / ".join(labels)
+            notices.append("licenses/" + path)
+    notices.extend("jar!/" + name for name in sorted(names) if re.fullmatch(
+        r"(?i)(?:META-INF/|license/)?(?:[\w.+-]+-)?(?:licen[cs]e|notice|copying|copyright)(?:[._-][\w.-]+)?"
+        r"|META-INF/licenses/[\w.+-]+", name))
+    return ", ".join(notices)
+
+
+def dependency_notices(stage, artifacts):
+    """Supply reviewed notices and matching source jars for dependencies without bundled texts."""
+    folder = "licenses/dependencies"
+    source, target = HERE / folder, stage / folder
+    copy(source / "SOURCES.md", target / "SOURCES.md")
+    table = copy(source / "SOURCES.tsv", target / "SOURCES.tsv").read_text("utf-8").splitlines()
+    if not table or table[0] != "jar\tsha256\tsource_sha256\tsource_url\tlicense":
+        raise ValueError("Invalid dependency source index.")
+    locations = {}
+    for row in table[1:]:
+        name, binary_hash, source_hash, _, license_file = row.split("\t")
+        if (name not in artifacts or name in locations
+                or not re.fullmatch(r"[\w+-][\w.+-]*\.txt", license_file, re.ASCII)):
+            raise ValueError("Unexpected or duplicate dependency source record.")
+        if digest(stage / "lib" / name) != binary_hash:
+            raise ValueError(f"Dependency SHA-256 mismatch: {name}")
+        sources = artifacts[name].with_name(Path(name).stem + "-sources.jar")
+        if digest(copy(sources, target / sources.name)) != source_hash:
+            raise ValueError(f"Source SHA-256 mismatch: {sources.name}")
+        if not (target / license_file).exists():
+            notice = copy(source / license_file, target / license_file)
+            if not notice.stat().st_size:
+                raise ValueError(f"Empty dependency notice: {license_file}")
+        files = [license_file, sources.name, "SOURCES.md", "SOURCES.tsv"]
+        if name == "commonx-0.13.1.jar":
+            for java, expected in COMMONX_JAVA9.items():
+                relative = "commonx-java9/" + java
+                if digest(copy(source / relative, target / relative)) != expected:
+                    raise ValueError(f"Source SHA-256 mismatch: {relative}")
+                files.append(relative)
+        locations[name] = ", ".join(f"{folder}/{file}" for file in files)
+    if missing := artifacts.keys() - locations.keys():
+        raise ValueError("Missing dependency source and license records: " + ", ".join(sorted(missing)))
+    return locations
 
 
 def dependencies(manifest, stage, platform, version):
     lines = codex.checked_path(manifest, directory=False).read_text("utf-8-sig").strip()
     entries = lines.split(os.pathsep)
     classpath = []
-    licenses = []
+    licenses = {}
+    supplemental = {}
     seen = set()
     required = {"org/apache/pdfbox/pdmodel/PDDocument.class", "com/auth0/jwt/JWT.class",
                 "com/fasterxml/jackson/databind/ObjectMapper.class", "com/xenoamess/cyan_potion/base/GameManager.class",
@@ -251,16 +283,37 @@ def dependencies(manifest, stage, platform, version):
                     with jar.open(library) as stream:
                         check_binary(stream, platform, path.name)
                 natives.add(path.name.rsplit("-", 3)[0])
-            licenses.append(f"{relative}\t{license_locations(path, names)}")
+            if locations := license_locations(path, names):
+                licenses[path.name] = locations
+            else:
+                supplemental[path.name] = path
         classpath.append(relative)
     if required or not {"lwjgl", "lwjgl-glfw", "lwjgl-openal", "lwjgl-opengl", "lwjgl-stb"} <= natives:
         raise ValueError("Incomplete engine, game or native dependencies. Use target/runtime-classpath.txt.")
     for artifact in ("base", "engine-mcp"):
         if f"{artifact}-{version}.jar".lower() not in seen:
             raise ValueError("Game and Cyan Potion jars must come from the same build version.")
-    (stage / "licenses/dependencies.tsv").write_text("jar\tlicense or notice\n" + "\n".join(licenses) + "\n",
+    licenses.update(dependency_notices(stage, supplemental))
+    rows = [f"{relative}\t{licenses[Path(relative).name]}" for relative in classpath]
+    (stage / "licenses/dependencies.tsv").write_text("jar\tlicense or notice\n" + "\n".join(rows) + "\n",
                                                     encoding="utf-8", newline="\n")
     return classpath
+
+
+def check_runtime_notices(destination, metadata):
+    for key in ("SOURCE", "SOURCE_REPO", "BUILD_SOURCE", "BUILD_SOURCE_REPO"):
+        if not metadata.get(key):
+            raise ValueError(f"Missing Temurin source information: {key}.")
+    legal = destination / "legal"
+    # The JRE release metadata can also list JDK-only modules absent from the JRE.
+    modules = JAVA_MODULES | {entry.name for entry in legal.iterdir() if entry.is_dir()}
+    required = ["NOTICE"]
+    for module in sorted(modules):
+        required.extend(f"legal/{module}/{name}" for name in ("LICENSE", "ASSEMBLY_EXCEPTION", "ADDITIONAL_LICENSE_INFO"))
+    for name in required:
+        path = destination / name
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Missing or empty Temurin notice: {name}.")
 
 
 def runtime(source, destination, platform):
@@ -272,8 +325,7 @@ def runtime(source, destination, platform):
             or metadata.get("JAVA_VERSION", "").split(".")[0] != "25"
             or metadata.get("OS_NAME", "").lower() != platform
             or metadata.get("OS_ARCH") not in {"x86_64", "amd64"}
-            or not {"java.base", "java.desktop", "java.management", "java.net.http", "jdk.httpserver",
-                    "jdk.management"} <= set(metadata.get("MODULES", "").split())):
+            or not JAVA_MODULES <= set(metadata.get("MODULES", "").split())):
         raise ValueError(f"Supply an unmodified Eclipse Temurin 25 {platform} x64 runtime or JDK.")
     windows = platform == "windows"
     java = "bin/java.exe" if windows else "bin/java"
@@ -311,7 +363,8 @@ def runtime(source, destination, platform):
             target = copy(actual, destination / item.relative_to(source))
             if not windows and item.name in {"java", "jspawnhelper", "jexec"}:
                 target.chmod(0o755)
-    for required in ("legal/java.base/LICENSE", "conf/security/java.security", "lib/security/cacerts", "lib/jvm.cfg",
+    check_runtime_notices(destination, metadata)
+    for required in ("conf/security/java.security", "lib/security/cacerts", "lib/jvm.cfg",
                      "bin/awt.dll" if windows else "lib/libawt.so", "bin/java.dll" if windows else "lib/jspawnhelper"):
         if not (destination / required).is_file():
             raise ValueError(f"Incomplete Temurin runtime: missing {required}.")
@@ -396,6 +449,6 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, BadZipFile, EOFError, ElementTree.ParseError, tarfile.TarError,
+    except (OSError, ValueError, KeyError, BadZipFile, EOFError, tarfile.TarError,
             wave.Error) as failure:
         sys.exit(f"Offline packaging failed: {failure}")

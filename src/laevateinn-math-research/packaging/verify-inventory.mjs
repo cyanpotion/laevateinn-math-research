@@ -23,11 +23,21 @@ const voiceLicenses = ['LGPL-2.1.txt', 'libffi.txt', 'Opus.txt', 'PCRE2.md', 'pr
 export const REQUIRED_FILES = Object.freeze([
   ...top, 'app/launch.ps1', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE',
-  'runtime/java/NOTICE', 'runtime/java/legal/java.base/LICENSE',
+  'licenses/script/LWJGL3/LICENSE.md', 'licenses/script/JOML/LICENSE', 'licenses/script/JXINPUT/LICENSE',
+  'runtime/java/release', 'runtime/java/NOTICE', 'runtime/java/legal/java.base/LICENSE',
+  'runtime/java/legal/java.base/ADDITIONAL_LICENSE_INFO', 'runtime/java/legal/java.base/ASSEMBLY_EXCEPTION',
   ...codexNotices.map(name => `licenses/codex/${name}`),
   ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
   `${voiceRoot}/sources.json`, `${voiceRoot}/windows-crt.json`,
+  // Pin the host and libraries from the 0.180.0 Windows voice manifest independently of the release inventory.
+  ...[
+    'codex-voice-host.exe', 'gio-2.0-0.dll', 'glib-2.0-0.dll', 'gmodule-2.0-0.dll', 'gobject-2.0-0.dll',
+    'gstapp-1.0-0.dll', 'gstapp.dll', 'gstaudio-1.0-0.dll', 'gstaudioconvert.dll', 'gstaudioresample.dll',
+    'gstbase-1.0-0.dll', 'gstcoreelements.dll', 'gstnet-1.0-0.dll', 'gstopus.dll', 'gstpbutils-1.0-0.dll',
+    'gstreamer-1.0-0.dll', 'gstrtp-1.0-0.dll', 'gstrtp.dll', 'gstrtpmanager.dll', 'gsttag-1.0-0.dll',
+    'gstvideo-1.0-0.dll', 'intl-8.dll', 'libffi-8.dll', 'opus.dll', 'pcre2-8.dll', 'vcruntime140.dll', 'z.dll',
+  ].map(name => `${voiceRoot}/bin/${name}`),
   'math_research_public/rules.json', 'math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md',
   'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
@@ -59,6 +69,25 @@ function parseInventory(text) {
   }
   for (const name of REQUIRED_FILES) assert.ok(hashes.has(name), 'Missing required release file: ' + name);
   return hashes;
+}
+
+// A file and its checksum can both be missing. Cross-check the independent
+// dependency index before launching the JVM, without following paths from it.
+export function checkDependencyInventory(index, inventory) {
+  const rows = index.trimEnd().split(/\r?\n/);
+  assert.equal(rows.shift(), 'jar\tlicense or notice');
+  const jars = new Set([...inventory].filter(name => name.startsWith('lib/') && name.endsWith('.jar')));
+  assert.ok(jars.size, 'Expected runtime dependencies');
+  for (const row of rows) {
+    const fields = row.split('\t');
+    assert.ok(fields.length === 2 && fields[1] && jars.delete(fields[0]), 'Unexpected dependency index entry');
+    for (const location of fields[1].split(', ')) {
+      if (location.startsWith('licenses/')) {
+        assert.ok(inventory.has(location), 'Missing dependency notice or source: ' + location);
+      }
+    }
+  }
+  assert.equal(jars.size, 0, 'Missing dependency index entries');
 }
 
 async function checkFile(path) {

@@ -5,7 +5,26 @@ import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFi
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { copyVerifiedRelease, REQUIRED_FILES, verifiedCodex } from './verify-inventory.mjs';
+import { checkDependencyInventory, copyVerifiedRelease, REQUIRED_FILES, verifiedCodex } from './verify-inventory.mjs';
+
+test('requires the indexed license and sources even when omitted from disk and SHA256SUMS', () => {
+  const files = ['licenses/dependencies/example.txt', 'licenses/dependencies/example-sources.jar',
+    'licenses/dependencies/SOURCES.tsv'];
+  const index = 'jar\tlicense or notice\r\nlib/example.jar\t' + files.join(', ') + '\r\n'
+    + 'lib/embedded.jar\tjar!/META-INF/LICENSE, jar!/META-INF/NOTICE\r\n';
+  const inventory = new Set(['lib/example.jar', 'lib/embedded.jar', ...files]);
+  checkDependencyInventory(index, inventory);
+  for (const name of files) {
+    const missing = new Set(inventory);
+    missing.delete(name);
+    assert.throws(() => checkDependencyInventory(index, missing),
+      { message: 'Missing dependency notice or source: ' + name });
+  }
+  assert.throws(() => checkDependencyInventory(index.replace('embedded.jar', 'example.jar'), inventory),
+    /Unexpected dependency/);
+  inventory.add('lib/extra.jar');
+  assert.throws(() => checkDependencyInventory(index, inventory), /Missing dependency index/);
+});
 
 const extra = 'app/nested/sample.jar';
 const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
@@ -13,7 +32,9 @@ const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
 // Check the packaging inputs independently of the verifier's list, including the original Windows voice notices.
 const engineAndRuntimeNotices = [
   'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE',
-  'runtime/java/NOTICE', 'runtime/java/legal/java.base/LICENSE',
+  'licenses/script/LWJGL3/LICENSE.md', 'licenses/script/JOML/LICENSE', 'licenses/script/JXINPUT/LICENSE',
+  'runtime/java/release', 'runtime/java/NOTICE', 'runtime/java/legal/java.base/LICENSE',
+  'runtime/java/legal/java.base/ADDITIONAL_LICENSE_INFO', 'runtime/java/legal/java.base/ASSEMBLY_EXCEPTION',
 ];
 const codexNotices = (await readdir(new URL('./licenses/codex/', import.meta.url)))
   .filter(name => !name.startsWith('.')).map(name => 'licenses/codex/' + name);
@@ -23,6 +44,8 @@ const voiceNotices = [
   'licenses/LGPL-2.1.txt', 'licenses/libffi.txt', 'licenses/Opus.txt', 'licenses/PCRE2.md',
   'licenses/proxy-libintl.txt', 'licenses/sljit.txt', 'licenses/zlib.txt',
 ].map(name => voice + name);
+const voiceSamples = ['codex-voice-host.exe', 'opus.dll', 'gstopus.dll', 'vcruntime140.dll']
+  .map(name => voice + 'bin/' + name);
 const files = [...REQUIRED_FILES, extra];
 const playerFiles = ['researches/notes.txt', 'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
 const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
@@ -82,8 +105,13 @@ test('rejects a listed file absent from disk', async t => {
   await assert.rejects(copy(files.map(row).join('\n')));
 });
 
+test('requires all 26 DLLs listed by the Windows Codex 0.180.0 voice runtime', () => {
+  const libraries = REQUIRED_FILES.filter(name => name.startsWith(voice + 'bin/') && name.endsWith('.dll'));
+  assert.equal(new Set(libraries).size, 26);
+});
+
 for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json', ...journalRules,
-  ...engineAndRuntimeNotices, ...codexNotices, ...voiceNotices,
+  ...engineAndRuntimeNotices, ...codexNotices, ...voiceNotices, ...voiceSamples,
   'runtime/codex/0.180.0/bin/codex.exe', 'runtime/codex/0.180.0/codex-path/rg.exe']) {
   test('requires ' + missing + ' even when missing from both disk and inventory', async t => {
     const { copy } = await fixture(t, files.filter(name => name !== missing));

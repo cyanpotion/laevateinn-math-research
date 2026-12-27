@@ -1,0 +1,7 @@
+* text eol=lf
+commonx-java9/*.java text eol=lf
+# Retain the whitespace in upstream license texts.
+dom4j-LICENSE.txt whitespace=-blank-at-eol
+java-jwt-LICENSE.txt whitespace=-blank-at-eol
+jamepad-LICENSE.txt whitespace=-blank-at-eol
+SDL_GameControllerDB_Util-LICENSE.txt whitespace=-blank-at-eol
