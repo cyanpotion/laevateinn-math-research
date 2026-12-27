@@ -46,7 +46,7 @@
 | [交接确认与重启](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioTransferRecoveryTest.java) | 无窗口下核对本机确认、取消、双方未结请求、过期预览以及新进程重开第 2 版和第 2 步。保留插话和已用轮次，接手后由本机零预算拦截。用量状态与模型刷新另做离屏测试 | 使用合成材料。不能据此推断玩家订阅余量或承诺某个账号可以接手 |
 | [Codex 限流回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchStreamFailureProbeTest.java) | 明确报告用量限制时暂停原账号。合成的 `subscription_sharing_usage_limit_exceeded` 经该版本转为普通 429 时，仅提示先核对。玩家手动禁用原账号后可预览交接。未结请求仍需核对 | 用的是合成错误响应。实际服务可能返回不同结构。玩家授权、应用限制和方案用量以官方记录为准 |
 | [批量委托](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioQueueJourneyTest.java) | 合成账号和本机回环服务。并行上限设为 1，首篇到限后第二篇才建库。另测授权后切账号、规则变化、建库途中暂停与重启不续发 | 真实订阅下并行运行的吞吐和用量 |
-| [同篇研究流程](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java) | `a954b86b9` 在 Windows 无窗口联测中用合成输入跑通第 1 至 7 步，全程无跳步。实际调用 Git、MiKTeX、Lean 4.37.1、本机 Comparator 和 Python 评分器。两版均编译通过，完成两轮审稿、引用初核与盲核、经验归档。上架后重开第二版，回读各步回执和书架记录 | 模型答复、检索结果和论文材料为合成数据。未验证真实订阅下的完整流程、检索完整性、论文质量或录用率 |
+| [单抽到同篇上架，第 0 至 7 步](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java#L217) | `119e5ccd1` 在 Windows 无窗口联测中点击单抽，确认后向本机回环服务发出一次检索请求。Python 评分器收录一张 B 级卡。用原卡开题，实际调用 Git、MiKTeX、Lean 4.37.1 和本机 Comparator。两版均编译通过，完成[两项声明核对](local-proof-checks.md#游戏第-4-步实测)、两轮审稿、引用初核与盲核、经验归档，全程无跳步。上架后重开第二版，核对原卡、各步回执和书架记录 | 账号、输入与确认操作、检索结果、模型答复和论文材料均为合成样例。未验证真实窗口、真实订阅下的完整流程、检索完整性、论文质量或录用率 |
 | [原版 Codex 0.180.0](agent-runtime.md) | `a5c3d7b6f` 的[回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)启动真实本机进程，在流式回复期间连续插话两次。最后一次请求包含两条补充指令，最终答复未混入旧预览，用量与回环服务的报告一致。另用模拟会话验证超时和进程清理 | 回环服务提供合成回复，未调用真实模型或使用 ChatGPT 订阅额度。没有赋予任意 Shell 权限 |
 | [第 4 步本机形式化](local-proof-checks.md#游戏第-4-步实测) | 模拟玩家核定两项声明后，用 Windows 原生 Lean 4.37.1 与 Comparator 重放和比对。两个目标均通过，重开可回读同版回执。另测修改证明或回执后原记录失效，十轮到限后人工跳过的项目没有通过回执 | 本次原生运行未隔离，本机通过回执有效，无需 WSL。未用真实论文或 Palomar 官方服务核验 |
 | [发布预检](preprints-desktop.md)与[回执恢复](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioPreprintRecoveryJourneyTest.java) | 检查文件、版本、令牌作用域和发布状态。`d46680804` 模拟发布响应丢失后，重开书架只读核对原记录，找回 DOI 并阻止重复提交。另测[沙盒回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/SandboxCareerFlowTest.java)不会计入期刊录用或解锁成就 | 本机模拟服务，未向 Zenodo 沙盒或生产环境实发 |
@@ -88,7 +88,7 @@ Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认
 | [发行包启动与重启](../packaging/verify-windows.mjs) | `9ceb35879` 的 Windows 包内置 Codex 0.180.0。真实引擎窗口和无窗口模式各收到首次启动 32 条、重启 6 条 MCP 事件 | 同期 Linux 包仅核对文件清单，未在 Linux 运行 |
 | [研究室互动](../../../scripts/laevateinn-companion-smoke.mjs) | `2ef1128e7` 在独立 Windows 桌面启动真实引擎窗口，5 项检查全部通过，记录 56 条事件和 20 张截图 | 全程静音，未验收声音播放 |
 | [导入 PDF](desktop.md#本地开始) | 用本轮源码在独立的 Windows 非输入桌面打开系统文件选择器。验证选取路径含中文和空格、扩展名为 `.PdF` 的文件，以及取消选择，2 项全部通过 | [只读副本导入](library.md#桌面开发版操作)另用合成回调验证，真实对话框只覆盖选取与取消 |
-| [第 0 至 7 步](workflow.md#当前可用功能与通过条件) | 用合成题目实际调用 MiKTeX、Lean 4.37.1 和本机 Comparator，3 项检查全部通过 | 测试早于新增单抽，未覆盖单抽入口或真实订阅下的整篇研究 |
+| [第 0 至 7 步](workflow.md#当前可用功能与通过条件) | `a954b86b9` 已跑通第 1 至 7 步。新增单抽前的第 0 至 7 步检查共 3 项，均通过。`119e5ccd1` 单独运行上表的单抽全流程用例，1 项通过，耗时 130.347 秒 | 本次只测单抽，未运行连抽用例，未连接真实订阅 |
 | [百篇纪念](companion.md#一百篇以内和以后的日子)与[主线终章](story.md) | 在较早的构建中首次完整通读终章，重播后用同一档案继续到第 101 篇 | 长测中明确选择了[跳过部分研究步骤](workflow.md#第-7-步梳理经验并上架)。片尾音乐在 `526a71b72` 另测 |
 
 ## Windows 验收清单
