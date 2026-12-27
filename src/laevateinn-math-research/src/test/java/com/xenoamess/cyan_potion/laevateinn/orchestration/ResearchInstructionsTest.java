@@ -62,10 +62,14 @@ class ResearchInstructionsTest {
         assertTrue(main.input().contains(PAPER.question()));
         assertTrue(main.instructions().contains("可编辑完整英文初稿、书目、可读 PDF 和构建记录"));
         assertTrue(main.instructions().contains("标题、摘要、正文与补编均用英文"));
+        assertTrue(main.instructions().indexOf("本轮开题的分工") > main.instructions().indexOf("本轮规范原文"));
+        assertTrue(main.instructions().contains("游戏收到完整提案后才会在本机保存、编译 PDF"));
+        assertTrue(main.instructions().contains("有缺口不得报告 COMPLETE"));
 
         var journal = verified(opening, false).instruct("2", "首投另有指定");
         var recommendation = assembly.prepare(journal, PAPER).coordinator().instructions();
         assertTrue(recommendation.contains("自动确定首投期刊"));
+        assertFalse(recommendation.contains("本轮开题的分工"));
         assertTrue(recommendation.contains("玩家指定优先"));
         var choice = new Paper("p", "rev-2", "新稿", "原问题", "首投依据", "", 81);
         var optimization = assembly.prepare(verified(journal, false), choice).coordinator();
