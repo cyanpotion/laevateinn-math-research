@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -45,6 +46,10 @@ public final class PaperStore {
     private static final int MAX_TOPIC_TOTAL = 32 * 1024 * 1024;
     private static final String TEX = "manuscript/main.tex";
     private static final String PDF = "manuscript/main.pdf";
+    private static final String HISTORY = "research/legacy";
+    private static final String HISTORY_INDEX = HISTORY + "/history.json";
+    private static final String WORKFLOW = "research/workflow/state.json";
+    private static final List<String> BASELINE = List.of(".gitignore", METADATA, "manuscript", "editions", WORKFLOW, HISTORY);
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -108,6 +113,133 @@ public final class PaperStore {
         git.commit("Open research workspace", List.of(".gitignore", METADATA));
         Files.move(root, destination);
         return new Paper(id, title, destination, List.of());
+    }
+
+    /** Source is absent for a PDF-only migration. No source text belongs in diagnostics. */
+    public record Legacy(String fingerprint, Optional<String> source) {
+        @Override public String toString() { return "Legacy[source=" + source.isPresent() + "]"; }
+    }
+
+    /**
+     * Freeze one reviewed project in a new local repository before making any of it visible.
+     * Only the ordinary main manuscript and PDF occupy active file names. Old records stay inert.
+     */
+    public Paper importLegacy(String id, LegacyCopy.Material material, byte[] workflow) throws IOException {
+        validateId(id);
+        material.checkTarget(collection);
+        String title = material.title();
+        byte[] source = material.source().orElse("").getBytes(StandardCharsets.UTF_8);
+        byte[] pdf = material.pdf().orElse(null);
+        if (title == null || title.isBlank() || source.length == 0 && pdf == null) {
+            throw new IOException("旧项目缺少题名、主稿或可读 PDF");
+        }
+        Files.createDirectories(collection);
+        Path shelf = collection.toRealPath();
+        Path destination = shelf.resolve("paper-" + id);
+        if (find(id).isPresent() || !Files.notExists(destination, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("旧项目目标已存在，请核对现有存档");
+        }
+        // Resume reviewed files only. A previous attempt's Git directory, hooks and index are
+        // never used to create a repository, even when the copy itself can be continued.
+        Path pending = inside(shelf, ".creating-legacy-" + id);
+        if (Files.notExists(pending, LinkOption.NOFOLLOW_LINKS)) Files.createDirectory(pending);
+        Object copyKey = RecoveryFiles.fileKey(pending);
+        material.copyTo(pending);
+        Path root = Files.createTempDirectory(shelf, ".creating-");
+        Object key = RecoveryFiles.fileKey(root);
+        Path history = root.resolve(HISTORY);
+        try {
+            var edition = new Edition(1, Instant.now().toString(), digest(source), pdf == null ? null : digest(pdf), null);
+            var manifest = new Manifest(1, id, title, List.of(edition));
+            Files.createDirectories(root.resolve(TEX).getParent());
+            Files.createDirectories(root.resolve(edition.folder()));
+            Files.createDirectories(root.resolve(WORKFLOW).getParent());
+            Files.write(root.resolve(WORKFLOW), workflow, StandardOpenOption.CREATE_NEW);
+            Files.write(root.resolve(TEX), source, StandardOpenOption.CREATE_NEW);
+            Files.write(edition.source(root), source, StandardOpenOption.CREATE_NEW);
+            if (pdf != null) {
+                Files.write(root.resolve(PDF), pdf, StandardOpenOption.CREATE_NEW);
+                Files.write(root.resolve(edition.folder() + "/main.pdf"), pdf, StandardOpenOption.CREATE_NEW);
+            }
+            Files.write(root.resolve(METADATA), encode(manifest), StandardOpenOption.CREATE_NEW);
+            Files.writeString(root.resolve(".gitignore"), "/private/\n/.local/\n", StandardOpenOption.CREATE_NEW);
+            var git = new PaperGit(root);
+            git.init();
+            if (!copyKey.equals(RecoveryFiles.fileKey(pending))) throw new IOException("历史副本已变化");
+            Files.move(pending, history);
+            git.commit("Import read-only historical project", BASELINE);
+            var archive = verifyLegacy(root, id, workflow, true);
+            if (!material.fingerprint().equals(archive.fingerprint()) || !key.equals(RecoveryFiles.fileKey(root))
+                    || !shelf.equals(collection.toRealPath())) {
+                throw new IOException("旧项目材料或目标已发生变化");
+            }
+            if (Thread.currentThread().isInterrupted()) throw new IOException("本次导入已取消");
+            // A same-directory move, without REPLACE_EXISTING, cannot adopt another window's paper.
+            Files.move(root, destination);
+            return describe(destination, manifest);
+        } catch (IOException | RuntimeException failed) {
+            try {
+                if (Files.exists(root, LinkOption.NOFOLLOW_LINKS) && root.getParent().equals(shelf)
+                        && root.equals(root.toRealPath()) && key.equals(RecoveryFiles.fileKey(root))) {
+                    if (!Files.notExists(history, LinkOption.NOFOLLOW_LINKS)) {
+                        if (!copyKey.equals(RecoveryFiles.fileKey(history))) throw new IOException("历史副本已变化");
+                        Files.move(history, pending);
+                    }
+                    try (var paths = Files.walk(root)) {
+                        for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                            Files.delete(inside(root, root.relativize(path).toString()));
+                        }
+                    }
+                }
+            } catch (IOException | RuntimeException cleanup) {
+                failed.addSuppressed(cleanup);
+            }
+            throw failed;
+        }
+    }
+
+    /**
+     * Reopen the baseline without its old workspace. A duplicate check also requires a clean local
+     * commit and rejects unrelated projects occupying the requested ID. Reading alone never runs Git.
+     */
+    public Optional<Legacy> readLegacy(String id, byte[] workflow, boolean duplicateCheck) throws IOException {
+        var paper = find(id);
+        if (paper.isEmpty()) {
+            if (duplicateCheck && !Files.notExists(collection.resolve("paper-" + id), LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("该旧项目的目录已存在，但清单不可读");
+            }
+            return Optional.empty();
+        }
+        Path root = paper.get().directory();
+        if (!duplicateCheck && Files.notExists(inside(root, HISTORY_INDEX), LinkOption.NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        return Optional.of(verifyLegacy(root, id, workflow, duplicateCheck));
+    }
+
+    private static Legacy verifyLegacy(Path root, String id, byte[] workflow, boolean checkCommit) throws IOException {
+        requirePublished(root);
+        var manifest = metadata(root, id);
+        if (manifest.versions.size() != 1 || manifest.versions.getFirst().buildSha256 != null
+                || !Files.notExists(inside(root, PENDING_EVIDENCE), LinkOption.NOFOLLOW_LINKS)
+                || !JSON.readTree(workflow).equals(JSON.readTree(RecoveryFiles.read(inside(root, WORKFLOW), 4096)))) {
+            throw new IOException("旧项目的只读记录与归档不一致");
+        }
+        var edition = manifest.versions.getFirst();
+        String source = decode(verified(readBounded(edition.source(root), 4 * 1024 * 1024), edition.sourceSha256));
+        verifyFile(inside(root, TEX), edition.sourceSha256);
+        Path archived = inside(root, edition.folder() + "/main.pdf");
+        byte[] pdf = null;
+        if (edition.pdfSha256 != null) {
+            pdf = verified(readBounded(archived, 32 * 1024 * 1024), edition.pdfSha256);
+            verifyFile(inside(root, PDF), edition.pdfSha256);
+        } else if (!Files.notExists(archived) || !Files.notExists(inside(root, PDF))) {
+            throw new IOException("旧项目出现未登记的 PDF");
+        }
+        String text = source.isEmpty() ? null : source;
+        String fingerprint = LegacyCopy.verify(inside(root, HISTORY), manifest.title, text, pdf);
+        if (checkCommit) new PaperGit(root).checkClean(BASELINE);
+        return new Legacy(fingerprint, Optional.ofNullable(text));
     }
 
     /** Scan recognized copies in directory order. Unrelated and damaged entries do not hide other books. */
@@ -541,6 +673,9 @@ public final class PaperStore {
 
     private <T> T write(String id, Change<T> change) throws IOException {
         Path root = open(id).directory;
+        if (!Files.notExists(inside(root, HISTORY_INDEX), LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("旧项目历史副本只读，请保留导入基线");
+        }
         Path lock = inside(root, ".local/writer.lock");
         Files.createDirectories(lock.getParent());
         try (var channel = FileChannel.open(lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);

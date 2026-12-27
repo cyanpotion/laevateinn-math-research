@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
@@ -130,6 +131,11 @@ public final class Notebook {
         return store;
     }
 
+    /** The selected local shelf, also before its first paper is created. */
+    public Path collection() {
+        return collection;
+    }
+
     /** Profile-local cards and draw batches. */
     public TopicPool topics() {
         return topics;
@@ -167,6 +173,10 @@ public final class Notebook {
         if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
         Card card = openingCard(cardId);
         if (card.started()) return openCard(card, leanVersion, limit);
+        return withOpeningLock(() -> openCard(openingCard(cardId), leanVersion, limit));
+    }
+
+    private <T> T withOpeningLock(EditionWrite<T> opening) throws IOException {
         // Serialize the final duplicate check through the first committed workflow, across profiles
         // and processes. Reopening an already linked paper needs no writable collection lock.
         Files.createDirectories(collection);
@@ -177,7 +187,7 @@ public final class Notebook {
                 if (!lock.isValid() || !shelf.equals(collection.toRealPath())) {
                     throw new IOException("论文集合已变化，请重新打开后再试");
                 }
-                return openCard(openingCard(cardId), leanVersion, limit);
+                return opening.apply();
             }
         }
     }
@@ -420,6 +430,7 @@ public final class Notebook {
 
     /** Only verified current notes may prefill a discussion or editor. External edits remain available via the store. */
     public Optional<Draft> draft(String paperId) throws IOException {
+        if (state(paperId).map(State::imported).orElse(false)) return Optional.empty();
         int edition = store.open(paperId).versions().size();
         return DraftSource.read(currentSource(paperId, edition));
     }
@@ -442,7 +453,65 @@ public final class Notebook {
         if (edition < 1 || edition > store.open(paperId).versions().size()) {
             return Optional.empty();
         }
+        if (state(paperId).map(State::imported).orElse(false)) return Optional.empty();
         return DraftSource.read(store.readVersion(paperId, edition));
+    }
+
+    /** Import one reviewed project into its own read-only local repository. No task or topic is started. */
+    public Paper importLegacy(LegacyCopy.Material material) throws IOException {
+        return importLegacyReceipt(material).paper();
+    }
+
+    /** Only the caller that actually published the new repository receives created=true. */
+    public record LegacyReceipt(Paper paper, boolean created) { }
+
+    /** Report a repeat import under the same cross-process lock that decides publication. */
+    public synchronized LegacyReceipt importLegacyReceipt(LegacyCopy.Material material) throws IOException {
+        material.checkTarget(collection);
+        String id = legacyId(material.fingerprint());
+        return withOpeningLock(() -> {
+            var prior = findLegacy(material.fingerprint());
+            if (prior.isPresent()) return new LegacyReceipt(store.open(prior.get()), false);
+            return new LegacyReceipt(store.importLegacy(id, material, importedState(id)), true);
+        });
+    }
+
+    /** A read-only preview validates archived content without contacting Git or the old workspace. */
+    public Optional<String> locateLegacy(String fingerprint) throws IOException {
+        return findLegacy(fingerprint, false);
+    }
+
+    /** A matching ID alone is insufficient. Recheck the baseline, attachments and local commit. */
+    public Optional<String> findLegacy(String fingerprint) throws IOException {
+        return findLegacy(fingerprint, true);
+    }
+
+    private Optional<String> findLegacy(String fingerprint, boolean checkCommit) throws IOException {
+        String id = legacyId(fingerprint);
+        var archive = store.readLegacy(id, importedState(id), checkCommit);
+        if (archive.isEmpty()) return Optional.empty();
+        if (!archive.get().fingerprint().equals(fingerprint)) throw new IOException("旧项目标识冲突，请核对存档");
+        return Optional.of(id);
+    }
+
+    /** Read the original manuscript as text only, never as an active draft or an executable input. */
+    public Optional<String> legacySource(String paperId) throws IOException {
+        var archive = store.readLegacy(paperId, importedState(paperId), false);
+        if (archive.isEmpty()) return Optional.empty();
+        if (!legacyId(archive.get().fingerprint()).equals(paperId)) throw new IOException("旧项目与存档编号不符");
+        return archive.get().source();
+    }
+
+    /** A stable game-local UUID for one reviewed history, independent of the old paper ID. */
+    public static String legacyId(String fingerprint) throws IOException {
+        if (fingerprint == null || !fingerprint.matches("[0-9a-f]{64}")) {
+            throw new IOException("旧项目缺少有效摘要");
+        }
+        return UUID.nameUUIDFromBytes(("legacy-project:" + fingerprint).getBytes(UTF_8)).toString();
+    }
+
+    private static byte[] importedState(String id) throws IOException {
+        return JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(new State(id, true, null, null));
     }
 
     /** Validate once, then archive those exact bytes in a separate read-only paper. */
