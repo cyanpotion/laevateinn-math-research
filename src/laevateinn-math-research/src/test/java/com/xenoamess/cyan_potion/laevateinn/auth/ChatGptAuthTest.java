@@ -534,6 +534,26 @@ class ChatGptAuthTest {
         assertTrue(auth.login().planEnabled());
     }
 
+    @Test
+    void blankRegistrationFieldsNeverReachTheBrowserAndCanBeRepaired() throws Exception {
+        var file = directory.resolve("chatgpt-registration.json");
+        for (String field : List.of("client", "subjectHash")) {
+            var broken = new HashMap<>(Map.of("host", "urn:uuid:12345678-0000-4000-8000-000000000001",
+                    "client", CLIENT, "subjectHash", "fixture-hash"));
+            broken.put(field, "  ");
+            String saved = JSON.writeValueAsString(broken);
+            Files.writeString(file, saved);
+            var failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::login);
+            assertNull(params);
+            assertTrue(grants.isEmpty());
+            assertTrue(failure.getMessage().contains("注册记录"));
+            assertNull(failure.getCause());
+            assertEquals(saved, Files.readString(file));
+        }
+        Files.delete(file);
+        assertTrue(auth.login().planEnabled());
+    }
+
     private void assertListenerClosed() throws IOException {
         var redirect = URI.create(params.get("redirect_uri"));
         try (var socket = new java.net.Socket(java.net.Proxy.NO_PROXY)) {

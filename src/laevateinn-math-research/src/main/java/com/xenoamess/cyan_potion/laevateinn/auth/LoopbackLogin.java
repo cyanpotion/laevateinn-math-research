@@ -248,7 +248,9 @@ final class LoopbackLogin {
                 if (fields.length != 2 || params.put(URLDecoder.decode(fields[0], UTF_8),
                         URLDecoder.decode(fields[1], UTF_8)) != null) return false;
             }
-            return state.equals(params.get("state"))
+            // An incomplete redirect must not consume the one callback. A denial takes priority over a code.
+            String outcome = params.containsKey("error") ? params.get("error") : params.get("code");
+            return outcome != null && !outcome.isBlank() && state.equals(params.get("state"))
                     && OpenAiOidc.ISSUER.equals(params.getOrDefault("iss", OpenAiOidc.ISSUER));
         } catch (IllegalArgumentException malformed) {
             return false;

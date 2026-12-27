@@ -251,7 +251,8 @@ public final class ChatGptAuth {
         }
         if (saved == null || saved.host() == null || !saved.host().startsWith("urn:uuid:")
                 || (saved.client() == null) != (saved.subjectHash() == null)
-                || "dynamic_agent_client".equals(saved.client())) {
+                || (saved.client() != null && (saved.client().isBlank() || "dynamic_agent_client".equals(saved.client())
+                    || saved.subjectHash().isBlank()))) {
             throw new LoginFailure("ChatGPT 本机注册记录损坏。请检查本机记录后重新登录。");
         }
         return saved;

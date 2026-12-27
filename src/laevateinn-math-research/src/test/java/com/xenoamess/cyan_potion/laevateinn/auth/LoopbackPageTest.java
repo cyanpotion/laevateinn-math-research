@@ -91,13 +91,33 @@ class LoopbackPageTest {
         }
     }
 
+    @Test void malformedEncodingAndControlCharactersCannotConsumeAFollowingDenial() throws Exception {
+        try (var client = HttpClient.newBuilder().proxy(ProxySelector.of(null)).build()) {
+            var failure = assertThrows(ChatGptAuth.LoginFailure.class, () -> new LoopbackLogin().authorize(url -> {
+                String redirect = field(url, "redirect_uri") + "?state=" + field(url, "state") + "&";
+                for (String query : List.of("code=%FF", "error=%E2%82", "code=fresh&client_id=%C0%AF",
+                        "code=partial%00code", "error=access_denied%0A", "code=fresh&client_id=x%C2%85",
+                        "code=fresh&%0Dname=invalid")) {
+                    var rejected = get(client, redirect + query);
+                    assertEquals(400, rejected.statusCode(), query);
+                    assertEquals("Invalid callback.", rejected.body());
+                }
+                var denial = get(client, redirect + "error=access_denied&code=ignored&error_description=%E6%97%A0%EF%BF%BD");
+                assertEquals(200, denial.statusCode());
+            }, HOST, CLIENT, false));
+            assertTrue(failure.getMessage().contains("取消"));
+        }
+    }
+
     @Test void invalidRequestsGetOnlyPlainTextAndCannotConsumeTheNextValidCallback() throws Exception {
         try (var client = HttpClient.newBuilder().proxy(ProxySelector.of(null)).build()) {
             var grant = new LoopbackLogin().authorize(url -> {
                 var redirect = field(url, "redirect_uri");
                 String state = "?state=" + field(url, "state");
                 for (String query : List.of("", "?state=unrelated", state + "&missing-equals", state + "&iss=other",
-                        state + "&st%61te=duplicate", state + "&code=one&code=two")) {
+                        state + "&st%61te=duplicate", state + "&code=one&code=two", state,
+                        state + "&client_id=" + CLIENT, state + "&code=", state + "&code=+%09",
+                        state + "&error=", state + "&error=+&code=unused")) {
                     var rejected = get(client, redirect + query);
                     assertEquals(400, rejected.statusCode());
                     assertEquals("text/plain; charset=UTF-8", rejected.headers().firstValue("Content-Type").orElseThrow());
