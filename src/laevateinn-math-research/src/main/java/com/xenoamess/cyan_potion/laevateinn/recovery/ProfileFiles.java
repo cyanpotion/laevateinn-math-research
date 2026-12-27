@@ -60,7 +60,7 @@ public final class ProfileFiles {
      * Read a record without creating directories or a lock file.
      *
      * @param profile trusted, absolute normalized player directory
-     * @param category one ASCII directory name of at most 64 letters, digits, underscores or hyphens
+     * @param category exact ASCII directory name of at most 64 letters, digits, underscores or hyphens
      * @param id exact ASCII filename, including any extension, up to 128 characters
      * @param limit maximum bytes to read, at most 16 MiB
      * @return a private copy, empty only for an absent record
@@ -103,6 +103,7 @@ public final class ProfileFiles {
         synchronized (guard(target)) {
             createDirectories(directory);
             Object key = RecoveryFiles.directoryKey(directory);
+            requireExactName(directory);
             Path lock = directory.resolve(".profile.lock");
             try {
                 Files.createFile(lock);
@@ -143,8 +144,20 @@ public final class ProfileFiles {
         return profile.resolve(category).resolve(id);
     }
 
+    // Path.equals ignores case on Windows. Only compare the managed names, never the
+    // player's spelling of the trusted profile root. Check links before resolving names.
+    private static void requireExactName(Path path) throws IOException {
+        if (!path.getFileName().toString().equals(path.toRealPath(NOFOLLOW_LINKS).getFileName().toString())) {
+            throw new IOException("档案类别或文件名大小写不符，请核对原记录");
+        }
+    }
+
     private static Optional<byte[]> load(Path file, int limit) throws IOException {
         try {
+            RecoveryFiles.attributes(file.getParent());
+            requireExactName(file.getParent());
+            RecoveryFiles.attributes(file);
+            requireExactName(file);
             return Optional.of(RecoveryFiles.read(file, limit));
         } catch (NoSuchFileException absent) {
             return Optional.empty();
