@@ -25,6 +25,8 @@ final class StudioBudget {
     private static final String DAMAGED = "研究预算无法安全读写，已停发新的自动研究请求。请核对本机档案后重启。";
     private static final String BUSY = "另一窗口正在使用本档案的研究预算。请在原窗口操作。";
     private static final String INVALID = "请保留预算字段和最后一行，填写非负整数或「不限」。";
+    private static final String REVIEW_LIMIT = "第 5、6 步需要独立核对时，全室和本篇的累计请求额度都须至少剩 2 次。"
+            + "两次请求分别记账，不预留第二次，其他论文可能先用完余量。";
     private static final Set<Path> HELD = new HashSet<>();
     private final Path profile;
     private final Clock clock;
@@ -102,6 +104,12 @@ final class StudioBudget {
                     .anyMatch(r -> entry.requestId().equals(r.request().requestId()))) {
                 throw new IOException("同一自动研究请求已有预算记录，未重复派发。");
             }
+            // An independent read precedes a separate coordinator call. Check both ceilings
+            // now, but never reserve or charge the coordinator before it actually starts.
+            if (independent && (step == 5 || step == 6)) {
+                requireReviewCapacity(Scope.ROOM, log.room());
+                requireReviewCapacity(Scope.paper(paper), paperLimit(paper));
+            }
             meter.bind(paper, entry.owner());
             Permit permit = meter.begin(entry);
             try {
@@ -127,6 +135,12 @@ final class StudioBudget {
         } finally {
             release();
         }
+    }
+
+    private void requireReviewCapacity(Scope scope, Limits limits) throws IOException {
+        if (limits.requests() == Integer.MAX_VALUE || limits.requests() - meter.summary(scope).requests() >= 2) return;
+        String label = Scope.ROOM.equals(scope) ? "全室" : "本篇";
+        throw new IOException(label + "累计请求余量不足 2 次，未发出独立核对请求。");
     }
 
     private void checkpoint() throws IOException {
@@ -196,7 +210,8 @@ final class StudioBudget {
                 # 只统计自动研究的模型请求，独立复核另计。订阅余额请在账号页面核对。
                 # 填 0 到 999999999 的整数。0 暂停新请求，调高上限或填「不限」可恢复。
                 # 修改额度或重启保留已用量。活跃时间按请求起止计算，并行重叠部分只计一次。
-                """ + fields("全室", log.room()) + (paper == null ? "" : fields("本篇", paperLimit(paper)))
+                """ + "# " + REVIEW_LIMIT + "\n" + fields("全室", log.room())
+                + (paper == null ? "" : fields("本篇", paperLimit(paper)))
                 + stamp(paper);
     }
 
@@ -297,7 +312,7 @@ final class StudioBudget {
                 活跃时间只合并本机测得的请求区间。中断后只计到最后保存时刻。
                 不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。
                 达到上限只暂停新请求。核对并调整预算后，回研究记录处理阻碍并重新委托。
-                """);
+                """).append(REVIEW_LIMIT).append('\n');
         out.append(paper == null ? "全室" : "本篇").append("最近 20 次请求 · 起止时间为 UTC\n");
         var rows = meter.checkpoint().stream().filter(row -> paper == null || paper.equals(row.request().paper()))
                 .sorted(java.util.Comparator.comparing(Receipt::started).reversed()).limit(20).toList();
