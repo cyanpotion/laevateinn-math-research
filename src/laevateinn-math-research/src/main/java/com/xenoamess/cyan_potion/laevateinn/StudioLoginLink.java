@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 
+import java.awt.EventQueue;
 import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.DataFlavor;
@@ -11,19 +12,51 @@ import java.awt.datatransfer.UnsupportedFlavorException;
 import java.io.IOException;
 import java.net.URI;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 
 /** One login attempt, including any replacement URL issued on a grant retry. */
 final class StudioLoginLink implements ChatGptAuth.Browser, AutoCloseable {
     private final Clipboard clipboard;
+    private final Consumer<Runnable> cleanup;
     private final ReentrantLock writes = new ReentrantLock();
     private volatile boolean closed;
     private volatile boolean ready;
     private String link;
-    private Transferable owned;
+    private Selection owned;
+
+    // SunClipboard caches a proxy before attempting a native write. A failed write
+    // must not leave a usable link in that proxy, even if the OS clipboard is busy.
+    private static final class Selection extends StringSelection {
+        private volatile String text;
+        private Transferable view;
+
+        Selection(String value) {
+            super("");
+            text = value;
+        }
+
+        @Override public Object getTransferData(DataFlavor flavor) throws UnsupportedFlavorException, IOException {
+            String value = text;
+            return value == null ? super.getTransferData(flavor) : new StringSelection(value).getTransferData(flavor);
+        }
+
+        @Override public void lostOwnership(Clipboard clipboard, Transferable contents) {
+            text = null;
+        }
+    }
 
     StudioLoginLink() { this(null); }
 
-    StudioLoginLink(Clipboard clipboard) { this.clipboard = clipboard; }
+    StudioLoginLink(Clipboard clipboard) {
+        // On Windows the cache is invalidated by a queued high-priority ownership event.
+        // Give already pending losses priority over cleanup of the system clipboard.
+        this(clipboard, clipboard == null ? EventQueue::invokeLater : Runnable::run);
+    }
+
+    StudioLoginLink(Clipboard clipboard, Consumer<Runnable> cleanup) {
+        this.clipboard = clipboard;
+        this.cleanup = cleanup;
+    }
 
     private Clipboard target() {
         return clipboard != null ? clipboard : Toolkit.getDefaultToolkit().getSystemClipboard();
@@ -47,9 +80,14 @@ final class StudioLoginLink implements ChatGptAuth.Browser, AutoCloseable {
             var board = target();
             synchronized (board) {
                 if (closed) throw new IOException("登录已结束。");
-                board.setContents(new StringSelection(value), null);
-                // AWT may wrap a local selection. Keep the actual view to recognize this exact write.
-                owned = board.getContents(null);
+                var next = new Selection(value);
+                try {
+                    board.setContents(next, next);
+                    next.view = board.getContents(null);
+                    owned = next;
+                } finally {
+                    if (owned != next) next.text = null;
+                }
             }
             link = value;
             ready = true;
@@ -68,20 +106,35 @@ final class StudioLoginLink implements ChatGptAuth.Browser, AutoCloseable {
         closed = true;
         if (!writes.tryLock()) return;
         try {
-            if (owned == null) return;
+            Selection last = owned;
+            owned = null;
+            link = null;
+            if (last != null) {
+                try {
+                    cleanup.accept(() -> clear(last));
+                } catch (RuntimeException unavailable) {
+                    last.text = null;
+                }
+            }
+        } finally {
+            writes.unlock();
+        }
+    }
+
+    private void clear(Selection last) {
+        try {
             var board = target();
             synchronized (board) {
-                if (board.getContents(null) == owned && link != null
-                        && link.equals(owned.getTransferData(DataFlavor.stringFlavor))) {
+                String text = last.text;
+                if (text != null && last.view != null && board.getContents(null) == last.view
+                        && text.equals(last.view.getTransferData(DataFlavor.stringFlavor))) {
                     board.setContents(new StringSelection(""), null);
                 }
             }
         } catch (IOException | UnsupportedFlavorException | RuntimeException unavailable) {
             // If ownership cannot be confirmed, leave the clipboard alone.
         } finally {
-            owned = null;
-            link = null;
-            writes.unlock();
+            last.text = null;
         }
     }
 }

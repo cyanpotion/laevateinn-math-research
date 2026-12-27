@@ -10,6 +10,7 @@ import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
 import java.io.IOException;
 import java.net.URI;
+import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
@@ -98,6 +99,66 @@ class StudioLoginLinkTest {
         assertDoesNotThrow(login::close);
         assertFalse(login.available());
         assertThrows(IOException.class, login::copy);
+    }
+
+    @Test void failedNativeWriteCannotLeaveTheLinkInTheJvmClipboardCache() throws Exception {
+        var busy = new Clipboard("isolated") {
+            @Override public void setContents(Transferable contents, ClipboardOwner owner) {
+                // SunClipboard installs its Java view before WClipboard attempts the native write.
+                super.setContents(contents, owner);
+                throw new IllegalStateException("native clipboard unavailable");
+            }
+        };
+        try (var login = new StudioLoginLink(busy)) {
+            assertThrows(IOException.class, () -> login.open(FIRST));
+            assertFalse(login.available());
+            assertTrue("".equals(busy.getData(DataFlavor.stringFlavor)));
+        }
+    }
+
+    @Test void queuedNativeOwnershipLossPrecedesCleanupOfTheCachedJavaView() throws Exception {
+        var events = new ArrayDeque<Runnable>();
+        var delayed = new Clipboard("isolated") {
+            int writes;
+            @Override public void setContents(Transferable value, ClipboardOwner next) {
+                super.setContents(value, next);
+                writes++;
+            }
+            void copiedInAnotherApp() {
+                // WClipboard still returns its own cached view until the queued AWT event runs.
+                events.addFirst(() -> {
+                    var old = owner;
+                    var view = contents;
+                    owner = null;
+                    contents = null;
+                    old.lostOwnership(this, view);
+                });
+            }
+        };
+        var login = new StudioLoginLink(delayed, events::addLast);
+        login.open(FIRST);
+        delayed.copiedInAnotherApp();
+        assertEquals(FIRST.toString(), delayed.getData(DataFlavor.stringFlavor));
+        login.close();
+        assertFalse(login.available());
+        assertEquals(1, delayed.writes);
+        assertEquals(2, events.size());
+        while (!events.isEmpty()) events.removeFirst().run();
+        assertEquals(1, delayed.writes);
+    }
+
+    @Test void deferredCleanupNeverErasesASecondLoginAndClearsItsOwnCopy() throws Exception {
+        var events = new ArrayDeque<Runnable>();
+        var first = new StudioLoginLink(board, events::addLast);
+        first.open(FIRST);
+        first.close();
+        var second = new StudioLoginLink(board, events::addLast);
+        second.open(SECOND);
+        events.removeFirst().run();
+        assertEquals(SECOND.toString(), board.getData(DataFlavor.stringFlavor));
+        second.close();
+        events.removeFirst().run();
+        assertEquals("", board.getData(DataFlavor.stringFlavor));
     }
 
     @Test void cancellationDoesNotWaitForAStalledWriterAndItsLateResultIsCleared() throws Exception {
