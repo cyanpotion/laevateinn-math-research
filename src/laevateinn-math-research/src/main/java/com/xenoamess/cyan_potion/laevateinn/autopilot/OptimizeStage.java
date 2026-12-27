@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage.FirstChoice;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Comparison;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStageProposal.Estimate;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -21,6 +22,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step three. Archive actual edits and a journal-specific comparison before considering either exit. */
 public final class OptimizeStage implements Stage {
@@ -40,7 +43,8 @@ public final class OptimizeStage implements Stage {
     }
 
     private record Report(FirstChoice firstChoice, int targetPercent, String fromRevision, String revision,
-                          String attempt, String rulesVersion, Estimate priorEstimate, Comparison comparison) {}
+                          String attempt, String rulesVersion, Estimate priorEstimate, Comparison comparison,
+                          String searchDigest) {}
 
     @Override public boolean needsIndependent(Context context) { return false; }
 
@@ -55,12 +59,15 @@ public final class OptimizeStage implements Stage {
                 中文 impact 比较前后证据，assessment 解释估计变化或无法估计的原因，切勿将评分、全刊统计当成本篇概率。
                 estimate 无依据或首投资料无可核对的本稿估计时写 null，有依据写对象 low、high（0 至 100 整数百分比）、
                 basis（本篇对该刊的中文依据）、uncertainty（中文不确定性）。这些只是主观估计。
+                检索首投刊的现行政策和同类论文，说明本稿与样本的可比性。sources 写对象，estimate、policy、comparable
+                分别列出估计依据、期刊政策、同类论文的公开网址数组。仅列本轮实际引用的页面，不含登录信息和查询参数。
+                查无明文或缺乏样本时相应数组填 []，在 assessment 中保留检索范围和风险。网址本身不能作为估计依据。
                 stop 填 continue 继续，或同刊下界已达目标时填 target。
                 主线已讲透且确实无实质改进时可填 exhausted，此时即使估计未知也须填写 closure 对象，
                 correctness、originality、reproducibility、fit 逐项写中文排查结果，reason 写停止依据，risks 写剩余风险，
                 targetUnmet 和 noActionableChange 均为 true。其余情况 closure 写 null。
                 若只需复核 previous 中已经落盘的修订而无需继续改稿，原样沿用当前整稿、before、after 和 estimate，
-                不得为收束而虚构改动或调高数字。除正文与标题外各文字说明不超过 4096 字符。不要声称已构建或投稿。
+                复核发现原估计不再有依据时，可填 null 并说明原因，只能按主线收束。不得为收束而虚构改动或调高数字。除正文与标题外各文字说明不超过 4096 字符。不要声称已构建或投稿。
                 """;
     }
 
@@ -147,19 +154,32 @@ public final class OptimizeStage implements Stage {
         var store = notebook.store();
         String from = LessonBook.archivedRevision(store, saved.id(), edition - 1);
         if (!replay && !from.equals(context.revision())) throw new IOException("修订前存档发生变化。");
+        byte[] search = OptimizeStageSearchReport.render(saved, coordinator, choice, input.baseline(),
+                proposal.comparison(), replay, input.round()).getBytes(UTF_8);
         var report = new Report(choice, saved.targetPercent(), from, saved.revision(),
-                run.pending().id(), run.pending().rulesVersion(), input.baseline(), proposal.comparison());
+                run.pending().id(), run.pending().rulesVersion(), input.baseline(), proposal.comparison(), digest(search));
         var bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(report);
-        String location = DIRECTORY + "round-" + input.round() + ".json";
+        String prefix = DIRECTORY + "round-" + input.round();
+        String location = prefix + ".json";
+        String searchLocation = prefix + "-sources.md";
+        String hash = digest(bytes);
         checkCurrent(saved, choice);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        store.saveEvidence(saved.id(), location, Optional.empty(), bytes);
-        if (!Arrays.equals(bytes, store.readEvidence(saved.id(), location, bytes.length).orElse(null))) {
+        store.saveEvidenceIf(saved.id(), location, Optional.empty(), bytes, () -> {
+            saved.ensureCurrent();
+            return store.readEvidence(saved.id(), searchLocation, search.length).isEmpty();
+        });
+        store.saveEvidenceIf(saved.id(), searchLocation, Optional.empty(), search, () -> {
+            saved.ensureCurrent();
+            return Arrays.equals(bytes, store.readEvidence(saved.id(), location, bytes.length).orElse(null));
+        });
+        if (!Arrays.equals(bytes, store.readEvidence(saved.id(), location, bytes.length).orElse(null))
+                || !Arrays.equals(search, store.readEvidence(saved.id(), searchLocation, search.length).orElse(null))) {
             throw new IOException("修订报告与本机回读结果不符。");
         }
         checkCurrent(saved, choice);
 
-        String source = "optimization-" + digest(bytes);
+        String source = "optimization-" + hash;
         var receipts = new ArrayList<Receipt>();
         receipts.add(new Receipt(Check.REVISIONS, saved.revision(), source, location));
         receipts.add(new Receipt(Check.BUILD, saved.revision(), source,
@@ -170,6 +190,43 @@ public final class OptimizeStage implements Stage {
             return new Evidence(saved.revision(), receipts, List.of());
         }
         return new Evidence(saved.revision(), receipts, List.of("需核实同刊估计达标或主线已讲透且无可执行改进"));
+    }
+
+    /** Read one committed comparison for the history viewer. Older optimization records have no page index. */
+    public static Optional<String> searchReport(Notebook book, String id, ResearchRun.Event event) throws IOException {
+        if (event == null || event.step() != 3 || event.report() == null || event.attempt() == null
+                || event.action() != ResearchRun.Action.PASS && event.action() != ResearchRun.Action.RETRY)
+            return Optional.empty();
+        var receipts = event.report().receipts().stream().filter(r -> r.check() == Check.REVISIONS).toList();
+        if (receipts.isEmpty()) return Optional.empty();
+        if (receipts.size() != 1 || book.run(id).filter(run -> run.history().contains(event)).isEmpty())
+            throw new IOException("本轮优化回执与本篇研究记录不符。");
+        var receipt = receipts.getFirst();
+        String location = receipt.location();
+        if (!location.startsWith(DIRECTORY) || !location.substring(DIRECTORY.length()).matches("round-[1-9][0-9]*\\.json")
+                || !event.report().revision().equals(receipt.revision()))
+            throw new IOException("优化回执版本或位置不符。");
+        var store = book.store();
+        var bytes = store.readCommittedEvidence(id, location, 512 * 1024)
+                .orElseThrow(() -> new IOException("本轮优化记录缺失。"));
+        if (!receipt.source().equals("optimization-" + digest(bytes)))
+            throw new IOException("本轮优化记录与回执不符。");
+        Report saved;
+        try {
+            saved = JSON.readValue(bytes, Report.class);
+        } catch (IOException malformed) {
+            throw new IOException("优化报告格式无法核对。");
+        }
+        if (saved == null || !receipt.revision().equals(saved.revision()) || !event.attempt().id().equals(saved.attempt())
+                || !event.attempt().rulesVersion().equals(saved.rulesVersion()))
+            throw new IOException("优化报告与请求不符。");
+        if (saved.searchDigest() == null) return Optional.empty();
+        var pages = store.readCommittedEvidence(id, location.replace(".json", "-sources.md"), 1_048_576)
+                .orElseThrow(() -> new IOException("本轮检索对照缺失。"));
+        if (!digest(pages).equals(saved.searchDigest())) throw new IOException("检索对照与优化报告不符。");
+        String text = new String(pages, UTF_8);
+        OutboundMaterial.check(text, true);
+        return Optional.of(text);
     }
 
     private static void checkCurrent(Context context, FirstChoice choice) throws IOException {

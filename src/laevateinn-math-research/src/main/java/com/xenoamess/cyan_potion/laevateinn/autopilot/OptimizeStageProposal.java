@@ -23,7 +23,8 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
                       String stop, Closure closure) {}
 
     private static final Pattern INSUFFICIENT = Pattern.compile(
-            "无法估计|无法判断|未查明|无可靠依据|没有依据|缺乏依据|依据不足|未知|不详|(?:评分|分数)(?:直接)?(?:折算|换算|转换)");
+            "无法(?:可靠|合理)?估计|无法判断|未查明|无可靠依据|(?:没有|缺乏|缺少)(?:可靠|充分)?依据|依据不足|未知|不详|"
+                    + "(?:评分|分数|全刊录用率|总体录用率)(?:直接)?(?:折算|换算|转换)");
     private static final Pattern ACTIONABLE = Pattern.compile(
             "(?:仍|尚|还)(?:然)?(?:需|待)(?:要)?(?:修|改|重写|补|证明|核实|澄清|解决)|"
                     + "(?:仍|还|尚)有(?:可执行的|实质性?)?(?:改进空间|改进建议|证明缺口)");
@@ -70,8 +71,14 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
         } else {
             require(conclusion.isNull() || conclusion.isMissingNode(), "未按主线收束时请勿填写收束结论。");
         }
+        String assessment = note(data, "assessment");
+        if (estimate != null) {
+            require(!assessment.matches("(?s).*(?:本稿|本篇|本轮|当前|现阶段)(?:的录用率|的录用概率|录用率|录用概率)?"
+                            + "(?:仍然?|尚|还)?(?:无法(?:可靠|合理)?估计|没有可靠依据|依据不足).*"),
+                    "本轮说明与数字估计矛盾。无法估计时请将 estimate 填为 null，并保留风险。");
+        }
         var comparison = new Comparison(note(data, "question"), claim, support, note(data, "deferred"),
-                note(data, "weakness"), before, after, note(data, "impact"), note(data, "assessment"),
+                note(data, "weakness"), before, after, note(data, "impact"), assessment,
                 estimate, stop, closure);
         return new OptimizeStageProposal(new Notebook.Draft(title, body), comparison);
     }
@@ -88,9 +95,13 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
                 "修订前的证据须取自原稿正文中的连续原文。");
         require(!normalized(original.body()).contains(normalized(after)), "请实际改进正文并标出本次新增或改写的论证。");
         if (replay != null) {
+            // A withdrawn estimate is not a new numeric estimate. Keep the previous range in
+            // the archived comparison and allow only a fully supported main-line closure.
+            boolean withdrawn = comparison.estimate() == null && comparison.closure() != null
+                    && !normalized(comparison.assessment()).equals(normalized(replay.assessment()));
             require(replay.before().equals(before) && replay.after().equals(after)
-                    && Objects.equals(replay.estimate(), comparison.estimate())
-                    && !"continue".equals(comparison.stop()), "复核已有修订时必须沿用原证据和原估计，不得只抬高数字。");
+                    && (withdrawn || Objects.equals(replay.estimate(), comparison.estimate()))
+                    && !"continue".equals(comparison.stop()), "复核已有修订时不得改变已核对的原文或抬高数字。");
         }
     }
 
@@ -108,8 +119,10 @@ record OptimizeStageProposal(Notebook.Draft draft, Comparison comparison) {
         int high = percent(value, "high");
         String basis = note(value, "basis");
         String uncertainty = note(value, "uncertainty");
-        require(low <= high && !INSUFFICIENT.matcher(basis).find()
-                        && !normalized(basis).equals(normalized(uncertainty)),
+        String evidence = OptimizeStageSearchReport.withoutLinks(basis).strip();
+        require(low <= high && CHINESE.matcher(evidence).find() && normalized(evidence).length() >= 4
+                        && !INSUFFICIENT.matcher(evidence).find() && !PLACEHOLDER.matcher(evidence).find()
+                        && !normalized(evidence).equals(normalized(OptimizeStageSearchReport.withoutLinks(uncertainty))),
                 "请核对估计区间及本稿依据，缺少依据时不得填写概率。");
         return new Estimate(low, high, basis, uncertainty);
     }

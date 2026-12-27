@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -91,6 +92,10 @@ class OptimizeStageTest {
         assertThrows(IllegalArgumentException.class, () -> read(malformed));
         estimate.put("high", 40).put("basis", "依据不足，按评分换算");
         assertThrows(IllegalArgumentException.class, () -> read(malformed));
+        estimate.put("basis", "依据 https://sample.invalid/article");
+        assertThrows(IllegalArgumentException.class, () -> read(malformed));
+        assertThrows(IllegalArgumentException.class, () -> read(sample("bound")
+                .put("assessment", "缺少同类短文，本稿无法可靠估计")));
         assertThrows(IOException.class, () -> read(sample("bound").put("impact", "私人记录 /home/player/draft")));
     }
 
@@ -112,7 +117,22 @@ class OptimizeStageTest {
         assertThrows(IllegalArgumentException.class, () -> OptimizeStageProposal.read(sample("bound"), "bound", unknown, 35));
     }
 
+    @Test void withdrawingAnUnsupportedRangeOnReplayAllowsOnlyMainlineClosure() throws IOException {
+        var old = read(sample("bound").put("stop", "continue"));
+        var noEstimate = sample("bound").putNull("estimate").put("assessment", "本稿无法估计，原样本不适用于本刊");
+        var retry = read(noEstimate);
+        assertThrows(IllegalArgumentException.class, () -> retry.verifyChange(new Notebook.Draft(TITLE, BODY), old.comparison()));
+        var closure = read(exhausted(noEstimate));
+        closure.verifyChange(new Notebook.Draft(TITLE, BODY), old.comparison());
+        assertEquals(Check.EXHAUSTED, closure.ending(35));
+        assertEquals(35, old.comparison().estimate().low());
+    }
+
     private Stage.Context start() throws IOException {
+        return start(JournalStageTest.sample());
+    }
+
+    private Stage.Context start(ObjectNode selection) throws IOException {
         var book = new Notebook(HOME, profile, profile.resolve("collection"));
         var id = book.start(book.topics().add(TITLE, "Is a path unique?").id(), "stable").id();
         book.saveDraft(id, TITLE, BODY);
@@ -125,7 +145,7 @@ class OptimizeStageTest {
                 .dispatch(revision, rules.snapshot(2, RuleLoader.Role.COORDINATOR).digest());
         book.saveRun(id, run);
         var survey = new Stage.Context(book, HOME, profile, run, 1, 35, revision);
-        var evidence = new JournalStage().apply(survey, new Stage.Answer(JournalStageTest.sample(), "survey", true), null);
+        var evidence = new JournalStage().apply(survey, new Stage.Answer(selection, "survey", true), null);
         var ready = finish(survey, evidence);
         assertEquals(3, ready.step());
         book.saveRun(id, ready);
@@ -199,7 +219,16 @@ class OptimizeStageTest {
     @Test void realSelectionBuildAndArchiveAreRequiredBeforeConcluding() throws Exception {
         assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
         var context = start();
-        var evidence = apply(context, bound(context));
+        var data = bound(context);
+        data.put("assessment", "路径重叠风险降低，私人投稿号 PRIVATE-SAMPLE");
+        var sources = data.putObject("sources");
+        sources.putArray("estimate").add("https://example.invalid/Proof?lang=en#details");
+        sources.putArray("policy").add("https://example.invalid/guide?session=hidden");
+        sources.putArray("comparable").add("https://example.invalid/other");
+        var answer = new Stage.Answer(data, "coordinator", true, Instant.now(), Instant.now(), false,
+                StepReport.Meaning.COMPLETE, List.of("https://EXAMPLE.invalid/Proof", "https://synthetic.invalid/evidence",
+                "https://example.invalid/Proof?discard=private", "https://localhost/private"));
+        var evidence = stage.apply(context, answer, null);
         var book = context.notebook();
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
         assertEquals(Set.of(Check.BUILD, Check.REVISIONS, Check.TARGET),
@@ -215,6 +244,59 @@ class OptimizeStageTest {
         assertEquals(AFTER, report.at("/comparison/after").asText());
         assertEquals(21, report.at("/priorEstimate/low").asInt());
         assertEquals(35, report.at("/comparison/estimate/low").asInt());
+        var pages = searchReport(context, evidence);
+        assertTrue(pages.contains("21% 至 39%"));
+        assertTrue(pages.contains("35% 至 44%"));
+        assertTrue(pages.contains("下界变化 14 个百分点，上界变化 5 个百分点"));
+        assertTrue(pages.contains("本轮估计依据 | `https://example.invalid/Proof` | 检索页 1"));
+        assertTrue(pages.contains("选刊表估计依据 | `https://synthetic.invalid/evidence` | 检索页 2"));
+        assertTrue(pages.contains("选刊表政策 · AI 研究 | `https://synthetic.invalid/evidence` | 检索页 2"));
+        assertTrue(pages.contains("本轮同类论文 | `https://example.invalid/other` | 待核对"));
+        assertTrue(pages.contains("本轮政策含无法公开比对的网址"));
+        assertFalse(pages.contains("检索页 3"));
+        for (var secret : List.of("localhost", "hidden", "private", "details", "lang=en", "PRIVATE-SAMPLE"))
+            assertFalse(pages.contains(secret), secret);
+        var finished = finish(context, evidence);
+        var event = finished.history().getLast();
+        assertThrows(IOException.class, () -> OptimizeStage.searchReport(book, context.id(), event));
+        book.saveRun(context.id(), finished);
+        assertEquals(pages, OptimizeStage.searchReport(book, context.id(), event).orElseThrow());
+        var receipt = evidence.receipts().getFirst();
+        var file = receipt.location().replace(".json", "-sources.md");
+        book.store().saveEvidence(context.id(), file, "擅自替换".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertThrows(IOException.class, () -> OptimizeStage.searchReport(book, context.id(), event));
+    }
+
+    private static String searchReport(Stage.Context context, Stage.Evidence evidence) throws IOException {
+        var receipt = evidence.receipts().getFirst();
+        var file = receipt.location().replace(".json", "-sources.md");
+        var text = Files.readString(context.notebook().store().open(context.id()).directory().resolve(file));
+        assertTrue(text.contains(Path.of(receipt.location()).getFileName().toString()));
+        return text;
+    }
+
+    @Test void realUnknownSurveyCanCloseWithDocumentedRisksEvenWhenNoPagesWereReturned() throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires a supported local TeX installation");
+        var survey = JournalStageTest.sample();
+        ((ObjectNode) survey.at("/routes/0")).put("本稿录用区间", "无法估计")
+                .put("不确定性", "没有可比的独立样本").put("AI披露", "未知")
+                .put("名额", "未知").put("冷却天数", "未知").put("冷却适用", "未知");
+        var context = start(survey);
+        var data = bound(context);
+        assertTrue(apply(context, data).receipts().isEmpty());
+        exhausted(data.putNull("estimate")).put("assessment", "同刊论文样本有限，本稿无法估计");
+        var evidence = stage.apply(context, new Stage.Answer(data, "exhausted", true), null);
+        assertEquals(4, finish(context, evidence).step());
+        assertEquals(Set.of(Check.BUILD, Check.REVISIONS, Check.EXHAUSTED),
+                evidence.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
+        var report = searchReport(context, evidence);
+        assertTrue(report.contains("本轮未回传可比对的公开页面"));
+        assertTrue(report.contains("AI 披露未查明"));
+        assertTrue(report.contains("期刊并行等待上限未查明"));
+        assertTrue(report.contains("冷却期或适用条件未查明"));
+        assertTrue(report.contains("同刊论文样本有限"));
+        assertFalse(report.contains("-1%"));
+        assertFalse(report.contains("检索页 1"));
     }
 
     @Test void retryCanReviewAnActualRevisionWithoutInflatingTheEstimateOrCreatingAnEmptyEdit() throws Exception {
@@ -227,6 +309,10 @@ class OptimizeStageTest {
         assertEquals(3, run.step());
         var book = context.notebook();
         book.saveRun(context.id(), run);
+        var retryEvent = run.history().stream().filter(event -> event.action() == ResearchRun.Action.RETRY)
+                .findFirst().orElseThrow();
+        assertEquals(searchReport(context, evidence),
+                OptimizeStage.searchReport(book, context.id(), retryEvent).orElseThrow());
         var retry = new Stage.Context(book, HOME, profile, run, 2, 35, evidence.revision());
         var data = bound(retry);
         assertTrue(stage.context(retry).contains(BEFORE));
@@ -234,6 +320,12 @@ class OptimizeStageTest {
         var done = apply(retry, exhausted(data.putNull("estimate")));
         assertEquals(4, finish(retry, done).step());
         assertEquals(Check.EXHAUSTED, done.receipts().getLast().check());
+        var search = searchReport(retry, done);
+        assertTrue(search.contains("同版复核"));
+        assertTrue(search.contains("本轮没有可靠的本稿概率"));
+        assertTrue(search.contains("本轮没有已确认的检索记录"));
+        assertTrue(search.contains("编辑可能认为贡献过窄"));
+        assertFalse(search.contains("检索页 1"));
         assertEquals(2, book.store().open(context.id()).versions().size());
         var file = book.store().open(context.id()).directory().resolve(evidence.receipts().getFirst().location());
         Files.writeString(file, "{}");
