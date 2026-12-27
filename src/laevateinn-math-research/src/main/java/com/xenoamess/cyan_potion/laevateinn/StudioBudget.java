@@ -1,0 +1,309 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Permit;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.UUID;
+import static com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog.UNLIMITED;
+import static com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.*;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/** Local automatic-research limits. A ticket represents one transport call, not a workflow attempt. */
+final class StudioBudget {
+    private static final String DAMAGED = "研究预算无法安全读写，已停发新的自动研究请求。请核对本机档案后重启。";
+    private static final String BUSY = "另一窗口正在使用本档案的研究预算。请在原窗口操作。";
+    private static final String INVALID = "请保留预算字段和最后一行，填写非负整数或「不限」。";
+    private static final Set<Path> HELD = new HashSet<>();
+    private final Path profile;
+    private final Clock clock;
+    private final Set<String> active = new HashSet<>();
+    private FileChannel lease;
+    private BudgetLog log;
+    private ResearchBudget meter;
+    private boolean blocked;
+
+    StudioBudget(Path profile) {
+        this(profile, Clock.systemUTC());
+    }
+
+    StudioBudget(Path profile, Clock clock) {
+        this.profile = profile.toAbsolutePath().normalize();
+        this.clock = clock;
+        refresh();
+    }
+
+    private void refresh() {
+        if (blocked || !active.isEmpty()) return;
+        try {
+            var disk = BudgetLog.load(profile);
+            if (log != null && (disk.receipts().size() < log.receipts().size() || !log.empty() && disk.empty())) {
+                blocked = true;
+                return;
+            }
+            if (disk.equals(log)) return;
+            meter = new ResearchBudget(disk.room(), disk.receipts(), clock);
+            disk.papers().forEach((key, cap) -> meter.limit(Scope.paper(key), cap));
+            log = disk;
+        } catch (IOException | RuntimeException failure) {
+            blocked = true;
+        }
+    }
+
+    // Keep one writer for the entire lifetime of in-flight calls. A second desktop must not
+    // restore their crash checkpoints as settled receipts and borrow those same slots.
+    private void acquire() throws IOException {
+        if (blocked) throw new IOException(DAMAGED);
+        if (lease != null) return;
+        synchronized (HELD) {
+            if (!HELD.add(profile)) throw new IOException(BUSY);
+        }
+        try {
+            if (!Files.isDirectory(profile, NOFOLLOW_LINKS)) throw new IOException();
+            lease = FileChannel.open(profile.resolve(".research-budget.lock"), CREATE, WRITE, NOFOLLOW_LINKS);
+            if (lease.tryLock() == null) throw new IOException(BUSY);
+            refresh();
+            if (blocked) throw new IOException(DAMAGED);
+        } catch (IOException | RuntimeException failure) {
+            release();
+            throw new IOException(BUSY.equals(failure.getMessage()) ? BUSY : DAMAGED);
+        }
+    }
+
+    private void release() {
+        if (!active.isEmpty()) return;
+        try {
+            if (lease != null) lease.close();
+        } catch (IOException failure) {
+            blocked = true;
+        } finally {
+            lease = null;
+            synchronized (HELD) { HELD.remove(profile); }
+        }
+    }
+
+    synchronized Ticket begin(UUID registration, String paper, int step, boolean independent,
+                              String model, UUID request) throws IOException {
+        acquire();
+        try {
+            var entry = BudgetLog.request(registration, paper, step, independent, model, request);
+            if (active.contains(entry.requestId()) || log.receipts().stream()
+                    .anyMatch(r -> entry.requestId().equals(r.request().requestId()))) {
+                throw new IOException("同一自动研究请求已有预算记录，未重复派发。");
+            }
+            meter.bind(paper, entry.owner());
+            Permit permit = meter.begin(entry);
+            try {
+                checkpoint();
+            } catch (IOException | RuntimeException failure) {
+                permit.close();
+                blocked = true;
+                throw new IOException(DAMAGED);
+            }
+            active.add(entry.requestId());
+            return new Ticket(permit, entry.requestId());
+        } catch (Denied denied) {
+            String scope = Scope.ROOM.equals(denied.scope()) ? "全室" : "本篇";
+            String reason = switch (denied.reason()) {
+                case CONCURRENCY -> "同时请求";
+                case TIME -> "活跃时长";
+                case REQUESTS -> "累计请求";
+                default -> "请求";
+            };
+            throw new IOException(scope + reason + "已达上限，请核对研究预算后再继续。");
+        } catch (IllegalStateException | IllegalArgumentException failure) {
+            throw new IOException("请先核对自动研究请求或等待本篇已发请求结束。");
+        } finally {
+            release();
+        }
+    }
+
+    private void checkpoint() throws IOException {
+        var next = new BudgetLog(log.revision(), log.room(), log.papers(), meter.checkpoint());
+        next.replace(profile, log);
+        log = next;
+    }
+
+    final class Ticket implements AutoCloseable {
+        private final Permit permit;
+        private final String request;
+        private boolean finished;
+
+        private Ticket(Permit permit, String request) {
+            this.permit = permit;
+            this.request = request;
+        }
+
+        Duration remaining() { return permit.remaining(); }
+
+        void finish(Outcome outcome) { finish(new Usage(outcome, -1, -1)); }
+
+        void finish(Usage usage) {
+            synchronized (StudioBudget.this) {
+                if (finished) return;
+                boolean interrupted = Thread.interrupted();
+                try {
+                    permit.finish(usage);
+                    if (!blocked) checkpoint();
+                } catch (IOException | RuntimeException failure) {
+                    // The durable pre-send entry remains unresolved. Never replay on an I/O failure.
+                    blocked = true;
+                } finally {
+                    finished = true;
+                    active.remove(request);
+                    release();
+                    if (interrupted) Thread.currentThread().interrupt();
+                }
+            }
+        }
+
+        @Override public void close() { finish(Outcome.UNKNOWN); }
+    }
+
+    private Limits paperLimit(String paper) {
+        return log.papers().getOrDefault(paper, UNLIMITED);
+    }
+
+    private static String value(long number) {
+        return number == Integer.MAX_VALUE ? "不限" : String.valueOf(number);
+    }
+
+    private static String fields(String label, Limits cap) {
+        return label + "同时请求=" + value(cap.concurrent()) + "\n"
+                + label + "累计请求=" + value(cap.requests()) + "\n"
+                + label + "活跃分钟=" + value(cap.time().toMinutes()) + "\n";
+    }
+
+    private String stamp(String paper) {
+        return "# 设置版本 " + log.revision() + (paper == null ? " 全室" : " 本篇 " + paper);
+    }
+
+    synchronized String template(String paper) {
+        refresh();
+        if (blocked) return DAMAGED;
+        return """
+                # 只统计自动研究的模型请求，独立复核另计。订阅余额请在账号页面核对。
+                # 填 0 到 999999999 的整数。0 暂停新请求，调高上限或填「不限」可恢复。
+                # 修改额度或重启保留已用量。活跃时间按请求起止计算，并行重叠部分只计一次。
+                """ + fields("全室", log.room()) + (paper == null ? "" : fields("本篇", paperLimit(paper)))
+                + stamp(paper);
+    }
+
+    private static int parse(String line, String name) throws IOException {
+        if (!line.startsWith(name + "=")) throw new IOException(INVALID);
+        String value = line.substring(name.length() + 1).strip();
+        if (value.equals("不限")) return Integer.MAX_VALUE;
+        if (!value.matches("[0-9０-９]{1,9}")) throw new IOException(INVALID);
+        return Integer.parseInt(value);
+    }
+
+    private static Limits parse(String[] lines, int offset, String label) throws IOException {
+        return new Limits(parse(lines[offset], label + "同时请求"), parse(lines[offset + 1], label + "累计请求"),
+                Duration.ofMinutes(parse(lines[offset + 2], label + "活跃分钟")));
+    }
+
+    synchronized void save(String paper, String form) throws IOException {
+        if (form == null || form.length() > 4096) throw new IOException(INVALID);
+        acquire();
+        try {
+            String[] lines = form.strip().lines().map(String::strip).toArray(String[]::new);
+            if (lines.length == 0 || !stamp(paper).equals(lines[lines.length - 1])) {
+                throw new IOException("预算设置或当前论文已变化，请重新打开。");
+            }
+            lines = java.util.Arrays.stream(lines).filter(line -> !line.startsWith("#")).toArray(String[]::new);
+            if (lines.length != (paper == null ? 3 : 6)) throw new IOException(INVALID);
+            var room = parse(lines, 0, "全室");
+            var papers = new HashMap<>(log.papers());
+            if (paper != null) {
+                var limit = parse(lines, 3, "本篇");
+                if (limit.equals(UNLIMITED)) papers.remove(paper);
+                else papers.put(BudgetLog.paperId(paper), limit);
+            }
+            var next = new BudgetLog(UUID.randomUUID(), room, papers, meter.checkpoint());
+            try {
+                next.replace(profile, log);
+            } catch (IOException | RuntimeException failure) {
+                blocked = true;
+                throw new IOException(DAMAGED);
+            }
+            log = next;
+            meter.limit(Scope.ROOM, room);
+            if (paper != null) meter.limit(Scope.paper(paper), paperLimit(paper));
+        } finally {
+            release();
+        }
+    }
+
+    private static String line(String label, Summary s, Limits limits) {
+        return label + "同时 " + s.concurrent() + "/" + value(limits.concurrent())
+                + " · 累计 " + s.requests() + "/" + value(limits.requests())
+                + " 次 · 活跃 " + s.activeTime().toSeconds() + " 秒（上限 "
+                + (limits.time().equals(UNLIMITED.time()) ? "不限" : limits.time().toMinutes() + " 分钟") + "）";
+    }
+
+    synchronized String summary(String paper) {
+        if (blocked) return DAMAGED;
+        return paper == null ? line("全室", meter.summary(Scope.ROOM), log.room())
+                : line("本篇", meter.summary(Scope.paper(paper)), paperLimit(paper));
+    }
+
+    private static String tokens(long known, int missing) {
+        if (known < 0) return "总量未知";
+        return missing == 0 ? String.valueOf(known) : (known == 0 ? "" : "已报 " + known + "，") + missing + " 次未知";
+    }
+
+    private void append(StringBuilder out, String paper) {
+        var s = meter.summary(paper == null ? Scope.ROOM : Scope.paper(paper));
+        out.append(summary(paper)).append("\n失败或拒绝 ").append(s.failed()).append(" 次，结果未知 ")
+                .append(s.unresolved()).append(" 次。\n");
+        if (s.requests() > s.concurrent()) {
+            out.append("已结束请求的 token 用量中，输入 ").append(tokens(s.inputTokens(), s.missingInputs()))
+                    .append("，输出 ").append(tokens(s.outputTokens(), s.missingOutputs())).append("。\n");
+        }
+    }
+
+    synchronized String report(String paper) {
+        refresh();
+        if (blocked) return DAMAGED;
+        var out = new StringBuilder("自动研究预算 · 本机累计记录\n");
+        append(out, null);
+        if (paper != null) append(out, paper);
+        out.append("""
+                全室和本篇限额同时生效。每次自动研究调用单计，含独立评审、失败和结果未知的请求。
+                活跃时间只合并本机测得的请求区间。中断后只计到最后保存时刻。
+                不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。
+                达到上限只暂停新请求。核对并调整预算后，回研究记录处理阻碍并重新委托。
+                """);
+        out.append(paper == null ? "全室" : "本篇").append("最近 20 次请求 · 起止时间为 UTC\n");
+        var rows = meter.checkpoint().stream().filter(row -> paper == null || paper.equals(row.request().paper()))
+                .sorted(java.util.Comparator.comparing(Receipt::started).reversed()).limit(20).toList();
+        for (var receipt : rows) {
+            var r = receipt.request();
+            boolean running = active.contains(r.requestId());
+            String status = running ? "运行中" : switch (receipt.usage().outcome()) {
+                case COMPLETED -> "收到回复";
+                case REJECTED -> "未受理";
+                case FAILED -> "失败";
+                case UNKNOWN -> "结果未知";
+            };
+            out.append("第 ").append(r.step()).append(" 步 · ")
+                    .append("independent".equals(r.role()) ? "独立核对" : "主会话").append(" · ")
+                    .append("unknown".equals(r.model()) ? "模型未知" : r.model()).append(" · ").append(status)
+                    .append("\n").append(receipt.started().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
+                    .append(!running && receipt.usage().outcome() == Outcome.UNKNOWN ? " 记录至 " : " 至 ")
+                    .append(running ? "现在" : receipt.ended().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
+                    .append("\n");
+        }
+        return out.toString();
+    }
+}

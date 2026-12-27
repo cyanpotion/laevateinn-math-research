@@ -141,7 +141,7 @@ public final class ResearchBudget {
         }
     }
 
-    /** Token sums count known values only. Missing counts exclude requests still running. */
+    /** Sums use known values only, or -1 on overflow. Missing counts exclude requests still running. */
     public record Summary(int concurrent, int requests, int failed, int unresolved, Duration activeTime,
                           long inputTokens, long outputTokens, int missingInputs, int missingOutputs) { }
 
@@ -396,16 +396,20 @@ public final class ResearchBudget {
             if (usage.inputTokens < 0) {
                 missingInputs++;
             } else {
-                inputs = Math.addExact(inputs, usage.inputTokens);
+                inputs = addTokens(inputs, usage.inputTokens);
             }
             if (usage.outputTokens < 0) {
                 missingOutputs++;
             } else {
-                outputs = Math.addExact(outputs, usage.outputTokens);
+                outputs = addTokens(outputs, usage.outputTokens);
             }
         }
         return new Summary(meter.active, meter.requests, failed, unresolved, meter.used(now()),
                 inputs, outputs, missingInputs, missingOutputs);
+    }
+
+    private static long addTokens(long total, long amount) {
+        return total < 0 || amount > Long.MAX_VALUE - total ? -1 : total + amount;
     }
 
     private Meter meter(Scope scope) {
