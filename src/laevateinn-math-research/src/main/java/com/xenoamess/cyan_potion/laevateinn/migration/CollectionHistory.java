@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -51,11 +52,16 @@ final class CollectionHistory {
 
     // Inspect both local bytes and inflated Git object contents, retaining only a short block overlap.
     static final class CredentialCheck {
-        private String previous = "";
+        // Keep at least 512 characters as bytes. A read may split a UTF-8 character in a Chinese label.
+        private static final int OVERLAP = 512 * 4;
+        private byte[] previous = new byte[0];
+
         void accept(byte[] bytes, int length) throws IOException {
-            String input = previous + new String(bytes, 0, length, UTF_8);
+            byte[] block = Arrays.copyOf(previous, previous.length + length);
+            System.arraycopy(bytes, 0, block, previous.length, length);
+            String input = new String(block, UTF_8);
             require(!CREDENTIAL.matcher(input).find() && !ProfileRecords.contains(input), PRIVATE);
-            previous = input.substring(Math.max(0, input.length() - 512));
+            previous = Arrays.copyOfRange(block, Math.max(0, block.length - OVERLAP), block.length);
         }
     }
 
