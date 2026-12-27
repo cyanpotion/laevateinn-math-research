@@ -109,9 +109,9 @@ async function exercise(client, state, tag) {
     expect({ shellEnabled: false, busy: false, ...expected });
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
     const { chatTurns, chatContext, chatSessions, chatHistory } = state;
-    const { cardSkin, skinPreview, skinView } = state;
+    const { badge, cardSkin, skinPreview, skinView } = state;
     transitions.push({ tag, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
-      chatTurns, chatContext, chatSessions, chatHistory, cardSkin, skinPreview, skinView });
+      chatTurns, chatContext, chatSessions, chatHistory, badge, cardSkin, skinPreview, skinView });
   }
   function click(id, expected) {
     const { x, y, nativeOnly } = control(id);
@@ -173,7 +173,8 @@ async function exercise(client, state, tag) {
     await click('book_0', reopened);
     await key('RIGHT', { page: 2, edition: 2 });
     await capture('08-reloaded-page');
-    await key('ALT+2', { screen: 'POOL', cards: 1 });
+    await key('ALT+2', { screen: 'POOL', cards: 1, badge: 'X', cardSkin: 'ink' });
+    await capture('08a-reloaded-card');
     await press('card_skins', { screen: 'CARD_SKINS', cardSkin: 'ink', skinPreview: 'ink', skinView: 'a' });
     await click('skin_cancel', { screen: 'POOL', cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
     await click('queue_open', { poolQueueOpen: true, poolQueueSize: 1, poolQueueActive: false });
@@ -261,7 +262,10 @@ async function exercise(client, state, tag) {
   assert.equal(state.shortcuts.F2, 'pool');
   assert.equal(state.shortcuts['ALT+2'], 'pool');
   await key('F2', { screen: 'POOL' });
+  const draws = ['draw_10', 'draw_30', 'draw_100'];
+  await rejectDesktopActions(...draws);
   await click('reveal_replay', { screen: 'POOL', cards: 0, revealing: false });
+  passed(runtime + ' 10, 30 and 100 draws require desktop consent and leave no offline reveal');
   const skins = ['campus', 'orbit', 'paper', 'print', 'ink', 'glass', 'folded', 'plan', 'crystal', 'chalk'];
   const views = ['a', 'b', 'c', 'd', 'x', 'back'];
   const gallery = { screen: 'CARD_SKINS', cardSkin: 'campus', cards: 0, papers: 0, status: 'NONE' };
@@ -358,8 +362,9 @@ async function exercise(client, state, tag) {
   }
   passed(runtime + ' MCP discovery, four room interactions and rejection of desktop-only input');
 
+  const handwritten = { screen: 'POOL', cards: 1, badge: 'X', cardSkin: 'ink' };
   await act('add_topic', { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' },
-    { screen: 'POOL', cards: 1, badge: 'X' });
+    { ...handwritten, trash: false });
   await capture('03-pool');
   await act('filter_topics', { conditions: '评级=A' },
     { screen: 'POOL', cards: 0, poolTotal: 1, poolFiltered: true });
@@ -369,14 +374,18 @@ async function exercise(client, state, tag) {
   await capture('03c-filter');
   await click('clear_topic_filter', { screen: 'POOL', cards: 1, poolFiltered: false, selected: 0 });
   passed(runtime + ' filter by grade, source, review and keyword without changing local cards');
-  await click('card_detail', { screen: 'CARD', cards: 1, badge: 'X' });
+  await click('card_detail', { ...handwritten, screen: 'CARD' });
   await capture('03a-card');
   await click('card_close', { screen: 'POOL', cards: 1, selected: 0 });
   await click('queue_add', { poolQueueSize: 1, poolQueueActive: false, papers: 0 });
-  await click('trash', { trash: false, cards: 0, poolQueueSize: 0 });
-  await press('trash_view', { trash: true, cards: 1 });
-  await click('restore', { trash: true, cards: 0 });
-  await key('TAB', { trash: false, cards: 1, badge: 'X' });
+  await click('trash', { trash: false, cards: 0, badge: undefined, cardSkin: 'ink', poolQueueSize: 0 });
+  await press('trash_view', { ...handwritten, trash: true });
+  assert.ok(!draws.some(visible), 'Draw controls in trash');
+  await capture('03d-trash');
+  await click('restore', { trash: true, cards: 0, badge: undefined, cardSkin: 'ink' });
+  await key('TAB', { ...handwritten, trash: false, poolQueueSize: 0 });
+  await capture('03d-restored-card');
+  passed(runtime + ' handwritten X card keeps the applied skin in trash and after restoration');
   await click('queue_open', { poolQueueOpen: true, poolQueueSize: 0 });
   await click('queue_add_all', { poolQueueOpen: true, poolQueueSize: 1, poolQueueActive: false, papers: 0 });
   await capture('03d-queue');
