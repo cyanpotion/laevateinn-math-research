@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.recovery;
 
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.CollectionRecovery.Issue;
@@ -139,20 +141,21 @@ class CollectionRecoveryTest {
         contains(CollectionRecovery.inspectPassive(shelf()), Issue.BAD_METADATA);
     }
 
-    @Test void interruptedDraftAndBranchLockLeaveOnlyThePublishedEditionReadable() throws Exception {
+    @Test void aDraftMarkerWithAnActiveBranchLockHidesTheUnconfirmedEdition() throws Exception {
         var notebook = notes();
         var paper = notebook.start(notebook.topics().add("Paths", "Count edges.").id(), "");
         Path root = paper.directory();
         notebook.store().saveDraft(paper.id(), "Committed", null);
         String prior = Files.readString(root.resolve("paper.json"));
         notebook.store().saveDraft(paper.id(), "Private candidate", null);
-        // File layout after replacing the draft and manifest but before Git advances master.
+        // Even a matching revision cannot be accepted while its Git ref is locked.
         Path marker = Files.writeString(root.resolve(".local/save-pending.json"), prior);
         Path lock = Files.writeString(root.resolve(".git/refs/heads/master.lock"), "held");
         Files.createFile(root.resolve(".git/refs/heads/master.lock.backup"));
         var before = contents(root);
         var report = CollectionRecovery.inspectPassive(shelf());
-        contains(report, Issue.UNFINISHED_DRAFT, Issue.GIT_CONFLICT, Issue.MATCHING_ARCHIVE);
+        contains(report, Issue.SAVE_UNKNOWN, Issue.GIT_CONFLICT, Issue.MATCHING_ARCHIVE);
+        assertFalse(report.findings().stream().anyMatch(f -> f.issue() == Issue.COMMITTED_DRAFT));
         assertEquals(1, report.intactEditions());
         assertEquals(1, report.findings().stream().filter(f -> f.issue() == Issue.GIT_CONFLICT).count());
         assertFalse(report.chinese().contains("Private candidate"));
@@ -167,6 +170,104 @@ class CollectionRecoveryTest {
         contains(mismatch, Issue.BAD_PRIOR);
         assertEquals(0, mismatch.recognized());
         assertTrue(reader.list().isEmpty());
+    }
+
+    @Test void committedDraftWithUnclearedMarkerCountsTheNewEditionWithoutRepairingIt() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Paths", "Count edges.").id(), "");
+        Path root = paper.directory();
+        notebook.store().saveDraft(paper.id(), "Earlier", null);
+        byte[] prior = Files.readAllBytes(root.resolve("paper.json"));
+        notebook.store().saveDraft(paper.id(), 1, "Committed source", PaperPdf.draft("Test", "Private PDF"),
+                "{\"edition\":2}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Files.write(root.resolve(".local/save-pending.json"), prior);
+        var before = contents(root);
+        var report = CollectionRecovery.inspectPassive(shelf());
+        assertEquals(1, report.recognized());
+        assertEquals(2, report.intactEditions(), report::chinese);
+        assertEquals(1, report.findings().size(), report::chinese);
+        contains(report, Issue.COMMITTED_DRAFT);
+        assertTrue(report.chinese().contains("标记待清理"));
+        assertFalse(report.chinese().contains("Committed source"));
+        assertEquals(before, contents(root));
+    }
+
+    @Test void legacySourceOnlyArchiveNeedsItsOwnBaselineInsteadOfAPdf() throws Exception {
+        Path workspace = temp.resolve("old");
+        Path old = Files.createDirectories(workspace.resolve("papers/trees"));
+        Files.writeString(old.resolve("main.tex"), "Trees are connected.");
+        var candidate = LegacyPreview.scan(workspace).papers().getFirst();
+        var paper = notes().importLegacy(LegacyCopy.prepare(workspace, candidate));
+        var before = contents(shelf());
+        var report = CollectionRecovery.inspectPassive(shelf());
+        assertEquals(1, report.intactEditions());
+        assertTrue(report.findings().isEmpty(), report::chinese);
+        assertEquals(before, contents(shelf()));
+        Files.writeString(paper.directory().resolve("research/legacy/item-00001.bin"), "Unrelated");
+        contains(CollectionRecovery.inspectPassive(shelf()), Issue.BAD_CHECKPOINT);
+    }
+
+    @Test void aFailedDraftCommitIsStillRecognizedAfterItsGitLockIsReleased() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Paths", "Count edges.").id(), "");
+        var root = paper.directory();
+        notebook.store().saveDraft(paper.id(), "Prior", null);
+        var lock = Files.createFile(root.resolve(".git/refs/heads/master.lock"));
+        try {
+            assertThrows(IOException.class, () -> notebook.store().saveDraft(paper.id(), "Unconfirmed", null));
+        } finally {
+            Files.delete(lock);
+        }
+        var before = contents(root);
+        var report = CollectionRecovery.inspectPassive(shelf());
+        contains(report, Issue.UNFINISHED_DRAFT, Issue.MATCHING_ARCHIVE);
+        assertEquals(1, report.intactEditions());
+        assertFalse(report.findings().stream().anyMatch(f -> f.issue() == Issue.COMMITTED_DRAFT));
+        assertEquals(before, contents(root));
+    }
+
+    @Test void aCommittedEvidenceMarkerUsesTheNewCheckpointEvenIfItsPriorWasIdle() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Paths", "Count edges.").id(), "");
+        var root = paper.directory();
+        Path state = root.resolve("research/workflow/state.json");
+        byte[] prior = Files.readAllBytes(state);
+        var pending = notebook.run(paper.id()).orElseThrow().dispatch("v1", "rules").pause();
+        notebook.saveRun(paper.id(), pending);
+        Path backup = Files.write(root.resolve(".local/evidence-prior"), prior);
+        Files.writeString(root.resolve(".local/evidence-pending.json"),
+                "{\"relative\":\"research/workflow/state.json\",\"sha256\":\"" + RecoveryFiles.digest(backup) + "\"}");
+        var before = contents(root);
+        var report = CollectionRecovery.inspect(shelf(), notebook.topics().cards());
+        assertEquals(2, report.findings().size(), report::chinese);
+        contains(report, Issue.COMMITTED_EVIDENCE, Issue.PENDING);
+        assertTrue(report.chinese().contains("标记待清理"));
+        assertEquals(before, contents(root));
+
+        Files.writeString(state, "Different candidate");
+        var unknown = CollectionRecovery.inspectPassive(shelf());
+        assertEquals(1, unknown.findings().size(), unknown::chinese);
+        contains(unknown, Issue.SAVE_UNKNOWN);
+    }
+
+    @Test void unrelatedOrUnavailableEvidenceCannotBeReportedAsCommitted() throws Exception {
+        var notebook = notes();
+        var paper = notebook.start(notebook.topics().add("Pairs", "How many pairs?").id(), "");
+        var root = paper.directory();
+        notebook.store().saveEvidence(paper.id(), "research/notes.txt", new byte[]{1});
+        Path marker = Files.writeString(root.resolve(".local/evidence-pending.json"),
+                "{\"relative\":\"research/notes.txt\",\"sha256\":\"-\"}");
+        var report = CollectionRecovery.inspectPassive(shelf());
+        contains(report, Issue.COMMITTED_EVIDENCE);
+        assertEquals(1, report.findings().size(), report::chinese);
+        Files.delete(root.resolve(".git/refs/heads/master"));
+        var unknown = CollectionRecovery.inspectPassive(shelf());
+        contains(unknown, Issue.SAVE_UNKNOWN, Issue.MISSING_GIT);
+        assertFalse(unknown.findings().stream().anyMatch(f -> f.issue() == Issue.COMMITTED_EVIDENCE));
+        Files.writeString(marker, "{\"relative\":\"research/../../private.txt\",\"sha256\":\"-\"}");
+        var invalid = CollectionRecovery.inspectPassive(shelf());
+        contains(invalid, Issue.BAD_PRIOR);
+        assertFalse(invalid.chinese().contains("private.txt"));
     }
 
     @Test void releasedGitRefLockCannotHideAnInterruptedEvidenceReplacement() throws Exception {
@@ -216,7 +317,7 @@ class CollectionRecoveryTest {
 
         Files.writeString(backup, "Damaged prior");
         var invalid = CollectionRecovery.inspect(shelf());
-        contains(invalid, Issue.UNFINISHED_EVIDENCE, Issue.BAD_PRIOR);
+        contains(invalid, Issue.SAVE_UNKNOWN, Issue.BAD_PRIOR);
         assertFalse(invalid.findings().stream().anyMatch(f -> f.issue() == Issue.PENDING));
         assertThrows(IOException.class, () -> notes().run(book.id()));
     }

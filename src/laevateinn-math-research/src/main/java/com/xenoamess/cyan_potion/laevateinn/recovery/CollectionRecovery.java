@@ -5,6 +5,9 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
@@ -47,9 +50,12 @@ public final class CollectionRecovery {
         INCLUDED_GIT("本篇 Git 配置含外部配置引用。请核对独立仓库的来源，未加载被引用文件"),
         GIT_CONFLICT("Git 分支、锁或操作状态异常。先确认写入已结束并核对本地历史，勿直接删除锁"),
         READ_ONLY("当前目录或文件不可写。可先只读查阅已核对的存档，保存前请检查磁盘和权限"),
-        UNFINISHED_DRAFT("发现未完成的草稿保存。先备份整篇并核对本地 Git 历史，重开时只认提交前的可用版本"),
-        UNFINISHED_EVIDENCE("证据保存曾中断，即使锁已释放，仍可能无法写入。请保留原件和临时记录，核对本地 Git 历史后再继续研究"),
-        BAD_PRIOR("无法核对上次提交前的记录。请先保留现场，从本机历史或备份比对，勿采用中断时的候选内容"),
+        COMMITTED_DRAFT("本版草稿已在本地 Git 提交，保存标记待清理。已按本版核对存档，请勿重复保存或手动删除标记"),
+        COMMITTED_EVIDENCE("证据已在本地 Git 提交，保存标记待清理。已按提交后的记录检查进度，请勿重复提交或手动删除标记"),
+        UNFINISHED_DRAFT("草稿保存可能中断，本地 Git 仍对应保存前的版本。请先备份整篇，再核对工作稿和临时文件"),
+        UNFINISHED_EVIDENCE("证据保存可能中断，本地 Git 仍对应保存前的记录。请保留原件和临时记录，核对后再继续研究"),
+        SAVE_UNKNOWN("保存结果未知。请保留标记与备份，先核对本篇的本地 Git 及保存记录"),
+        BAD_PRIOR("无法核对保存前的记录，提交结果未知。请保留现场，从本机历史或备份比对，勿直接采用候选内容"),
         NO_CHECKPOINT("缺少开题记录，请核对关联题卡或导入记录"),
         BAD_CHECKPOINT("研究进度损坏或编号不符，勿直接重置"),
         PENDING("上次请求的结果未确定，请先核对回执，勿重复派发"),
@@ -222,13 +228,16 @@ public final class CollectionRecovery {
             checkWritable(dir);
             checkWritable(meta);
             Path git = dir.resolve(".git");
+            int beforeGit = findings.size();
             check(git, () -> git(git));
-            var manifest = visibleManifest(dir, current);
+            boolean usable = findings.subList(beforeGit, findings.size()).stream()
+                    .allMatch(f -> f.issue() == Issue.READ_ONLY);
+            var manifest = visibleManifest(dir, current, usable);
             if (manifest == null) return;
             recognized++;
             byId.computeIfAbsent(manifest.id, ignored -> new ArrayList<>()).add(dir);
             Path state = dir.resolve("research/workflow/state.json");
-            check(state, () -> checkEvidence(dir, state, manifest));
+            check(state, () -> checkEvidence(dir, state, manifest, usable));
             checkEditions(dir, manifest.versions);
 
             Path temp = dir.resolve(".local");
@@ -247,12 +256,14 @@ public final class CollectionRecovery {
 
     // Mirror PaperStore's read barrier without opening another paper or starting Git. A candidate may
     // already have replaced paper.json and main.tex while its commit could still have failed.
-    private Manifest visibleManifest(Path dir, Manifest current) throws IOException {
+    private Manifest visibleManifest(Path dir, Manifest current, boolean usable) throws IOException {
         Path marker = dir.resolve(".local/save-pending.json");
         if (!present(marker)) return current;
-        add(marker, Issue.UNFINISHED_DRAFT);
         var previous = metadata(marker);
-        if (previous == null) return null;
+        if (previous == null) {
+            add(marker, Issue.BAD_PRIOR);
+            return null;
+        }
         int count = previous.versions.size();
         if (!previous.id.equals(current.id) || !previous.title.equals(current.title)
                 || current.versions.size() < count || current.versions.size() > count + 1
@@ -260,19 +271,29 @@ public final class CollectionRecovery {
             add(marker, Issue.BAD_PRIOR);
             return null;
         }
+        if (!usable || present(dir.resolve(".local/evidence-pending.json"))) {
+            add(marker, Issue.SAVE_UNKNOWN);
+        } else if (current.versions.size() == count + 1 && PaperStore.committedDraft(dir)) {
+            add(marker, Issue.COMMITTED_DRAFT);
+            return current;
+        } else if (PaperStore.previousCommitIntact(dir)) {
+            add(marker, Issue.UNFINISHED_DRAFT);
+        } else {
+            add(marker, Issue.SAVE_UNKNOWN);
+        }
         return previous;
     }
 
-    private void checkEvidence(Path dir, Path state, Manifest manifest) throws IOException {
+    private void checkEvidence(Path dir, Path state, Manifest manifest, boolean usable) throws IOException {
         Path marker = dir.resolve(".local/evidence-pending.json");
         Path backup = dir.resolve(".local/evidence-prior");
         if (!present(marker)) {
             if (present(backup)) add(backup, Issue.STAGED);
-            checkpoint(state, manifest);
+            checkpoint(dir, state, manifest);
             return;
         }
-        add(marker, Issue.UNFINISHED_EVIDENCE);
-        // Do not resolve paths supplied by the marker. Only the fixed workflow checkpoint can be opened.
+        // Only PaperStore can validate a marker against its Git objects. This inspector reads
+        // the fixed workflow path or its verified prior snapshot, never a marker-supplied path.
         PriorEvidence prior;
         byte[] data = read(marker, 8 * 1024 * 1024);
         try {
@@ -281,22 +302,45 @@ public final class CollectionRecovery {
             add(marker, Issue.BAD_PRIOR);
             return;
         }
-        if (prior == null || prior.relative == null || prior.relative.isBlank() || prior.sha256 == null
+        if (prior == null || !validEvidenceLabel(prior.relative) || prior.sha256 == null
                 || !prior.sha256.matches("-|[0-9a-f]{64}")) {
             add(marker, Issue.BAD_PRIOR);
             return;
         }
+        boolean canConfirm = usable && !present(dir.resolve(".local/save-pending.json"));
+        if (canConfirm && PaperStore.committedEvidence(dir)) {
+            add(marker, Issue.COMMITTED_EVIDENCE);
+            checkpoint(dir, state, manifest);
+            return;
+        }
         boolean absent = prior.sha256.equals("-");
-        if (!absent && (!present(backup) || !prior.sha256.equals(digest(backup)))) {
+        if (absent ? present(backup) : !present(backup) || !prior.sha256.equals(digest(backup))) {
+            add(marker, Issue.SAVE_UNKNOWN);
             add(backup, Issue.BAD_PRIOR);
             return;
         }
-        if ("research/workflow/state.json".equalsIgnoreCase(prior.relative)) {
+        boolean previous = canConfirm && PaperStore.previousCommitIntact(dir);
+        add(marker, previous ? Issue.UNFINISHED_EVIDENCE : Issue.SAVE_UNKNOWN);
+        if (Path.of("research/workflow/state.json").equals(Path.of(prior.relative))) {
+            // Without a matching commit, a structurally sound backup can still represent the
+            // wrong checkpoint. Do not infer a new, lost or still-pending request from it.
+            if (!previous) return;
             if (absent) add(state, Issue.NO_CHECKPOINT);
-            else checkpoint(backup, manifest);
+            else checkpoint(dir, backup, manifest);
         } else {
-            checkpoint(state, manifest);
+            checkpoint(dir, state, manifest);
         }
+    }
+
+    private static boolean validEvidenceLabel(String relative) {
+        if (relative == null || relative.length() > 4096 || !relative.matches("(research|references|lean|experiments)/.+")) {
+            return false;
+        }
+        for (String part : relative.split("/", -1)) {
+            if (!part.matches("[\\p{L}\\p{N}_-][\\p{L}\\p{N} _.-]*") || part.endsWith(".") || part.endsWith(" ")
+                    || part.matches("(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\\..*)?")) return false;
+        }
+        return true;
     }
 
     private Manifest metadata(Path path) throws IOException {
@@ -404,7 +448,7 @@ public final class CollectionRecovery {
         return value.matches("[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?") && !value.matches("0+");
     }
 
-    private void checkpoint(Path file, Manifest m) throws IOException {
+    private void checkpoint(Path dir, Path file, Manifest m) throws IOException {
         if (!present(file)) {
             add(file, Issue.NO_CHECKPOINT);
             return;
@@ -414,8 +458,15 @@ public final class CollectionRecovery {
             var cp = JSON.readValue(contents, Checkpoint.class);
             if (cp == null || !m.id.equals(cp.id)) throw new IOException();
             if (cp.imported) {
-                if (cp.origin != null || cp.run != null || m.versions.isEmpty() || m.versions.getLast().pdfSha256 == null) {
-                    throw new IOException();
+                if (cp.origin != null || cp.run != null || m.versions.isEmpty()) throw new IOException();
+                if (m.versions.getLast().pdfSha256 == null) {
+                    // A reviewed legacy manuscript may have no PDF. Require the immutable first
+                    // edition, its original bytes and the matching game ID, without launching Git.
+                    if (m.versions.size() != 1) throw new IOException();
+                    byte[] source = read(dir.resolve("editions/v001/main.tex"), 4 << 20);
+                    String text = StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(source)).toString();
+                    String history = LegacyCopy.verify(dir.resolve("research/legacy"), m.title, text, null);
+                    if (!Notebook.legacyId(history).equals(m.id)) throw new IOException();
                 }
                 if (linkedCards.containsKey(m.id)) add(file, Issue.UNLINKED);
                 return;
