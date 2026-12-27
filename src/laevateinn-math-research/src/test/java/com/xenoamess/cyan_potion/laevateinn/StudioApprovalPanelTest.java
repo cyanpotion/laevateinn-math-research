@@ -1,15 +1,100 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.Rectangle;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioApprovalPanelTest {
+    @Test void pendingApprovalOwnsInputAndCanBeDismissedBeforePublication(@TempDir Path home) throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.nativeEditor();
+            var approved = new ArrayList<String>();
+            String first = "Private example paragraph\n".repeat(4_000);
+            room.accountUpdate(() -> room.approval.review("翻译全文", "测试账号", first, false, approved::add));
+            room.tick();
+            var state = room.state();
+            assertEquals(1, state.path("controls").size());
+            assertEquals("approval_cancel", state.at("/controls/0/id").asText());
+            assertTrue(state.at("/controls/0/nativeOnly").asBoolean());
+            assertFalse(state.toString().contains("Private example"));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press",
+                    JSON.createObjectNode().put("id", "approval_cancel")));
+            for (String name : List.of("RIGHT", "ENTER")) {
+                assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", name)).path("ok").asBoolean());
+            }
+            room.approval.press(room, "approval_confirm");
+            assertTrue(approved.isEmpty());
+            assertTrue(room.approval.showing());
+            assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE")).path("ok").asBoolean());
+            assertFalse(room.approval.showing());
+            assertEquals("ROOM", room.state().path("screen").asText());
+
+            String second = "Second request\r\n".repeat(4_000);
+            room.accountUpdate(() -> room.approval.review("核对材料", "测试账号", second, false, approved::add));
+            room.tick();
+            room.render();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (room.state().path("controls").size() == 1 && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+                room.tick();
+            }
+            var confirm = room.state().path("controls").valueStream()
+                    .filter(c -> c.path("id").asText().equals("approval_confirm")).findFirst().orElseThrow();
+            assertTrue(approved.isEmpty());
+            assertTrue(room.input("ui_click", JSON.createObjectNode().put("x", confirm.path("x").asInt())
+                    .put("y", confirm.path("y").asInt())).path("ok").asBoolean());
+            assertEquals(List.of(second), approved);
+        }
+    }
+
+    @Test void longPreviewPublishesCompletePagesOnlyOnTheGameThread() throws Exception {
+        var c = new StudioCanvas();
+        var queue = new LinkedBlockingQueue<Runnable>();
+        var extra = "完整标题的第三行";
+        var last = "原文末尾 𝛼 ∈ ℝ";
+        // One overflow row, then 14,000 body rows. Keep the empty paragraphs and trailing CRLF.
+        String payload = "原文\r\n\r\n".repeat(6_999) + "末段\u2028" + last + "\r\n";
+        var panel = new StudioApprovalPanel("翻译全文", "核对材料\n本机账号\n" + extra, payload, false);
+        c.g = c.frame.createGraphics();
+        try {
+            c.area("reading_all", 0, 0, 1440, 900, true);
+            panel.paint(c, queue::add);
+            assertEquals(List.of("approval_cancel"), c.controls.stream().map(StudioCanvas.Control::id).toList());
+            assertFalse(panel.presented());
+            panel.turn(1);
+            var finish = queue.poll(20, TimeUnit.SECONDS);
+            assertNotNull(finish);
+            panel.paint(c, queue::add);
+            assertNull(c.find("approval_confirm"));
+            finish.run();
+            assertFalse(panel.presented());
+        } finally {
+            c.g.dispose();
+        }
+        assertNull(paint(c, panel).get("approval_back"));
+        assertTrue(panel.presented());
+        panel.turn(999);
+        assertNotNull(paint(c, panel).get("approval_next"));
+        panel.turn(1);
+        assertNull(paint(c, panel).get("approval_next"));
+        var finalPage = pixels(c, 264, 368);
+        paint(c, new StudioApprovalPanel("翻译全文", "核对材料\n本机账号", last, false));
+        assertArrayEquals(finalPage, pixels(c, 264, 368));
+        assertTrue(queue.isEmpty());
+    }
+
     @Test void repeatingTheOpeningOrApprovalClickCannotGrantPermission() throws IOException {
         var c = new StudioCanvas();
         c.area("underlying_desk", 0, 0, 1440, 900, false);

@@ -111,7 +111,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     Consumer<Consumer<Path>> pdfChooser = com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker::choose;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
-    final StudioApproval approval = new StudioApproval();
+    final StudioApproval approval = new StudioApproval(this::accountUpdate);
     Prompt editor;
     @FunctionalInterface interface FileManager { void open(Path directory) throws IOException; }
     FileManager fileManager = path -> Desktop.getDesktop().open(path.toFile());

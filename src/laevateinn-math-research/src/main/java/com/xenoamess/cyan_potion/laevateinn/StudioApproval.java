@@ -4,9 +4,14 @@ import java.util.function.Consumer;
 
 /** Desktop-only confirmation of a fixed payload. The callback may itself open a new approval. */
 final class StudioApproval implements ResearchSession.Prompt {
+    private final Consumer<Runnable> onGameThread;
     private ResearchSession.Prompt input;
     private StudioApprovalPanel panel;
     private Runnable submit;
+
+    StudioApproval(Consumer<Runnable> onGameThread) {
+        this.onGameThread = onGameThread;
+    }
 
     void bind(ResearchSession.Prompt editor) { input = editor; }
 
@@ -22,9 +27,10 @@ final class StudioApproval implements ResearchSession.Prompt {
 
     boolean showing() { return panel != null; }
 
-    void paint(StudioCanvas c) { panel.paint(c); }
+    void paint(StudioCanvas c) { panel.paint(c, onGameThread); }
 
     void clear() {
+        if (panel != null) panel.cancel();
         panel = null;
         submit = null;
     }
@@ -39,6 +45,7 @@ final class StudioApproval implements ResearchSession.Prompt {
                 room.message = "已取消本次授权，未发送。";
             }
             case "approval_confirm" -> {
+                if (!panel.presented()) return;
                 Runnable confirmed = submit;
                 clear();
                 confirmed.run();
