@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ResearchDeadlineTest {
     private static final Message MESSAGE = new Message("synthetic role", "synthetic input");
+    private static final Duration LIMIT = Duration.ofMillis(400);
     @TempDir Path home;
 
     private enum Block { TOKEN, PROCESS, THREAD, FINAL_GRANT, TURN, WAIT, PREVIEW }
@@ -41,19 +42,20 @@ class ResearchDeadlineTest {
         var preview = new StringBuilder();
         try (var agent = bind(session)) {
             var failure = assertThrows(RoundFailure.class,
-                    () -> agent.executeMeteredRound(MESSAGE, Duration.ofMillis(400), preview::append));
+                    () -> agent.executeMeteredRound(MESSAGE, LIMIT, preview::append));
             var expected = switch (block) {
                 case TOKEN, PROCESS, THREAD, FINAL_GRANT -> Delivery.REJECTED;
                 case TURN, WAIT -> Delivery.UNKNOWN;
                 case PREVIEW -> Delivery.ACCEPTED;
             };
+            assertEquals(List.of(Block.values()).subList(0, block.ordinal() + 1), session.calls);
             assertEquals(expected, failure.delivery());
             assertFalse(failure.usageLimited());
             assertTrue(session.interrupted, "the deadline must wake the stalled operation");
             assertFalse(Thread.currentThread().isInterrupted(), "internal timeout interrupted the caller");
             assertFalse(agent.running());
             assertEquals(block == Block.PREVIEW ? "early" : "", preview.toString());
-            assertEquals(List.of(Block.values()).subList(0, block.ordinal() + 1), session.calls);
+            if (block == Block.WAIT || block == Block.PREVIEW) assertEquals(LIMIT, session.waitLimit);
             assertEquals(block == Block.TOKEN ? 0 : 1, session.closed.get());
             assertEquals(1, session.released.get());
             assertThrows(IOException.class, () -> agent.steer("late"));
@@ -89,19 +91,46 @@ class ResearchDeadlineTest {
     }
 
     private ResearchAgent bind(SyntheticSession session) {
-        return new ResearchAgent(home, UUID.randomUUID(), new RuleLoader(home), "test", "high",
-                () -> {
-                    session.started = System.nanoTime();
-                    session.touch(Block.TOKEN);
-                    return directory -> {
-                        session.touch(Block.PROCESS);
-                        return session;
-                    };
-                }, unused -> session.released.incrementAndGet());
+        ResearchSession.Provider provider = () -> {
+            session.started = System.nanoTime();
+            session.touch(Block.TOKEN);
+            return directory -> {
+                session.touch(Block.PROCESS);
+                return session;
+            };
+        };
+        if (session.block == null) {
+            return new ResearchAgent(home, UUID.randomUUID(), new RuleLoader(home), "test", "high",
+                    provider, unused -> session.released.incrementAndGet());
+        }
+        return new ResearchAgent(home, UUID.randomUUID(), new RuleLoader(home), "test", "high", unused -> {
+            session.released.incrementAndGet();
+            session.clock.wake.countDown(); // Let the watchdog finish if startup itself failed.
+        }, network -> provider, null, session.clock);
+    }
+
+    // Keep the real watchdog and cancellation path. Advance the budget at the chosen
+    // operation so that concurrent filesystem load cannot expire a different phase.
+    private static final class ManualClock implements ResearchAgent.RoundClock {
+        private final CountDownLatch wake = new CountDownLatch(1);
+        private volatile long nanos;
+
+        @Override public long nanoTime() { return nanos; }
+
+        @Override public boolean completedWithin(CountDownLatch finished, long remaining) throws InterruptedException {
+            wake.await();
+            return nanos < remaining;
+        }
+
+        void expire() {
+            nanos = LIMIT.toNanos();
+            wake.countDown();
+        }
     }
 
     private static final class SyntheticSession implements ResearchSession {
         final Block block;
+        final ManualClock clock = new ManualClock();
         final List<Block> calls = new ArrayList<>();
         final AtomicInteger closed = new AtomicInteger();
         final AtomicInteger released = new AtomicInteger();
@@ -116,6 +145,7 @@ class ResearchDeadlineTest {
         void touch(Block step) {
             calls.add(step);
             if (step == block) {
+                clock.expire();
                 try {
                     new CountDownLatch(1).await(5, TimeUnit.SECONDS);
                     fail("deadline did not wake " + step);

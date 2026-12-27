@@ -60,14 +60,26 @@ public final class ResearchAgent implements AutoCloseable {
         public boolean usageLimited() { return usageLimited; }
     }
 
+    /** Monotonic reads and watchdog waits share one time source. */
+    @FunctionalInterface
+    interface RoundClock {
+        long nanoTime();
+
+        default boolean completedWithin(CountDownLatch finished, long nanos) throws InterruptedException {
+            return finished.await(nanos, TimeUnit.NANOSECONDS);
+        }
+    }
+
     // Per invocation, so an attempted second submission cannot overwrite an active turn's evidence.
     private static final class RoundState {
-        final long started = System.nanoTime();
+        final long started;
         final CountDownLatch finished = new CountDownLatch(1);
         Thread watchdog;
         volatile boolean interruptedByDeadline;
         Delivery delivery = Delivery.REJECTED;
         boolean usageLimited;
+
+        RoundState(long started) { this.started = started; }
 
         // Join even on cancellation. A late timer must never interrupt the caller's next job.
         void stopWatchdog() {
@@ -113,6 +125,7 @@ public final class ResearchAgent implements AutoCloseable {
     private CodexNetwork network = CodexNetwork.SYSTEM;
     private Consumer<UsageWindows> windowObserver;
     private final Consumer<ResearchAgent> release;
+    private final RoundClock clock;
     private final Object controls = new Object();
     private volatile Stage stage = Stage.NEW;
     private volatile boolean cancelRequested;
@@ -155,6 +168,12 @@ public final class ResearchAgent implements AutoCloseable {
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
                   Consumer<ResearchAgent> release, Function<CodexNetwork, ResearchSession.Provider> provider,
                   ChatGptAccounts accounts) {
+        this(stateRoot, requestId, rules, model, effort, release, provider, accounts, System::nanoTime);
+    }
+
+    ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
+                  Consumer<ResearchAgent> release, Function<CodexNetwork, ResearchSession.Provider> provider,
+                  ChatGptAccounts accounts, RoundClock clock) {
         this.stateRoot = stateRoot.toAbsolutePath().normalize();
         this.requestId = Objects.requireNonNull(requestId);
         this.rules = Objects.requireNonNull(rules);
@@ -163,6 +182,7 @@ public final class ResearchAgent implements AutoCloseable {
         this.provider = Objects.requireNonNull(provider);
         this.accounts = accounts;
         this.release = Objects.requireNonNull(release);
+        this.clock = Objects.requireNonNull(clock);
     }
 
     /** Pin this player's route before dispatch. Invalid settings must never revert to a default route. */
@@ -184,7 +204,7 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     private boolean expired() {
-        return System.nanoTime() - deadline >= 0;
+        return clock.nanoTime() - deadline >= 0;
     }
 
     private static IOException timeout() {
@@ -198,7 +218,7 @@ public final class ResearchAgent implements AutoCloseable {
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
         if (step < 1 || step > 7) throw new IllegalArgumentException("请选择第 1 至 7 步。");
-        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState()).text();
+        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState(clock.nanoTime())).text();
     }
 
     /**
@@ -215,7 +235,7 @@ public final class ResearchAgent implements AutoCloseable {
     /** Same one-shot contract as executeRound, including any verified per-turn token counts. */
     public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
-        var round = new RoundState();
+        var round = new RoundState(clock.nanoTime());
         if (message == null || message.instructions() == null || message.instructions().isBlank()
                 || !validInput(message.input(), timeout, delta)) {
             throw round.failure("请核对本轮研究指令、资料、时限和回复接收器。");
@@ -239,8 +259,8 @@ public final class ResearchAgent implements AutoCloseable {
 
     private void watchDeadline(RoundState round) {
         try {
-            long left = deadline - System.nanoTime();
-            if (left > 0 && round.finished.await(left, TimeUnit.NANOSECONDS)) return;
+            long left = deadline - clock.nanoTime();
+            if (left > 0 && clock.completedWithin(round.finished, left)) return;
             shutdown(round);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
@@ -398,8 +418,8 @@ public final class ResearchAgent implements AutoCloseable {
             Duration remaining;
             synchronized (this) {
                 beforeRequest();
-                if (!automatic) deadline = System.nanoTime() + timeout.toNanos();
-                remaining = automatic ? Duration.ofNanos(deadline - System.nanoTime()) : timeout;
+                if (!automatic) deadline = clock.nanoTime() + timeout.toNanos();
+                remaining = automatic ? Duration.ofNanos(deadline - clock.nanoTime()) : timeout;
                 if (!remaining.isPositive()) throw timeout();
                 stage = Stage.RUNNING;
             }
