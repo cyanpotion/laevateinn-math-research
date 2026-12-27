@@ -65,6 +65,8 @@ public final class JournalStage implements Stage {
                 data 仅含 routes 数组，3 至 12 个期刊路线对象。每条路线的字段值均为单行字符串，数字也要加引号。每条必填字段如下。
                 %s
                 级别填冲刺、主投或备选，匹配与开放获取填是或否。理由须结合本稿贡献和近期同类成果，列入一区时注明例外理由。
+                期刊只填正式刊名，路线只填简短路线名（如普通讲解文章），分区只填一区、二区、三区、四区等简短标签。
+                三个标签每项至多 128 字。不要在标签里放网址、费用、备注或出处。费用和来源须分别填入对应字段。
                 可另填别名、ISSN，以 | 分隔。
                 五项 AI 政策分别填允许、要求、禁止或未知。实际使用 AI 研究和写作，禁止替玩家排除该事实。
                 核对期刊及适用的出版商政策原文，在「AI研究来源」和「AI写作来源」分别写明适用范围和限制。
@@ -103,9 +105,11 @@ public final class JournalStage implements Stage {
         if (!coordinator.searched())
             return Evidence.missing(context, "本轮缺少成功检索记录，请重新检索期刊资料。");
         if (coordinator.meaning() == StepReport.Meaning.BLOCKED)
-            return Evidence.awaiting(context, "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。");
+            return JournalDraft.keep(context, coordinator, Evidence.awaiting(context,
+                    "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。"));
         if (coordinator.meaning() != StepReport.Meaning.COMPLETE)
-            return Evidence.missing(context, "本轮选刊答复尚未完成，请继续逐刊核查。");
+            return JournalDraft.keep(context, coordinator,
+                    Evidence.missing(context, "本轮选刊答复尚未完成，请继续逐刊核查。"));
         context.ensureCurrent();
         var store = context.notebook().store();
         var prior = store.readEvidence(context.id(), FILE, MAX_RECORD);
@@ -119,12 +123,13 @@ public final class JournalStage implements Stage {
             // The desk only accepts a manual target if the survey includes that exact route.
             var decision = proposal.plan().decision();
             if (decision.playerChoice().isPresent() && decision.recommendation().isEmpty()) {
-                return Evidence.awaiting(context, "指定的首投路线有冲突，请在「期刊选择」核对政策、费用和名额后再继续。");
+                return JournalDraft.keep(context, coordinator, Evidence.awaiting(context,
+                        "指定的首投路线有冲突，请在「期刊选择」核对政策、费用和名额后再继续。"));
             }
             proposal.plan().selected();
         } catch (IOException | IllegalArgumentException incomplete) {
-            return Evidence.missing(context, incomplete instanceof IOException
-                    ? incomplete.getMessage() : "选刊结果的政策或数字字段不完整。");
+            return JournalDraft.keep(context, coordinator, Evidence.missing(context, incomplete instanceof IOException
+                    ? incomplete.getMessage() : "选刊结果的政策或数字字段不完整。"));
         }
         context.ensureCurrent();
         if (!proposal.plan().decision().rulesDigest().equals(run.pending().rulesVersion()))
@@ -169,7 +174,7 @@ public final class JournalStage implements Stage {
         return new Evidence(context.revision(), receipts, List.of());
     }
 
-    private static List<Map<String, String>> routes(JsonNode data, LocalDate checked) throws IOException {
+    static List<Map<String, String>> routes(JsonNode data, LocalDate checked) throws IOException {
         if (data == null || !data.isObject() || data.size() != 1 || !data.path("routes").isArray()
                 || data.path("routes").size() < 3 || data.path("routes").size() > 12)
             throw new IOException("请按 routes 数组提交三档选刊记录。");
@@ -202,9 +207,13 @@ public final class JournalStage implements Stage {
                     throw new IOException("请重新核查已过期的" + key + "。");
             }
             if (findings.size() == 1) throw new IOException("请按各项分别记录条款和检索判断。");
-            VenueAutomation.publicLabel(fields.get("期刊"));
-            VenueAutomation.publicLabel(fields.get("路线"));
-            VenueAutomation.publicLabel(fields.get("分区"));
+            for (String key : List.of("期刊", "路线", "分区")) {
+                try {
+                    VenueAutomation.publicLabel(fields.get(key));
+                } catch (IOException invalid) {
+                    throw new IOException("第 " + (result.size() + 1) + " 条的" + key + "标签需先在本机核对。");
+                }
+            }
             tiers.add(fields.get("级别"));
             result.add(fields);
         }

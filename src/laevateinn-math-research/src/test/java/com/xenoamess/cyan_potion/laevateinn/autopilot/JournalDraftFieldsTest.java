@@ -1,0 +1,130 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class JournalDraftFieldsTest {
+    private static final String FINDING = " | 费用表第 2 条，未查明减免 | 2024-02-29 | 2024-03-01";
+
+    private static ObjectNode last(ObjectNode data) {
+        return (ObjectNode) data.path("routes").get(2);
+    }
+
+    private static void rejected(ObjectNode data) {
+        var failure = assertThrows(IOException.class, () -> JournalDraftFields.clean(data));
+        assertNull(failure.getCause());
+        assertFalse(failure.getMessage().contains("sensitive"));
+    }
+
+    @Test void onlyPublicPagesAndTheOriginalFindingsSurviveRepeatedCleaning() throws Exception {
+        var data = JournalStageTest.sample();
+        last(data).put("别名", "Example | Alternate").put("ISSN", "1234-5679 | 2434561x")
+                .put("AI写作", "禁止").put("冷却适用", "未知").put("冷却天数", "未知")
+                .put("本稿录用区间", "无法估计").put("费用", "未知").put("名额", "未知");
+        for (var field : JournalStage.SOURCES) {
+            String source = last(data).path(field).textValue();
+            last(data).put(field, source.replace("/evidence", "/evidence?q=sensitive#section"));
+        }
+        last(data).put("费用来源", "HTTPS://EXAMPLE.ORG:443/fees?ref=sensitive#anchor" + FINDING);
+        var original = data.deepCopy();
+        var cleaned = JournalDraftFields.clean(data);
+        assertEquals(original, data);
+        assertEquals(cleaned, JournalDraftFields.clean(cleaned));
+        assertFalse(cleaned.toString().contains("sensitive"));
+        assertFalse(cleaned.toString().contains("#"));
+        assertEquals("https://example.org/fees" + FINDING, last(cleaned).path("费用来源").textValue());
+        assertEquals("禁止", last(cleaned).path("AI写作").textValue());
+        assertEquals("未知", last(cleaned).path("名额").textValue());
+        assertEquals("无法估计", last(cleaned).path("本稿录用区间").textValue());
+        assertEquals(data.path("routes").get(0), cleaned.path("routes").get(0));
+    }
+
+    @Test void theSameTemplateAndThreeTiersAreRequiredWithoutAdditionalFields() {
+        rejected(null);
+        rejected(JournalStageTest.sample().put("receipts", "sensitive"));
+        var missing = JournalStageTest.sample();
+        last(missing).remove("费用来源");
+        rejected(missing);
+        var wrongTier = JournalStageTest.sample();
+        last(wrongTier).put("级别", "冲刺");
+        rejected(wrongTier);
+        var extra = JournalStageTest.sample();
+        last(extra).put("起算日期", "2024-02-01");
+        rejected(extra);
+        var number = JournalStageTest.sample();
+        last(number).put("费用", 0);
+        rejected(number);
+    }
+
+    @Test void publishedSeriesTitleAndRouteSeparatorSurviveWithoutRelaxingSourcePrivacy() throws Exception {
+        var data = JournalStageTest.sample();
+        last(data).put("期刊", "Series B: Statistical Methodology").put("路线", "S2O / 常规");
+        assertEquals(data, JournalDraftFields.clean(data));
+        last(data).put("路线", "profile/sensitive");
+        rejected(data);
+    }
+
+    @Test void hiddenCharactersCannotDisappearDuringTrimmingOrNormalization() {
+        for (var field : List.of("期刊", "路线", "理由", "别名", "费用来源", "AI署名")) {
+            for (var hidden : List.of("\r", "\n", "\t", "\u0000", "\u2028", "\u202e", "\u200b", "\uFEFF", "\uD800")) {
+                var data = JournalStageTest.sample();
+                last(data).put(field, last(data).path(field).asText("Example") + hidden);
+                rejected(data);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"C:\\sensitive\\draft", "/home/sensitive/notes", "../sensitive", "file:///tmp/sensitive",
+            "邮箱：sensitive", "sensitive＠example.org", "ＯＲＣＩＤ：sensitive", "作者：sensitive",
+            "Authorization: sensitive", "Bearer sensitive", "api_key=sensitive", "sk-sensitive012345",
+            "github_pat_sensitive", "https://example.org/more?x=sensitive", "https://127.0.0.1/sensitive",
+            "profile/sensitive", ".codex/sensitive", "\u00A0"})
+    void sensitiveTextIsRejectedInLabelsNotesAndSourceFindings(String text) {
+        for (var field : List.of("别名", "理由", "分区体系", "不确定性", "AI研究来源")) {
+            var data = JournalStageTest.sample();
+            last(data).put(field, field.endsWith("来源") ? "https://example.org/page" + FINDING.replace(
+                    "费用表第 2 条，未查明减免", text) : text);
+            rejected(data);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"http://localhost/sensitive", "https://127.0.0.1", "http://[::1]/", "http://10.0.0.1",
+            "https://host.local/sensitive", "file:///tmp/sensitive", "https://sensitive@example.org",
+            "https://example.org/fees?token=sensitive", "https://example.org/fees#api_key=sensitive",
+            "https://example.org/%E2%80%AEhidden", "https://example.org/%2E%2E/sensitive",
+            "https://example.org/%6Frcid/sensitive", "https://example.org/fees%40sensitive",
+            "https://example.org/fees?ref=sensitive%40example.org", "https://example.org/#sensitive%0Ahidden"})
+    void aNonPublicCitationDisqualifiesTheRecord(String url) {
+        var data = JournalStageTest.sample();
+        last(data).put("费用来源", url + FINDING);
+        rejected(data);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"匹配,通过", "开放获取,未知", "AI披露,已核准", "冷却适用,未查", "冷却天数,-1", "名额,1e9",
+            "费用,-1", "费用,NaN", "币种,USDT", "本稿录用区间,99-101", "本稿录用区间,30-20", "ISSN,1234",
+            "别名,Example||Other"})
+    void malformedFieldsAreNeverCoercedToPlausibleDecisions(String field, String value) {
+        var data = JournalStageTest.sample();
+        last(data).put(field, value);
+        rejected(data);
+    }
+
+    @Test void sourceDatesMustBeRealAndOrdered() {
+        for (var day : List.of("2024-02-30", "2024-03-02", "sensitive", "2024-2-29")) {
+            var data = JournalStageTest.sample();
+            last(data).put("费用来源", "https://example.org/page" + FINDING.replace("2024-02-29", day));
+            rejected(data);
+        }
+    }
+}

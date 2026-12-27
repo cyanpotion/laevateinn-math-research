@@ -36,7 +36,7 @@ final class StudioCanvas {
     boolean hovered(String id) { return id.equals(hover); }
 
     private String hover = "";
-    private StudioOpeningPages openingPages;
+    private StudioOpeningPages draftPages;
     private final Font serif = family("SimSun", "Noto Serif CJK SC", "Serif");
     private final Font sans = family("Microsoft YaHei", "Noto Sans CJK SC", "Dialog");
 
@@ -171,9 +171,8 @@ final class StudioCanvas {
     }
 
     void paint(ResearchSession s, LocalDateTime now) {
-        if (openingPages != null && (s.screen != ResearchSession.Screen.REPORT
-                || !StudioOpeningDraft.TITLE.equals(s.reportTitle) || !openingPages.matches(s.report)))
-            openingPages = null;
+        if (draftPages != null && (!s.privateDraftReport() || !draftPages.matches(s.report)))
+            draftPages = null;
         g = frame.createGraphics();
         try {
             hover = s.hovered;
@@ -356,13 +355,13 @@ final class StudioCanvas {
         int fontSize = report ? 19 : 20;
         int page, pages;
         List<String> rows;
-        if (report && StudioOpeningDraft.TITLE.equals(s.reportTitle)) {
+        if (report && s.privateDraftReport()) {
             // The report font and logical width are fixed for the lifetime of this canvas.
             var fm = metrics(fontSize);
-            if (openingPages == null) openingPages = new StudioOpeningPages(content, 752 - 6, fm);
-            pages = openingPages.count();
+            if (draftPages == null) draftPages = new StudioOpeningPages(content, 752 - 6, fm);
+            pages = draftPages.count();
             page = Math.clamp(s.reportPage, 0, pages - 1);
-            rows = openingPages.rows(content, page, fm);
+            rows = draftPages.rows(content, page, fm);
         } else {
             var all = wrap(content, report ? 752 : 727, fontSize, 20000);
             pages = Math.ceilDiv(all.size(), StudioOpeningPages.ROWS);

@@ -1,0 +1,224 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+public class JournalDraftTest {
+    private static final Path HOME = Path.of(".");
+    private static final String PAGE = "https://synthetic.invalid/evidence";
+    private static final String UNRELATED = "https://synthetic.invalid/unrelated-history";
+    private final JournalStage stage = new JournalStage();
+    @TempDir Path profile;
+    private Notebook book;
+    private String id, revision, rules;
+
+    public static ObjectNode sample() {
+        return JournalStageTest.sample();
+    }
+
+    @BeforeEach void setup() throws IOException {
+        book = new Notebook(HOME, profile, profile.resolve("collection"));
+        var card = book.topics().add("Finite trees", "Is a path unique?");
+        id = book.start(card.id(), "stable", 1).id();
+        book.saveDraft(id, "Trees", "A tree has a unique path between any two vertices.");
+        revision = Stage.revisionOf(book, id);
+        rules = book.rules().snapshot(2, RuleLoader.Role.COORDINATOR).digest();
+        book.saveRun(id, ResearchRun.start(id, 2, 1).instruct("survey", "核查选刊政策"));
+    }
+
+    private Stage.Context reserve() throws IOException {
+        var ready = book.run(id).orElseThrow();
+        var pending = book.saveRun(id, ready.dispatch(revision, rules));
+        return new Stage.Context(book, HOME, profile, pending, 1, 70, revision);
+    }
+
+    private static String path(Stage.Context pending) {
+        return "research/journal/attempt-" + pending.run().history().size() + "-draft.json";
+    }
+
+    private static Stage.Answer answer(ObjectNode data, Meaning meaning, boolean searched) {
+        var now = Instant.now();
+        return new Stage.Answer(data, "survey", searched, now, now, false, meaning, List.of(PAGE, UNRELATED));
+    }
+
+    private ResearchRun settle(Stage.Context context, ObjectNode data, Meaning meaning) throws Exception {
+        var evidence = stage.apply(context, answer(data, meaning, true), null);
+        assertTrue(evidence.receipts().isEmpty());
+        assertEquals(meaning == Meaning.BLOCKED, evidence.requiresPlayer());
+        var pending = context.run();
+        var report = new StepReport(revision, "选刊仍需核查。", meaning, "仍需核查", evidence.gaps(),
+                evidence.receipts(), evidence.gaps().size());
+        var saved = book.saveRun(id, pending.finish(pending.pending().id(), report));
+        assertEquals(ResearchRun.Status.LIMIT, saved.status());
+        assertEquals(pending.history().size(), JournalDraft.latestIndex(saved));
+        return saved;
+    }
+
+    private void assertNoPlan() throws IOException {
+        var desk = new VenueAutomation(book, id, 1, HOME, profile);
+        assertTrue(desk.registered().isEmpty());
+        assertFalse(desk.hasRecord());
+        assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+        assertTrue(book.store().readEvidence(id, JournalSearchReport.FILE).isEmpty());
+    }
+
+    private void assertUnreadable(ResearchRun saved, int index) {
+        try {
+            assertTrue(JournalDraft.read(book, saved, index).isEmpty());
+        } catch (IOException invalid) {
+            // A failed integrity check may also explicitly report an unreadable archive.
+        }
+    }
+
+    @Test void incompleteAndBlockedSurveysReopenByAttemptWithoutReservingAFirstChoice() throws Exception {
+        var first = reserve();
+        var retry = settle(first, sample(), Meaning.INCOMPLETE);
+        int earlier = JournalDraft.latestIndex(retry);
+        assertEquals(ResearchRun.Action.RETRY, retry.history().get(earlier).action());
+        assertNoPlan();
+        book.saveRun(id, retry.extend());
+        var second = reserve();
+        var data = sample();
+        var alternative = (ObjectNode) data.at("/routes/0");
+        alternative.put("期刊", "Alternative Review");
+        alternative.put("费用来源", alternative.path("费用来源").asText().replace(PAGE, "https://synthetic.invalid/fees"));
+        var blocked = settle(second, data, Meaning.BLOCKED);
+        int later = JournalDraft.latestIndex(blocked);
+        assertEquals(ResearchRun.Action.BLOCK, blocked.history().get(later).action());
+        book = new Notebook(HOME, profile, profile.resolve("collection"));
+        var reopened = book.run(id).orElseThrow();
+        assertEquals(blocked, reopened);
+        assertEquals(later, JournalDraft.latestIndex(reopened));
+        String original = JournalDraft.read(book, reopened, earlier).orElseThrow().report();
+        String latest = JournalDraft.read(book, reopened, later).orElseThrow().report();
+        assertTrue(original.lines().count() > 1);
+        for (var journal : List.of("Example 1", "Example 2", "Example 3")) assertTrue(original.contains(journal));
+        assertFalse(original.contains("Alternative Review"));
+        assertTrue(latest.contains("Alternative Review"));
+        assertTrue(latest.contains("费用来源 · 未列出\nhttps://synthetic.invalid/fees"));
+        assertTrue(latest.contains("分区来源 · 已列出\n" + PAGE));
+        assertFalse(latest.contains(UNRELATED));
+        assertUnreadable(retry, earlier);
+        assertNoPlan();
+
+        // An independently valid, committed survey from a different dispatch is still a substitution.
+        var replacement = book.store().readCommittedEvidence(id, path(second), 1 << 20).orElseThrow();
+        assertFalse(new String(replacement, UTF_8).contains(UNRELATED));
+        book.store().saveEvidence(id, path(first), replacement);
+        assertUnreadable(reopened, earlier);
+        assertEquals(latest, JournalDraft.read(book, reopened, later).orElseThrow().report());
+    }
+
+    @Test void contradictoryCompleteReplyRetainsOnlyTheDraftThroughThePilot() throws Exception {
+        var ready = book.run(id).orElseThrow();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertTrue(search);
+                assertFalse(independent);
+                assertEquals(2, step);
+                return """
+                        {"status":"COMPLETE","summary":"选刊完成，但尚未核实收费政策。",
+                         "quote":"选刊完成","gaps":[],"data":%s}
+                        """.formatted(sample());
+            }
+        };
+        try (var pilot = new ResearchPilot(book, HOME, profile, 1, Map.of(2, stage), ignored -> {})) {
+            var result = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(60, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.LIMIT, result.status());
+            var event = result.history().getLast();
+            assertEquals(ResearchRun.Action.RETRY, event.action());
+            assertEquals(Meaning.COMPLETE, event.report().meaning());
+            assertTrue(event.report().receipts().isEmpty());
+            int index = JournalDraft.latestIndex(result);
+            assertEquals(result.history().size() - 1, index);
+            var draft = JournalDraft.read(book, result, index).orElseThrow();
+            assertTrue(draft.report().contains("Example 1"));
+            assertTrue(draft.report().contains("分区来源 · 未列出"));
+            assertFalse(draft.toString().contains("Example 1"));
+        }
+        assertNoPlan();
+    }
+
+    @Test void missingSearchAndMalformedRoutesCannotCreateDrafts() throws Exception {
+        var context = reserve();
+        var invalid = sample();
+        ((ObjectNode) invalid.at("/routes/0")).remove("名额来源");
+        for (var rejected : List.of(answer(sample(), Meaning.BLOCKED, false),
+                answer(invalid, Meaning.INCOMPLETE, true))) {
+            var evidence = stage.apply(context, rejected, null);
+            assertTrue(evidence.receipts().isEmpty());
+            assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
+        }
+        assertNoPlan();
+    }
+
+    @Test void anUncommittedEditInvalidatesEvenAnOtherwiseReadableDraft() throws Exception {
+        var context = reserve();
+        var saved = settle(context, sample(), Meaning.INCOMPLETE);
+        int index = JournalDraft.latestIndex(saved);
+        assertTrue(JournalDraft.read(book, saved, index).isPresent());
+        var file = book.store().open(id).directory().resolve(path(context));
+        Files.writeString(file, Files.readString(file) + "\n");
+        assertUnreadable(saved, index);
+    }
+
+    @Test void oldReportWithoutALocalMarkerCannotAdoptAnExistingDraft() throws Exception {
+        var context = reserve();
+        var evidence = stage.apply(context, answer(sample(), Meaning.INCOMPLETE, true), null);
+        assertTrue(book.store().readCommittedEvidence(id, path(context), 1 << 20).isPresent());
+        var pending = context.run();
+        assertEquals(-1, JournalDraft.latestIndex(pending));
+        // A model can echo a marker string. Legacy reports have no trusted local gap suffix.
+        var old = new StepReport(revision, "仍需核查。", Meaning.INCOMPLETE, "仍需核查", evidence.gaps(), List.of());
+        var saved = book.saveRun(id, pending.finish(pending.pending().id(), old));
+        assertEquals(-1, JournalDraft.latestIndex(saved));
+        assertUnreadable(saved, pending.history().size());
+    }
+
+    @Test void aBlockedDraftLeavesAnAcceptedSurveyAndItsSlotUntouched() throws Exception {
+        var context = reserve();
+        var accepted = stage.apply(context, answer(sample(), Meaning.COMPLETE, true), null);
+        assertTrue(accepted.gaps().isEmpty());
+        assertTrue(book.store().readEvidence(id, path(context)).isEmpty());
+        var before = new VenueAutomation(book, id, 1, HOME, profile);
+        var slot = before.registered().orElseThrow();
+        var generation = before.generation();
+        var choice = book.store().readEvidence(id, JournalStage.FILE).orElseThrow();
+        var sources = book.store().readEvidence(id, JournalSearchReport.FILE).orElseThrow();
+        var pending = context.run();
+        var stopped = book.saveRun(id, pending.finish(pending.pending().id(), StepReport.unverified(revision, "待复查")));
+        book.saveRun(id, stopped.extend());
+        var data = sample();
+        ((ObjectNode) data.at("/routes/0")).put("期刊", "Alternative Review");
+        var saved = settle(reserve(), data, Meaning.BLOCKED);
+        var draft = JournalDraft.read(book, saved, JournalDraft.latestIndex(saved)).orElseThrow();
+        assertTrue(draft.report().contains("Alternative Review"));
+        var after = new VenueAutomation(book, id, 1, HOME, profile);
+        assertEquals(slot, after.registered().orElseThrow());
+        assertEquals(generation, after.generation());
+        assertArrayEquals(choice, book.store().readEvidence(id, JournalStage.FILE).orElseThrow());
+        assertArrayEquals(sources, book.store().readEvidence(id, JournalSearchReport.FILE).orElseThrow());
+    }
+}

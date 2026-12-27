@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalDraft;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
@@ -202,6 +203,8 @@ final class StudioReview {
     private static final String REVISED = "新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
             + "再在「处理研究」选择「";
     private static final Pattern MISSING_SOURCE = Pattern.compile("([RC][1-9][0-9]{0,3}) 缺原文");
+    private static final Pattern JOURNAL_LABEL = Pattern.compile(
+            "第 (?:[1-9]|1[0-2]) 条的(?:期刊|路线|分区)标签需先在本机核对。");
 
     static List<String> guidance(ResearchRun run) {
         if (run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT) return List.of();
@@ -252,17 +255,27 @@ final class StudioReview {
         return List.of();
     }
 
-    private static String advice(ResearchRun.Event event, String gap) {
-        int step = event.step();
-        if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
-        if (step == 1) return OpeningStage.failureAdvice(gap);
-        if (step == 2 && event.action() == ResearchRun.Action.BLOCK
-                && event.report().meaning() == StepReport.Meaning.BLOCKED && event.report().receipts().isEmpty()
-                && gap.equals("博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。")) {
+    private static String journalAdvice(ResearchRun.Event event, String localGap) {
+        if (!event.report().receipts().isEmpty()) return "";
+        String reason = JournalDraft.reason(event, localGap);
+        if (event.action() == ResearchRun.Action.BLOCK && event.report().meaning() == StepReport.Meaning.BLOCKED
+                && reason.equals("博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。")) {
             return "选刊受阻，本轮未登记首投。请逐刊查阅现行作者指南和收费页，确认本稿必付费用上限。"
                     + "对照 AI 政策核实研究和写作中的实际用途，并查明分区体系、年份和原始出处。"
                     + "若原站无法访问，可另查资料公开的其他期刊。不得编造依据，关键证据未核实前不能通过选刊。";
         }
+        if (reason.equals("期刊或路线标签需先在本机核对。") || JOURNAL_LABEL.matcher(reason).matches()) {
+            return reason + "期刊只填正式刊名，路线只填简短路线名，分区只填简短分区标签。"
+                    + "网址和依据请另填对应的来源字段。";
+        }
+        return "";
+    }
+
+    private static String advice(ResearchRun.Event event, String gap) {
+        int step = event.step();
+        if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
+        if (step == 1) return OpeningStage.failureAdvice(gap);
+        if (step == 2) return journalAdvice(event, gap);
         if (step < 4 || step > 6) return "";
         String nativeHint = ProofStage.nativeFailureAdvice(gap);
         if (!nativeHint.isEmpty()) return nativeHint;

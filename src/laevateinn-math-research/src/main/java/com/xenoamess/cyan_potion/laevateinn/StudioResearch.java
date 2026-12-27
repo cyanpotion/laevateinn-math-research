@@ -73,13 +73,18 @@ final class StudioResearch {
             c.lines("第 " + s.run.step() + " 步  ·  " + status,
                     83, 293, 318, 18, 1, INK);
             c.lines(attempts(s.run), 405, 293, 430, 16, 1, GOLD);
-            boolean draft = s.kind != Notebook.Kind.IMPORTED && s.paper.id().equals(s.run.id())
-                    && StudioOpeningDraft.available(s.run);
-            int width = draft ? 174 : 228;
+            boolean samePaper = !imported && s.paper.id().equals(s.run.id());
+            boolean draft = samePaper && StudioOpeningDraft.available(s.run);
+            boolean journal = samePaper && StudioJournalDraft.available(s.run);
+            int count = 3 + (draft ? 1 : 0) + (journal ? 1 : 0);
+            int width = count == 5 ? 138 : count == 4 ? 174 : 228;
+            int stride = (750 - width) / (count - 1);
+            int last = 832 - width;
             c.button("timeline", "研究历程", 82, 311, width, 48, false, false);
-            if (draft) c.button("opening_draft", "阶段稿 · 只读", 274, 311, width, 48, false, true);
-            c.button("step_rules", "本步规范", draft ? 466 : 343, 311, width, 48, false, false);
-            c.button("proof_status", "形式化准备", 832 - width, 311, width, 48, false, false);
+            if (draft) c.button("opening_draft", "阶段稿 · 只读", 82 + stride, 311, width, 48, false, true);
+            if (journal) c.button("journal_draft", "选刊草案", last - 2 * stride, 311, width, 48, false, true);
+            c.button("step_rules", "本步规范", last - stride, 311, width, 48, false, false);
+            c.button("proof_status", "形式化准备", last, 311, width, 48, false, false);
         } else {
             c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入的论文没有本机研究任务。" : "暂无本篇的研究进度。",
                     83, 305, 19, MUTED);
