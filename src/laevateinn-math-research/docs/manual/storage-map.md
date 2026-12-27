@@ -70,6 +70,7 @@
 | 档案内的相对路径 | 遗漏后的影响 |
 | --- | --- |
 | `topics/pool.json` 和整个 `topics/`、`topic-weights.txt` | 丢失卡片、抽取批次或偏好。仅切换集合时原卡仍会绑定原论文，在新集合找不到对应原稿时需切回 |
+| `studio/card-skin.txt` | [卡牌外观](../thought-pool.md#更换卡牌外观)按玩家档案保存。复制或迁移整个论文集合也不会带走这项设置。新档案缺少该文件时使用「晨昏学院」 |
 | `career/shelf.json`、`studio/room.txt`、`calendar.txt`、`last-reading.tsv`、`goals/`、`lean.txt` | 成果、研究室设置、提醒、阅读位置、个人目标或新论文工具偏好可能缺失 |
 | `identity/book.json`、`accounts/`、`send-accounts.json` | 身份卡、账号注册顺序或发送确认记录可能缺失。身份信息未加密。恢复后仍需重新登录 |
 | `dispatch/`、`discussions/`、`probes/` | 发送状态、讨论记录和诊断资料可能缺失。曾经送达状态不明的讨论要先核对，避免重复发送 |
