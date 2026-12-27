@@ -387,7 +387,8 @@ public final class ConjectureBook {
             ClaimAt(Source source) { this(source.paperId, source.edition, source.claimId); }
         }
 
-        private final Map<ClaimAt, Source> linked = new HashMap<>();
+        // A single claim can be linked at several locations, such as its statement and proof.
+        private final Map<ClaimAt, Set<Source>> linked = new HashMap<>();
         private final Set<ClaimAt> proved = new LinkedHashSet<>();
         private final Map<ClaimAt, List<Source>> users = new HashMap<>();
         private final Set<String> loaded = new LinkedHashSet<>();
@@ -422,17 +423,17 @@ public final class ConjectureBook {
                         users.computeIfAbsent(origin, ignored -> new ArrayList<>()).addAll(targets));
                 loaded.add(source.paperId);
             }
-            linked.put(key, source);
+            linked.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(source);
         }
 
         void mark(Set<Source> affected) {
             var pending = new ArrayDeque<>(linked.keySet());
             var visited = new LinkedHashSet<>(linked.keySet());
-            for (var key : linked.keySet()) if (proved.contains(key)) affected.add(linked.get(key));
+            for (var key : linked.keySet()) if (proved.contains(key)) affected.addAll(linked.get(key));
             while (!pending.isEmpty()) {
                 for (var user : users.getOrDefault(pending.remove(), List.of())) {
                     var key = new ClaimAt(user);
-                    affected.add(linked.getOrDefault(key, user));
+                    affected.addAll(linked.getOrDefault(key, Set.of(user)));
                     if (visited.add(key)) pending.add(key);
                 }
             }

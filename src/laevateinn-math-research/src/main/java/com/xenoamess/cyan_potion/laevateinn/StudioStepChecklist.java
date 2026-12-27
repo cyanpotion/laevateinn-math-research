@@ -54,7 +54,9 @@ final class StudioStepChecklist {
             } else if (step == 6 && run.auditNeedsRecheck()) {
                 out.append("原验收记录已保留，引用待重核");
             } else if (step == run.step()) {
-                out.append(current(run, passed[step]));
+                out.append(current(run, passed[step], lastDecision[step]));
+                // Collision gaps can be a private supporting quote. Ordinary work is suspended or finished.
+                if (run.phase() == ResearchRun.Status.COLLISION || run.phase() == ResearchRun.Status.FAILED) continue;
             } else if (step == 0) {
                 out.append("抽题批次另记");
             } else if (step < run.step()) {
@@ -117,7 +119,24 @@ final class StudioStepChecklist {
         }
     }
 
-    private static String current(ResearchRun run, boolean passed) {
+    private static String collision(ResearchRun run, ResearchRun.Event decision) {
+        String reason = "撞题记录待核对。";
+        if (decision != null && decision.action() == ResearchRun.Action.COLLISION && decision.report() != null) {
+            var report = decision.report();
+            if (report.meaning() == StepReport.Meaning.COLLISION && decision.gaps().equals(List.of(report.quote()))) {
+                var evidence = report.receipts().stream().filter(r -> r.check() == Check.OVERLAP).toList();
+                if (evidence.size() == 1 && evidence.getFirst().revision().equals(report.revision()))
+                    reason = "撞题，前作覆盖核心问题。请核对原文的假设、结论和覆盖范围。";
+            } else if (decision.step() == 1 && StudioReview.localChecks(decision).contains("请另存衍生目标并重新查重")) {
+                reason = "缺少可核验的衍生目标。";
+            }
+        }
+        return reason + "\n  " + (run.hold() == ResearchRun.Hold.NONE ? "在" : "恢复后再到")
+                + "「研究记录 → 处理研究」选「A」从第 1 步另找衍生问题并重新查重，或选「C」结束本篇，记为失败，不上架。"
+                + "两种选择都保留原稿和证据。";
+    }
+
+    private static String current(ResearchRun run, boolean passed, ResearchRun.Event decision) {
         String hold = switch (run.hold()) {
             case PAUSED -> "已暂停，";
             case STOPPED -> "已停止，";
@@ -131,7 +150,7 @@ final class StudioStepChecklist {
             case PAUSED -> passed ? "当时已验收，恢复后推进" : "待核对验收记录";
             case STOPPED -> "停止派发";
             case LIMIT -> "已达本组上限，待人工决定";
-            case COLLISION -> "撞题，待选择衍生或结束";
+            case COLLISION -> collision(run, decision);
             case SHELVED -> passed ? "已上架，已记录本步验收" : "已上架，待核对验收记录";
             case POOL -> passed ? "已入思维池" : "已入思维池，待核对批次";
             case FAILED -> "已终止，未上架";
