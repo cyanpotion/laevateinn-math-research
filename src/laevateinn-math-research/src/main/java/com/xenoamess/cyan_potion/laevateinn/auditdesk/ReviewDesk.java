@@ -262,6 +262,14 @@ public final class ReviewDesk {
                 + ScoreForm.template(root, rules).stripTrailing() + DIVIDER + ReviewIssues.template(comments(history));
     }
 
+    /** Validate a blind sheet before requesting a revision. No scorer process or history write here. */
+    public static void checkScores(Path gameHome, Path profile, String paperId, String revision, String form)
+            throws IOException {
+        var sheet = Sheet.read(form);
+        var rules = new ReviewScorer(gameHome, profile).snapshot();
+        ScoreForm.parse(gameHome.resolve("math_research_public"), rules, paperId, revision, sheet.id(), sheet.scores());
+    }
+
     /** Recheck the frozen material and score the submitted sheet using the approved public tool. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                               String form) throws IOException {

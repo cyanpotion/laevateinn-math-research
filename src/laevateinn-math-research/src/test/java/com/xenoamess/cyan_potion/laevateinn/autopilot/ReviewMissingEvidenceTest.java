@@ -122,6 +122,10 @@ final class ReviewMissingEvidenceTest {
     @Test void supplementaryReviewNeedsBothRuleBindings() throws Exception {
         var c = start(6, false);
         var policy = RuleLoader.selected(c.home(), profile).scoringSnapshot(5, RuleLoader.Role.COORDINATOR).digest();
+        for (boolean independent : new boolean[]{true, false}) {
+            var prompt = new ReferenceStage().format(c, independent);
+            assertTrue(prompt.contains("外层 data 另加 reviewRules 字符串，与 excerpt 同级"));
+        }
         var blind = answer(review(c), true);
         assertThrows(IllegalArgumentException.class, () -> ReviewStage.checkIndependent(c, blind));
         assertStopped(c, ReviewStage.recheck(c, answer(coordination().put("reviewRules", policy), false), blind));

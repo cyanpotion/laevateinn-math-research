@@ -208,11 +208,16 @@ class ReviewStageTest {
     @Test void onlyTheCoordinatorReceivesTheRendererSyntaxForReplacements() throws Exception {
         var c = start(false, 10, CITED);
         String prompt = StageReply.instruction(stage.format(c, false));
+        assertTrue(prompt.contains("impact 和每项 change 分别限 2048"));
+        assertTrue(prompt.contains("resolutions 填 []"));
+        assertTrue(prompt.contains("不能只改题名"));
         String syntax = ArticleSource.formulaSyntax();
         assertTrue(prompt.contains(syntax));
         assertEquals(prompt.indexOf(syntax), prompt.lastIndexOf(syntax));
         String blind = StageReply.instruction(stage.format(c, true));
         assertTrue(blind.contains("只读独立评审"));
+        assertTrue(blind.contains("七个"));
+        assertTrue(blind.contains("noAdvice 与 exhausted 均填 false"));
         assertFalse(blind.contains(syntax));
         assertFalse(blind.contains("replacement"));
         assertFalse(blind.contains("resolutions"));

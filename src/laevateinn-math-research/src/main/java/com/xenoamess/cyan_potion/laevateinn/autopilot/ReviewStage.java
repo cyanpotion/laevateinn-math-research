@@ -84,10 +84,14 @@ public final class ReviewStage implements Stage {
                 若匿名稿件的定位资料含本版核对码，data.basis 原样填写 RV1- 开头的完整核对码。
                 否则 basis 填写实际使用的外部文献对照编号，按文献编号排序。定位资料只用于匹配，
                 不能当作已核实的证据。贡献分请逐项写明结果编号、外部文献、原文位置和核对出的差异。
-                data 还须给出以下字段，
+                外层 data 有七个通用审稿字段。basis 最多 512 个字符，另须给出以下六个字段，
                 excerpt（原样摘录本轮复核的一处英文正文）、review（中文复核位置、理由及本轮实际验证范围）、
                 scores（对象）、issues（可执行的中文意见字符串数组，逐条写明位置、理由和建议）、
                 noAdvice 与 exhausted（分别表示无建设性意见、无实质提升空间的布尔值）。
+                有意见时 noAdvice 与 exhausted 均填 false。没有意见时 issues 填 []。
+                excerpt 取当前冻结稿连续单行原文，长度为 8 至 2048 个字符。
+                review、每条意见与各项评分说明均为单行，每段最多 2048 个字符，写出具体依据，不能只写“无”或“同上”。
+                本机汇总的审稿表最多 64 KiB（UTF-8）。请精简表述，为标签和协调说明预留空间。
                 若尚有未审部分，标 INCOMPLETE，写明缺口。复核须有具体位置与独立依据，仅改标点不算新证据。
                 scores 按本轮 RESEARCH_REVIEW_V2.json 逐项给出。键为“基础·”加各项 label_zh，
                 另列“已验证贡献·”加 verified_contribution 各权重项对应的基础中文标签。
@@ -97,12 +101,15 @@ public final class ReviewStage implements Stage {
                 不计算综合分，不输出历史评分、修订稿、作者身份、凭据或本机路径。
                 """;
         return """
-                逐条处理刚收到的独立审稿意见。data 包含 excerpt（原样摘录当前冻结稿中核对的英文正文）、
+                逐条处理刚收到的独立审稿意见。外层 data 必须填写以下五个审稿字段，不能复述独立评分表。
+                excerpt（原样摘录当前冻结稿中核对的英文正文）、
                 impact（单行中文说明受影响的陈述、证明、引用和实际复核，若修稿还须说明每项修改）、
                 clear（确实无待修意见及提升空间时为 true）、resolutions 数组和 replacement。
                 resolutions 仅处理上下文中有编号的旧意见。每项含 id、change（单行中文修改说明）、
                 excerpt（当前冻结稿中能核实处理结果且在提出意见时的旧版里没有的英文原句）。
                 本版新增意见或本轮拟改的留到新版处理。尚未修完或未复核的意见保留原编号，不列入 resolutions。
+                没有已核实的旧意见时 resolutions 填 []。impact 和每项 change 分别限 2048 个字符，不能只写“无”或“同上”。
+                除后文明示的附加字段外，不要增加其他键。只有英文正文实质改动时才提供新稿，不能只改题名。
                 每个 excerpt 均取自当前冻结稿的连续单行原文，长度为 8 至 2048 个字符。
                 无需改稿时 replacement 为 null。修稿时 clear 必须为 false，replacement 对象只含 title（单行英文标题）
                 和 body（修改后的完整英文正文）。保留主线和必要证明，原稿已有的 # Abstract、# Introduction、
@@ -302,7 +309,7 @@ public final class ReviewStage implements Stage {
                 + (policy.privateSource() ? "仅含 data。" : "仅含 rulesVersion 和 data。rulesVersion 原样填 " + policy.digest() + "。")
                 + "以下 data 专指 proofDraft.data，行号按新正文计算。\n"
                 + new ProofStage().format(false)
-                + "\n不能忠实覆盖全部目标时省略整个 proofDraft。草案不替代本轮任务，不得声称已核定或已重放。";
+                + "\n没有改稿或不能忠实覆盖全部目标时省略整个 proofDraft，不填 null。草案不替代本轮任务，不得声称已核定或已重放。";
     }
 
     private static Evidence revise(Context c, Notebook.Draft draft, JsonNode proofDraft)
@@ -393,8 +400,9 @@ public final class ReviewStage implements Stage {
         if (basis != null) require(blind.searched() && basis.receiptId().equals(blind.data().path("basis").textValue()));
         var template = ReviewDesk.template(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
         var body = c.notebook().draft(c.id(), c.edition()).orElseThrow().body();
-        var form = independentSheet(template, source(blind), blind.data(), body, c, basis);
-        OutboundMaterial.check(form.toString(), true);
+        var form = independentSheet(template, source(blind), blind.data(), body, c, basis).toString();
+        OutboundMaterial.check(form, true);
+        ReviewDesk.checkScores(c.home(), c.profile(), c.id(), c.revision(), form);
     }
 
     private static StringBuilder independentSheet(String template, String reviewer, JsonNode blind,

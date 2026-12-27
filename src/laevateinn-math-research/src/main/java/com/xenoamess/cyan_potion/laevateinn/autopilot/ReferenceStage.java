@@ -89,7 +89,7 @@ public final class ReferenceStage implements Stage {
         return "第 6 步内本轮仅补审本版论文。按下列第 5 步规则和表格审稿，补审完成填 COMPLETE，"
                 + "摘要只描述本轮审稿，引用全量核验另轮执行。\n" + policy.text()
                 + "\n" + new ReviewStage().format(c, independent)
-                + (policy.privateSource() ? "" : "\ndata 另加 reviewRules 字符串，原样填写本轮规范摘要 " + policy.digest());
+                + (policy.privateSource() ? "" : "\n本轮补审在外层 data 另加 reviewRules 字符串，与 excerpt 同级，原样填写本轮规范摘要 " + policy.digest());
     }
 
     @Override public boolean needsIndependent(Context context) throws IOException {
