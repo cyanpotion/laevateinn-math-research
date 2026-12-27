@@ -10,8 +10,22 @@ const controlled = new Set([...roots, ...top].map(name => name.toLowerCase()));
 const codexVersion = '0.180.0';
 const codexRoot = `runtime/codex/${codexVersion}`;
 const codexBinary = `${codexRoot}/bin/codex.exe`;
+// package.py adds these notices to both platforms independently of the official runtime archive.
+const codexNotices = [
+  'Apache-2.0.txt', 'NOTICE', 'SOURCES.md', 'Ratatui-LICENSE.txt', 'WezTerm-LICENSE.txt',
+  'ripgrep-COPYING.txt', 'ripgrep-LICENSE-MIT.txt', 'ripgrep-UNLICENSE.txt', 'PCRE2-LICENCE.md',
+  'pcre2-sys-LICENSE-MIT.txt', 'sljit-LICENSE.txt', 'bubblewrap-COPYING.txt', 'libcap-License.txt',
+  'libcap-NOTICE.txt',
+];
+// The pinned Windows archive ships its voice library notices and source information alongside the DLLs.
+const voiceRoot = `${codexRoot}/codex-resources/voice`;
+const voiceLicenses = ['LGPL-2.1.txt', 'libffi.txt', 'Opus.txt', 'PCRE2.md', 'proxy-libintl.txt', 'sljit.txt', 'zlib.txt'];
 export const REQUIRED_FILES = Object.freeze([
   ...top, 'app/launch.ps1', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
+  ...codexNotices.map(name => `licenses/codex/${name}`),
+  ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
+  `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
+  `${voiceRoot}/sources.json`, `${voiceRoot}/windows-crt.json`,
   'math_research_public/rules.json', 'math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md',
   'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',

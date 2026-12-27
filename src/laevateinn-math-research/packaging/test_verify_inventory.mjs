@@ -1,7 +1,7 @@
 // Tiny offline releases only. Importing the Windows smoke test would launch the game.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,15 @@ import { copyVerifiedRelease, REQUIRED_FILES, verifiedCodex } from './verify-inv
 const extra = 'app/nested/sample.jar';
 const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
   'math_research_public/docs/research/TOPIC_SELECTION.md'];
+// Check the packaging inputs independently of the verifier's list, including the original Windows voice notices.
+const codexNotices = (await readdir(new URL('./licenses/codex/', import.meta.url)))
+  .filter(name => !name.startsWith('.')).map(name => 'licenses/codex/' + name);
+const voice = 'runtime/codex/0.180.0/codex-resources/voice/';
+const voiceNotices = [
+  'NOTICE.md', 'manifest.json', 'runtime.json', 'sources.json', 'windows-crt.json',
+  'licenses/LGPL-2.1.txt', 'licenses/libffi.txt', 'licenses/Opus.txt', 'licenses/PCRE2.md',
+  'licenses/proxy-libintl.txt', 'licenses/sljit.txt', 'licenses/zlib.txt',
+].map(name => voice + name);
 const files = [...REQUIRED_FILES, extra];
 const playerFiles = ['researches/notes.txt', 'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
 const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
@@ -50,7 +59,8 @@ test('accepts a final entry without a line terminator', async t => {
   assert.deepEqual(await copy(files.map(row).join('\n')), new Set(files));
 });
 
-for (const name of [extra, ...journalRules]) {
+for (const name of [extra, ...journalRules, 'licenses/codex/NOTICE', voice + 'NOTICE.md',
+  voice + 'licenses/LGPL-2.1.txt', voice + 'windows-crt.json']) {
   test('rejects same-size changes to ' + name, async t => {
     const { source, copy } = await fixture(t);
     await writeFile(join(source, name), name.toUpperCase());
@@ -69,10 +79,11 @@ test('rejects a listed file absent from disk', async t => {
 });
 
 for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json', ...journalRules,
+  ...codexNotices, ...voiceNotices,
   'runtime/codex/0.180.0/bin/codex.exe', 'runtime/codex/0.180.0/codex-path/rg.exe']) {
   test('requires ' + missing + ' even when missing from both disk and inventory', async t => {
     const { copy } = await fixture(t, files.filter(name => name !== missing));
-    await assert.rejects(copy());
+    await assert.rejects(copy(), { message: 'Missing required release file: ' + missing });
   });
 }
 
