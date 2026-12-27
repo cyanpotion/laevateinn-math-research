@@ -27,6 +27,7 @@ public final class SearchDesk {
     private static final int MAX_HITS = 32;
     private static final int MAX_EDITIONS = 60;
     private static final int MB = 1024 * 1024;
+    private static final String HIDDEN = "（已隐藏）";
     private static final String MISSING = "请从书架打开一篇有存档的论文，再选择要查阅的版本。";
     private static final String CANCELLED = "已取消跨文检索，未保留查询和结果。";
     private static final Map<KnowledgeIndex.Status, String> STATUSES = Map.of(
@@ -43,8 +44,9 @@ public final class SearchDesk {
             throws IOException {
         Paper selected = selected(notebook, paperId, edition);
         if (selected == null) return MISSING;
+        // The scope field accepts exact IDs copied from this report. Never abbreviate a visible ID.
         String id = paperId.matches("(?i)[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
-                ? paperId : label(paperId);
+                || !PRIVATE.matcher(paperId).find() ? paperId : HIDDEN;
         String scope = "跨文检索 · 本机只读\n当前选中第 " + edition + " 版，共 " + selected.versions().size() + " 版。"
                 + "\n论文编号 " + id;
         try {
@@ -396,7 +398,7 @@ public final class SearchDesk {
     }
 
     static String label(String text) {
-        if (text.isBlank() || text.length() > 256 || PRIVATE.matcher(text).find()) return "（已隐藏）";
+        if (text.isBlank() || text.length() > 256 || PRIVATE.matcher(text).find()) return HIDDEN;
         return text.codePointCount(0, text.length()) > 26 ? text.substring(0, text.offsetByCodePoints(0, 26)) + "…" : text;
     }
 }

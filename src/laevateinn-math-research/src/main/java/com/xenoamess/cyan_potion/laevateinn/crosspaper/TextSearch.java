@@ -179,7 +179,11 @@ final class TextSearch {
         private String tail = "";
 
         int append(String row, int number) {
-            if (row.isEmpty() || phrase.isEmpty()) return 0;
+            if (row.isEmpty() || phrase.isEmpty()) {
+                // Non-breaking spaces may leave a row empty only after folding.
+                tail = "";
+                return 0;
+            }
             boolean space = !tail.isEmpty() && !tight(tail.codePointBefore(tail.length())) && !tight(row.codePointAt(0));
             String text = tail + (space ? " " : "") + row;
             int index = text.indexOf(phrase);
