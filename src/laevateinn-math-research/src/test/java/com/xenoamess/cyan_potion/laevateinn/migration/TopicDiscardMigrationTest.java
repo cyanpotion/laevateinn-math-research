@@ -25,13 +25,17 @@ final class TopicDiscardMigrationTest {
     private static final String RESPONSE = """
             {"cutoff":"2026-01-01","candidates":[
               {"title":"Tree paths","question":"How long is a path?","field":"Graphs",
-               "source":"https://example.invalid/paths","overlap":"uncertain","confidence":"中",
-               "decision":"未入选","points":[4,4,4,4,4,4,4,4],
+               "source":"https://example.invalid/paths","overlap":"duplicate","confidence":"中",
+               "localDecision":true,"points":[4,4,4,4,4,4,4,4],
                "evidence":"Path lemma","condition":"Check the bound","reason":"Review cases"},
               {"title":"UnclaimedTrees","question":"PrivateQuestionMarker","field":"Graphs",
-               "source":"https://example.invalid/unclaimed","overlap":"uncertain","confidence":"中",
-               "decision":"未入选","points":[4,4,4,4,4,4,4,4],
-               "evidence":"PrivateEvidenceMarker","condition":"PrivateConditionMarker","reason":"PrivateReasonMarker"}
+               "source":"https://example.invalid/unclaimed","overlap":"duplicate","confidence":"中",
+               "localDecision":true,"points":[4,4,4,4,4,4,4,4],
+               "evidence":"PrivateEvidenceMarker","condition":"PrivateConditionMarker","reason":"PrivateReasonMarker"},
+              {"title":"PendingTrees","question":"PendingQuestionMarker","field":"Graphs",
+               "source":"https://example.invalid/pending","overlap":"uncertain","confidence":"中",
+               "localDecision":true,"points":[4,4,4,4,4,4,4,4],
+               "evidence":"PendingEvidenceMarker","condition":"PendingConditionMarker","reason":"PendingReasonMarker"}
             ]}
             """;
 
@@ -40,9 +44,15 @@ final class TopicDiscardMigrationTest {
         Path profile = root.resolve("player"), source = root.resolve("original"), target = root.resolve("copy");
         var author = new Notebook(GAME, profile, source);
         var batch = author.topics().accept(1, "graphs", List.of(), RESPONSE);
-        assertEquals(2, batch.discards().size());
+        assertEquals(2, batch.rejectedCount());
+        assertEquals(1, batch.pendingCount());
         var rescued = author.topics().rescue(batch.discards().getFirst().id());
-        var hidden = batch.discards().getLast();
+        var hidden = batch.discards().get(1);
+        var pending = batch.discards().getLast();
+        assertEquals("F", rescued.grade());
+        assertEquals("F", hidden.grade());
+        assertTrue(pending.pendingReview());
+        var withheld = List.of(hidden, pending);
         var paper = author.start(rescued.id(), "stable");
         String id = paper.id();
         author.saveDraft(id, "Paths", "A path with three vertices has two edges.");
@@ -55,11 +65,12 @@ final class TopicDiscardMigrationTest {
         assertTrue(shelfOnly.topics().batches().isEmpty());
         assertTrue(shelfOnly.topics().discards().isEmpty());
         var workflow = shelfOnly.store().readCommittedEvidence(id, "research/workflow/state.json", 65536).orElseThrow();
-        assertPrivate(hidden, new String(workflow, UTF_8));
+        assertPrivate(withheld, new String(workflow, UTF_8));
 
         var switched = new Notebook(GAME, profile, target);
         assertEquals(batch, switched.topics().latestReveal().orElseThrow());
-        assertEquals(List.of(hidden), switched.topics().discards());
+        assertEquals(withheld, switched.topics().discards());
+        assertThrows(IllegalArgumentException.class, () -> switched.topics().rescue(pending.id()));
         assertEquals(id, switched.topics().cards().getFirst().paperId());
         assertArrayEquals(pool, Files.readAllBytes(profile.resolve("topics/pool.json")));
 
@@ -71,7 +82,7 @@ final class TopicDiscardMigrationTest {
             assertEquals(List.of("manifest.json", "README.md", "paper/main.tex"),
                     zip.stream().map(ZipEntry::getName).toList());
             for (var entry : zip.stream().toList()) {
-                assertPrivate(hidden, new String(zip.getInputStream(entry).readAllBytes(), UTF_8));
+                assertPrivate(withheld, new String(zip.getInputStream(entry).readAllBytes(), UTF_8));
             }
         }
 
@@ -84,16 +95,23 @@ final class TopicDiscardMigrationTest {
         var result = next.run(next.preview(), ignored -> {});
         assertEquals(List.of(next.preview()), sent, result::message);
         assertTrue(sent.getFirst().contains(rescued.title()));
-        assertPrivate(hidden, sent.getFirst());
-        assertEquals(List.of(hidden), switched.topics().discards());
+        assertPrivate(withheld, sent.getFirst());
+        assertEquals(withheld, switched.topics().discards());
         assertEquals(hidden, switched.topics().rescue(hidden.id()));
-        assertTrue(new Notebook(GAME, profile, source).topics().discards().isEmpty());
+        var reopened = new Notebook(GAME, profile, source).topics();
+        assertEquals(List.of(pending), reopened.discards());
+        assertThrows(IllegalArgumentException.class, () -> reopened.rescue(pending.id()));
+        assertEquals(List.of(rescued.id(), hidden.id()), reopened.cards().stream().map(Card::id).toList());
     }
 
-    private static void assertPrivate(Card hidden, String contents) {
-        for (String value : List.of(hidden.id(), hidden.title(), hidden.question(), hidden.source(),
-                hidden.evidence(), hidden.condition(), "PrivateReasonMarker")) {
-            assertFalse(contents.contains(value));
+    private static void assertPrivate(List<Card> withheld, String contents) {
+        for (var card : withheld) {
+            for (String value : List.of(card.id(), card.title(), card.question(), card.source(),
+                    card.evidence(), card.condition())) {
+                assertFalse(contents.contains(value));
+            }
         }
+        assertFalse(contents.contains("PrivateReasonMarker"));
+        assertFalse(contents.contains("PendingReasonMarker"));
     }
 }
