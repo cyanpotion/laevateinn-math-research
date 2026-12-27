@@ -788,6 +788,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Current visual revision, used to avoid redundant GPU uploads. */
     public long revision() { return revision; }
 
+    /** Client width only affects the reader footer. Page and input coordinates stay logical. */
+    public void readerWindowWidth(int width) {
+        if (width <= 0) return;
+        boolean compact = width <= 1080;
+        if (canvas.compactReader == compact) return;
+        canvas.compactReader = compact;
+        if (screen == Screen.READER && !modal()) revision++;
+    }
+
     /** The frame belongs to the controller until the next visual change. */
     public BufferedImage render() {
         if (rendered != revision) {
@@ -1309,7 +1318,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             else chat.press(this, id);
             return;
         }
-        if (id.equals("chat") && (screen == Screen.ROOM || advisor.planEnabled() || chat.busy())) {
+        if (id.equals("chat") && (screen == Screen.ROOM || screen == Screen.READER && canvas.compactReader
+                || advisor.planEnabled() || chat.busy())) {
             chat.open(this);
             return;
         }

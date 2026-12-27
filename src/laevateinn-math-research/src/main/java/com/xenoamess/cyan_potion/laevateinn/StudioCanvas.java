@@ -33,6 +33,7 @@ final class StudioCanvas {
     private static final Color INK = new Color(0x143e37), GOLD = new Color(0xffdd95),
             PAPER = new Color(0xfff7e2), HONEY = new Color(0x794a15);
     Graphics2D g;
+    boolean compactReader;
     boolean hovered(String id) { return id.equals(hover); }
 
     private String hover = "";
@@ -384,7 +385,7 @@ final class StudioCanvas {
         if (page + 1 < pages) button(report ? "report_next" : "next", "下一页", 661, 659, 155, 45, false, false);
     }
 
-    private void dialogue(ResearchSession s) {
+    private void dialogueBar(ResearchSession s) {
         g.setColor(new Color(5, 26, 24, 224));
         g.fillRoundRect(38, 762, 1364, 115, 20, 20);
         g.setColor(new Color(0xd6b680));
@@ -400,6 +401,12 @@ final class StudioCanvas {
         else button("chat", "和博士聊聊", 1194, 795, 158, 47, true,
                 s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());
         if (!idle && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);
+    }
+
+    private void dialogue(ResearchSession s) {
+        if (s.screen == ResearchSession.Screen.READER && compactReader && (s.progress.isEmpty() || s.chat.busy()))
+            StudioReaderCorner.paint(this, s, portrait(s.expression()));
+        else dialogueBar(s);
         if (!s.reply.isEmpty() && s.screen != ResearchSession.Screen.REPLY)
             button("reply", "回信", 809, 28, 93, 46, false, false);
         if (s.screen != ResearchSession.Screen.ACCOUNTS

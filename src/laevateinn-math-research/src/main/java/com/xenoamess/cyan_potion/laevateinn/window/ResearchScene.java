@@ -61,6 +61,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         glfwSetWindowAspectRatio(window.getWindow(), WIDTH, HEIGHT);
         var game = (MathematicalDays.Desktop) getGameManager();
         session = game.session;
+        session.readerWindowWidth(window.getRealWindowWidth());
         reopen = game.reopen;
         var callbacks = game.getCallbackManager();
         previousClose = callbacks.getWindowCloseCallback();
@@ -346,6 +347,8 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     @Override public boolean update() {
         if (!super.update()) return false;
         GameWindow window = getGameWindow();
+        // Retire the previous frame's hit targets before processing queued clicks.
+        session.readerWindowWidth(window.getRealWindowWidth());
         Runnable input;
         while (getGameManager().isAlive() && !session.quitting() && (input = inputs.poll()) != null) {
             try {
