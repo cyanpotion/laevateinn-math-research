@@ -99,6 +99,8 @@
 
 [BudgetLog](../src/main/java/com/xenoamess/cyan_potion/laevateinn/budget/BudgetLog.java)把限额和请求记录保存到玩家档案 `research-budget/requests.bin`。调用前先记为结果未知，结束时再写入结果。已登记的未受理、失败或未知请求仍占累计预算。中途退出只计到最后一次保存的时间，重启不清空用量。记录不可安全读写或其他窗口持有写锁时，停止新的派发。
 
+直连自动研究时，[直连适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java)把本轮预算记录的随机请求编号作为首个 POST 的 `X-Client-Request-Id`。主请求和独立复核各有自己的编号。该编号供排查请求使用，不能据此找回响应或授权重发。旧版直连记录的本机编号可能与发送时的编号不同，升级后保留原记录。原版 Codex 通道内部的 HTTP 请求由随包客户端管理。
+
 | 本轮中断位置 | 工作流如何记录 |
 | --- | --- |
 | 首次调用就因预算或记录问题被拦下 | 未受理，释放预留轮次，等待玩家处理 |

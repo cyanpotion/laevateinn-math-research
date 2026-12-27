@@ -14,11 +14,16 @@ import java.util.UUID;
 
 /** Each session owns one metered Responses call on the approved registration. */
 final class ResponsesResearchProvider implements ResearchProvider {
-    // Opt into the transport's idle checks. Only a verified final response may reach the workflow.
-    private static final ResponseActivity MONITOR = new ResponseActivity() {
-        @Override public void activity(Phase phase) { }
-        @Override public void accept(String preview) { }
-    };
+    private static final UUID NIL = new UUID(0, 0);
+
+    // Bind the POST to this round's budget entry. Stream fragments never enter the workflow.
+    private static ResponseActivity monitor(UUID id) {
+        return new ResponseActivity() {
+            @Override public UUID clientRequestId() { return id; }
+            @Override public void activity(Phase phase) { }
+            @Override public void accept(String preview) { }
+        };
+    }
 
     private final Advisor advisor;
     private final UUID owner;
@@ -49,13 +54,14 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 worker = Thread.currentThread();
             }
             try {
+                if (owner.equals(request.id()) || NIL.equals(request.id())) throw new Unavailable(Delivery.REJECTED);
                 var choice = new Advisor.Choice(request.model(), request.effort());
                 var remaining = control.check();
                 synchronized (this) {
                     if (closed) throw new Unavailable(Delivery.REJECTED);
                 }
                 var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
-                        MONITOR, choice, remaining);
+                        monitor(request.id()), choice, remaining);
                 return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
             } catch (Advisor.RoundFailure failure) {
                 var delivery = Delivery.valueOf(failure.delivery().name());

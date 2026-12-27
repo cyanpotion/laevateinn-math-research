@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -39,8 +40,11 @@ class ResponsesResearchProviderTest {
             {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Answer"}]}]}}
             """.replace("\n", "") + "\n\n";
     private final AtomicInteger calls = new AtomicInteger();
+    private record Post(List<String> ids, String body) {}
+    private final ConcurrentLinkedQueue<Post> posts = new ConcurrentLinkedQueue<>();
     private HttpServer server;
     private Advisor advisor;
+    private UUID owner;
     private ResponsesResearchProvider provider;
     private volatile int status = 200;
     private volatile String answer = COMPLETE;
@@ -52,11 +56,13 @@ class ResponsesResearchProviderTest {
                 """));
         server.createContext("/v1/responses", exchange -> {
             calls.incrementAndGet();
+            posts.add(new Post(List.copyOf(exchange.getRequestHeaders().getOrDefault("X-Client-Request-Id", List.of())),
+                    new String(exchange.getRequestBody().readAllBytes(), UTF_8)));
             reply(exchange, status, answer);
         });
         server.start();
         advisor = SyntheticAdvisor.open(home, home.resolve("profile"), server.getAddress().getPort());
-        var owner = advisor.addAccount("合成测试");
+        owner = advisor.addAccount("合成测试");
         advisor.login(owner);
         advisor.selectAccount(owner);
         provider = new ResponsesResearchProvider(advisor, owner);
@@ -64,7 +70,6 @@ class ResponsesResearchProviderTest {
 
     private static void reply(HttpExchange exchange, int code, String body) throws IOException {
         try (exchange) {
-            exchange.getRequestBody().readAllBytes();
             byte[] bytes = body.getBytes(UTF_8);
             exchange.sendResponseHeaders(code, bytes.length);
             exchange.getResponseBody().write(bytes);
@@ -77,8 +82,55 @@ class ResponsesResearchProviderTest {
     }
 
     private Session open() {
-        return provider.open(new Request(UUID.randomUUID(), new Message("Search", "Trees"), "gpt-6-astra",
-                "high", true, false));
+        return open(UUID.randomUUID(), "Trees");
+    }
+
+    private Session open(UUID id, String input) {
+        return provider.open(new Request(id, new Message("Search", input), "gpt-6-astra", "high", true, false));
+    }
+
+    private void assertTrace(UUID id) {
+        var post = posts.remove();
+        assertEquals(List.of(id.toString()), post.ids());
+        assertFalse(post.body().contains(id.toString()));
+        assertFalse(post.body().contains(owner.toString()));
+    }
+
+    @Test void traceComesOnlyFromTheRoundEvenWhenAnEarlierStreamBreaks() throws Exception {
+        var first = UUID.nameUUIDFromBytes("first round".getBytes(UTF_8));
+        var second = UUID.randomUUID();
+        try (var broken = open(first, "Trees\nX-Client-Request-Id: PRIVATE_FAKE");
+             var fresh = open(second, "Another question")) {
+            answer = """
+                    data: {"type":"response.created","response":{"id":"resp_fake","status":"in_progress"}}
+
+                    data: {"type":"response.output_text.delta","delta":"PRIVATE_FRAGMENT"}
+
+                    """;
+            var failure = assertThrows(Unavailable.class, () -> broken.execute(READY));
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertFalse(failure.toString().contains(first.toString()));
+            assertFalse(failure.toString().contains("PRIVATE"));
+            assertTrace(first);
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> broken.execute(READY)).delivery());
+            answer = COMPLETE;
+            assertEquals("Answer", fresh.execute(READY).text());
+            assertTrace(second);
+            assertEquals(2, calls.get());
+            assertTrue(posts.isEmpty());
+        }
+    }
+
+    @Test void aMissingPlaceholderOrRegistrationIdCannotBeSentOrSilentlyReplaced() {
+        assertThrows(NullPointerException.class, () -> open(null, "PRIVATE"));
+        for (UUID id : List.of(new UUID(0, 0), UUID.fromString(owner.toString()))) {
+            try (var round = open(id, UUID.randomUUID().toString())) {
+                var failure = assertThrows(Unavailable.class, () -> round.execute(READY));
+                assertEquals(Delivery.REJECTED, failure.delivery());
+                assertFalse(failure.toString().contains(id.toString()));
+            }
+        }
+        assertEquals(0, calls.get());
     }
 
     @Test void aSingleDispatchRetainsTheSearchPagesAndUsage() throws Exception {
