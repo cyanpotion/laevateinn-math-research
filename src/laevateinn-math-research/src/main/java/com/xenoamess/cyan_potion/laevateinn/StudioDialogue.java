@@ -72,7 +72,8 @@ final class StudioDialogue {
         final UUID owner;
         final WeakReference<ChatGptAuth.Account> grant;
         final Notebook notebook;
-        final String paper, model, effort;
+        final String paper, effort;
+        String model;
         final int edition;
 
         Scope(ResearchSession s, Profile selected) {
@@ -81,7 +82,7 @@ final class StudioDialogue {
             notebook = s.notebook;
             paper = s.paper == null ? "" : s.paper.id();
             edition = s.edition;
-            model = s.advisor.model();
+            model = selected != null && s.advisor.listModels().isEmpty() ? null : s.advisor.model();
             effort = s.advisor.effort();
         }
 
@@ -90,7 +91,18 @@ final class StudioDialogue {
                     : selected.id().equals(owner) && grant.get() == selected.identity().orElseThrow();
             return sameLogin && notebook == s.notebook && edition == s.edition
                     && paper.equals(s.paper == null ? "" : s.paper.id())
-                    && model.equals(s.advisor.model()) && effort.equals(s.advisor.effort());
+                    && effort.equals(s.advisor.effort()) && sameModel(s);
+        }
+
+        private boolean sameModel(ResearchSession s) {
+            String active = s.advisor.model();
+            if (active.equals(model)) return true;
+            // A usage pause hides the catalog. Keep the last resolved model until the
+            // catalog returns, or bind the first one if chat opened while paused.
+            if (owner != null && s.advisor.listModels().isEmpty()) return true;
+            if (model != null) return false;
+            model = active;
+            return true;
         }
     }
 
@@ -107,22 +119,29 @@ final class StudioDialogue {
         var id = s.advisor.selectedAccount().orElse(null);
         if (id == null) return null;
         for (Profile row : s.advisor.profiles()) {
-            if (row.selected() && id.equals(row.id()) && row.availableForNewTask()) return row;
+            if (row.selected() && id.equals(row.id())
+                    && row.identity().filter(ChatGptAuth.Account::planEnabled).isPresent()) return row;
         }
         return null;
     }
 
     /** Observe account and paper transitions even if the player switches back before opening chat. */
     void sync(ResearchSession s) {
-        Profile selected = selected(s);
+        sync(s, selected(s));
+    }
+
+    private void sync(ResearchSession s, Profile selected) {
+        // A reply queued before the pause must not enter history, even after recovery.
+        if (selected != null && selected.usageLimited()) cancel();
         if (scope != null && scope.matches(s, selected)) return;
         if (scope != null || !current.draft.isEmpty() || threads.size() != 1) clear();
         scope = new Scope(s, selected);
     }
 
     boolean available(ResearchSession s) {
-        sync(s);
-        return scope.owner != null;
+        Profile selected = selected(s);
+        sync(s, selected);
+        return selected != null && selected.availableForNewTask();
     }
 
     void clear() {
