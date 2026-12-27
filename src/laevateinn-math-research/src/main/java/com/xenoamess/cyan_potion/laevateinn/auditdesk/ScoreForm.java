@@ -18,6 +18,7 @@ import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.stream.Stream;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -111,27 +112,32 @@ final class ScoreForm {
         var missing = new LinkedHashSet<String>();
         for (var entry : values.entrySet()) {
             String field = entry.getKey(), score = entry.getValue();
-            if ((field.startsWith("基础·") || field.startsWith("已验证贡献·"))
-                    && !score.isEmpty() && !score.equals("未评分") && !score.equals("不适用")
+            if ((field.startsWith("基础·") || field.startsWith("已验证贡献·")) && scored(score)
                     && evidence(values.getOrDefault("依据·" + field, "")).isEmpty()) missing.add(field);
         }
         return missing;
     }
 
+    private static boolean scored(String value) {
+        return value != null && !value.isBlank() && !value.equals("未评分") && !value.equals("不适用");
+    }
+
+    /** Check completion and freshness on the same review note and scored dimensions. */
+    static Stream<Map.Entry<String, String>> observations(String form) {
+        var values = entries(form);
+        return values.entrySet().stream().filter(item -> {
+            String key = item.getKey();
+            return key.equals("本轮复核") || key.startsWith("依据·") && scored(values.get(key.substring(3)));
+        });
+    }
+
     /** Different numbers, review IDs or formatting alone cannot demonstrate a fresh check. */
     static boolean freshEvidence(String previous, String current) {
         var prior = entries(previous);
-        var now = entries(current);
-        for (var item : now.entrySet()) {
-            String key = item.getKey();
-            if (key.startsWith("依据·")) {
-                String score = now.getOrDefault(key.substring(3), "");
-                if (score.isBlank() || score.equals("未评分") || score.equals("不适用")) continue;
-            } else if (!key.equals("本轮复核")) continue;
+        return observations(current).anyMatch(item -> {
             String value = evidence(item.getValue());
-            if (!value.isEmpty() && !value.equals(evidence(prior.getOrDefault(key, "")))) return true;
-        }
-        return false;
+            return !value.isEmpty() && !value.equals(evidence(prior.getOrDefault(item.getKey(), "")));
+        });
     }
 
     private static String evidence(String text) {

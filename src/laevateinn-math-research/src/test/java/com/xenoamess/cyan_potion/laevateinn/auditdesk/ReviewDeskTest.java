@@ -8,6 +8,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -47,6 +48,47 @@ class ReviewDeskTest {
         assertFalse(new ReviewDesk.Sheet("", "", scores, comments.replace("首行修改已对读", "没有未完成事项")).unfinished());
         assertFalse(new ReviewDesk.Sheet("", "", scores.replace("核对了首行证明", "无待修项，未进行本机形式化"),
                 comments).unfinished());
+    }
+
+    @Test
+    void checksScoredReasonsAndGapsWithoutTreatingAnExcludedDimensionAsPending() {
+        String row = "基础·研究效率=4\n依据·基础·研究效率=附录 B · 已核对耗时 · 缺口 无 · 把握度 高";
+        assertFalse(new ReviewDesk.Sheet("", "", row, "").unfinished());
+        assertTrue(new ReviewDesk.Sheet("", "", row.replace("附录 B", "原始来源尚未复核"), "").unfinished());
+        assertTrue(new ReviewDesk.Sheet("", "", row.replace("已核对耗时", "只核对了前半"), "").unfinished());
+        String pending = row.replace("缺口 无", "缺口 未完成");
+        assertTrue(new ReviewDesk.Sheet("", "", pending, "").unfinished());
+        assertFalse(new ReviewDesk.Sheet("", "", pending.replace("=4", "=不适用"), "").unfinished());
+    }
+
+    private ReviewStageArchive.Round automatic(Notebook book, String id, String reader, String gap) throws IOException {
+        String form = clear(fill(ReviewDesk.template(book, id, 1, HOME, root), reader))
+                .replace("本轮复核=", "本轮复核=Consider a finite tree. · 核对了首行证明")
+                .replace("依据·基础·数学正确性=附件 B 第 3 行",
+                        "依据·基础·数学正确性=首行 · 已核对有限性 · 缺口 " + gap + " · 把握度 高");
+        return ReviewStageArchive.save(book, id, 1, HOME, root, reader, form);
+    }
+
+    @Test
+    void unfinishedScoredEvidenceBreaksBothAdjacentPairsAndCannotBeReused() throws IOException {
+        var book = new Notebook(root, root);
+        String id = paper(book, "Finite trees");
+        String first = "auto-" + UUID.randomUUID();
+        String partial = "auto-" + UUID.randomUUID();
+        String resumed = "auto-" + UUID.randomUUID();
+        String last = "auto-" + UUID.randomUUID();
+        assertTrue(automatic(book, id, first, "无").complete());
+        var stopped = automatic(book, id, partial, "原始来源尚未复核");
+        assertFalse(ReviewStageArchive.current(book, id, 1, HOME, root, partial, first, null, null));
+        assertFalse(stopped.complete());
+        assertFalse(stopped.equal());
+        assertFalse(ReviewDesk.report(book, id, 1, HOME, root).contains("满足初筛"));
+        assertTrue(ReviewDesk.excerpt(book, id, 1, HOME, root).contains("尚未完成"));
+
+        var reopened = new Notebook(root, root);
+        assertFalse(automatic(reopened, id, resumed, "已核对来源第一节").equal());
+        assertTrue(automatic(reopened, id, last, "已核对来源第二节").equal());
+        assertTrue(ReviewStageArchive.current(reopened, id, 1, HOME, root, last, resumed, null, null));
     }
 
     @Test

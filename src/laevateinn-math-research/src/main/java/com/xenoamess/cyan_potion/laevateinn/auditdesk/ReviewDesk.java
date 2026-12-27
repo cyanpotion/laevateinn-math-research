@@ -352,6 +352,8 @@ public final class ReviewDesk {
     }
 
     record Sheet(String binding, String id, String scores, String comments) {
+        // A score row starts with the reviewer's own location, not a manuscript quote.
+        private static final Pattern SCORE_SEPARATOR = Pattern.compile(" · (?:缺口 |把握度 )?");
         // Check the archived explanations too. The top-level summary may contradict them.
         // The manuscript quote, instructions and prior issues are not conclusions.
         private static final Pattern UNFINISHED = Pattern.compile(
@@ -365,13 +367,18 @@ public final class ReviewDesk {
 
         boolean unfinished() {
             return ReviewIssues.hasDeferredDisposition(comments)
-                    || scores.lines().filter(line -> line.startsWith("本轮复核=")).anyMatch(Sheet::unfinishedNote)
+                    || ScoreForm.observations(scores).anyMatch(item -> item.getKey().equals("本轮复核")
+                            ? unfinishedNote(item.getValue())
+                            : SCORE_SEPARATOR.splitAsStream(item.getValue()).anyMatch(Sheet::unfinishedText))
                     || comments.lines().filter(line -> line.startsWith("# 协调者复核 ")).anyMatch(Sheet::unfinishedNote);
         }
 
         private static boolean unfinishedNote(String line) {
             int divider = line.indexOf(" · ");
-            String note = divider < 0 ? line : line.substring(divider + 3);
+            return unfinishedText(divider < 0 ? line : line.substring(divider + 3));
+        }
+
+        private static boolean unfinishedText(String note) {
             return UNFINISHED.matcher(Normalizer.normalize(note, Normalizer.Form.NFKC)
                     .replaceAll("[\\p{Z}\\p{Cf}\\s*_~]", "")).find();
         }

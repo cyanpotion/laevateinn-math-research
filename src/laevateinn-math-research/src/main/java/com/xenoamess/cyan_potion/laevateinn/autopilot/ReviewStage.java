@@ -57,6 +57,7 @@ public final class ReviewStage implements Stage {
     }
 
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
+    private static final Pattern WHITESPACE = Pattern.compile("(?U)\\s+");
     private static final Pattern PLACEHOLDER = Pattern.compile(
             "(?i)\\b(?:TODO|TBD|FIXME|proof (?:omitted|pending|to follow)|to be (?:completed|proved))\\b|待填|待补");
 
@@ -118,6 +119,7 @@ public final class ReviewStage implements Stage {
                 clear（确实无待修意见及提升空间时为 true）、resolutions 数组和 replacement。
                 resolutions 仅处理上下文中有编号的旧意见。每项含 id、change（单行中文修改说明）、
                 excerpt（当前冻结稿中能核实处理结果且在提出意见时的旧版里没有的英文原句）。
+                仅调整空白或换行不算改写，不能作为关闭旧意见的依据或另存新版的理由。
                 本版新增意见或本轮拟改的留到新版处理。尚未修完或未复核的意见保留原编号，不列入 resolutions。
                 没有已核实的旧意见时 resolutions 填 []。impact 和每项 change 分别限 2048 个字符，不能只写“无”或“同上”。
                 除后文明示的附加字段外，不要增加其他键。只有英文正文实质改动时才提供新稿，不能只改题名。
@@ -501,13 +503,19 @@ public final class ReviewStage implements Stage {
             int old = outstanding.get(id).edition();
             require(old < c.edition());
             if (!prior.containsKey(old)) {
-                prior.put(old, c.notebook().draft(c.id(), old).orElseThrow(IOException::new).body());
+                var original = c.notebook().draft(c.id(), old).orElseThrow(IOException::new);
+                prior.put(old, withoutWhitespace(original.body()));
             }
             String updated = quote(item, current);
-            require(!prior.get(old).contains(updated));
+            require(!prior.get(old).contains(withoutWhitespace(updated)));
             form.append("处理.").append(id).append('=').append(change).append(" | ").append(updated).append('\n');
         }
         return form.toString();
+    }
+
+    // Only compare against older text this way. Quotes must still match the frozen manuscript verbatim.
+    private static String withoutWhitespace(String text) {
+        return WHITESPACE.matcher(text).replaceAll("");
     }
 
     private static String quote(JsonNode item, String current) {
@@ -546,7 +554,8 @@ public final class ReviewStage implements Stage {
     private static Notebook.Draft revised(JsonNode edit, Notebook.Draft prior) throws IOException {
         String title = text(edit.path("title"));
         String body = body(edit.path("body"));
-        require(edit.size() == 2 && !body.equals(prior.body()) && title.matches(".*[a-zA-Z]{2}.*")
+        require(edit.size() == 2 && !withoutWhitespace(body).equals(withoutWhitespace(prior.body()))
+                && title.matches(".*[a-zA-Z]{2}.*")
                 && body.codePoints().anyMatch(Character::isLetter)
                 && (title + body).codePoints().noneMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN)
                 && !PLACEHOLDER.matcher(body).find());

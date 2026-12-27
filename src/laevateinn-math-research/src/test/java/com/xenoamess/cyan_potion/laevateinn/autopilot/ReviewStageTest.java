@@ -413,6 +413,43 @@ class ReviewStageTest {
         }
     }
 
+    @Test void reflowingAnOldSentenceCannotCloseItsReviewIssue() throws Exception {
+        String formula = "Both endpoints have degree $d=1$.";
+        var c = start(false, 10, BODY.replace("tree with", "tree\nwith") + "\n" + formula);
+        var advice = review(c, SECOND).put("noAdvice", false).put("exhausted", false);
+        advice.withArray("issues").add(ISSUE);
+        var ready = finish(c, submit(c, advice, coordination(SECOND).put("clear", false)));
+        String added = "The tree is finite.";
+        String spaced = formula.replace("d=1", "d = 1");
+        c.notebook().saveDraft(c.id(), 1, TITLE, BODY + "\n" + spaced + "\n" + added);
+        c = reserve(c.notebook(), ready);
+        var main = coordination(added);
+        var resolution = main.withArray("resolutions").addObject().put("id", "1.1")
+                .put("change", "明确树是有限的");
+        for (String old : List.of(SENTENCE, spaced)) {
+            resolution.put("excerpt", old);
+            var stale = submit(c, review(c, SECOND), main);
+            assertTrue(stale.receipts().isEmpty());
+            assertTrue(stage.context(c).contains(ISSUE));
+        }
+        resolution.put("excerpt", added);
+        var accepted = submit(c, review(c, SECOND), main);
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(accepted));
+        assertFalse(stage.context(c).contains(ISSUE));
+    }
+
+    @Test void whitespaceOnlyEditsCannotTurnATitleChangeIntoARevision() throws Exception {
+        var c = start();
+        var main = coordination(SENTENCE).put("clear", false);
+        main.putObject("replacement").put("title", "Tree leaves")
+                .put("body", BODY.replace("tree with", "tree  with"));
+        var rejected = submit(c, review(c, SECOND), main);
+        assertTrue(rejected.requiresPlayer());
+        assertTrue(rejected.receipts().isEmpty());
+        assertEquals(c.revision(), c.currentRevision());
+        assertFalse(Files.exists(root.resolve("reviews")));
+    }
+
     @Test void handEnteredOpinionsNeverReachTheAutomaticPromptOrCloseByDeclaration() throws Exception {
         var c = start();
         String form = ReviewDesk.template(c.notebook(), c.id(), 1, HOME, root)
