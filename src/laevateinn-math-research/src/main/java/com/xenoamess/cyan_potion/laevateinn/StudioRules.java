@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -19,6 +20,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.StringJoiner;
+import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -119,10 +121,17 @@ final class StudioRules {
         out.append("本阶段还没有收到可比较的答复。\n");
     }
 
+    // Match the loader's Windows path handling without reopening any historical or unrelated files.
+    private static Map<String, String> pathLookup() {
+        return File.separatorChar == '\\' ? new TreeMap<>(String.CASE_INSENSITIVE_ORDER) : new LinkedHashMap<>();
+    }
+
     private static void changes(StringBuilder out, Map<String, String> before, Map<String, String> now) {
+        var remaining = pathLookup();
+        remaining.putAll(before);
         int count = 0;
         for (var item : now.entrySet()) {
-            String prior = before.get(item.getKey());
+            String prior = remaining.remove(item.getKey());
             if (item.getValue().equals(prior)) continue;
             if (++count <= 16) {
                 out.append(prior == null ? "\n新增  " : "\n修改  ").append(source(item.getKey())).append("  ");
@@ -131,7 +140,7 @@ final class StudioRules {
             }
         }
         for (String old : before.keySet()) {
-            if (!now.containsKey(old) && ++count <= 16) out.append("\n不再引用  ").append(source(old));
+            if (remaining.containsKey(old) && ++count <= 16) out.append("\n不再引用  ").append(source(old));
         }
         if (count == 0) out.append("\n文件摘要相同，依赖顺序或版本算法已变化。");
         if (count > 16) out.append("\n另有 ").append(count - 16).append(" 项变化。");
@@ -189,19 +198,21 @@ final class StudioRules {
             throw new IllegalStateException(impossible);
         }
         JsonNode manifest = JSON.readTree(bytes);
+        var active = pathLookup();
+        snapshot.hashes().keySet().forEach(path -> active.put(path, path));
         var entries = new LinkedHashMap<String, String>();
         for (JsonNode item : manifest.path("common")) {
-            entries.put(item.asText().split("#", 2)[0], "共享入口");
+            String name = active.get(item.asText().split("#", 2)[0]);
+            if (name != null) entries.put(name, "共享入口");
         }
         var steps = new LinkedHashMap<String, StringJoiner>();
         for (int i = 0; i < STEPS.length; i++) {
             JsonNode items = manifest.path("steps").path(Integer.toString(i));
             if (!items.isArray()) continue;
             for (String name : items.valueStream().filter(JsonNode::isTextual)
-                    .map(item -> item.textValue().split("#", 2)[0]).distinct().toList()) {
-                if (snapshot.hashes().containsKey(name)) {
-                    steps.computeIfAbsent(name, unused -> new StringJoiner("、")).add(Integer.toString(i));
-                }
+                    .map(item -> active.get(item.textValue().split("#", 2)[0]))
+                    .filter(Objects::nonNull).distinct().toList()) {
+                steps.computeIfAbsent(name, unused -> new StringJoiner("、")).add(Integer.toString(i));
             }
         }
         steps.forEach((name, ids) -> entries.putIfAbsent(name, "第 " + ids + " 步入口"));
