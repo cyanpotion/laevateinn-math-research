@@ -68,7 +68,7 @@ final class StudioTopicFilter {
 
     List<Card> filter(List<Card> visible, List<Batch> batches) {
         if (!active()) return List.copyOf(visible);
-        String keyword = normalize(values.getOrDefault("关键词", ""));
+        String keyword = searchText(values.getOrDefault("关键词", ""));
         String field = normalize(values.getOrDefault("领域", ""));
         String batch = normalize(values.getOrDefault("批次", ""));
         var reviewed = new HashSet<String>();
@@ -106,9 +106,14 @@ final class StudioTopicFilter {
     private static boolean contains(Card card, String keyword) {
         for (String text : List.of(card.title(), card.question(), card.field(), card.source(),
                 card.reason(), card.evidence(), card.condition())) {
-            if (normalize(text).contains(keyword)) return true;
+            if (searchText(text).contains(keyword)) return true;
         }
         return false;
+    }
+
+    // Match the whitespace shown on the card, while searching beyond the end of its preview.
+    private static String searchText(String text) {
+        return StudioPool.compact(normalize(text), Integer.MAX_VALUE);
     }
 
     private static String normalize(String text) {

@@ -173,6 +173,18 @@ public final class TopicPreferences {
         return name;
     }
 
+    // TopicReview strips non-breaking padding too. Keep interior spacing for exact field quotas.
+    private static String fieldName(String text) {
+        int start = 0, end = text.length();
+        while (start < end && padding(text.charAt(start))) start++;
+        while (end > start && padding(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static boolean padding(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
+    }
+
     private static Map<String, Integer> fields(String form) throws IOException {
         var weights = new LinkedHashMap<String, Integer>();
         var seen = new HashSet<String>();
@@ -183,9 +195,9 @@ public final class TopicPreferences {
             String line = raw.strip().replace('＝', '=');
             if (line.isBlank() || line.startsWith("#")) continue;
             int separator = line.indexOf('=');
-            String field = separator < 0 ? line : line.substring(0, separator).strip();
+            String field = fieldName(separator < 0 ? line : line.substring(0, separator));
             String value = separator < 0 ? "" : line.substring(separator + 1).strip();
-            if (field.length() > 8192 || field.codePoints().anyMatch(c -> Character.isISOControl(c)
+            if (field.startsWith("#") || field.length() > 8192 || field.codePoints().anyMatch(c -> Character.isISOControl(c)
                     || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE)) {
                 throw new IOException("第 " + row + " 行需填写有效领域");
             }

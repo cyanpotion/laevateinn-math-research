@@ -114,7 +114,8 @@ final class StudioPool {
         excerpt(g, preview(card.question()), 386, 433, 428, 19, 3, INK, false);
         if (frozen || card.grade().equals("D")) {
             c.text("暂缓原因", 321, 526, 17, GOLD);
-            excerpt(g, card.reason().isBlank() ? "尚未登记" : preview(card.reason()), 407, 526, 407, 17, 2, MUTED, false);
+            String reason = StudioCard.reviewReason(card);
+            excerpt(g, reason.isBlank() ? "尚未登记" : preview(reason), 407, 526, 407, 17, 2, MUTED, false);
             c.text("复评条件", 321, 591, 17, GOLD);
             excerpt(g, card.condition().isBlank() ? "尚未登记" : preview(card.condition()), 407, 591, 407, 17, 1, INK, false);
         } else {
