@@ -80,9 +80,10 @@ public final class ProofStage implements Stage {
     @Override public Evidence apply(Context c, Answer coordinator, Answer independent) throws IOException, InterruptedException {
         guard(c);
         if (c.run().step() != 4 || c.edition() < 1) return Evidence.missing(c, "请先在第 4 步核对本版英文稿。");
-        if (c.run().pending().instructionCount() != c.run().instructions().size()
+        if (!c.run().pending().revision().equals(c.revision())
+                || c.run().pending().instructionCount() != c.run().instructions().size()
                 || !rules(c).equals(c.run().pending().rulesVersion()))
-            return Evidence.missing(c, "第 4 步指令或规范已变更，请重新核对。");
+            return Evidence.missing(c, "第 4 步稿件、指令或规范已变更，请重新核对。");
         JsonNode data = coordinator == null || independent != null || coordinator.blindReadOnly() ? null : coordinator.data();
         if (data == null || !data.isObject() || !data.path("claims").isArray()
                 || data.size() != 1 && (data.size() != 2 || !data.path("declarations").isArray()))
@@ -201,6 +202,8 @@ public final class ProofStage implements Stage {
     private Evidence replay(Context c) throws IOException, InterruptedException {
         guard(c);
         if (c.edition() < 1) return Evidence.missing(c, "请先保存一版可核验的英文稿。");
+        if (!c.run().pending().revision().equals(c.revision()))
+            return Evidence.missing(c, "预留请求与当前稿件版本不符，请重新核对。");
         var store = c.notebook().store();
         var root = store.open(c.id()).directory();
         var approved = review(c);

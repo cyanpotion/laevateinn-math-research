@@ -84,17 +84,19 @@ final class ProofStageInventory {
         var claims = headers.keySet().stream().map(claimsByTarget::get).toList();
         String source = hash(store.readVersion(c.id(), c.edition()).getBytes(UTF_8));
         var manifest = new KnowledgeIndex.Manuscript(c.id(), c.edition(), source, rows);
-        String registration = registration(c, manifest, register);
+        String registration = registration(c, manifest, review, register);
         return new Formalization.Inventory(c.revision(), session, registration, Map.of("main.tex", source),
                 true, List.of(), claims);
     }
 
-    private static String registration(Context c, KnowledgeIndex.Manuscript reviewed, boolean register) throws IOException {
+    private static String registration(Context c, KnowledgeIndex.Manuscript reviewed, ClaimDesk.Review approval,
+                                       boolean register) throws IOException {
         var store = c.notebook().store();
         var prior = store.readEvidence(c.id(), CLAIMS, MAX);
         var profile = c.profile().toAbsolutePath().normalize();
         var marker = hash(c.id().getBytes(UTF_8)) + ".sha";
         if (prior.isPresent()) {
+            if (!currentApproval(c, approval)) throw new IOException();
             byte[] original = prior.get();
             var existing = JSON.readValue(original, KnowledgeIndex.Manuscript.class);
             if (reviewed.equals(existing)) return hash(original);
@@ -108,13 +110,20 @@ final class ProofStageInventory {
         if (!register) throw new IOException();
         byte[] data = JSON.writeValueAsBytes(reviewed);
         if (data.length > MAX) throw new IOException();
-        c.ensureCurrent();
-        store.saveEvidence(c.id(), CLAIMS, prior, data);
+        // Another edition may have the same rows and Challenge. Check the exact approval under the paper lock.
+        store.saveEvidenceIf(c.id(), CLAIMS, prior, data, () -> {
+            c.ensureCurrent();
+            return currentApproval(c, approval);
+        });
         if (!Arrays.equals(data, store.readEvidence(c.id(), CLAIMS, MAX).orElseThrow(IOException::new)))
             throw new IOException();
         c.ensureCurrent();
         ProfileFiles.write(profile, "proof-registrations", marker, hash(data).getBytes(UTF_8));
         return hash(data);
+    }
+
+    private static boolean currentApproval(Context c, ClaimDesk.Review approval) throws IOException {
+        return ClaimDesk.reviewed(c.notebook(), c.id(), c.edition(), c.profile()).filter(approval::equals).isPresent();
     }
 
     private static boolean sameClaims(KnowledgeIndex.Manuscript expected, KnowledgeIndex.Manuscript actual) {
