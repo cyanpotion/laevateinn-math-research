@@ -89,10 +89,10 @@ public final class ClaimDesk {
             throw new IllegalArgumentException("证明候选与目标列表不一致。");
         String text = candidateRows(page, rows);
         ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
-        ClaimDeskDraft.stage(notebook.store(), id, edition, page.key, text, draft);
-        var proposal = ClaimDeskDraft.read(notebook.store(), id, edition, page.key, page.lines)
+        ClaimDeskDraft.stage(notebook, profile, id, edition, page.key, text, draft, page.record);
+        var proposal = ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines)
                 .orElseThrow(IOException::new);
-        return proposal.state(notebook.store(), id) == ClaimDeskDraft.State.READY;
+        return proposal.state() == ClaimDeskDraft.State.READY;
     }
 
     private static String candidateRows(Page page, List<Row> rows) {
@@ -106,9 +106,13 @@ public final class ClaimDesk {
 
     /** A shelved paper retains its approved inventory. All editing paths still require live notes. */
     public static Optional<Review> reviewed(Notebook notebook, String id, int edition, Path profile) throws IOException {
-        var page = latest(notebook, id, edition, new ClaimStore(profile), false);
+        var store = new ClaimStore(profile);
+        var page = latest(notebook, id, edition, store, false);
         if (!page.saved() || !matchesWorkingCopy(notebook, page)) return Optional.empty();
-        return approval(page, challenge(notebook, id), profile);
+        String sha = challenge(notebook, id);
+        if (ClaimDeskDraft.awaiting(notebook, profile, id, edition, sha)) return Optional.empty();
+        var review = approval(page, sha, profile);
+        return review.isPresent() && !page.record.equals(store.read(id, edition)) ? Optional.empty() : review;
     }
 
     private static Optional<Review> approval(Page page, String challenge, Path profile) throws IOException {
@@ -209,22 +213,30 @@ public final class ClaimDesk {
         try {
             String sha = challenge(notebook, paperId);
             try {
-                var candidate = ClaimDeskDraft.read(notebook.store(), paperId, edition, page.key, page.lines);
+                if (ClaimDeskDraft.awaiting(notebook, profile, paperId, edition, sha)) {
+                    warning += "# 上次启用尚未完成，或现有声明仍属旧候选。不能沿用旧核定，请核对本版证明。\n";
+                    sha = "";
+                }
+                var candidate = ClaimDeskDraft.read(notebook, profile, paperId, edition, page.key, page.lines);
                 if (candidate.isPresent()) {
                     var draft = candidate.get();
                     if (!page.saved() && !page.priorUnavailable) rows = draft.rows();
-                    switch (draft.state(notebook.store(), paperId)) {
+                    switch (draft.state()) {
                         case READY -> {
                             warning += draft.preview(false);
                             sha = draft.challenge();
                         }
-                        case ACTIVE -> warning += "# 本机文件与本版候选一致。仍需人工核定及实际重放。\n";
+                        case ACTIVE -> warning += "# 本机文件与本版候选一致。仍需人工核定及实际重放。\n"
+                                + "# 同版重试若需新证明，请保留「全文核定」为否并保存，撤销原核定后继续研究。\n";
+                        case UNTRACKED -> warning += "# 文件与候选一致，但缺少本机启用记录，无法确认是否手写。"
+                                + "后续不会自动替换，请先备份并手动核对。\n";
                         case CONFLICT -> warning += "# 本篇已有不同的 Lean 文件，已保留原件。本版候选未启用。\n"
-                                + "# 全文核定只针对当前 lean/Challenge.lean。请先对照本版正文，检查是否仍是旧稿声明。\n";
+                                + "# 缺少本机启用记录或文件已变动，不能确认来源，不会覆盖。请先备份并手动核对是否仍是旧稿声明。\n";
                     }
                 }
             } catch (IOException unavailable) {
-                warning += "# 无法核对本版 Lean 候选。已保留原件，仍可手动整理清单。\n";
+                sha = "";
+                warning += "# 无法核对本版 Lean 候选或启用记录。已保留原件，仍可手动整理清单。\n";
             }
             if (!sha.isEmpty()) {
                 warning += "# 仅在逐项核对本版正文、附录、补编及 lean/Challenge.lean 的定义、前提和结论无误后，将下一行的否改为是。每次修改须重核。\n"
@@ -256,13 +268,15 @@ public final class ClaimDesk {
         String payload = ClaimForm.format(entries);
         ClaimDeskDraft requested = null;
         if (ClaimDeskDraft.requested(form)) {
-            requested = ClaimDeskDraft.read(notebook.store(), paperId, edition, page.key, page.lines)
+            requested = ClaimDeskDraft.read(notebook, profile, paperId, edition, page.key, page.lines)
                     .orElseThrow(() -> new IOException("本版候选已变化，请重新打开核对。"));
             requested.validate(form, entries);
         }
         var decision = form.lines().filter(line -> line.startsWith("# 全文核定=是")).toList();
         if (!decision.isEmpty()) {
             String sha = requested == null ? challenge(notebook, paperId) : requested.challenge();
+            if (requested == null && ClaimDeskDraft.awaiting(notebook, profile, paperId, edition, sha))
+                throw new IOException("本版证明尚未启用，请先核对并确认本版候选，不能核定旧声明。");
             if (sha.isEmpty() || !decision.equals(List.of(APPROVAL + sha)))
                 throw new IOException("本篇 Lean 声明已变动或核定标记无效，请重新打开核对。");
             if (entries.stream().anyMatch(e -> e.statement().isBlank() || e.premises().isBlank()
@@ -281,10 +295,11 @@ public final class ClaimDesk {
         String record = digest(page.key + "\n" + body) + "\n" + body;
         if (requested != null) {
             if (record.getBytes(UTF_8).length > MAX_FORM) throw new IOException("本版清单过长，请精简后再保存。");
-            requested.install(notebook, paperId, edition);
+            requested.install(notebook, paperId, edition, page.record);
         }
         if (!matchesWorkingCopy(notebook, page)) throw new IOException(CHANGED);
         store.write(paperId, edition, page.record, record);
+        if (requested != null) requested.finish(notebook, paperId, edition, record);
         return (requested == null ? "" : "已启用本版 Lean 候选，尚未重放。\n")
                 + "已保存到玩家本机档案。\n" + (decision.isEmpty() ? "" : "已记录本版人工核定，仍须实际重放并比较。\n")
                 + describe(notebook, gameHome, profile,
@@ -442,7 +457,9 @@ public final class ClaimDesk {
                         text.append('\n').append(CHANGED);
                     } else {
                         String sha = challenge(notebook, page.id);
-                        if (!stamp.equals(APPROVAL + sha)) text.append("\n独立声明已变化，请重新核定本版清单。");
+                        if (ClaimDeskDraft.awaiting(notebook, profile, page.id, page.edition, sha))
+                            text.append("\n本版证明尚未启用，不能沿用旧核定。请在「整理结论」重新确认。");
+                        else if (!stamp.equals(APPROVAL + sha)) text.append("\n独立声明已变化，请重新核定本版清单。");
                         else if (approval(page, sha, profile).isEmpty())
                             text.append("\n本版有待核对的候选行或补项，请在「整理结论」复核后重新核定。");
                         else text.append("\n本版人工核定与当前独立声明一致，未据此判定证明结果。");
