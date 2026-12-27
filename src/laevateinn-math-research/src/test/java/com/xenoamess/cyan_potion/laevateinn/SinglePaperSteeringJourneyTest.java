@@ -48,9 +48,7 @@ class SinglePaperSteeringJourneyTest {
     @TempDir Path home;
     private final LinkedBlockingQueue<HttpExchange> requests = new LinkedBlockingQueue<>();
 
-    @ParameterizedTest(name = "response.completed present = {0}")
-    @ValueSource(booleans = {true, false})
-    void inFlightInstructionReplacesTheStreamAndDoesNotReplayOnReopen(boolean completed) throws Exception {
+    static Path install(Path home) throws IOException {
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"4":["proof.md"]}}
@@ -59,8 +57,13 @@ class SinglePaperSteeringJourneyTest {
         Files.writeString(rules.resolve("proof.md"), "SYNTHETIC_PROOF_POLICY");
         Path source = Path.of(System.getProperty("laevateinn.codex.executable"));
         var bin = Files.createDirectories(home.resolve("runtime/codex/" + CodexAppServer.REQUIRED_VERSION + "/bin"));
-        Path installed = Files.copy(source, bin.resolve(java.io.File.separatorChar == '\\' ? "codex.exe" : "codex"));
+        return Files.copy(source, bin.resolve(java.io.File.separatorChar == '\\' ? "codex.exe" : "codex"));
+    }
 
+    @ParameterizedTest(name = "response.completed present = {0}")
+    @ValueSource(booleans = {true, false})
+    void inFlightInstructionReplacesTheStreamAndDoesNotReplayOnReopen(boolean completed) throws Exception {
+        Path installed = install(home);
         // Step four is the first coordinator turn without a mandatory web search.
         Path profile = home.resolve("profile");
         var book = new Notebook(home, profile);
@@ -138,7 +141,7 @@ class SinglePaperSteeringJourneyTest {
         click(room, "book_0");
     }
 
-    private static void click(ResearchSession room, String id) {
+    static void click(ResearchSession room, String id) {
         var button = room.state().path("controls").valueStream()
                 .filter(c -> id.equals(c.path("id").textValue())).findFirst().orElse(null);
         assertNotNull(button, () -> id + " on " + room.screen + " " + room.message);
@@ -190,25 +193,28 @@ class SinglePaperSteeringJourneyTest {
                 previous = wire.path("input");
                 stream(next, reply(completed));
             }
-            if (completed) return;
+            if (!completed) truncateRetries(requests, owner, original, previous);
+        }
+    }
 
-            // Codex 0.180.0 retries a truncated stream five times in the same turn. Each retry
-            // retains the corrected input and the preceding finished item, but not the old preview.
-            for (int retry = 1; retry <= 5; retry++) {
-                try (var next = requests.poll(15, TimeUnit.SECONDS)) {
-                    assertNotNull(next, "Missing native stream retry " + retry);
-                    var wire = read(next, owner);
-                    assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
-                    assertFalse(wire.toString().contains("OLD_PREVIEW"));
-                    var input = wire.path("input");
-                    assertEquals(previous.size() + 1, input.size());
-                    for (int i = 0; i < previous.size(); i++) assertEquals(previous.get(i), input.get(i));
-                    var appended = input.get(previous.size());
-                    assertEquals("assistant", appended.path("role").textValue());
-                    assertEquals(ANSWER, appended.at("/content/0/text").textValue());
-                    previous = input;
-                    stream(next, reply(false));
-                }
+    // Codex 0.180.0 retries a truncated stream five times in the same turn. Each retry
+    // retains the corrected input and the preceding finished item, but not the old preview.
+    static void truncateRetries(LinkedBlockingQueue<HttpExchange> requests, UUID owner,
+                                JsonNode original, JsonNode previous) throws Exception {
+        for (int retry = 1; retry <= 5; retry++) {
+            try (var next = requests.poll(15, TimeUnit.SECONDS)) {
+                assertNotNull(next, "Missing native stream retry " + retry);
+                var wire = read(next, owner);
+                assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
+                assertFalse(wire.toString().contains("OLD_PREVIEW"));
+                var input = wire.path("input");
+                assertEquals(previous.size() + 1, input.size());
+                for (int i = 0; i < previous.size(); i++) assertEquals(previous.get(i), input.get(i));
+                var appended = input.get(previous.size());
+                assertEquals("assistant", appended.path("role").textValue());
+                assertEquals(ANSWER, appended.at("/content/0/text").textValue());
+                previous = input;
+                stream(next, reply(false));
             }
         }
     }
@@ -223,7 +229,7 @@ class SinglePaperSteeringJourneyTest {
         assertFalse(room.automating(), () -> room.message + " " + room.run.status());
     }
 
-    private static JsonNode read(HttpExchange exchange, UUID owner) throws IOException {
+    static JsonNode read(HttpExchange exchange, UUID owner) throws IOException {
         assertNotNull(exchange);
         assertTrue(("Bearer synthetic-" + owner).equals(exchange.getRequestHeaders().getFirst("Authorization")));
         var body = JSON.readTree(exchange.getRequestBody());
@@ -233,7 +239,7 @@ class SinglePaperSteeringJourneyTest {
         return body;
     }
 
-    private static String partial(String id, String text) throws IOException {
+    static String partial(String id, String text) throws IOException {
         return """
                 data: {"type":"response.created","response":{"id":"resp_%1$s","status":"in_progress"}}
 
@@ -244,7 +250,7 @@ class SinglePaperSteeringJourneyTest {
                 """.formatted(id, JSON.writeValueAsString(text));
     }
 
-    private static String reply(boolean completed) throws IOException {
+    static String reply(boolean completed) throws IOException {
         StageReply.parse(ANSWER);
         return partial("corrected", ANSWER) + """
                 data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_corrected","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%s}]}}

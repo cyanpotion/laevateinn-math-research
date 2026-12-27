@@ -13,11 +13,14 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Bind a single synthetic desktop delegation to the native process owned by CodexRoundProbeTest. */
+/** Bind each synthetic desktop delegation to a native process owned by CodexRoundProbeTest. */
 public final class LoopbackAdvisor {
+    public record Route(LoopbackAdvisor binding, CodexAppServer server) { }
+
     private final AtomicReference<UUID> requestId = new AtomicReference<>();
     private volatile ResearchAgent agent;
 
@@ -29,15 +32,22 @@ public final class LoopbackAdvisor {
 
     public Advisor open(ChatGptAccounts accounts, UUID owner, Path installed, RuleLoader rules, CodexAppServer server)
             throws IOException {
+        return open(accounts, owner, installed, rules, paper -> new Route(this, server));
+    }
+
+    public static Advisor open(ChatGptAccounts accounts, UUID owner, Path installed, RuleLoader rules,
+                               Function<String, Route> byPaper) throws IOException {
         var client = LoopbackResponses.open(0);
         Advisor.CodexFactory factory = (roster, id, binary, state, request, loader, model, effort, release) -> {
-            assertTrue(requestId.compareAndSet(null, request), "Unexpected second research dispatch");
+            var route = byPaper.apply(state.getParent().getFileName().toString());
+            assertTrue(route.binding.requestId.compareAndSet(null, request), "Unexpected second research dispatch");
             assertEquals(owner, id);
             assertEquals(installed, binary);
             assertEquals("gpt-5.4", model);
             assertEquals("high", effort);
-            agent = assertDoesNotThrow(() -> SyntheticDiscussion.bind(roster, id, state, request, loader, server));
-            return agent;
+            route.binding.agent = assertDoesNotThrow(() ->
+                    SyntheticDiscussion.bind(roster, id, state, request, loader, route.server));
+            return route.binding.agent;
         };
         var advisor = new Advisor(rules, accounts, id -> new AdvisorService.Registered(accounts, id, client),
                 false, factory);

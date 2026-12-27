@@ -56,6 +56,53 @@ class StudioInstructionsTest {
         assertFalse(text.contains("已进入后续轮") || text.contains("已送达"));
     }
 
+    @Test void reconcilingAnUnknownReservationOnlyAffectsTheNotesItCouldHaveSent() throws Exception {
+        var pending = ResearchRun.start(PRIVATE, 4).instruct("before", PRIVATE).dispatch("v1", PRIVATE);
+        var kept = StudioReview.reconcile(pending,
+                StudioReview.receiptTemplate(pending).replaceFirst("选择=", "选择=保持未知"));
+        var reopened = JSON.readValue(JSON.writeValueAsBytes(kept), ResearchRun.class).instruct("after", PRIVATE);
+        String sheet = StudioReview.receiptTemplate(reopened);
+        var rejected = StudioReview.reconcile(reopened, sheet.replaceFirst("选择=", "选择=确认未受理"));
+        var text = StudioTimeline.report(rejected);
+        assertTrue(text.contains("第 1 至 2 条  ·  仅本地记录"), text);
+        var lost = StudioReview.reconcile(reopened, sheet.replaceFirst("选择=", "选择=确认结果丢失"));
+        for (var run : List.of(reopened, lost)) {
+            text = StudioTimeline.report(run);
+            assertTrue(text.contains("第 1 条  ·  送达未知"), text);
+            assertTrue(text.contains("第 2 条  ·  仅本地记录"), text);
+        }
+    }
+
+    @Test void anUnknownReservationCanStillReceiveItsOwnCoordinatorReceipt() throws Exception {
+        var calls = ResearchRun.CallIds.random();
+        var live = UUID.randomUUID();
+        var pending = ResearchRun.start(PRIVATE, 6).instruct("before", PRIVATE).dispatch("v1", PRIVATE, calls)
+                .instruct(live.toString(), PRIVATE);
+        var attempt = pending.pending();
+        var recovered = pending.recover();
+        var settled = recovered.finish(attempt.id(), StepReport.unverified("v1", PRIVATE))
+                .withInstructionReceipt(attempt, new InstructionReceipt(calls.coordinator(), true, List.of(live)));
+        var text = StudioTimeline.report(JSON.readValue(JSON.writeValueAsBytes(settled), ResearchRun.class));
+        assertTrue(text.contains("第 1 条  ·  已进入后续轮（第 6 步 1 组第 1 次）"), text);
+        assertTrue(text.contains("第 2 条  ·  同轮已送达"), text);
+    }
+
+    @Test void refusingTheNextReservationPreservesOnlyEarlierDeliveryEvidence() {
+        var live = UUID.randomUUID();
+        var pending = ResearchRun.start(PRIVATE, 3).instruct("first", PRIVATE).dispatch("v1", PRIVATE)
+                .pause().instruct("paused", PRIVATE).resume().instruct(live.toString(), PRIVATE);
+        var unknown = pending.recover().withInstructionReceipt(pending.pending(),
+                new InstructionReceipt(UUID.randomUUID(), false, List.of(live)));
+        var next = unknown.interrupted(pending.pending().id(), PRIVATE).recover().dispatch("v1", PRIVATE)
+                .instruct("during-refusal", PRIVATE).recover();
+        var text = StudioTimeline.report(next.reject(next.pending().id(), PRIVATE));
+        assertTrue(text.contains("第 1 条  ·  送达未知"), text);
+        assertTrue(text.contains("第 2 条  ·  仅本地记录"), text);
+        assertTrue(text.contains("第 3 条  ·  同轮已送达"), text);
+        assertTrue(text.contains("第 4 条  ·  仅本地记录"), text);
+        assertFalse(text.contains("已进入后续轮"));
+    }
+
     @Test void olderRepliesAndADerivativeTargetCannotAttestToEarlierInstructions() throws Exception {
         var pending = ResearchRun.start(PRIVATE, 1).instruct("old", PRIVATE).dispatch("v1", PRIVATE);
         var collision = new StepReport("v1", PRIVATE, StepReport.Meaning.COLLISION, PRIVATE, List.of(),

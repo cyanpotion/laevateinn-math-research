@@ -17,6 +17,7 @@ final class StudioInstructions {
         var notes = new ArrayList<Note>(count);
         int included = 0, attempted = 0;
         Attempt active = null;
+        boolean uncertain = false, held = false;
         for (int i = 0; i < run.history().size(); i++) {
             var event = run.history().get(i);
             var attempt = event.attempt();
@@ -26,30 +27,42 @@ final class StudioInstructions {
                 included = attempted = notes.size();
                 active = null;
             } else if (event.action() == Action.INSTRUCT) {
-                notes.add(new Note(event));
+                // The pilot only steers a pending request while it is not on hold.
+                notes.add(new Note(!uncertain && !held && active != null && active.equals(attempt)
+                        && event.instruction() != null ? event.instruction().id() : null));
+            } else if (event.action() == Action.PAUSE || event.action() == Action.STOP) {
+                held = true;
+            } else if (event.action() == Action.RESUME) {
+                held = false;
             } else if (event.action() == Action.DISPATCH) {
+                uncertain = false;
                 active = attempt != null && attempt.instructionCount() == notes.size()
                         && attempt.step() == event.step() && attempt.group() == event.group()
                         && attempt.id().equals(run.id() + "-attempt-" + (i + 1)) ? attempt : null;
             } else if (active != null && active.equals(attempt) && (event.report() != null
                     || event.action() == Action.UNKNOWN || event.action() == Action.INTERRUPT)) {
-                attempted = active.instructionCount();
+                int reserved = active.instructionCount();
                 var receipt = event.instructionReceipt();
                 if (receipt != null && (active.calls() == null
                         || active.calls().coordinator().equals(receipt.coordinator()))) {
                     if (receipt.answered()) {
-                        while (included < attempted) notes.get(included++).later = active;
+                        while (included < reserved) notes.get(included++).later = active;
                     }
                     Set<String> confirmed = new HashSet<>();
                     for (var id : receipt.sameTurn()) confirmed.add(id.toString());
-                    for (int j = attempted; j < notes.size(); j++) {
+                    for (int j = reserved; j < notes.size(); j++) {
                         var note = notes.get(j);
-                        if (active.equals(note.event.attempt()) && note.event.instruction() != null
-                                && confirmed.contains(note.event.instruction().id())) note.sameTurn = true;
+                        if (confirmed.contains(note.liveId)) note.sameTurn = true;
                     }
                 }
-                active = null;
-            } else if (event.action() == Action.REJECT) {
+                // UNKNOWN keeps the reservation open for a later receipt or a confirmed refusal.
+                uncertain = event.action() == Action.UNKNOWN;
+                if (!uncertain) {
+                    attempted = reserved;
+                    active = null;
+                }
+            } else if (event.action() == Action.REJECT && active != null && active.equals(attempt)) {
+                for (int j = active.instructionCount(); j < notes.size(); j++) notes.get(j).liveId = null;
                 active = null;
             }
         }
@@ -72,14 +85,14 @@ final class StudioInstructions {
     }
 
     private static final class Note {
-        private final ResearchRun.Event event;
+        private String liveId;
         private Attempt later;
         private boolean sameTurn, unknown;
 
-        Note(ResearchRun.Event event) { this.event = event; }
+        Note(String liveId) { this.liveId = liveId; }
 
         String status() {
-            String live = sameTurn ? "同轮已送达" : event.attempt() != null ? "同轮送达未知" : "";
+            String live = sameTurn ? "同轮已送达" : liveId != null ? "同轮送达未知" : "";
             if (later != null) return (live.isEmpty() ? "" : live + "，") + "已进入后续轮（第 "
                     + later.step() + " 步 " + later.group() + " 组第 " + later.number() + " 次）";
             if (!live.isEmpty()) return live;
