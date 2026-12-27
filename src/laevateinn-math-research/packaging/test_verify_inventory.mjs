@@ -1,0 +1,119 @@
+// Tiny offline releases only. Importing the Windows smoke test would launch the game.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { link, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { copyVerifiedRelease, REQUIRED_FILES } from './verify-inventory.mjs';
+
+const extra = 'app/nested/sample.jar';
+const files = [...REQUIRED_FILES, extra];
+const playerFiles = ['researches/notes.txt', 'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
+const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
+
+async function fixture(t, names = files) {
+  const parent = await realpath(tmpdir());
+  const root = await mkdtemp(join(parent, 'laevateinn-inventory-'));
+  t.after(async () => {
+    assert.equal(dirname(await realpath(root)), parent);
+    await rm(root, { recursive: true, force: true });
+  });
+  const source = join(root, '发行目录 Læ');
+  const destination = join(root, '验证副本');
+  for (const name of [...names, ...playerFiles]) {
+    const path = join(source, name);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, name);
+  }
+  async function copy(inventory = names.map(row).join('\n') + '\n') {
+    await writeFile(join(source, 'SHA256SUMS'), inventory);
+    return copyVerifiedRelease(source, destination);
+  }
+  return { source, destination, copy };
+}
+
+test('copies exactly the listed release files and ignores empty directories and player data', async t => {
+  const { source, destination, copy } = await fixture(t);
+  await mkdir(join(source, 'runtime/empty/nested'), { recursive: true });
+  const inventory = files.map(row).join('\r\n') + '\r\n';
+  assert.deepEqual(await copy(inventory), new Set(files));
+  assert.equal(await readFile(join(destination, 'SHA256SUMS'), 'utf8'), inventory);
+  for (const name of files) assert.equal(await readFile(join(destination, name), 'utf8'), name);
+  for (const name of playerFiles) await assert.rejects(readFile(join(destination, name)), { code: 'ENOENT' });
+});
+
+test('accepts a final entry without a line terminator', async t => {
+  const { copy } = await fixture(t);
+  assert.deepEqual(await copy(files.map(row).join('\n')), new Set(files));
+});
+
+test('rejects changed bytes even when size and filename match', async t => {
+  const { source, copy } = await fixture(t);
+  await writeFile(join(source, extra), extra.toUpperCase());
+  await assert.rejects(copy());
+});
+
+test('rejects a file missing from the inventory in a managed directory', async t => {
+  const { copy } = await fixture(t);
+  await assert.rejects(copy(REQUIRED_FILES.map(row).join('\n')));
+});
+
+test('rejects a listed file absent from disk', async t => {
+  const { copy } = await fixture(t, REQUIRED_FILES);
+  await assert.rejects(copy(files.map(row).join('\n')));
+});
+
+for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json']) {
+  test('requires ' + missing + ' even when missing from both disk and inventory', async t => {
+    const { copy } = await fixture(t, files.filter(name => name !== missing));
+    await assert.rejects(copy());
+  });
+}
+
+test('a differently cased LIB directory cannot hide an unlisted file', async t => {
+  const { source, copy } = await fixture(t);
+  await mkdir(join(source, 'LIB'));
+  await writeFile(join(source, 'LIB/omitted.jar'), 'omitted');
+  await assert.rejects(copy());
+});
+
+for (const name of playerFiles) {
+  test('a valid digest cannot authorize ' + name, async t => {
+    const { destination, copy } = await fixture(t);
+    await assert.rejects(copy([...files, name].map(row).join('\n')));
+    await assert.rejects(readFile(join(destination, name)), { code: 'ENOENT' });
+  });
+}
+
+for (const [label, entry] of [
+  ['duplicate', row(extra) + '\n' + row(extra)],
+  ['case alias', row(extra) + '\n' + row(extra).replace('sample.jar', 'SAMPLE.jar')],
+  ['extra column', row(extra) + '  ignored'],
+  ['empty segment', row(extra).replace('app/', 'app//')],
+  ['dot segment', row(extra).replace('app/', 'app/./')],
+  ['parent segment', row(extra).replace('app/', 'app/../app/')],
+  ['blank line', '\n' + row(extra)],
+]) {
+  test('rejects an invalid inventory row with ' + label, async t => {
+    const { copy } = await fixture(t);
+    await assert.rejects(copy([...REQUIRED_FILES.map(row), entry].join('\n') + '\n'));
+  });
+}
+
+test('a managed subdirectory cannot redirect the copy into player data', async t => {
+  const { source, destination, copy } = await fixture(t, REQUIRED_FILES);
+  const privateDir = join(source, 'researches/draft');
+  await mkdir(privateDir);
+  await writeFile(join(privateDir, 'sample.jar'), extra);
+  await symlink(privateDir, join(source, 'app/nested'), 'junction');
+  await assert.rejects(copy(files.map(row).join('\n')));
+  await assert.rejects(readFile(join(destination, extra)), { code: 'ENOENT' });
+});
+
+test('a managed file cannot be a hard link to a player file', async t => {
+  const { source, destination, copy } = await fixture(t);
+  await link(join(source, extra), join(source, 'researches/linked.jar'));
+  await assert.rejects(copy());
+  await assert.rejects(readFile(join(destination, extra)), { code: 'ENOENT' });
+});

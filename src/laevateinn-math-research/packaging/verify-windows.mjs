@@ -1,13 +1,13 @@
 // Verify the packaged launcher rather than starting the checkout's Java command.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { EngineMcpClient, waitForEngineReady } from '../../../scripts/mcp-client.mjs';
 import { sampleScreenshotColors } from '../../../scripts/screenshot-pixels.mjs';
+import { copyVerifiedRelease } from './verify-inventory.mjs';
 
 assert.equal(process.platform, 'win32');
 assert.ok(process.argv[2], 'Supply the freshly packaged Windows directory.');
@@ -24,21 +24,7 @@ const user = join(run, 'user');
 const fonts = join(run, 'fonts');
 for (const name of [profile, tmp, user, fonts]) await mkdir(name);
 
-// Deliberately exclude all non-release content, including any existing player directories.
-const inventory = await readFile(join(source, 'SHA256SUMS'), 'utf8');
-await mkdir(game);
-await writeFile(join(game, 'SHA256SUMS'), inventory);
-for (const entry of inventory.trimEnd().split('\n')) {
-  const [hash, name] = entry.split('  ');
-  assert.match(hash, /^[a-f0-9]{64}$/);
-  assert.match(name, /^(?:(?:app|engine|lib|licenses|math_research_public|runtime|settings|resources)\/[\w.+/-]+|LICENSE|README\.txt|Laevateinn\.cmd)$/);
-  assert.ok(!name.split('/').includes('..'));
-  const input = join(source, name), output = join(game, name);
-  assert.equal(await realpath(input), input);
-  await mkdir(dirname(output), { recursive: true });
-  await copyFile(input, output);
-  assert.equal(createHash('sha256').update(await readFile(output)).digest('hex'), hash, name);
-}
+const inventory = await copyVerifiedRelease(source, game);
 
 // Check the actual launcher argument file before starting the JVM. Reject overrides and app arguments.
 const jvmArgs = (await readFile(join(game, 'app', 'classpath.args'), 'utf8')).split(/\r?\n/).map(line => line.trim());
@@ -52,7 +38,7 @@ const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, USERPROFILE: use
   JAVA_TOOL_OPTIONS: ['java.io.tmpdir=' + tmp, 'user.home=' + user, 'pdfbox.fontcache=' + fonts]
     .map(setting => '"-D' + setting + '"').join(' ') };
 for (const name of ['JAVA_HOME', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete env[name];
-if (inventory.includes('  runtime/codex/0.180.0/bin/codex.exe\n')) {
+if (inventory.has('runtime/codex/0.180.0/bin/codex.exe')) {
   const binary = join(game, 'runtime', 'codex', '0.180.0', 'bin', 'codex.exe');
   const line = execFileSync(binary, ['--version'], {
     env: { SystemRoot: env.SystemRoot, PATH: join(env.SystemRoot, 'System32'),
