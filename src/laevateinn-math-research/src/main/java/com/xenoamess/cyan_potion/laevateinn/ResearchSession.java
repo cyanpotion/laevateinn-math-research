@@ -104,6 +104,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
     final StudioForm form = new StudioForm();
+    Consumer<Consumer<Path>> pdfChooser = com.xenoamess.cyan_potion.laevateinn.window.PdfFilePicker::choose;
     final StudioChoiceMenu picker = new StudioChoiceMenu();
     private int secretScope;
     final StudioApproval approval = new StudioApproval();
@@ -1768,13 +1769,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                             message = "已将后续问题加入思维池。原来的导入稿仍在书架上。";
                         });
             }
-            case "import" -> edit("粘贴本机 PDF 绝对路径  ·  导入只读副本", "", value -> {
-                Path path = Path.of(value.strip().replaceAll("^\"|\"$", ""));
-                if (!path.isAbsolute()) throw new IllegalArgumentException();
-                var imported = notebook.importPdf(path);
-                refresh();
-                open(imported, 0, 0);
-            });
+            case "import" -> {
+                edit("本机 PDF 绝对路径  ·  选择文件或粘贴路径，确认后导入只读副本", "", value -> {
+                    Path path = Path.of(value.strip().replaceAll("^\"|\"$", ""));
+                    if (!path.isAbsolute()) throw new IllegalArgumentException();
+                    var imported = notebook.importPdf(path);
+                    refresh();
+                    open(imported, 0, 0);
+                });
+                if (editor == approval && form.showing()) {
+                    form.pdfPicker(picked -> pdfChooser.accept(path -> accountUpdate(() -> picked.accept(path))));
+                }
+            }
             case "folder" -> openPaperFolder();
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
             case "zotero_search" -> {

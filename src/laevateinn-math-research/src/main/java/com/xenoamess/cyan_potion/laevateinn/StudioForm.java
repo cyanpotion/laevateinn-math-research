@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import java.awt.Color;
 import java.awt.GradientPaint;
 import java.awt.datatransfer.Clipboard;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -17,6 +18,8 @@ final class StudioForm implements ResearchSession.Prompt {
     private final StudioChatInput body, number;
     private StudioChatInput dragging;
     private Consumer<String> submit;
+    private Consumer<Consumer<Path>> pdfPicker;
+    private int pendingPick;
     private String heading, instructions, original, hint;
     private List<String> notes;
     private int generation, page;
@@ -64,8 +67,45 @@ final class StudioForm implements ResearchSession.Prompt {
         hint = "";
     }
 
+    /** Only the local PDF import form opts in, independently of its caption. */
+    void pdfPicker(Consumer<Consumer<Path>> picker) {
+        if (!showing() || oversized) return;
+        pdfPicker = picker;
+        pendingPick = 0;
+    }
+
+    private void choosePdf() {
+        if (pdfPicker == null || pendingPick != 0) return;
+        String before = body.text();
+        nextScope();
+        int ticket = pendingPick = scope();
+        try {
+            pdfPicker.accept(path -> {
+                if (pendingPick != ticket) return;
+                pendingPick = 0;
+                if (scope() != ticket) return;
+                nextScope();
+                if (path == null || !before.equals(body.text())) return;
+                String absolute = path.toAbsolutePath().toString();
+                if (absolute.codePoints().anyMatch(Character::isISOControl)) {
+                    hint = "路径含无效字符，请重新选择。";
+                    return;
+                }
+                focusLineNumber(false);
+                body.select(0, before.length());
+                type(absolute);
+            });
+        } catch (RuntimeException unavailable) {
+            if (pendingPick != ticket) return;
+            pendingPick = 0;
+            hint = "无法打开文件选择器，请填写 PDF 的绝对路径。";
+        }
+    }
+
     void clear() {
         submit = null;
+        pdfPicker = null;
+        pendingPick = 0;
         dragging = null;
         body.replace("");
         number.replace("");
@@ -83,7 +123,7 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     private void confirm() {
-        if (oversized || body.overflowed()) return;
+        if (oversized || pendingPick != 0 || body.overflowed()) return;
         String value = body.text();
         boolean blank = true;
         for (int i = 0; i < value.length();) {
@@ -194,6 +234,7 @@ final class StudioForm implements ResearchSession.Prompt {
                 dragging = focused();
                 dragging.clickInComposer(x, y);
             }
+            case "form_choose_pdf" -> choosePdf();
             case "form_jump" -> startJump();
             case "form_go" -> jump();
             case "form_return" -> focusLineNumber(false);
@@ -248,16 +289,21 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     private void header(StudioCanvas c, int top) {
-        c.title(heading, LEFT, top + 54, 32, INK);
+        int inset = pdfPicker == null ? 0 : 146;
+        c.title(heading, LEFT, top + 54, inset > 0 && pages() > 1 ? 24 : 32, INK);
+        if (pdfPicker != null) {
+            if (pendingPick == 0) c.button("form_choose_pdf", "选择文件", 710, top + 21, 134, 40, false, true);
+            else c.disabledButton("选择中…", 710, top + 21, 134, 40);
+        }
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, top + 69, LEFT + WIDTH, top + 69);
         if (pages() > 1) {
-            if (page > 0) c.button("form_back", "上页", 566, top + 23, 80, 36, false, true);
-            if (page + 1 < pages()) c.button("form_next", "下页", 764, top + 23, 80, 36, false, true);
+            if (page > 0) c.button("form_back", "上页", 566 - inset, top + 23, 80, 36, false, true);
+            if (page + 1 < pages()) c.button("form_next", "下页", 764 - inset, top + 23, 80, 36, false, true);
             String count = (page + 1) + " / " + pages();
             int size = 17;
             while (size > 10 && c.width(count, size) > 112) size--;
-            c.text(count, 705 - c.width(count, size) / 2, top + 48, size, MUTED);
+            c.text(count, 705 - inset - c.width(count, size) / 2, top + 48, size, MUTED);
         }
         int first = page * TITLE_ROWS;
         for (int i = 0; i < TITLE_ROWS && first + i < notes.size(); i++) {
@@ -320,7 +366,7 @@ final class StudioForm implements ResearchSession.Prompt {
         }
         c.button("form_cancel", discard ? "放弃修改" : "取消", 554, y, 134, 46, false, true);
         if (!oversized) {
-            if (jumping || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {
+            if (jumping || pendingPick != 0 || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {
                 c.disabledButton("确认", 704, y, 140, 46);
             } else {
                 c.button("form_confirm", body.text().isEmpty() ? "确认清空" : "确认", 704, y, 140, 46, true, true);
