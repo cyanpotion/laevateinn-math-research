@@ -104,6 +104,11 @@ public final class JournalStage implements Stage {
         try {
             routes = routes(coordinator.data(), LocalDate.now());
             proposal = survey(desk, routes);
+            // The desk only accepts a manual target if the survey includes that exact route.
+            var decision = proposal.plan().decision();
+            if (decision.playerChoice().isPresent() && decision.recommendation().isEmpty()) {
+                return Evidence.awaiting(context, "指定的首投路线有冲突，请在「期刊选择」核对政策、费用和名额后再继续。");
+            }
             proposal.plan().selected();
         } catch (IOException | IllegalArgumentException incomplete) {
             return Evidence.missing(context, incomplete instanceof IOException
