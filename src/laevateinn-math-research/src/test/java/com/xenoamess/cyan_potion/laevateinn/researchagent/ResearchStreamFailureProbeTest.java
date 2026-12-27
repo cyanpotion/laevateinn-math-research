@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.StageReply;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexRoundProbeTest;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
@@ -27,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -190,12 +192,24 @@ class ResearchStreamFailureProbeTest {
         };
         String truncated = streamWithoutCompletion();
         var dispatches = new AtomicInteger();
-        var posts = new AtomicInteger();
+        var inputs = new ConcurrentLinkedQueue<JsonNode>();
+        var json = new ObjectMapper();
+        var discarded = new ArrayList<String>();
         var preview = new StringBuilder();
+        // The desktop clears provisional text when the native server retries within one turn.
+        var display = new ResponseActivity() {
+            @Override public void activity(Phase phase) {
+                if (phase == Phase.RETRYING) {
+                    discarded.add(preview.toString());
+                    preview.setLength(0);
+                }
+            }
+
+            @Override public void accept(String text) { preview.append(text); }
+        };
         CodexRoundProbeTest.runLocal(home.resolve("native"), exchange -> {
             try (exchange) {
-                posts.incrementAndGet();
-                exchange.getRequestBody().readAllBytes();
+                inputs.add(json.readTree(exchange.getRequestBody()).path("input"));
                 CodexRoundProbeTest.stream(exchange, truncated);
             }
         }, server -> {
@@ -210,21 +224,28 @@ class ResearchStreamFailureProbeTest {
                     try (var agent = new ResearchAgent(profile.resolve("runs"), request, new RuleLoader(rules),
                             "gpt-5.4", "high", ignored -> new ResearchSession.Native(server,
                             () -> fail("A dropped stream cannot establish a usage limit."), () -> true), ignored -> {})) {
-                        return agent.executeMeteredRound(message, Duration.ofSeconds(20), preview::append).text();
+                        return agent.executeMeteredRound(message, Duration.ofSeconds(45), display).text();
                     } catch (ResearchAgent.RoundFailure failure) {
                         assertEquals(ResearchAgent.Delivery.ACCEPTED, failure.delivery());
                         assertFalse(failure.usageLimited());
+                        assertEquals(-1, failure.inputTokens());
+                        assertEquals(-1, failure.outputTokens());
                         throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.valueOf(failure.delivery().name()));
                     }
                 }
             };
             ResearchRun stopped;
             try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(4, stage), ignored -> {})) {
-                stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(30, TimeUnit.SECONDS);
+                stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(60, TimeUnit.SECONDS);
             }
+            // Codex 0.180.0 makes five stream retries. Each must discard exactly one preview.
+            assertEquals(Collections.nCopies(5, PROPOSAL), discarded);
             assertEquals(PROPOSAL, preview.toString());
+            int nativePosts = inputs.size();
+            assertEquals(1 + discarded.size(), nativePosts);
             assertEquals(Status.BLOCKED, stopped.status());
             assertEquals(1, stopped.used());
+            assertEquals(1, stopped.total());
             assertNull(stopped.pending());
             assertEquals(List.of(Action.INSTRUCT, Action.DISPATCH, Action.INTERRUPT),
                     stopped.history().stream().map(ResearchRun.Event::action).toList());
@@ -243,10 +264,21 @@ class ResearchStreamFailureProbeTest {
                 assertEquals(Status.READY, retry.status());
                 assertEquals(4, retry.step());
                 assertEquals(1, retry.used());
+                assertEquals(1, retry.total());
                 assertEquals(retry, restored.run(id).orElseThrow());
             }
             assertEquals(1, dispatches.get());
-            assertEquals(1, posts.get());
+            assertEquals(nativePosts, inputs.size());
+            // Each native retry extends the existing input with just the completed assistant item.
+            var previous = inputs.remove();
+            for (var input : inputs) {
+                assertEquals(previous.size() + 1, input.size());
+                for (int i = 0; i < previous.size(); i++) assertEquals(previous.get(i), input.get(i));
+                var appended = input.get(previous.size());
+                assertEquals("assistant", appended.path("role").textValue());
+                assertEquals(PROPOSAL, appended.at("/content/0/text").textValue());
+                previous = input;
+            }
         });
     }
 }
