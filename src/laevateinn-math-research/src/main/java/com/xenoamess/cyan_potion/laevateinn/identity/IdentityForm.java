@@ -126,7 +126,7 @@ final class IdentityForm {
             String[] parts = choice.split("\\|", 2);
             String alias = parts[0].strip();
             var card = cards.get(alias);
-            if (card == null || card.getOrDefault("英文署名", "").isBlank() || !used.add(alias)) {
+            if (card == null || blankName(card.get("英文署名")) || !used.add(alias)) {
                 throw new IOException("请核对作者别名和英文署名，每张卡只选一次");
             }
             var author = new LinkedHashMap<String, String>();
@@ -184,7 +184,7 @@ final class IdentityForm {
         }
         boolean corresponding = false;
         for (var author : authors) {
-            if (author.values().stream().anyMatch(IdentityForm::invalidValue) || author.getOrDefault("英文署名", "").isBlank()
+            if (author.values().stream().anyMatch(IdentityForm::invalidValue) || blankName(author.get("英文署名"))
                     || !author.keySet().iterator().next().equals("英文署名")
                     || author.keySet().stream().skip(1).anyMatch(key -> !DISCLOSABLE.contains(key))) {
                 throw new IllegalArgumentException("请核对本篇署名");
@@ -208,6 +208,12 @@ final class IdentityForm {
                 throw new IllegalArgumentException("请核对本篇署名");
             }
         }
+    }
+
+    // A joiner may be needed inside a name, but joiners and non-breaking spaces alone are not a byline.
+    private static boolean blankName(String name) {
+        return name == null || name.codePoints().allMatch(c -> Character.isWhitespace(c)
+                || Character.isSpaceChar(c) || c == 0x200c || c == 0x200d);
     }
 
     private static boolean invalidValue(String value) {

@@ -169,17 +169,42 @@ public final class IdentityBook {
 
     /** Explicitly freeze selected fields for one edition. Conflicting changes need a new edition. */
     public Snapshot bind(String paperId, int edition, String choices) throws IOException {
-        String key = key(paperId, edition);
+        freeze(key(paperId, edition), choices, null);
+        return snapshot(paperId, edition);
+    }
+
+    /**
+     * Confirm a non-anonymous local preview. Re-select and freeze under the same profile lock.
+     *
+     * @param paperId local paper identifier
+     * @param edition manuscript edition
+     * @param choices original disclosure form
+     * @param expected exact preview the player confirmed
+     * @return the confirmed byline, including when retrying an identical confirmation
+     * @throws IOException if the preview is missing, anonymous, stale, conflicts with this edition,
+     *                     or the profile cannot be updated
+     */
+    public Snapshot bind(String paperId, int edition, String choices, Snapshot expected) throws IOException {
+        if (expected == null || expected.anonymous() || choices == null) {
+            throw new IOException("请先预览并确认非匿名署名");
+        }
+        freeze(key(paperId, edition), choices, expected);
+        return expected;
+    }
+
+    private void freeze(String key, String choices, Snapshot expected) throws IOException {
         file.update(bytes -> {
             Book book = decode(bytes);
             Snapshot selected = IdentityForm.select(book.cards, choices);
+            if (expected != null && !selected.samePreview(expected)) {
+                throw new IOException("署名内容已变化，请重新预览后确认");
+            }
             Snapshot old = book.bindings.putIfAbsent(key, selected);
-            if (old != null && !old.equals(selected)) {
+            if (old != null && !old.samePreview(selected)) {
                 throw new IOException("本版已有署名选择，请在新稿核对后应用");
             }
             return JSON.writeValueAsBytes(book);
         });
-        return snapshot(paperId, edition);
     }
 
     /** Read a frozen edition. A missing binding never falls back to the current card. */
@@ -234,6 +259,11 @@ public final class IdentityBook {
         /** Whether the author block must be empty. */
         public boolean anonymous() {
             return authors.isEmpty();
+        }
+
+        private boolean samePreview(Snapshot other) {
+            // Map equality alone ignores the order of disclosed fields and declarations.
+            return equals(other) && preview().equals(other.preview());
         }
 
         /** Local preview for the player. Never include in telemetry or assistant context. */
