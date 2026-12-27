@@ -86,6 +86,7 @@ final class StudioSingleDrawPriorityTest {
                 {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md","analysis/review_topics.py"]}}
                 """);
         StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 1).template());
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         var file = Files.write(home.resolve("Sums.pdf"), PaperPdf.draft("Sums", "The empty sum is zero."));
         var paper = new Notebook(home, profile).importPdf(file);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

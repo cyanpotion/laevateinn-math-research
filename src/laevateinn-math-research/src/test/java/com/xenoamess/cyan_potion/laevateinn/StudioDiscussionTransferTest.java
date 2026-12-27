@@ -179,7 +179,7 @@ final class StudioDiscussionTransferTest {
         click("transfer_confirm");
         assertEquals(ResearchSession.Screen.REPLY, room.screen);
         assertTrue(room.researchInProgress());
-        assertTrue(room.progress.contains("只读 Codex"));
+        assertTrue(room.progress.contains("Codex") && room.progress.contains("讨论"));
         awaitIdle();
         assertIdle(backup);
         assertNull(control("transfer_open"));
@@ -223,6 +223,21 @@ final class StudioDiscussionTransferTest {
         click("transfer_open");
         assertIdle(original);
         assertEquals(pending, ledger.pending(owner, paper).orElseThrow());
+    }
+
+    @Test void losingThePinnedCodexInstallationCannotSilentlySwitchTheTransferToDirect() throws Exception {
+        stopped(STEERING, PARTIAL, true);
+        click("transfer_open");
+        assertTrue(room.handoff.showing());
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
+        var bin = home.resolve("runtime/codex/" + CodexAppServer.REQUIRED_VERSION + "/bin");
+        for (String name : List.of("codex", "codex.exe")) Files.delete(bin.resolve(name));
+        click("transfer_confirm");
+        assertIdle(original);
+        assertTrue(room.message.contains("Codex") && room.message.contains("安装"));
+        click("transfer_open");
+        assertIdle(original);
+        assertTrue(ledger.pending(backup, paper).isEmpty());
     }
 
     @Test void genericRateLimitNeedsManualVerificationBeforeSharing() throws Exception {

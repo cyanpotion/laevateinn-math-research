@@ -10,6 +10,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -122,9 +124,16 @@ final class StudioCodexPlanCheckTest {
         assertArrayEquals(mask, room.screenshot());
     }
 
-    private void selectCodex() throws IOException {
+    private void installUnverifiedCodex() throws IOException {
         var bin = Files.createDirectories(home.resolve("runtime/codex/" + CodexAppServer.REQUIRED_VERSION + "/bin"));
         for (String file : List.of("codex.exe", "codex")) Files.writeString(bin.resolve(file), "private binary contents");
+    }
+
+    @Test void directPreferenceAllowsAOneTimeCodexChoice() throws IOException {
+        click("execution_settings");
+        click("execution_test_direct");
+        click("execution_back");
+        installUnverifiedCodex();
         click("account_test");
         panel("account_test_send", "account_test_back", "account_test_codex");
         var codex = point("account_test_codex");
@@ -137,15 +146,18 @@ final class StudioCodexPlanCheckTest {
         }
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
+        click("account_test_back");
+        click("account_test");
+        panel("account_test_send", "account_test_back", "account_test_codex");
+        assertEquals(StudioExecution.Mode.DIRECT, new StudioExecution(room.profile).mode(StudioExecution.Feature.TEST));
     }
 
-    @Test void missingCodexKeepsTheOriginalPreviewAndSwitchingBackSendsOnlyTheExample() throws Exception {
+    @Test void absentDefaultCodexRequiresAnExplicitOneTimeSwitchToDirect() throws Exception {
         click("account_test");
-        panel("account_test_send", "account_test_back");
-        click("account_test_back");
-        selectCodex();
+        panel("account_test_back", "account_test_responses");
+        assertThrows(IllegalStateException.class, () -> room.accounts.test.confirm(room));
         click("account_test_responses");
-        panel("account_test_send", "account_test_back", "account_test_codex");
+        panel("account_test_send", "account_test_back");
         assertFalse(room.researchInProgress());
         assertTrue(requests.isEmpty());
         click("account_test_send");
@@ -157,10 +169,46 @@ final class StudioCodexPlanCheckTest {
                 {"model":"gpt-6-astra","store":false,"stream":true,"instructions":"",
                  "reasoning":{"effort":"high"},"input":[{"role":"user","content":"只回答一个整数。三行四列共有多少格？"}]}
                 """), bodies.getFirst());
+        click("account_test_back");
+        click("account_test");
+        panel("account_test_back", "account_test_responses");
+        assertEquals(StudioExecution.Mode.CODEX, new StudioExecution(room.profile).mode(StudioExecution.Feature.TEST));
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void changingSettingsAndSwitchingBackCannotRestoreThePreview(boolean anotherWindow) throws Exception {
+        room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
+        click("account_test");
+        panel("account_test_send", "account_test_back");
+        var settings = anotherWindow ? new StudioExecution(room.profile) : room.execution;
+        settings.save(StudioExecution.Feature.TEST, StudioExecution.Mode.CODEX);
+        settings.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
+        click("account_test_send");
+        await(() -> !room.researchInProgress());
+        panel("account_test_back", "account_usage");
+        assertTrue(room.accounts.test.detail().contains("推理通道"), room.accounts.test::detail);
+        assertTrue(requests.isEmpty());
+        click("account_test_back");
+        click("account_test");
+        if (anotherWindow) {
+            assertNull(room.accounts.test);
+            assertTrue(room.message.contains("未发送"));
+        } else panel("account_test_send", "account_test_back");
+    }
+
+    @Test void damagedPreferencesCannotAuthorizeEitherRoute() throws Exception {
+        room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
+        Files.writeString(room.profile.resolve("execution/modes.tsv"), "invalid");
+        click("account_test");
+        assertNull(room.accounts.test);
+        assertTrue(room.message.contains("未发送"));
+        assertTrue(requests.isEmpty());
     }
 
     @Test void invalidCodexNeverFallsBackAndDoubleClicksCannotStopOrOpenUsage() throws Exception {
-        selectCodex();
+        installUnverifiedCodex();
+        click("account_test");
+        panel("account_test_send", "account_test_back", "account_test_responses");
         var send = point("account_test_send");
         click("account_test_send");
         // The worker's result is only applied at the next tick, even for a tiny invalid executable.

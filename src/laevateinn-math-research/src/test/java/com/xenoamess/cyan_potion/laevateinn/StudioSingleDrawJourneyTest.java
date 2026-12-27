@@ -157,6 +157,7 @@ final class StudioSingleDrawJourneyTest {
                 {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md","analysis/review_topics.py"]}}
                 """);
         StudioSchedule.INITIAL.save(home.resolve("player"), new StudioSchedule(1, 1).template());
+        new StudioExecution(home.resolve("player")).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", this::respond);
         server.start();

@@ -48,7 +48,8 @@ final class StudioTransferRecoveryTest {
                 """);
         Files.writeString(rules.resolve("journal.md"), "项目内同刊在投与已明确的投稿计划合计最多两篇，优先空刊。");
         var book = new Notebook(home, profile);
-        String paper = book.start(book.topics().add("Trees", "Count the edges of a tree.").id(), "").id();
+        var card = book.topics().add("Trees", "Count the edges of a tree.");
+        String paper = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
         book.saveDraft(paper, 0, "Trees", "First draft.");
         book.saveDraft(paper, 1, "Trees", DRAFT);
         book.saveRun(paper, ResearchRun.start(paper, 2).instruct("scope", "只讨论有限树。"));

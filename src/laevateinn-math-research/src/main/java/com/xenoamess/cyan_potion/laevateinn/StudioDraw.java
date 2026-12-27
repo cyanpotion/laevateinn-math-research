@@ -2,14 +2,15 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 
-import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
-
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Native consent binds one draw group to the exact selected registration and live authorization. */
@@ -147,10 +148,12 @@ final class StudioDraw {
 
     private final TopicDraw draw;
     private final Advisor.Choice model;
+    private final boolean codex;
 
-    private StudioDraw(TopicDraw draw, Advisor.Choice model) {
+    private StudioDraw(TopicDraw draw, Advisor.Choice model, boolean codex) {
         this.draw = draw;
         this.model = model;
+        this.codex = codex;
     }
 
     static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts) throws IOException {
@@ -168,13 +171,29 @@ final class StudioDraw {
         var choice = models.choice(0);
         var identity = selected.identity().orElseThrow();
         var owner = selected.id();
+        // Keep this revision separate from the mutable settings editor, even if a switch is undone.
+        var approved = new StudioExecution(profile);
+        var feature = StudioExecution.Feature.DRAW;
+        boolean codex = room.execution.codex(feature);
+        if (room.execution.damaged() || approved.damaged() || !room.execution.current()
+                || approved.codex(feature) != codex) {
+            throw new StudioConsent.Unavailable("抽卡推理路径已变化或无法读取，请重新核对设置。");
+        }
+        if (codex && !room.codex.installed()) {
+            throw new StudioConsent.Unavailable("抽卡已选择原版 Codex，请先安装或在设置中选择直连。");
+        }
         var weights = new TopicPreferences(profile).weights();
+        BooleanSupplier authorized = () -> approved.current() && room.execution.codex(feature) == codex
+                && (!codex || room.codex.installed()) && models.valid(room) && usageAvailable(advisor)
+                && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
+                && owner.equals(account.id()) && account.identity().orElse(null) == identity);
+        TopicDraw.PinnedSearch search = codex
+                ? new StudioCodexDraw(advisor, room.network, authorized, output, () ->
+                        advisor.codex(owner, room.codex.verified(), profile.resolve("codex-draw"),
+                                UUID.randomUUID(), choice, true))
+                : (request, digest) -> advisor.draw(owner, request, output, choice, digest);
         return new StudioDraw(new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
-                notebook.topicShelf(),
-                () -> models.valid(room) && usageAvailable(advisor)
-                        && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
-                        && owner.equals(account.id()) && account.identity().orElse(null) == identity),
-                (request, digest) -> advisor.draw(owner, request, output, choice, digest), attempts), choice);
+                notebook.topicShelf(), authorized, search, attempts), choice, codex);
     }
 
     // Another window can pause this account after the preview or between deficit searches.
@@ -187,7 +206,8 @@ final class StudioDraw {
     }
 
     String description() {
-        return "Responses 直连 · 必须进行网页检索 · " + model.slug() + " · " + model.effort()
+        String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页" : "Responses 直连 · 必须进行网页检索";
+        return route + " · " + model.slug() + " · " + model.effort()
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
 

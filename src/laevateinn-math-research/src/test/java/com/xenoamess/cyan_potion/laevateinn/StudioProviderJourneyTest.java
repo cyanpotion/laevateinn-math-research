@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
@@ -51,6 +52,7 @@ class StudioProviderJourneyTest {
         profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, (id, browser) -> {});
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         owner = advisor.addAccount("合成注册");
         advisor.login(owner);
         assertTrue(advisor.followPriority());
@@ -116,7 +118,8 @@ class StudioProviderJourneyTest {
         Files.writeString(rules.resolve("common.md"), "Read only the provided paper.");
         Files.writeString(rules.resolve("review.md"), "Check the boundary case.");
         var book = room.notebook;
-        String id = book.start(book.topics().add("Trees", "Count the edges of a tree.").id(), "").id();
+        var card = book.topics().add("Trees", "Count the edges of a tree.");
+        String id = book.startReviewed(card, "", 10, Notebook.Harness.DIRECT).id();
         book.saveDraft(id, 0, "Trees", DRAFT);
         var run = book.saveRun(id, ResearchRun.start(id, 5).instruct("private", PRIVATE));
         var answers = new ArrayList<Stage.Answer>();

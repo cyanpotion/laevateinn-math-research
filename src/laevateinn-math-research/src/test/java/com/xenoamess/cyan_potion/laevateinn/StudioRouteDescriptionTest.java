@@ -24,6 +24,7 @@ class StudioRouteDescriptionTest {
         profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, (id, browser) -> {});
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var owner = advisor.addAccount("离线预览");
         advisor.login(owner);
         assertTrue(advisor.followPriority());
@@ -47,7 +48,7 @@ class StudioRouteDescriptionTest {
         var routes = new ResearchRoutes(List.of(codex, responses));
         String text = preview(2, routes);
         assertTrue(text.startsWith(routes.description()), text);
-        assertTrue(text.contains("公开检索　直接调用 Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
+        assertTrue(text.contains("公开检索　Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
         assertTrue(text.contains("不检索　" + codex.label() + "　第 4 步形式化、第 5 步协调修稿、第 7 步整理经验"), text);
         assertTrue(text.contains("第 2 至 7 步　fixture · high"), text);
         assertFalse(text.contains("第 1"), text);
@@ -56,22 +57,23 @@ class StudioRouteDescriptionTest {
     @Test void responsesAloneCoversBothKindsOfRequestsWithoutCodex() throws IOException {
         String text = preview(5, null);
         assertFalse(text.contains("Codex"), text);
-        assertTrue(text.contains("公开检索　直接调用 Responses　第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
+        assertTrue(text.contains("公开检索　Responses　第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
         assertTrue(text.contains("不检索　Responses　第 5 步协调修稿、第 7 步整理经验"), text);
         assertFalse(text.contains("第 4"), text);
-        assertTrue(preview(7, null).startsWith("Responses　第 7 步整理经验，不检索"));
+        assertTrue(preview(7, null).startsWith("Responses 直连　第 7 步整理经验，不检索"));
     }
 
     @Test void openingSearchRangeShrinksToTheRemainingSteps() throws IOException {
-        assertTrue(preview(1, null).contains("直接调用 Responses　第 1 至 3 步、第 5 步独立审稿"));
-        assertTrue(preview(3, null).contains("直接调用 Responses　第 3 步、第 5 步独立审稿"));
-        assertTrue(preview(4, null).contains("直接调用 Responses　第 5 步独立审稿"));
+        assertTrue(preview(1, null).contains("公开检索　Responses　第 1 至 3 步、第 5 步独立审稿"));
+        assertTrue(preview(3, null).contains("公开检索　Responses　第 3 步、第 5 步独立审稿"));
+        assertTrue(preview(4, null).contains("公开检索　Responses　第 5 步独立审稿"));
     }
 
     @Test void finalStepOnlyShowsTheRemainingProviderEvenWhenSearchIsUnavailable() throws IOException {
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.CODEX);
         for (var routes : List.of(new ResearchRoutes(List.of(codex)), new ResearchRoutes(List.of(codex, responses)))) {
             String text = preview(7, routes);
-            assertTrue(text.startsWith(codex.label() + "　第 7 步整理经验，不检索"), text);
+            assertTrue(text.startsWith(codex.label() + " 只读　第 7 步整理经验，不检索"), text);
             assertFalse(text.contains("Responses") || text.contains("无可用通道") || text.contains("第 6"), text);
         }
     }

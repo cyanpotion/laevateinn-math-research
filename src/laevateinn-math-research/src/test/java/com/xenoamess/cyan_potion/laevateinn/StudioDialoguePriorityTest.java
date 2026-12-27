@@ -80,6 +80,7 @@ final class StudioDialoguePriorityTest {
         Path profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.saveAll(StudioExecution.Mode.DIRECT);
         owner = advisor.addAccount("账号甲");
         other = advisor.addAccount("账号乙");
         advisor.login(owner);

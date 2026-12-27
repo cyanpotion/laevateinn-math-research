@@ -23,6 +23,27 @@ final class StudioDesk {
 
     private StudioDesk() { }
 
+    static String paperChannel(StudioExecution.Mode mode) {
+        if (mode == null) return "本篇通道待核对";
+        return mode == StudioExecution.Mode.CODEX ? "本篇固定 · Codex" : "本篇固定 · Responses 直连";
+    }
+
+    static String manualPreview(StudioExecution.Mode mode, boolean discussion, int step) {
+        boolean codex = mode == StudioExecution.Mode.CODEX;
+        if (discussion) {
+            return codex ? "论文讨论 · Codex 只读讨论 · 不联网检索，可插话，保留本机会话"
+                    : "论文讨论 · Responses 直连 · 只读，不联网检索，不可插话，保留本机请求登记";
+        }
+        return "问博士 · " + (codex ? "Codex 临时会话" : "Responses 直连")
+                + (step == 1 ? " · 本轮必须联网检索" : " · 本轮不联网检索") + "，不可插话";
+    }
+
+    private static void manualButtons(StudioCanvas c, StudioExecution.Mode mode, int discussionX) {
+        String suffix = mode == null ? "" : "·" + mode.label();
+        c.button("discuss", "问博士" + suffix, 1240, 578, 118, 52, false, true);
+        c.button("codex", "论文讨论" + suffix, discussionX, 643, 179, 45, false, true);
+    }
+
     static void paint(StudioCanvas c, ResearchSession s) {
         boolean latest = s.edition == s.paper.versions().size();
         boolean editable = latest && s.kind == Notebook.Kind.NOTES && s.run != null;
@@ -50,6 +71,10 @@ final class StudioDesk {
             return;
         }
         c.title("研究问题", 764, 303, 23, GOLD);
+        if (s.kind == Notebook.Kind.NOTES) {
+            String channel = paperChannel(s.activePaperMode);
+            c.text(channel, 1358 - c.width(channel, 16), 303, 16, INK);
+        }
         preview(c, s.question.isBlank() ? "本篇没有关联题卡。" : s.question, 764, 342, 20, 3);
         c.g.setColor(RULE);
         c.g.drawLine(764, 421, 1358, 421);
@@ -107,20 +132,18 @@ final class StudioDesk {
                 c.button("manual_review", "处理研究", 1236, 578, 122, 52, true, true);
                 return;
             }
-            c.button("discuss", "问博士", 1240, 578, 118, 52, false, true);
-            c.button("codex", "Codex 讨论", 764, 643, 179, 45, false, true);
-            c.text("可交接上次讨论，或点「Codex 讨论」另开。", 764, 720, 17, MUTED);
+            manualButtons(c, s.activePaperMode, 764);
+            c.text("可交接上次讨论，或点「论文讨论」另开。", 764, 720, 17, MUTED);
             return;
         }
         if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
-            c.button("discuss", "问博士", 1240, 578, 118, 52, false, true);
-            c.button("codex", "Codex 讨论", 1179, 643, 179, 45, false, true);
+            manualButtons(c, s.activePaperMode, 1179);
             if (StudioResearch.canStart(s, false)) {
                 c.button("auto_start", "自动研究", 764, 643, 170, 45, true, true);
                 c.button("target_rate", "优化目标", 945, 643, 151, 45, false, true);
                 c.text(s.handoff.needsUsageCheck(s) ? "先核对用量。确认用量不足时，可禁用原账号后交接讨论。"
-                        : s.formalArticle ? "自动研究需授权。正式稿改动会重新编译。Codex 讨论只读。"
-                        : "自动研究需授权。快速笔记只作预览。Codex 讨论只读。", 764, 720, 17, MUTED);
+                        : s.formalArticle ? "自动研究需授权。正式稿改动会重新编译。论文讨论只读。"
+                        : "自动研究需授权。快速笔记只作预览。论文讨论只读。", 764, 720, 17, MUTED);
                 return;
             }
         } else if (s.progress.isEmpty()) {
@@ -135,7 +158,8 @@ final class StudioDesk {
             return;
         }
         c.text(s.formalArticle ? "正式稿每次改动都会重新编译并保存。" : "快速笔记只预览文字，正式排版会编译 TeX。", 764, 672, 17, MUTED);
-        c.text("Codex 只读讨论可插话，不检索、不改稿。", 764, 703, 17, MUTED);
+        c.text(s.activePaperMode == StudioExecution.Mode.CODEX ? "Codex 只读讨论可插话，不检索、不改稿。"
+                : "论文讨论只读，不检索、不改稿。", 764, 703, 17, MUTED);
     }
 
     // Use the same composite font to measure and draw fallback glyphs. Keep tall combining

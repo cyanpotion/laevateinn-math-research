@@ -149,6 +149,7 @@ class StudioDualAccountJourneyTest {
         try (var manager = new GameManager();
              var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, true, advisor)) {
+            room.execution.saveAll(StudioExecution.Mode.DIRECT);
             room.nativeAccountInput(new GameWindow(manager));
             click(room, "settings");
             click(room, "accounts");

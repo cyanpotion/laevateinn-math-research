@@ -66,6 +66,7 @@ final class StudioChannelAuthorizationTest {
         server.start();
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         owner = advisor.addAccount("合成测试");
         advisor.login(owner);
         advisor.selectAccount(owner);

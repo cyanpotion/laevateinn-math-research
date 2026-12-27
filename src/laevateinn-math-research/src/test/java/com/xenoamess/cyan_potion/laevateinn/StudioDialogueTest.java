@@ -58,6 +58,7 @@ final class StudioDialogueTest {
         Path profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, true, advisor);
+        room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
         room.editor = (title, initial, accept) -> fail("Chat must stay inside the game window");
         owner = advisor.addAccount("local alias");
         advisor.login(owner);

@@ -33,6 +33,7 @@ final class StudioBatchApprovalTest {
         Path profile = home.resolve("player");
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         owner = advisor.addAccount("合成队列账号");
         advisor.login(owner);
         selectPreferred(owner);

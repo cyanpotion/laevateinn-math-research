@@ -23,7 +23,7 @@ final class StudioSettingsPageTest {
     private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
     private static final Set<String> NAVIGATION = Set.of("rule_library", "literature_watch", "accounts", "network");
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "legacy_preview", "copy_collection",
-            "zenodo_settings", "proof_settings", "lean", "releases", "schedule", "verify_codex");
+            "zenodo_settings", "proof_settings", "lean", "releases", "schedule", "execution_settings", "verify_codex");
 
     @Test void inProgressSettingsKeepNavigationAndDimLockedActionsInPlace(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
@@ -34,9 +34,10 @@ final class StudioSettingsPageTest {
             var open = paint(s, actions);
             // An update remains queued until tick(), so the research lock is deterministic.
             s.async("", () -> () -> { });
-            actions.removeAll(Set.of("proof_settings", "copy_collection"));
+            var locked = Set.of("proof_settings", "copy_collection", "execution_settings");
+            actions.removeAll(locked);
             var background = paint(s, actions);
-            for (String id : Set.of("proof_settings", "copy_collection")) disabled(background, open.find(id));
+            for (String id : locked) disabled(background, open.find(id));
             s.progress = "正在核对资料";
             var foreground = paint(s, NAVIGATION);
             for (String id : OFFLINE) disabled(foreground, open.find(id));
@@ -82,6 +83,7 @@ final class StudioSettingsPageTest {
             neighbors(available, "network", "models");
             neighbors(available, "models", "step_models");
             neighbors(available, "model", "effort");
+            neighbors(available, "execution_settings", "account_test");
             neighbors(available, "account_test", "verify_codex");
             s.progress = "测试中";
             var busy = paint(s, NAVIGATION);

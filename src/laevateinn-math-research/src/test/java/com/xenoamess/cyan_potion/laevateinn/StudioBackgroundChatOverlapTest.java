@@ -135,6 +135,7 @@ final class StudioBackgroundChatOverlapTest {
         server.start();
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.saveAll(StudioExecution.Mode.DIRECT);
         room.accounts.refresh.close();
         room.nativeEditor();
         var owner = advisor.addAccount("合成账号");

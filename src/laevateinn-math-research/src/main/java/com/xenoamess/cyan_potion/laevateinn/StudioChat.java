@@ -25,6 +25,7 @@ final class StudioChat {
     private ResearchSession.Screen origin;
     private int thread;
     private Object ticket;
+    volatile StudioChatTransport.Approval approved;
     private long blink;
     private boolean stopped;
     boolean history, confirm, caret = true;
@@ -90,6 +91,7 @@ final class StudioChat {
         historyKeys.reset();
         cancelDrag();
         ticket = null;
+        approved = null;
         history = confirm = stopped = false;
         question = hint = "";
         partial.setLength(0);
@@ -271,9 +273,14 @@ final class StudioChat {
         }
     }
 
+    boolean viaCodex(ResearchSession s) {
+        return approved == null ? s.execution.codex(StudioExecution.Feature.CHAT) : approved.codex();
+    }
+
     // A delegation can keep the old registration selected after the preferred one changes.
     // Keep its conversation local until the switch. Every send, including retry, is a new task.
     static String sendBlock(ResearchSession s) {
+        if (s.execution.damaged()) return "推理通道设置损坏，请检查设置后重新打开游戏";
         var rows = s.advisor.profiles();
         int preferred = StudioAccounts.chatPosition(rows);
         if (preferred == 0) return s.advisor.usageLimited() ? "用量受限，已暂停" : "请登录并启用已授权的账号";
@@ -296,6 +303,10 @@ final class StudioChat {
             hint = block.isEmpty() ? "账号或任务已改变，请核对后再发送。" : block;
             return;
         }
+        if (!s.execution.current()) {
+            hint = "推理通道设置已变，请重新打开游戏后核对。";
+            return;
+        }
         if (!StudioDialogue.safe(input.text())) {
             hint = "请移除消息中的私人信息、凭据或稿件后再发送。";
             return;
@@ -304,8 +315,9 @@ final class StudioChat {
             String text = input.text();
             var model = s.advisor.resolveChoice(dialogue.choice());
             dialogue.choice(model);
+            var account = StudioConsent.previewAccount(s.advisor.profiles());
+            var approval = new StudioChatTransport.Approval(account, s.execution.mode(StudioExecution.Feature.CHAT));
             if (dialogue.needsConsent(s)) {
-                var account = StudioConsent.previewAccount(s.advisor.profiles());
                 var history = dialogue.context();
                 int original = thread;
                 var preview = new StringBuilder("本次将把以下 ").append(history.size()).append(" 轮聊天和新消息发给新账号。")
@@ -315,33 +327,36 @@ final class StudioChat {
                 }
                 preview.append("\n本条消息\n").append(text);
                 s.approval.review("换号后续聊", "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
-                        + model.effort() + "  ·  可能消耗 ChatGPT 方案用量", preview.toString(), true, ignored -> {
+                        + model.effort() + "  ·  " + (approval.codex() ? "原版 Codex" : "Responses 直连")
+                        + "  ·  可能消耗 ChatGPT 方案用量", preview.toString(), true, ignored -> {
                     try {
                         if (!s.chatOpen() || original != dialogue.current() || !text.equals(input.text())
                                 || !dialogue.includeHistory() || !history.equals(dialogue.context())
+                                || approval.mode() != s.execution.mode(StudioExecution.Feature.CHAT) || !s.execution.current()
                                 || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(s.advisor.profiles()))
                                 || !model.equals(s.advisor.resolveChoice(dialogue.choice())) || s.accounts.saving()
                                 || !StudioAccounts.approvalBlock(s.advisor, false).isEmpty()) {
-                            hint = "账号、模型或聊天内容已变，请重新核对。";
+                            hint = "账号、模型、通道或聊天内容已变，请重新核对。";
                             return;
                         }
-                        submit(s, text, model);
+                        submit(s, text, model, approval);
                     } catch (IOException | IllegalStateException invalid) {
                         hint = "账号或任务已改变，请核对后再发送。";
                     }
                 });
                 return;
             }
-            submit(s, text, model);
+            submit(s, text, model, approval);
         } catch (IOException unavailable) {
             hint = "请核对当前账号，在本段对话中重新选择可用的模型和推理强度。";
         }
     }
 
-    private void submit(ResearchSession s, String text, Advisor.Choice model) {
+    private void submit(ResearchSession s, String text, Advisor.Choice model, StudioChatTransport.Approval approval) {
         if (busy() || !s.progress.isEmpty()) return;
         try {
             ticket = dialogue.begin(s, text);
+            approved = approval;
             s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text, model);
             question = text;
             partial.setLength(0);
@@ -353,6 +368,7 @@ final class StudioChat {
         } catch (IllegalStateException | java.util.NoSuchElementException unavailable) {
             dialogue.cancel();
             ticket = null;
+            approved = null;
             sync(s);
             hint = "账号或任务已改变，请核对后再发送。";
         }
@@ -380,6 +396,7 @@ final class StudioChat {
             return;
         }
         ticket = null;
+        approved = null;
         partial.setLength(0);
         question = "";
         hint = dialogue.context().isEmpty() ? "这条回复仅供回看，下一次提问不会附上它。" : "";
@@ -388,6 +405,7 @@ final class StudioChat {
     void failed(String message) {
         dialogue.cancel();
         ticket = null;
+        approved = null;
         hint = stopped ? "已停止。这段回复不会带入后续提问。" : message;
         if (input.text().isEmpty()) {
             input.replace(question);

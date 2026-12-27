@@ -44,7 +44,12 @@ final class StudioResearch {
                 };
         String version = saved ? "第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本，只读")
                 : opening ? "尚未保存第一版" : "未选中有效版本";
-        c.lines(version, 256, 156, 217, 18, 1, GOLD);
+        boolean imported = s.kind == Notebook.Kind.IMPORTED;
+        c.lines(version, 256, imported ? 156 : 140, 217, 18, 1, GOLD);
+        if (!imported) {
+            String channel = s.activePaperMode == null ? "本篇通道待核对" : "本篇通道  ·  " + s.activePaperMode.label();
+            c.text(channel, 256, 165, 17, INK);
+        }
         if (saved) c.button("assistants", "研究助手", 652, 123, 180, 48, false, false);
         boundedLines(c, s.paper.title(), 81, 194, 738, 19);
 

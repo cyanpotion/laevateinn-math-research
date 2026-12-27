@@ -19,6 +19,7 @@ final class StudioSingleDrawRouteTest {
     @Test void longModelKeepsDirectRouteAndRequiredSearchInThePinnedPreview(@TempDir Path home) throws Exception {
         var profile = home.resolve("profile");
         StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 1).template());
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         try (var room = new ResearchSession(home, profile, false, advisor)) {
             room.accounts.refresh.close();

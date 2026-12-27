@@ -17,17 +17,21 @@ final class StudioPlanCheck {
     private final int position;
     private final Advisor.Choice model;
     private final boolean codexInstalled;
+    private final StudioExecution reviewedSettings;
     private boolean codex;
     private boolean submitted;
     private boolean stopped;
     private String result = "";
     private String detail = "";
 
-    private StudioPlanCheck(Profile owner, int position, Advisor.Choice model, boolean codexInstalled) {
+    private StudioPlanCheck(Profile owner, int position, Advisor.Choice model, boolean codexInstalled,
+                            StudioExecution settings) {
         this.owner = owner;
         this.position = position;
         this.model = model;
         this.codexInstalled = codexInstalled;
+        reviewedSettings = settings;
+        codex = settings.codex(StudioExecution.Feature.TEST);
     }
 
     static boolean available(ResearchSession room) {
@@ -42,9 +46,15 @@ final class StudioPlanCheck {
             return null;
         }
         try {
+            // Hold the exact settings reviewed here, even if the room later saves the same choice again.
+            var settings = new StudioExecution(room.profile);
+            if (settings.damaged() || !room.execution.current()) {
+                room.message = "推理通道设置已变化或损坏。请重新打开游戏后核对。未发送测试。";
+                return null;
+            }
             var rows = room.advisor.profiles();
             return new StudioPlanCheck(StudioConsent.previewAccount(rows), StudioAccounts.chatPosition(rows),
-                    room.advisor.resolveChoice(null), room.codex.installed());
+                    room.advisor.resolveChoice(null), room.codex.installed(), settings);
         } catch (Advisor.Notice | StudioConsent.Unavailable invalid) {
             room.message = invalid.getMessage();
             return null;
@@ -52,7 +62,7 @@ final class StudioPlanCheck {
     }
 
     void chooseCodex(boolean enabled) {
-        if (submitted || !codexInstalled) throw new IllegalStateException();
+        if (submitted || enabled && !codexInstalled) throw new IllegalStateException();
         codex = enabled;
     }
 
@@ -66,25 +76,25 @@ final class StudioPlanCheck {
     }
 
     void confirm(ResearchSession room) {
-        if (submitted || room.researchInProgress()) throw new IllegalStateException();
+        if (submitted || room.researchInProgress() || codex && !codexInstalled) throw new IllegalStateException();
         submitted = true;
         room.async(codex ? "正在通过原版 Codex 测试连接…" : "正在测试 ChatGPT 方案连接…", () -> {
             try {
-                boolean correct;
+                Path executable = null;
                 if (codex) {
                     // Hashing the bundled executable and starting the native process both belong off the UI thread.
-                    Path executable;
                     try {
                         executable = room.codex.verified();
                     } catch (IOException missing) {
                         return () -> finish("未启动 Codex", "原版 Codex 文件未通过校验。请返回设置点「检查 Codex」，本次未发送。");
                     }
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                    correct = room.advisor.checkCodexPlan(owner, model, executable,
-                            room.profile.resolve("codex-checks"), room.network);
-                } else {
-                    correct = room.advisor.checkPlan(owner, model);
                 }
+                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                if (!reviewedSettings.current()) {
+                    return () -> finish("未发送测试", "推理通道设置已变化或无法读取。请重新核对设置后再测试。");
+                }
+                boolean correct = codex ? room.advisor.checkCodexPlan(owner, model, executable,
+                        room.profile.resolve("codex-checks"), room.network) : room.advisor.checkPlan(owner, model);
                 return () -> finish("已收到完整回复", correct ? "例题核对通过，回答为 12。" : "返回内容与预期的整数 12 不符。");
             } catch (ResearchAgent.RoundFailure failure) {
                 String message = failure.usageLimited() ? "已达到用量上限。请在「管理用量」核对原账号。"
@@ -113,16 +123,18 @@ final class StudioPlanCheck {
         c.accountPanel();
         c.text("ChatGPT  方案连接", 96, 231, 19, GOLD);
         c.g.setColor(RULE);
-        if (!submitted && codexInstalled) {
-            c.g.drawLine(290, 224, 405, 224);
-            method(c, 428, "Responses", "account_test_responses", !codex);
+        if (!submitted && (codexInstalled || codex)) {
+            c.text("仅本次", 340, 231, 17, MUTED);
+            method(c, 428, "直连 Responses", "account_test_responses", !codex);
             method(c, 636, "原版 Codex", "account_test_codex", codex);
         } else {
             c.g.drawLine(290, 224, 581, 224);
-            String route = codex ? "原版 Codex " + CodexAppServer.REQUIRED_VERSION : "Responses";
+            String route = codex ? "原版 Codex " + CodexAppServer.REQUIRED_VERSION : "直连 Responses";
             c.text(route, 826 - c.width(route, 20), 231, 20, GOLD);
         }
-        c.title(!submitted ? "用一道例题测试连接" : pending() ? stopped ? "正在停止…" : "等待完整回复…" : result,
+        boolean missing = codex && !codexInstalled;
+        c.title(missing ? "未找到原版 Codex" : !submitted ? "用一道例题测试连接"
+                        : pending() ? stopped ? "正在停止…" : "等待完整回复…" : result,
                 94, 298, 36, INK);
         String alias = StudioAccounts.accountAlias(owner, c.metrics(21));
         c.lines("第 " + position + " 位账号" + (alias.isEmpty() ? "" : "    /    " + alias),
@@ -131,7 +143,11 @@ final class StudioPlanCheck {
         c.g.setColor(new Color(0xEEE3CB));
         c.g.fillRoundRect(96, 402, 730, 70, 14, 14);
         c.text(Advisor.CHECK_INPUT, 117, 446, 22, INK);
-        if (!submitted) {
+        if (missing) {
+            c.text("请返回设置检查 Codex，或点上方「直连 Responses」改用直连。", 96, 516, 20, INK);
+            c.text("尚未发送例题。临时切换仅影响本次测试。", 96, 555, 19, MUTED);
+            c.disabledButton("Codex 不可用", 96, 613, 352, 54);
+        } else if (!submitted) {
             if (codex) {
                 c.text("附加指令    " + Advisor.CODEX_CHECK_INSTRUCTIONS, 96, 509, 20, INK);
                 c.text("只读会话，不附论文、规范或聊天记录。不开启搜索和 Shell。", 96, 542, 19, MUTED);

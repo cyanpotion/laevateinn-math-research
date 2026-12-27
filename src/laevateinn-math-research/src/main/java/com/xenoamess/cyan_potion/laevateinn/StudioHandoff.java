@@ -39,6 +39,7 @@ final class StudioHandoff {
     }
 
     private record Preview(Profile prior, Profile next, String revision, String rules, ResearchRun run,
+                           StudioExecution.Mode mode,
                            StudioTransferPanel panel, StudioConsent.Transfer start) {
         @Override public String toString() { return "Private transfer preview"; }
     }
@@ -83,9 +84,11 @@ final class StudioHandoff {
                 && stopped.paper().equals(s.paper) && stopped.run().equals(s.run);
     }
 
-    static final String CHECK_USAGE = "Codex 请求受限。请先等待或在「管理用量」核对。确认用量不足时，可禁用原账号后交接。";
+    static final String CHECK_USAGE = "请求受限。请先等待或在「管理用量」核对。确认用量不足时，可禁用原账号后交接。";
     static final String DISCUSSION_SUMMARY = "新账号另开 Codex 只读会话，不联网检索。向 ChatGPT 发送下文和本步所选规范。\n"
             + "本机保留新会话，不复制原账号记录，不自动采纳中断前的回答。";
+    static final String DIRECT_SUMMARY = "新账号用 Responses 直连，不联网检索。向 ChatGPT 发送下文和本步所选规范。\n"
+            + "只读，不可插话。本机登记请求，不复制原账号记录，不自动采纳中断前的回答。";
 
     boolean needsUsageCheck(ResearchSession s) {
         if (!eligible(s)) return false;
@@ -152,6 +155,17 @@ final class StudioHandoff {
         }
     }
 
+    private static StudioExecution.Mode checkedMode(ResearchSession s, String id) throws IOException {
+        var mode = s.activePaperMode;
+        if (mode == null || mode != s.paperMode(id)) {
+            throw new StudioConsent.Unavailable("无法核对本篇固定通道。请重开论文，未交接。");
+        }
+        if (mode == StudioExecution.Mode.CODEX && !s.codex.installed()) {
+            throw new StudioConsent.Unavailable("本篇固定使用 Codex。请到研究设置检查安装，未交接。");
+        }
+        return mode;
+    }
+
     private void open(ResearchSession s) throws IOException {
         if (!available(s) || showing() || s.accounts.saving()) throw new IOException();
         var rows = s.advisor.profiles();
@@ -167,6 +181,7 @@ final class StudioHandoff {
         String id = paper.id();
         if (!prior.id().equals(s.consent.binding(id)) || !paper.equals(source.store().open(id))
                 || source.run(id).filter(run::equals).isEmpty()) throw new IOException();
+        var mode = checkedMode(s, id);
         String revision = Stage.revisionOf(source, id);
         String rules = source.rules().selectionRevision();
         StudioConsent.Transfer start;
@@ -188,21 +203,22 @@ final class StudioHandoff {
             }
             accepted = interrupted.accepted();
             title = "交接讨论";
-            summary = DISCUSSION_SUMMARY;
+            summary = mode == StudioExecution.Mode.CODEX ? DISCUSSION_SUMMARY : DIRECT_SUMMARY;
             content = "模型   " + choice.slug() + "  ·  " + choice.effort() + "\n" + material;
             start = () -> {
                 if (interruptedDiscussions.get(id) != interrupted || !choice.equals(s.advisor.resolveChoice(null))
-                        || !s.codex.installed() || s.unresolvedForTransfer(prior.id(), id)
+                        || s.unresolvedForTransfer(prior.id(), id)
                         || s.unresolvedForTransfer(next.id(), id)) throw new IOException();
                 s.discuss(material, true);
             };
         } else {
             int goal = StudioGoal.target(s.profile, id);
             var channel = new StudioChannel(s, id, s.profile, goal, run.step());
+            if (channel.mode() != mode) throw new IOException();
             accepted = researchStop(run) == ResearchRun.Action.INTERRUPT;
             title = "交接研究";
-            summary = "从第 " + run.step() + " 步的本机记录继续。保留稿件、指令与已计次数。\n"
-                    + "未完成的轮次重新执行，盲核独立重做。仅交接本篇。";
+            summary = StudioDesk.paperChannel(mode) + "。从第 " + run.step() + " 步的本机记录继续。\n"
+                    + "保留稿件、指令与已计次数。未完成的轮次重新执行，盲核独立重做。仅交接本篇。";
             content = s.authorizationText(run, goal, channel);
             start = () -> {
                 if (!channel.valid() || !content.equals(s.authorizationText(run, goal, channel))) throw new IOException();
@@ -213,7 +229,7 @@ final class StudioHandoff {
         if (!prior.usageLimited()) {
             summary = "原账号已手动禁用。请确认已核对用量及接手账号权限。\n" + summary;
         }
-        preview = new Preview(prior, next, revision, rules, run, new StudioTransferPanel(
+        preview = new Preview(prior, next, revision, rules, run, mode, new StudioTransferPanel(
                 title, label(prior, rows), label(next, rows), summary, content, accepted), start);
     }
 
@@ -223,7 +239,8 @@ final class StudioHandoff {
         if (approved == null || !available(s) || s.accounts.saving()
                 || !approved.run().equals(s.run) || !StudioAccountActions.sameProfile(approved.prior(), original(s))) throw new IOException();
         String id = s.run.id();
-        if (!approved.rules().equals(s.notebook.rules().selectionRevision())
+        if (approved.mode() != checkedMode(s, id)
+                || !approved.rules().equals(s.notebook.rules().selectionRevision())
                 || !approved.revision().equals(Stage.revisionOf(s.notebook, id))
                 || !s.paper.equals(s.notebook.store().open(id))
                 || !s.run.equals(s.notebook.run(id).orElseThrow(IOException::new))) throw new IOException();

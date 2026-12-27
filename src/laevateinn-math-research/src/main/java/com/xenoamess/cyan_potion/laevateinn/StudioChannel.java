@@ -17,13 +17,18 @@ import java.util.UUID;
 
 /** Pin a player's delegation to the approved registration, live login, model and manuscript. */
 final class StudioChannel implements ResearchPilot.Channel {
+    private static final String CODEX_SEARCH = """
+            本轮须先调用 web_search 搜索公开资料，再用 open_page 打开相关公开来源网页，核对内容后再回答。
+            仅列出网址或搜索结果不算打开来源。不得把未公开的稿件或私人资料放进检索词。""";
+    private final ResearchSession room;
     private final Advisor advisor;
     private final StudioBudget budget;
     private final Profile owner;
     private final String id;
     private final StudioModels.Snapshot models;
     private final int firstStep;
-    private final java.util.function.BooleanSupplier sameModels;
+    private final StudioExecution.Mode mode;
+    private final boolean requiresRuntime;
     private final Path profile;
     private final int target;
     private final ResearchRoutes routes;
@@ -42,21 +47,25 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     StudioChannel(ResearchSession room, String id, Path profile, int target, int firstStep,
                   ResearchRoutes approved) throws IOException {
+        this.room = room;
         budget = room.budget;
         advisor = room.advisor;
         this.firstStep = firstStep;
+        mode = room.paperMode(id);
+        requiresRuntime = approved == null && mode == StudioExecution.Mode.CODEX;
         models = room.models.snapshot(room, id, firstStep);
-        sameModels = () -> models.valid(room);
         this.id = id;
         this.profile = profile;
         this.target = target;
         owner = advisor.profiles().stream().filter(Profile::selected).findFirst().orElseThrow(IOException::new);
-        routes = approved == null ? StudioProviders.research(room, owner.id(), profile, id) : approved;
+        routes = approved == null ? StudioProviders.research(room, owner.id(), profile, id, mode) : approved;
         network = room.network;
         rules = room.notebook.rules();
         selectionRevision = rules.selectionRevision();
         privateRules = rules.isPrivate();
     }
+
+    StudioExecution.Mode mode() { return mode; }
 
     void previewSummary(String summary) { approvedSummary = summary; }
 
@@ -72,11 +81,12 @@ final class StudioChannel implements ResearchPilot.Channel {
     String description() {
         var text = new StringBuilder();
         var coordinator = routes.label(false).orElseThrow();
+        var path = mode == StudioExecution.Mode.DIRECT ? " 直连" : " 只读";
         if (firstStep == 7) {
-            text.append(coordinator).append("　第 7 步整理经验，不检索");
+            text.append(coordinator).append(path).append("　第 7 步整理经验，不检索");
         } else {
-            text.append(routes.description()).append("\n公开检索　")
-                    .append(routes.label(true).map(name -> "直接调用 " + name).orElse("无可用通道")).append("　");
+            text.append(routes.description()).append(path).append("\n公开检索　")
+                    .append(routes.label(true).orElse("无可用通道")).append("　");
             if (firstStep <= 3) text.append(steps(firstStep, 3)).append("、");
             if (firstStep <= 5) text.append("第 5 步独立审稿、");
             text.append("第 6 步引用核验及按需补审");
@@ -84,6 +94,9 @@ final class StudioChannel implements ResearchPilot.Channel {
             if (firstStep <= 4) text.append("第 4 步形式化、");
             if (firstStep <= 5) text.append("第 5 步协调修稿、");
             text.append("第 7 步整理经验");
+        }
+        if (mode == StudioExecution.Mode.CODEX && firstStep < 7) {
+            text.append("\n每轮检索须由 Codex 搜索并打开公开来源网页，缺少访问记录时停下核对。");
         }
         text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");
         for (int start = firstStep; start <= 7;) {
@@ -108,7 +121,8 @@ final class StudioChannel implements ResearchPilot.Channel {
     boolean validWithGoal(int expected) {
         try {
             return !closed && !network.damaged() && owner.identity().isPresent() && advisor.planEnabled()
-                    && sameModels.getAsBoolean()
+                    && mode == room.paperMode(id) && (!requiresRuntime || room.codex.installed())
+                    && models.valid(room)
                     // Switching back to the same files still requires a fresh delegation.
                     && selectionRevision.equals(rules.selectionRevision())
                     && StudioGoal.target(profile, id) == expected
@@ -140,6 +154,9 @@ final class StudioChannel implements ResearchPilot.Channel {
         ResearchPilot.Response reply;
         try (ticket) {
             try {
+                if (search && mode == StudioExecution.Mode.CODEX) {
+                    message = new Message(message.instructions() + "\n" + CODEX_SEARCH, message.input());
+                }
                 var input = new ResearchProvider.Request(request, message, choice.slug(), choice.effort(),
                         search, independent);
                 reply = deliver(input, ticket);

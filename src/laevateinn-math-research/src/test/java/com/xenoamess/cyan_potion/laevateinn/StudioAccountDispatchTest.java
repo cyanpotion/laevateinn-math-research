@@ -49,7 +49,8 @@ class StudioAccountDispatchTest {
         Files.writeString(rules.resolve("opening.md"), "Check the synthetic question.");
     }
 
-    private static void approveOne(ResearchSession room, ArrayDeque<Prompt> forms) {
+    private static void approveOne(ResearchSession room, ArrayDeque<Prompt> forms) throws IOException {
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         press(room, "pool");
         room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
         press(room, "queue_open", "queue_add_all");

@@ -1,0 +1,155 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** A single reserved topic search, with in-memory Codex stdio and no native executable. */
+@Timeout(30)
+class StudioCodexDrawTest {
+    private static final String PAGE = "https://example.org/cube";
+    private static final String OPEN = """
+            {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"w"}}}
+            {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"w","status":"completed","action":{"type":"open_page","url":"%1$s"}}}}
+            {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"w","action":{"type":"openPage","url":"%1$s"}}}}
+            """;
+    private static final String ANSWER = """
+            {"cutoff":"2026-01-01","candidates":[{"title":"Independent sets in the cube",
+            "question":"How many independent sets does the cube graph have?","field":"图论","source":"%s",
+            "overlap":"clear","evidence":"第 2 页给出立方图的定义。","confidence":"中","decision":"未入选",
+            "reason":"需复核","condition":"核对推广","points":[4,4,4,4,4,4,4,4]}]}
+            """.formatted(PAGE).strip();
+
+    @TempDir Path home;
+    private final SyntheticCodexCheck server = new SyntheticCodexCheck();
+    private final StudioDraw.Output output = new StudioDraw.Output();
+    private ResearchSession room;
+    private Path rules;
+    private UUID owner;
+    private boolean approved = true;
+    private int launches;
+
+    @BeforeEach void open() throws Exception {
+        rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.createDirectory(rules.resolve("analysis"));
+        var scorer = "analysis/review_topics.py";
+        Files.copy(Path.of("math_research_public", scorer), rules.resolve(scorer));
+        Files.writeString(rules.resolve("draw.md"), "Compare one synthetic cube graph.");
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md","analysis/review_topics.py"]}}
+                """);
+        Path profile = home.resolve("profile");
+        var advisor = SyntheticAdvisor.open(home, profile, 0);
+        room = new ResearchSession(home, profile, false, advisor);
+        room.accounts.refresh.close();
+        owner = advisor.addAccount("合成单抽");
+        advisor.login(owner);
+        assertTrue(advisor.followPriority());
+        advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("chosen", "Test", List.of("high"))));
+        advisor.select("chosen", "high");
+    }
+
+    @AfterEach void close() {
+        if (room != null) room.close();
+    }
+
+    private TopicDraw single(String evidence) throws Exception {
+        var accounts = SyntheticAccounts.restore(room.profile, id -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+        String text = new ObjectMapper().writeValueAsString(ANSWER);
+        server.events = evidence + """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":%1$s}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":%1$s}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                """.formatted(text);
+        var search = new StudioCodexDraw(room.advisor, room.network, () -> approved, output, () -> {
+            assertEquals(1, ++launches);
+            return server.bindRequest(accounts, owner, home.resolve("unused"), home.resolve("state"), UUID.randomUUID(),
+                    room.notebook.rules(), "chosen", "high", true, ignored -> {});
+        });
+        return new TopicDraw(room.notebook.topics(), owner, room.collection, 1, "图论", Map.of(),
+                room.notebook.topicShelf(), () -> approved, search, 1);
+    }
+
+    @Test void oneVerifiedPageAndPublicTextReachTheExistingLocalReview() throws Exception {
+        var draw = single(OPEN.formatted(PAGE));
+        assertEquals(0, launches);
+        var result = draw.run(draw.preview(), output::next);
+        assertEquals(1, result.batch().cards().size(), result.message());
+        assertEquals(PAGE, result.batch().cards().getFirst().source());
+        var thread = server.pipe.sent(0).path("params");
+        assertTrue(thread.path("experimentalRawEvents").asBoolean());
+        assertTrue(thread.path("ephemeral").asBoolean());
+        var instructions = thread.path("baseInstructions").asText();
+        assertTrue(instructions.contains("逐一实际打开"));
+        assertTrue(instructions.contains("Compare one synthetic cube graph."));
+        assertTrue(instructions.contains("web_search"));
+        assertEquals(draw.preview(), server.pipe.sent(1).at("/params/input/0/text").asText());
+        assertTrue(output.drain().endsWith(ANSWER));
+        assertTrue(output.finishTranscript().endsWith(ANSWER));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "http://127.0.0.1/private", "https://example.org/cube?token=private"})
+    void textAloneOrAnUntrustedPageCannotAuthorizeReview(String page) throws Exception {
+        var draw = single(page.isEmpty() ? "" : OPEN.formatted(page));
+        var result = draw.run(draw.preview(), output::next);
+        assertEquals(1, launches);
+        assertTrue(output.drain().endsWith(ANSWER));
+        assertTrue(result.message().contains("未收到可核验的网页检索记录"), result.message());
+        assertFalse(result.message().contains("private"));
+        assertTrue(room.notebook.topics().cards().isEmpty());
+        assertEquals(0, result.batch().registered());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void revokeGrantOrChangeRulesDuringStartup(boolean changeRules) throws Exception {
+        var draw = single(OPEN.formatted(PAGE));
+        server.beforeTurn = () -> {
+            if (changeRules) assertDoesNotThrow(() -> Files.writeString(rules.resolve("draw.md"), "Changed."));
+            else approved = false;
+        };
+        var result = draw.run(draw.preview(), output::next);
+        assertEquals("thread/start", server.pipe.sent(0).path("method").asText());
+        assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(1));
+        assertTrue(output.finishTranscript().isEmpty());
+        assertEquals(0, result.batch().registered());
+    }
+
+    @Test void missingRuntimeAndChangedRouteNeverSilentlyUseDirectSearch() throws Exception {
+        assertThrows(StudioConsent.Unavailable.class, () -> StudioDraw.prepare(room, room.profile, 1, "图论", 1));
+        // Only the local presence check is needed to open a preview. No endpoint or process is started.
+        var bin = Files.createDirectories(home.resolve("runtime/codex").resolve(CodexAppServer.REQUIRED_VERSION)
+                .resolve("bin"));
+        Files.createFile(bin.resolve(java.io.File.separatorChar == '\\' ? "codex.exe" : "codex"));
+        var draw = StudioDraw.prepare(room, room.profile, 1, "图论", 1);
+        assertTrue(draw.description().contains("原版 Codex"));
+        assertTrue(draw.description().contains("chosen · high"));
+        assertFalse(draw.preview().contains("原版 Codex"));
+        room.execution.save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
+        assertTrue(StudioDraw.prepare(room, room.profile, 1, "图论", 1).description().contains("Responses 直连"));
+        room.execution.save(StudioExecution.Feature.DRAW, StudioExecution.Mode.CODEX);
+        var rejected = draw.run(draw.preview(), ignored -> fail("A changed grant must stop before reservation"));
+        assertTrue(rejected.message().contains("授权已变化"), rejected.message());
+    }
+}

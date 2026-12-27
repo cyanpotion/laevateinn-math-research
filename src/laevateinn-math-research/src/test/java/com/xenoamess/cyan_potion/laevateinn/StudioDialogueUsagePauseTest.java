@@ -50,6 +50,7 @@ final class StudioDialogueUsagePauseTest {
         roster.markUsageLimited(other);
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
         advisor.login(owner);
         advisor.login(other);
         advisor.selectAccount(owner);

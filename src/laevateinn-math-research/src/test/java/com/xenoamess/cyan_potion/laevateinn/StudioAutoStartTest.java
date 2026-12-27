@@ -78,6 +78,7 @@ final class StudioAutoStartTest {
         server.start();
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, true, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         room.editor = (title, initial, accept) -> prompts.add(new Prompt(title, initial, accept));
         owner = advisor.addAccount("本机测试");
         advisor.login(owner);
@@ -266,7 +267,7 @@ final class StudioAutoStartTest {
         assertTrue(prompts.isEmpty());
         var cancelled = preview("auto_start");
         assertTrue(cancelled.title().contains("本机测试"));
-        for (String field : List.of(QUESTION, DRAFT, "gpt-6-astra", "xhigh", "订阅", "上架", "公开检索")) {
+        for (String field : List.of(QUESTION, DRAFT, "gpt-6-astra", "xhigh", "订阅", "上架", "公开检索", "Responses 直连")) {
             assertTrue(cancelled.text().contains(field), field);
         }
         // Dismissing the desktop editor does not invoke its acceptance callback.

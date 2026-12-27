@@ -340,7 +340,8 @@ final class StudioQueue implements AutoCloseable {
             Thread.startVirtualThread(() -> {
                 try {
                     if (!selection.read().equals(grant.selection)) throw new IOException();
-                    notebook.startQueued(grant.card, grant.version, grant.limit);
+                    notebook.startQueued(grant.card, grant.version, grant.limit,
+                            Notebook.Harness.valueOf(grant.channel.mode().name()));
                     created.complete(true);
                 } catch (IOException | RuntimeException failed) {
                     created.complete(false);

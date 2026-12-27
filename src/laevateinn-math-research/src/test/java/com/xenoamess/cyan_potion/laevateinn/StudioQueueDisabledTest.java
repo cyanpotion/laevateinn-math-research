@@ -40,6 +40,7 @@ final class StudioQueueDisabledTest {
         Files.writeString(rules.resolve("opening.md"), "Check the synthetic question.");
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         room.editor = (title, text, accept) -> previews.add(new Preview(title, text, accept));
         owner = advisor.addAccount("账号甲");
         other = advisor.addAccount("账号乙");

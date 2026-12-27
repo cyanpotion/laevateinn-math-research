@@ -10,11 +10,17 @@ import java.util.UUID;
 final class StudioProviders {
     private StudioProviders() { }
 
-    static ResearchRoutes research(ResearchSession room, UUID owner, Path profile, String paper) {
-        var responses = new ResponsesResearchProvider(room.advisor, owner);
-        if (!room.codex.installed()) return new ResearchRoutes(List.of(responses));
-        var codex = new CodexResearchProvider(room.advisor, owner, room.codex,
-                profile.resolve("research-runs").resolve(paper), room.network);
-        return new ResearchRoutes(List.of(codex, responses));
+    static ResearchRoutes research(ResearchSession room, UUID owner, Path profile, String paper,
+                                   StudioExecution.Mode mode) throws StudioConsent.Unavailable {
+        return switch (mode) {
+            case DIRECT -> new ResearchRoutes(List.of(new ResponsesResearchProvider(room.advisor, owner)));
+            case CODEX -> {
+                if (!room.codex.installed()) {
+                    throw new StudioConsent.Unavailable("本篇需要原版 Codex。请到研究设置检查安装，未发送。");
+                }
+                yield new ResearchRoutes(List.of(new CodexResearchProvider(room.advisor, owner, room.codex,
+                        profile.resolve("research-runs").resolve(paper), room.network, true)));
+            }
+        };
     }
 }

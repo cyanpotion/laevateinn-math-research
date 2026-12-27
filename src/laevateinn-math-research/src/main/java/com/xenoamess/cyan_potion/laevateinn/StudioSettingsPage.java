@@ -50,8 +50,9 @@ final class StudioSettingsPage {
                 LEFT, 639, FULL, 17, 1, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);
-        c.lines("Codex " + CodexAppServer.REQUIRED_VERSION + "    ·    只读讨论    ·    Shell 关闭",
-                LEFT, 695, HALF, 18, 1, GOLD);
+        c.text("Codex " + CodexAppServer.REQUIRED_VERSION, LEFT, 681, 18, GOLD);
+        c.text("只读讨论  ·  Shell 关闭", LEFT, 705, 16, MUTED);
+        action(c, 1, 666, "execution_settings", "推理通道", false, idle);
         if (models.canTest()) action(c, 2, 666, "account_test", "测试方案连接", false, idle);
         action(c, 3, 666, "verify_codex", "检查 Codex", false, ready);
     }

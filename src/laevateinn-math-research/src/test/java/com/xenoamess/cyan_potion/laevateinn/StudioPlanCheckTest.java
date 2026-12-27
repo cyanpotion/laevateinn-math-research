@@ -64,6 +64,7 @@ final class StudioPlanCheckTest {
         var profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.TEST, StudioExecution.Mode.DIRECT);
         room.editor = (title, initial, submit) -> fail("The preview must stay inside the game");
         owner = advisor.addAccount(ALIAS);
         advisor.login(owner);

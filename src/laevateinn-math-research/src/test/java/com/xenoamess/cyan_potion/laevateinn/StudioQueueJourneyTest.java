@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
@@ -78,6 +79,7 @@ final class StudioQueueJourneyTest {
         server.createContext("/v1/responses", this::respond);
         server.start();
         openRoom();
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         press("pool");
         add("Binary tree leaves", FIRST);
         press("queue_add");
@@ -207,6 +209,7 @@ final class StudioQueueJourneyTest {
                 .filter(c -> c.question().equals(question)).findFirst().orElseThrow();
         assertTrue(card.manual() && card.started());
         var paper = room.notebook.store().open(card.paperId());
+        assertEquals(Notebook.Harness.DIRECT, room.notebook.harness(paper.id()).orElseThrow());
         assertTrue(Files.isRegularFile(paper.directory().resolve(".git/refs/heads/master")));
         assertEquals(card.id(), room.notebook.origin(paper.id()).orElseThrow().id());
         var approvals = JSON.readTree(profile.resolve("send-accounts.json").toFile());
@@ -234,7 +237,7 @@ final class StudioQueueJourneyTest {
         assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
         var cancelled = preview();
         assertTrue(cancelled.title().contains("合成队列账号"));
-        for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh")) {
+        for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh", "Responses 直连")) {
             assertTrue(cancelled.text().contains(field), field);
         }
         assertTrue(cancelled.text().indexOf(FIRST) < cancelled.text().indexOf(SECOND));

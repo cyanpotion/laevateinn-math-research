@@ -46,7 +46,7 @@ import java.util.function.Function;
  * Deltas are provisional UI text. Only the return value represents a complete response.
  */
 public final class Advisor implements AutoCloseable {
-    private static final String CHAT = """
+    public static final String CHAT = """
             你是虚拟研究室里的数学博士莱雯婷（Lævateinn）。用第一人称和玩家说简体中文，温柔、好奇。
             顺着给出的对话回应玩家刚说的话。闲聊一两句就好，不必复述问题、套用开场白或每次都追问。
             讨论数学时先说关键一步，需要时给个小例子。玩家要完整证明时，讲清假设、推导和边界情形。
@@ -713,6 +713,12 @@ public final class Advisor implements AutoCloseable {
         return turn(owner, 0, topicPoolRequest, delta, override, rules.requiringDigest(digest));
     }
 
+    /** Resolve the same approved step-zero instructions for a read-only Codex search. */
+    public String drawInstructions(String digest) throws IOException {
+        if (digest == null || digest.isBlank()) throw new Notice("缺少本轮选题规范摘要，请重新核对。");
+        return ResearchPrompt.prepare(rules.requiringDigest(digest), 0, true).instructions();
+    }
+
     /** One coordinator proposal for steps 1–7, with a local provenance header. Only step 1 searches. */
     public String research(int step, String questionAndApprovedDraft, Consumer<String> delta)
             throws IOException, InterruptedException {
@@ -1004,7 +1010,7 @@ public final class Advisor implements AutoCloseable {
                 && !Character.isWhitespace(cp) && !Character.isIdentifierIgnorable(cp));
     }
 
-    private static boolean unfinishedDraft(String answer) {
+    public static boolean unfinishedDraft(String answer) {
         boolean open = false;
         var lines = answer.lines().iterator();
         while (lines.hasNext()) {

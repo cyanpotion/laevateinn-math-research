@@ -58,7 +58,8 @@ class StudioQuotaTransferTest {
         Files.writeString(rules.resolve("opening.md"), "Check the opening conditions.");
         Files.writeString(rules.resolve("review.md"), "Review the frozen draft.");
         var book = new Notebook(home, profile);
-        String paper = book.start(book.topics().add("Trees", "How many edges does a tree have?").id(), "", limit).id();
+        var card = book.topics().add("Trees", "How many edges does a tree have?");
+        String paper = book.startReviewed(card, "", limit, Notebook.Harness.DIRECT).id();
         String draft = "A singleton tree has no edges.";
         book.saveDraft(paper, 0, "Trees", draft);
         var roster = SyntheticAccounts.open(profile);
@@ -225,6 +226,19 @@ class StudioQuotaTransferTest {
         var confirm = nativeControl("transfer_confirm");
         SyntheticAccounts.open(profile).markUsageLimited(backup);
         room.input("ui_click", confirm);
+        assertUnchanged();
+    }
+
+    @Test void researchHandoffRequiresTheSameVerifiedPaperRouteAtConfirmation() throws Exception {
+        open(Action.REJECT);
+        assertEquals(StudioExecution.Mode.DIRECT, room.activePaperMode);
+        assertFalse(room.codex.installed());
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.CODEX);
+        click("transfer_open");
+        assertTrue(room.handoff.showing());
+        room.activePaperMode = StudioExecution.Mode.CODEX;
+        click("transfer_confirm");
+        assertFalse(room.handoff.showing());
         assertUnchanged();
     }
 

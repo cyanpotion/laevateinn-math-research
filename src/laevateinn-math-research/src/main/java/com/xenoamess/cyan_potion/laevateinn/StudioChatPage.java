@@ -220,6 +220,7 @@ final class StudioChatPage {
         chat.input.paint(c, 87, 714, 598, 91, true, chat.caret);
         String block = StudioChat.sendBlock(s);
         if (chat.busy()) chip("chat_stop", "停止", 704, 735, 104, 46, false, true);
+        else if (s.execution.damaged()) c.disabledButton("发送 ↑", 704, 735, 104, 46);
         else if (!block.isEmpty()) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
         else {
             boolean enabled = !chat.input.text().isBlank();
@@ -233,8 +234,9 @@ final class StudioChatPage {
             else chip("chat_settings", "研究设置", 302, HEADER_BUTTON_Y, 132, 44, true, true);
         }
         boolean viaPlan = block.isEmpty() || chat.busy();
-        String route = viaPlan ? "ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  不联网检索"
-                : "本机预览  ·  可编辑草稿，暂不能发送";
+        String route = !viaPlan ? "本机预览  ·  可编辑草稿，暂不能发送"
+                : chat.viaCodex(s) ? "ChatGPT 方案  ·  原版 Codex  ·  无工具  ·  不联网检索"
+                : "ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  不联网检索";
         c.text(route, 564 - c.width(route, 16) / 2, 113, 16, GOLD);
         if (viaPlan) {
             choice("chat_model", "模型", chat.modelLabel(s), 62, 279);

@@ -285,6 +285,8 @@ final class StudioModelsTest {
 
     @Test void resumingTheSameLoginCannotReviveAnOldDrawOrPaperApproval() throws Exception {
         var profile = home.resolve("profile");
+        room.execution.save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         var advisor = room.advisor;
         var other = advisor.addAccount("backup");
         advisor.login(other);

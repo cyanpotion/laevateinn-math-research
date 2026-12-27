@@ -44,6 +44,7 @@ final class StudioApprovalJourneyTest {
         Files.writeString(rules.resolve("opening.md"), "Check the opening conditions.");
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         room = new ResearchSession(home, profile, true, advisor);
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         room.accounts.refresh.close();
         owner = advisor.addAccount(FIRST);
         other = advisor.addAccount(SECOND);

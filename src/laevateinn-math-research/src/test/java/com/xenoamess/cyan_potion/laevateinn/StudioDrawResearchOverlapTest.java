@@ -74,8 +74,10 @@ final class StudioDrawResearchOverlapTest {
                  "steps":{"0":["draw.md","analysis/review_topics.py"],"1":["opening.md"]}}
                 """);
         StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 2).template());
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         var book = new Notebook(home, profile);
-        paper = book.start(book.topics().add("Finite trees", QUESTION).id(), "stable", 2).id();
+        var card = book.topics().add("Finite trees", QUESTION);
+        paper = book.startReviewed(card, "stable", 2, Notebook.Harness.DIRECT).id();
         book.saveDraft(paper, "Finite trees", DRAFT);
 
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

@@ -23,7 +23,7 @@ final class StudioDiscussionPreviewTest {
     @TempDir Path home;
 
     @ParameterizedTest @ValueSource(ints = {1, 6})
-    void onlyOpeningViaResponsesRequiresSearch(int step) throws Exception {
+    void onlyOpeningAdviceRequiresSearchOnADefaultCodexPaper(int step) throws Exception {
         var profile = home.resolve("profile");
         var bin = Files.createDirectories(home.resolve("runtime/codex/" + CodexAppServer.REQUIRED_VERSION + "/bin"));
         for (String name : List.of("codex", "codex.exe")) Files.writeString(bin.resolve(name), "offline fixture");
@@ -53,11 +53,12 @@ final class StudioDiscussionPreviewTest {
                 click(room, "form_cancel");
             }
             assertEquals(2, titles.size(), () -> room.message);
-            String direct = titles.getFirst(), codex = titles.getLast();
-            assertTrue(direct.contains("问博士") && direct.contains("Responses 直连"), direct);
-            assertTrue(direct.contains(step == 1 ? "必须联网检索" : "不联网检索"), direct);
-            assertTrue(codex.contains("Codex 只读讨论") && codex.contains("不联网检索")
-                    && codex.contains("保留本机会话"), codex);
+            String advice = titles.getFirst(), discussion = titles.getLast();
+            assertTrue(advice.contains("问博士") && advice.contains("Codex 临时会话")
+                    && advice.contains("不可插话"), advice);
+            assertTrue(advice.contains(step == 1 ? "必须联网检索" : "不联网检索"), advice);
+            assertTrue(discussion.contains("论文讨论") && discussion.contains("Codex 只读讨论")
+                    && discussion.contains("不联网检索") && discussion.contains("保留本机会话"), discussion);
             for (String title : titles) {
                 assertTrue(title.contains("第 " + step + " 步") && title.contains("测试账号"), title);
                 assertTrue(title.contains("框内内容和本步所选规范") && title.contains("确认前可删改"), title);

@@ -75,6 +75,7 @@ class StudioChatInterruptTest {
         var profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, true, advisor);
+        room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
         advisor.login();
         bridge = new AutomationBridge(room, home.resolve("bridge.json"), 0);
         assertEquals("ROOM", room.state().path("screen").asText());

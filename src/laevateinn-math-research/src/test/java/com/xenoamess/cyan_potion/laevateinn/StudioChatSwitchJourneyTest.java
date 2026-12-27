@@ -133,6 +133,7 @@ final class StudioChatSwitchJourneyTest {
         try (var session = new ResearchSession(home, profile, false,
                 SyntheticAdvisor.open(home, profile, server.getAddress().getPort()))) {
             room = session;
+            room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
             var a = room.advisor.addAccount("账号甲");
             var b = room.advisor.addAccount("账号乙");
             room.advisor.login(a);

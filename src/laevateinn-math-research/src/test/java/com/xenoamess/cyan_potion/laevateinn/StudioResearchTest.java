@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.Color;
 import java.awt.Rectangle;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -296,6 +297,31 @@ final class StudioResearchTest {
         var last = ResearchRun.start("p", 7, 1).dispatch("version", "rules");
         var shelf = last.finish(last.pending().id(), StepReport.unverified("version", "private")).skip();
         assertTrue(StudioResearch.guidance(shelf, false, false).contains("官方核验未执行"));
+    }
+
+    @Test void paperChannelFitsBetweenEditionAndTitleWithoutUsingTheNewPaperDefault() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.paper = paper();
+            s.kind = Notebook.Kind.NOTES;
+            s.run = ResearchRun.start("p", 1);
+            s.edition = 1;
+            assertChannel(s, "本篇通道待核对");
+            s.activePaperMode = StudioExecution.Mode.DIRECT;
+            assertChannel(s, "本篇通道  ·  直连");
+            s.edition = 2;
+            s.activePaperMode = StudioExecution.Mode.CODEX;
+            assertChannel(s, "本篇通道  ·  Codex");
+        }
+    }
+
+    private static void assertChannel(ResearchSession s, String label) throws IOException {
+        var actual = new StudioCanvas();
+        assertTrue(paint(actual, s).contains("assistants"));
+        var expected = new StudioCanvas();
+        paint(expected, () -> expected.text(label, 256, 165, 17, new Color(0x143e37)));
+        // Reserve the space left of the model button, below the version, above even a two-line paper title.
+        assertArrayEquals(expected.frame.getRGB(236, 148, 243, 27, null, 0, 243),
+                actual.frame.getRGB(236, 148, 243, 27, null, 0, 243));
     }
 
     @Test void fullWidthTitleAndLargeCountersStayInsideTheRecordPanel() throws IOException {

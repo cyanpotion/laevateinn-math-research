@@ -74,6 +74,7 @@ final class StudioChatPreferencesTest {
         var profile = home.resolve("profile");
         var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
         owner = advisor.addAccount("合成账号甲");
         other = advisor.addAccount("合成账号乙");
         advisor.login(owner);

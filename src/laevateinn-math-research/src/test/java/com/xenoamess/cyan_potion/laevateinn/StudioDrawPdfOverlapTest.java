@@ -59,6 +59,7 @@ final class StudioDrawPdfOverlapTest {
                 {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md","analysis/review_topics.py"]}}
                 """);
         StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 1).template());
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         String body = IntStream.rangeClosed(1, 120).mapToObj(i -> "Integral example " + i + ".")
                 .collect(Collectors.joining("\n"));
         pdf = Files.write(home.resolve("Integrals.pdf"), PaperPdf.draft("Integrals", body));
