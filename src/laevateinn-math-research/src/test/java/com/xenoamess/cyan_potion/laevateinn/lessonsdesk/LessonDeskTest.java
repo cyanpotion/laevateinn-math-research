@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.lessonsdesk;
 
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -335,6 +336,56 @@ final class LessonDeskTest {
         String restricted = report(1);
         assertTrue(restricted.contains("第 7 步公共规范  ·  "), restricted);
         assertFalse(restricted.contains("禁止整页预览"));
+    }
+
+    @Test void stepSevenConsentTracksPrivateApprovalsWithoutQuotingTheSelectedFile() throws Exception {
+        String checklist = "docs/paper_lessons_learned/paper_checklist.md";
+        Path bundled = Files.createDirectory(game.resolve("math_research_public"));
+        Path local = Files.createDirectory(root.resolve("private-rules"));
+        for (Path folder : List.of(bundled, local)) {
+            Files.createDirectories(folder.resolve(checklist).getParent());
+            Files.writeString(folder.resolve("rules.json"), """
+                    {"name":"math_research_public","format":1,"common":[],"steps":{"7":["%s"]}}
+                    """.formatted(checklist));
+        }
+        Files.writeString(bundled.resolve(checklist), "# 复盘\n- 公共检查提示");
+        Path checks = local.resolve(checklist);
+        Files.writeString(checks, "保留原文\n- 核准检查提示");
+        String initial = fill(template(1), "核对假设");
+        assertTrue(report(1).contains("公共检查提示"));
+        var choice = new RuleSelection(game, profile);
+        choice.choosePrivate(local);
+        assertTrue(template(1).contains("摘录核准"));
+        assertTrue(save(1, initial).contains("未保存"));
+        choice.approve(choice.preview(checklist, "2"));
+        assertTrue(save(1, initial).contains("规范有变化"));
+        String approved = fill(template(1), "核对假设");
+        assertTrue(approved.contains("第 7 步私人规范"));
+        String preview = report(1);
+        assertTrue(preview.contains("第 7 步私人规范"));
+        assertFalse(preview.contains("公共检查提示") || preview.contains("检查表已变更"));
+        Files.writeString(checks, "修改保留原文\n- 核准检查提示");
+        String invalid = save(1, approved);
+        assertTrue(invalid.contains("未保存") && invalid.contains("摘录核准"), invalid);
+        choice.approve(choice.preview(checklist, "2"));
+        assertTrue(save(1, approved).contains("规范有变化"));
+        String prior = fill(template(1), "先查端点");
+        choice.revoke(checklist);
+        choice.approve(choice.preview(checklist, "2"));
+        assertTrue(save(1, prior).contains("规范有变化"));
+        assertFalse(Files.exists(library));
+        String latest = fill(template(1), "核对证据");
+        String saved = save(1, latest);
+        assertTrue(saved.contains("已回读"), saved);
+        String summary = excerpt(1);
+        assertFalse(summary.contains("私人规范"));
+        String output = preview + approved + invalid + latest + saved + summary + Files.readString(library.resolve("alpha.md"));
+        assertNoPrivateData(output);
+        for (String hidden : List.of("保留原文", "核准检查提示", checklist, notebook.rules().selectionRevision()))
+            assertFalse(output.contains(hidden));
+        choice.useBundled();
+        assertTrue(save(1, latest).contains("规范有变化"));
+        assertTrue(report(1).contains("公共检查提示"));
     }
 
     private void assertNoPrivateData(String text) {

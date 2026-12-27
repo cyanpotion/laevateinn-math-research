@@ -127,7 +127,7 @@ public final class SearchDesk {
             var current = selected(notebook, paperId, edition);
             checkCancelled();
             if (current == null) return MISSING;
-            Search search = new Search(notebook.store(), query, gameHome);
+            Search search = new Search(notebook, query);
             search.run(paperId, edition);
             checkCancelled();
             return search.results();
@@ -224,7 +224,7 @@ public final class SearchDesk {
     private static final class Search {
         private final PaperStore store;
         private final Query query;
-        private final Path gameHome;
+        private final RuleLoader rules;
         // Text positions are unique per edition; the index emits one hit per claim key.
         // Unrelated keys can have identical display text after masking or truncation.
         private final List<String> hits = new ArrayList<>();
@@ -232,12 +232,12 @@ public final class SearchDesk {
         private record Scope(int slot, int edition, String prefix) {}
         private final Map<String, Scope> claims = new LinkedHashMap<>();
         private int attempted, skipped, completed, bytes;
-        private boolean partial, hitLimitExceeded;
+        private boolean partial, hitLimitExceeded, rulesUnavailable;
 
-        Search(PaperStore store, Query query, Path gameHome) {
-            this.store = store;
+        Search(Notebook notebook, Query query) {
+            this.store = notebook.store();
             this.query = query;
-            this.gameHome = gameHome;
+            this.rules = notebook.rules();
         }
 
         void run(String paperId, int edition) throws IOException {
@@ -293,10 +293,10 @@ public final class SearchDesk {
             checkCancelled();
             KnowledgeIndex index;
             try {
-                index = KnowledgeIndex.rebuild(store, new RuleLoader(gameHome.resolve("math_research_public")),
-                        claims.keySet());
-            } catch (IOException | IllegalArgumentException missingRules) {
+                index = KnowledgeIndex.rebuild(store, rules, claims.keySet());
+            } catch (IOException | IllegalArgumentException | SecurityException missingRules) {
                 checkCancelled();
+                rulesUnavailable = true;
                 skipped += claims.size();
                 return;
             }
@@ -391,7 +391,8 @@ public final class SearchDesk {
             if (query.type.equals("结论卡") && !hits.isEmpty()) {
                 message += "\n只列检索范围内相同版本与证据的直接证明依赖。登记状态和文字匹配不能替代证明核验。";
             }
-            if (skipped > 0) message += "\n跳过 " + skipped + " 版。请检查存档、结论清单、文本层或文件大小。";
+            if (rulesUnavailable) message += "\n跳过 " + skipped + " 版。无法核对第 1 步跨篇复用规范，请检查所选规范及摘录核准。";
+            else if (skipped > 0) message += "\n跳过 " + skipped + " 版。请检查存档、结论清单、文本层或文件大小。";
             if (partial || hitLimitExceeded) message += "\n仅显示部分范围。请缩小检索范围或检查论文编号、长行与结果上限。";
             return message;
         }

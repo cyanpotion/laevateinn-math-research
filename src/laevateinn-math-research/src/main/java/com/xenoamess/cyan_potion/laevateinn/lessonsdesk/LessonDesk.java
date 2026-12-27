@@ -33,14 +33,17 @@ public final class LessonDesk {
     private static final String BAD_FORM = "未保存。请保留版本行、说明和五个标签，每项填写一行，删去身份、路径和凭据信息。";
     private static final String DRAFT_SAVED = "已暂存本版个人草稿。重开「写下经验」可继续填写，共享前需重新确认。";
     private static final String DRAFT_FAILED = "未能确认暂存。请保留填写内容，核对个人档案、稿件版本和写入权限。";
+    private static final String RULES_BLOCKED = "无法核对第 7 步规范，请检查所选规范及摘录核准，再重新打开。";
     private static final String CHECKLIST = "docs/paper_lessons_learned/paper_checklist.md";
     private static final Pattern UNSAFE_ITEM = Pattern.compile("[\\p{C}\\p{Zl}\\p{Zp}<>@/\\\\]");
 
     private LessonDesk() { }
 
     // The draft token also binds the player's profile, installation, paper copy and source digest.
-    private static String binding(String revision, LessonDraft draft, RuleLoader.Snapshot rules) {
-        String scope = draft.version() + "\0" + (rules == null ? "-" : rules.digest());
+    private static String binding(String revision, LessonDraft draft, Guidance guidance) {
+        var rules = guidance.snapshot();
+        String scope = draft.version() + "\0" + (rules == null ? "-" : rules.digest())
+                + "\0" + guidance.selectionRevision();
         return VERSION + revision + "  ·  " + hash(scope.getBytes(UTF_8)) + "  ·  " + ruleLabel(rules);
     }
 
@@ -52,23 +55,36 @@ public final class LessonDesk {
         }
     }
 
-    private static RuleLoader.Snapshot rules(Path home) {
+    // A missing public bundle permits a manual entry. A failed private approval must never
+    // become such a form. Pin the selection too, even when two libraries have identical bytes.
+    private record Guidance(RuleLoader.Snapshot snapshot, String selectionRevision) {}
+
+    private static Guidance rules(Notebook notebook) {
+        RuleLoader loader = notebook.rules();
         try {
-            return new RuleLoader(home.resolve("math_research_public")).snapshot(7, RuleLoader.Role.COORDINATOR);
+            String revision = loader.selectionRevision();
+            RuleLoader.Snapshot snapshot = null;
+            try {
+                snapshot = loader.snapshot(7, RuleLoader.Role.COORDINATOR);
+            } catch (IOException | SecurityException unavailable) {
+                if (loader.isPrivate()) return null;
+            }
+            return revision.equals(loader.selectionRevision()) ? new Guidance(snapshot, revision) : null;
         } catch (IOException | SecurityException unavailable) {
             return null;
         }
     }
 
     private static String ruleLabel(RuleLoader.Snapshot rules) {
-        return rules == null ? "第 7 步公共规范不可用，仍可手工记录"
-                : "第 7 步公共规范  ·  " + rules.digest().substring(0, 12);
+        if (rules == null) return "第 7 步公共规范不可用，仍可手工记录";
+        if (rules.privateSource()) return "第 7 步私人规范（已核准摘录）";
+        return "第 7 步公共规范  ·  " + rules.digest().substring(0, 12);
     }
 
     // Only the bundled checklist can provide prompts. Never quote another paper's lessons or
     // arbitrary Markdown from the rest of the rules snapshot, even if a dependency links to it.
     private static String checklist(Path home, RuleLoader.Snapshot rules) {
-        if (rules == null || !rules.hashes().containsKey(CHECKLIST)) return "";
+        if (rules == null || rules.privateSource() || !rules.hashes().containsKey(CHECKLIST)) return "";
         try {
             byte[] bytes = RecoveryFiles.read(home.toAbsolutePath().normalize().resolve("math_research_public")
                     .resolve(CHECKLIST), 128 * 1024);
@@ -213,8 +229,10 @@ public final class LessonDesk {
                     }
                 }
             }
-            var current = rules(gameHome);
-            return out.append("\n\n").append(ruleLabel(current)).append(checklist(gameHome, current)).toString();
+            var current = rules(notebook);
+            if (current == null) return out.append("\n\n").append(RULES_BLOCKED).toString();
+            return out.append("\n\n").append(ruleLabel(current.snapshot()))
+                    .append(checklist(gameHome, current.snapshot())).toString();
         } catch (IOException | SecurityException failure) {
             return out.append(UNAVAILABLE).append("可在「写下经验」选择「暂存」，仅保留本版个人草稿。").toString();
         }
@@ -228,7 +246,9 @@ public final class LessonDesk {
             if (edition != notebook.store().open(paperId).versions().size()) return OLD;
             String revision = LessonBook.archivedRevision(notebook.store(), paperId, edition);
             var draft = LessonDraft.open(notebook, paperId, edition, gameHome, profile);
-            var form = new StringBuilder(binding(revision, draft, rules(gameHome))).append('\n').append(NOTICE);
+            var current = rules(notebook);
+            if (current == null) return RULES_BLOCKED;
+            var form = new StringBuilder(binding(revision, draft, current)).append('\n').append(NOTICE);
             try {
                 if (lostHistory(new LessonBook(gameHome).inspect(notebook.store(), paperId, edition))) form.append(LOST);
             } catch (IOException | SecurityException unavailable) {
@@ -273,7 +293,9 @@ public final class LessonDesk {
             if (edition != notebook.store().open(paperId).versions().size()) return "未保存。" + OLD;
             String revision = LessonBook.archivedRevision(notebook.store(), paperId, edition);
             var draft = LessonDraft.open(notebook, paperId, edition, gameHome, profile);
-            if (!rows.getFirst().equals(binding(revision, draft, rules(gameHome)))) {
+            var current = rules(notebook);
+            if (current == null) return "未保存。" + RULES_BLOCKED;
+            if (!rows.getFirst().equals(binding(revision, draft, current))) {
                 return "未保存。表单与本版存档不符，或个人草稿、第 7 步规范有变化，请重开核对。";
             }
             if (onlyDraft) return keep(draft, fields);

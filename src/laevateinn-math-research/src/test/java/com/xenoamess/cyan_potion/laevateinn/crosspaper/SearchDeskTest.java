@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -262,6 +263,47 @@ class SearchDeskTest {
         String current = run(form);
         assertTrue(current.contains("第 2 版 · 结论 L3 · p.4"), current);
         assertFalse(SearchDesk.save(notebook, "A", 1, GAME, root, form).contains("L3"));
+    }
+
+    @Test void claimSearchRequiresCurrentApprovalsButTextSearchDoesNotReadRules() throws Exception {
+        Path home = Files.createDirectory(root.resolve("local-game"));
+        Path profile = root.resolve("profile");
+        Path bundled = Files.createDirectory(home.resolve("math_research_public"));
+        Path local = Files.createDirectory(root.resolve("private-library"));
+        String protocol = "docs/research/ITERATION_PROTOCOL.md";
+        String storage = "docs/research/Research_Storage.md";
+        for (Path folder : List.of(bundled, local)) {
+            Files.createDirectories(folder.resolve("docs/research"));
+            Files.writeString(folder.resolve("rules.json"), """
+                    {"name":"math_research_public","format":1,"common":[],"steps":{"1":["%s","%s"]}}
+                    """.formatted(protocol, storage));
+            Files.writeString(folder.resolve(protocol), "Local notes\nCompare the prior proof");
+            Files.writeString(folder.resolve(storage), "Local notes\nCheck the saved evidence");
+        }
+        notebook = new Notebook(home, profile, root.resolve("papers"));
+        register("A", SECOND, List.of(new KnowledgeIndex.Claim("L3", "Tree.l3", "graph", "Stable claim",
+                List.of("finite"), KnowledgeIndex.Status.UNCHECKED, "", List.of("diam(T)"), List.of("p.4"),
+                new KnowledgeIndex.Evidence("p.4", "reader", "a".repeat(64)), List.of())));
+        String query = "词句=diam(T)\n类型=结论卡";
+        String hit = "结论 L3 · p.4";
+        assertTrue(SearchDesk.save(notebook, "A", 2, home, profile, query).contains(hit));
+        var choice = new RuleSelection(home, profile);
+        choice.choosePrivate(local);
+        choice.approve(choice.preview(protocol, "2"));
+        String missing = SearchDesk.save(notebook, "A", 2, home, profile, query);
+        assertTrue(missing.contains("摘录核准") && !missing.contains(hit), missing);
+        assertTrue(SearchDesk.save(notebook, "A", 2, home, profile, "词句=simplex").contains("源码第"));
+        choice.approve(choice.preview(storage, "2"));
+        String current = SearchDesk.save(notebook, "A", 2, home, profile, query);
+        assertTrue(current.contains(hit), current);
+        Files.writeString(local.resolve(storage), "Changed notes\nCheck the saved evidence");
+        String changed = SearchDesk.save(notebook, "A", 2, home, profile, query);
+        assertTrue(changed.contains("摘录核准") && !changed.contains(hit), changed);
+        String output = missing + current + changed + SearchDesk.excerpt(notebook, "A", 2, home, profile);
+        for (String hidden : List.of("private-library", "Local notes", "Check the saved evidence", storage))
+            assertFalse(output.contains(hidden), output);
+        choice.useBundled();
+        assertTrue(SearchDesk.save(notebook, "A", 2, home, profile, query).contains(hit));
     }
 
     @Test void filtersClaimStatusFieldAndPremiseWithoutQuotingOriginalText() throws Exception {
