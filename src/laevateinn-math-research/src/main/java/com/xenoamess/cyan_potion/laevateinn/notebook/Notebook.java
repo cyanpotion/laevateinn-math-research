@@ -199,10 +199,40 @@ public final class Notebook {
 
     /** The group limit belongs to the first saved run, even if linking the card was interrupted. */
     public synchronized Paper start(String cardId, String leanVersion, int limit) throws IOException {
+        return startManual(cardId, null, leanVersion, limit);
+    }
+
+    /** The player must see the updated card before it can authorize a new paper. */
+    public static final class TopicChanged extends IOException {
+        private static final long serialVersionUID = 1L;
+        private TopicChanged() {
+            super("题卡已变化，请核对最新内容后再开题。");
+        }
+    }
+
+    /** Open the card as reviewed on screen, or return to the same paper if already linked. */
+    public synchronized Paper startReviewed(Card expected, String leanVersion, int limit) throws IOException {
+        if (expected == null || expected.id() == null || expected.paperId() == null) throw new TopicChanged();
+        return startManual(expected.id(), expected, leanVersion, limit);
+    }
+
+    private Paper startManual(String cardId, Card expected, String leanVersion, int limit) throws IOException {
         if (limit < 1) throw new IllegalArgumentException("单步次数上限必须是正整数");
-        Card card = openingCard(cardId);
+        Card card = openingCard(cardId, expected);
         if (card.started()) return openCard(card, leanVersion, limit, false);
-        return withOpeningLock(() -> openCard(openingCard(cardId), leanVersion, limit, false));
+        return withOpeningLock(() -> {
+            Card locked = openingCard(cardId, expected);
+            try {
+                return openCard(locked, leanVersion, limit, false);
+            } catch (IOException failure) {
+                // A draw can still update the pool during the archive scan. openAndLink checks
+                // under the pool lock. Distinguish that rejection from a storage failure.
+                if (expected != null && !locked.started() && !topics.cards().contains(expected)) {
+                    throw new TopicChanged();
+                }
+                throw failure;
+            }
+        });
     }
 
     /** The original stable workspace ID, including any previously established link. */
@@ -246,9 +276,14 @@ public final class Notebook {
         }
     }
 
-    private Card openingCard(String cardId) throws IOException {
-        Card card = topics.cards().stream().filter(c -> c.id().equals(cardId)).findFirst()
-                .orElseThrow(() -> new IOException("找不到题卡"));
+    private Card openingCard(String cardId, Card expected) throws IOException {
+        Card card = topics.cards().stream().filter(c -> c.id().equals(cardId)).findFirst().orElse(null);
+        if (expected != null && !expected.equals(card)) {
+            // Another window may have opened exactly this card while it was still on screen.
+            if (card == null || expected.started() || !card.started()
+                    || !expected.equals(origin(card.paperId()).orElse(null))) throw new TopicChanged();
+        }
+        if (card == null) throw new IOException("找不到题卡");
         if (card.trashed() || "冻结".equals(card.grade())) {
             throw new IOException("已丢弃或冻结的题卡不能开题");
         }
