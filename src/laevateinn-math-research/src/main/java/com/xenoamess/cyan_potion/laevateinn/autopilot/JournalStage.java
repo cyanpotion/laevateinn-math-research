@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Slot;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Tier;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -16,6 +17,8 @@ import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -23,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.journalKey;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step two. Search is attested by the transport. The local planner alone chooses and reserves a route. */
@@ -53,7 +57,8 @@ public final class JournalStage implements Stage {
     @Override public String format(boolean independent) {
         return """
                 实际联网检索并打开各刊当前作者指南、AI 政策、收费页、分区依据及同类工作。仅查公开资料，
-                不发送稿件，不投稿，不付费。按学术适配度排序，覆盖冲刺、主投、备选三档。优先核对指定路线。
+                不发送稿件，不投稿，不付费。按学术适配度排序，优先核对指定路线。
+                冲刺、主投、备选三档各选一本不同期刊。同刊的别名、不同发表路线只算一本。
                 data 仅含 routes 数组，3 至 12 个期刊路线对象。所有值均为单行字符串。每条必填字段如下。
                 %s
                 级别填冲刺、主投或备选，匹配与开放获取填是或否。理由须结合本稿贡献。可另填别名、ISSN，以 | 分隔。
@@ -95,7 +100,7 @@ public final class JournalStage implements Stage {
         List<Map<String, String>> routes;
         try {
             routes = routes(coordinator.data(), LocalDate.now());
-            proposal = desk.survey(routes);
+            proposal = survey(desk, routes);
             proposal.selected();
         } catch (IOException | IllegalArgumentException incomplete) {
             return Evidence.missing(context, incomplete instanceof IOException
@@ -182,6 +187,40 @@ public final class JournalStage implements Stage {
         return result;
     }
 
+    /** Count journals, not routes, before reservation and when replaying a saved survey. */
+    private static VenueAutomation.Plan survey(VenueAutomation desk, List<Map<String, String>> routes) throws IOException {
+        var plan = desk.survey(routes);
+        record Group(Set<String> keys, EnumSet<Tier> tiers) {}
+        var groups = new ArrayList<Group>();
+        for (var option : plan.request().options()) {
+            var journal = option.target().journal();
+            var keys = new HashSet<String>();
+            keys.add("name/" + journalKey(journal.name()));
+            journal.aliases().forEach(alias -> keys.add("name/" + journalKey(alias)));
+            journal.issns().forEach(issn -> keys.add("issn/" + journalKey(issn)));
+            var tiers = EnumSet.of(option.tier());
+            // Existing groups are disjoint. A later record may connect two via an alias and an ISSN.
+            for (var it = groups.iterator(); it.hasNext();) {
+                var group = it.next();
+                if (Collections.disjoint(keys, group.keys())) continue;
+                keys.addAll(group.keys());
+                tiers.addAll(group.tiers());
+                it.remove();
+            }
+            groups.add(new Group(keys, tiers));
+        }
+        // Up to twelve routes. Three groups alone are insufficient if two tiers share a sole candidate.
+        for (var main : groups) {
+            if (!main.tiers().contains(Tier.MAIN)) continue;
+            for (var stretch : groups) {
+                if (stretch == main || !stretch.tiers().contains(Tier.STRETCH)) continue;
+                for (var backup : groups)
+                    if (backup != main && backup != stretch && backup.tiers().contains(Tier.BACKUP)) return plan;
+            }
+        }
+        throw new IOException("请为冲刺、主投、备选各列一本不同期刊。同刊的别名、不同发表路线或共用 ISSN 的记录只算一本。");
+    }
+
     private static FirstChoice choice(VenueAutomation.Plan plan, String revision, JsonNode data) throws IOException {
         var selected = plan.selected();
         var candidate = selected.candidate();
@@ -248,7 +287,7 @@ public final class JournalStage implements Stage {
         if (edited || newForm || !archive.slot().equals(digest(slot.evidence().getBytes(UTF_8)))) {
             return manualChoice(context, slot, archive.edition(), newForm, false);
         }
-        var plan = original.survey(routes(archive.data(), null));
+        var plan = survey(original, routes(archive.data(), null));
         if (!plan.checkedSlot().equals(slot) || !plan.decision().rulesDigest().equals(archive.rules()))
             throw new IOException("首投建议或第 2 步规范有变化。");
         var result = choice(plan, archive.revision(), archive.data());

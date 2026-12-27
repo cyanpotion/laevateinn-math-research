@@ -1,10 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
@@ -138,6 +140,59 @@ class JournalStageTest {
             assertEquals(3, report.lines().filter(line -> line.startsWith("| " + key + " |")).count());
         for (String hidden : List.of("privateText", "anchor", "localText", "clause", "ignored", "unrelated", "合成检索依据"))
             assertFalse(report.contains(hidden), hidden);
+    }
+
+    @Test void threeRoutesOfOneJournalCannotEarnAnyReceiptOrReserveASlot() throws IOException {
+        var data = sample();
+        ((ObjectNode) data.at("/routes/1")).put("期刊", "Example 1").put("路线", "open");
+        ((ObjectNode) data.at("/routes/2")).put("期刊", "Example 1").put("路线", "hybrid");
+        assertInsufficientJournals(data);
+        assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+        assertTrue(book.store().readEvidence(id, JournalSearchReport.FILE).isEmpty());
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+        assertFalse(template().contains("Example 1"));
+    }
+
+    @Test void spellingAliasesAndCrossReferencedIssnsIdentifyOneJournal() throws IOException {
+        var spelling = sample();
+        ((ObjectNode) spelling.at("/routes/1")).put("期刊", "ＥＸＡＭＰＬＥ-１").put("路线", "open");
+        assertInsufficientJournals(spelling);
+
+        var aliases = sample();
+        first(aliases).put("别名", "Tree Review | Former Name");
+        ((ObjectNode) aliases.at("/routes/1")).put("别名", "former.name").put("路线", "open");
+        assertInsufficientJournals(aliases);
+
+        var issns = sample();
+        first(issns).put("ISSN", "1234-5679 | 2434-561X");
+        ((ObjectNode) issns.at("/routes/1")).put("ISSN", "2434561x").put("路线", "open");
+        assertInsufficientJournals(issns);
+
+        var linked = sample();
+        first(linked).put("ISSN", "1234-5679");
+        ((ArrayNode) linked.path("routes")).add(first(linked).deepCopy().put("期刊", "Former Name")
+                .put("别名", "EXAMPLE-2").put("路线", "open"));
+        assertInsufficientJournals(linked);
+    }
+
+    @Test void eachTierNeedsADistinctRepresentativeButExtraRoutesAreAllowed() throws IOException {
+        var data = sample();
+        var routes = (ArrayNode) data.path("routes");
+        ((ObjectNode) routes.get(1)).put("期刊", "Example 1").put("路线", "open");
+        var other = first(data).deepCopy().put("级别", "备选").put("期刊", "Example 4");
+        routes.add(other);
+        // Three journals, but the main and stretch tiers can only select Example 1.
+        assertInsufficientJournals(data);
+        other.put("级别", "主投");
+        assertTrue(apply(data).gaps().isEmpty());
+        assertTrue(template().contains("路线=open"));
+        assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+    }
+
+    private void assertInsufficientJournals(ObjectNode data) throws IOException {
+        var evidence = apply(data);
+        assertTrue(evidence.receipts().isEmpty(), evidence.receipts().toString());
+        assertTrue(evidence.gaps().stream().anyMatch(gap -> gap.contains("不同期刊")), evidence.gaps().toString());
     }
 
     @Test void requireAnActualSearchPerClauseSourcesAndCurrentReservation() throws IOException {
