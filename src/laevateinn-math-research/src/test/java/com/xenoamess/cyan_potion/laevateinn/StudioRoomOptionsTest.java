@@ -1,9 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.StudioRoomOptions.Season;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -177,6 +179,68 @@ class StudioRoomOptionsTest {
             assertThrows(IOException.class, () -> StudioRoomOptions.load(root));
             assertThrows(IOException.class, () -> StudioRoomOptions.save(root, form));
             assertEquals(damaged, Files.readString(file));
+        }
+    }
+
+    @Test void automaticWindowUsesTheLocalCalendarAndDefaultsToStillScenery() throws IOException {
+        var north = StudioRoomOptions.load(root);
+        assertEquals(Season.AUTO, north.season());
+        assertFalse(north.motion());
+        var south = StudioRoomOptions.save(root, north.template().replace("季节窗景=自动", "季节窗景=南半球"));
+        assertEquals(Season.SOUTH, south.season());
+        assertEquals(south, StudioRoomOptions.load(root));
+        var seasons = List.of(Season.WINTER, Season.WINTER, Season.SPRING, Season.SPRING, Season.SPRING,
+                Season.SUMMER, Season.SUMMER, Season.SUMMER, Season.AUTUMN, Season.AUTUMN, Season.AUTUMN, Season.WINTER);
+        for (int month = 1; month <= 12; month++) {
+            var first = LocalDate.of(2028, month, 1);
+            for (var day : List.of(first, first.withDayOfMonth(first.lengthOfMonth()))) {
+                assertEquals(seasons.get(month - 1), north.seasonFor(day));
+                assertEquals(seasons.get((month + 5) % 12), south.seasonFor(day));
+            }
+        }
+    }
+
+    @Test void fixedSeasonsAndOffRoundTripWithoutResettingAudioOrOtherWindowChoices() throws IOException {
+        String legacy = "触碰=关\r\n动态光照=关\r\n按时问候=开\r\n安静时段=22:30-05:45\r\n音乐音量=77\r\n静音=开";
+        byte[] bytes = ("\uFEFF" + legacy).getBytes(UTF_8);
+        ProfileFiles.write(root, "studio", "room.txt", bytes);
+        var previous = new StudioRoomOptions(false, false, true, LocalTime.of(22, 30), LocalTime.of(5, 45), 77, true);
+        assertEquals(previous, StudioRoomOptions.load(root));
+        assertArrayEquals(bytes, Files.readAllBytes(root.resolve("studio/room.txt")));
+        var labels = List.of("春", "夏", "秋", "冬", "关");
+        var fixed = List.of(Season.SPRING, Season.SUMMER, Season.AUTUMN, Season.WINTER, Season.OFF);
+        for (int index = 0; index < labels.size(); index++) {
+            var form = legacy + "\r\n季节窗景 = " + labels.get(index) + "\r\n窗景动态 = 开启";
+            var saved = StudioRoomOptions.save(root, form);
+            assertEquals(fixed.get(index), saved.seasonFor(LocalDate.of(2027, 1, 5)));
+            assertEquals(fixed.get(index), saved.seasonFor(LocalDate.of(2027, 7, 5)));
+            assertTrue(saved.motion());
+            assertTrue(saved.muted());
+            assertEquals(77, saved.volume());
+            assertEquals(previous.quietFrom(), saved.quietFrom());
+            assertEquals(saved, StudioRoomOptions.load(root));
+            assertEquals(saved, StudioRoomOptions.save(root, legacy));
+        }
+    }
+
+    @Test void invalidOrIncompleteWindowSettingsNeverOverwriteTheSavedProfile() throws IOException {
+        var saved = StudioRoomOptions.save(root, new StudioRoomOptions().template());
+        String form = saved.template();
+        for (String invalid : List.of(form.replace("季节窗景=自动", "季节窗景="), form + "季节窗景=夏",
+                form.replace("季节窗景=自动", "季节窗景=private-input"), form + "窗景动态=关",
+                form.replace("窗景动态=关", "窗景动态=1"))) {
+            var failure = assertThrows(IOException.class, () -> StudioRoomOptions.save(root, invalid));
+            assertFalse(failure.getMessage().contains("private-input"));
+            assertEquals(saved, StudioRoomOptions.load(root));
+        }
+        var path = root.resolve("studio/room.txt");
+        String complete = Files.readString(path);
+        for (String missing : List.of("窗景动态=关\n", "季节窗景=自动\n")) {
+            String damaged = complete.replace(missing, "");
+            ProfileFiles.write(root, "studio", "room.txt", damaged.getBytes(UTF_8));
+            assertThrows(IOException.class, () -> StudioRoomOptions.load(root));
+            assertThrows(IOException.class, () -> StudioRoomOptions.save(root, form));
+            assertEquals(damaged, Files.readString(path));
         }
     }
 

@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.HashMap;
 import java.util.Map;
@@ -13,14 +14,29 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Per-player room controls. They have no effect on research permissions or account settings. */
 record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabled, LocalTime quietFrom,
-                         LocalTime quietUntil, int volume, boolean muted) {
+                         LocalTime quietUntil, int volume, boolean muted, Season season, boolean motion) {
     private static final String CATEGORY = "studio";
     private static final String FILE = "room.txt";
     private static final int DEFAULT_VOLUME = 28;
     private static final Set<String> SWITCHES = Set.of("触碰", "动态光照", "按时问候");
-    private static final Set<String> OPTIONAL = Set.of("安静时段", "音乐音量", "静音");
+    private static final Set<String> OPTIONAL = Set.of("安静时段", "音乐音量", "静音", "季节窗景", "窗景动态");
+
+    enum Season {
+        AUTO("自动"), SOUTH("南半球"), SPRING("春"), SUMMER("夏"), AUTUMN("秋"), WINTER("冬"), OFF("关");
+
+        private final String label;
+
+        Season(String label) { this.label = label; }
+
+        static Season parse(String value) throws IOException {
+            for (var season : values()) if (season.label.equals(value)) return season;
+            if (value.equals("关闭")) return OFF;
+            throw new IOException("季节窗景请填自动、南半球、春、夏、秋、冬或关。");
+        }
+    }
 
     StudioRoomOptions {
+        if (season == null) throw new IllegalArgumentException("请指定季节窗景。");
         if (volume < 0 || volume > 100) throw new IllegalArgumentException("音乐音量应在 0 到 100 之间。");
     }
 
@@ -34,6 +50,23 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
 
     StudioRoomOptions(boolean touch, boolean lighting, boolean greetings, LocalTime from, LocalTime until) {
         this(touch, lighting, greetings, from, until, DEFAULT_VOLUME, false);
+    }
+
+    StudioRoomOptions(boolean touch, boolean lighting, boolean greetings, LocalTime from, LocalTime until,
+                      int volume, boolean muted) {
+        this(touch, lighting, greetings, from, until, volume, muted, Season.AUTO, false);
+    }
+
+    Season seasonFor(LocalDate date) {
+        if (season != Season.AUTO && season != Season.SOUTH) return season;
+        int month = date.getMonthValue();
+        if (season == Season.SOUTH) month = month > 6 ? month - 6 : month + 6;
+        return switch (month) {
+            case 3, 4, 5 -> Season.SPRING;
+            case 6, 7, 8 -> Season.SUMMER;
+            case 9, 10, 11 -> Season.AUTUMN;
+            default -> Season.WINTER;
+        };
     }
 
     public boolean greetings() {
@@ -70,6 +103,9 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
                 # 这段时间暂停问候和音乐，研究照常进行。关闭问候不影响音乐。
                 # 音乐音量填 0 到 100 的整数，默认 28。填 0 无声。
                 # 静音填「开」可暂时关闭声音并保留音量。
+                # 季节窗景填「自动」随本机日期按北半球变换，填「南半球」则相反。
+                # 填「春」「夏」「秋」「冬」固定季节，填「关」关闭季节窗景。
+                # 窗景动态默认关，保留静态窗景。填「开」启用轻微动态。
                 """ + settings();
     }
 
@@ -77,7 +113,7 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
         var input = fields(form);
         var saved = new StudioRoomOptions[1];
         ProfileFiles.update(profile, CATEGORY, FILE, current -> {
-            // Merge old forms with the latest audio settings while holding the profile lock.
+            // Old forms keep the latest audio and window preferences under the profile lock.
             var previous = current.isPresent() ? decode(current.get()) : new StudioRoomOptions();
             saved[0] = previous.apply(input);
             return saved[0].settings().getBytes(UTF_8);
@@ -94,17 +130,22 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
         return "安静时段=" + (quietFrom == null ? "关" : quietFrom + "-" + quietUntil) + "\n";
     }
 
-    private String settings() {
+    private String audioSettings() {
         return switches() + schedule() + "音乐音量=" + volume + "\n静音=" + (muted ? "开" : "关") + "\n";
+    }
+
+    private String settings() {
+        return audioSettings() + "季节窗景=" + season.label + "\n窗景动态=" + (motion ? "开" : "关") + "\n";
     }
 
     private static StudioRoomOptions decode(byte[] bytes) throws IOException {
         if (bytes.length > 256) throw new IOException("请核对研究室偏好文件。");
         String text = new String(bytes, UTF_8).replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
         var options = new StudioRoomOptions().apply(fields(text));
-        // Accept complete records only, including both legacy layouts. Do not repair a partial audio record.
+        // Only complete layouts are valid, including pre-window, pre-audio and pre-schedule files.
         String complete = text.endsWith("\n") ? text : text + "\n";
-        if (!complete.equals(options.settings()) && !complete.equals(options.switches() + options.schedule())
+        if (!complete.equals(options.settings()) && !complete.equals(options.audioSettings())
+                && !complete.equals(options.switches() + options.schedule())
                 && !complete.equals(options.switches())) {
             throw new IOException("研究室偏好文件内容异常，已保留原件。");
         }
@@ -158,6 +199,8 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
             level = Integer.parseInt(value);
         }
         return new StudioRoomOptions(enabled(fields, "触碰"), enabled(fields, "动态光照"), enabled(fields, "按时问候"),
-                from, until, level, fields.containsKey("静音") ? enabled(fields, "静音") : muted);
+                from, until, level, fields.containsKey("静音") ? enabled(fields, "静音") : muted,
+                fields.containsKey("季节窗景") ? Season.parse(fields.get("季节窗景")) : season,
+                fields.containsKey("窗景动态") ? enabled(fields, "窗景动态") : motion);
     }
 }
