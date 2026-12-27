@@ -2,10 +2,14 @@ package com.xenoamess.cyan_potion.laevateinn.topics;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,5 +41,45 @@ final class TopicScoutingTest {
         assertTrue(workflow.contains("无须穷尽全部文献"));
         assertTrue(workflow.contains("关键原文未核或具体同题疑点未排除填 uncertain"));
         assertTrue(workflow.contains("证实已覆盖填 duplicate"));
+    }
+
+    @Test void compareIndependentLeadsBeforeFollowingAnyOnePaper() {
+        var workflow = TopicScouting.workflow();
+        int leads = workflow.indexOf("独立线索");
+        assertTrue(leads >= 0 && leads < workflow.indexOf("再深查"));
+        for (var check : List.of("跨刊", "不同检索词", "同一工作的预印本", "不设来源配额", "只换参数",
+                "形成可陈述的问题即登记", "同源或同一母题", "其他变体的实质差异",
+                "逐题检索后作", "先导推导", "检索范围", "实读后作的 URL 与定位", "不得沿用母题的查重结论",
+                "不能仅凭检索无结果判为 clear")) {
+            assertTrue(workflow.contains(check), check);
+        }
+    }
+
+    @Test void aSingleSearchRetainsAllOutcomesEvenFromOneSource(@TempDir Path profile) throws IOException {
+        var pool = new TopicPool(profile, Path.of("math_research_public"));
+        var reply = new JsonMapper().createObjectNode().put("cutoff", "2025-01-01");
+        var candidates = reply.putArray("candidates");
+        for (String overlap : List.of("clear", "clear", "uncertain", "duplicate")) {
+            int number = candidates.size() + 1;
+            var row = candidates.addObject().put("title", "题目 " + number).put("question", "问题 " + number)
+                    .put("field", "图论").put("source", "https://example.org/trees").put("overlap", overlap)
+                    .put("evidence", "定理 " + number).put("confidence", "中").put("localDecision", true)
+                    .put("reason", "分类").put("condition", "核对边界");
+            var points = row.putArray("points");
+            for (int i = 0; i < 8; i++) points.add(4);
+        }
+        var sent = new ArrayList<String>();
+        var draw = new TopicDraw(pool, UUID.randomUUID(), profile.resolve("shelf"), 30, "树", Map.of("图论", 1),
+                List::of, () -> true, (request, digest) -> {
+                    sent.add(request);
+                    return reply.toString();
+                }, 3);
+        var batch = draw.run(draw.preview(), ignored -> {}).batch();
+        assertEquals(List.of(draw.preview()), sent);
+        assertTrue(sent.getFirst().contains(TopicScouting.workflow()));
+        assertEquals(30, batch.target());
+        assertEquals(4, batch.registered());
+        assertEquals(List.of("题目 1", "题目 2"), batch.cards().stream().map(TopicPool.Card::title).toList());
+        assertEquals(List.of("待核", "F"), batch.discards().stream().map(TopicPool.Card::grade).toList());
     }
 }
