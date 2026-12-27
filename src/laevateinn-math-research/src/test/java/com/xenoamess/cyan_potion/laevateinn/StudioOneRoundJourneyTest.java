@@ -151,20 +151,43 @@ final class StudioOneRoundJourneyTest {
         fail("Requests " + requests.size() + " " + room.drawStatus() + " " + room.message);
     }
 
-    private void preview(int sent) {
+    private void preview(int sent) throws InterruptedException {
         preview(sent, 10);
     }
 
-    private void preview(int sent, int count) {
+    private void preview(int sent, int count) throws InterruptedException {
         click("draw_" + count);
         assertTrue(room.formOpen());
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(FOCUS);
         click("form_confirm");
         assertFalse(room.formOpen());
+        awaitPreview(sent);
+    }
+
+    private void awaitPreview(int sent) throws InterruptedException {
         assertTrue(room.approval.showing(), () -> room.message);
-        assertFalse(room.drawing());
-        assertEquals(sent, requests.size());
+        // Prior results can push the next preview past the asynchronous pagination threshold.
+        await(() -> {
+            assertTrue(room.approval.showing(), () -> room.message);
+            assertFalse(room.drawing());
+            assertEquals(sent, requests.size());
+            var controls = room.state().path("controls");
+            assertTrue(controls.valueStream().anyMatch(c -> "approval_cancel".equals(c.path("id").asText())));
+            return controls.valueStream().anyMatch(c -> "approval_confirm".equals(c.path("id").asText()));
+        });
+    }
+
+    @Test void longReviewCanBeCancelledAndOpenedAgainWithoutApprovingIt() throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            room.approval.review("预览", "核对材料", "检查这段已选原文。\n".repeat(600), false,
+                    ignored -> fail("Preview must not send"));
+            awaitPreview(0);
+            click("approval_next");
+            click("approval_cancel");
+            assertFalse(room.approval.showing());
+            assertTrue(requests.isEmpty());
+        }
     }
 
     private String checkReceipt(int call, int lastEvent) throws IOException {
