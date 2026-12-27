@@ -353,7 +353,8 @@ public final class ResearchPilot implements AutoCloseable {
         var meaning = reply.meaning();
         var data = (ObjectNode) reply.data();
         if (round.rules().privateSource()) policies.bindPrivate(data, independent);
-        if (independent && meaning == StepReport.Meaning.COMPLETE) {
+        // Step two reserves a first choice during apply, before the final report checks the reply.
+        if ((independent || round.step() == 2) && meaning == StepReport.Meaning.COMPLETE) {
             var conclusion = new StepReport(round.revision(), reply.summary(), meaning, reply.quote(),
                     reply.gaps(), List.of());
             // Step-six supplementary reviews also carry the step-five policy digest.
