@@ -39,7 +39,7 @@ public final class OpeningStage implements Stage {
         return """
                 先实际联网检索论文、预印本、同义问题、引用链和近期进展，再对照最强前作。勿以同名或摘要相似认定撞题。
                 data 提供 channels（已查渠道）、terms（检索词及别名）、limits（未查渠道、检索局限和疑问）。
-                prior 是按书目顺序排列的数组，列出最强前作和其余引用。每项提供以下单行字符串
+                prior 是按书目顺序排列的数组，列出最强前作和其余引用。同一文献合并为一条，每项提供以下单行字符串
                 reference（书目原文，含作者、题名及四位年份，不带编号或链接）、url（该文具体 HTTPS 永久链接，不带查询参数）、
                 locator（原文定理号或页码）、assumptions（假设）、result（原结论）、comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
@@ -95,12 +95,17 @@ public final class OpeningStage implements Stage {
             return Evidence.missing(context, "缺少本轮实际联网检索及前作对照记录。");
         }
         boolean collision = coordinator.meaning() == Meaning.COLLISION;
-        boolean blocked = coordinator.meaning() == Meaning.BLOCKED && derived(context);
+        boolean deriving = derived(context);
+        boolean blocked = coordinator.meaning() == Meaning.BLOCKED && deriving;
         if (!collision && !blocked && coordinator.meaning() != Meaning.COMPLETE) {
             return Evidence.missing(context, "本轮未确认完整初稿，保留原稿待继续。");
         }
         context.ensureCurrent();
         JsonNode data = coordinator.data();
+        var proposed = data.path("derivative");
+        if (!deriving && data.hasNonNull("derivative") && (!proposed.isTextual() || !proposed.textValue().isBlank())) {
+            return Evidence.missing(context, "玩家尚未选择 A，不得更换研究目标。");
+        }
         OpeningStageSearch search;
         String derivative = "";
         Notebook.Draft article = null;
@@ -111,11 +116,7 @@ public final class OpeningStage implements Stage {
                 return Evidence.missing(context, "核心覆盖与本轮结论矛盾，请重核前作假设、结论及原文位置。");
             }
             if (!collision && !blocked) {
-                if (derived(context)) {
-                    derivative = OpeningStageSearch.field(data, "derivative");
-                } else if (data.hasNonNull("derivative") && !data.path("derivative").asText().isBlank()) {
-                    return Evidence.missing(context, "玩家尚未选择 A，不得更换研究目标。");
-                }
+                if (deriving) derivative = OpeningStageSearch.field(data, "derivative");
                 article = manuscript(data, search);
             }
         } catch (IOException invalid) {
