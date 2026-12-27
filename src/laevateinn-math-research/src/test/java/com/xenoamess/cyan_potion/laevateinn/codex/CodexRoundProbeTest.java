@@ -5,6 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
@@ -189,6 +192,37 @@ public class CodexRoundProbeTest {
         var request = requests.remove();
         assertEquals("auto", request.path("tool_choice").textValue());
         checkSelectedRequest(root, request, model, "xhigh", true, instructions, input);
+    }
+
+    @Test void journalSelectionSendsEntireBundledPoolInOriginalOrder(@TempDir Path root) throws Exception {
+        var rules = Path.of("math_research_public");
+        String path = "docs/research/JOURNAL_POOL.md";
+        String pool = Files.readString(rules.resolve(path), StandardCharsets.UTF_8)
+                .replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
+        assertTrue(pool.lines().filter(line -> line.startsWith("|")).count() > 2);
+        assertTrue(pool.codePoints().anyMatch(code -> code > 127));
+        var paper = new ResearchInstructions.Paper("p", "rev-1", "合成论文", "有限代数上的计数问题",
+                "初核意见", "Anonymous synthetic manuscript");
+        var message = new ResearchInstructions(new RuleLoader(rules))
+                .prepare(ResearchRun.start("p", 2), paper).coordinator();
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        runLocal(root, true, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                stream(exchange, STREAM);
+            }
+        }, server -> {
+            server.startRoundThread("gpt-6.3-astra", message.instructions());
+            server.startTurn(message.input(), "medium");
+            assertTrue(server.awaitCompletion(Duration.ofSeconds(15), ignored -> {}).successful());
+        });
+        assertEquals(1, requests.size());
+        var request = requests.remove();
+        checkSelectedRequest(root, request, "gpt-6.3-astra", "medium", true, message.instructions(), message.input());
+        String sent = request.at("/input/0/content/0/text").textValue();
+        String header = "\n--- " + path + " ---\n";
+        assertTrue(sent.contains(header + pool + "\n"), "Expected the full journal pool in the native request");
+        assertEquals(sent.indexOf(header), sent.lastIndexOf(header));
     }
 
     public static void stream(HttpExchange exchange, String data) throws IOException {

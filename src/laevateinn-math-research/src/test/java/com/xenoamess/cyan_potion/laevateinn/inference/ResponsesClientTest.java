@@ -6,6 +6,9 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +17,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -435,6 +440,37 @@ class ResponsesClientTest {
         assertEquals("required", body.path("tool_choice").asText());
         assertEquals(1, body.path("tools").size());
         assertEquals("web_search", body.at("/tools/0/type").asText());
+    }
+
+    @Test
+    void journalPoolReachesTheStepTwoRequestInOrder() throws Exception {
+        Path rules = Path.of("math_research_public");
+        String file = "docs/research/JOURNAL_POOL.md";
+        var expected = Files.readAllLines(rules.resolve(file), StandardCharsets.UTF_8).stream()
+                .filter(line -> line.startsWith("|")).toList();
+        assertTrue(expected.stream().skip(2).anyMatch(row -> row.codePoints().anyMatch(c -> c > 127)));
+
+        var paper = new ResearchInstructions.Paper("p", "v1", "Trees", "Is a path unique?",
+                "核查选刊政策", "A tree has a unique path between any two vertices.");
+        var message = new ResearchInstructions(new RuleLoader(rules))
+                .prepare(ResearchRun.start(paper.id(), 2), paper).coordinator();
+        replies.add(new Reply(200, completed(search("https://example.org/guidelines") + "," + MESSAGE)));
+        client.respondRound(TOKEN, "chosen", "high", message.instructions(), message.input(), true,
+                preview::add, ignored -> {});
+
+        assertEquals(1, requests.size());
+        var request = requests.remove();
+        assertEquals("POST /v1/responses", request.route());
+        assertEquals("required", request.body().path("tool_choice").asText());
+        String marker = "--- " + file + " ---";
+        String instructions = request.body().path("instructions").asText();
+        assertEquals(1, instructions.lines().filter(marker::equals).count());
+        var actual = instructions.lines().dropWhile(line -> !marker.equals(line)).skip(1)
+                .takeWhile(line -> !line.startsWith("--- ")).filter(line -> line.startsWith("|")).toList();
+        assertEquals(expected.size(), actual.size());
+        for (int i = 0; i < expected.size(); i++) {
+            assertEquals(expected.get(i), actual.get(i), "JOURNAL_POOL.md 表格第 " + (i + 1) + " 行");
+        }
     }
 
     @Test

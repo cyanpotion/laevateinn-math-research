@@ -83,6 +83,22 @@ class ResearchInstructionsTest {
     }
 
     @Test
+    void journalCoordinatorGetsTheWholePublicTableAndJudgesFitWithinPlayerPreferences() throws Exception {
+        var round = assembly.prepare(ResearchRun.start("p", 2), PAPER);
+        String instructions = round.coordinator().instructions().replace("\r\n", "\n");
+        String pool = Files.readString(PUBLIC.resolve("docs/research/JOURNAL_POOL.md")).replace("\r\n", "\n").strip();
+        assertTrue(instructions.contains(pool));
+        String scope = instructions.substring(instructions.lastIndexOf("本轮选刊的分工"));
+        assertTrue(scope.contains("通读本轮提供的整张期刊表"));
+        assertTrue(scope.contains("亲自对照各刊收稿范围、近期同类论文与本稿的贡献和稿型"));
+        assertTrue(scope.contains("优先满足玩家的首投、费用和开放获取等偏好"));
+        assertTrue(scope.contains("优先考虑中科院数学大类二区、三区、四区，不必按分区数字排序"));
+        assertTrue(scope.contains("尽量避开一区") && scope.contains("冲刺档不等于一区"));
+        assertTrue(scope.contains("确有理由选一区时要解释"));
+        assertTrue(scope.contains("其他条件相当时，优先选择政策明确允许本稿实际使用 AI 辅助研究和写作"));
+    }
+
+    @Test
     void journalScopeDistinguishesPublicAdviceFromLocalChecksAndLaterSubmission() throws Exception {
         var pending = ResearchRun.start("p", 2, 1).dispatch("rev-1", "rules");
         var blocked = new StepReport("rev-1", "缺少合规目标", StepReport.Meaning.BLOCKED, "缺少合规目标",
@@ -478,6 +494,7 @@ class ResearchInstructionsTest {
         var privateRules = RuleLoader.privateLibrary(root, Map.of("local.md", List.of("刊物核验摘录")));
         var turn = new ResearchInstructions(privateRules).prepare(ResearchRun.start("p", 2), PAPER);
         assertTrue(turn.coordinator().instructions().contains("刊物核验摘录"));
+        assertTrue(turn.coordinator().instructions().contains("若只获准查阅摘录，限于获准内容"));
         assertFalse(turn.coordinator().instructions().contains("私有署名"));
         assertFalse(turn.coordinator().instructions().contains("local.md"));
         assertFalse(turn.coordinator().instructions().contains(root.toString()));
