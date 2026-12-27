@@ -24,6 +24,7 @@ final class StudioDraw {
         Notebook notebook = room.notebook;
         Advisor advisor = room.advisor;
         Path collection = room.collection;
+        if (advisor.refreshUsagePause()) throw new IOException(advisor.usageHint());
         var models = room.models.snapshot(room, "", 0);
         var choice = models.choice(0);
         Profile selected = advisor.profiles().stream().filter(Profile::selected).findFirst()
@@ -34,9 +35,19 @@ final class StudioDraw {
         var weights = new TopicPreferences(profile).weights();
         return new StudioDraw(new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
                 notebook.topicShelf(),
-                () -> models.valid(room) && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
+                () -> models.valid(room) && usageAvailable(advisor)
+                        && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                         && owner.equals(account.id()) && account.identity().orElse(null) == identity),
                 (request, digest) -> advisor.draw(owner, request, ignored -> { }, choice, digest), attempts), choice);
+    }
+
+    // Another window can pause this account after the preview or between deficit searches.
+    private static boolean usageAvailable(Advisor advisor) {
+        try {
+            return !advisor.refreshUsagePause();
+        } catch (Advisor.Notice unavailable) {
+            return false;
+        }
     }
 
     String description() { return model.slug() + " · " + model.effort(); }
