@@ -57,12 +57,17 @@ final class NativeLeanProcess {
         }
     }
 
+    /** Only the last process can fail after a complete, independently checkable kernel replay. */
+    record Attempt(List<Observation> completed, String comparisonFailure) {
+        Attempt { completed = List.copyOf(completed); }
+    }
+
     /** The caller validates the toolchain and temporary parent against the paper before replay. */
-    static List<Observation> run(Path tools, NativeProofInputs inputs) throws IOException, InterruptedException {
+    static Attempt run(Path tools, NativeProofInputs inputs) throws IOException, InterruptedException {
         return run(tools, inputs, new ArrayList<>());
     }
 
-    static List<Observation> run(Path tools, NativeProofInputs inputs, List<Step> steps)
+    static Attempt run(Path tools, NativeProofInputs inputs, List<Step> steps)
             throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         String stage = "prepare";
@@ -73,18 +78,21 @@ final class NativeLeanProcess {
                 throw new IOException();
             }
             Path work = Files.createTempDirectory(temp, "laevateinn-lean-");
-            var results = new ArrayList<Observation>();
+            Attempt attempt;
             try {
                 var env = environment(tools, work);
                 Files.write(work.resolve("Challenge.lean"), inputs.challenge(), CREATE_NEW);
                 Files.write(work.resolve("Solution.lean"), inputs.solution(), CREATE_NEW);
                 Files.write(work.resolve("Audit.lean"), inputs.audit(), CREATE_NEW);
                 Files.write(work.resolve("comparator.json"), inputs.config(), CREATE_NEW);
-                for (var action : plan) {
+                var completed = new ArrayList<Observation>();
+                for (var action : plan.subList(0, plan.size() - 1)) {
                     if (Thread.interrupted()) throw new InterruptedException();
                     stage = action.name();
-                    results.add(runStep(action, work, env, TIMEOUT, steps));
+                    completed.add(runStep(action, work, env, TIMEOUT, steps));
                 }
+                stage = "compare";
+                attempt = compare(plan.getLast(), work, env, steps, completed);
                 stage = "cleanup";
             } catch (InterruptedException cancelled) {
                 Thread.currentThread().interrupt();
@@ -93,11 +101,24 @@ final class NativeLeanProcess {
                 clean(work);
             }
             if (Thread.interrupted()) throw new InterruptedException();
-            return List.copyOf(results);
+            return attempt;
         } catch (IOException | RuntimeException failure) {
             if (Thread.interrupted()) throw new InterruptedException();
             // A process exception can include its command line, local path or manuscript text.
             throw new LocalProofVerifier.Diagnostic("本机 Lean 核验未完成（" + stage + "）。请核对工具链和本版证明。");
+        }
+    }
+
+    static Attempt compare(NativeLeanCommands.Invocation action, Path work, Map<String, String> env,
+                           List<Step> steps, List<Observation> completed) throws InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        try {
+            var results = new ArrayList<>(completed);
+            results.add(runStep(action, work, env, TIMEOUT, steps));
+            return new Attempt(results, "");
+        } catch (IOException failure) {
+            return new Attempt(completed, failure instanceof LocalProofVerifier.Diagnostic ? failure.getMessage()
+                    : "本机 Lean 核验未完成（compare）。请核对工具链和本版证明。");
         }
     }
 
@@ -111,7 +132,16 @@ final class NativeLeanProcess {
         String module = "";
         long start = System.nanoTime();
         try {
-            var result = collect(builder.start(), output, limit, capture);
+            Process child;
+            try {
+                child = builder.start();
+            } catch (IOException failure) {
+                if (action.name().equals("compare")) {
+                    throw new LocalProofVerifier.Diagnostic("本机 Comparator 未执行。请核对本机 Lake 是否可启动。");
+                }
+                throw failure;
+            }
+            var result = collect(child, output, limit, capture);
             if (action.name().equals("challenge")) module = compiled(work.resolve("Challenge.olean"));
             if (action.name().equals("solution")) module = compiled(work.resolve("Solution.olean"));
             return result;

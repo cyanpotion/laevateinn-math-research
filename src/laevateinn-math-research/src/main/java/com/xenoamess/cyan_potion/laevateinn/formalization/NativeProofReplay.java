@@ -60,7 +60,7 @@ final class NativeProofReplay {
         return "Linux".equals(System.getProperty("os.name")) && !Files.isExecutable(Path.of("/usr/bin/bwrap"));
     }
 
-    List<Run> replay(Path paper, ProofSource source, Inventory inventory)
+    List<Run> replay(Path paper, ProofSource source, Inventory inventory, List<String> issues)
             throws IOException, InterruptedException {
         NativeProofInputs inputs = NativeProofInputs.freeze(source);
         String lock = source.inputs().toolchain();
@@ -68,9 +68,11 @@ final class NativeProofReplay {
         var before = NativeToolEvidence.capture(root);
         tools = before.digests();
         var plan = NativeLeanCommands.plan(root, inputs.targets(), inputs.axioms());
-        var observations = NativeLeanProcess.run(root, inputs, commands);
+        var attempt = NativeLeanProcess.run(root, inputs, commands);
         require(before.equals(NativeToolEvidence.capture(root)), "重放期间工具链发生变化，请重新核对后运行。");
-        return evaluate(source, inventory, inputs, plan, observations);
+        var runs = evaluate(source, inventory, inputs, plan, attempt);
+        if (!attempt.comparisonFailure().isEmpty()) issues.add(attempt.comparisonFailure());
+        return runs;
     }
 
     private static Path locate(Path paper, String lock) throws IOException {
@@ -110,16 +112,18 @@ final class NativeProofReplay {
     }
 
     static List<Run> evaluate(ProofSource source, Inventory inventory, NativeProofInputs inputs,
-                              List<NativeLeanCommands.Invocation> plan, List<Observation> observations)
+                              List<NativeLeanCommands.Invocation> plan, NativeLeanProcess.Attempt attempt)
             throws IOException {
-        require(observations.size() == 9 && observations.size() == plan.size()
+        var observations = attempt.completed();
+        boolean leanOnly = !attempt.comparisonFailure().isEmpty();
+        require(plan.size() == 9 && observations.size() == (leanOnly ? 8 : 9)
                 && observations.stream().allMatch(Observation::ok), "本机重放步骤未全部成功。");
         var versions = LocalProofVerifier.versions(observations.get(0), observations.get(1), source.inputs().toolchain());
         var targets = LocalProofVerifier.audited(inventory, observations.get(2));
         require(inputs.targets().equals(targets.stream().map(Formalization.Target::target).toList()),
                 "公理审计与目标清单不一致。");
-        StringBuilder trace = new StringBuilder();
-        for (int i = 0; i < plan.size(); i++) {
+        StringBuilder trace = new StringBuilder(leanOnly ? NativeComparatorReport.LEAN_ONLY : "");
+        for (int i = 0; i < observations.size(); i++) {
             var observation = observations.get(i);
             var action = plan.get(i);
             if (!action.output().isEmpty()) {
@@ -130,12 +134,13 @@ final class NativeProofReplay {
         }
         // The first eight processes, including both exports and the kernel replay, ran natively.
         // Lake's own sandbox flag for its comparison is also preserved in the raw report.
-        NativeComparatorReport.verify(observations.getLast().output().getBytes(UTF_8), inputs.targets(), inputs.axioms());
         var platform = WINDOWS ? "Windows" : "Linux";
         var log = trace.toString();
-        return List.of(new Run(Tool.LEAN, source.forTool(Tool.LEAN), versions.lean(), versions.lake(),
-                        platform, platform, true, false, true, localCommand(plan.get(7)), log, 0, false, targets),
-                new Run(Tool.COMPARATOR, source.forTool(Tool.COMPARATOR), versions.lake(), versions.lake(),
-                        platform, platform, true, false, true, localCommand(plan.get(8)), log, 0, false, targets));
+        var lean = new Run(Tool.LEAN, source.forTool(Tool.LEAN), versions.lean(), versions.lake(),
+                platform, platform, true, false, true, localCommand(plan.get(7)), log, 0, false, targets);
+        if (leanOnly) return List.of(lean);
+        NativeComparatorReport.verify(observations.getLast().output().getBytes(UTF_8), inputs.targets(), inputs.axioms());
+        return List.of(lean, new Run(Tool.COMPARATOR, source.forTool(Tool.COMPARATOR), versions.lake(), versions.lake(),
+                platform, platform, true, false, true, localCommand(plan.get(8)), log, 0, false, targets));
     }
 }

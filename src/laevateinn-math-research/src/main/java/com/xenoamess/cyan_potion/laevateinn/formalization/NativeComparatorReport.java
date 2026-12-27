@@ -24,19 +24,27 @@ final class NativeComparatorReport {
 
     private NativeComparatorReport() {}
 
-    // NativeProofReplay writes the same nine-step trace into both rows. Recheck the recorded
-    // outputs before trusting normalized target flags, and bind the two rows to the same exports.
+    // A standalone kernel replay has its own format. Never infer it from a truncated nine-step log.
+    static final String LEAN_ONLY = "[lean-only:v1]\n";
+
     static List<String> checkedExports(Run run, Inventory inventory, Set<String> axioms) throws IOException {
+        var log = run.output();
+        boolean leanOnly = log.startsWith(LEAN_ONLY);
         var command = run.command();
-        if (!command.contains("--from-export") && !command.contains("--challenge-from-export")
+        if (!leanOnly && !command.contains("--from-export") && !command.contains("--challenge-from-export")
                 && !command.contains("--solution-from-export")) return List.of();
 
         var targets = inventory.claims().stream().map(Formalization.Claim::target).toList();
         var plan = NativeLeanCommands.recordedPlan(command.getFirst().endsWith(".exe"), targets, axioms);
         require(command.equals(plan.get(run.tool() == Tool.LEAN ? 7 : 8).argv()));
 
+        if (leanOnly) {
+            require(run.tool() == Tool.LEAN);
+            plan = plan.subList(0, 8);
+            log = log.substring(LEAN_ONLY.length());
+        }
         // Each delimiter follows an exact command. A process can emit empty or multiline output.
-        var blocks = run.output().split(" \\[exit=0]\\n", plan.size() + 2);
+        var blocks = log.split(" \\[exit=0]\\n", plan.size() + 2);
         require(blocks.length == plan.size() + 1 && blocks[0].equals(String.join(" ", plan.getFirst().argv())));
         var observations = new Observation[plan.size()];
         for (int i = 0; i < plan.size(); i++) {
@@ -50,6 +58,8 @@ final class NativeComparatorReport {
         var versions = LocalProofVerifier.versions(observations[0], observations[1], run.inputs().toolchain());
         require(versions.lake().equals(run.lakeVersion()));
         require(LocalProofVerifier.audited(inventory, observations[2]).equals(run.targets()));
+        // The extra marker prevents pairing a standalone result with any other run's comparison.
+        if (leanOnly) return List.of(observations[5].output(), observations[6].output(), LEAN_ONLY);
         verify(observations[8].output().getBytes(UTF_8), targets, axioms);
         return List.of(observations[5].output(), observations[6].output());
     }

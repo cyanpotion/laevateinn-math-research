@@ -101,7 +101,7 @@ public final class LocalProofVerifier {
                 var source = ProofSource.freeze(new ProofInputs(root), frozen);
                 if (fixture == null && NativeProofReplay.selected(profile, root)) {
                     nativeReplay = new NativeProofReplay();
-                    runs.addAll(nativeReplay.replay(root, source, frozen));
+                    runs.addAll(nativeReplay.replay(root, source, frozen, issues));
                 } else {
                     Runner runner = fixture == null
                             ? ProofSandbox.open(root, source.inputs().toolchain(), profile)::invoke : fixture;

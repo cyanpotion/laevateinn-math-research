@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -201,7 +202,7 @@ class NativeComparatorReportTest {
         assertThrows(IOException.class, () -> verify(MATCH.getBytes(UTF_8), TRIAL, Set.of("Quot.sound")));
     }
 
-    @Test void missingNativeEvidenceCannotBeReplacedBySuccessfulTargetFlags(@TempDir Path root) throws IOException {
+    private static Formalization.Inventory prepare(Path root) throws IOException {
         LeanToolchains.lock(root, "4.37.1");
         var rows = JSON.createArrayNode();
         rows.addObject().put("target", "trial").put("statement", ": True").put("proof", "trivial");
@@ -212,25 +213,31 @@ class NativeComparatorReportTest {
         Files.writeString(text, "Theorem A. True.");
         Files.writeString(claims, "{\"claims\":[{\"id\":\"A\",\"target\":\"trial\"}]}");
         var claim = new Formalization.Claim("A", "trial", sha256("theorem trial : True".getBytes(UTF_8)), true);
-        var inventory = new Formalization.Inventory("rev", "session", sha256(Files.readAllBytes(claims)),
+        return new Formalization.Inventory("rev", "session", sha256(Files.readAllBytes(claims)),
                 Map.of("main.tex", sha256(Files.readAllBytes(text))), true, List.of(), List.of(claim));
+    }
+
+    private static final String AUDIT = "'trial' does not depend on any axioms";
+    private static final String FIRST = "sha256:" + "a".repeat(64), SECOND = "sha256:" + "b".repeat(64);
+    private static final List<Observation> OBSERVATIONS = List.of(
+            "Lean (version 4.37.1)", "Lake version 5.0 (Lean version 4.37.1)",
+            AUDIT, "Challenge.lean: synthetic warning\n", "", FIRST, SECOND, "", MATCH).stream()
+            .map(output -> new Observation(0, false, output)).toList();
+
+    @Test void missingNativeEvidenceCannotBeReplacedBySuccessfulTargetFlags(@TempDir Path root) throws IOException {
+        var inventory = prepare(root);
         byte[] bytes = JSON.writeValueAsBytes(inventory);
         var source = ProofSource.freeze(new ProofInputs(root), inventory);
         var inputs = NativeProofInputs.freeze(source);
         var plan = NativeLeanCommands.plan(root.resolve("tools"), TRIAL, AXIOMS);
-        String audit = "'trial' does not depend on any axioms";
-        String first = "sha256:" + "a".repeat(64), second = "sha256:" + "b".repeat(64);
-        var observations = List.of("Lean (version 4.37.1)", "Lake version 5.0 (Lean version 4.37.1)",
-                audit, "Challenge.lean: synthetic warning\n", "", first, second, "", MATCH).stream()
-                .map(output -> new Observation(0, false, output)).toList();
-        var runs = NativeProofReplay.evaluate(source, inventory, inputs, plan, observations);
+        var runs = NativeProofReplay.evaluate(source, inventory, inputs, plan, new NativeLeanProcess.Attempt(OBSERVATIONS, ""));
         ObjectNode replay = JSON.valueToTree(new Formalization.Replay("rev", "session", sha256(bytes), runs));
         var valid = Formalization.verify(root, "rev", "session", bytes, JSON.writeValueAsBytes(replay));
         assertTrue(valid.passed(), valid::report);
 
         String log = runs.getFirst().output();
-        for (String replacement : List.of("success", log.replace(MATCH, ""), log.replace(first, ""),
-                log.replace(second, ""), log.replace(first, second), log.replace(audit, ""),
+        for (String replacement : List.of("success", log.replace(MATCH, ""), log.replace(FIRST, ""),
+                log.replace(SECOND, ""), log.replace(FIRST, SECOND), log.replace(AUDIT, ""),
                 log.replace(" [exit=0]", " [exit=1]"), log.replace("\"trial\"", "\"other\""),
                 log.replace("\"accepted\"", "\"failure\""), log.replace(MATCH, "private-marker"))) {
             for (int index = 0; index < 2; index++) {
@@ -244,6 +251,55 @@ class NativeComparatorReportTest {
                         result.receipts().stream().map(StepReport.Receipt::check).toList());
             }
         }
+    }
+
+    @Test void unavailableComparatorPreservesOnlyIndependentlyVerifiedLeanResults(@TempDir Path root) throws Exception {
+        var inventory = prepare(root);
+        byte[] bytes = JSON.writeValueAsBytes(inventory);
+        var source = ProofSource.freeze(new ProofInputs(root), inventory);
+        var inputs = NativeProofInputs.freeze(source);
+        var tools = root.resolve("PRIVATE-missing");
+        var plan = NativeLeanCommands.plan(tools, TRIAL, AXIOMS);
+        var steps = new ArrayList<NativeLeanProcess.Step>();
+        var completed = OBSERVATIONS.subList(0, 8);
+        var attempt = NativeLeanProcess.compare(plan.getLast(), root, Map.of(), steps, completed);
+        assertTrue(attempt.comparisonFailure().contains("Comparator 未执行"));
+        assertFalse(attempt.comparisonFailure().contains("PRIVATE"));
+        assertNull(steps.getFirst().exitCode());
+        var runs = NativeProofReplay.evaluate(source, inventory, inputs, plan, attempt);
+        assertEquals(List.of(Formalization.Tool.LEAN), runs.stream().map(Formalization.Run::tool).toList());
+        ObjectNode partial = JSON.valueToTree(new Formalization.Replay("rev", "session", sha256(bytes), runs));
+        var result = Formalization.verify(root, "rev", "session", bytes, JSON.writeValueAsBytes(partial));
+        assertEquals(Set.of("A"), result.lean(), result::report);
+        assertTrue(result.comparator().isEmpty());
+        assertTrue(result.both().isEmpty());
+        assertFalse(result.passed());
+        assertEquals(List.of(StepReport.Check.INVENTORY),
+                result.receipts().stream().map(StepReport.Receipt::check).toList());
+
+        // A truncated full receipt cannot become a partial one. The prefix is never inferred.
+        var log = runs.getFirst().output();
+        for (String invalid : List.of(log.replace(NativeComparatorReport.LEAN_ONLY, ""), log.replace(AUDIT, ""),
+                log.replace(FIRST, ""), log.replace(SECOND, ""), log.replace("4.37.1", "4.37.2"),
+                log.replace("[exit=0]", "[exit=1]"), log.replace(" --silent", ""))) {
+            var damaged = partial.deepCopy();
+            object(damaged, "/runs/0").put("output", invalid);
+            assertTrue(Formalization.verify(root, "rev", "session", bytes, JSON.writeValueAsBytes(damaged)).lean().isEmpty());
+        }
+        var relabeled = partial.deepCopy();
+        object(relabeled, "/runs/0").putArray("command").add("lean").add("Solution.lean");
+        assertTrue(Formalization.verify(root, "rev", "session", bytes, JSON.writeValueAsBytes(relabeled)).lean().isEmpty());
+        assertThrows(IOException.class, () -> NativeProofReplay.evaluate(source, inventory, inputs, plan,
+                new NativeLeanProcess.Attempt(completed, "")));
+        assertThrows(IOException.class, () -> NativeProofReplay.evaluate(source, inventory, inputs, plan,
+                new NativeLeanProcess.Attempt(completed.subList(0, 7), attempt.comparisonFailure())));
+
+        var full = NativeProofReplay.evaluate(source, inventory, inputs, plan, new NativeLeanProcess.Attempt(OBSERVATIONS, ""));
+        partial.withArray("runs").add(JSON.valueToTree(full.getLast()));
+        var mixed = Formalization.verify(root, "rev", "session", bytes, JSON.writeValueAsBytes(partial));
+        assertFalse(mixed.passed());
+        assertTrue(mixed.both().isEmpty());
+        assertEquals(1, mixed.receipts().size());
     }
 
     @Test void rejectsDuplicateKeysTrailingDataAndMalformedInputWithoutPrintingIt() {
