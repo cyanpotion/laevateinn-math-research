@@ -14,6 +14,7 @@
 | 让博士找题 | 在「思维池」设置领域配比，申请 10、30 或 100 张。审核后揭牌，空格或 Esc 跳过演出。点击题卡查看问题和依据，丢弃的卡可从垃圾桶恢复 |
 | 更换题卡样式 | 在[思维池 → 卡牌外观](thought-pool.md#更换卡牌外观)全屏比较十套样式。默认「晨昏学院」。方向键选样式，Tab 或空格换预览面，Enter 应用，Esc 取消 |
 | 委托博士写论文 | 选题开题后，进[研究桌 → 研究记录 → 自动研究](automatic-research.md)。可以直接委托第一稿 |
+| 查看新文献和被引线索 | 在[研究设置 → 文献跟踪](#文献跟踪)选公开索引，也可以从已打开论文的「工具」进入 |
 | 查看稿件和文件 | 点桌上的书或「论文书架」，选稿后点书页放大，上下滚动、左右翻页、Esc 退出。点「打开目录」取文件。也可导入本机 PDF 的只读副本 |
 | 和博士相处 | 在研究室点「博士的笔记」读故事，点「窗边日常」读信、编辑提醒或去博士讲堂 |
 
@@ -48,6 +49,14 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 2. 点「预印本预检」打开报告，点「配置令牌」输入本人对应站点的 Zenodo 个人访问令牌。沙盒和正式站分开配置，令牌仅保留在本次游戏会话。
 3. 点「发布核对」。需正式编译稿和覆盖当前版本的第 6 步引用核验回执。按[预印本指南](preprints-desktop.md)检查站点、版本、PDF 摘要值和公开信息，填写本人研究对应的正文原句与独立核查过程。按提示授权后才会公开主 PDF 和元数据，发布后不保证能撤回。中断后先核对原记录，避免重复发布。
 
+### 文献跟踪
+
+按 F4 进入「研究设置 → 文献跟踪」，或在研究桌点「工具 → 文献跟踪」。**默认关闭。** 从论文进入会标出本篇，两个入口共用同一份设置。
+
+1. 点「设置范围」，只改等号后的内容。发表跟踪需有已核对的正式发表记录和期刊 DOI。在研论文须逐篇另填可公开的检索词，保留来源 `crossref`。确认后授权游戏运行期间自动联网检查公开索引。在研每 48 小时检查一次，发表另按所选周期检查。
+2. 点「现在检查」会按全部已授权范围尝试查询，可跳过安静时段，仍受单轮预算和逐篇暂停限制。检查不调用模型，不上传稿件。Crossref 提供被引计数或在研书目，OpenCitations 只按期刊 DOI 查施引作品。
+3. 点「查看记录」离线查看报告。首次成功建立基线，此后新线索标「【新增】」。有缺口时先看上次成功时间。请自行核对原文和版本，未检出不能证明首创。要彻底停查，须同时关闭发表范围并清空在研检索词。详见[授权、检查周期和索引限制](career.md#文献跟踪)。
+
 ## 研究室和本机资料
 
 - 「博士的笔记」打开绿色笔记本，按目录提示解锁章节。初读时逐句保存，空格或回车继续，有选项时点选回答。重读、跳过均不增加好感。读故事不消耗模型用量，不改变论文进度。遇到「看看研究提案」可点「放进思维池」保存一张待评的手录卡，查新和开题另行操作。
@@ -63,12 +72,12 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 | 连接方式 | 操作 |
 | --- | --- |
 | 跟随系统 | 默认选项。点击后保存，使用系统提供的代理规则。系统允许直连时，请求也可能直连。 |
-| 直接连接 | 点击后保存，游戏直接连接 OpenAI。 |
+| 直接连接 | 点击后保存，游戏直接连接所请求的服务。 |
 | 手动设置 | 填可信 HTTP 代理的 `主机:端口`，如 `proxy.example:8080`，确认后保存。示例仅说明格式，使用时换成实际地址。 |
 
 手动设置只支持免认证的 HTTP 代理，代理须能用 HTTP CONNECT 建立 HTTPS 隧道。端口范围为 1 至 65535，也接受 `http://` 前缀。这里不支持 `https://` 或 SOCKS 代理地址。请勿填写路径、用户名、密码或令牌。
 
-**何时生效。** 正在研究时先暂停，等当前请求结束再改。保存成功后，本窗口下一次 ChatGPT 授权请求、模型列表刷新、研究请求或新开的 Codex 会话会使用新设置。保存会清除上一次测试结果。若设置损坏，请重新选择并保存。若提示保存失败，请检查玩家档案写入权限及其他窗口的改动，重新核对当前选择。
+**何时生效。** 正在研究时先暂停，等当前请求结束再改。保存成功后，本窗口下一次 ChatGPT 授权请求、模型列表刷新、研究请求、文献跟踪查询或新开的 Codex 会话会使用新设置。保存会清除上一次测试结果。若设置损坏，请重新选择并保存。若提示保存失败，请检查玩家档案写入权限及其他窗口的改动，重新核对当前选择。
 
 **测试连接。** 点「测试连接」只读取 OpenAI 的公开登录配置和公钥列表，不发送账号、论文或提示词，不消耗推理额度。两项都通过只说明这两个公开资源可达。要使用订阅，请返回「研究设置 → 账号管理」，点对应账号行的「Continue with ChatGPT」并在浏览器完成授权。点「选用账号」后可回到设置页「刷新模型」。连接测试不能判断订阅剩余额度。
 
@@ -104,12 +113,21 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 | `press` | 操作当前 `state.controls` 里的非本机专用控件。`reveal_replay` 重放上次揭牌，不会重新抽题。`state.revealing` 为真时可用 `reveal_skip` 跳过。揭牌期间状态中不返回 `badge`，已启用筛选时也不返回 `cards`，仍可读取 `poolTotal` |
 | `press` 打开临时聊天 | 仅在未登录的研究室首页 `ROOM` 传入 `{"id":"chat"}`，进入 `state.screen=CHAT`。可用 `chat_new` 新建、`chat_history` 显示或收起列表、`chat_pick_<id>` 选回对话、`chat_input` 聚焦输入框、`chat_bottom` 回到底部、`chat_close` 收起。选用 `state.controls` 中实际列出的编号。`state.chatSessions`、`state.chatTurns`、`state.chatContext` 分别表示对话数、当前可回看轮数和准备带上的轮数。`state.chatHistory` 表示列表是否打开。MCP 只可在离线聊天中导航，不能登录、输入正文、复制、删除或按回车发送消息。登录后或当前输入框有内容时，MCP 截图隐藏整个聊天画面 |
 | `press` 打开网络代理 | 依次传入 `{"id":"settings"}`、`{"id":"network"}`，可读取 `state.screen=NETWORK`，状态中不显示手动代理地址。按 Esc 返回。设置代理、打开手动编辑框和测试连接仅限本机，MCP 不能通过此页发起网络请求 |
+| `press` 打开文献跟踪 | 从 `SETTINGS` 或 `PAPER_TOOLS` 传入 `{"id":"literature_watch"}`，核对 `state.screen=LITERATURE_WATCH`。用 `watch_back` 返回原页。`watch_settings`、`watch_check`、`watch_history` 仅限玩家在本机桌面操作。自动化和无窗口运行均不执行定时索引查询 |
 | `add_topic` | 在选题簿用 `title` 和 `question` 手录题卡。`state.trash`、`state.poolQueueOpen` 和 `state.revealing` 均须为假 |
 | `press` 的队列按钮 | 选题簿用 `queue_add`、`queue_open`。队列里可用 `queue_add_all`、`queue_refresh`、`queue_prev`、`queue_next`、`queue_back`、`queue_pause` 和当页的 `queue_paper_0` 至 `queue_paper_4`。检查 `poolQueueSize`、`poolQueueOpen` 和 `poolQueueActive`，最后一项指仍在等待开题或建库。编辑和批量授权限桌面本人操作 |
 | `filter_topics` | 在选题簿或垃圾桶用 `conditions` 传入[筛选表单](thought-pool.md#筛选题卡)，多项用换行分隔。`state.poolQueueOpen` 和 `state.revealing` 均须为假。`poolTotal` 是当前选题簿或垃圾桶的总数，`cards` 是匹配数，`poolFiltered` 表示是否筛选。用 `press` 触发 `clear_topic_filter` 清空 |
 | `save_draft` | 在可写的最新笔记上保存 `title` 和 `body`，生成纯文本 PDF 预览。不运行 TeX，不能编译或替换正式稿 |
 | `instruct` | 保存一条本篇 `text` 指令 |
 | `quit` | 退出当前测试窗口 |
+
+### 文献跟踪回归用例
+
+以下用例使用临时档案和模拟响应，不访问真实文献索引。
+
+- [桌面操作](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioLiteratureWatchTest.java)与[表单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/LiteratureWatchFormTest.java)核对入口、自动化权限、逐篇授权和暂停后停查。打开报告前离开页面，未读提醒应保留。
+- [调度](../src/test/java/com/xenoamess/cyan_potion/laevateinn/tracking/WatchScheduleTest.java)与[记录恢复](../src/test/java/com/xenoamess/cyan_potion/laevateinn/tracking/LiteratureWatchTest.java)覆盖跨夜安静时段、48 小时间隔、重启补查、撤销授权和过期结果丢弃。
+- [公开索引请求](../src/test/java/com/xenoamess/cyan_potion/laevateinn/tracking/PublicLiteratureServiceTest.java)核对代理、限流和响应中断。[Crossref](../src/test/java/com/xenoamess/cyan_potion/laevateinn/tracking/CrossrefTest.java)区分零次被引和缺少计数，[OpenCitations](../src/test/java/com/xenoamess/cyan_potion/laevateinn/tracking/OpenCitationsTest.java)拒绝引文方向不符或条数超限的结果。
 
 ### 用 MCP 切换卡牌外观
 

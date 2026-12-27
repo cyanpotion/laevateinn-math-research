@@ -272,6 +272,7 @@ final class StudioCanvas {
             case DIFF -> s.diff.paint(this, s.detailPage);
             case NETWORK -> s.connections.paint(this, s);
             case SETTINGS -> settings(s);
+            case LITERATURE_WATCH -> StudioWatchPage.paint(this, s);
             case CAREER -> s.career.paint(this);
             case PAPER_TOOLS -> StudioPaperTools.paint(this, s);
             case RESEARCH -> StudioResearch.paint(this, s);
@@ -339,6 +340,7 @@ final class StudioCanvas {
         lines("确认后才发送选中的资料。符合条件的请求会使用 ChatGPT 方案或额度。", 82, 609, 710, 18, 2, INK);
         text("Codex " + com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.REQUIRED_VERSION
                 + "    ·    只读讨论    ·    Shell 关闭", 82, 691, 18, HONEY);
+        button("literature_watch", "文献跟踪", 478, 658, 146, 45, false, false);
         if (ready) button("verify_codex", "检查 Codex", 641, 658, 177, 45, false, true);
     }
 

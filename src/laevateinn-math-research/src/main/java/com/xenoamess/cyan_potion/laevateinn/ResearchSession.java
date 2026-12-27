@@ -36,7 +36,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
+    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
@@ -240,6 +240,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     int replyPage, replyPages;
     final Advisor advisor;
     final NetworkProxy network;
+    final StudioLiteratureWatch watch;
+    private Screen watchOrigin = Screen.SETTINGS;
+    private Thread watchWorker;
+    private String lastWatchNote = "公开元数据只能提供线索，不能替代原文核验。";
     final StudioNetwork connections = new StudioNetwork();
     Notebook notebook;
     Path collection;
@@ -283,6 +287,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         queue.attach();
         refresh();
         network = new NetworkProxy(this.profile);
+        watch = new StudioLiteratureWatch(this.profile, this.home, network,
+                nativeMode && !DesktopPaths.automated(this.profile));
         zenodoCredentials = new ZenodoCredentials(network);
         zenodoSettingsPrompt = zenodoCredentials::manage;
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network,
@@ -543,11 +549,63 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
             case DESK -> "每篇论文单独保存。博士的建议需要复核。";
+            case LITERATURE_WATCH -> "你可以随时暂停跟踪，之前的记录仍保存在本机。";
             case NETWORK -> "选择连接方式后立即保存。连接测试不会启动登录。";
             case SETTINGS -> "本地功能无需登录。使用 ChatGPT 方案可能消耗订阅用量或额度。";
             case REPLY -> "本次回复只在研究室暂存。请核对每一条论证与来源。";
         };
         if (screen == Screen.READER) readTools.enter(this);
+    }
+
+    boolean watchFromPaper() { return watchOrigin == Screen.PAPER_TOOLS; }
+
+    void watchChanged() {
+        lastWatchNote = "跟踪记录会在下次检查后更新。你也可以点「现在检查」。";
+        revision++;
+    }
+
+    String watchNote() {
+        return watchWorker == null ? lastWatchNote : "正在后台核对跟踪计划和公开索引。";
+    }
+
+    private void cancelWatch() {
+        if (watchWorker != null) watchWorker.interrupt();
+        watchWorker = null;
+    }
+
+    private void pollLiterature() {
+        if (quit || watchWorker != null || worker != null || !watch.due(java.time.Instant.now())) return;
+        Notebook library = notebook;
+        watchWorker = Thread.ofVirtual().name("publication-watch").unstarted(() -> {
+            Thread task = Thread.currentThread();
+            String summary;
+            boolean notify = false;
+            try {
+                var round = watch.run(library, false);
+                int pending = watch.pending();
+                notify = round.fresh() > 0;
+                summary = pending > 0 ? "有 " + pending + " 项新动向待查看，请打开「跟踪记录」。"
+                        : round.failed() > 0 ? "部分来源未能完成检查，请在「跟踪记录」中核对。"
+                        : "暂无未读线索。检查范围与周期以「跟踪设置」为准。";
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                summary = "本轮检查已暂停。";
+            } catch (IOException | RuntimeException unavailable) {
+                summary = "无法完成本轮检查，请核对网络和跟踪设置。";
+            }
+            final String result = summary;
+            final boolean newItems = notify;
+            updates.add(() -> {
+                if (task != watchWorker || library != notebook) return;
+                watchWorker = null;
+                lastWatchNote = result;
+                if (newItems && screen == Screen.ROOM && progress.isEmpty()) {
+                    message = "文献有新动向。到「研究设置 → 文献跟踪」看看吧。";
+                }
+                if (screen == Screen.LITERATURE_WATCH || newItems) revision++;
+            });
+        });
+        watchWorker.start();
     }
 
     /** Called on the game thread after Swing events or async requests. */
@@ -556,6 +614,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
         if (!quit && queue.tick()) revision++;
+        pollLiterature();
         if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
         if (rest.expire()) {
             if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
@@ -850,6 +909,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case REPORT -> "report_close";
                 case PAPER_TOOLS, RESEARCH -> "desk";
                 case NETWORK -> "network_back";
+                case LITERATURE_WATCH -> "watch_back";
                 case GUIDE -> "more";
                 default -> "";
             };
@@ -970,6 +1030,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "resource_refresh" -> navigate(Screen.RESOURCES);
             case "accounts" -> navigate(Screen.ACCOUNTS);
             case "network" -> navigate(Screen.NETWORK);
+            case "literature_watch" -> {
+                watchOrigin = screen;
+                navigate(Screen.LITERATURE_WATCH);
+            }
+            case "watch_back" -> navigate(watchOrigin);
             case "network_back" -> navigate(Screen.SETTINGS);
             case "prologue" -> { prologue.restart(); navigate(Screen.PROLOGUE); }
             case "prologue_next" -> prologue.next();
@@ -1234,6 +1299,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (pilot != null) pilot.close();
         pilot = null;
         automationStatus.clear();
+        cancelWatch();
         notebook = replacement;
         queue.attach();
         paper = null;
@@ -1487,6 +1553,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "models" -> accounts.press(this, id);
+            case "watch_settings" -> watch.settings(this);
+            case "watch_check" -> watch.check(this);
+            case "watch_history" -> watch.history(this);
             case "step_models", "paper_models" -> models.request(this, id.equals("paper_models"));
             case "verify_codex" -> {
                 if (!codex.installed()) {
@@ -1957,6 +2026,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public void close() {
         zenodoSettingsVisit = null;
         task++;
+        cancelWatch();
         queue.close();
         if (worker != null) worker.interrupt();
         if (pilot != null) pilot.close();

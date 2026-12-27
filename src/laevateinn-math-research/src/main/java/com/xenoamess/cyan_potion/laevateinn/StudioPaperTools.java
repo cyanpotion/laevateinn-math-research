@@ -20,6 +20,7 @@ final class StudioPaperTools {
         boolean missingImport = imported && !pdf && !s.legacyText;
         boolean old = saved && s.edition < s.paper.versions().size();
         c.title("论文工具", 78, 159, 36, INK);
+        c.button("literature_watch", "文献跟踪", 486, 120, 146, 48, false, false);
         if (saved) {
             String status = imported ? "导入副本  ·  只读" : old ? "历史版本  ·  只读"
                     : editable ? "本机草稿" : s.kind == Notebook.Kind.COMPLETED ? "已上架  ·  只读" : "只读";
