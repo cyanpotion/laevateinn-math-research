@@ -1,0 +1,181 @@
+package com.xenoamess.cyan_potion.laevateinn.codex;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class CodexWebEvidenceTest {
+    private static final String FIRST = "https://papers.example.test/first";
+    private static final String SECOND = "https://papers.example.test/second";
+    private static final String START = "item/started";
+    private static final String UI = "item/completed";
+    private static final String RAW = "rawResponseItem/completed";
+    private static final String SNAPSHOT = "turn/completed";
+    private final CodexWebEvidence evidence = new CodexWebEvidence();
+    private long sequence;
+
+    private static ObjectNode start(String id) {
+        return JsonNodeFactory.instance.objectNode().put("type", "webSearch").put("id", id);
+    }
+
+    private static ObjectNode ui(String id, String url) {
+        var item = start(id);
+        item.putObject("action").put("type", "openPage").put("url", url);
+        return item;
+    }
+
+    private static ObjectNode raw(String id, String url) {
+        var item = start(id).put("type", "web_search_call").put("status", "completed");
+        item.putObject("action").put("type", "open_page").put("url", url);
+        return item;
+    }
+
+    private void observe(String method, ObjectNode item) {
+        evidence.observe(item, method, ++sequence);
+    }
+
+    private void page(String id, String url) {
+        observe(START, start(id));
+        observe(UI, ui(id, url));
+        observe(RAW, raw(id, url));
+    }
+
+    @Test void eitherOrderMatchesOnThePublicPageAndPreservesFirstSeenOrder() {
+        observe(START, start("one"));
+        observe(START, start("two"));
+        observe(RAW, raw("two", SECOND));
+        observe(UI, ui("two", SECOND + "#abstract"));
+        observe(UI, ui("one", "HTTPS://Papers.Example.Test:443/first?q=test"));
+        observe(RAW, raw("one", FIRST));
+        page("duplicate", FIRST + "#another");
+        observe(SNAPSHOT, ui("one", FIRST));
+        assertEquals(List.of(FIRST, SECOND), evidence.pages(0, sequence + 1));
+    }
+
+    @Test void bothConfirmationsMustBeAfterTheSameStartAndBeforeTheAnswer() {
+        page("before", FIRST);
+        page("across", SECOND);
+        assertEquals(List.of(FIRST), evidence.pages(0, 6));
+        assertEquals(List.of(SECOND), evidence.pages(3, 7));
+        assertTrue(evidence.pages(4, 7).isEmpty());
+        assertTrue(evidence.pages(5, 7).isEmpty());
+    }
+
+    @Test void missingOrCrossedEventsCannotBeFilledByATerminalSnapshot() {
+        observe(UI, ui("orphan", FIRST));
+        observe(RAW, raw("orphan", FIRST));
+        observe(START, start("one"));
+        observe(START, start("two"));
+        observe(UI, ui("one", FIRST));
+        observe(RAW, raw("two", FIRST));
+        observe(SNAPSHOT, ui("one", FIRST));
+        observe(SNAPSHOT, ui("two", FIRST));
+        assertTrue(evidence.pages(0, sequence + 1).isEmpty());
+    }
+
+    @Test void aConflictingSnapshotUrlActionOrRepeatedEventInvalidatesOnlyThatCall() {
+        page("veto", FIRST);
+        observe(SNAPSHOT, ui("veto", SECOND));
+        observe(START, start("different"));
+        observe(RAW, raw("different", FIRST));
+        observe(UI, ui("different", SECOND));
+        observe(START, start("action"));
+        var find = raw("action", FIRST);
+        find.withObject("/action").put("type", "find_in_page");
+        observe(RAW, find);
+        observe(UI, ui("action", FIRST));
+        page("reused", FIRST);
+        observe(START, start("reused"));
+        page("repeated", FIRST);
+        observe(RAW, raw("repeated", FIRST));
+        page("valid", SECOND);
+        assertEquals(List.of(SECOND), evidence.pages(0, sequence + 1));
+    }
+
+    @Test void aRawCompletionNeedsExplicitSuccessAndNoError() {
+        var missing = raw("missing", FIRST);
+        missing.remove("status");
+        for (var item : List.of(missing, raw("failed", FIRST).put("status", "failed"),
+                raw("error", FIRST).put("error", "unavailable"),
+                raw("partial", FIRST).put("incomplete_details", "interrupted"))) {
+            String id = item.path("id").textValue();
+            observe(START, start(id));
+            observe(UI, ui(id, FIRST));
+            observe(RAW, item);
+        }
+        assertTrue(evidence.pages(0, sequence + 1).isEmpty());
+    }
+
+    @Test void malformedIdsAndExcessCallsCannotDisplaceEarlierPages() {
+        page(" ", FIRST);
+        page("x".repeat(257), FIRST);
+        for (int i = 0; i < 512; i++) page("page-" + i, SECOND);
+        page("overflow", FIRST);
+        assertEquals(List.of(SECOND), evidence.pages(0, sequence + 1));
+    }
+
+    @Test void privateOrSignedLinksOnEitherSideAreDroppedBeforeMatching() {
+        for (String url : List.of("file:///C:/notes.txt", "http://127.0.0.1/article",
+                "https://papers.internal/report", "https://reader@papers.example.test/first",
+                FIRST + "/%74oken/example", FIRST + "?%61ccess_token=example",
+                FIRST + "#session=example", FIRST + "?X-Amz-Signature=example")) {
+            page("both-" + sequence, url);
+            String id = "raw-" + sequence;
+            observe(START, start(id));
+            observe(UI, ui(id, FIRST));
+            observe(RAW, raw(id, url));
+            id = "ui-" + sequence;
+            observe(START, start(id));
+            observe(RAW, raw(id, FIRST));
+            observe(UI, ui(id, url));
+        }
+        assertTrue(evidence.pages(0, sequence + 1).isEmpty());
+    }
+
+    @Test void acknowledgedSteerAndRetryBothRequireNewSearchesInTheSameTurn(@TempDir Path root) throws Exception {
+        for (boolean steer : List.of(true, false)) {
+            try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, "", true)) {
+                server.startRoundThread("chosen", "Compare synthetic pages.");
+                server.startTurn("Check the argument.", "high");
+                pipe.send(frames("old", FIRST) + frame(START, start("pending")));
+                if (steer) {
+                    pipe.send("""
+                            {"id":3,"result":{"turnId":"A"}}
+                            """);
+                    server.steer("Use a new page.");
+                } else {
+                    pipe.send("""
+                            {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}
+                            """);
+                }
+                pipe.send(frame(UI, ui("pending", FIRST)) + frame(RAW, raw("pending", FIRST))
+                        + frames("otherThread", FIRST).replace("\"threadId\":\"T\"", "\"threadId\":\"other\"")
+                        + frames("otherTurn", FIRST).replace("\"turnId\":\"A\"", "\"turnId\":\"other\"")
+                        + frames("new", SECOND) + """
+                        {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"final","phase":"final_answer","text":"revised"}}}
+                        {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                        """);
+                var result = server.awaitCompletion(Duration.ofSeconds(5), ignored -> {});
+                assertEquals("revised", result.text());
+                assertEquals(List.of(SECOND), result.searchSources());
+            }
+        }
+    }
+
+    private static String frames(String id, String url) {
+        return frame(START, start(id)) + frame(UI, ui(id, url)) + frame(RAW, raw(id, url));
+    }
+
+    private static String frame(String method, ObjectNode item) {
+        var frame = JsonNodeFactory.instance.objectNode().put("method", method);
+        frame.putObject("params").put("threadId", "T").put("turnId", "A").set("item", item);
+        return frame + "\n";
+    }
+}
