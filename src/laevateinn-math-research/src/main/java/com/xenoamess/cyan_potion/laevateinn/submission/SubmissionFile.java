@@ -145,12 +145,7 @@ final class SubmissionFile {
             if (t.occupiesSlot() || t.status() == Type.ACCEPTED || t.status() == Type.PUBLISHED) {
                 blocked.add(registration.paperId());
             }
-            if (prior != null && t.deadline() != null && t.deadline().isBefore(prior)) {
-                // Preserve legacy evidence for correction, but do not schedule an impossible reminder.
-                t = new Timeline(registration, t.history(), t.events(), t.status(), t.delivery(),
-                        t.resubmissions(), null, t.withdrawalRequested());
-            }
-            timelines.add(t);
+            timelines.add(t.checkedDeadline(prior));
         }
         return new Snapshot(archive.logs(), List.copyOf(timelines), impossible);
     }

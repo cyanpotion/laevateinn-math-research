@@ -62,6 +62,25 @@ class SubmissionLedgerTest {
         assertEquals(late, restored.timelines().getFirst().history().get(1).event());
     }
 
+    @Test void withdrawalConfirmedInTheFutureDoesNotMoveCapacityToAnUndatedTransfer() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var original = attempt("moving", "Journal A");
+        var transfer = attempt("moving", "JOURNAL－Ｂ");
+        ledger.open(original, delivery(SUBMITTED, 1, 0));
+        ledger.record(original.id(), response(WITHDRAWAL_REQUESTED, 1));
+        var future = Event.decision(UUID.randomUUID(), WITHDRAWN, ZonedDateTime.now().plusDays(2), LETTER);
+        ledger.record(original.id(), future);
+        ledger.open(transfer, new Event(UUID.randomUUID(), SUBMITTED, null, new Delivery(2, "", ""), null, LETTER, null));
+
+        assertEquals(1, ledger.slots("journal a"));
+        assertEquals(0, ledger.slots("JOURNAL－Ｂ"));
+        assertEquals(1, ledger.statistics().submissions());
+        ledger.correct(original.id(), future.id(), response(WITHDRAWN, 2), "核对撤回日期");
+        assertEquals(0, ledger.slots("journal a"));
+        assertEquals(1, ledger.slots("Journal B"));
+        assertEquals(2, ledger.statistics().submissions());
+    }
+
     @Test void submissionAcceptanceAndPublicationDatesEachGateTheirOwnStatistics() throws Exception {
         var ledger = new SubmissionLedger(profile);
         var future = ZonedDateTime.now().plusYears(1);
@@ -75,6 +94,9 @@ class SubmissionLedgerTest {
         ledger.record(accepted.id(), response(ACCEPTED, 4));
         ledger.record(accepted.id(), Event.decision(UUID.randomUUID(), PUBLISHED, future, LETTER));
         var original = ledger.timelines();
+        assertEquals(1, ledger.slots("Journal A"));
+        assertEquals(1, ledger.slots("Journal B"));
+        assertEquals(0, ledger.slots("Journal C"));
         assertEquals(new SubmissionLedger.Statistics(2, 1, 0, 0, 1, 0, 1, 0), ledger.statistics());
         assertEquals(original, ledger.timelines());
     }

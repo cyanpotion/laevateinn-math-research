@@ -175,7 +175,12 @@ class StudioSubmissionsTest {
                 .replace("原因=", "原因=核对时区");
         invalid(correction.replace("\n时间=", "\n时间=2026-04-10T13:01Z"), "截止");
         save(correction.replace("\n时间=", "\n时间=2026-04-10T12:01Z"));
-        var report = StudioSubmissions.report(profile, "book", clock);
+        var before = StudioSubmissions.report(profile, "book", clock);
+        assertTrue(before.contains("当前截止时间  2026-05-20T12:00Z"));
+        assertFalse(before.contains("当前截止时间  2026-04-10"));
+        assertTrue(before.contains("1.3") && before.contains("未来"));
+        assertFalse(before.contains("已申请撤回"));
+        var report = StudioSubmissions.report(profile, "book", Clock.offset(clock, Duration.ofMinutes(1)));
         assertTrue(report.contains("当前截止时间  2026-04-10T14:00Z"));
         assertFalse(report.contains("当前截止时间  2026-05-20"));
         assertTrue(report.contains("1.3  拒稿  ·  2026-04-10T12:01Z"));

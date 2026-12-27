@@ -132,6 +132,40 @@ class JournalPlannerTest {
         assertTrue(planner().compare(request("another", normal(B))).recommendation().isEmpty());
     }
 
+    @Test void aTransferFollowsTheWithdrawalInstantForBothCapacityAndCooldown() throws Exception {
+        var ledger = new SubmissionLedger(profile);
+        var checked = new Evidence("checked", true);
+        var now = TODAY.atStartOfDay(ZoneOffset.UTC);
+        var older = new Registration(UUID.randomUUID(), "older", B.journal().name(), "regular");
+        ledger.open(older, new Event(UUID.randomUUID(), Type.SUBMITTED, now.minusDays(8),
+                new Delivery(1, "", ""), null, checked, null));
+        event(older.id(), Type.REJECTED);
+        var first = submit("moving", "Ｓｙｎｔｈｅｔｉｃ－Alpha");
+        event(first, Type.WITHDRAWAL_REQUESTED);
+        var withdrawn = now.plusSeconds(1).withZoneSameInstant(ZoneOffset.ofHours(-10));
+        ledger.record(first, Event.decision(UUID.randomUUID(), Type.WITHDRAWN, withdrawn, checked));
+        submit("moving", B.journal().name());
+        var next = request("next",
+                route(A, new Limits(2, SOURCE, 4, "撤稿日", Applicability.APPLIES, null, SOURCE), FREE, null),
+                route(B, new Limits(2, SOURCE, 4, "投稿日", Applicability.APPLIES, null, SOURCE), FREE, null));
+        var pending = planner().compare(next).comparison();
+        assertEquals("moving", pending.getFirst().occupied().getFirst().paperId());
+        assertTrue(pending.getFirst().conflicts().stream().anyMatch(reason -> reason.contains("将来")));
+        assertTrue(pending.getLast().occupied().isEmpty());
+        assertEquals(TODAY.minusDays(4), pending.getLast().eligibleFrom().orElseThrow());
+        assertTrue(pending.getLast().feasible());
+
+        var after = new JournalPlanner(profile, new RuleLoader(PUBLIC),
+                Clock.fixed(withdrawn.toInstant(), ZoneOffset.UTC)).compare(next).comparison();
+        assertTrue(after.getFirst().occupied().isEmpty());
+        assertEquals(withdrawn.toLocalDate().plusDays(4), after.getFirst().eligibleFrom().orElseThrow());
+        assertFalse(after.getFirst().feasible());
+        assertEquals("moving", after.getLast().occupied().getFirst().paperId());
+        assertTrue(after.getLast().occupied().getFirst().submitted());
+        assertTrue(after.getLast().eligibleFrom().isEmpty());
+        assertTrue(after.getLast().conflicts().stream().anyMatch(reason -> reason.contains("缺失")));
+    }
+
     @Test void manualConflictPreservesPriorPlanAndNeverFallsBackSilently() throws Exception {
         var planner = planner();
         var old = planner.select(request("first", normal(B))).registered().orElseThrow();

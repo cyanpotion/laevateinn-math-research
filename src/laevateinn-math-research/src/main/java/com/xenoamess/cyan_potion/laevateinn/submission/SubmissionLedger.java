@@ -3,9 +3,11 @@ package com.xenoamess.cyan_potion.laevateinn.submission;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -160,6 +162,12 @@ public final class SubmissionLedger {
             return events.stream().anyMatch(event -> event.type() == decision && event.confirmed());
         }
 
+        // A legacy transfer can contain a revision deadline preceding the prior journal's decision.
+        Timeline checkedDeadline(ZonedDateTime prior) {
+            if (prior == null || deadline == null || !deadline.isBefore(prior)) return this;
+            return new Timeline(registration, history, events, status, delivery, resubmissions, null, withdrawalRequested);
+        }
+
         @Override public String toString() { return "Private journal timeline"; }
     }
 
@@ -194,11 +202,60 @@ public final class SubmissionLedger {
     /** Reconstructed in registration order. */
     public List<Timeline> timelines() throws IOException { return file.read(); }
 
-    /** Count each occupied attempt once, including firm plans. */
+    /** Corrected state at one instant and the remaining events of that same attempt. */
+    public record Attempt(Timeline current, List<Event> deferred) {
+        public Attempt { deferred = List.copyOf(deferred); }
+        @Override public String toString() { return "Private journal attempt"; }
+    }
+
+    /**
+     * Read a single archive snapshot in registration order. A future first delivery reserves
+     * a plan. At the first future event, defer the rest of that paper, even undated transfers.
+     * Full audit history remains available for corrections and never supplies an event date.
+     */
+    public static List<Attempt> asOf(List<Timeline> history, Instant now) {
+        var result = new ArrayList<Attempt>();
+        var futurePapers = new HashSet<String>();
+        var lastKnown = new HashMap<String, ZonedDateTime>();
+        for (var t : history) {
+            String paper = t.registration().paperId();
+            if (futurePapers.contains(paper)) continue;
+            var prior = lastKnown.get(paper);
+            var events = t.events();
+            int end = 0;
+            for (var event : events) {
+                if (event.at() != null) {
+                    if (event.at().toInstant().isAfter(now)) break;
+                    lastKnown.put(paper, event.at());
+                }
+                end++;
+            }
+            if (end == events.size()) {
+                result.add(new Attempt(t, List.of()));
+                continue;
+            }
+            futurePapers.add(paper);
+            var current = end == 0
+                    ? new Timeline(t.registration(), t.history(), List.of(), Type.PLANNED,
+                            events.getFirst().delivery(), 0, null, false)
+                    : evaluate(t.registration(), t.history(), events.subList(0, end)).checkedDeadline(prior);
+            result.add(new Attempt(current, events.subList(end, events.size())));
+        }
+        return List.copyOf(result);
+    }
+
+    /** Same key for a manual journal name and a planner name, alias or ISSN. */
+    public static String journalKey(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
+                .replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    /** Count each occupied manual attempt once, including firm plans. */
     public long slots(String journal) throws IOException {
-        String key = field(journal);
-        return timelines().stream().filter(Timeline::occupiesSlot)
-                .filter(t -> t.registration().journal().equalsIgnoreCase(key)).count();
+        String key = journalKey(field(journal));
+        require(!key.isEmpty());
+        return asOf(timelines(), Instant.now()).stream().map(Attempt::current).filter(Timeline::occupiesSlot)
+                .filter(t -> journalKey(t.registration().journal()).equals(key)).count();
     }
 
     /** Current outcomes only. Unconfirmed decisions remain outside both numerator and denominator. */
@@ -206,19 +263,12 @@ public final class SubmissionLedger {
         Instant now = Instant.now();
         int count = 0, accepted = 0, rejected = 0, withdrawn = 0, pending = 0, unconfirmed = 0;
         Set<String> successes = new HashSet<>(), publications = new HashSet<>();
-        var futurePapers = new HashSet<String>();
-        for (Timeline t : timelines()) {
+        for (var attempt : asOf(timelines(), now)) {
+            var t = attempt.current();
             String paper = t.registration().paperId();
-            if (futurePapers.contains(paper)) continue;
             boolean submitted = false;
             Event decision = null;
             for (Event event : t.events()) {
-                // The corrected history is ordered across journals. An undated transfer
-                // following a future event cannot have happened yet either.
-                if (event.at() != null && event.at().toInstant().isAfter(now)) {
-                    futurePapers.add(paper);
-                    break;
-                }
                 switch (event.type()) {
                     case SUBMITTED -> submitted = true;
                     case ACCEPTED, REJECTED, WITHDRAWN -> decision = event;
@@ -258,6 +308,10 @@ public final class SubmissionLedger {
             }
             indices.put(event.id(), index);
         }
+        return evaluate(registration, changes, events);
+    }
+
+    private static Timeline evaluate(Registration registration, List<Change> changes, List<Event> events) {
         ZonedDateTime latest = null, deadline = null;
         Type status = null;
         Delivery delivery = null;

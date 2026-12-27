@@ -70,7 +70,9 @@ final class StudioSubmissions {
         var history = history(new SubmissionLedger(profile), paperId);
         if (history.isEmpty()) return "本篇暂无投稿记录。请在期刊系统亲自递交后登记，也可以先记录投稿计划。";
         var out = new StringBuilder("本篇投稿与返修  ·  仅本机登记\n");
-        var latest = history.getLast();
+        var snapshot = Clock.fixed(clock.instant(), clock.getZone());
+        var attempts = SubmissionLedger.asOf(history, snapshot.instant());
+        var latest = attempts.getLast().current();
         boolean planned = latest.status() == Type.PLANNED || latest.status() == Type.CANCELLED;
         out.append("最近一次  ·  ").append(latest.registration().journal()).append("  ·  ")
                 .append(label(latest.status())).append(planned ? "  ·  计划稿第 " : "  ·  最近投出第 ")
@@ -78,10 +80,13 @@ final class StudioSubmissions {
         if (latest.withdrawalRequested()) out.append("已申请撤回，仍占用名额。请等待期刊确认。\n");
         if (latest.status() == Type.MINOR_REVISION || latest.status() == Type.MAJOR_REVISION) {
             out.append("返修第 ").append(latest.resubmissions() + 1).append(" 轮  ·  ");
-            deadline(out, latest.deadline(), clock);
+            deadline(out, latest.deadline(), snapshot);
         }
-        // Only the latest attempt can be open. Keep original correction addresses even when
-        // the active journal is shown above a long history of closed submissions.
+        if (!attempts.getLast().deferred().isEmpty()) {
+            out.append("事件 ").append(attempts.size()).append('.').append(latest.events().size() + 1)
+                    .append(" 的时间在未来，从该项起暂不计入当前进度。请核对日期和时区。\n");
+        }
+        // The archive keeps the original event numbers for corrections, including future entries.
         for (int attempt = history.size(); attempt > 0; attempt--) {
             var t = history.get(attempt - 1);
             out.append("\n第 ").append(attempt).append(" 次  ·  ").append(t.registration().journal())
@@ -90,6 +95,8 @@ final class StudioSubmissions {
             for (var event : t.events()) {
                 out.append(attempt).append('.').append(++index).append("  ").append(label(event.type()))
                         .append("  ·  ").append(event.at() == null ? "日期未知" : event.at());
+                if (attempt > attempts.size() || attempt == attempts.size() && index > latest.events().size())
+                    out.append("  ·  暂未生效");
                 if (event.delivery() != null) out.append("  ·  第 ").append(event.delivery().edition()).append(" 版");
                 if (event.deadline() != null) out.append("  ·  当次截止 ").append(event.deadline());
                 out.append(event.confirmed() ? "  ·  玩家已核对" : event.evidence() == null ? "  ·  待补证" : "  ·  待核对");
@@ -173,7 +180,7 @@ final class StudioSubmissions {
                 原因=
                 # 保留下方绑定行
                 绑定=%s
-                """.formatted(current == null ? "请先登记计划或投稿。" : "当前为" + label(latest.status()) + "。",
+                """.formatted(current == null ? "请先登记计划或投稿。" : "最近登记为" + label(latest.status()) + "。",
                 current == null ? "" : current.journal(), current == null ? "Article" : current.articleType(),
                 binding(profile, paperId, history));
     }
