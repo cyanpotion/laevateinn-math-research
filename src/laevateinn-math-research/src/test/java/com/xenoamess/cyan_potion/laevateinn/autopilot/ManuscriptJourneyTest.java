@@ -39,11 +39,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 final class ManuscriptJourneyTest {
     private static final JsonMapper JSON = new JsonMapper();
     private static final Path HOME = Path.of(".");
-    private static final String QUESTION = "What is the sum of degrees on a finite path?";
-    private static final String TITLE = "Degree Sums on Finite Paths";
-    private static final String CLAIM = "The sum of degrees on a path with $n$ vertices is $2(n-1)$.";
+    static final String QUESTION = "What is the sum of degrees on a finite path?";
+    static final String TITLE = "Degree Sums on Finite Paths";
+    static final String CLAIM = "The sum of degrees on a path with $n$ vertices is $2(n-1)$.";
     private static final String BEFORE = "Each edge contributes two incidences.";
-    private static final String AFTER = "When the path has a single vertex, both counts vanish."
+    private static final String AFTER = AuditJourneyTest.SECOND + " When the path has a single vertex, both counts vanish."
             + " Otherwise each consecutive pair contributes one incidence at each endpoint.";
     private static final String BODY = """
             # Abstract
@@ -51,17 +51,19 @@ final class ManuscriptJourneyTest {
 
             # Introduction
             A path joins consecutive vertices in a list of distinct vertices.
-            We use the edge count of [1] to determine the sum of degrees.
+            Every nonempty finite path is a tree.
+            %s
 
             # Counting incidences
             Theorem 1. %s
 
             Proof. A path with $n$ vertices has $n-1$ edges. %s
             Summing the incidence counts over all edges gives the asserted identity.
-            """.formatted(CLAIM, BEFORE).strip();
-    private static final String CITATION = "A. Example, Edges on paths (2024).";
-    private static final String URL = "https://synthetic.invalid/paths";
+            """.formatted(AuditJourneyTest.FIRST, CLAIM, BEFORE).strip();
+    private static final String CITATION = AuditJourneyTest.CITATION;
+    private static final String URL = AuditJourneyTest.ORIGIN;
     private static final String FIRST = BODY + "\n\n# References\n[1] " + CITATION + " " + URL;
+    static final String REVISED = FIRST.replace(BEFORE, AFTER);
 
     @TempDir Path profile;
 
@@ -69,8 +71,8 @@ final class ManuscriptJourneyTest {
         var data = JSON.createObjectNode().put("title", TITLE).put("body", BODY)
                 .put("channels", "合成资料目录").put("terms", "paths, degrees").put("limits", "仅限合成样例");
         data.putArray("prior").addObject().put("reference", CITATION).put("url", URL)
-                .put("locator", "Theorem 1, p. 3").put("assumptions", "有限非空路径")
-                .put("result", "边数等于顶点数减一").put("comparison", "本稿由边数推导度数之和")
+                .put("locator", "Definition, p. 1").put("assumptions", "有限非空树")
+                .put("result", "树按定义是连通的").put("comparison", "本稿针对路径，由边数推导度数之和")
                 .put("relation", "partial");
         return data;
     }
@@ -78,7 +80,7 @@ final class ManuscriptJourneyTest {
     private static ObjectNode optimization(String binding) {
         var data = JSON.createObjectNode().put("binding", binding).put("journal", "Example 1")
                 .put("route", "regular").put("targetPercent", 35)
-                .put("title", TITLE).put("body", FIRST.replace(BEFORE, AFTER))
+                .put("title", TITLE).put("body", REVISED)
                 .put("question", "有限路径的度数之和是多少").put("claim", CLAIM)
                 .put("support", "Otherwise each consecutive pair contributes one incidence at each endpoint.")
                 .put("deferred", "暂缓对任意图的推广").put("weakness", "原文未显式处理单顶点情形")
@@ -89,16 +91,18 @@ final class ManuscriptJourneyTest {
         return data;
     }
 
-    private static final class Script implements ResearchPilot.Channel {
+    static final class Script implements ResearchPilot.Channel {
         private final Notebook book;
         private final String id;
-        private final List<Integer> steps = new ArrayList<>();
+        private final Path home;
+        final List<Integer> steps = new ArrayList<>();
         private final HashSet<UUID> requests = new HashSet<>();
         private boolean closed;
 
-        Script(Notebook book, String id) {
+        Script(Notebook book, String id, Path home) {
             this.book = book;
             this.id = id;
+            this.home = home;
         }
 
         @Override public boolean valid() { return !closed; }
@@ -107,6 +111,7 @@ final class ManuscriptJourneyTest {
         @Override public String send(UUID request, Message message, boolean search, boolean independent, int scheduledStep) throws IOException {
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());
+            assertEquals(run.step(), scheduledStep);
             assertTrue(requests.add(request));
             assertFalse(independent);
             // The scripted transport accepts only manuscript work. No proof job may be executed.
@@ -114,7 +119,7 @@ final class ManuscriptJourneyTest {
             assertTrue(search);
             assertEquals(List.of(1, 2, 3, 3).get(steps.size()), run.step(), run.gaps()::toString);
             steps.add(run.step());
-            var rules = new RuleLoader(HOME.resolve("math_research_public"))
+            var rules = new RuleLoader(home.resolve("math_research_public"))
                     .snapshot(run.step(), RuleLoader.Role.COORDINATOR);
             assertEquals(rules.digest(), run.pending().rulesVersion());
             assertTrue(message.instructions().contains(rules.text()));
@@ -155,7 +160,7 @@ final class ManuscriptJourneyTest {
         var collection = profile.resolve("researches");
         var book = new Notebook(HOME, profile, collection);
         String id = book.start(book.topics().add(TITLE, QUESTION).id(), "stable").id();
-        var script = new Script(book, id);
+        var script = new Script(book, id, HOME);
         ResearchRun state;
         try (var pilot = new ResearchPilot(book, HOME, profile, 1, Map.of(
                 1, new OpeningStage(), 2, new JournalStage(), 3, new OptimizeStage(), 4, new ProofStage()), p -> { })) {
@@ -176,7 +181,7 @@ final class ManuscriptJourneyTest {
         var paper = reopened.store().open(id);
         assertEquals(2, paper.versions().size());
         assertEquals(FIRST, reopened.draft(id, 1).orElseThrow().body());
-        assertEquals(FIRST.replace(BEFORE, AFTER), reopened.draft(id, 2).orElseThrow().body());
+        assertEquals(REVISED, reopened.draft(id, 2).orElseThrow().body());
         assertEquals(reopened.draft(id, 2), reopened.draft(id));
         var passes = state.history().stream().filter(e -> e.action() == Action.PASS).toList();
         assertEquals(List.of(1, 2, 3), passes.stream().map(ResearchRun.Event::step).toList());
@@ -216,7 +221,7 @@ final class ManuscriptJourneyTest {
         assertEquals("Example 1", JournalStage.firstChoice(context).journal());
     }
 
-    private static String git(Path root, String... args) throws Exception {
+    static String git(Path root, String... args) throws Exception {
         var command = new ArrayList<>(List.of("git"));
         command.addAll(List.of(args));
         var builder = new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true);

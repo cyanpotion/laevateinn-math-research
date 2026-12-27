@@ -41,11 +41,12 @@ final class AuditJourneyTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String TITLE = "Small finite trees";
     private static final String QUOTE = "Every tree is connected";
-    private static final String FIRST = QUOTE + " by definition [1].";
-    private static final String SECOND = "A singleton tree has no edges.";
-    private static final String ORIGIN = "https://example.invalid/trees";
+    static final String FIRST = QUOTE + " by definition [1].";
+    static final String SECOND = "A singleton tree has no edges.";
+    static final String ORIGIN = "https://example.invalid/trees";
+    static final String CITATION = "A. Example. Trees. 2025.";
     private static final String BODY = "# Introduction\n" + FIRST + "\n\n# Boundary case\n" + SECOND
-            + "\nIt has no pair of distinct vertices.\n\n# References\n[1] A. Example. Trees. 2025. " + ORIGIN;
+            + "\nIt has no pair of distinct vertices.\n\n# References\n[1] " + CITATION + " " + ORIGIN;
     private static final String INITIAL = "初核独有的检索笔记";
     private static final String BLIND = "盲核独有的检索笔记";
     @TempDir Path home;
@@ -53,14 +54,14 @@ final class AuditJourneyTest {
     private Path profile;
     private String id;
 
-    private void rules() throws IOException {
+    static void copyRules(Path home, int firstStep) throws IOException {
         Path from = Path.of("math_research_public");
         Path to = home.resolve("math_research_public");
         var loader = new RuleLoader(from);
         var files = new HashSet<String>();
-        for (int step : List.of(5, 6, 7)) {
+        for (int step = firstStep; step <= 7; step++) {
             files.addAll(loader.snapshot(step, RuleLoader.Role.COORDINATOR).paths());
-            if (step != 7) files.addAll(loader.snapshot(step, RuleLoader.Role.INDEPENDENT).paths());
+            if (step == 5 || step == 6) files.addAll(loader.snapshot(step, RuleLoader.Role.INDEPENDENT).paths());
         }
         for (String path : files) {
             Files.createDirectories(to.resolve(path).getParent());
@@ -69,7 +70,7 @@ final class AuditJourneyTest {
     }
 
     private ResearchRun prepare() throws Exception {
-        rules();
+        copyRules(home, 5);
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
         id = book.start(book.topics().add(TITLE, "What happens on one vertex?").id(), "").id();
@@ -86,24 +87,29 @@ final class AuditJourneyTest {
         book.saveRun(id, run);
         assertEquals(Set.of(4), run.skipped());
 
+        registerSource(book, id, 1, home, profile);
+        return run;
+    }
+
+    static void registerSource(Notebook book, String id, int edition, Path home, Path profile) throws IOException {
         var pdf = Files.write(home.resolve("local-source.pdf"), PaperPdf.draft("Trees", QUOTE));
-        var form = SourceDesk.template(book, id, 1, home, profile)
+        var form = SourceDesk.template(book, id, edition, home, profile)
                 .replace("\n编号=\n", "\n编号=S1\n").replace("\n题名=\n", "\n题名=Trees\n")
                 .replace("\n版本=\n", "\n版本=2025\n").replace("\n来源=\n", "\n来源=" + ORIGIN + "\n")
                 .replace("\n用途=\n", "\n用途=Definition\n").replace("\n页码=\n", "\n页码=1\n")
                 .replace("\nPDF=\n", "\nPDF=" + pdf + "\n");
-        assertTrue(SourceDesk.save(book, id, 1, home, profile, form).contains("已登记"));
-        assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, QUOTE).isPresent());
-        return run;
+        assertTrue(SourceDesk.save(book, id, edition, home, profile, form).contains("已登记"));
+        assertTrue(SourceDesk.matchQuote(book, id, edition, profile, ORIGIN, QUOTE).isPresent());
     }
 
-    private ObjectNode review(String excerpt) throws IOException {
+    private static ObjectNode review(Notebook book, String id, int edition, Path home, Path profile,
+                                     String excerpt) throws IOException {
         var review = JSON.createObjectNode().put("basis", "R1").put("excerpt", excerpt)
                 .put("review", "核对树的连通性定义和单顶点情形，未进行本机形式化。")
                 .put("noAdvice", true).put("exhausted", true);
         review.putArray("issues");
         var scores = review.putObject("scores");
-        for (String line : ReviewDesk.template(book, id, 1, home, profile).lines().toList()) {
+        for (String line : ReviewDesk.template(book, id, edition, home, profile).lines().toList()) {
             if (line.startsWith("基础·") || line.startsWith("已验证贡献·")) {
                 scores.putObject(line.substring(0, line.length() - 1)).put("score", 4.5)
                         .put("at", "首段及边界情形").put("reason", "已对读连通性定义及单顶点论证")
@@ -160,10 +166,23 @@ final class AuditJourneyTest {
                 .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。");
     }
 
-    private final class Script implements ResearchPilot.Channel {
+    static final class Script implements ResearchPilot.Channel {
+        private final Notebook book;
+        private final String id;
+        private final int edition;
+        private final Path home;
+        private final Path profile;
         final List<String> calls = new ArrayList<>();
         final Set<UUID> ids = new HashSet<>();
         boolean closed;
+
+        Script(Notebook book, String id, int edition, Path home, Path profile) {
+            this.book = book;
+            this.id = id;
+            this.edition = edition;
+            this.home = home;
+            this.profile = profile;
+        }
 
         @Override public boolean valid() { return !closed; }
         @Override public void close() { closed = true; }
@@ -171,6 +190,7 @@ final class AuditJourneyTest {
         @Override public String send(UUID request, Message message, boolean search, boolean independent, int scheduledStep) throws IOException {
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());
+            assertEquals(run.step(), scheduledStep);
             assertEquals(run.step() == 6, search);
             assertTrue(ids.add(request));
             String role = run.step() + "." + run.pending().number() + (independent ? ".independent" : ".main");
@@ -184,7 +204,7 @@ final class AuditJourneyTest {
             switch (role) {
                 case "5.1.independent", "5.2.independent" -> {
                     assertTrue(message.instructions().contains("跳过本机形式化"));
-                    data = review(run.used() == 0 ? FIRST : SECOND);
+                    data = review(book, id, edition, home, profile, run.used() == 0 ? FIRST : SECOND);
                 }
                 case "5.1.main", "5.2.main" -> {
                     assertTrue(material.contains("核对树的连通性定义"));
@@ -223,7 +243,7 @@ final class AuditJourneyTest {
     @Test void realStagesFromTwoIndependentReviewsToReopenedShelfAfterExplicitProofSkip() throws Exception {
         assumeTrue(TexCompiler.available(), "Integration requires a local TeX engine");
         var ready = prepare();
-        var script = new Script();
+        var script = new Script(book, id, 1, home, profile);
         var stages = Map.<Integer, Stage>of(5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         String revision = Stage.revisionOf(book, id);
         Path head = book.store().open(id).directory().resolve(".git/refs/heads/master");
