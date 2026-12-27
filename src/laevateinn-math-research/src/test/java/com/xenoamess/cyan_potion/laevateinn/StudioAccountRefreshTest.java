@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -257,6 +258,46 @@ class StudioAccountRefreshTest {
         await(() -> !refresh.status(b).startsWith("正在"));
         assertEquals("", refresh.status(a));
         assertTrue(profile(b).usageHint().contains("82%"));
+    }
+
+    @Test void usageStopFollowsTheLatestPriorityWhenTheLastCodexHandleCloses() throws Exception {
+        var a = login("A");
+        var b = login("B");
+        var c = login("C");
+        refresh.tick(room, now);
+        var calls = pending(a, b);
+        reply(calls.get(a), 200, """
+                {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
+                "supported_reasoning_levels":["xhigh"]}]}
+                """);
+        catalog(calls.get(b), "second", 5);
+        await(() -> refresh.status(c).startsWith("正在"));
+        catalog(pending(c).get(c), "third", 12);
+        await(() -> !refresh.status(a).startsWith("正在") && !refresh.status(b).startsWith("正在")
+                && !refresh.status(c).startsWith("正在"));
+        selected(a, "gpt-6-astra");
+
+        // The last handle can still own the login when the room reports no more work.
+        try (var last = advisor.codex(a, home.resolve("unused"), home, UUID.randomUUID())) {
+            assertFalse(room.researchInProgress());
+            assertFalse(last.running());
+            server.createContext("/v1/responses", call -> reply(call, 429, LIMITED));
+            var question = new Message("Synthetic role", "Synthetic question");
+            var stop = assertThrows(Advisor.RoundFailure.class,
+                    () -> advisor.executeRound(a, question, false, ignored -> { }));
+            assertTrue(stop.usageLimited());
+            refresh.tick(room, now);
+            assertTrue(profile(a).selected() && profile(a).usageLimited());
+            advisor.moveAccount(c, 1);
+            refresh.tick(room, now);
+            assertTrue(profile(a).selected());
+            assertFalse(refresh.tick(room, now));
+        }
+        // No new roster snapshot, user action or scheduled poll should be needed.
+        refresh.tick(room, now);
+        selected(c, "third");
+        assertTrue(profile(a).enabled() && profile(a).usageLimited());
+        assertFalse(refresh.tick(room, now));
     }
 
     @Test void limitFromAnEarlierLoginCannotPauseItsReplacement() throws Exception {

@@ -74,7 +74,6 @@ final class StudioAccountRefresh implements AutoCloseable {
         if (changed) pending = true;
         boolean switched = false;
         if (pending && !room.researchInProgress()) {
-            pending = false;
             switched = advisor.followPriority();
             if (switched) {
                 room.reply = "";
@@ -83,6 +82,9 @@ final class StudioAccountRefresh implements AutoCloseable {
                 rows = advisor.profiles();
                 changed = true;
             }
+            // A request or Codex handle can outlive the room's last task. Its release won't change the roster.
+            int preferred = StudioAccounts.chatPosition(rows);
+            pending = preferred > 0 && !rows.get(preferred - 1).selected();
         }
         if (!changed && results.isEmpty() && now - nextSweep < 0) return false;
         seen = rows;
