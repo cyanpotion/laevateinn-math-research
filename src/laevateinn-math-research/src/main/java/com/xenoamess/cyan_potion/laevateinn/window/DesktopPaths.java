@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -54,7 +56,7 @@ public final class DesktopPaths implements AutoCloseable {
         Path shelf = game.resolve("researches");
         if (Files.exists(setting, NOFOLLOW_LINKS)) {
             try {
-                shelf = Path.of(Files.readString(setting).strip());
+                shelf = Path.of(Preference.COLLECTION.read(player).orElseThrow(IOException::new));
             } catch (InvalidPathException malformed) {
                 throw new IOException("论文目录设置无效。");
             }

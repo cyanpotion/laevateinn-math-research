@@ -43,6 +43,48 @@ public final class ProfileFiles {
 
     private ProfileFiles() {}
 
+    /** The two original desktop settings live directly in the player directory. */
+    public enum Preference {
+        /** Folder containing local paper repositories. */
+        COLLECTION("collection.txt"),
+        /** Default Lean version for new papers. */
+        LEAN("lean.txt");
+
+        private final String name;
+
+        Preference(String name) { this.name = name; }
+
+        private Path path(Path profile) throws IOException {
+            if (profile == null || !profile.isAbsolute() || !profile.equals(profile.normalize())) {
+                throw new IOException("请核对玩家档案目录。");
+            }
+            return profile.resolve(name);
+        }
+
+        /**
+         * Read the original UTF-8 setting without following links or creating an absent profile.
+         * @param profile absolute player directory
+         * @return stripped value when the preference exists
+         * @throws IOException on malformed data or a redirected setting
+         */
+        public Optional<String> read(Path profile) throws IOException {
+            var value = load(path(profile), MAX_BYTES);
+            if (value.isEmpty()) return Optional.empty();
+            var text = java.nio.charset.StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(value.get()));
+            return Optional.of(text.toString().strip());
+        }
+
+        /**
+         * Replace the complete preference without writing through an existing file handle.
+         * @param profile absolute player directory
+         * @param value selected folder or version
+         * @throws IOException if the setting cannot be safely replaced
+         */
+        public void save(Path profile, String value) throws IOException {
+            updateFile(path(profile), ignored -> value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+    }
+
     /** A short, synchronous transformation. Do not perform network or nested storage operations. */
     @FunctionalInterface
     public interface Edit {
@@ -98,7 +140,10 @@ public final class ProfileFiles {
      * @throws IOException if an edit fails, the original changed or replacement cannot be made safely
      */
     public static void update(Path profile, String category, String id, Edit edit) throws IOException {
-        Path target = file(profile, category, id);
+        updateFile(file(profile, category, id), edit);
+    }
+
+    private static void updateFile(Path target, Edit edit) throws IOException {
         Path directory = target.getParent();
         synchronized (guard(target)) {
             createDirectories(directory);

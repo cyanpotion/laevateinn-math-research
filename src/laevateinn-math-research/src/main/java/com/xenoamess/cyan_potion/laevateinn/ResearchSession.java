@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.window.TextEditor;
@@ -275,8 +276,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         queue = new StudioQueue(this, this.profile, this.home, consent);
         budget = new StudioBudget(this.profile);
         ledger = new com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger(this.profile);
-        lean = LeanToolchains.choose(setting("lean", "stable"));
-        collection = Path.of(setting("collection", this.home.resolve("researches").toString()));
+        lean = LeanToolchains.choose(Preference.LEAN.read(this.profile).orElse("stable"));
+        collection = Path.of(Preference.COLLECTION.read(this.profile).orElse(this.home.resolve("researches").toString()));
         notebook = new Notebook(this.home, this.profile, collection);
         queue.attach();
         refresh();
@@ -383,16 +384,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void updateCareer() throws IOException {
         career.refresh(notebook);
         affection = career.affection();
-    }
-
-    private String setting(String key, String fallback) throws IOException {
-        Path path = profile.resolve(key + ".txt");
-        return Files.exists(path) ? Files.readString(path).strip() : fallback;
-    }
-
-    private void store(String key, String value) throws IOException {
-        Path path = profile.resolve(key + ".txt");
-        Files.writeString(path, value);
     }
 
     private void refreshTopics(StudioTopicFilter filter, boolean keepCard) throws IOException {
@@ -1223,7 +1214,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             // Do not strand a player on an unavailable drive. The old records are never overwritten.
             indexed = false;
         }
-        store("collection", path.toString());
+        Preference.COLLECTION.save(profile, path.toString());
         zenodoSettingsVisit = null;
         collection = path;
         helperNote = "";
@@ -1468,7 +1459,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "lean" -> edit("新论文的 Lean 版本  ·  stable 跟随最新正式版，也可填写具体版本",
                     lean.version(), value -> {
                         var choice = LeanToolchains.choose(value);
-                        store("lean", choice.version());
+                        Preference.LEAN.save(profile, choice.version());
                         lean = choice;
                         message = "已保存新论文使用的版本偏好，现有论文的锁定版本保持不变。";
                     });
