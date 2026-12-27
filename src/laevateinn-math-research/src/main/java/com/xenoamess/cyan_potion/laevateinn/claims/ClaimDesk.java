@@ -38,8 +38,11 @@ public final class ClaimDesk {
     private ClaimDesk() { }
 
     private static final String APPROVAL = "# 全文核定=是 ";
+    private static final String GENERATION = "approval-v2:";
     private static final String EXCLUDED = "# 已核对误报行=";
     private static final int MAX_FORM = 4 * 1024 * 1024;
+    private static final String CHANGED = "工作稿与本版存档不符，请先核对英文正文并重新打开最新稿件。";
+    private static final String REVISED = "本版未沿用旧稿核定或证明结果。请逐项核对现有 Lean 文件与本版英文结论，重新核定并在本机重放。";
 
     /** Hand-checked rows may supply inventory input only. These are never replay receipts. */
     public record Row(String id, List<Integer> lines, String statement, String premises, String evidence,
@@ -49,7 +52,8 @@ public final class ClaimDesk {
     }
 
     public record Review(String challengeSha256, List<Row> rows, List<Integer> excluded,
-                         @JsonInclude(JsonInclude.Include.NON_EMPTY) String exceptionsDigest) {
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) String exceptionsDigest,
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) String approvalSha256) {
         public Review {
             rows = List.copyOf(rows);
             excluded = List.copyOf(excluded);
@@ -103,16 +107,22 @@ public final class ClaimDesk {
     /** A shelved paper retains its approved inventory. All editing paths still require live notes. */
     public static Optional<Review> reviewed(Notebook notebook, String id, int edition, Path profile) throws IOException {
         var page = latest(notebook, id, edition, new ClaimStore(profile), false);
-        if (!page.saved()) return Optional.empty();
-        String challenge = challenge(notebook, id);
+        if (!page.saved() || !matchesWorkingCopy(notebook, page)) return Optional.empty();
+        return approval(page, challenge(notebook, id), profile);
+    }
+
+    private static Optional<Review> approval(Page page, String challenge, Path profile) throws IOException {
         if (challenge.isEmpty() || !page.record.lines().skip(2).findFirst().orElse("").equals(APPROVAL + challenge))
             return Optional.empty();
         var rows = page.entries.stream().map(e -> new Row(e.id(), e.lines(), e.statement(), e.premises(),
                 e.evidence(), e.lean())).toList();
         var excluded = page.unmarked();
         if (!page.record.lines().skip(3).findFirst().orElse("").equals(exclusions(excluded))) return Optional.empty();
+        // Bind each new approval to its unique save, even if the rows were restored verbatim.
+        // Older records keep their original serialized Review until the player saves again.
+        String generation = page.record.startsWith(GENERATION, 65) ? page.record.substring(0, 64) : "";
         return ClaimDeskFindings.read(profile, page.key, page.lines).approved(page.entries, page.record)
-                .map(decision -> new Review(challenge, rows, excluded, decision));
+                .map(decision -> new Review(challenge, rows, excluded, decision, generation));
     }
 
     private static String exclusions(List<Integer> lines) {
@@ -124,7 +134,7 @@ public final class ClaimDesk {
             throws IOException {
         if (edition < 1) return "请先保存一版英文正文。";
         if (notebook.kind(paperId) == Notebook.Kind.IMPORTED) return PDF;
-        return describe(notebook, gameHome, load(notebook, paperId, edition, new ClaimStore(profile)));
+        return describe(notebook, gameHome, profile, load(notebook, paperId, edition, new ClaimStore(profile)));
     }
 
     /**
@@ -183,6 +193,7 @@ public final class ClaimDesk {
         var page = editable(notebook, paperId, edition, new ClaimStore(profile));
         var rows = page.saved() || page.priorUnavailable ? page.entries : suggestions(page);
         String warning = page.priorUnavailable ? "# " + PRIOR_UNAVAILABLE + "\n" : "";
+        if (edition > 1 && !page.saved()) warning += "# " + REVISED + "\n";
         if (!page.saved() && !page.priorUnavailable) {
             try {
                 var candidate = ProfileFiles.read(profile.toAbsolutePath().normalize(), "claim-candidates",
@@ -208,7 +219,8 @@ public final class ClaimDesk {
                             sha = draft.challenge();
                         }
                         case ACTIVE -> warning += "# 本机文件与本版候选一致。仍需人工核定及实际重放。\n";
-                        case CONFLICT -> warning += "# 本篇已有不同的 Lean 文件，已保留原件。请手动核对，无法自动启用候选。\n";
+                        case CONFLICT -> warning += "# 本篇已有不同的 Lean 文件，已保留原件。本版候选未启用。\n"
+                                + "# 全文核定只针对当前 lean/Challenge.lean。请先对照本版正文，检查是否仍是旧稿声明。\n";
                     }
                 }
             } catch (IOException unavailable) {
@@ -265,16 +277,17 @@ public final class ClaimDesk {
                     + (exceptions.isEmpty() ? "" : exceptions + "\n") + payload;
         }
         // A unique generation rejects old dialogs even after reverting to identical annotations.
-        String body = UUID.randomUUID() + "\n" + payload;
+        String body = (decision.isEmpty() ? "" : GENERATION) + UUID.randomUUID() + "\n" + payload;
         String record = digest(page.key + "\n" + body) + "\n" + body;
         if (requested != null) {
             if (record.getBytes(UTF_8).length > MAX_FORM) throw new IOException("本版清单过长，请精简后再保存。");
             requested.install(notebook, paperId, edition);
         }
+        if (!matchesWorkingCopy(notebook, page)) throw new IOException(CHANGED);
         store.write(paperId, edition, page.record, record);
         return (requested == null ? "" : "已启用本版 Lean 候选，尚未重放。\n")
                 + "已保存到玩家本机档案。\n" + (decision.isEmpty() ? "" : "已记录本版人工核定，仍须实际重放并比较。\n")
-                + describe(notebook, gameHome,
+                + describe(notebook, gameHome, profile,
                 new Page(paperId, edition, page.key, page.lines, page.candidates, entries, page.previous, record,
                         page.priorUnavailable));
     }
@@ -298,7 +311,19 @@ public final class ClaimDesk {
     }
 
     private static Page editable(Notebook notebook, String id, int edition, ClaimStore store) throws IOException {
-        return latest(notebook, id, edition, store, true);
+        var page = latest(notebook, id, edition, store, true);
+        if (!matchesWorkingCopy(notebook, page)) throw new IOException(CHANGED);
+        return page;
+    }
+
+    private static boolean matchesWorkingCopy(Notebook notebook, Page page) throws IOException {
+        var store = notebook.store();
+        var paper = store.open(page.id);
+        if (paper.versions().size() != page.edition) return false;
+        var attrs = RecoveryFiles.attributes(paper.directory().resolve("manuscript/main.tex"));
+        return attrs.isRegularFile() && attrs.size() <= MAX_FORM
+                && page.key.equals(key(page.id, page.edition, store.readDraft(page.id)))
+                && store.open(page.id).versions().size() == page.edition;
     }
 
     private static Page latest(Notebook notebook, String id, int edition, ClaimStore store, boolean editing)
@@ -395,7 +420,7 @@ public final class ClaimDesk {
         return rows;
     }
 
-    private static String describe(Notebook notebook, Path gameHome, Page page) {
+    private static String describe(Notebook notebook, Path gameHome, Path profile, Page page) {
         var entries = page.entries;
         var text = new StringBuilder("数学结论清单 · 第 " + page.edition + " 版 · 正文 " + page.lines + " 行\n");
         var missed = page.unmarked();
@@ -411,12 +436,22 @@ public final class ClaimDesk {
             var stamp = page.record.lines().skip(2).findFirst().orElse("");
             if (stamp.startsWith(APPROVAL)) {
                 try {
-                    text.append(stamp.equals(APPROVAL + challenge(notebook, page.id))
-                            ? "\n本版人工核定与当前独立声明一致，未据此判定证明结果。"
-                            : "\n独立声明已变化，请重新核定本版清单。");
+                    if (notebook.store().open(page.id).versions().size() != page.edition) {
+                        text.append("\n仅显示历史核定记录，不能用于当前稿件。");
+                    } else if (!matchesWorkingCopy(notebook, page)) {
+                        text.append('\n').append(CHANGED);
+                    } else {
+                        String sha = challenge(notebook, page.id);
+                        if (!stamp.equals(APPROVAL + sha)) text.append("\n独立声明已变化，请重新核定本版清单。");
+                        else if (approval(page, sha, profile).isEmpty())
+                            text.append("\n本版有待核对的候选行或补项，请在「整理结论」复核后重新核定。");
+                        else text.append("\n本版人工核定与当前独立声明一致，未据此判定证明结果。");
+                    }
                 } catch (IOException unavailable) {
-                    text.append("\n无法核对本版声明，原核定不得用于重放。");
+                    text.append("\n无法核对本版稿件、声明或补项，原核定不得用于重放。");
                 }
+            } else {
+                text.append("\n本版只保存了标注，尚未全文核定。");
             }
             for (var row : entries.stream().limit(12).toList()) {
                 text.append('\n').append(row.id()).append(" · 第 ").append(row.displayLines()).append(" 行");
@@ -434,6 +469,7 @@ public final class ClaimDesk {
             }
         } else {
             text.append("\n本版尚未保存清单。请在最新研究笔记逐条标注。");
+            if (page.edition > 1) text.append('\n').append(REVISED);
             if (!page.previous.isEmpty()) {
                 text.append("\n上版编号 ").append(list(page.previous.stream().map(Entry::id).toList()))
                         .append("。请为同一结论保留原编号。");
