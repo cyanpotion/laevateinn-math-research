@@ -84,6 +84,8 @@ final class StudioHandoff {
     }
 
     static final String CHECK_USAGE = "Codex 请求受限。请先等待或在「管理用量」核对。确认用量不足时，可禁用原账号后交接。";
+    static final String DISCUSSION_SUMMARY = "新账号另开 Codex 只读会话，不联网检索。向 ChatGPT 发送下文和本步所选规范。\n"
+            + "本机保留新会话，不复制原账号记录，不自动采纳中断前的回答。";
 
     boolean needsUsageCheck(ResearchSession s) {
         if (!eligible(s)) return false;
@@ -186,7 +188,7 @@ final class StudioHandoff {
             }
             accepted = interrupted.accepted();
             title = "交接讨论";
-            summary = "新账号将另开只读 Codex 会话，发送下文和本步规范。\n不复制原账号记录，不自动采纳中断前的回答。";
+            summary = DISCUSSION_SUMMARY;
             content = "模型   " + choice.slug() + "  ·  " + choice.effort() + "\n" + material;
             start = () -> {
                 if (interruptedDiscussions.get(id) != interrupted || !choice.equals(s.advisor.resolveChoice(null))

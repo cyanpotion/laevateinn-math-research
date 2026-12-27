@@ -1876,8 +1876,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 String draft = snapshot.map(d -> d.title() + "\n" + d.body()).orElse("");
                 String notes = String.join("\n", run.instructions().stream().map(ResearchRun.Instruction::text).toList());
                 String rulesAtPreview = notebook.rules().selectionRevision();
-                consent.request(this, paper.id(), embedded ? "Codex 只读讨论  ·  发送框内内容和所选规范至 ChatGPT，保留本机会话，不检索"
-                                : "发送框内内容和本步所选规范至 ChatGPT  ·  开题会联网检索，确认前可删改",
+                String channel = embedded ? "Codex 只读讨论 · 不联网检索，保留本机会话"
+                        : "问博士 · Responses 直连 · " + (run.step() == 1 ? "本轮必须联网检索" : "本轮不联网检索");
+                consent.request(this, paper.id(), channel + "\n发送框内内容和本步所选规范至 ChatGPT。确认前可删改框内内容。",
                         paper.title() + "\n" + question + "\n" + (run.step() == 3 ? "优化目标 " + StudioGoal.target(profile, paper.id())
                                 + "%，只作参考，主线充分时停下。\n" : "") + notes + "\n" + draft + selectedExcerpt(), value -> {
                             if (!currentDiscussion()) return;
