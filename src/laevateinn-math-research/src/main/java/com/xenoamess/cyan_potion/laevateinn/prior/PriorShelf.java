@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
 
@@ -19,6 +20,14 @@ final class PriorShelf {
     private PriorShelf() { }
 
     private static final List<String> FIELDS = List.of("笔记标题", "书架题名", "题卡问题", "笔记摘要");
+
+    // A directory scan can return several copies of one permanent paper ID.
+    private static final class PaperMatch {
+        boolean incomplete;
+        boolean titleOnly = true;
+        boolean comparedAbstract;
+        Hit best;
+    }
 
     private record Hit(String title, int left, int right, PriorSimilarity.Match match) {
         int points() { return match.points(); }
@@ -41,18 +50,20 @@ final class PriorShelf {
     }
 
     static String compare(LocalTopic current, List<LocalTopic> rows) throws IOException {
-        var hits = new ArrayList<Hit>();
-        int checked = 0, incomplete = 0, lacking = 0, abstracts = 0;
+        var papers = new LinkedHashMap<String, PaperMatch>();
+        int directories = 0;
         var query = keys(current);
         var abstractTerms = PriorSimilarity.abstractTerms(prefix(current.abstractText()));
         for (LocalTopic other : rows.subList(0, Math.min(LIMIT, rows.size()))) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("前作比对已中断");
             if (other.id().equals(current.id())) continue;
-            checked++;
-            if (other.incomplete()) incomplete++;
-            if (other.manuscriptTitle().isBlank() && other.question().isBlank() && other.abstractText().isBlank()) lacking++;
+            directories++;
+            var paper = papers.computeIfAbsent(other.id(), ignored -> new PaperMatch());
+            paper.incomplete |= other.incomplete();
+            paper.titleOnly &= other.manuscriptTitle().isBlank() && other.question().isBlank()
+                    && other.abstractText().isBlank();
             var candidate = keys(other);
-            Hit best = null;
+            Hit best = paper.best;
             for (int i = 0; i < query.size(); i++) {
                 for (int j = 0; j < candidate.size(); j++) {
                     var match = PriorSimilarity.compare(query.get(i), candidate.get(j));
@@ -64,19 +75,28 @@ final class PriorShelf {
             }
             if (!abstractTerms.isEmpty() && !other.abstractText().isBlank()) {
                 var terms = PriorSimilarity.abstractTerms(prefix(other.abstractText()));
-                if (!terms.isEmpty()) abstracts++;
+                if (!terms.isEmpty()) paper.comparedAbstract = true;
                 var match = PriorSimilarity.compare(abstractTerms, terms);
                 if (match.commonTerms() >= 2 && match.points() >= THRESHOLD
                         && (best == null || match.points() > best.points())) {
                     best = new Hit(other.title(), 3, 3, match);
                 }
             }
-            if (best != null) hits.add(best);
+            paper.best = best;
+        }
+        var hits = new ArrayList<Hit>();
+        int incomplete = 0, lacking = 0, abstracts = 0;
+        for (var paper : papers.values()) {
+            if (paper.incomplete) incomplete++;
+            if (paper.titleOnly) lacking++;
+            if (paper.comparedAbstract) abstracts++;
+            if (paper.best != null) hits.add(paper.best);
         }
         hits.sort(Comparator.comparingInt(Hit::points).reversed().thenComparing(Hit::title));
-        var out = new StringBuilder("本机书架  ·  排除本篇后比对 ").append(checked).append(" 项，近似线索 ")
+        var out = new StringBuilder("本机书架  ·  排除本篇后比对 ").append(papers.size()).append(" 项，近似线索 ")
                 .append(hits.size()).append(" 项。");
         if (rows.size() > LIMIT) out.append("\n本次只检查书架前 ").append(LIMIT).append(" 项，超出部分未检查。");
+        if (directories > papers.size()) out.append("\n同一论文编号有多个副本，按篇计数并保留最高分线索。请核对工作副本。");
         if (incomplete > 0) out.append("\n有 ").append(incomplete).append(" 项材料损坏、缺失或超出读取限额。");
         if (lacking > 0) out.append("\n有 ").append(lacking).append(" 项仅用书架题名比对。");
         if (current.manuscriptTitle().isBlank()) out.append("\n本篇没有可提取的笔记标题。");
