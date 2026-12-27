@@ -68,9 +68,13 @@ final class StudioResearch {
             c.lines("第 " + s.run.step() + " 步  ·  " + status,
                     83, 293, 318, 18, 1, INK);
             c.lines(attempts(s.run), 405, 293, 430, 16, 1, GOLD);
-            c.button("timeline", "研究历程", 82, 311, 228, 48, false, false);
-            c.button("step_rules", "本步规范", 343, 311, 228, 48, false, false);
-            c.button("proof_status", "形式化准备", 604, 311, 228, 48, false, false);
+            boolean draft = s.kind != Notebook.Kind.IMPORTED && s.paper.id().equals(s.run.id())
+                    && StudioOpeningDraft.available(s.run);
+            int width = draft ? 174 : 228;
+            c.button("timeline", "研究历程", 82, 311, width, 48, false, false);
+            if (draft) c.button("opening_draft", "阶段稿 · 只读", 274, 311, width, 48, false, true);
+            c.button("step_rules", "本步规范", draft ? 466 : 343, 311, width, 48, false, false);
+            c.button("proof_status", "形式化准备", 832 - width, 311, width, 48, false, false);
         } else {
             c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入的论文没有本机研究任务。" : "暂无本篇的研究进度。",
                     83, 305, 19, MUTED);

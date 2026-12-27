@@ -927,7 +927,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var out = new ByteArrayOutputStream();
         boolean privateAccountPage = (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS)
                 && !advisor.profiles().isEmpty() || screen == Screen.REPORT
-                && ("用量详情".equals(reportTitle) || DRAW_REPORT.equals(reportTitle));
+                && ("用量详情".equals(reportTitle) || DRAW_REPORT.equals(reportTitle)
+                || StudioOpeningDraft.TITLE.equals(reportTitle));
         if (privateAccountPage || modal() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || chat.dialogue.hasPrivateContent() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
@@ -1696,6 +1697,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "auto_start" -> authorizeResearch();
+            case "opening_draft" -> inspect(id);
             case "signed_copy" -> StudioSignature.request(this, profile);
             case "network_system", "network_direct", "network_manual", "network_test" -> connections.press(this, id);
             case "zenodo_settings" -> StudioZenodo.settings(this, profile);
@@ -2066,6 +2068,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "check_library" -> StudioChecks.library(shelfRoot);
                 case "tools_scan" -> StudioChecks.tools(shelfRoot);
                 case "excerpt_index" -> StudioAssistantUsage.report(source, selectedBook.id(), version, home, profile);
+                case "opening_draft" -> StudioOpeningDraft.report(source, journal);
                 case "timeline" -> {
                     String history = StudioTimeline.report(journal) + "\n\n" + StudioStepChecklist.report(journal);
                     String search;
@@ -2088,6 +2091,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
                 reportFromHere(result);
                 if (id.equals("timeline")) reportTitle = "研究历程";
+                if (id.equals("opening_draft")) reportTitle = StudioOpeningDraft.TITLE;
                 if (id.equals("excerpt_index")) reportTitle = "摘录索引";
                 if (id.startsWith("helper_")) {
                     activeHelper = id.substring(7);

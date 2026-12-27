@@ -1,0 +1,35 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningDraft;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+
+import java.io.IOException;
+
+/** Only the local report worker opens manuscript text. Painting consults the in-memory journal. */
+final class StudioOpeningDraft {
+    static final String TITLE = "开题阶段稿 · 只读";
+    private static final String UNAVAILABLE = "无法核对最近的阶段稿，请重新打开本篇研究记录。";
+
+    private StudioOpeningDraft() { }
+
+    static boolean available(ResearchRun run) {
+        return OpeningDraft.latestIndex(run) >= 0;
+    }
+
+    static String report(Notebook book, ResearchRun run) {
+        int index = OpeningDraft.latestIndex(run);
+        if (index < 0) return UNAVAILABLE;
+        try {
+            var result = OpeningDraft.read(book, run, index);
+            if (result.isEmpty()) return UNAVAILABLE;
+            var draft = result.orElseThrow();
+            var event = run.history().get(index);
+            return "第 1 步 · 第 " + event.group() + " 组 · 第 " + event.attempt().number() + " 轮 · 未完成\n"
+                    + "此稿仅供本机查看，未计入正式版本，不随研究请求发送。\n\n"
+                    + (draft.title().isBlank() ? "" : draft.title() + "\n\n") + draft.body();
+        } catch (IOException | SecurityException unavailable) {
+            return UNAVAILABLE;
+        }
+    }
+}
