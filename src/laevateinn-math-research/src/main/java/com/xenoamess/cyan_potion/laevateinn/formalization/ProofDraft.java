@@ -46,7 +46,9 @@ public final class ProofDraft {
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
     private static final List<String> CONSTANTS = List.of("Nat", "Int", "Bool", "Prop", "True", "False",
-            "true", "false", "Nat.succ", "Nat.pred", "Nat.gcd", "min", "max", "List.sum", "List.range");
+            "true", "false", "Nat.succ", "Nat.pred", "Nat.gcd", "min", "max", "List.sum", "List.range",
+            "List", "Option", "Option.some", "Option.none", "List.cons", "List.append", "List.reverse",
+            "List.count", "List.length", "List.IsInfix");
     private static final List<String> LEMMAS = List.of("rfl", "True.intro", "False.elim", "Eq.refl",
             "Eq.symm", "Eq.trans", "And.intro", "And.left", "And.right", "Or.inl", "Or.inr", "Iff.rfl",
             "Nat.add_comm", "Nat.add_assoc", "Nat.add_zero", "Nat.zero_add", "Nat.mul_comm", "Nat.mul_assoc",
@@ -56,7 +58,10 @@ public final class ProofDraft {
             "Nat.add_left_comm", "Nat.mul_left_comm", "Nat.pow_zero", "Nat.pow_succ", "Nat.le_add_right",
             "Nat.add_le_add_right", "Nat.succ_le_succ", "Nat.sub_zero", "Nat.sub_self", "Nat.add_sub_cancel",
             "List.range_zero", "List.range_succ", "List.sum_nil", "List.sum_append", "List.sum_singleton",
-            "List.map_nil", "List.map_append", "List.map_singleton");
+            "List.map_nil", "List.map_append", "List.map_singleton", "Nat.add_add_add_comm",
+            "List.append_eq", "List.reverse_append", "List.reverse_cons", "List.append_assoc",
+            "List.singleton_append", "List.reverse_reverse", "List.filterMap_reverse", "List.reverse_infix",
+            "List.reverse_replicate", "List.count_reverse", "List.count_append", "List.length_reverse");
     private static final List<String> SIMPLE = List.of("rfl", "trivial", "assumption", "decide", "constructor",
             "left", "right", "contradiction", "symm", "simp");
 
@@ -84,6 +89,9 @@ public final class ProofDraft {
                 statement 单行，只写显式 (a b : Nat) (h : a = b) 等参数与冒号结论，无参数如 : True。
                 变量名用单个小写字母或 h 后接一两个小写字母，可加一两位数字。支持圆括号、整数、
                 算术、= ≠ < ≤ > ≥ ∣ → ↔ ∧ ∨ ¬，常量限 %s。
+                另准许 List.replicate 2 后接变量或布尔值，次数只能写 2。List.filterMap 只接受 id 后接列表变量或括号内的列表。
+                例如 (w : List (Option Bool)) : List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)
+                可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
                 对 0 ≤ i < n 求和可用 List.sum (List.range n) 或 List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n))。
                 同一奇数和也可写作 (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat)。只允许这两类固定函数模板，
                 n 为已绑定变量，i 和累加器 s 须为新名字，求和项只用索引、外层变量、自然数及算术运算。
@@ -207,6 +215,19 @@ public final class ProofDraft {
                 if (!operand) return false;
             } else if (BINARY.contains(item) || depth > 0 && item.equals(":")) {
                 if (operand) return false;
+                operand = true;
+            } else if (item.equals("List.replicate") || item.equals("List.filterMap")) {
+                // The size and projection are literals. Neither head may be passed as a function.
+                if (i + 2 >= items.size()) return false;
+                String fixed = items.get(++i);
+                String arg = items.get(i + 1);
+                if (item.equals("List.replicate")) {
+                    if (!fixed.equals("2") || !locals.contains(arg) && !arg.equals("true") && !arg.equals("false")) {
+                        return false;
+                    }
+                } else if (!fixed.equals("id") || !locals.contains(arg) && !arg.equals("(")) {
+                    return false;
+                }
                 operand = true;
             } else if (item.equals("List.map") || item.equals("Nat.rec")) {
                 i = finiteSum(items, i, locals, depth);
