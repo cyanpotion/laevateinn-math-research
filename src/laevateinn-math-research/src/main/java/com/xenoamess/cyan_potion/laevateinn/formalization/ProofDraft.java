@@ -37,17 +37,26 @@ public final class ProofDraft {
             "attribute", "opaque", "instance", "structure", "inductive", "by", "where", "do", "let",
             "module", "namespace", "section", "open", "end", "private", "public", "extern", "IO", "Lean", "System");
     private static final Pattern LOCAL = Pattern.compile("(?:[a-z]|h[a-z]{1,2})[0-9]{0,2}");
+    private static final Pattern INDUCTION = Pattern.compile("induction (" + LOCAL + ") with");
+    private static final Pattern SUCCESSOR = Pattern.compile("\\| succ (" + LOCAL + ") (ih[0-9]{0,2}) =>");
+    private static final Pattern NUMBER = Pattern.compile("[0-9]{1,18}");
     private static final Pattern TOKEN = Pattern.compile(
-            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)?|[0-9]{1,18}(?![0-9])|[():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
+            "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)?|[0-9]{1,18}(?![0-9])|=>|[():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
+    private static final Set<String> ARITHMETIC = Set.of("+", "-", "*", "/", "^", "%");
     private static final Set<String> BINARY = Set.of("+", "-", "*", "/", "^", "%", "=", "<", ">",
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
     private static final List<String> CONSTANTS = List.of("Nat", "Int", "Bool", "Prop", "True", "False",
-            "true", "false", "Nat.succ", "Nat.pred", "Nat.gcd", "min", "max");
+            "true", "false", "Nat.succ", "Nat.pred", "Nat.gcd", "min", "max", "List.sum", "List.range");
     private static final List<String> LEMMAS = List.of("rfl", "True.intro", "False.elim", "Eq.refl",
             "Eq.symm", "Eq.trans", "And.intro", "And.left", "And.right", "Or.inl", "Or.inr", "Iff.rfl",
             "Nat.add_comm", "Nat.add_assoc", "Nat.add_zero", "Nat.zero_add", "Nat.mul_comm", "Nat.mul_assoc",
             "Nat.mul_one", "Nat.one_mul", "Nat.mul_zero", "Nat.zero_mul", "Nat.mul_add", "Nat.add_mul",
-            "Nat.le_refl", "Nat.le_trans", "Nat.zero_le", "Nat.succ_ne_zero", "Nat.succ_eq_add_one");
+            "Nat.le_refl", "Nat.le_trans", "Nat.zero_le", "Nat.succ_ne_zero", "Nat.succ_eq_add_one",
+            "Nat.add_succ", "Nat.succ_add", "Nat.mul_succ", "Nat.succ_mul", "Nat.two_mul", "Nat.mul_two",
+            "Nat.add_left_comm", "Nat.mul_left_comm", "Nat.pow_zero", "Nat.pow_succ", "Nat.le_add_right",
+            "Nat.add_le_add_right", "Nat.succ_le_succ", "Nat.sub_zero", "Nat.sub_self", "Nat.add_sub_cancel",
+            "List.range_zero", "List.range_succ", "List.sum_nil", "List.sum_append", "List.sum_singleton",
+            "List.map_nil", "List.map_append", "List.map_singleton");
     private static final List<String> SIMPLE = List.of("rfl", "trivial", "assumption", "decide", "constructor",
             "left", "right", "contradiction", "symm", "simp");
 
@@ -75,8 +84,15 @@ public final class ProofDraft {
                 statement 单行，只写显式 (a b : Nat) (h : a = b) 等参数与冒号结论，无参数如 : True。
                 变量名用单个小写字母或 h 后接一两个小写字母，可加一两位数字。支持圆括号、整数、
                 算术、= ≠ < ≤ > ≥ ∣ → ↔ ∧ ∨ ¬，常量限 %s。
+                对 0 ≤ i < n 求和可用 List.sum (List.range n) 或 List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n))。
+                同一奇数和也可写作 (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat)。只允许这两类固定函数模板，
+                n 为已绑定变量，i 和累加器 s 须为新名字，求和项只用索引、外层变量、自然数及算术运算。
+                递归写法中，含加减的求和项须整体加括号。
                 proof 是逐行策略字符串，不含 by、占位、注释、导入、代码围栏或额外命令。最多 32 行。
-                可用 %s，或 intro h、exact h、apply h、rw [h, ← h2]、simp [h] 等。
+                可用 %s，或 intro h、exact h、apply h、rw [h, ← h2, Nat.succ_mul k k]、simp [h]、simp only [Nat.add_assoc]。
+                可对显式 Nat 参数单次归纳。第一行 induction n with，按 | zero => 和 | succ k ih => 分两支，
+                每支至少一行策略。仅后继支可用 k 和 ih。上面奇数和的递归写法等于 n * n 的示例
+                "induction n with\\n| zero => rfl\\n| succ k ih =>\\n  rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]\\n  rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"
                 引用仅限已绑定变量及 %s。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
                 """.formatted(String.join(" ", CONSTANTS), String.join(" ", SIMPLE), String.join(" ", LEMMAS));
     }
@@ -108,15 +124,10 @@ public final class ProofDraft {
             characters += statement.length() + proof.length();
             require(characters <= 2 * 1024 * 1024, "候选声明与策略总长度超出本版预览上限。");
             var locals = new HashSet<String>();
+            var naturals = new HashSet<String>();
             statement = normalize(statement);
-            require(statement(statement, locals), at + "声明超出支持的参数或命题语法。");
-            String[] lines = proof.replace("\r\n", "\n").split("\n", -1);
-            require(lines.length <= 32, at + "证明策略超过 32 行。");
-            for (int n = 0; n < lines.length; n++) {
-                lines[n] = normalize(lines[n]);
-                require(tactic(lines[n], locals), at + "证明第 " + (n + 1) + " 行不符合策略语法。");
-            }
-            parsed.put(target, new Declaration(target, statement, String.join("\n", lines)));
+            require(statement(statement, locals, naturals), at + "声明超出支持的参数或命题语法。");
+            parsed.put(target, new Declaration(target, statement, proof(proof, locals, naturals, at)));
         }
         return render(expectedTargets.stream().map(parsed::get).toList());
     }
@@ -149,7 +160,7 @@ public final class ProofDraft {
         return result;
     }
 
-    private static boolean statement(String line, Set<String> locals) {
+    private static boolean statement(String line, Set<String> locals, Set<String> naturals) {
         var items = tokens(line);
         int i = 0;
         while (i < items.size() && items.get(i).equals("(")) {
@@ -172,6 +183,7 @@ public final class ProofDraft {
                 i++;
             }
             if (i == items.size() || !expression(items.subList(first, i), locals, false)) return false;
+            if (i == first + 1 && items.get(first).equals("Nat")) naturals.addAll(names);
             locals.addAll(names);
             i++;
         }
@@ -183,7 +195,8 @@ public final class ProofDraft {
     private static boolean expression(List<String> items, Set<String> locals, boolean term) {
         int depth = 0;
         boolean operand = true;
-        for (String item : items) {
+        for (int i = 0; i < items.size(); i++) {
+            String item = items.get(i);
             if (item.equals("(")) {
                 if (++depth > 32) return false;
                 operand = true;
@@ -194,6 +207,10 @@ public final class ProofDraft {
             } else if (BINARY.contains(item) || depth > 0 && item.equals(":")) {
                 if (operand) return false;
                 operand = true;
+            } else if (item.equals("List.map") || item.equals("Nat.rec")) {
+                i = finiteSum(items, i, locals, depth);
+                if (i < 0) return false;
+                operand = false;
             } else {
                 if (!Character.isDigit(item.charAt(0)) && !CONSTANTS.contains(item) && !locals.contains(item)
                         && !(term && reference(item, locals))) return false;
@@ -201,6 +218,90 @@ public final class ProofDraft {
             }
         }
         return !operand && depth == 0;
+    }
+
+    // The only lambdas accepted here are a summand over List.range and the additive step of
+    // Nat.rec starting at zero. The index cannot escape the lambda or shadow a theorem binder.
+    private static int finiteSum(List<String> items, int at, Set<String> locals, int depth) {
+        boolean map = items.get(at).equals("List.map");
+        int open = at + (map ? 1 : 2);
+        if (depth >= 32 || open + 7 >= items.size() || !items.get(open).equals("(")
+                || !items.get(open + 1).equals("fun")) return -1;
+        String index = items.get(open + 2);
+        if (!LOCAL.matcher(index).matches() || locals.contains(index)) return -1;
+        if (map) {
+            if (at < 2 || !items.get(at - 2).equals("List.sum") || !items.get(at - 1).equals("(")
+                    || !items.subList(open + 3, open + 6).equals(List.of(":", "Nat", "=>"))) return -1;
+        } else {
+            String acc = items.get(open + 3);
+            if (!items.get(at + 1).equals("0") || !LOCAL.matcher(acc).matches() || locals.contains(acc)
+                    || acc.equals(index) || !items.subList(open + 4, open + 7).equals(List.of("=>", acc, "+"))) return -1;
+        }
+        int nested = 0;
+        boolean operand = true;
+        for (int i = open + (map ? 6 : 7); i < items.size(); i++) {
+            String token = items.get(i);
+            if (token.equals("(")) {
+                nested++;
+                if (!operand || depth + 1 + nested > 32) return -1;
+            } else if (token.equals(")")) {
+                if (operand) return -1;
+                if (nested == 0) {
+                    if (!map) return i + 1 < items.size() && locals.contains(items.get(i + 1)) ? i + 1 : -1;
+                    return i + 5 < items.size() && items.get(i + 1).equals("(") && items.get(i + 2).equals("List.range")
+                            && locals.contains(items.get(i + 3)) && items.get(i + 4).equals(")")
+                            && items.get(i + 5).equals(")") ? i + 4 : -1;
+                }
+                nested--;
+            } else if (ARITHMETIC.contains(token)) {
+                // In a recursive step, s + i - j elaborates as (s + i) - j, not s + (i - j).
+                if (operand || !map && nested == 0 && (token.equals("-") || token.equals("+"))) return -1;
+                operand = true;
+            } else {
+                if (!operand || !index.equals(token) && !locals.contains(token) && !NUMBER.matcher(token).matches()) return -1;
+                operand = false;
+            }
+        }
+        return -1;
+    }
+
+    // Rebuild branch layout deterministically. The two cases have disjoint local names.
+    private static String proof(String input, Set<String> locals, Set<String> naturals, String at) throws IOException {
+        var lines = new ArrayList<String>();
+        for (String raw : input.replace("\r\n", "\n").split("\n", -1)) {
+            String line = normalize(raw);
+            int cut = line.startsWith("| ") ? line.indexOf(" => ") : -1;
+            if (cut >= 0) {
+                lines.add(line.substring(0, cut + 3));
+                line = line.substring(cut + 4);
+            }
+            lines.add(line);
+            require(lines.size() <= 32, at + "证明策略超过 32 行。");
+        }
+        var start = INDUCTION.matcher(lines.getFirst());
+        if (start.matches()) {
+            String invalid = at + "归纳须指定一个显式 Nat 参数并分别给出零和后继两支。";
+            require(naturals.contains(start.group(1)) && lines.size() >= 5 && lines.get(1).equals("| zero =>"), invalid);
+            int branch = 2;
+            while (branch < lines.size() && !lines.get(branch).startsWith("|")) branch++;
+            require(branch > 2 && branch + 1 < lines.size(), invalid);
+            var step = SUCCESSOR.matcher(lines.get(branch));
+            locals.remove(start.group(1));
+            var successor = new HashSet<>(locals);
+            require(step.matches() && successor.add(step.group(1)) && successor.add(step.group(2)), invalid);
+            for (int i = 2; i < lines.size(); i++) {
+                if (i == branch) continue;
+                require(tactic(lines.get(i), i < branch ? locals : successor), at + "归纳分支的策略或局部名称无效。");
+                lines.set(i, "  " + lines.get(i));
+            }
+        } else {
+            for (int i = 0; i < lines.size(); i++) {
+                require(tactic(lines.get(i), locals), at + "证明第 " + (i + 1) + " 行不符合策略语法。");
+            }
+        }
+        String canonical = String.join("\n", lines);
+        require(canonical.length() <= 8192, at + "规范化证明过长。");
+        return canonical;
     }
 
     private static boolean reference(String ref, Set<String> locals) {
@@ -221,11 +322,16 @@ public final class ProofDraft {
             return !items.isEmpty() && reference(items.getFirst(), locals) && expression(items, locals, true);
         }
         boolean rewrite = line.startsWith("rw [");
-        if ((rewrite || line.startsWith("simp [")) && line.endsWith("]")) {
-            for (String item : line.substring(rewrite ? 4 : 6, line.length() - 1).split(",", -1)) {
+        if ((rewrite || line.startsWith("simp [") || line.startsWith("simp only [")) && line.endsWith("]")) {
+            for (String item : line.substring(line.indexOf('[') + 1, line.length() - 1).split(",", -1)) {
                 String ref = normalize(item);
                 if (rewrite && ref.startsWith("←")) ref = normalize(ref.substring(1));
-                if (!reference(ref, locals)) return false;
+                if (reference(ref, locals)) continue;
+                String[] words = ref.split(" ", -1);
+                if (!rewrite || words.length < 2 || words.length > 4 || !LEMMAS.contains(words[0])) return false;
+                for (int i = 1; i < words.length; i++) {
+                    if (!locals.contains(words[i]) && !NUMBER.matcher(words[i]).matches()) return false;
+                }
             }
             return true;
         }

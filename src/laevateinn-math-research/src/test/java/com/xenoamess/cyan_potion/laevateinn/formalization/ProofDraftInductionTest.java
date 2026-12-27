@@ -1,0 +1,164 @@
+package com.xenoamess.cyan_potion.laevateinn.formalization;
+
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft.Declaration;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
+import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ProofDraftInductionTest {
+    private static final List<Declaration> EXAMPLES = List.of(
+            new Declaration("Trial.odd",
+                    "(n : Nat) : (Nat.rec 0 (fun i s => s + (2 * i + 1)) n : Nat) = n * n", """
+                    induction n with
+                    | zero => rfl
+                    | succ k ih =>
+                      rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]
+                      rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"""),
+            new Declaration("Trial.bound", "(n : Nat) : 1 ≤ 2 ^ n", """
+                    induction n with
+                    | zero => exact Nat.le_refl 1
+                    | succ k ih =>
+                      rw [Nat.pow_succ, Nat.mul_two]
+                      exact Nat.le_trans ih (Nat.le_add_right (2 ^ k) (2 ^ k))"""),
+            new Declaration("Trial.gauss", "(n : Nat) : 2 * List.sum (List.range n) + n = n * n", """
+                    induction n with
+                    | zero => rfl
+                    | succ k ih =>
+                      rw [List.range_succ, List.sum_append, List.sum_singleton, Nat.mul_add]
+                      rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.two_mul k]
+                      simp only [Nat.add_assoc]"""),
+            new Declaration("Trial.oddMap",
+                    "(n : Nat) : List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n)) = n * n", """
+                    induction n with
+                    | zero => rfl
+                    | succ k ih =>
+                      rw [List.range_succ, List.map_append, List.sum_append, List.map_singleton, List.sum_singleton, ih]
+                      rw [Nat.mul_succ, Nat.succ_mul k k, Nat.two_mul k]
+                      simp only [Nat.add_assoc]"""));
+    private static final List<String> TARGETS = EXAMPLES.stream().map(Declaration::target).toList();
+
+    private static Formalization.Inventory examples(Path root) throws IOException {
+        LeanToolchains.lock(root, System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
+        var claims = new ArrayList<Formalization.Claim>();
+        var register = JSON.createObjectNode();
+        var rows = register.putArray("claims");
+        for (var item : EXAMPLES) {
+            String id = "C" + (claims.size() + 1);
+            String header = "theorem " + item.target() + " " + item.statement();
+            claims.add(new Formalization.Claim(id, item.target(), sha256(header.getBytes(UTF_8)), true));
+            rows.addObject().put("id", id).put("target", item.target());
+        }
+        byte[] reg = JSON.writeValueAsBytes(register);
+        byte[] tex = """
+                The first n odd numbers sum to n squared (recursion and list versions).
+                For natural n, 2^n is at least one.
+                Twice the sum from zero to n exclusive, plus n, equals n squared.
+                """.getBytes(UTF_8);
+        Files.write(Files.createDirectories(root.resolve("manuscript")).resolve("main.tex"), tex);
+        Files.write(Files.createDirectories(root.resolve("research")).resolve("claims.json"), reg);
+        var draft = ProofDraft.assemble(TARGETS, JSON.valueToTree(EXAMPLES));
+        for (var entry : draft.files().entrySet()) Files.write(root.resolve(entry.getKey()), entry.getValue());
+        return new Formalization.Inventory("fixed", "trial", sha256(reg), Map.of("main.tex", sha256(tex)),
+                true, List.of(), claims);
+    }
+
+    @Test void checkedTemplatesRoundTripThroughTheNativeInputGate(@TempDir Path root) throws Exception {
+        var inventory = examples(root);
+        var fixed = NativeProofInputs.freeze(ProofSource.freeze(new ProofInputs(root), inventory));
+        assertEquals(TARGETS, fixed.targets());
+        String solution = Files.readString(root.resolve("lean/Solution.lean"));
+        assertTrue(solution.contains("  induction n with\n  | zero =>\n    rfl\n  | succ k ih =>\n    rw"));
+        assertFalse(solution.contains("sorry"));
+        assertTrue(ProofDraft.instructions().contains(JSON.writeValueAsString(EXAMPLES.getFirst().proof())));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void nativeKernelAndComparatorCheckAllFourTheorems(@TempDir Path root) throws Exception {
+        var inventory = examples(root);
+        String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            var outcome = LocalProofVerifier.verify(root, inventory);
+            assertTrue(outcome.result().passed(), outcome.result()::report);
+            assertEquals(Set.of("C1", "C2", "C3", "C4"), outcome.result().both());
+            var replay = JSON.readValue(outcome.replayBytes(), Formalization.Replay.class);
+            assertEquals(List.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR),
+                    replay.runs().stream().map(Formalization.Run::tool).toList());
+            for (var run : replay.runs()) {
+                assertEquals(TARGETS, run.targets().stream().map(Formalization.Target::target).toList());
+                for (var target : run.targets()) {
+                    // Lean's List.range_succ and List.sum_append use propext. No extra axiom is needed.
+                    boolean usesList = Set.of("Trial.gauss", "Trial.oddMap").contains(target.target());
+                    assertEquals(usesList ? List.of("propext") : List.of(), target.axioms(), target.target());
+                }
+            }
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
+        }
+    }
+
+    private static void invalid(String statement, String proof) {
+        var rows = JSON.createArrayNode();
+        rows.addObject().put("target", "Trial.bad").put("statement", statement).put("proof", proof);
+        assertThrows(IOException.class, () -> ProofDraft.assemble(List.of("Trial.bad"), rows), statement + "\n" + proof);
+    }
+
+    @Test void inductionHasExactlyTwoBranchesAndSeparateScopes() {
+        String statement = "(n a : Nat) (m : Int) : n = n";
+        String start = "induction n with\n";
+        for (String body : List.of(
+                "| zero => rfl", "| succ k ih => rfl\n| zero => rfl",
+                "| zero =>\n| succ k ih => rfl", "| zero => rfl\n| succ k ih =>",
+                "| zero => rfl\n| succ k ih => rfl\n| succ j ih1 => rfl",
+                "| zero => exact ih\n| succ k ih => rfl", "| zero => exact k\n| succ k ih => rfl",
+                "| zero => intro h\n| succ k ih => exact h", "| zero => rfl\n| succ a ih => rfl",
+                "| zero => rfl\n| succ k ih => exact n", "| zero => rfl\n| succ k ih => induction k with",
+                "| zero => rfl\n| succ k ih => rfl\n" + "rfl\n".repeat(27) + "rfl")) {
+            invalid(statement, start + body);
+        }
+        for (String variable : List.of("m", "u", "n generalizing a")) {
+            invalid(statement, "induction " + variable + " with\n| zero => rfl\n| succ k ih => rfl");
+        }
+    }
+
+    @Test void noArbitraryFunctionOrUnboundNameInsideOrOutsideASum() {
+        for (String term : List.of("Nat.rec", "Nat.rec 1 (fun i s => s + i) n",
+                "Nat.rec 0 (fun n s => s + n) n", "Nat.rec 0 (fun i i => i + i) n",
+                "Nat.rec 0 (fun i s => s * i) n", "Nat.rec 0 (fun i s => s + s) n",
+                "Nat.rec 0 (fun i s => s + i - 1) n", "Nat.rec 0 (fun i s => s + i) i",
+                "Nat.rec 0 (fun i s => s + (by sorry)) n", "Nat.rec 0 (fun i s => s + i) n + s",
+                "Nat.rec 0 (fun i s => s + " + "(".repeat(32) + "i" + ")".repeat(32) + ") n",
+                "List.map (fun i : Nat => i) (List.range n)", "List.sum (List.map (fun i => i) (List.range n))",
+                "List.sum (List.map (fun i : Nat => i) (List.range n) + n)",
+                "List.sum (List.map (fun i : Nat => i) (List.range n)) + i",
+                "List.sum (List.map (fun i : Nat => IO.println i) (List.range n))",
+                "List.sum (List.map (fun i : Nat => i) (List.range n)", "(fun i : Nat => i) n")) {
+            invalid("(n : Nat) : " + term + " = n", "rfl");
+        }
+    }
+
+    @Test void rewriteAndSimplificationNeverAcceptArbitraryTermsOrCommands() {
+        for (String line : List.of("run_tac", "rfl; sorry", "exact sorry", "rw [← ih, *]", "rw [Nat.two_mul (by sorry)]",
+                "rw [Nat.succ_mul k unknown]", "rw [Nat.add_assoc k k k k]", "rw [Nat.two_mul k]\n#eval 0",
+                "simp only [*, ih]", "simp only [← ih]", "simp only [Nat.add_assoc,]", "simp only [ih] at *")) {
+            invalid("(n : Nat) : n = n", "induction n with\n| zero => rfl\n| succ k ih => " + line);
+        }
+    }
+}
