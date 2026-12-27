@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 /** Recognize loose player records even when copied outside the original protected profile. */
 final class ProfileRecords {
     private static final Set<String> NAMES = Set.of("last-reading.tsv", "reading-bookmarks", "send-accounts.json",
-            "collection.txt");
+            "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock");
     private static final String UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
     // Match short, distinctive record fields, including those spanning the scanner's 512-character overlap.
     // Ordinary TSV tables and unrelated network research must remain eligible.
@@ -23,7 +23,8 @@ final class ProfileRecords {
             + "|[,{]\\s{0,64}\"(?:topics|paper:topics|" + UUID + ")\"\\s{0,64}:\\s{0,64}\""
             + UUID + "\"\\s{0,64}[,}]"
             // Git tree entries retain the original names even after a file disappears from the worktree.
-            + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks)\\x00");
+            + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks"
+            + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock)\\x00");
 
     private ProfileRecords() { }
 
