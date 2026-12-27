@@ -16,17 +16,17 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioTrayResearchTest {
     @Test void idleExitIsImmediateAndOngoingResearchDefaultsToContinue() throws Exception {
-        try (var editor = new TextEditor(task -> fail())) {
-            assertFalse(editor.deferExit(false, () -> fail()));
-            assertFalse(editor.editing());
+        try (var warning = new ResearchScene.ExitWarning(task -> fail())) {
+            assertFalse(warning.deferExit(false, () -> fail()));
+            assertFalse(warning.showing());
             EventQueue.invokeAndWait(() -> {
-                var warning = TextEditor.exitPrompt();
-                assertEquals("继续运行", warning.getInitialValue());
-                assertArrayEquals(new Object[]{"继续运行", "退出游戏"}, warning.getOptions());
-                assertTrue(warning.getMessage().toString().contains("最小化"));
+                var prompt = ResearchScene.ExitWarning.prompt();
+                assertEquals("继续运行", prompt.getInitialValue());
+                assertArrayEquals(new Object[]{"继续运行", "退出游戏"}, prompt.getOptions());
+                assertTrue(prompt.getMessage().toString().contains("最小化"));
             });
-            editor.close();
-            assertTrue(editor.deferExit(false, () -> fail()));
+            warning.close();
+            assertTrue(warning.deferExit(false, () -> fail()));
         }
     }
 
@@ -34,13 +34,13 @@ final class StudioTrayResearchTest {
     @EnabledIfSystemProperty(named = "java.awt.headless", matches = "true")
     void failureToOpenConfirmationNeverExitsTheRoom() throws Exception {
         var game = new LinkedBlockingQueue<Runnable>();
-        try (var editor = new TextEditor(game::add)) {
-            assertTrue(editor.deferExit(true, () -> fail()));
-            assertTrue(editor.editing());
-            assertTrue(editor.deferExit(false, () -> fail()));
+        try (var warning = new ResearchScene.ExitWarning(game::add)) {
+            assertTrue(warning.deferExit(true, () -> fail()));
+            assertTrue(warning.showing());
+            assertTrue(warning.deferExit(false, () -> fail()));
             finish(game);
-            assertFalse(editor.editing());
-            assertFalse(editor.deferExit(false, () -> fail()));
+            assertFalse(warning.showing());
+            assertFalse(warning.deferExit(false, () -> fail()));
         }
     }
 
@@ -49,50 +49,24 @@ final class StudioTrayResearchTest {
     void onlyExplicitExitTakesEffectOnceOnTheGameThread() throws Exception {
         var game = new LinkedBlockingQueue<Runnable>();
         var exits = new AtomicInteger();
-        try (var editor = new TextEditor(game::add)) {
+        try (var warning = new ResearchScene.ExitWarning(game::add)) {
             for (String choice : new String[]{null, "继续运行", "退出游戏"}) {
-                assertTrue(editor.deferExit(true, exits::incrementAndGet));
-                assertTrue(editor.deferExit(false, () -> fail()));
+                assertTrue(warning.deferExit(true, exits::incrementAndGet));
+                assertTrue(warning.deferExit(false, () -> fail()));
                 choose(choice);
-                assertTrue(editor.editing());
+                assertTrue(warning.showing());
                 assertEquals(0, exits.get());
                 finish(game);
-                assertFalse(editor.editing());
+                assertFalse(warning.showing());
                 assertTrue(game.isEmpty());
             }
             assertEquals(1, exits.get());
-            assertTrue(editor.deferExit(true, exits::incrementAndGet));
+            assertTrue(warning.deferExit(true, exits::incrementAndGet));
             choose("退出游戏");
-            editor.close();
+            warning.close();
             finish(game);
             assertEquals(1, exits.get());
         }
-    }
-
-    @Test
-    @EnabledIfSystemProperty(named = "laevateinn.test.tray", matches = "true")
-    void completedPreflightWaitsForContinueAndIsNeverAcceptedByExit() throws Exception {
-        var game = new LinkedBlockingQueue<Runnable>();
-        var exits = new AtomicInteger();
-        for (boolean quit : new boolean[]{false, true}) {
-            try (var editor = new TextEditor(game::add)) {
-                assertTrue(editor.deferExit(true, exits::incrementAndGet));
-                editor.request("测试预览", "仅供本机核对", value -> fail());
-                choose(quit ? "退出游戏" : "继续运行");
-                finish(game);
-                assertEquals(!quit, editor.editing());
-                if (!quit) {
-                    assertEquals(0, exits.get());
-                    EventQueue.invokeAndWait(() -> {
-                        var preview = find("测试预览");
-                        preview.dispatchEvent(new WindowEvent(preview, WindowEvent.WINDOW_CLOSING));
-                    });
-                    finish(game);
-                    assertFalse(editor.editing());
-                }
-            }
-        }
-        assertEquals(1, exits.get());
     }
 
     private static void finish(LinkedBlockingQueue<Runnable> game) throws Exception {

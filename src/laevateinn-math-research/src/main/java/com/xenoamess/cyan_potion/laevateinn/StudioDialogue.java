@@ -1,13 +1,14 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
-import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 
 import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.text.Normalizer;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -24,12 +25,17 @@ final class StudioDialogue {
             + "|(?:paper[_ -]?id|论文编号|本篇获准资料|冻结原始材料|玩家补充指令)[\"']?\\s*[:=]"
             + "|https?://[^\\s/?#@]+@|(?:client[_ -]?secret|session[_ -]?id|凭据)[\"']?\\s*[:=]");
 
-    record ThreadInfo(int id, String title) {
+    record ThreadInfo(int id, String title, Instant startedAt, Instant updatedAt) {
         @Override public String toString() { return "ThreadInfo[" + id + "]"; }
     }
 
     private static final class Conversation {
         final int id;
+        final Instant startedAt = Instant.now();
+        Instant updatedAt = startedAt;
+        Advisor.Choice choice;
+        Login lastLogin;
+        int knownSuffix;
         String title = "新对话";
         String draft = "";
         double reading = -1;
@@ -39,10 +45,17 @@ final class StudioDialogue {
 
         Conversation(int id) { this.id = id; }
 
+        void touch() {
+            var now = Instant.now();
+            if (now.isAfter(updatedAt)) updatedAt = now;
+        }
+
         void append(Turn turn) {
+            touch();
             if (turns.isEmpty()) {
                 String question = turn.question().strip().replaceAll("\\s+", " ");
-                title = size(question) <= 40 ? question : question.substring(0, question.offsetByCodePoints(0, 39)) + "…";
+                title = size(question) <= 40 ? question : question.substring(0, question.offsetByCodePoints(0, 26))
+                        + "…" + question.substring(question.offsetByCodePoints(question.length(), -13));
             }
             var visible = new ArrayList<>(turns);
             if (visible.size() == VISIBLE) visible.removeFirst();
@@ -69,48 +82,26 @@ final class StudioDialogue {
     }
 
     // A fresh grant can have the same registration and display name as an expired one.
-    private static final class Scope {
+    private static final class Login {
         final UUID owner;
         final WeakReference<ChatGptAuth.Account> grant;
-        final Notebook notebook;
-        final String paper, effort;
-        String model;
-        final int edition;
 
-        Scope(ResearchSession s, Profile selected) {
+        Login(Profile selected) {
             owner = selected == null ? null : selected.id();
             grant = new WeakReference<>(selected == null ? null : selected.identity().orElseThrow());
-            notebook = s.notebook;
-            paper = s.paper == null ? "" : s.paper.id();
-            edition = s.edition;
-            model = selected != null && s.advisor.listModels().isEmpty() ? null : s.advisor.model();
-            effort = s.advisor.effort();
         }
 
-        boolean matches(ResearchSession s, Profile selected) {
-            boolean sameLogin = selected == null ? owner == null
+        boolean matches(Profile selected) {
+            return selected == null ? owner == null
                     : selected.id().equals(owner) && grant.get() == selected.identity().orElseThrow();
-            return sameLogin && notebook == s.notebook && edition == s.edition
-                    && paper.equals(s.paper == null ? "" : s.paper.id())
-                    && effort.equals(s.advisor.effort()) && sameModel(s);
-        }
-
-        private boolean sameModel(ResearchSession s) {
-            String active = s.advisor.model();
-            if (active.equals(model)) return true;
-            // A usage pause hides the catalog. Keep the last resolved model until the
-            // catalog returns, or bind the first one if chat opened while paused.
-            if (owner != null && s.advisor.listModels().isEmpty()) return true;
-            if (model != null) return false;
-            model = active;
-            return true;
         }
     }
 
     private final List<Conversation> threads = new ArrayList<>(THREADS);
     private int next;
     private Conversation current;
-    private Scope scope;
+    private Login login;
+    private boolean sentHistory;
     private Object pending;
     private String question;
 
@@ -126,27 +117,36 @@ final class StudioDialogue {
         return null;
     }
 
-    /** Observe account and paper transitions even if the player switches back before opening chat. */
-    void sync(ResearchSession s) {
-        sync(s, selected(s));
+    /** A login change revokes pending replies, never the player's local conversations. */
+    boolean sync(ResearchSession s) {
+        return sync(selected(s));
     }
 
-    private void sync(ResearchSession s, Profile selected) {
+    private boolean sync(Profile selected) {
         // A reply queued before the pause must not enter history, even after recovery.
         if (selected != null && selected.usageLimited()) cancel();
-        if (scope != null && scope.matches(s, selected)) return;
-        if (scope != null || !current.draft.isEmpty() || threads.size() != 1) clear();
-        scope = new Scope(s, selected);
+        if (login != null && login.matches(selected)) return false;
+        boolean changed = login != null;
+        cancel();
+        login = new Login(selected);
+        return changed;
     }
 
     boolean available(ResearchSession s) {
         Profile selected = selected(s);
-        sync(s, selected);
+        sync(selected);
         return selected != null && selected.availableForNewTask();
     }
 
+    /** Ask before sending any retained turn the current login has not already seen. */
+    boolean needsConsent(ResearchSession s) {
+        if (!current.includeHistory || current.context.isEmpty()) return false;
+        var selected = selected(s);
+        return selected != null && (!current.lastLogin.matches(selected) || current.knownSuffix < current.context.size());
+    }
+
     void clear() {
-        scope = null;
+        login = null;
         threads.clear();
         create();
     }
@@ -193,42 +193,77 @@ final class StudioDialogue {
     }
 
     List<ThreadInfo> threads() {
-        return threads.stream().map(t -> new ThreadInfo(t.id, t.title)).toList();
+        return threads.stream().map(t -> new ThreadInfo(t.id, t.title, t.startedAt, t.updatedAt)).toList();
+    }
+
+    /** The history picker exposes titles even when the selected conversation is blank. */
+    boolean hasPrivateContent() {
+        for (var thread : threads) {
+            if (!thread.draft.isEmpty() || !thread.turns.isEmpty()) return true;
+        }
+        return false;
     }
 
     boolean includeHistory() { return current.includeHistory; }
-    void toggleHistory() { current.includeHistory = !current.includeHistory; }
+    void toggleHistory() {
+        current.includeHistory = !current.includeHistory;
+        current.touch();
+    }
+
+    Advisor.Choice choice() { return current.choice; }
+
+    void choice(Advisor.Choice choice) {
+        // Resolving the initial default on first display is not an edit.
+        if (current.choice != null && !current.choice.equals(choice)) current.touch();
+        current.choice = choice;
+    }
 
     String draft() { return current.draft; }
-    void draft(String text) { current.draft = Objects.requireNonNull(text); }
+    void draft(String text) {
+        if (!current.draft.equals(Objects.requireNonNull(text))) {
+            current.draft = text;
+            current.touch();
+        }
+    }
 
     List<Turn> turns() { return current.turns; }
     List<Turn> context() { return current.context; }
 
     /** The ticket carries no text and cannot be forged by repeating a question. */
     Object begin(ResearchSession s, String text) {
-        int expected = current.id;
-        if (!available(s) || current.id != expected || pending != null || !safe(text)) {
+        if (!available(s) || pending != null || !safe(text)) {
             throw new IllegalStateException("请核对当前账号、对话和消息内容。");
         }
+        current.touch();
+        sentHistory = current.includeHistory;
         question = text;
         pending = new Object();
         return pending;
     }
 
+    boolean pending(Object ticket) { return ticket != null && ticket == pending; }
+
     /** Call only with the final reply, never a streaming preview. */
     boolean completed(ResearchSession s, Object ticket, String answer) {
-        sync(s);
-        if (ticket == null || ticket != pending) return false;
+        var selected = selected(s);
+        sync(selected);
+        if (!pending(ticket)) return false;
+        boolean included = sentHistory;
         String sent = question;
         cancel();
         if (answer == null || answer.isBlank()) return false;
+        // A turn sent with history off shares only its own pair. Earlier turns may still
+        // need consent when history is turned back on, until they age out of the suffix.
+        int known = current.lastLogin != null && current.lastLogin.matches(selected) ? current.knownSuffix : 0;
         current.append(new Turn(sent, answer));
+        current.lastLogin = login;
+        current.knownSuffix = included ? current.context.size() : Math.min(known + 1, current.context.size());
         return true;
     }
 
     void cancel() {
         pending = null;
+        sentHistory = false;
         question = null;
     }
 

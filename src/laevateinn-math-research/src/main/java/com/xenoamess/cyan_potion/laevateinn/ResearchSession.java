@@ -13,7 +13,6 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
-import com.xenoamess.cyan_potion.laevateinn.window.TextEditor;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.mcp.AutomationTarget;
 
@@ -102,6 +101,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             request(title, payload, accept);
         }
     }
+    final StudioForm form = new StudioForm();
+    final StudioChoiceMenu picker = new StudioChoiceMenu();
+    private int secretScope;
     final StudioApproval approval = new StudioApproval();
     Prompt editor;
     @FunctionalInterface interface FileManager { void open(Path directory) throws IOException; }
@@ -651,6 +653,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         pollLiterature();
         if (accounts.login.update(this)) revision++;
+        int secret = zenodoCredentials.scope();
+        if (secretScope != secret) {
+            secretScope = secret;
+            revision++;
+        }
         if (accounts.alias.active() && accounts.alias.blink(attentive)) revision++;
         if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
         if (rest.expire()) {
@@ -699,14 +706,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Update pointer feedback in logical coordinates. */
     public void hover(int x, int y) {
-        if (screen == Screen.ACCOUNTS && accounts.pointerMove(x, y)) {
+        if (!formOpen() && screen == Screen.ACCOUNTS && accounts.pointerMove(x, y)) {
             hovered = "";
             revision++;
             return;
         }
         render();
         if (accounts.alias.active() && accounts.alias.drag(x, y)) revision++;
-        if (chatOpen() && chat.drag(x, y)) revision++;
+        if (form.showing() && form.drag(x, y)) revision++;
+        if (chatOpen() && !modal() && chat.drag(x, y)) revision++;
         String id = canvas.hit(x, y);
         if (!id.equals(hovered)) {
             hovered = id;
@@ -716,6 +724,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** End a native drag without exposing account actions to automation. */
     public void nativeRelease(int x, int y) {
+        if (modal()) {
+            if (form.showing() && form.drag(x, y)) revision++;
+            form.cancelDrag();
+            return;
+        }
         if (accounts.alias.active()) {
             if (accounts.alias.drag(x, y)) revision++;
             accounts.alias.cancelDrag();
@@ -744,11 +757,24 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         accounts.alias.bind(window);
     }
 
-    public boolean textOpen() { return chatOpen() || accounts.alias.active(); }
-    public int textScope() { return accounts.alias.active() ? accounts.alias.scope() : chatInputScope(); }
+    public boolean formOpen() { return form.showing() || zenodoCredentials.showing(); }
+
+    private boolean modal() {
+        return approval.showing() || handoff.showing() || picker.showing() || formOpen();
+    }
+
+    public boolean textOpen() {
+        return formOpen() || !modal() && (chatOpen() || accounts.alias.active());
+    }
+
+    public int textScope() {
+        if (zenodoCredentials.showing()) return zenodoCredentials.scope();
+        if (form.showing()) return form.scope() - 100_000_000;
+        return accounts.alias.active() ? accounts.alias.scope() : chatInputScope();
+    }
 
     /** Losing native focus must end a drag even if the button is released in another app. */
-    public void cancelChatDrag() { chat.cancelDrag(); accounts.alias.cancelDrag(); }
+    public void cancelChatDrag() { chat.cancelDrag(); accounts.alias.cancelDrag(); form.cancelDrag(); }
 
     /** Identify the editor that owned a queued key, including changes inside the history panel. */
     public int chatInputScope() { return chatOpen() && !chat.history ? chat.dialogue.current() : 0; }
@@ -761,7 +787,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Insert one committed desktop text event as a single edit, independent of key actions. */
     public void chatText(String committed) {
         if (textOpen()) {
-            if (accounts.alias.active()) accounts.alias.type(committed);
+            if (zenodoCredentials.showing()) zenodoCredentials.type(committed);
+            else if (form.showing()) form.type(committed);
+            else if (accounts.alias.active()) accounts.alias.type(committed);
             else chat.type(this, committed);
             revision++;
         }
@@ -770,7 +798,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Key actions arrive separately from committed Unicode text. */
     public void chatKey(int key, int mods) {
         if (textOpen()) {
-            if (accounts.alias.active()) accounts.alias.key(key, mods);
+            if (zenodoCredentials.showing()) zenodoCredentials.key(key, mods);
+            else if (form.showing()) form.key(key, mods);
+            else if (accounts.alias.active()) accounts.alias.key(key, mods);
             else chat.key(this, key, mods);
             revision++;
         }
@@ -778,18 +808,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Scroll the conversation without moving the text caret or the underlying desk. */
     public void chatWheel(double offset) {
-        if (chatOpen() && Double.isFinite(offset) && offset != 0) {
-            chat.scroll(offset);
-            revision++;
-        }
+        if (!Double.isFinite(offset) || offset == 0) return;
+        if (picker.showing()) picker.scroll(offset);
+        else if (form.showing()) form.scroll(offset);
+        else if (chatOpen() && !modal()) chat.scroll(offset);
+        else return;
+        revision++;
     }
 
     /** Register the engine's framebuffer reader. */
     public void nativeCapture(Supplier<BufferedImage> capture) { this.capture = capture; }
 
     /** Register the native text input method. */
-    public void nativeEditor(TextEditor editor) {
-        approval.bind(editor::request);
+    public void nativeEditor() {
+        approval.bind(form);
         this.editor = approval;
     }
 
@@ -846,7 +878,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var out = new ByteArrayOutputStream();
         boolean privateAccountPage = (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS)
                 && !advisor.profiles().isEmpty() || screen == Screen.REPORT && "用量详情".equals(reportTitle);
-        if (privateAccountPage || approval.showing() || handoff.showing() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
+        if (privateAccountPage || modal() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || chat.dialogue.hasPrivateContent() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
             var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
@@ -883,14 +915,17 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         StudioCommands.check(command, args);
         render();
         try {
-            if ((approval.showing() || handoff.showing()) && !local && !command.equals("quit")) throw new IllegalStateException();
+            if ((modal() || chatOpen() && chat.dialogue.hasPrivateContent()) && !local && !command.equals("quit")) throw new IllegalStateException();
             switch (command) {
                 case "ui_click" -> {
                     if (local) accounts.cancelDrag();
                     String id = canvas.hit(args.get("x").intValue(), args.get("y").intValue());
-                    if (accounts.alias.active() && local) {
+                    if (picker.showing() && local) picker.press(id);
+                    else if (zenodoCredentials.showing() && local) zenodoCredentials.press(id);
+                    else if (form.showing() && local) form.click(id, args.get("x").intValue(), args.get("y").intValue());
+                    else if (accounts.alias.active() && local) {
                         accounts.alias.press(id, args.get("x").intValue(), args.get("y").intValue());
-                    } else if (chatOpen() && local && (id.equals("chat_input") || id.isEmpty())) {
+                    } else if (chatOpen() && !modal() && local && (id.equals("chat_input") || id.isEmpty())) {
                         chat.click(id.equals("chat_input"), args.get("x").intValue(), args.get("y").intValue());
                     } else if (!id.isEmpty()) {
                         press(id, local);
@@ -927,6 +962,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (picker.showing()) {
+            if (local) picker.key(key);
+            return;
+        }
+        if (formOpen()) return;
         if (approval.showing()) {
             if (!local) throw new IllegalStateException();
             switch (key) {
@@ -1058,7 +1098,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return !approval.showing() && !handoff.showing() && !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
+        return !modal() && !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -1081,6 +1121,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (picker.showing()) { picker.press(id); return; }
+        if (zenodoCredentials.showing()) { zenodoCredentials.press(id); return; }
+        if (form.showing()) {
+            form.click(id, control.x() + control.w()/2, control.y() + control.h()/2);
+            return;
+        }
+        if (id.equals("chat_model") || id.equals("chat_effort") || id.equals("model") || id.equals("effort")) {
+            if (!local) throw new IllegalStateException();
+            chat.cancelDrag();
+            StudioModelPicker.open(this, control, chatOpen(), id.endsWith("model"));
+            return;
+        }
         if (approval.showing()) {
             if (!local) throw new IllegalStateException();
             approval.press(this, id);
@@ -1286,7 +1338,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     message = "已更新本篇进度，已发出的请求仍需核对结果。";
                 } else checkpoint(id.equals("pause") ? run.pause() : run.resume());
             }
-            case "model", "effort" -> selectModel(id.equals("model"));
             default -> {
                 if (id.startsWith("story_")) {
                     story.press(id);
@@ -1345,29 +1396,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = "插话已记在本篇研究记录里，不会自动发送。";
     }
 
-    private void selectModel(boolean change) {
-        var choice = chooseModel(advisor.listModels(), advisor.model(), advisor.effort(), change);
-        if (!models.allowDefault(this, choice)) return;
-        advisor.select(choice.slug(), choice.effort());
-        message = "已选择 " + choice.slug() + " · " + choice.effort() + "，以实际请求结果为准。";
-    }
-
     record ModelChoice(String slug, String effort) {}
-
-    static ModelChoice chooseModel(
-            List<com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model> models,
-            String slug, String currentEffort, boolean change) {
-        if (models.isEmpty()) throw new IllegalArgumentException("模型目录为空，请刷新后选择模型。");
-        // The preference label or a model removed during refresh may have no catalog entry.
-        var current = models.stream().filter(m -> m.slug().equals(slug)).findFirst().orElse(null);
-        var next = current == null ? models.getFirst()
-                : change ? models.get((models.indexOf(current) + 1) % models.size()) : current;
-        var efforts = next.efforts();
-        if (efforts.isEmpty()) efforts = List.of("xhigh", "high", "medium", "low");
-        String effort = change ? (efforts.contains("xhigh") ? "xhigh" : efforts.getFirst())
-                : efforts.get((efforts.indexOf(currentEffort) + 1) % efforts.size());
-        return new ModelChoice(next.slug(), effort);
-    }
 
     @FunctionalInterface interface Edit { void accept(String value) throws IOException; }
 
@@ -1424,6 +1453,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         helperNote = "";
         if (pilot != null) pilot.close();
         pilot = null;
+        picker.clear();
+        form.clear();
         approval.clear();
         handoff.clear();
         automationStatus.clear();
@@ -2103,10 +2134,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void sendChat(Object ticket, java.util.List<com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn> history,
-                  String question) {
+                  String question, Advisor.Choice choice) {
         UUID owner = advisor.selectedAccount().orElseThrow();
         async("莱雯婷正在思考…", () -> {
-            String answer = advisor.chat(owner, history, question, text -> updates.add(() -> {
+            String answer = advisor.chat(owner, history, question, choice, text -> updates.add(() -> {
                 if (chat.delta(ticket, text) && chatOpen()) revision++;
             }));
             return () -> chat.complete(this, ticket, answer);
@@ -2252,6 +2283,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         zenodoSettingsVisit = null;
         task++;
         accounts.alias.cancel();
+        picker.clear();
+        form.clear();
         approval.clear();
         handoff.clear();
         accounts.login.close();

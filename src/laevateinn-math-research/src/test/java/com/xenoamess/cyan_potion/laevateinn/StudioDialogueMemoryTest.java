@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -14,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -102,6 +104,25 @@ final class StudioDialogueMemoryTest {
         assertFresh(first);
     }
 
+    @Test void privateContentCoversInactiveDraftsAndRepliesExcludedFromReplay() {
+        assertFalse(dialogue.hasPrivateContent());
+        int draft = dialogue.current();
+        dialogue.draft("private draft");
+        int reply = dialogue.create();
+        assertTrue(dialogue.hasPrivateContent());
+        assertTrue(dialogue.select(draft));
+        dialogue.draft("");
+        assertFalse(dialogue.hasPrivateContent());
+        assertTrue(dialogue.select(reply));
+        turn("local only", "Bearer synthetic-value");
+        assertTrue(dialogue.context().isEmpty());
+        assertTrue(dialogue.select(draft));
+        assertTrue(dialogue.hasPrivateContent());
+        assertTrue(dialogue.select(reply));
+        dialogue.remove();
+        assertFalse(dialogue.hasPrivateContent());
+    }
+
     @Test void localScrollbackAndReplayHaveIndependentLimitsAndOnlyUseWholeRecentPairs() {
         for (int i = 1; i <= 34; i++) turn("q" + i, "a" + i);
         assertEquals(32, dialogue.turns().size());
@@ -170,61 +191,174 @@ final class StudioDialogueMemoryTest {
         assertTrue(dialogue.context().isEmpty());
     }
 
-    @Test void accountGrantAndModelChangesResetEveryThreadAndOfflineDrafts() throws Exception {
-        assertTrue(dialogue.available(room));
+    @Test void modelPaperEditionAndNotebookChangesKeepTheConversationAndAcceptThePendingReply() throws Exception {
         int first = dialogue.current();
         turn("first", "answer");
+        dialogue.draft("next question");
+        var pending = dialogue.begin(room, "follow up");
         room.advisor.renameAccount(owner, "renamed");
-        dialogue.sync(room);
-        assertEquals(first, dialogue.current());
-        assertEquals(1, dialogue.turns().size());
-
-        assertClearedBy(() -> room.advisor.select("gpt-6-astra", "high"));
-        assertClearedBy(() -> room.advisor.select("other", "high"));
-        assertClearedBy(() -> {
-            room.advisor.logout(owner);
-            room.advisor.login(owner);
-            room.advisor.selectAccount(owner);
-        });
-        UUID other = room.advisor.addAccount("another");
-        room.advisor.login(other);
-        assertClearedBy(() -> room.advisor.selectAccount(other));
-        assertClearedBy(() -> room.advisor.logout(other));
-
-        assertFalse(dialogue.available(room));
-        dialogue.draft("本机预览");
-        int offline = dialogue.current();
-        assertThrows(IllegalStateException.class, () -> dialogue.begin(room, dialogue.draft()));
-        assertEquals("本机预览", dialogue.draft());
-        room.advisor.selectAccount(owner);
-        assertTrue(dialogue.available(room));
-        assertFresh(offline);
-    }
-
-    @Test void changesOfPaperEditionAndNotebookInvalidateOldTicketsAndDrafts() throws Exception {
+        room.advisor.select("gpt-6-astra", "high");
+        assertFalse(dialogue.sync(room));
+        room.advisor.select("other", "high");
+        dialogue.choice(new Choice("other", "high"));
         room.question = "Private paper question";
         room.reply = "Private paper answer";
-        assertClearedBy(() -> room.paper = new Paper("a", "First", home, List.of()));
-        assertClearedBy(() -> room.paper = new Paper("b", "Second", home, List.of()));
-        assertClearedBy(() -> room.edition++);
-        assertClearedBy(() -> room.notebook = new Notebook(home, home.resolve("profile")));
+        room.paper = new Paper("a", "First", home, List.of());
+        assertFalse(dialogue.sync(room));
+        room.paper = new Paper("b", "Second", home, List.of());
+        room.edition++;
+        room.notebook = new Notebook(home, home.resolve("profile"));
+        assertFalse(dialogue.sync(room));
+        assertTrue(dialogue.pending(pending));
+        assertTrue(dialogue.completed(room, pending, "second answer"));
+        assertFalse(dialogue.pending(pending));
+        assertEquals(first, dialogue.current());
+        assertEquals("next question", dialogue.draft());
+        assertEquals(List.of(new Turn("first", "answer"), new Turn("follow up", "second answer")), dialogue.context());
+        assertFalse(dialogue.needsConsent(room));
         assertEquals("Private paper question", room.question);
         assertEquals("Private paper answer", room.reply);
     }
 
-    @FunctionalInterface
-    private interface Change { void apply() throws Exception; }
+    @Test void eachConversationHasItsOwnChoiceAndActivityTimesEvenWhenRevisited() {
+        var created = dialogue.threads().getFirst();
+        assertEquals(created.startedAt(), created.updatedAt());
+        assertNull(dialogue.choice());
+        var firstChoice = new Choice("gpt-6-astra", "xhigh");
+        dialogue.choice(firstChoice);
+        assertEquals(created, dialogue.threads().getFirst());
+        var before = Instant.now();
+        dialogue.draft("first draft");
+        var edited = dialogue.threads().getFirst();
+        assertEquals(created.startedAt(), edited.startedAt());
+        assertFalse(edited.updatedAt().isBefore(before));
+        int next = dialogue.create();
+        assertNull(dialogue.choice());
+        var secondChoice = new Choice("other", "high");
+        dialogue.choice(secondChoice);
+        before = Instant.now();
+        turn("second question", "answer");
+        var replied = dialogue.threads().getFirst();
+        assertFalse(replied.updatedAt().isBefore(before));
+        assertTrue(dialogue.select(created.id()));
+        assertEquals(firstChoice, dialogue.choice());
+        dialogue.draft("first draft");
+        assertEquals(edited, dialogue.threads().getLast());
+        dialogue.choice(null);
+        assertNull(dialogue.choice());
+        assertTrue(dialogue.select(next));
+        assertEquals(secondChoice, dialogue.choice());
+        assertEquals(replied, dialogue.threads().getFirst());
+    }
 
-    private void assertClearedBy(Change change) throws Exception {
-        turn("a", "answer");
-        int previous = dialogue.current();
-        int id = dialogue.create();
-        dialogue.draft("pending text");
-        var ticket = dialogue.begin(room, "pending");
-        change.apply();
-        assertFalse(dialogue.completed(room, ticket, "stale"));
-        assertFresh(id);
-        assertFalse(dialogue.select(previous));
+    private UUID switchLogin() throws Exception {
+        UUID other = room.advisor.addAccount("another");
+        room.advisor.login(other);
+        room.advisor.selectAccount(other);
+        assertTrue(dialogue.sync(room));
+        return other;
+    }
+
+    @Test void aDifferentLoginVoidsPendingTicketsButKeepsAllDraftsReadingPositionsAndChoices() throws Exception {
+        int first = dialogue.current();
+        turn("first", "answer");
+        var model = new Choice("gpt-6-astra", "high");
+        dialogue.choice(model);
+        dialogue.draft("first draft");
+        int second = dialogue.create();
+        assertEquals(-1, dialogue.switchReading(first, 8.5));
+        dialogue.draft("second draft");
+        var pending = dialogue.begin(room, "queued");
+        var before = dialogue.threads();
+        UUID other = switchLogin();
+        assertEquals(before, dialogue.threads());
+        assertEquals(second, dialogue.current());
+        assertFalse(dialogue.needsConsent(room));
+        assertFalse(dialogue.pending(pending));
+        assertFalse(dialogue.completed(room, pending, "stale"));
+        assertEquals("second draft", dialogue.draft());
+        assertTrue(dialogue.select(first));
+        assertEquals(8.5, dialogue.switchReading(second, 13));
+        assertEquals("first draft", dialogue.draft());
+        assertEquals(model, dialogue.choice());
+        assertEquals(List.of(new Turn("first", "answer")), dialogue.turns());
+        assertTrue(dialogue.needsConsent(room));
+
+        room.advisor.logout(other);
+        assertFalse(dialogue.available(room));
+        dialogue.draft("本机预览");
+        assertThrows(IllegalStateException.class, () -> dialogue.begin(room, dialogue.draft()));
+        room.advisor.selectAccount(owner);
+        assertTrue(dialogue.available(room));
+        assertFalse(dialogue.needsConsent(room));
+        assertFalse(dialogue.completed(room, pending, "late after return"));
+        assertEquals("本机预览", dialogue.draft());
+        assertTrue(dialogue.select(second));
+        assertEquals(13, dialogue.switchReading(first, -1));
+        assertEquals("second draft", dialogue.draft());
+    }
+
+    @Test void sameAccountFreshLoginRequiresConsentUntilACompleteReply() throws Exception {
+        turn("first", "answer");
+        var old = dialogue.begin(room, "pending");
+        room.advisor.logout(owner);
+        room.advisor.login(owner);
+        room.advisor.selectAccount(owner);
+        assertFalse(dialogue.completed(room, old, "stale"));
+        assertTrue(dialogue.needsConsent(room));
+        var aborted = dialogue.begin(room, "retry");
+        assertFalse(dialogue.completed(room, aborted, " "));
+        assertTrue(dialogue.needsConsent(room));
+        dialogue.begin(room, "retry");
+        dialogue.cancel();
+        assertTrue(dialogue.needsConsent(room));
+        turn("retry", "complete");
+        assertFalse(dialogue.needsConsent(room));
+        assertEquals(2, dialogue.context().size());
+    }
+
+    @Test void aTurnWithoutHistoryCannotGrantAccessToEarlierTurnsEvenIfTheToggleChangesMidRequest() throws Exception {
+        turn("original", "private to first");
+        switchLogin();
+        assertTrue(dialogue.needsConsent(room));
+        dialogue.toggleHistory();
+        assertFalse(dialogue.needsConsent(room));
+        var standalone = dialogue.begin(room, "only this");
+        dialogue.toggleHistory();
+        assertTrue(dialogue.completed(room, standalone, "complete"));
+        assertTrue(dialogue.needsConsent(room));
+        dialogue.toggleHistory();
+        turn("another", "standalone");
+        dialogue.toggleHistory();
+        assertTrue(dialogue.needsConsent(room));
+        var approved = dialogue.begin(room, "include history");
+        dialogue.toggleHistory();
+        assertTrue(dialogue.completed(room, approved, "complete"));
+        dialogue.toggleHistory();
+        assertFalse(dialogue.needsConsent(room));
+        assertEquals(4, dialogue.context().size());
+    }
+
+    @Test void onlyTheReplayableSuffixCanRequireConsent() throws Exception {
+        turn("original", "private to first");
+        switchLogin();
+        dialogue.toggleHistory();
+        for (int i = 0; i < 7; i++) turn("standalone " + i, "answer");
+        dialogue.toggleHistory();
+        assertTrue(dialogue.needsConsent(room));
+        dialogue.toggleHistory();
+        turn("no original left", "answer");
+        dialogue.toggleHistory();
+        assertFalse(dialogue.needsConsent(room));
+        assertEquals(9, dialogue.turns().size());
+        assertEquals(8, dialogue.context().size());
+        room.advisor.selectAccount(owner);
+        assertTrue(dialogue.needsConsent(room));
+        dialogue.toggleHistory();
+        turn("private", "Bearer synthetic-value");
+        dialogue.toggleHistory();
+        assertTrue(dialogue.context().isEmpty());
+        assertFalse(dialogue.needsConsent(room));
     }
 
     private void assertFresh(int old) {

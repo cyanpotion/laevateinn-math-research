@@ -6,10 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
-import javax.accessibility.AccessibleText;
-import javax.swing.JButton;
-import javax.swing.JOptionPane;
-import java.awt.EventQueue;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -288,44 +284,12 @@ class ZenodoCredentialsTest {
         }
     }
 
-    @Test void inputIsMaskedAndCannotFallBackToAnOrdinaryEditor() throws Exception {
+    @Test void invalidAccountLabelsCannotOpenCredentialSlots() throws Exception {
         try (var vault = new ZenodoCredentials()) {
             for (String invalid : new String[]{"", " sample", "a/b", "a@example.invalid", "sk-invalid"}) {
                 assertThrows(IOException.class, () -> vault.revision(SANDBOX, invalid));
             }
-            EventQueue.invokeAndWait(() -> {
-                var field = ZenodoCredentialDialog.input();
-                assertTrue(field.echoCharIsSet());
-                assertFalse(field.getDragEnabled());
-                assertEquals(0, field.getDocument().getLength());
-                var prompt = ZenodoCredentialDialog.prompt(field, SANDBOX, "local", false);
-                field.setText("mock");
-                assertTrue(field.getAccessibleContext().getAccessibleText()
-                        .getAtIndex(AccessibleText.CHARACTER, 0).equals(String.valueOf(field.getEchoChar())));
-                field.postActionEvent();
-                assertSame(JOptionPane.UNINITIALIZED_VALUE, prompt.getValue());
-                assertFalse(((JButton) prompt.getOptions()[2]).isEnabled());
-                ((JButton) prompt.getOptions()[0]).doClick(0);
-                assertSame(SAVE, prompt.getValue());
-                field.setText("");
-                assertThrows(IOException.class, () -> vault.manage(SANDBOX, "local"));
-            });
             assertEquals(0, vault.revision(SANDBOX, "local"));
         }
-    }
-
-    @Test void destinationAndOperationAreExplicitEvenWhenASecretIsAlreadySet() throws Exception {
-        EventQueue.invokeAndWait(() -> {
-            var actions = new ZenodoCredentialDialog.Choice[]{SAVE, TEST, CLEAR, CANCEL};
-            for (int i = 0; i < actions.length; i++) {
-                var field = ZenodoCredentialDialog.input();
-                var pane = ZenodoCredentialDialog.prompt(field, PRODUCTION, "local", true);
-                String heading = (String) ((Object[]) pane.getMessage())[0];
-                assertTrue(heading.contains("正式站") && heading.contains("local") && !heading.contains("sandbox"));
-                assertEquals(0, field.getDocument().getLength());
-                ((JButton) pane.getOptions()[i]).doClick(0);
-                assertSame(actions[i], pane.getValue());
-            }
-        });
     }
 }

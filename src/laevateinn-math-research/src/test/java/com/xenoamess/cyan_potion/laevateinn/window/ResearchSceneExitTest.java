@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -13,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ResearchSceneExitTest {
     @Test void titleBarCloseClearsTheNativeFlagBeforeParkingWithoutAnExitPrompt() {
         var events = new ArrayList<String>();
-        var actions = new ResearchScene.CloseActions(exit -> fail("Unexpected exit prompt"),
+        var actions = new ResearchScene.CloseActions(() -> false, () -> fail(), exit -> fail("Unexpected exit prompt"),
                 () -> fail("Closing the room must leave the game running"));
 
         actions.windowClose(false, () -> events.add("cancel"), () -> events.add("park"));
@@ -24,7 +25,7 @@ final class ResearchSceneExitTest {
     @Test void automationWindowCloseCancelsTheNativeCloseAndRespectsAnExitWarning() {
         var events = new ArrayList<String>();
         var pending = new ArrayList<Runnable>();
-        var actions = new ResearchScene.CloseActions(exit -> {
+        var actions = new ResearchScene.CloseActions(() -> false, () -> fail(), exit -> {
             events.add("check");
             pending.add(exit);
             return true;
@@ -50,37 +51,28 @@ final class ResearchSceneExitTest {
         }
     }
 
-    @Test void explicitExitChecksTheEditorEvenWhenNoResearchIsRunning() {
+    @Test void explicitExitRestoresAnOpenFormEvenWhenNoResearchIsRunning() {
         var events = new ArrayList<String>();
-        try (var editor = new TextEditor(task -> fail("An idle editor needs no prompt"))) {
-            var actions = new ResearchScene.CloseActions(exit -> {
-                events.add("check");
-                return editor.deferExit(false, exit);
-            }, () -> events.add("exit"));
-
-            actions.requestExit();
-            assertEquals(List.of("check", "exit"), events);
-        }
+        var open = new AtomicBoolean(true);
+        var actions = new ResearchScene.CloseActions(open::get, () -> events.add("restore"),
+                exit -> false, () -> events.add("exit"));
+        actions.requestExit();
+        assertEquals(List.of("restore"), events);
+        open.set(false);
+        actions.requestExit();
+        assertEquals(List.of("restore", "exit"), events);
     }
 
-    @Test void explicitExitLeavesAnOpenEditorAloneAndWaitsForBusyExitConfirmation() {
+    @Test void aPreviewOpenedDuringTheExitWarningSurvivesAConfirmation() {
         var events = new ArrayList<String>();
         var pending = new ArrayList<Runnable>();
-        var actions = new ResearchScene.CloseActions(exit -> {
-            // The first request returns to an existing form. Only the next request can open a warning.
-            if (events.isEmpty()) events.add("reveal");
-            else pending.add(exit);
-            return true;
-        }, () -> events.add("exit"));
-
+        var open = new AtomicBoolean();
+        var actions = new ResearchScene.CloseActions(open::get, () -> events.add("restore"),
+                pending::add, () -> events.add("exit"));
         actions.requestExit();
-        assertEquals(List.of("reveal"), events);
-        assertTrue(pending.isEmpty());
-
-        actions.requestExit();
-        assertEquals(List.of("reveal"), events);
         assertEquals(1, pending.size());
+        open.set(true);
         pending.getFirst().run();
-        assertEquals(List.of("reveal", "exit"), events);
+        assertEquals(List.of("restore"), events);
     }
 }

@@ -12,6 +12,7 @@ final class StudioApprovalPanel {
 
     private final String heading, title, payload;
     private final boolean rebind;
+    private final boolean continueChat;
     private List<String> notes, rows;
     private int page, pages = 1;
 
@@ -20,6 +21,7 @@ final class StudioApprovalPanel {
         this.title = title;
         this.payload = payload;
         this.rebind = rebind;
+        continueChat = rebind && heading.equals("换号后续聊");
     }
 
     void turn(int delta) {
@@ -81,10 +83,10 @@ final class StudioApprovalPanel {
         // Keep the first approval clear of the desk and queue launch buttons. A repeated
         // click on either approval lands on the other panel's notice, never on an action.
         c.button("approval_cancel", "取消", LEFT, 659, 138, 50, false, true);
-        c.button("approval_confirm", rebind ? "确认换号并授权" : "确认授权",
+        c.button("approval_confirm", continueChat ? "确认续聊" : rebind ? "确认换号并授权" : "确认授权",
                 rebind ? 644 : 236, 659, 200, 50, true, true);
         int notice = rebind ? 242 : 468;
-        c.text(rebind ? "取消将保留原账号关联。" : "请核对账号和全部材料。", notice, 677, 17, MUTED);
+        c.text(continueChat ? "取消后保留草稿和历史，不发送消息。" : rebind ? "取消将保留原账号关联。" : "请核对账号和全部材料。", notice, 677, 17, MUTED);
         c.text("授权后可能消耗 ChatGPT 方案用量。", notice, 703, 18, rebind ? ALERT : GOLD);
     }
 }

@@ -90,10 +90,10 @@ final class StudioSettingsPage {
     private static void preference(StudioCanvas c, int column, String id, String label, String value,
                                    boolean gold, boolean ready) {
         var metrics = c.metrics(17);
-        String name = fit(metrics, value, HALF - 18 - metrics.stringWidth(label + "      ›"), false);
-        String caption = label + "   " + name + "   ›";
+        String name = fit(metrics, value, HALF - 18 - metrics.stringWidth(label + "      ▾"), false);
+        String caption = label + "   " + name + "   ▾";
         int x = LEFT + column * (WIDTH + GAP);
-        if (ready) c.button(id, caption, x, 564, HALF, HEIGHT, gold, false);
+        if (ready) c.button(id, caption, x, 564, HALF, HEIGHT, gold, true);
         else c.disabledButton(caption, x, 564, HALF, HEIGHT);
     }
 

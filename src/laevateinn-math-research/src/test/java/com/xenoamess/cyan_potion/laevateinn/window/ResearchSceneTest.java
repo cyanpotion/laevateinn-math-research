@@ -258,7 +258,44 @@ final class ResearchSceneTest {
         assertTrue(edits.isEmpty());
     }
 
-    @Test void wheelRetainsFractionalMotionOnlyInChatAndRoomShortcutsResumeAfterwards() {
+    @Test void embeddedFormReceivesLineJumpScrollingAndConfirmation(@TempDir Path home) throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.nativeEditor();
+            click(room, "more");
+            click(room, "guide");
+            assertFalse(room.state().path("shortcuts").isEmpty());
+            click(room, "keymap");
+            assertTrue(room.formOpen());
+            var pending = new ArrayList<Runnable>();
+            var input = new ResearchScene.LocalInput(room::textOpen, room::textScope, name -> fail(name),
+                    pending::add, room::chatKey, room::chatText, room::chatWheel);
+            input.key(GLFW_KEY_G, GLFW_PRESS, 0);
+            input.key(GLFW_KEY_G, GLFW_PRESS, GLFW_MOD_ALT | GLFW_MOD_CONTROL);
+            input.key(GLFW_KEY_G, GLFW_PRESS, GLFW_MOD_CONTROL);
+            input.key(GLFW_KEY_G, GLFW_REPEAT, GLFW_MOD_CONTROL);
+            input.wheel(-0.5);
+            assertEquals(2, pending.size());
+            pending.forEach(Runnable::run);
+            assertTrue(room.state().path("controls").valueStream()
+                    .anyMatch(control -> "form_line".equals(control.path("id").asText())));
+            pending.clear();
+            input.text(new TextEvent(0, "2"));
+            input.key(GLFW_KEY_KP_ENTER, GLFW_PRESS, 0);
+            // A line jump changes the focused field. Keys queued for that field cannot edit the document.
+            input.key(GLFW_KEY_ENTER, GLFW_PRESS, GLFW_MOD_CONTROL);
+            pending.forEach(Runnable::run);
+            assertTrue(room.formOpen());
+            pending.clear();
+            input.key(GLFW_KEY_A, GLFW_PRESS, GLFW_MOD_CONTROL);
+            input.text(new TextEvent(0, "清空全部"));
+            input.key(GLFW_KEY_ENTER, GLFW_PRESS, GLFW_MOD_CONTROL);
+            pending.forEach(Runnable::run);
+            assertFalse(room.formOpen());
+            assertTrue(room.state().path("shortcuts").isEmpty());
+        }
+    }
+
+    @Test void wheelRetainsFractionalMotionDuringTextInputAndRoomShortcutsResumeAfterwards() {
         var open = new AtomicBoolean(true);
         var room = new ArrayList<String>();
         var wheel = new ArrayList<Double>();
@@ -268,6 +305,9 @@ final class ResearchSceneTest {
         assertTrue(room.isEmpty());
         open.set(false);
         local.wheel(-0.25);
+        local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+        local.key(GLFW_KEY_KP_ENTER, GLFW_PRESS, 0);
+        local.key(GLFW_KEY_KP_ENTER, GLFW_REPEAT, 0);
         local.text(new TextEvent(1, "不应输入"));
         local.key(GLFW_KEY_SPACE, GLFW_PRESS, 0);
         local.key(GLFW_KEY_SPACE, GLFW_REPEAT, 0);
@@ -275,10 +315,10 @@ final class ResearchSceneTest {
         local.key(GLFW_KEY_F1, GLFW_PRESS, 0);
         local.key(GLFW_KEY_2, GLFW_PRESS, GLFW_MOD_ALT);
         assertEquals(List.of(0.25, -3.0), wheel);
-        assertEquals(List.of("DOWN", "SPACE", "CTRL+V", "F1", "ALT+2"), room);
+        assertEquals(List.of("DOWN", "ENTER", "ENTER", "SPACE", "CTRL+V", "F1", "ALT+2"), room);
     }
 
-    @Test void localInputRequiresTheCurrentRoomToBeVisibleAndNoOpenEditor() {
+    @Test void localInputRequiresTheCurrentRoomToBeVisibleAndNoPendingExitWarning() {
         assertTrue(ResearchScene.acceptsInput(false, true, 0, 0));
         assertFalse(ResearchScene.acceptsInput(true, true, 4, 4));
         assertFalse(ResearchScene.acceptsInput(false, false, 4, 4));
@@ -287,7 +327,7 @@ final class ResearchSceneTest {
         assertTrue(ResearchScene.acceptsInput(false, true, 5, 5));
     }
 
-    @Test void anotherWindowOrAPendingTextDialogInterruptsActiveRoomEffects() {
+    @Test void anotherWindowOrAPendingExitWarningInterruptsActiveRoomEffects() {
         assertTrue(ResearchScene.roomFocused(false, GLFW_TRUE));
         assertFalse(ResearchScene.roomFocused(false, GLFW_FALSE));
         assertFalse(ResearchScene.roomFocused(true, GLFW_TRUE));

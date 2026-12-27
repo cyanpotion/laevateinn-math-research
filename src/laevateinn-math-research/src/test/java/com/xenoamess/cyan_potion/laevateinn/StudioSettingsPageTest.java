@@ -132,7 +132,7 @@ final class StudioSettingsPageTest {
         for (var button : c.controls) {
             String id = button.id();
             assertTrue(controls.add(id), id);
-            assertEquals(!NAVIGATION.contains(id) && !id.equals("model") && !id.equals("effort"), button.nativeOnly(), id);
+            assertEquals(!NAVIGATION.contains(id), button.nativeOnly(), id);
             var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(PANEL.contains(rect), id);
             assertFalse(areas.stream().anyMatch(rect::intersects), id);

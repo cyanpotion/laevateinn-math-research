@@ -8,12 +8,16 @@ import java.awt.Graphics2D;
 import java.awt.Polygon;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.RoundRectangle2D;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 
 /** The notebook sits clear of the portrait. Message scrolling never moves the composer. */
 final class StudioChatPage {
     private static final Color INK = new Color(0x153f38), LIGHT = new Color(0xfff9e9),
             MUTE = new Color(0x546c61), GOLD = new Color(0xe4c183), RULE = new Color(0xd8c299),
             WARM = new Color(0x94602a), MINT = new Color(0xdce9df);
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
+            .withZone(ZoneId.systemDefault());
     private final StudioCanvas c;
     private final Graphics2D g;
     private final StudioChat chat;
@@ -36,7 +40,7 @@ final class StudioChatPage {
                     chat.busy(), hover);
             page.composer(s);
         }
-        if (s.advisor.signedIn()) {
+        if (s.advisor.signedIn() || chat.dialogue.hasPrivateContent()) {
             c.controls.replaceAll(button -> new StudioCanvas.Control(button.id(), button.x(), button.y(),
                     button.w(), button.h(), true));
         }
@@ -129,7 +133,8 @@ final class StudioChatPage {
 
     private void history() {
         c.title("历史对话", 80, 194, 29, INK);
-        c.text("仅本次运行保留   ·   最多 8 段", 258, 192, 18, MUTE);
+        c.text("仅本次运行保留   ·   最多 8 段", 243, 192, 17, MUTE);
+        c.text("本机时间", 730, 192, 17, WARM);
         var rows = chat.dialogue.threads();
         int focus = chat.historyKeys.focused(chat.dialogue);
         int i = 0;
@@ -147,13 +152,17 @@ final class StudioChatPage {
                 g.drawRoundRect(74, y + 1, 736, 52, 18, 18);
                 g.setStroke(stroke);
             }
-            c.text("0" + (++i), 94, y + 34, 18, WARM);
-            c.lines(item.title(), 143, y + 35, 552, 20, 1, INK);
-            if (selected) c.text("当前", 734, y + 34, 18, MUTE);
+            g.setColor(selected ? INK : new Color(0xF3E8CE));
+            g.fillOval(88, y + 10, 34, 34);
+            c.text("0" + (++i), 96, y + 33, 16, selected ? LIGHT : WARM);
+            StudioPool.excerpt(g, item.title(), 141, y + 23, 570, 19, 1, INK, true);
+            c.text("开始   " + CLOCK.format(item.startedAt()), 141, y + 45, 15, MUTE);
+            c.text("最近   " + CLOCK.format(item.updatedAt()), 385, y + 45, 15, MUTE);
+            if (selected) c.text("当前", 742, y + 33, 17, INK);
         }
         c.lines(chat.confirm ? "再点一次确认删除，包括这段对话的草稿。" :
                 rows.size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
-                "更换登录、模型、推理强度、论文或版本会清空对话。", 80, 757, 525, 19, 1, MUTE);
+                "选择一段对话，接着上次的内容聊。", 80, 757, 525, 19, 1, MUTE);
         chip("chat_delete", chat.confirm ? "确认删除" : "删除当前对话", 613, 727, 193, 46, false, true);
         c.text("↑ ↓ 选择    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
         c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 842, 18, WARM);
@@ -161,7 +170,7 @@ final class StudioChatPage {
 
     private void composer(ResearchSession s) {
         int count = chat.dialogue.context().size();
-        String label = chat.dialogue.includeHistory() && count > 0 ? "带上最近 " + count + " 轮" : "仅发本条";
+        String label = chat.dialogue.includeHistory() && count > 0 ? "带上前文 · " + count + " 轮" : "仅发本条";
         if (count > 0 && !chat.busy()) chip("chat_context", label, 63, 647, 165, 36, false, true);
         else c.text(chat.busy() ? "可先写下一问" : label, 77, 672, 18, MUTE);
         boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isEmpty();
@@ -192,9 +201,32 @@ final class StudioChatPage {
             g.fillRoundRect(704, 735, 104, 46, 28, 28);
             c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
         }
-        String model = block.isEmpty() ? s.advisor.model() + "   ·   " + s.advisor.effort() : block;
-        if (!chat.busy()) c.area("chat_settings", 69, 824, 319, 39, true);
-        c.lines(model, 75, 850, 305, 17, 1, hover.equals("chat_settings") ? WARM : MUTE);
-        c.text("Enter 发送    Shift + Enter 换行    Esc 收起", 438, 850, 17, MUTE);
+        if (!chat.busy()) {
+            if (block.isEmpty()) chip("chat_login", "切换账号", 302, 56, 132, 44, true, true);
+            else chip("chat_settings", "研究设置", 302, 56, 132, 44, true, true);
+        }
+        if (block.isEmpty() || chat.busy()) {
+            choice("chat_model", "模型", chat.modelLabel(s), 62, 279);
+            choice("chat_effort", "推理", chat.effortLabel(s), 352, 191);
+        } else c.lines(block, 75, 850, 464, 17, 1, WARM);
+        String hint = chat.busy() ? "所选模型和推理强度用于下一条消息" : "Enter 发送   Shift+Enter 换行   Esc 收起";
+        int size = 15;
+        while (size > 12 && c.width(hint, size) > 268) size--;
+        c.text(hint, 823 - c.width(hint, size), 849, size, MUTE);
+    }
+
+    private void choice(String id, String label, String value, int x, int width) {
+        c.area(id, x, 823, width, 40, true);
+        boolean hot = hover.equals(id);
+        g.setColor(hot ? MINT : LIGHT);
+        g.fillRoundRect(x, 823, width, 40, 18, 18);
+        g.setColor(hot ? INK : RULE);
+        g.drawRoundRect(x, 823, width, 40, 18, 18);
+        g.drawLine(x + 55, 833, x + 55, 853);
+        c.text(label, x + 12, 849, 16, WARM);
+        StudioPool.excerpt(g, value, x + 66, 849, width - 96, 17, 1, INK, true);
+        int arrow = x + width - 18;
+        g.setColor(INK);
+        g.fillPolygon(new int[]{arrow - 5, arrow, arrow + 5}, new int[]{841, 847, 841}, 3);
     }
 }

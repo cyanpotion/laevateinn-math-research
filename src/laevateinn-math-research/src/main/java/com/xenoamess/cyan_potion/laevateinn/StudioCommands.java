@@ -41,7 +41,7 @@ final class StudioCommands {
                     + "Only in ROOM when signed out without plan authorization, press chat for an offline preview. "
                     + "In state.screen=CHAT, chat_input focuses the editor, chat_new starts an empty session, "
                     + "chat_history opens history and chat_close returns. Check state.chatSessions, state.chatTurns, "
-                    + "state.chatContext and state.chatHistory. No message text is exposed. Login, sending, copying "
+                    + "state.chatContext and state.chatHistory. No message text is exposed. Model and effort pickers, private chat history, editable forms, login, sending, copying "
                     + "and deletion require desktop input. "
                     + "In STORY, state.story reports unlocked reading progress. In READER use reader_hit_next, "
                     + "reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked "

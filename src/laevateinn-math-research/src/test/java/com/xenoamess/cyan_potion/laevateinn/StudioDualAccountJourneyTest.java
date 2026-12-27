@@ -140,7 +140,7 @@ class StudioDualAccountJourneyTest {
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false}) @Timeout(120)
-    void priorityChangesNeverCarryChatOrReplayALimitedTurn(boolean backupEnabled, @TempDir Path home) throws Exception {
+    void priorityChangesKeepDraftsButNeverSilentlyReplayOtherAccountsOrALimitedTurn(boolean backupEnabled, @TempDir Path home) throws Exception {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", this::reply);
         server.createContext("/v1/responses", this::reply);
@@ -150,7 +150,6 @@ class StudioDualAccountJourneyTest {
              var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, true, advisor)) {
             room.nativeAccountInput(new GameWindow(manager));
-            room.editor = (title, initial, submit) -> fail("Account controls must stay in the game");
             click(room, "settings");
             click(room, "accounts");
             UUID a = register(room, "个人", 0);
@@ -170,6 +169,7 @@ class StudioDualAccountJourneyTest {
             assertEquals(a, advisor.selectedAccount().orElseThrow());
             click(room, "chat");
             click(room, "chat_new");
+            int personal = room.chat.dialogue.current();
             firstMessage(room, "A only", first, 1);
             room.chatText("A draft");
             click(room, "chat_close");
@@ -192,7 +192,13 @@ class StudioDualAccountJourneyTest {
                 assertEquals(b, advisor.selectedAccount().orElseThrow());
                 assertTrue(approval.valid());
                 click(room, "chat");
-                assertEquals(1, room.state().path("chatSessions").intValue());
+                assertEquals(2, room.state().path("chatSessions").intValue());
+                assertEquals(personal, room.chat.dialogue.current());
+                assertEquals("A draft", room.chat.input.text());
+                assertEquals(List.of(new Turn("A only", "answer-1")), room.chat.dialogue.context());
+                assertTrue(room.chat.dialogue.needsConsent(room));
+                click(room, "chat_new");
+                int lab = room.chat.dialogue.current();
                 firstMessage(room, "B only", second, 2);
                 for (var privateText : List.of("A only", "answer-1", "A draft")) {
                     assertFalse(turns.getLast().body().toString().contains(privateText));
@@ -221,7 +227,8 @@ class StudioDualAccountJourneyTest {
                 }
                 ready(room, a);
                 if (!backupEnabled) click(room, "chat");
-                assertTrue(room.chat.input.text().isEmpty());
+                assertEquals(lab, room.chat.dialogue.current());
+                assertEquals("B follow-up", room.chat.input.text());
                 assertTrue(room.chat.question.isEmpty());
                 assertTrue(room.chat.partial.isEmpty());
                 room.chatKey(GLFW_KEY_ENTER, 0);
@@ -229,8 +236,21 @@ class StudioDualAccountJourneyTest {
                 assertFalse(advisor.usageLimited());
                 assertTrue(advisor.profiles().getFirst().usageLimited());
                 assertEquals(3, turns.size());
-                assertEquals(1, room.state().path("chatSessions").intValue());
-                firstMessage(room, "A again", first, 4);
+                assertTrue(room.approval.showing());
+                click(room, "approval_cancel");
+                assertEquals("B follow-up", room.chat.input.text());
+                assertEquals(3, room.state().path("chatSessions").intValue());
+                click(room, "chat_history");
+                click(room, "chat_pick_" + personal);
+                assertEquals("A draft", room.chat.input.text());
+                assertFalse(room.chat.dialogue.needsConsent(room));
+                room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+                room.chatText("A again");
+                click(room, "chat_send");
+                assertEquals(4, turns.size());
+                assertEquals(first, turns.getLast().authorization());
+                assertEquals(List.of("A only", "answer-1", "A again"), turns.getLast().body().path("input")
+                        .valueStream().map(row -> row.path("content").textValue()).toList());
                 var sent = turns.getLast().body().toString();
                 for (var privateText : List.of("B only", "answer-2", "B follow-up")) {
                     assertFalse(sent.contains(privateText));
@@ -259,6 +279,22 @@ class StudioDualAccountJourneyTest {
                     assertTrue(renewed.valid());
                 }
                 assertEquals(4, turns.size());
+                click(room, "chat");
+                click(room, "chat_history");
+                click(room, "chat_pick_" + lab);
+                assertEquals("B follow-up", room.chat.input.text());
+                assertTrue(room.chat.dialogue.needsConsent(room));
+                room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+                room.chatText("B after recovery");
+                click(room, "chat_send");
+                assertTrue(room.approval.showing());
+                assertEquals(4, turns.size());
+                click(room, "approval_confirm");
+                assertEquals(5, turns.size());
+                assertEquals(second, turns.getLast().authorization());
+                assertEquals(List.of("B only", "answer-2", "B after recovery"), turns.getLast().body().path("input")
+                        .valueStream().map(row -> row.path("content").textValue()).toList());
+                assertFalse(room.chat.dialogue.needsConsent(room));
             }
         } finally {
             releaseCatalog.complete(null);

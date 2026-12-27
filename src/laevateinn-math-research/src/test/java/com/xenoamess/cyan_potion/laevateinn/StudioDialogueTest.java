@@ -192,7 +192,30 @@ final class StudioDialogueTest {
         assertTrue(calls.isEmpty());
     }
 
-    @Test void sensitiveInputsAreNeverSentAndChangingTheGrantDiscardsPrivateDrafts() throws Exception {
+    @Test void anEmptyActiveThreadCannotExposePreviousTitlesAfterLogout() throws Exception {
+        click("chat");
+        int first = room.chat.dialogue.current();
+        type("Private first question");
+        click("chat_send");
+        awaitReply();
+        room.nativeCapture(() -> fail("The history picker must stay private after logout"));
+        var mask = room.screenshot();
+        click("chat_new");
+        room.advisor.logout(owner);
+        room.tick();
+        assertFalse(room.advisor.signedIn());
+        assertTrue(room.chat.input.text().isEmpty());
+        assertTrue(room.chat.dialogue.turns().isEmpty());
+        click("chat_history");
+        assertFalse(room.state().toString().contains("Private first question"));
+        assertArrayEquals(mask, room.screenshot());
+        click("chat_pick_" + first);
+        assertEquals("Private first question", room.chat.dialogue.turns().getFirst().question());
+        assertArrayEquals(mask, room.screenshot());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void sensitiveDraftsRemainLocalEvenAfterReplacingTheLogin() throws Exception {
         click("chat");
         for (String secret : List.of("Bearer synthetic-value", "access_token=sample", "ｔｏｋｅｎ＝example",
                 "F:\\Private\\draft.tex", "same@example.test", "<<<DRAFT>>>",
@@ -209,9 +232,12 @@ final class StudioDialogueTest {
         room.advisor.login(owner);
         room.advisor.selectAccount(owner);
         room.tick();
-        assertNotEquals(original, room.chatInputScope());
-        room.chatKey(GLFW_KEY_Z, GLFW_MOD_CONTROL);
-        assertTrue(room.chat.input.text().isEmpty());
+        assertEquals(original, room.chatInputScope());
+        assertEquals("\\author{Private}", room.chat.input.text());
+        assertEquals(room.chat.input.text(), room.chat.dialogue.draft());
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertFalse(room.chat.busy());
+        assertFalse(room.state().toString().contains("Private"));
         assertTrue(calls.isEmpty());
     }
 }

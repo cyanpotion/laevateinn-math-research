@@ -33,6 +33,8 @@ final class StudioCanvas {
     private static final Color INK = new Color(0x143e37), GOLD = new Color(0xffdd95),
             PAPER = new Color(0xfff7e2), HONEY = new Color(0x794a15);
     Graphics2D g;
+    boolean hovered(String id) { return id.equals(hover); }
+
     private String hover = "";
     private final Font serif = family("SimSun", "Noto Serif CJK SC", "Serif");
     private final Font sans = family("Microsoft YaHei", "Noto Sans CJK SC", "Dialog");
@@ -176,7 +178,11 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
-            if (s.approval.showing()) {
+            if (s.zenodoCredentials.showing()) {
+                s.zenodoCredentials.paint(this);
+            } else if (s.form.showing()) {
+                s.form.paint(this);
+            } else if (s.approval.showing()) {
                 s.approval.paint(this);
             } else if (s.handoff.showing()) {
                 s.handoff.paint(this);
@@ -200,7 +206,8 @@ final class StudioCanvas {
                 dialogue(s);
                 if (s.screen == ResearchSession.Screen.ACCOUNTS) s.accounts.paintDrag(this);
             }
-            if (s.reveal != null) s.reveal.paint(this, System.nanoTime());
+            if (s.reveal != null && !s.formOpen()) s.reveal.paint(this, System.nanoTime());
+            if (s.picker.showing()) s.picker.paint(this);
         } finally {
             g.dispose();
         }

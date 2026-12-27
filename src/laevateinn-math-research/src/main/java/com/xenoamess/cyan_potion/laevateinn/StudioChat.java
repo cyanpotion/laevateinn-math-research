@@ -1,11 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 
 import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.StringSelection;
 import java.util.List;
+import java.io.IOException;
 
 import static org.lwjgl.glfw.GLFW.*;
 
@@ -47,10 +49,39 @@ final class StudioChat {
 
     boolean sync(ResearchSession s) {
         if (thread == 0 && !s.chatOpen()) return false;
-        dialogue.sync(s);
-        if (thread == dialogue.current()) return false;
-        reset();
-        return true;
+        boolean loginChanged = dialogue.sync(s);
+        if (thread != dialogue.current()) {
+            reset();
+            bindChoice(s);
+            return true;
+        }
+        if (ticket != null && !dialogue.pending(ticket)) {
+            failed("原请求已中断，草稿和历史已保留。");
+            loginChanged = true;
+        }
+        if (loginChanged) {
+            partial.setLength(0);
+            question = "";
+        }
+        if (s.chatOpen() && !history) bindChoice(s);
+        return loginChanged;
+    }
+
+    private void bindChoice(ResearchSession s) {
+        if (dialogue.choice() != null || s.advisor.listModels().isEmpty()) return;
+        try {
+            dialogue.choice(s.advisor.resolveChoice(null));
+        } catch (Advisor.Notice unavailable) {
+            // Leave the picker available even when the account default is unsupported.
+        }
+    }
+
+    String modelLabel(ResearchSession s) {
+        return dialogue.choice() == null ? s.advisor.model() : dialogue.choice().slug();
+    }
+
+    String effortLabel(ResearchSession s) {
+        return dialogue.choice() == null ? s.advisor.effort() : dialogue.choice().effort();
     }
 
     private void reset() {
@@ -245,7 +276,7 @@ final class StudioChat {
         if (preferred == 0) return s.advisor.usageLimited() ? "用量受限，已暂停" : "请登录并启用已授权的账号";
         var first = rows.get(preferred - 1);
         return first.selected() && s.advisor.selectedAccount().filter(first.id()::equals).isPresent()
-                ? "" : "等待首选账号，换号将清空对话和草稿";
+                ? "" : "正在切换首选账号，对话和草稿已保留";
     }
 
     private void send(ResearchSession s) {
@@ -268,8 +299,47 @@ final class StudioChat {
         }
         try {
             String text = input.text();
+            var model = s.advisor.resolveChoice(dialogue.choice());
+            dialogue.choice(model);
+            if (dialogue.needsConsent(s)) {
+                var account = StudioConsent.previewAccount(s.advisor.profiles());
+                var history = dialogue.context();
+                int original = thread;
+                var preview = new StringBuilder("本次将把以下 ").append(history.size()).append(" 轮聊天和新消息发给新账号。")
+                        .append("\n如只想发新消息，请取消并关闭「带上前文」。\n");
+                for (var turn : history) {
+                    preview.append("\n你\n").append(turn.question()).append("\n莱雯婷\n").append(turn.answer()).append('\n');
+                }
+                preview.append("\n本条消息\n").append(text);
+                s.approval.review("换号后续聊", "账号「" + account.alias() + "」  ·  " + model.slug() + "  ·  "
+                        + model.effort() + "  ·  可能消耗 ChatGPT 方案用量", preview.toString(), true, ignored -> {
+                    try {
+                        if (!s.chatOpen() || original != dialogue.current() || !text.equals(input.text())
+                                || !dialogue.includeHistory() || !history.equals(dialogue.context())
+                                || !StudioAccountActions.sameProfile(account, StudioConsent.previewAccount(s.advisor.profiles()))
+                                || !model.equals(s.advisor.resolveChoice(dialogue.choice())) || s.accounts.saving()
+                                || !StudioAccounts.approvalBlock(s.advisor, false).isEmpty()) {
+                            hint = "账号、模型或聊天内容已变，请重新核对。";
+                            return;
+                        }
+                        submit(s, text, model);
+                    } catch (IOException | IllegalStateException invalid) {
+                        hint = "账号或任务已改变，请核对后再发送。";
+                    }
+                });
+                return;
+            }
+            submit(s, text, model);
+        } catch (IOException unavailable) {
+            hint = "请核对当前账号，在本段对话中重新选择可用的模型和推理强度。";
+        }
+    }
+
+    private void submit(ResearchSession s, String text, Advisor.Choice model) {
+        if (busy() || !s.progress.isEmpty()) return;
+        try {
             ticket = dialogue.begin(s, text);
-            s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text);
+            s.sendChat(ticket, dialogue.includeHistory() ? dialogue.context() : List.of(), text, model);
             question = text;
             partial.setLength(0);
             stopped = false;

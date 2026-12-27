@@ -38,6 +38,22 @@ final class StudioChatDesktopTest {
         assertTrue(room.advisor.profiles().isEmpty());
     }
 
+    @Test void aDraftInAnotherConversationKeepsSignedOutChatLocal() throws IOException {
+        room.chatText("留在上一段对话里的草稿");
+        room.chat.press(room, "chat_new");
+        assertTrue(room.chat.input.text().isEmpty());
+        assertFalse(room.advisor.signedIn());
+
+        var canvas = new StudioCanvas();
+        canvas.paint(room);
+        assertNotNull(canvas.find("chat_history"));
+        assertTrue(canvas.controls.stream().allMatch(StudioCanvas.Control::nativeOnly));
+        room.chat.press(room, "chat_history");
+        canvas.paint(room);
+        assertNotNull(canvas.find("chat_delete"));
+        assertTrue(canvas.controls.stream().allMatch(StudioCanvas.Control::nativeOnly));
+    }
+
     @Test void releaseEndsDraftDragAndAStaleReleaseCannotMoveAnotherDraft() {
         room.chatText("旧题𠀀");
         click(80, 725);
@@ -103,7 +119,7 @@ final class StudioChatDesktopTest {
         assertFalse(room.chat.transcript.hasSelection());
     }
 
-    @Test void copyUsesTheVisibleSelectionAndRechecksScopeBeforeCopying() throws Exception {
+    @Test void anEditionChangeKeepsTheSelectionButANewConversationReleasesIt() throws Exception {
         var clipboard = new Clipboard("isolated");
         var chat = new StudioChat(clipboard);
         chat.open(room);
@@ -126,6 +142,14 @@ final class StudioChatDesktopTest {
 
         clipboard.setContents(new StringSelection("未改动"), null);
         room.edition++;
+        chat.key(room, GLFW_KEY_C, GLFW_MOD_CONTROL);
+        assertTrue(chat.transcript.hasSelection());
+        assertEquals("第一行", clipboard.getData(DataFlavor.stringFlavor));
+        assertEquals("草稿", chat.input.text());
+
+        // Opening a different conversation must still release the old selection.
+        chat.press(room, "chat_new");
+        clipboard.setContents(new StringSelection("未改动"), null);
         chat.key(room, GLFW_KEY_C, GLFW_MOD_CONTROL);
         assertFalse(chat.transcript.hasSelection());
         assertEquals("未改动", clipboard.getData(DataFlavor.stringFlavor));

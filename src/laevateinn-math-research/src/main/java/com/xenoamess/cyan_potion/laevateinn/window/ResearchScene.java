@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.base.render.Texture;
 import com.xenoamess.cyan_potion.base.visual.Picture;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
 import com.xenoamess.cyan_potion.mcp.AutomationBridge;
+import java.awt.EventQueue;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.io.IOException;
@@ -24,6 +25,8 @@ import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.IntSupplier;
 import java.util.function.Predicate;
+import javax.swing.JDialog;
+import javax.swing.JOptionPane;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.glfw.GLFWWindowCloseCallbackI;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -34,7 +37,7 @@ import static org.lwjgl.opengl.GL11.*;
 public final class ResearchScene extends AbstractControllableGameWindowComponent {
     private static final int WIDTH = 1440, HEIGHT = 900;
     private final ConcurrentLinkedQueue<Runnable> inputs = new ConcurrentLinkedQueue<>();
-    private final TextEditor editor = new TextEditor(inputs::add);
+    private final ExitWarning warning = new ExitWarning(inputs::add);
     private final ResearchSession session;
     private final DesktopReopen reopen;
     private final AutomationBridge bridge;
@@ -61,9 +64,11 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         reopen = game.reopen;
         var callbacks = game.getCallbackManager();
         previousClose = callbacks.getWindowCloseCallback();
-        var close = new CloseActions(exit -> editor.deferExit(session.researchInProgress(), exit),
+        var close = new CloseActions(session::formOpen, this::showForm,
+                exit -> warning.deferExit(session.researchInProgress(), exit),
                 () -> previousClose.invoke(window.getWindow()));
-        tray = new RoomTray(window, inputs::add, editor::editing, editor::reveal, close::requestExit);
+        // Only a separate native dialog owns focus. Embedded forms are restored with the room itself.
+        tray = new RoomTray(window, inputs::add, warning::showing, warning::reveal, close::requestExit);
         guardedClose = handle -> close.windowClose(game.sessionFile != null,
                 () -> glfwSetWindowShouldClose(handle, false), () -> inputs.add(tray::park));
         texture = getResourceManager().fetchResource(Texture.class, Texture.STRING_PURE_COLOR,
@@ -91,7 +96,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             return null;
         });
         local.attach(this);
-        session.nativeEditor(editor);
+        session.nativeEditor();
         session.nativeExit(close::requestExit);
         session.nativeCapture(() -> {
             if (!window.isFramebufferDrawable()) throw new IllegalStateException("Window framebuffer unavailable");
@@ -101,9 +106,20 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         callbacks.setWindowCloseCallback(guardedClose);
     }
 
-    record CloseActions(Predicate<Runnable> deferExit, Runnable exit) {
+    private void showForm() {
+        tray.showRoom(() -> glfwRestoreWindow(getGameWindow().getWindow()));
+    }
+
+    record CloseActions(BooleanSupplier formOpen, Runnable revealForm, Predicate<Runnable> deferExit, Runnable exit) {
         void requestExit() {
-            if (!deferExit.test(exit)) exit.run();
+            if (formOpen.getAsBoolean()) revealForm.run();
+            else if (!deferExit.test(this::confirmed)) exit.run();
+        }
+
+        private void confirmed() {
+            // A pending preflight can open a new preview while the exit warning is visible.
+            if (formOpen.getAsBoolean()) revealForm.run();
+            else exit.run();
         }
 
         void windowClose(boolean automation, Runnable cancelClose, Runnable park) {
@@ -111,6 +127,77 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             cancelClose.run();
             if (automation) requestExit();
             else park.run();
+        }
+    }
+
+    /** The native warning is also available when the room is hidden in the tray. */
+    static final class ExitWarning implements AutoCloseable {
+        private static final String CONTINUE = "继续运行";
+        private static final String EXIT = "退出游戏";
+        private final Consumer<Runnable> gameQueue;
+        private boolean showing;
+        private boolean closed;
+        private JDialog dialog; // Swing thread only
+
+        ExitWarning(Consumer<Runnable> gameQueue) { this.gameQueue = gameQueue; }
+
+        boolean showing() { return showing; }
+
+        boolean deferExit(boolean busy, Runnable exit) {
+            if (closed) return true;
+            if (showing) {
+                reveal();
+                return true;
+            }
+            if (!busy) return false;
+            showing = true;
+            EventQueue.invokeLater(() -> {
+                boolean accepted = confirm();
+                gameQueue.accept(() -> {
+                    showing = false;
+                    if (!closed && accepted) exit.run();
+                });
+            });
+            return true;
+        }
+
+        static JOptionPane prompt() {
+            String message = "仍有任务正在运行。最小化窗口可让研究继续。\n"
+                    + "退出会中断本机任务，尚未收到的回复可能丢失。\n"
+                    + "已发出的请求可能仍在处理。重启后请先核对进度。";
+            return new JOptionPane(message, JOptionPane.WARNING_MESSAGE, JOptionPane.DEFAULT_OPTION,
+                    null, new Object[]{CONTINUE, EXIT}, CONTINUE);
+        }
+
+        private boolean confirm() {
+            try {
+                var pane = prompt();
+                dialog = pane.createDialog(null, "确认退出研究室");
+                dialog.setVisible(true);
+                return EXIT.equals(pane.getValue());
+            } catch (RuntimeException failure) {
+                System.err.println("无法打开退出确认，研究室将继续运行。");
+                return false;
+            } finally {
+                if (dialog != null) dialog.dispose();
+                dialog = null;
+            }
+        }
+
+        void reveal() {
+            EventQueue.invokeLater(() -> {
+                if (dialog != null && dialog.isShowing()) {
+                    dialog.toFront();
+                    dialog.requestFocus();
+                }
+            });
+        }
+
+        @Override public void close() {
+            closed = true;
+            if (showing) EventQueue.invokeLater(() -> {
+                if (dialog != null) dialog.dispose();
+            });
         }
     }
 
@@ -147,7 +234,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                      GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN, GLFW_KEY_BACKSPACE, GLFW_KEY_DELETE -> true;
                 case GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER, GLFW_KEY_ESCAPE, GLFW_KEY_TAB, GLFW_KEY_INSERT ->
                         action == GLFW_PRESS && (mods & GLFW_MOD_ALT) == 0;
-                case GLFW_KEY_A, GLFW_KEY_C, GLFW_KEY_V, GLFW_KEY_X, GLFW_KEY_Y, GLFW_KEY_Z ->
+                case GLFW_KEY_A, GLFW_KEY_C, GLFW_KEY_G, GLFW_KEY_V, GLFW_KEY_X, GLFW_KEY_Y, GLFW_KEY_Z ->
                         action == GLFW_PRESS && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) != 0
                                 && (mods & GLFW_MOD_ALT) == 0;
                 default -> false;
@@ -223,16 +310,16 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         input("ui_key", JSON.createObjectNode().put("key", name));
     }
 
-    static boolean acceptsInput(boolean editing, boolean drawable, long displayed, long current) {
-        return !editing && drawable && displayed != Long.MIN_VALUE && displayed == current;
+    static boolean acceptsInput(boolean warning, boolean drawable, long displayed, long current) {
+        return !warning && drawable && displayed != Long.MIN_VALUE && displayed == current;
     }
 
-    static boolean roomFocused(boolean editing, int windowFocus) {
-        return !editing && windowFocus == GLFW_TRUE;
+    static boolean roomFocused(boolean warning, int windowFocus) {
+        return !warning && windowFocus == GLFW_TRUE;
     }
 
     private boolean acceptsInput() {
-        return acceptsInput(editor.editing(), getGameWindow().isFramebufferDrawable(), uploadedRevision, session.revision());
+        return acceptsInput(warning.showing(), getGameWindow().isFramebufferDrawable(), uploadedRevision, session.revision());
     }
 
     private void textInput(Runnable edit) {
@@ -240,7 +327,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         // One poll can commit multiple text and editing events. A prior edit advances the
         // revision but the remaining events may still belong to the same input field.
         inputs.add(() -> {
-            if (editor.editing() || !getGameWindow().isFramebufferDrawable()) return;
+            if (warning.showing() || !getGameWindow().isFramebufferDrawable()) return;
             edit.run();
         });
     }
@@ -276,18 +363,17 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         if (reopen.poll()) tray.reopen();
         tray.update();
         boolean drawable = window.isFramebufferDrawable();
-        boolean editing = editor.editing();
-        boolean active = drawable && roomFocused(editing, glfwGetWindowAttrib(window.getWindow(), GLFW_FOCUSED));
+        boolean active = drawable && roomFocused(warning.showing(), glfwGetWindowAttrib(window.getWindow(), GLFW_FOCUSED));
         if (!active) session.cancelChatDrag();
         if (drawable) {
-            if (!editing) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());
+            if (!warning.showing()) session.hover((int) window.getMousePosX(), (int) window.getMousePosY());
         } else {
             uploadedRevision = Long.MIN_VALUE;
             if (bridge != null) bridge.drain();
         }
         // A visible room behind another app can keep its music but must not claim today's bells.
         boolean visible = bridge == null && drawable;
-        session.audioVisible(visible, visible && active);
+        session.audioVisible(visible, visible && active && !session.formOpen());
         session.tick();
         return true;
     }
@@ -346,7 +432,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             if (callbacks.getWindowCloseCallback() == guardedClose) callbacks.setWindowCloseCallback(previousClose);
             if (bridge != null) bridge.close();
         } finally {
-            editor.close();
+            warning.close();
             tray.close();
             super.close();
         }

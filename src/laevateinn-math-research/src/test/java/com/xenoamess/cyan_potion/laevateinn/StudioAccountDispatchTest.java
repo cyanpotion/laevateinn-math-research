@@ -98,6 +98,11 @@ class StudioAccountDispatchTest {
                 && room.advisor.listModels().size() == 2);
     }
 
+    private static void pickSecond(ResearchSession room, String setting) {
+        click(room, setting);
+        click(room, "choice_1");
+    }
+
     private static void checkModelProtection(ResearchSession room, ArrayDeque<Prompt> forms, String reason)
             throws IOException {
         var before = room.advisor.resolveChoice(null);
@@ -109,7 +114,7 @@ class StudioAccountDispatchTest {
                     var form = forms.remove();
                     form.submit.accept(form.text.replace("1 开题=继承", "1 开题=2 high"));
                 }
-                default -> press(room, action);
+                default -> pickSecond(room, action);
             }
             assertTrue(room.message.contains(reason) && room.message.contains("模型"), () -> action + room.message);
             assertTrue(room.progress.isEmpty());
@@ -260,7 +265,9 @@ class StudioAccountDispatchTest {
             assertFalse(advisor.profiles().getLast().usageLimited());
             assertEquals(other, advisor.selectedAccount().orElseThrow());
             assertEquals(List.of("Bearer synthetic-" + owner), calls);
-            press(room, "settings", "model", "effort");
+            press(room, "settings");
+            pickSecond(room, "model");
+            pickSecond(room, "effort");
             assertEquals("alternate", advisor.model());
             assertEquals("high", advisor.effort());
         } finally {
@@ -348,7 +355,9 @@ class StudioAccountDispatchTest {
             var initial = forms.remove();
             initial.submit.accept(initial.text.replace("=继承", "=1 xhigh"));
             approveOne(room, forms);
-            press(room, "settings", "model", "effort");
+            press(room, "settings");
+            pickSecond(room, "model");
+            pickSecond(room, "effort");
             assertEquals("alternate", advisor.model());
             assertEquals("high", advisor.effort());
 
@@ -433,7 +442,8 @@ class StudioAccountDispatchTest {
                 var owner = advisor.profiles().getFirst().id();
                 advisor.login(owner);
                 awaitCatalog(room, owner);
-                press(room, "settings", "model");
+                press(room, "settings");
+                pickSecond(room, "model");
                 assertEquals("alternate", advisor.model());
                 assertTrue(room.models.allowRefresh(room));
             }

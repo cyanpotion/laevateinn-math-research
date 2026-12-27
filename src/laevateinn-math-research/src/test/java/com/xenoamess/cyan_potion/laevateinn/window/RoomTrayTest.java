@@ -95,6 +95,23 @@ final class RoomTrayTest {
         }
     }
 
+    @Test void trayExitReopensTheHiddenRoomForAnEmbeddedForm() throws Exception {
+        var window = new TestWindow();
+        try (var tray = window.tray) {
+            tray.park(() -> true);
+            window.drain();
+            window.frame();
+            assertFalse(window.isShowing());
+            var close = new ResearchScene.CloseActions(() -> true, () -> tray.showRoom(() -> fail()),
+                    exit -> fail("The form must be resolved first"), () -> fail("Draft discarded"));
+            window.requestExit = close::requestExit;
+            tray.quit();
+            assertTrue(window.isShowing());
+            assertEquals(1, window.focusRequests);
+            assertEquals(0, window.editorRequests);
+        }
+    }
+
     @Test void reopeningWhileInstallationIsPendingCancelsBothHideAndFallback() throws Exception {
         for (boolean installed : new boolean[] {true, false}) {
             var window = new TestWindow();
@@ -242,8 +259,9 @@ final class RoomTrayTest {
         private int checks;
         private int editorRequests;
         private int exitRequests;
+        private Runnable requestExit = () -> exitRequests++;
         private final RoomTray tray = new RoomTray(this, queue::add, () -> editing,
-                () -> editorRequests++, () -> exitRequests++);
+                () -> editorRequests++, () -> requestExit.run());
 
         TestWindow() {
             super(null);

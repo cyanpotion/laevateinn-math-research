@@ -94,7 +94,7 @@ final class StudioDialogueUsagePauseTest {
         assertEquals(List.of(new Turn("第一问", "第一答")), dialogue.context());
     }
 
-    @Test void changingBetweenTwoPausedAccountsForgetsDraftAndUndoHistory() throws Exception {
+    @Test void switchingBetweenPausedAccountsKeepsTheEditedDraftAndDoesNotSendIt() throws Exception {
         pause();
         int first = room.chatInputScope();
         room.chatText("不能带到另一账号");
@@ -104,17 +104,17 @@ final class StudioDialogueUsagePauseTest {
         room.advisor.selectAccount(other);
         room.tick();
         assertFalse(room.chat.dialogue.available(room));
-        assertNotEquals(first, room.chatInputScope());
-        room.chatKey(GLFW_KEY_Y, GLFW_MOD_CONTROL);
-        assertEquals("", room.chat.input.text());
-        room.chatKey(GLFW_KEY_Z, GLFW_MOD_CONTROL);
-        assertEquals("", room.chat.dialogue.draft());
+        assertEquals(first, room.chatInputScope());
+        assertEquals("不能带到另一账号", room.chat.input.text());
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertFalse(room.chat.busy());
+        assertEquals("不能带到另一账号", room.chat.dialogue.draft());
 
         // The second registration has never had a visible catalog in this session.
-        room.chatText("第二个账号");
+        room.chatText("的草稿");
         room.advisor.resumeAfterUsageCheck(other);
         room.tick();
-        assertEquals("第二个账号", room.chat.input.text());
+        assertEquals("不能带到另一账号的草稿", room.chat.input.text());
     }
 
     @ParameterizedTest
@@ -135,7 +135,7 @@ final class StudioDialogueUsagePauseTest {
         assertEquals(dialogue.turns(), dialogue.context());
     }
 
-    @Test void aChangedDefaultModelAfterRecoveryStillClearsTheConversation() throws Exception {
+    @Test void aChangedDefaultAfterRecoveryKeepsTheConversation() throws Exception {
         room.chatText("只给原模型");
         pause();
         int paused = room.chatInputScope();
@@ -143,7 +143,8 @@ final class StudioDialogueUsagePauseTest {
         room.advisor.resumeAfterUsageCheck(owner);
         room.tick();
         assertEquals(latest, room.advisor.model());
-        assertNotEquals(paused, room.chatInputScope());
-        assertEquals("", room.chat.input.text());
+        assertEquals(paused, room.chatInputScope());
+        assertEquals("只给原模型", room.chat.input.text());
+        assertFalse(room.chat.busy());
     }
 }

@@ -109,6 +109,15 @@ final class StudioDialoguePriorityTest {
         await(() -> !room.chat.busy());
     }
 
+    private void click(String id) {
+        var control = room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").textValue()))
+                .findFirst().orElseThrow(() -> new AssertionError(id + " " + room.chat.hint));
+        assertTrue(control.path("nativeOnly").asBoolean());
+        var point = JSON.createObjectNode().put("x", control.get("x").asInt()).put("y", control.get("y").asInt());
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point));
+        assertTrue(room.input("ui_click", point).path("ok").asBoolean(), id);
+    }
+
     private enum Change { DISABLE_OWNER, MOVE_OTHER_FIRST, ENABLE_EARLIER }
 
     @ParameterizedTest @EnumSource(Change.class)
@@ -125,12 +134,12 @@ final class StudioDialoguePriorityTest {
         room.chat.press(room, "chat_close");
 
         // Approve one card but do not tick the queue, so no paper is opened or sent.
-        room.editor = (title, text, accept) -> accept.accept(text);
         room.execute("press", JSON.createObjectNode().put("id", "pool"));
         room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "Count leaves."));
         room.queue.act("queue_open");
         room.queue.act("queue_add_all");
         room.queue.act("queue_start");
+        click("approval_confirm");
         assertTrue(room.queue.active(), () -> room.message);
         switch (change) {
             case DISABLE_OWNER -> room.advisor.enableAccount(owner, false);
@@ -153,13 +162,19 @@ final class StudioDialoguePriorityTest {
         room.queue.act("queue_pause");
         await(() -> other.equals(room.advisor.selectedAccount().orElse(null)) && !room.advisor.listModels().isEmpty());
         room.chat.open(room);
-        assertNotEquals(original, room.chatInputScope());
-        room.chatKey(GLFW_KEY_Z, GLFW_MOD_CONTROL);
-        assertTrue(room.chat.input.text().isEmpty());
+        assertEquals(original, room.chatInputScope());
+        assertEquals("待重试的问题", room.chat.input.text());
         assertTrue(room.chat.partial.isEmpty());
         assertTrue(room.chat.question.isEmpty());
-        assertTrue(room.chat.dialogue.turns().isEmpty());
+        assertEquals(1, room.chat.dialogue.turns().size());
+        assertTrue(room.chat.dialogue.needsConsent(room));
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertFalse(room.chat.busy());
+        click("approval_cancel");
+        assertEquals("待重试的问题", room.chat.input.text());
         assertEquals(2, calls.size());
+        click("chat_context");
+        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         send("新账号的新问题");
         assertEquals(3, calls.size());
         assertEquals("Bearer synthetic-" + other, calls.getLast().authorization());
@@ -189,7 +204,9 @@ final class StudioDialoguePriorityTest {
         assertFalse(room.chat.busy());
         assertTrue(room.chat.partial.isEmpty());
         assertTrue(room.chat.question.isEmpty());
-        assertTrue(room.chat.input.text().isEmpty());
+        assertEquals("尚未发出", room.chat.input.text());
+        assertEquals(1, room.chat.dialogue.turns().size());
+        assertTrue(room.chat.dialogue.needsConsent(room));
         assertEquals(2, calls.size());
         assertEquals("Bearer synthetic-" + owner, calls.getLast().authorization());
     }
@@ -221,7 +238,8 @@ final class StudioDialoguePriorityTest {
         assertFalse(room.chat.busy());
         assertEquals("只给原账号", room.chat.dialogue.draft());
         await(() -> other.equals(room.advisor.selectedAccount().orElse(null)));
-        assertTrue(room.chat.input.text().isEmpty());
+        assertEquals("只给原账号", room.chat.input.text());
+        assertFalse(room.chat.busy());
         assertTrue(calls.isEmpty());
     }
 }
