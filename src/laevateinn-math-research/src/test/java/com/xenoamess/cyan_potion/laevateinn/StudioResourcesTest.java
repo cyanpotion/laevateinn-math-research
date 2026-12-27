@@ -109,6 +109,44 @@ final class StudioResourcesTest {
         assertTrue(StudioResources.reservation(uncertain.reject(sent.pending().id(), "拒绝")).isEmpty());
     }
 
+    @Test void queueCountsPapersIndependentlyOfChangesToConcurrencyOrTurnLimits() {
+        assertEquals("委托 0 篇    ·    执行 0 篇    ·    排队 0 篇", StudioResources.queue(0, 0));
+        assertEquals("委托 9 篇    ·    执行 6 篇    ·    排队 3 篇", StudioResources.queue(9, 6));
+        assertEquals("委托 1 篇    ·    执行 1 篇    ·    排队 0 篇", StudioResources.queue(1, 2));
+        assertEquals("并行上限 2 篇    ·    新论文与选题每组最多 10 轮", StudioResources.limits(StudioSchedule.INITIAL));
+        assertEquals("并行上限 64 篇    ·    新论文与选题每组最多 999 轮",
+                StudioResources.limits(new StudioSchedule(64, 999)));
+    }
+
+    @Test void onlyNativeClicksMayChangeTheSharedScheduleFromResources() throws Exception {
+        Path profile = home.resolve("profile");
+        try (var session = new ResearchSession(home, profile, false)) {
+            var args = AutomationBridge.JSON.createObjectNode();
+            session.execute("press", args.put("id", "more"));
+            session.execute("press", args.put("id", "resources"));
+            var button = session.state().get("controls").valueStream()
+                    .filter(item -> item.path("id").asText().equals("schedule")).findFirst().orElseThrow();
+            assertTrue(button.path("nativeOnly").asBoolean());
+            var point = AutomationBridge.JSON.createObjectNode()
+                    .put("x", button.get("x").asInt()).put("y", button.get("y").asInt());
+            session.editor = (title, initial, accept) -> {
+                assertTrue(title.contains("研究调度"));
+                assertEquals(StudioSchedule.INITIAL.template(), initial);
+                accept.accept("并行论文=5\n每步轮次=14");
+            };
+            assertThrows(IllegalArgumentException.class, () -> session.execute("press", args.put("id", "schedule")));
+            assertThrows(IllegalArgumentException.class, () -> session.execute("ui_click", point));
+            assertEquals(StudioSchedule.INITIAL, StudioSchedule.load(profile));
+            assertTrue(session.input("ui_click", point).path("ok").asBoolean());
+            session.execute("press", args.put("id", "resource_refresh"));
+            assertEquals(new StudioSchedule(5, 14), session.schedule);
+            assertEquals(session.schedule, StudioSchedule.load(profile));
+            assertEquals(0, session.delegatedPapers());
+            assertEquals(0, session.runningPapers());
+            assertFalse(session.advisor.signedIn());
+        }
+    }
+
     @Test void resourcePanelOpensTheCurrentResearchRecordWithoutResumingIt() throws Exception {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var args = AutomationBridge.JSON.createObjectNode();
@@ -135,9 +173,12 @@ final class StudioResourcesTest {
             paint(session);
             session.paper = new PaperStore.Paper("example", "长题名".repeat(256), home, List.of());
             session.kind = Notebook.Kind.IMPORTED;
-            paint(session);
+            int[] original = paint(session);
+            session.paper = new PaperStore.Paper("another", "换个标题", home, List.of());
+            assertArrayEquals(original, paint(session), "The resource snapshot must not reveal a paper title or ID");
             session.kind = Notebook.Kind.NOTES;
-            session.run = ResearchRun.start("example", 7);
+            session.run = ResearchRun.start(session.paper.id(), 7);
+            session.schedule = new StudioSchedule(64, 999);
             session.progress = "正在核对材料";
             paint(session);
             session.run = session.run.dispatch("v1", "rules").pause();
@@ -147,7 +188,7 @@ final class StudioResourcesTest {
         }
     }
 
-    private static void paint(ResearchSession session) throws Exception {
+    private static int[] paint(ResearchSession session) throws Exception {
         var canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         try {
@@ -155,17 +196,29 @@ final class StudioResourcesTest {
         } finally {
             canvas.g.dispose();
         }
-        assertEquals(session.run == null ? 1 : 2, canvas.controls.size());
+        var schedule = canvas.find("schedule");
+        assertEquals(session.progress.isEmpty(), schedule != null);
+        if (schedule != null) assertTrue(schedule.nativeOnly());
+        assertEquals(1 + (session.run == null ? 0 : 1) + (schedule == null ? 0 : 1), canvas.controls.size());
         assertEquals(session.run != null, canvas.find("research_record") != null);
         var button = canvas.find("resource_refresh");
         assertNotNull(button);
         assertFalse(button.nativeOnly());
         assertEquals(button.id(), canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
         var bounds = new Rectangle(58, 115, 808, 599);
+        for (var control : canvas.controls) {
+            var area = new Rectangle(control.x(), control.y(), control.w(), control.h());
+            assertTrue(bounds.contains(area));
+            for (var other : canvas.controls) {
+                if (control != other) assertFalse(area.intersects(other.x(), other.y(), other.w(), other.h()));
+            }
+        }
         for (int y = 0; y < canvas.frame.getHeight(); y++) {
             for (int x = 0; x < canvas.frame.getWidth(); x++) {
                 if (canvas.frame.getRGB(x, y) != 0) assertTrue(bounds.contains(x, y));
             }
         }
+        // Exclude the clock and the machine metrics that vary between samples.
+        return canvas.frame.getRGB(58, 340, 808, 374, null, 0, 808);
     }
 }

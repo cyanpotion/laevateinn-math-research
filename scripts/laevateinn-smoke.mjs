@@ -252,9 +252,11 @@ async function exercise(client, state, tag) {
 
   for (const id of ['clip', 'bookmark', 'greenbook']) {
     await click(id, { screen: 'ROOM', cards: 0, papers: 0 });
+    if (id === 'greenbook') assert.equal(state.expression, 'LAUGHING');
     await capture('02-' + id);
   }
   await click('face', { screen: 'ROOM' });
+  assert.equal(state.expression, 'PUZZLED');
   await capture('02-greeting');
   await click('pool', { screen: 'POOL', trash: false });
   const { x, y, nativeOnly } = control('add');
@@ -379,7 +381,7 @@ async function exercise(client, state, tag) {
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
-  await rejectDesktopActions('identity', 'login', 'usage', 'collection', 'releases', 'verify_codex');
+  await rejectDesktopActions('identity', 'login', 'usage', 'collection', 'releases', 'verify_codex', 'schedule');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');

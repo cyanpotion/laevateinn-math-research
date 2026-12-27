@@ -100,10 +100,21 @@ final class StudioResources {
                 + " -I -B tools/install_codex.py";
     }
 
+    static String queue(int delegated, int running) {
+        // A worker can start between the two reads. Keep this sample consistent with its delegation count.
+        int executing = Math.min(delegated, running);
+        return "委托 " + delegated + " 篇    ·    执行 " + executing + " 篇    ·    排队 " + (delegated - executing) + " 篇";
+    }
+
+    static String limits(StudioSchedule schedule) {
+        return "并行上限 " + schedule.parallel() + " 篇    ·    新论文与选题每组最多 " + schedule.attempts() + " 轮";
+    }
+
     static void paint(StudioCanvas c, ResearchSession s) {
         var sample = Vitals.sample();
         c.title("研究状态", 80, 160, 36, INK);
-        c.text("本机采样    " + TIME.format(LocalTime.now()), 444, 155, 18, MUTED);
+        c.text("本机采样    " + TIME.format(LocalTime.now()), 273, 155, 18, MUTED);
+        if (s.progress.isEmpty()) c.button("schedule", "研究调度", 514, 122, 147, 46, false, true);
         c.button("resource_refresh", "刷新", 682, 122, 147, 46, true, false);
 
         c.g.setColor(new Color(0xeee3cb));
@@ -123,22 +134,23 @@ final class StudioResources {
         c.lines(subscription(ai.signedIn(), ai.planEnabled(), limited), 405, 365, 424, 17, 1, limited ? GOLD : MUTED);
         c.lines(runtime(s.codex.installed(), java.io.File.separatorChar == '\\'), 83, 397, 740, 17, 1, MUTED);
         row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());
-        row(c, 465, s.canSteer() ? "可插话" : "当前操作", s.progress.isBlank() ? "暂无前台操作" : s.progress);
+        row(c, 464, s.canSteer() ? "可插话" : "当前操作", s.progress.isBlank() ? "暂无前台操作" : s.progress);
+        row(c, 498, "自动研究", queue(s.delegatedPapers(), s.runningPapers()));
+        row(c, 532, "调度设置", limits(s.schedule));
 
         c.g.setColor(RULE);
-        c.g.drawLine(80, 490, 829, 490);
-        c.title("研究桌上的论文", 81, 534, 24, INK);
+        c.g.drawLine(80, 550, 829, 550);
+        c.title("研究桌上的论文", 81, 592, 24, INK);
         if (s.paper == null) {
-            c.text("尚未打开论文。可以从书架打开已有稿件，或从思维池开题。", 83, 581, 20, MUTED);
+            c.text("尚未打开论文。可以从书架打开已有稿件，或从思维池开题。", 83, 634, 20, MUTED);
             return;
         }
-        c.lines(s.paper.title(), 82, 569, 728, 21, 2, INK);
         if (s.run == null) {
             c.text(s.kind == Notebook.Kind.IMPORTED ? "只读导入，未建立研究任务。" : "暂无可核对的研究进度。",
-                    83, 648, 19, MUTED);
+                    83, 634, 19, MUTED);
             return;
         }
-        c.button("research_record", "研究记录", 682, 501, 147, 43, false, false);
+        c.button("research_record", "研究记录", 682, 560, 147, 43, false, false);
         row(c, 630, "当前阶段", "第 " + s.run.step() + " 步    ·    " + status(s.run));
         row(c, 662, "主请求", attempts(s.run));
         if (s.run.pending() != null) row(c, 694, "预留名额", reservation(s.run));

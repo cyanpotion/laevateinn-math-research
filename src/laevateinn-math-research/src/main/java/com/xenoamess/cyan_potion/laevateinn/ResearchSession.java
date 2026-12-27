@@ -92,6 +92,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         return pilot != null && pilot.busy() || worker != null;
     }
 
+    int delegatedPapers() { return pilot == null ? 0 : pilot.delegated(); }
+    int runningPapers() { return pilot == null ? 0 : pilot.running(); }
+
     boolean automating() {
         return pilot != null && paper != null && pilot.active(paper.id());
     }
@@ -158,6 +161,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     int postPage, moment, lectureIndex;
     List<String> letters = List.of();
     private double affection;
+    private StudioTouch.Expression reaction = StudioTouch.Expression.LISTENING;
+    private long reactionStarted;
+
+    StudioTouch.Expression expression() {
+        return screen == Screen.ROOM && !rest.resting() ? reaction : StudioTouch.Expression.LISTENING;
+    }
+
+    void settleExpression(long now) {
+        if (reaction != StudioTouch.Expression.LISTENING && now - reactionStarted >= 3_500_000_000L) {
+            reaction = StudioTouch.Expression.LISTENING;
+            revision++;
+        }
+    }
     private String activeHelper;
     private String helperNote = "";
     private String notePaper = "";
@@ -355,6 +371,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (next == Screen.REPLY && screen != next) returnTo = screen;
         accounts.cancelDrag();
+        reaction = StudioTouch.Expression.LISTENING;
         screen = next;
         message = switch (screen) {
             case PAPER_TOOLS, REPORT -> "本地检查只提示能发现的问题。还要复核数学内容。";
@@ -390,6 +407,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
             revision++;
         }
+        settleExpression(System.nanoTime());
         soundtrack();
         if (reveal != null) {
             long now = System.nanoTime();
@@ -460,6 +478,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 .put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
                 .put("autoResearch", automating()).put("busy", worker != null).put("shellEnabled", false).put("quitting", quit);
+        if (screen == Screen.ROOM) result.put("expression", expression().name());
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
         if (!cards.isEmpty()) result.put("badge", cards.get(selected).badge());
         if (paper != null) result.put("kind", kind.name()).put("versions", paper.versions().size());
@@ -682,6 +701,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 if (options.touch() && !rest.resting()) {
                     int count = touches.getOrDefault(id, 0);
                     message = StudioTouch.line(id, affection, count);
+                    reaction = StudioTouch.reaction(id, affection, count);
+                    reactionStarted = System.nanoTime();
                     touches.put(id, count + 1);
                 }
             }
@@ -947,7 +968,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         helperNote = "";
                         if (pilot != null) pilot.close();
                         pilot = null;
-                        automationStatus.clear();
                         automationStatus.clear();
                         notebook = replacement;
                         paper = null;

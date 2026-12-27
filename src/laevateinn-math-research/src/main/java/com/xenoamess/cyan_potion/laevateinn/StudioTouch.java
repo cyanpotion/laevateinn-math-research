@@ -101,6 +101,19 @@ final class StudioTouch {
 
     private StudioTouch() { }
 
+    enum Expression { LISTENING, PUZZLED, LAUGHING }
+
+    static Expression reaction(String id, double affection, int count) {
+        if (id == null) return Expression.LISTENING;
+        return switch (id) {
+            case "face" -> affection >= 10 && affection < 30 || affection >= 50 ? Expression.LAUGHING
+                    : affection < 3 || count % 5 == 1 ? Expression.PUZZLED : Expression.LISTENING;
+            case "clip" -> affection >= 3 ? Expression.LAUGHING : Expression.PUZZLED;
+            case "greenbook" -> Expression.LAUGHING;
+            default -> Expression.LISTENING;
+        };
+    }
+
     static String line(String id, double affection, int count) {
         String[][] lines = switch (id) {
             case "face" -> FACE;

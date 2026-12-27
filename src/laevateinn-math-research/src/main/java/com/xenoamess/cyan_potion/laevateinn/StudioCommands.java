@@ -23,7 +23,7 @@ final class StudioCommands {
     private static final List<String> KEYS = List.of("TAB", "ESCAPE", "SPACE", "ENTER", "UP", "DOWN", "LEFT",
             "RIGHT", "ALT+1", "ALT+2", "ALT+3", "ALT+4", "CTRL+V");
     private static final String EDITABLE = " Requires state.screen=DESK, state.kind=NOTES and "
-            + "state.edition=state.versions (both zero before the first save).";
+            + "state.edition=state.versions (both zero before the first save) and state.autoResearch=false.";
     private static final String TEST_DATA = " Use synthetic text. Successful automation events retain arguments.";
     private static final List<Spec> COMMANDS = List.of(
             new Spec("ui_click", "Click a logical position in the 1440×900 room. Use x and y from "
@@ -33,7 +33,7 @@ final class StudioCommands {
                     + "CTRL+V cannot open desktop editors remotely. Use add_topic or save_draft to supply text.",
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
-            new Spec("press", "Use an exact id from state.controls with nativeOnly set to false.", text("id", 40, ID)),
+            new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. In STORY, state.story reports unlocked reading progress.", text("id", 40, ID)),
             new Spec("add_topic", "Add a handwritten question with state.screen=POOL and state.trash=false. "
                     + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),

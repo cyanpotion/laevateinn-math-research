@@ -14,6 +14,21 @@ final class StudioCanvas {
     final List<Control> controls = new ArrayList<>();
     final BufferedImage frame = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_ARGB);
     private final BufferedImage studio;
+    private static final java.util.Map<StudioTouch.Expression, BufferedImage> expressions =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private BufferedImage portrait(StudioTouch.Expression expression) {
+        if (expression == StudioTouch.Expression.LISTENING) return studio;
+        return expressions.computeIfAbsent(expression, key -> {
+            String file = key == StudioTouch.Expression.LAUGHING ? "studio-laugh.png" : "studio-puzzle.png";
+            try (var stream = getClass().getResourceAsStream("/art/" + file)) {
+                if (stream != null) return Objects.requireNonNullElse(ImageIO.read(stream), studio);
+            } catch (IOException unavailable) {
+                // A missing reaction must leave the base room usable.
+            }
+            return studio;
+        });
+    }
     private static final Color INK = new Color(0x143e37), GOLD = new Color(0xffdd95),
             PAPER = new Color(0xfff7e2), HONEY = new Color(0x794a15);
     Graphics2D g;
@@ -138,7 +153,7 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-            g.drawImage(studio, 0, 0, 1440, 900, null);
+            g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
             if (s.screen == ResearchSession.Screen.PROLOGUE) {
                 s.prologue.paint(this);
             } else if (s.screen == ResearchSession.Screen.STORY) {
