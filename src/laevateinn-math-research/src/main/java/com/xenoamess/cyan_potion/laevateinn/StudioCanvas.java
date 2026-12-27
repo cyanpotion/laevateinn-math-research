@@ -4,6 +4,7 @@ import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -146,6 +147,10 @@ final class StudioCanvas {
     }
 
     void paint(ResearchSession s) {
+        paint(s, LocalDateTime.now());
+    }
+
+    void paint(ResearchSession s, LocalDateTime now) {
         g = frame.createGraphics();
         try {
             hover = s.hovered;
@@ -159,7 +164,7 @@ final class StudioCanvas {
             } else if (s.screen == ResearchSession.Screen.STORY) {
                 s.story.paint(this, s.paper != null);
             } else {
-                if (s.screen == ResearchSession.Screen.ROOM) room(s);
+                if (s.screen == ResearchSession.Screen.ROOM) room(s, now);
                 else interior(s);
                 dialogue(s);
             }
@@ -169,8 +174,7 @@ final class StudioCanvas {
         }
     }
 
-    private void room(ResearchSession s) {
-        var now = java.time.LocalDateTime.now();
+    private void room(ResearchSession s, LocalDateTime now) {
         var current = s.options.seasonFor(now.toLocalDate());
         StudioSeasons.paint(g, s.tour.view(current), now.toLocalTime(), s.windowFrame);
         s.career.decorate(g);
@@ -203,17 +207,7 @@ final class StudioCanvas {
             g.fillPolygon(new int[]{1223, 1278, 1275, 1248, 1225}, new int[]{733, 735, 760, 752, 759}, 5);
             g.setColor(GOLD);
             g.drawLine(1226, 737, 1275, 739);
-            g.fillPolygon(new int[]{1245, 1250, 1255, 1250}, new int[]{745, 740, 745, 750}, 4);
-            switch (hover) {
-                case "face" -> {
-                    title("？", 1181, 250, 55, INK);
-                    title("？", 1178, 247, 55, PAPER);
-                }
-                case "clip" -> hint("双环发夹", 1148, 157);
-                case "greenbook" -> hint("绿皮誊本", 175, 565);
-                case "bookmark" -> hint("折角书签", 1190, 674);
-                default -> { }
-            }
+            StudioTouchHints.paint(this, hover);
         }
         if (current != StudioRoomOptions.Season.OFF) {
             area("tower", 1371, 167, 68, 127, false);

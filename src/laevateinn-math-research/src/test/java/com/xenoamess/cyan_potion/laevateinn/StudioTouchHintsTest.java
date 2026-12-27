@@ -1,0 +1,117 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.List;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioTouchHintsTest {
+    private static final LocalDateTime DAY = LocalDateTime.of(2026, 12, 16, 12, 25);
+    private static final LocalDateTime NIGHT = DAY.withHour(22);
+    private record Spot(String id, int x, int y, int labelX, int labelY) { }
+    private static final List<Spot> SPOTS = List.of(
+            new Spot("face", 1110, 261, 1158, 246),
+            new Spot("clip", 1120, 146, 1158, 143),
+            new Spot("greenbook", 333, 636, 371, 595),
+            new Spot("bookmark", 1250, 745, 1178, 660));
+
+    private static int[] crop(BufferedImage image, int x, int y, int w, int h) {
+        return image.getRGB(x, y, w, h, null, 0, w);
+    }
+
+    private static int[] caption(StudioCanvas canvas, Spot spot) {
+        return crop(canvas.frame, spot.labelX + 9, spot.labelY + 6, 126, 32);
+    }
+
+    @Test void lightAndDarkRoomsUseTheSameOpaqueCaptionWithoutCoveringOtherTargets(@TempDir Path home)
+            throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            session.options = new StudioRoomOptions(true, true, false, null, null, 0, true,
+                    StudioRoomOptions.Season.WINTER, false);
+            canvas.paint(session, DAY);
+            var original = crop(canvas.frame, 0, 0, 1440, 900);
+            var controls = List.copyOf(canvas.controls);
+            int sky = canvas.frame.getRGB(1414, 161);
+            for (var spot : SPOTS) {
+                assertEquals(spot.id, canvas.hit(spot.x, spot.y));
+                assertEquals(0xffffdd95, original[spot.x + 1440 * spot.y], spot.id);
+                session.hover(spot.x, spot.y);
+                canvas.paint(session, DAY);
+                assertEquals(controls, canvas.controls);
+                assertEquals("", canvas.hit(spot.labelX + 65, spot.labelY + 22));
+                var label = caption(canvas, spot);
+                // Both the light lettering and deep green backing occupy visible areas.
+                assertTrue(Arrays.stream(label).filter(p -> (p & 0xff0000) >= 0xe00000).count() > 80);
+                assertTrue(Arrays.stream(label).filter(p -> (p & 0xff0000) < 0x300000).count() > 1800);
+                assertUnchanged(original, canvas.frame, 901, 233, 194, 146, "expression");
+                for (var target : controls) {
+                    if (!target.id().equals(spot.id)) {
+                        assertUnchanged(original, canvas.frame, target.x(), target.y(), target.w(), target.h(), target.id());
+                    }
+                }
+                canvas.paint(session, NIGHT);
+                assertNotEquals(sky, canvas.frame.getRGB(1414, 161));
+                assertArrayEquals(label, caption(canvas, spot), spot.id);
+                session.hover(0, 0);
+                canvas.paint(session, DAY);
+                assertArrayEquals(original, crop(canvas.frame, 0, 0, 1440, 900));
+            }
+        }
+    }
+
+    private static void assertUnchanged(int[] original, BufferedImage image, int x, int y, int w, int h, String id) {
+        var now = crop(image, x, y, w, h);
+        for (int i = 0; i < h; i++) {
+            int offset = (y + i) * 1440 + x;
+            assertTrue(Arrays.equals(original, offset, offset + w, now, i * w, (i + 1) * w), id);
+        }
+    }
+
+    @Test void glassesAndCheekKeepOneInteractionAndTheOriginalReply(@TempDir Path home) throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            canvas.paint(session, DAY);
+            assertEquals("face", canvas.hit(954, 360));
+            for (var spot : SPOTS) {
+                session.hover(spot.x, spot.y);
+                assertTrue(session.execute("ui_click", JSON.createObjectNode().put("x", spot.x).put("y", spot.y))
+                        .path("ok").asBoolean());
+                assertEquals(StudioTouch.line(spot.id, 0, 0), session.message);
+                assertEquals(StudioTouch.reaction(spot.id, 0, 0), session.expression());
+                assertEquals(ResearchSession.Screen.ROOM, session.screen);
+            }
+            assertEquals(0, session.career.affection());
+        }
+    }
+
+    @Test void staleHoverCannotRevealDisabledOrRestingTouchTargets(@TempDir Path home) throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            session.hover(950, 330);
+            session.options = new StudioRoomOptions(false, true, false);
+            canvas.paint(session, NIGHT);
+            var disabled = crop(canvas.frame, 0, 0, 1440, 900);
+            for (var spot : SPOTS) assertNull(canvas.find(spot.id));
+            session.options = new StudioRoomOptions(true, true, false);
+            session.rest.toggle();
+            canvas.paint(session, NIGHT);
+            for (var spot : SPOTS) assertNull(canvas.find(spot.id));
+            assertArrayEquals(disabled, crop(canvas.frame, 0, 0, 1440, 900));
+            assertEquals("books", canvas.hit(200, 726));
+            assertEquals("notebook", canvas.hit(952, 742));
+            assertEquals("story", canvas.hit(204, 577));
+            session.rest.toggle();
+            canvas.paint(session, NIGHT);
+            for (var spot : SPOTS) assertEquals(spot.id, canvas.hit(spot.x, spot.y));
+        }
+    }
+}
