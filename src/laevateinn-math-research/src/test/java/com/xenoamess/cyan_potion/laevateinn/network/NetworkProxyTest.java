@@ -221,6 +221,21 @@ class NetworkProxyTest {
         assertEquals(List.of(SAMPLE), proxy.select(EXTERNAL));
     }
 
+    @Test void unusableSystemProxyCannotBypassTheRouteOrPreventAnExplicitDirectChoice() throws Exception {
+        var system = new SystemRoute();
+        var proxy = new NetworkProxy(home, system);
+        for (var address : List.of(InetSocketAddress.createUnresolved("proxy.example.invalid", 0),
+                InetSocketAddress.createUnresolved("", 8080), InetSocketAddress.createUnresolved("  ", 8080))) {
+            system.result = List.of(new Proxy(Proxy.Type.HTTP, address), Proxy.NO_PROXY);
+            assertThrows(IllegalStateException.class, () -> proxy.select(EXTERNAL));
+            assertEquals(List.of(Proxy.NO_PROXY), proxy.select(URI.create("http://[::1]/callback")));
+        }
+        proxy.save("直连");
+        assertEquals(List.of(Proxy.NO_PROXY), proxy.select(EXTERNAL));
+        assertEquals(List.of(Proxy.NO_PROXY), new NetworkProxy(home, system).select(EXTERNAL));
+        assertEquals(3, system.calls);
+    }
+
     @Test void unsupportedSystemRoutesDoNotFallBackToADirectConnection() {
         var system = new SystemRoute();
         var proxy = new NetworkProxy(home, system);

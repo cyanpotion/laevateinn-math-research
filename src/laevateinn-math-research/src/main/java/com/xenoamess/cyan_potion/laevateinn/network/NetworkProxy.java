@@ -226,7 +226,12 @@ public final class NetworkProxy extends ProxySelector {
         try {
             List<Proxy> selected = List.copyOf(system.select(uri));
             // HttpClient would silently bypass a SOCKS proxy or empty selection.
-            if (!selected.isEmpty() && selected.getFirst().type() != Proxy.Type.SOCKS) return selected;
+            if (!selected.isEmpty()) {
+                Proxy first = selected.getFirst();
+                if (first == Proxy.NO_PROXY) return selected;
+                if (first.type() == Proxy.Type.HTTP && first.address() instanceof InetSocketAddress address
+                        && address.getPort() > 0 && !address.getHostString().isBlank()) return selected;
+            }
         } catch (RuntimeException unavailable) {
             // A system error can include the proxy address or request URL.
         }
