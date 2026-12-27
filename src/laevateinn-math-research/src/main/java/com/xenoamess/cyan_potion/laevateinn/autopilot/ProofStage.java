@@ -103,7 +103,7 @@ public final class ProofStage implements Stage {
         return replay(c);
     }
 
-    private static Evidence propose(Context c, List<ClaimDesk.Row> rows, JsonNode declarations)
+    static Evidence propose(Context c, List<ClaimDesk.Row> rows, JsonNode declarations)
             throws IOException, InterruptedException {
         ProofDraft draft;
         try {
@@ -128,7 +128,7 @@ public final class ProofStage implements Stage {
                 : "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。" + REVIEW);
     }
 
-    private static List<ClaimDesk.Row> candidates(Context c, JsonNode items) throws IOException {
+    static List<ClaimDesk.Row> candidates(Context c, JsonNode items) throws IOException {
         if (items.size() > 4096) return null;
         if (items.isEmpty()) return List.of();
         var draft = c.notebook().draft(c.id(), c.edition());

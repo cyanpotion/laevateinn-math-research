@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -19,6 +20,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -61,7 +63,8 @@ class ReviewStageTest {
     private ResearchRun finish(Context c, Evidence evidence) throws IOException {
         assertEquals(c.run(), c.notebook().run(c.id()).orElseThrow());
         String answer = "本轮核对完毕";
-        var report = new StepReport(evidence.revision(), answer, StepReport.Meaning.COMPLETE, answer,
+        var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED : StepReport.Meaning.COMPLETE;
+        var report = new StepReport(evidence.revision(), answer, meaning, answer,
                 evidence.gaps(), evidence.receipts());
         return c.run().finish(c.run().pending().id(), c.currentRevision(), report);
     }
@@ -112,6 +115,7 @@ class ReviewStageTest {
         var main = coordination(SENTENCE);
         var review = review(c, SECOND);
         assertTrue(stage.format(c, true).contains("跳过本机形式化"));
+        assertFalse(stage.format(c, false).contains("proofDraft"));
         assertFalse(stage.format(c, true).contains(root.toString()));
         assertTrue(stage.apply(c, answer(main, "one", false), null).receipts().isEmpty());
         assertTrue(stage.apply(c, answer(main, "one", false), answer(review, "two", false)).receipts().isEmpty());
@@ -128,6 +132,28 @@ class ReviewStageTest {
         c.notebook().saveDraft(c.id(), TITLE, SECOND);
         assertThrows(IOException.class, () -> submit(c, review, main));
         assertFalse(Files.exists(root.resolve("reviews")));
+    }
+
+    @Test void theProofGatePreservesConcreteLocalActionsAndNeverTreatsAProposalAsProof() throws Exception {
+        var book = new Notebook(root, root);
+        var id = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable").id();
+        book.saveDraft(id, TITLE, BODY);
+        var c = reserve(book, ResearchRun.start(id, 5));
+        String policy = new RuleLoader(HOME.resolve("math_research_public"))
+                .snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        var format = stage.format(c, false);
+        assertTrue(format.contains("proofDraft"));
+        assertTrue(format.contains(policy));
+        assertFalse(stage.format(c, true).contains("proofDraft"));
+        var gaps = new ArrayList<String>();
+        assertFalse(ReviewStage.proofs(c, gaps));
+        assertTrue(gaps.stream().anyMatch(gap -> gap.contains("全文核定")));
+        assertTrue(gaps.stream().anyMatch(gap -> gap.contains("Challenge.lean")));
+        var main = coordination(SENTENCE);
+        main.putObject("proofDraft").put("rulesVersion", policy).put("passed", true);
+        assertTrue(submit(c, review(c, SENTENCE), main).receipts().isEmpty());
+        assertThrows(IOException.class, () -> ReviewStage.revisedEvidence(c, main.path("proofDraft"), "未修订"));
+        assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v1.json").isEmpty());
     }
 
     @Test void checksFreshEvidenceExactScoresAndArchivedCopiesWithoutAdoptingAnUncompiledPreview() throws Exception {
@@ -181,7 +207,82 @@ class ReviewStageTest {
         var result = submit(c, review(c, SECOND), coordination(SENTENCE));
         assertEquals(Set.of(Check.REVIEW, Check.EQUAL_REVIEWS, Check.NO_IMPROVEMENTS), checks(result));
         assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("形式化")));
-        assertEquals(5, finish(c, result).step());
+        assertTrue(result.requiresPlayer());
+        assertTrue(result.gaps().stream().anyMatch(gap -> gap.contains("整理结论")));
+        var stopped = finish(c, result);
+        assertEquals(5, stopped.step());
+        assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void revisionStagesOnlyTheNewCandidateAndWaitsForHumanReviewBeforeAnotherRound() throws Exception {
+        var book = new Notebook(root, root);
+        var title = "Reflexivity";
+        var prior = "Theorem 1. One equals one.";
+        var revised = "Theorem 1. Every natural number equals itself.";
+        var id = book.start(book.topics().add(title, "What does reflexivity say?").id(), "stable").id();
+        book.saveDraft(id, title, prior);
+        var c = reserve(book, ResearchRun.start(id, 5));
+        var main = coordination(prior).put("clear", false);
+        main.putObject("replacement").put("title", title).put("body", revised + "\nProof. Use reflexivity.");
+        String policy = new RuleLoader(HOME.resolve("math_research_public"))
+                .snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        var proposal = main.putObject("proofDraft").put("rulesVersion", policy).putObject("data");
+        proposal.putArray("claims").addObject().put("line", 1).put("statement", revised)
+                .put("target", "Example.identity").put("premises", "无").put("evidenceLine", 2);
+        proposal.putArray("declarations").addObject().put("target", "Example.identity")
+                .put("statement", "(n : Nat) : n = n").put("proof", "rfl");
+        var blind = review(c, prior).put("noAdvice", false).put("exhausted", false);
+        blind.withArray("issues").add("首行请给出一般自然数上的自反性");
+        var edit = submit(c, blind, main);
+        assertNotEquals(c.revision(), edit.revision());
+        assertTrue(edit.receipts().isEmpty());
+        assertTrue(edit.requiresPlayer());
+        assertTrue(edit.gaps().stream().anyMatch(g -> g.contains("全文核定")));
+        assertTrue(book.articleBuildVerified(id, 2));
+        assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v1.json").isEmpty());
+        assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v2.json").isPresent());
+        assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+        assertTrue(ClaimDesk.reviewed(book, id, 2, root).isEmpty());
+        var preview = ClaimDesk.template(book, id, 2, HOME, root);
+        assertTrue(preview.contains(revised));
+        assertTrue(preview.contains("启用候选=否"));
+        var blocked = finish(c, edit);
+        assertEquals(ResearchRun.Status.BLOCKED, blocked.status());
+        assertEquals(1, blocked.used());
+        assertThrows(IllegalStateException.class, () -> blocked.dispatch(edit.revision(), "again"));
+        var resumed = reserve(book, blocked.recover());
+        assertFalse(ProofStage.current(resumed));
+        assertFalse(ReviewStage.current(resumed));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void staleRulesOrOldQuotesCannotStageAProposalAtTheGroupLimit() throws Exception {
+        var book = new Notebook(root, root);
+        String id = book.start(book.topics().add("Equality", "Which numbers are equal?").id(), "stable", 1).id();
+        String old = "One equals one.";
+        String updated = "Two equals two.";
+        book.saveDraft(id, "Equality", old);
+        var c = reserve(book, ResearchRun.start(id, 5, 1));
+        book.saveArticle(id, 1, "Equality", updated);
+        var revised = new Context(book, HOME, root, c.run(), 2, 70, c.currentRevision());
+        String policy = new RuleLoader(HOME.resolve("math_research_public"))
+                .snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        var proposal = JSON.createObjectNode();
+        var data = proposal.putObject("data");
+        var claim = data.putArray("claims").addObject().put("line", 1).put("target", "Example.two");
+        data.putArray("declarations").addObject().put("target", "Example.two")
+                .put("statement", ": (2 : Nat) = 2").put("proof", "rfl");
+        for (boolean staleRules : List.of(true, false)) {
+            proposal.put("rulesVersion", staleRules ? "outdated" : policy);
+            claim.put("statement", staleRules ? updated : old);
+            var pending = ReviewStage.revisedEvidence(revised, proposal, "已重编");
+            assertTrue(pending.requiresPlayer());
+            assertTrue(pending.receipts().isEmpty());
+            assertTrue(pending.gaps().stream().anyMatch(reason -> reason.contains("续组")));
+            assertEquals(ResearchRun.Status.LIMIT, finish(c, pending).status());
+            assertTrue(book.store().readEvidence(id, "research/proofs/candidates/v2.json").isEmpty());
+        }
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
@@ -193,6 +294,7 @@ class ReviewStageTest {
         String updated = "Consider a finite tree with two leaves.";
         main.putObject("replacement").put("title", TITLE).put("body", updated + "\n" + SECOND);
         var edit = submit(c, review, main);
+        assertFalse(edit.requiresPlayer());
         assertNotEquals(c.revision(), edit.revision());
         assertTrue(edit.receipts().isEmpty());
         assertTrue(c.notebook().articleBuildVerified(c.id(), 2));

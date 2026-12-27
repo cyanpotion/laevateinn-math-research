@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -37,7 +38,8 @@ public final class ReviewStage implements Stage {
         String built = c.notebook().articleBuildVerified(c.id(), c.edition())
                 ? "已回读本版编译记录和 PDF。" : "本版缺正式编译记录。";
         return format(independent) + "\n本机核对范围限第 " + c.edition() + " 版。" + built + proof
-                + "这些记录不代表官方核验，也不能替代对正文的独立审查。";
+                + "这些记录不代表官方核验，也不能替代对正文的独立审查。"
+                + (independent ? "" : proofInstructions(c));
     }
 
     @Override public String format(boolean independent) {
@@ -127,7 +129,7 @@ public final class ReviewStage implements Stage {
         if (step == 6 && !boundToReviewRules(c, main, blind)) {
             return Evidence.missing(c, "审稿期间规范有变，请重新派审本版。");
         }
-        if (replacement != null) return revise(c, replacement);
+        if (replacement != null) return revise(c, replacement, main.data().path("proofDraft"));
         if (!round.complete() || blind.meaning() != StepReport.Meaning.COMPLETE) {
             return Evidence.missing(c, "独立评审尚缺完整原分、共同证据基准或明确的审阅结论。");
         }
@@ -147,8 +149,9 @@ public final class ReviewStage implements Stage {
         if (gaps.isEmpty()) {
             if (!c.notebook().articleBuildVerified(c.id(), c.edition())) {
                 gaps.add("缺少本版正式编译记录，请先核对并重编。");
-            } else if (!proofs(c)) {
-                gaps.add("本版缺少有效的本机形式化补验，请核对本版结论清单与证明材料。");
+            } else if (!proofs(c, gaps)) {
+                check(c);
+                return new Evidence(c.revision(), receipts, gaps, true);
             } else if (!ReviewStageArchive.current(c.notebook(), c.id(), c.edition(), c.home(), c.profile(),
                     reviewer, round.previousId())) {
                 return Evidence.missing(c, "补验期间审稿证据已变化，请重核本版。");
@@ -213,15 +216,34 @@ public final class ReviewStage implements Stage {
         }
     }
 
-    private static boolean proofs(Context c) throws IOException, InterruptedException {
+    static boolean proofs(Context c, List<String> gaps) throws IOException, InterruptedException {
         if (c.run().skipped().contains(4) || ProofStage.current(c)) return true;
         var replay = ProofStage.recheck(c);
-        return c.revision().equals(replay.revision()) && replay.gaps().isEmpty()
+        if (c.revision().equals(replay.revision()) && replay.gaps().isEmpty()
                 && StepReport.required(4).stream().allMatch(check -> replay.receipts().stream()
-                .anyMatch(r -> r.check() == check && r.revision().equals(c.revision())));
+                .anyMatch(r -> r.check() == check && r.revision().equals(c.revision())))) return true;
+        gaps.add("本版缺少有效的本机形式化补验。请先核对「形式化准备」和「数学结论 → 整理结论」。");
+        gaps.addAll(replay.gaps());
+        return false;
     }
 
-    private static Evidence revise(Context c, Notebook.Draft draft) throws IOException, InterruptedException {
+    private static RuleLoader.Snapshot proofRules(Context c) throws IOException {
+        return new RuleLoader(c.home().resolve("math_research_public")).snapshot(4, RuleLoader.Role.COORDINATOR);
+    }
+
+    /** Only the coordinator may supply a new, unapproved proof alongside a replacement manuscript. */
+    static String proofInstructions(Context c) throws IOException {
+        if (c.run().skipped().contains(4)) return "";
+        var policy = proofRules(c);
+        return "\n仅在本轮改稿时，尽量为修订后的英文正文同步提供第 4 步候选。下列规范仅用于新稿证明草案。\n"
+                + policy.text() + "\n外层 data 可另加 proofDraft 对象，仅含 rulesVersion 和 data。"
+                + "rulesVersion 原样填 " + policy.digest() + "。以下 data 专指 proofDraft.data，行号按新正文计算。\n"
+                + new ProofStage().format(false)
+                + "\n不能忠实覆盖全部目标时省略整个 proofDraft。草案不替代本轮任务，不得声称已核定或已重放。";
+    }
+
+    private static Evidence revise(Context c, Notebook.Draft draft, JsonNode proofDraft)
+            throws IOException, InterruptedException {
         check(c);
         var book = c.notebook();
         int edition = c.edition() + 1;
@@ -230,8 +252,40 @@ public final class ReviewStage implements Stage {
                 || !book.articleBuildVerified(c.id(), edition) || book.store().open(c.id()).versions().size() != edition) {
             throw new IOException("请核对修订稿、实际归档版号和编译记录。");
         }
-        return new Evidence(c.currentRevision(), List.of(),
-                List.of("已按意见修订并重编。旧分保留在原版，请在新版复核修改并重新积累两轮审阅。"));
+        var revised = new Context(book, c.home(), c.profile(), c.run(), edition, c.targetPercent(), c.currentRevision());
+        return revisedEvidence(revised, proofDraft, "已按意见修订并重编。旧分保留在原版，请在新版复核修改并重新积累两轮审阅。");
+    }
+
+    /** The caller has saved and re-read the replacement. Never transfer an old proof or accept a model receipt. */
+    static Evidence revisedEvidence(Context revised, JsonNode proofDraft, String reason)
+            throws IOException, InterruptedException {
+        var run = revised.run();
+        if ((run.step() != 5 && run.step() != 6) || run.status() != ResearchRun.Status.PENDING
+                || revised.edition() < 2 || !run.pending().revision().equals(
+                        LessonBook.archivedRevision(revised.notebook().store(), revised.id(), revised.edition() - 1))
+                || run.pending().instructionCount() != run.instructions().size()) {
+            throw new IOException("修订稿与本轮预留请求不符，请核对本版。");
+        }
+        check(revised);
+        if (run.skipped().contains(4)) return Evidence.missing(revised, reason);
+        var gaps = new ArrayList<String>();
+        gaps.add(reason);
+        var data = proofDraft.path("data");
+        if (proofDraft.isObject() && proofDraft.size() == 2 && data.isObject() && data.size() == 2
+                && data.path("claims").isArray() && data.path("declarations").isArray()
+                && proofRules(revised).digest().equals(proofDraft.path("rulesVersion").textValue())) {
+            var rows = ProofStage.candidates(revised, data.get("claims"));
+            if (rows != null && !rows.isEmpty()) {
+                var candidate = ProofStage.propose(revised, rows, data.get("declarations"));
+                if (candidate.requiresPlayer()) gaps.addAll(candidate.gaps());
+            }
+        }
+        check(revised);
+        if (gaps.size() == 1) gaps.add("未取得与新稿和当前规范一致的完整 Lean 候选，请先核对本篇证明文件。");
+        String action = run.pending().number() == run.limit() ? "续组" : "已解除";
+        gaps.add("新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
+                + "再在「处理研究」选择「" + action + "」并继续自动研究。");
+        return new Evidence(revised.revision(), List.of(), gaps, true);
     }
 
     private static boolean valid(Answer answer) {
@@ -264,7 +318,8 @@ public final class ReviewStage implements Stage {
     private static String sheet(String template, String reviewer, JsonNode blind, JsonNode main, String current, Context c,
                                 Map<String, ReviewStageArchive.Issue> outstanding) throws IOException {
         int extra = c.run().step() == 6 ? 1 : 0;
-        require(blind.size() == 7 + extra && main.size() == 5 + extra);
+        if (main.has("proofDraft")) require(main.path("replacement").isObject() && !c.run().skipped().contains(4));
+        require(blind.size() == 7 + extra && main.size() == 5 + extra + (main.has("proofDraft") ? 1 : 0));
         var scores = blind.path("scores");
         var issues = blind.path("issues");
         boolean noAdvice = flag(blind, "noAdvice");
