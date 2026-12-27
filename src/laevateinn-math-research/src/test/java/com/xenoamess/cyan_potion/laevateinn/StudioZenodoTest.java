@@ -5,10 +5,12 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
+import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoVersionTest.Sandbox;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,17 +40,22 @@ final class StudioZenodoTest {
         book = new Notebook(home, profile);
         id = book.start(book.topics().add("Trees", "How many edges?").id(), "stable").id();
         book.store().saveDraft(id, "\\section{Trees}\n" + STATEMENT, PaperPdf.draft("Trees", STATEMENT));
-        String form = PreprintDesk.template(book, id, 1, HOME, profile)
+        return prepareEdition(credentials, 1);
+    }
+
+    private StudioZenodo.Selection prepareEdition(ZenodoCredentials credentials, int edition) throws Exception {
+        Path profile = home.resolve("player");
+        String form = PreprintDesk.template(book, id, edition, HOME, profile)
                 .replace("本机账号=", "本机账号=local").replace("英文题名=", "英文题名=Trees")
                 .replace("摘要=", "摘要=Two vertices.").replace("AI 披露=", "AI 披露=Editing only.")
                 .replace("日期=", "日期=2026-03-01").replace("许可=", "许可=cc-by-4.0")
                 .replace("作者=", "作者=Test, Alice|Example Lab");
-        String saved = PreprintDesk.save(book, id, 1, HOME, profile, form);
+        String saved = PreprintDesk.save(book, id, edition, HOME, profile, form);
         assertTrue(saved.startsWith("已保存"), saved);
-        sha = PreprintDesk.publication(book, id, 1, profile).sha256();
+        sha = PreprintDesk.publication(book, id, edition, profile).sha256();
         // Test the transport and consent boundary without requiring a TeX installation.
         // The production archive reader must reject this synthetic checkpoint (see below).
-        return new StudioZenodo.Selection(book, id, 1, HOME, profile, credentials, (notebook, paperId, event) -> {
+        return new StudioZenodo.Selection(book, id, edition, HOME, profile, credentials, (notebook, paperId, event) -> {
             assertEquals(id, paperId);
             assertEquals(event, notebook.run(paperId).orElseThrow().history().getLast());
         });
@@ -150,6 +157,71 @@ final class StudioZenodoTest {
             assertEquals(List.of("GET /api/records/123", "GET /api/records/123/files/main.pdf/content"),
                     server.requests.subList(sent, server.requests.size()));
             assertTrue(selection.preview().verified());
+        }
+    }
+
+    @Test void missingPriorPdfCannotHideAnUncertainPublicationOrBreakItsVersionChain() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var first = setup(credentials);
+            signIn(credentials);
+            Path profile = home.resolve("player");
+            var original = PreprintDesk.publication(book, id, 1, profile);
+            var journal = new PublicationJournal(profile.resolve("publications"), "local", SANDBOX, id, "v1", sha);
+            // The old attempt reached the in-memory sandbox but its publish response was lost.
+            server.lost = true;
+            try (var client = credentials.open(SANDBOX, "local", credentials.revision(SANDBOX, "local"))) {
+                var plan = client.prepare(id, "v1", original.pdf(), original.metadata());
+                var review = new ZenodoClient.Review(sha, "local-check", "local-audit", true);
+                assertThrows(IOException.class, () -> journal.publish(client, plan, review,
+                        ZenodoClient.Confirmation.PUBLIC_RELEASE));
+            }
+            var history = journal.history();
+            assertEquals(ZenodoClient.Stage.PUBLISHING, history.getLast().receipt().stage());
+            int sent = server.requests.size();
+            book.store().saveDraft(id, STATEMENT, PaperPdf.draft("Trees", "Later"));
+            var current = prepareEdition(credentials, 2);
+            book.saveRun(id, pass(sha));
+            var oldPdf = Files.readAllBytes(original.pdf());
+            Files.delete(original.pdf());
+            var blocked = assertThrows(IOException.class, current::preview);
+            assertTrue(blocked.getMessage().contains("第 1 版") && blocked.getMessage().contains("PDF"));
+            assertFalse(blocked.getMessage().contains(home.toString()));
+            assertEquals(history, journal.history());
+            assertEquals(sent, server.requests.size());
+
+            Files.write(original.pdf(), oldPdf);
+            assertTrue(assertThrows(IOException.class, current::preview).getMessage().contains("状态未确认"));
+            assertEquals(sent, server.requests.size());
+            var recovery = first.preview();
+            recovery.execute(recovery.form() + "仅查询沙盒 " + original.sha256().substring(0, 12));
+            assertEquals(List.of("GET /api/records/123", "GET /api/records/123/files/main.pdf/content"),
+                    server.requests.subList(sent, server.requests.size()));
+            assertTrue(current.preview().form().contains("原版 DOI 10.5072/zenodo.123"));
+        }
+    }
+
+    @Test void recheckStopsIfAnUnpublishedOlderPdfDisappearsButSkipsSourceOnlyEditions() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            setup(credentials);
+            signIn(credentials);
+            Path first = book.store().pdf(id, 1).orElseThrow();
+            byte[] pdf = Files.readAllBytes(first);
+            book.store().saveDraft(id, "Only source", null);
+            book.store().saveDraft(id, STATEMENT, PaperPdf.draft("Trees", "Third edition"));
+            var current = prepareEdition(credentials, 3);
+            book.saveRun(id, pass(sha));
+            var preview = current.preview();
+            assertTrue(preview.form().contains("新建公开预印本"));
+            Files.delete(first);
+            var blocked = assertThrows(IOException.class, () -> preview.execute(confirm(preview)));
+            assertTrue(blocked.getMessage().contains("第 1 版") && blocked.getMessage().contains("PDF"));
+            assertTrue(server.requests.isEmpty());
+            Files.write(first, pdf);
+            var restored = current.preview();
+            assertTrue(restored.fresh());
+            assertTrue(restored.execute(confirm(restored)).contains("10.5072/zenodo.123"));
+            assertEquals(1, server.requests.stream().filter("POST /api/deposit/depositions"::equals).count());
+            assertTrue(book.store().pdf(id, 2).isEmpty());
         }
     }
 

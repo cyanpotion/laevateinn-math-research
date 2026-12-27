@@ -161,8 +161,18 @@ final class StudioZenodo {
         private Receipt previous(Publication pub) throws IOException {
             var versions = book.store().open(id).versions();
             for (int n = edition - 1; n > 0; n--) {
-                if (versions.get(n - 1).pdf().isEmpty()) continue;
-                var hash = digest(book.store().readPdf(id, n, 32 * 1024 * 1024));
+                String hash;
+                try {
+                    if (versions.get(n - 1).pdf().isEmpty()) {
+                        // The shelf also omits missing registered files. Only skip a source-only
+                        // edition, and still check its journal if the PDF was restored mid-scan.
+                        book.store().verifyArchivedPdf(id, n);
+                        if (book.store().pdf(id, n).isEmpty()) continue;
+                    }
+                    hash = digest(book.store().readPdf(id, n, 32 * 1024 * 1024));
+                } catch (IOException unreadable) {
+                    throw new Notice("无法核对第 " + n + " 版归档 PDF。请核对原文件，缺失时从本机历史或备份恢复后重试。");
+                }
                 var history = journal(pub, n, hash).history();
                 if (history.isEmpty()) continue;
                 var prior = history.getLast().receipt();
