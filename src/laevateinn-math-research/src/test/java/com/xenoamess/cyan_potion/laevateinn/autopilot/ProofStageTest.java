@@ -282,19 +282,113 @@ class ProofStageTest {
                 .orElseThrow(), UTF_8));
     }
 
+
+    private static final String SECOND = "Theorem 2. Two equals two.";
+    private static final String HEADER_TWO = "theorem Example.playerName : (2 : Nat) = 2";
+    private static final String BOTH = """
+            {"claims":[{"line":1,"statement":"Theorem 1. One equals one.","target":"Example.identity"},
+                       {"line":1,"statement":"Theorem 2. Two equals two.","target":"Example.second"}]}
+            """;
+    private static final String EMPTY = "{\"claims\":[]}";
+
+    private Stage.Context firstOnly(String extra) throws Exception {
+        var c = start(BODY + " " + extra);
+        approve(c);
+        save(c, "lean/Solution.lean", SOLUTION);
+        save(c, "lean/lake-manifest.json", MANIFEST);
+        save(c, "lean/comparator.json", CONFIG);
+        var evidence = new ProofStage(ProofStageTest::synthetic).apply(c, proposal(EMPTY), null);
+        assertTrue(evidence.gaps().isEmpty());
+        assertTrue(ProofStage.current(c));
+        return c;
+    }
+
+    @Test void anotherTheoremOnTheSameLineRequiresReviewEvenAfterAnEmptyReplyOrAPreviousPass() throws Exception {
+        var c = firstOnly(SECOND);
+        String stale = form(c).replace("全文核定=否", "全文核定=是");
+        var gap = noTools().apply(c, proposal(BOTH), null);
+        assertTrue(gap.requiresPlayer());
+        assertTrue(gap.receipts().isEmpty());
+        assertFalse(ProofStage.current(c));
+        assertFalse(ReviewStage.proofs(c, new java.util.ArrayList<>()));
+        assertThrows(IOException.class, () -> submit(c, stale));
+        assertThrows(IOException.class, () -> submit(c, form(c).replace("全文核定=否", "全文核定=是")));
+        assertTrue(noTools().apply(c, proposal(EMPTY), null).requiresPlayer());
+        assertFalse(ProofStage.current(c));
+        assertTrue(form(c).contains(SECOND));
+        assertFalse(new ProofStage().context(c).contains("Example.second"));
+        assertFalse(new ProofStage().context(c).contains(SECOND));
+
+        // The player's approved name wins even though the same answer still proposes Example.second.
+        save(c, "lean/Challenge.lean", CHALLENGE + HEADER_TWO + " := by sorry\n");
+        save(c, "lean/Solution.lean", SOLUTION + HEADER_TWO + " := by rfl\n");
+        save(c, "lean/comparator.json", CONFIG_TWO);
+        submit(c, form(c).replace("全文核定=否", "全文核定=是")
+                + "C2｜1｜" + SECOND + "｜无｜｜Proof 2｜Example.playerName\n");
+        assertFalse(ProofStage.current(c));
+        var stage = new ProofStage(ProofStageTest::synthetic);
+        var evidence = stage.apply(c, proposal(BOTH), null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        var reviewed = ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).orElseThrow();
+        var inventory = read(c, reviewed, "fixture", false);
+        assertEquals(List.of("Example.identity", "Example.playerName"),
+                inventory.claims().stream().map(Claim::target).toList());
+        assertTrue(ProofStage.current(c));
+        var report = new StepReport(c.revision(), "结论核定完成。", StepReport.Meaning.COMPLETE,
+                "结论核定完成", evidence.gaps(), evidence.receipts());
+        assertEquals(5, c.run().finish(c.run().pending().id(), report).step());
+    }
+
+    @Test void aPlayerCanDismissAnExactFalsePositiveButTheOldPinDoesNotRevive() throws Exception {
+        String aside = "Example in the introduction.";
+        var c = firstOnly(aside);
+        String incoming = BOTH.replace(SECOND, aside);
+        assertTrue(noTools().apply(c, proposal(incoming), null).requiresPlayer());
+        String confirm = form(c).replace("全文核定=否", "全文核定=是")
+                .replace("已核对补项=", "已核对补项=2");
+        assertThrows(IOException.class, () -> submit(c, confirm.replace("已核对补项=2", "已核对补项=1")));
+        assertThrows(IOException.class, () -> submit(c, confirm.replace(aside, "Changed.")));
+        submit(c, confirm);
+        assertFalse(ProofStage.current(c));
+        assertTrue(ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).isPresent());
+        var stage = new ProofStage(ProofStageTest::synthetic);
+        var evidence = stage.apply(c, proposal(incoming.replace("Example.second", "Model.renamed")), null);
+        assertTrue(evidence.gaps().isEmpty());
+        assertTrue(ProofStage.current(c));
+        assertTrue(noTools().apply(c, proposal(incoming.replace(aside, "the introduction.")), null).requiresPlayer());
+        assertFalse(ProofStage.current(c));
+    }
+
+    @Test void anEmptyListCannotApproveAnUnreviewedManuscript() throws Exception {
+        var c = start();
+        var evidence = noTools().apply(c, proposal(EMPTY), null);
+        assertTrue(evidence.requiresPlayer());
+        assertTrue(evidence.receipts().isEmpty());
+        assertFalse(ProofStage.current(c));
+    }
+
+    private static final String CONFIG_TWO = CONFIG.replace("\"Example.identity\"",
+            "\"Example.identity\",\"Example.playerName\"");
+
     // Synthetic kernel and Comparator observations. No executable or model is contacted.
     private static LocalProofVerifier.Outcome synthetic(Path root, Inventory inventory) throws IOException {
         byte[] bytes = JSON.writeValueAsBytes(inventory);
         String statement = hash(HEADER.getBytes(UTF_8));
         assertEquals(statement, inventory.claims().getFirst().statementSha256());
         var target = new Target("C1", "Example.identity", statement, true, true, true, true, false, List.of(), List.of());
+        boolean pair = inventory.claims().size() == 2;
+        var targets = pair ? List.of(target, new Target("C2", "Example.playerName", hash(HEADER_TWO.getBytes(UTF_8)),
+                true, true, true, true, false, List.of(), List.of())) : List.of(target);
+        String challenge = pair ? CHALLENGE + HEADER_TWO + " := by sorry\n" : CHALLENGE;
+        String solution = pair ? SOLUTION + HEADER_TWO + " := by rfl\n" : SOLUTION;
+        String config = pair ? CONFIG_TWO : CONFIG;
         var runs = List.of(Tool.LEAN, Tool.COMPARATOR).stream().map(tool -> {
             boolean lean = tool == Tool.LEAN;
-            var inputs = new Inputs(LOCK, hash(MANIFEST.getBytes(UTF_8)), "Challenge", hash(CHALLENGE.getBytes(UTF_8)),
-                    "Solution", hash(SOLUTION.getBytes(UTF_8)), lean ? "" : hash(CONFIG.getBytes(UTF_8)));
+            var inputs = new Inputs(LOCK, hash(MANIFEST.getBytes(UTF_8)), "Challenge", hash(challenge.getBytes(UTF_8)),
+                    "Solution", hash(solution.getBytes(UTF_8)), lean ? "" : hash(config.getBytes(UTF_8)));
             return new Run(tool, inputs, lean ? "4.10.0" : "synthetic", "5.0", "Linux", "Linux", true,
                     true, true, lean ? List.of("lean", "Solution.lean") : List.of("comparator", "--json"),
-                    "synthetic", 0, false, List.of(target));
+                    "synthetic", 0, false, targets);
         }).toList();
         byte[] replay = JSON.writeValueAsBytes(new Replay(inventory.revision(), inventory.session(), hash(bytes), runs));
         return new LocalProofVerifier.Outcome(Formalization.verify(root, inventory.revision(), inventory.session(), bytes, replay),

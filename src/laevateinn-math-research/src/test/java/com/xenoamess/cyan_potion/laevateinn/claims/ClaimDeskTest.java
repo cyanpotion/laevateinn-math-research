@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -18,6 +19,26 @@ class ClaimDeskTest {
             **Theorem 1.** A tree on n vertices has n - 1 edges.
             """;
     @TempDir Path root;
+
+    @Test void distinctTargetsSharingAnExcerptSurviveReorderingButNotRepeatedRenames() throws IOException {
+        String key = "paper-1/edition-1";
+        var original = new ClaimDesk.Row("A", List.of(1), "Two identities.", "无", "Proof", "Example.first");
+        var second = new ClaimDesk.Row("B", List.of(1), "Two identities.", "无", "Proof", "Example.second");
+        var renamed = new ClaimDesk.Row("C", List.of(1), "Two identities.", "无", "Proof", "Example.other");
+        var first = new ClaimForm.Entry("C1", 1, original.statement(), "无", List.of(), "Proof", "Human.a");
+        var last = new ClaimForm.Entry("C2", 1, original.statement(), "无", List.of(), "Proof", "Human.b");
+        ClaimDeskFindings.observe(root, key, 1, List.of(original));
+        ClaimDeskFindings.observe(root, key, 1, List.of(second, original));
+        var findings = ClaimDeskFindings.read(root, key, 1);
+        String preview = findings.template(List.of(first));
+        assertTrue(preview.contains("补项编号 2"));
+        assertTrue(preview.contains("Example.second"));
+        assertThrows(IOException.class, () -> findings.decision(List.of(first), preview));
+        assertEquals("", findings.decision(List.of(first, last), preview));
+        ClaimDeskFindings.observe(root, key, 1, List.of(renamed, second));
+        assertEquals(findings.binding(), ClaimDeskFindings.read(root, key, 1).binding());
+        assertEquals("", ClaimDeskFindings.read(root, "paper-1/edition-2", 1).binding());
+    }
 
     private String create(Notebook book) throws IOException {
         var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");

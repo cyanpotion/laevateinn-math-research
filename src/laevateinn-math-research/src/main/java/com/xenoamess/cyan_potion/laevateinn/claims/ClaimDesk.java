@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.claims;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimForm.Entry;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimLocator.Candidate;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
@@ -47,7 +48,8 @@ public final class ClaimDesk {
         @Override public String toString() { return "ClaimDesk.Row"; }
     }
 
-    public record Review(String challengeSha256, List<Row> rows, List<Integer> excluded) {
+    public record Review(String challengeSha256, List<Row> rows, List<Integer> excluded,
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) String exceptionsDigest) {
         public Review {
             rows = List.copyOf(rows);
             excluded = List.copyOf(excluded);
@@ -61,12 +63,14 @@ public final class ClaimDesk {
         return source.isBlank() ? "" : digest(source);
     }
 
-    /** Stage untrusted suggestions separately. Never replace the player's annotations or approval. */
+    /** Candidate evidence can invalidate coverage, never replace annotations or confer human approval. */
     public static void propose(Notebook notebook, String id, int edition, Path profile, List<Row> rows)
             throws IOException {
         var page = editable(notebook, id, edition, new ClaimStore(profile));
-        if (page.saved() || rows.isEmpty()) return;
-        String text = candidateRows(page, rows);
+        if (rows.isEmpty()) return;
+        String text = page.saved() ? "" : candidateRows(page, rows);
+        ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
+        if (page.saved()) return;
         ProfileFiles.write(profile.toAbsolutePath().normalize(), "claim-candidates", digest(page.key) + ".txt",
                 text.getBytes(UTF_8));
     }
@@ -79,7 +83,9 @@ public final class ClaimDesk {
         if (!rows.stream().map(Row::target).toList()
                 .equals(draft.declarations().stream().map(ProofDraft.Declaration::target).toList()))
             throw new IllegalArgumentException("证明候选与目标列表不一致。");
-        ClaimDeskDraft.stage(notebook.store(), id, edition, page.key, candidateRows(page, rows), draft);
+        String text = candidateRows(page, rows);
+        ClaimDeskFindings.observe(profile, page.key, page.lines, rows);
+        ClaimDeskDraft.stage(notebook.store(), id, edition, page.key, text, draft);
         var proposal = ClaimDeskDraft.read(notebook.store(), id, edition, page.key, page.lines)
                 .orElseThrow(IOException::new);
         return proposal.state(notebook.store(), id) == ClaimDeskDraft.State.READY;
@@ -105,7 +111,8 @@ public final class ClaimDesk {
                 e.evidence(), e.lean())).toList();
         var excluded = page.unmarked();
         if (!page.record.lines().skip(3).findFirst().orElse("").equals(exclusions(excluded))) return Optional.empty();
-        return Optional.of(new Review(challenge, rows, excluded));
+        return ClaimDeskFindings.read(profile, page.key, page.lines).approved(page.entries, page.record)
+                .map(decision -> new Review(challenge, rows, excluded, decision));
     }
 
     private static String exclusions(List<Integer> lines) {
@@ -218,7 +225,8 @@ public final class ClaimDesk {
         } catch (IOException unreadable) {
             warning += "# 无法读取本篇 Lean 声明，仍可保存普通标注。\n";
         }
-        return page.binding(profile) + warning + GUIDE + ClaimForm.format(rows);
+        var findings = ClaimDeskFindings.read(profile, page.key, page.lines);
+        return page.binding(profile, findings) + warning + findings.template(rows) + GUIDE + ClaimForm.format(rows);
     }
 
     /** Save only the form confirmed by the player. A stale form must be reopened. */
@@ -226,8 +234,9 @@ public final class ClaimDesk {
             throws IOException {
         var store = new ClaimStore(profile);
         var page = editable(notebook, paperId, edition, store);
+        var findings = ClaimDeskFindings.read(profile, page.key, page.lines);
         if (form == null || form.length() > 4 * 1024 * 1024
-                || !form.replace("\r\n", "\n").startsWith(page.binding(profile))) {
+                || !form.replace("\r\n", "\n").startsWith(page.binding(profile, findings))) {
             throw new IOException("表单、清单或稿件已有变化，请重新打开后核对。");
         }
         var entries = ClaimForm.parse(form, page.lines);
@@ -251,7 +260,9 @@ public final class ClaimDesk {
             var listed = form.lines().filter(line -> line.startsWith(EXCLUDED)).toList();
             if (!(missed.isEmpty() && listed.isEmpty()) && !listed.equals(List.of(exclusions(missed))))
                 throw new IOException("请登记尚未标注的候选行 " + list(missed) + "，或逐行核对后在误报栏列明。");
-            payload = APPROVAL + sha + "\n" + exclusions(missed) + "\n" + payload;
+            String exceptions = findings.decision(entries, form);
+            payload = APPROVAL + sha + "\n" + exclusions(missed) + "\n"
+                    + (exceptions.isEmpty() ? "" : exceptions + "\n") + payload;
         }
         // A unique generation rejects old dialogs even after reverting to identical annotations.
         String body = UUID.randomUUID() + "\n" + payload;
@@ -279,10 +290,10 @@ public final class ClaimDesk {
             return candidates.stream().map(Candidate::line).filter(line -> !marked.contains(line)).toList();
         }
 
-        String binding(Path profile) {
+        String binding(Path profile, ClaimDeskFindings findings) {
             return "# 结论清单 · 第 " + edition + " 版 · "
                     + digest(profile.toAbsolutePath().normalize() + "\n" + key + "\n" + record
-                            + (priorUnavailable ? "\nprior-unavailable" : "")) + "\n";
+                            + (priorUnavailable ? "\nprior-unavailable" : "") + findings.binding()) + "\n";
         }
     }
 

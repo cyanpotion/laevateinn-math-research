@@ -23,7 +23,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory
 
 /** Step 4 accepts only human-reviewed statements and local, source-bound replay artifacts. */
 public final class ProofStage implements Stage {
-    private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final int MAX = 8 * 1024 * 1024;
 
     @FunctionalInterface
@@ -91,11 +91,14 @@ public final class ProofStage implements Stage {
         if (rows == null) return Evidence.missing(c, "候选结论与本版正文不符，请逐条核对原句、行号和声明名。");
         var approved = review(c);
         if (approved.isPresent()) {
+            if (!rows.isEmpty()) {
+                guard(c);
+                ClaimDesk.propose(c.notebook(), c.id(), c.edition(), c.profile(), rows);
+                if (!approved.equals(review(c))) {
+                    return Evidence.awaiting(c, "发现未登记的候选结论。请在「整理结论」逐项核对补项并重新全文核定。");
+                }
+            }
             if (data.has("declarations")) return Evidence.missing(c, "本版已核定，请仅复核清单，不再提交证明草案。");
-            var covered = new LinkedHashSet<>(approved.get().excluded());
-            for (var row : approved.get().rows()) covered.addAll(row.lines());
-            if (rows.stream().anyMatch(row -> !covered.containsAll(row.lines())))
-                return Evidence.awaiting(c, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。");
         } else if (data.has("declarations")) {
             return propose(c, rows, data.get("declarations"));
         } else if (!rows.isEmpty()) {
@@ -115,6 +118,15 @@ public final class ProofStage implements Stage {
         try {
             draft = ProofDraft.assemble(rows.stream().map(ClaimDesk.Row::target).toList(), declarations);
         } catch (IOException invalid) {
+            // A malformed proof body does not retract a separately validated manuscript observation.
+            if (!rows.isEmpty()) {
+                guard(c);
+                try {
+                    ClaimDesk.propose(c.notebook(), c.id(), c.edition(), c.profile(), rows);
+                } catch (IllegalArgumentException malformed) {
+                    return Evidence.missing(c, "请核对候选清单与声明。");
+                }
+            }
             return Evidence.missing(c, "Lean 候选未保存。请逐项检查目标、声明及策略。无法忠实表达时仅提交清单并说明缺口。");
         }
         guard(c);
