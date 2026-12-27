@@ -152,6 +152,61 @@ final class StudioMusicTest {
         }
     }
 
+    @Test void mutingWhileAcquiringOrOpeningTheDeviceCancelsStartupAndPreservesTheTrack() throws Exception {
+        var sink = new Probe();
+        try (var music = sink.player()) {
+            sink.onLookup = () -> music.scene("off", 0);
+            music.scene("study", 50);
+            sink.awaitClose();
+            assertTrue(sink.deviceCalls.isEmpty());
+
+            sink.onLookup = () -> {};
+            sink.onOpen = () -> music.scene("study", 0);
+            music.scene("study", 50);
+            sink.awaitClose();
+            assertEquals(List.of("open"), sink.deviceCalls);
+            assertTrue(sink.packets.isEmpty());
+
+            sink.onOpen = () -> {};
+            music.cue("gold");
+            music.scene("study", 50);
+            assertEquals(2_000, sink.blocks(8));
+            assertEquals(List.of("open", "open", "start"), sink.deviceCalls);
+            assertEquals(List.of(ROOT + "study.wav"), sink.opened);
+        }
+        sink.awaitClose();
+        assertEquals(0, sink.streams.get());
+    }
+
+    @Test void aLostOutputDuringTrayFadeDoesNotReopenTheDeviceToFinishTheCue() throws Exception {
+        var sink = new Probe();
+        try (var music = sink.player()) {
+            music.scene("study", 50);
+            assertEquals(2_000, sink.blocks(8));
+            music.cue("draw");
+            assertEquals(8_000, sink.blocks(14));
+            sink.onWrite = () -> {
+                music.scene("off", 0);
+                sink.reportedFormat = new AudioFormat(16_000, 16, 2, true, false);
+                sink.onLookup = () -> {
+                    sink.deviceCalls.add("retry");
+                    throw new IllegalStateException("Output disconnected");
+                };
+            };
+            assertEquals(8_000, sink.blocks(1));
+            sink.awaitClose();
+            assertEquals(ROOT + "draw.wav", sink.closedTracks.poll(3, TimeUnit.SECONDS));
+            assertEquals(List.of("open", "start"), sink.deviceCalls);
+
+            sink.onWrite = sink.onLookup = () -> {};
+            sink.reportedFormat = null;
+            music.scene("study", 50);
+            assertEquals(2_000, sink.blocks(8));
+            assertEquals(List.of(ROOT + "study.wav", ROOT + "draw.wav"), sink.opened);
+        }
+        sink.awaitClose();
+    }
+
     @Test void blockedDeviceOpenNeverOwnsTheUiLockAndShutdownIsFinal() throws Exception {
         var sink = new Probe();
         var entered = new CountDownLatch(1);
@@ -184,6 +239,12 @@ final class StudioMusicTest {
 
     private static final class Probe {
         final List<String> opened = new CopyOnWriteArrayList<>();
+        final List<String> deviceCalls = new CopyOnWriteArrayList<>();
+        Runnable onLookup = () -> {};
+        Runnable onOpen = () -> {};
+        Runnable onWrite = () -> {};
+        AudioFormat reportedFormat;
+        final LinkedBlockingQueue<String> closedTracks = new LinkedBlockingQueue<>();
         final AtomicInteger streams = new AtomicInteger();
         final Semaphore permits = new Semaphore(0);
         final LinkedBlockingQueue<byte[]> packets = new LinkedBlockingQueue<>();
@@ -213,19 +274,22 @@ final class StudioMusicTest {
             }
             streams.incrementAndGet();
             return new ByteArrayInputStream(wave.toByteArray()) {
-                @Override public void close() { streams.decrementAndGet(); }
+                @Override public void close() { streams.decrementAndGet(); closedTracks.add(path); }
             };
         }
 
         SourceDataLine line(AudioFormat format) {
+            onLookup.run();
             return (SourceDataLine) Proxy.newProxyInstance(getClass().getClassLoader(),
                     new Class<?>[]{SourceDataLine.class}, (proxy, method, args) -> switch (method.getName()) {
-                        case "open", "start" -> null;
-                        case "getFormat" -> format;
+                        case "open" -> { deviceCalls.add("open"); onOpen.run(); yield null; }
+                        case "start" -> { deviceCalls.add("start"); yield null; }
+                        case "getFormat" -> reportedFormat == null ? format : reportedFormat;
                         case "available" -> permits.availablePermits() > 0 ? 320 : 0;
                         case "getBufferSize" -> 320;
                         case "write" -> {
                             if (!permits.tryAcquire()) throw new AssertionError("write on full line");
+                            onWrite.run();
                             packets.add(((byte[]) args[0]).clone());
                             yield args[2];
                         }

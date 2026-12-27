@@ -157,10 +157,15 @@ final class StudioMusic implements AutoCloseable {
             if (line != null && !line.getFormat().matches(format)) release(true);
             if (closed || requested != state) return;
             if (line == null) {
+                // If the output disappeared during a fade, there is nothing left to fade out.
+                if (volume == 0) {
+                    track.gain = 0;
+                    return;
+                }
                 line = device.line(format);
-                if (closed) return;
+                if (startupCancelled()) return;
                 line.open(format, track.buffer.length * 6);
-                if (closed) return;
+                if (startupCancelled()) return;
                 line.start();
             }
             // Avoid a blocking write to a full or disconnected device.
@@ -183,6 +188,14 @@ final class StudioMusic implements AutoCloseable {
                 if ("study".equals(track.id)) quietUntil = System.nanoTime() + restNanos;
                 background = discard(track);
             }
+        }
+
+        // Lookup and open can both block across a mute or a trip to the tray.
+        private boolean startupCancelled() {
+            if (closed) return true;
+            if (requested != OFF) return false;
+            release(false);
+            return true;
         }
 
         private void release(boolean tail) {
