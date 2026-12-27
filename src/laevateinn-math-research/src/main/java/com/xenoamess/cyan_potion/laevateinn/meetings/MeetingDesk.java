@@ -240,9 +240,9 @@ public final class MeetingDesk {
         if (!current.bind(file).equals(fields.remove("绑定"))) {
             throw new IOException("稿件、研究指令或讨论记录已变化，请重新打开表单。");
         }
+        requireCurrent(notebook, paperId, edition);
         String lookup = fields.remove("回看");
         if (lookup != null && !lookup.isBlank()) return recall(file.topics(), lookup);
-        requireCurrent(notebook, paperId, edition);
         var topics = new ArrayList<>(file.topics());
         Topic active = topics.isEmpty() ? null : topics.getLast();
         String action = fields.remove("操作");

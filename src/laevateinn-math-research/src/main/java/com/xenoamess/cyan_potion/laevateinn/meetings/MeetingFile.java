@@ -69,6 +69,9 @@ record MeetingFile(Path path, Revision revision, String binding, List<MeetingDes
             var version = store.open(paperId).versions().get(edition - 1);
             if (version.pdf().isPresent() || source.startsWith("% Read-only PDF import.")) {
                 digest.update(store.readPdf(paperId, edition, 32 * 1024 * 1024));
+            } else {
+                // An incomplete restore can hide a registered PDF from the version list.
+                store.verifyArchivedPdf(paperId, edition);
             }
             var revision = new Revision(paperId, HexFormat.of().formatHex(digest.digest()));
             Path root = profile.toRealPath().resolve("meetings");

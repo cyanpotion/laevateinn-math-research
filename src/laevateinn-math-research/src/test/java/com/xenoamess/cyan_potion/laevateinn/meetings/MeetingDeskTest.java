@@ -138,14 +138,31 @@ class MeetingDeskTest {
         assertFalse(report().contains("迟到的反例"));
     }
 
-    @Test void sameSizePdfReplacementInvalidatesAnOpenDiscussionAndRestoringItKeepsTheMinutes() throws Exception {
-        Path dir = paper(ID).resolve("editions/v001");
-        Path pdf = dir.resolve("main.pdf");
-        byte[] bytes = "%PDF-original".getBytes(UTF_8);
+    private Path registerPdf(byte[] bytes) throws Exception {
         String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         Path manifest = paper(ID).resolve("paper.json");
         Files.writeString(manifest, Files.readString(manifest).replace("\"number\":1",
                 "\"number\":1,\"pdfSha256\":\"" + hash + "\""));
+        return paper(ID).resolve("editions/v001/main.pdf");
+    }
+
+    @Test void anIncompleteRestoreCannotStartSourceOnlyMinutesForAnEditionWithARegisteredPdf() throws Exception {
+        String sourceOnly = open();
+        byte[] bytes = "%PDF-original".getBytes(UTF_8);
+        Path pdf = registerPdf(bytes);
+        assertThrows(IOException.class, this::edit);
+        assertThrows(IOException.class, () -> save(sourceOnly));
+        assertFalse(Files.exists(profile.resolve("meetings")));
+
+        Files.write(pdf, bytes);
+        assertThrows(IOException.class, () -> save(sourceOnly));
+        assertTrue(save(open()).contains("最长路径"));
+        assertTrue(report().contains("最长路径"));
+    }
+
+    @Test void sameSizePdfReplacementInvalidatesAnOpenDiscussionAndRestoringItKeepsTheMinutes() throws Exception {
+        byte[] bytes = "%PDF-original".getBytes(UTF_8);
+        Path pdf = registerPdf(bytes);
         Files.write(pdf, bytes);
         save(open());
         String pending = note("待核", "请复核原稿");
@@ -166,8 +183,10 @@ class MeetingDeskTest {
         assertThrows(IOException.class, () -> MeetingDesk.save(notebook, "book-B", 1, HOME, profile, form));
         save(form);
         String old = note("待核", "旧版批注");
+        String lookup = edit().replace("回看=", "回看=1");
         fixture(ID, 2);
         assertThrows(IOException.class, () -> save(old));
+        assertThrows(IOException.class, () -> save(lookup));
         assertThrows(IOException.class, this::edit);
         assertTrue(report().contains("最长路径"));
         assertFalse(MeetingDesk.report(notebook, ID, 2, HOME, profile).contains("最长路径"));
