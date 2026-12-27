@@ -52,6 +52,9 @@ public final class OptimizeStage implements Stage {
     @Override public String format(boolean independent) {
         return """
                 data 中 binding、journal、route、targetPercent 原样填写本轮绑定码、首投刊名、路线和整数目标。
+                本步聚焦本版数学论证和首投适配。游戏在收到回答后负责保存、编译、Git 归档和回读，勿声称已执行。
+                后续独立审查、证明与引用核验各有专门步骤。已发现的实质性缺口仍须处理，不得因后续会核验而搁置。
+                若首投要求不设摘要，内部研究稿仍保留 Abstract，在 assessment 说明投稿前需另排版。
                 玩家跳过选刊且无人工首投时 firstChoice 为 null，journal、route 和 estimate 也填 null，只可继续或按主线收束。
                 先用中文写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness，针对这一处真实改稿。
                 title 为单行英文标题，body 为完整英文稿，用普通段落和 # 至 ### 节标题。保留原稿的 # Abstract、
@@ -266,10 +269,21 @@ public final class OptimizeStage implements Stage {
                         || !saved.fromRevision().equals(LessonBook.archivedRevision(store, context.id(), context.edition() - 1))) {
                     throw new IOException("上轮修订报告与稿件版次不符。");
                 }
-                return Objects.equals(choice, saved.firstChoice()) ? saved.comparison() : null;
+                var comparison = saved.comparison();
+                if (comparison == null) return null;
+                return acceptsPrevious(saved.firstChoice(), choice, comparison.estimate()) ? comparison : null;
             }
         }
         return null;
+    }
+
+    // Older builds replaced an unknown forecast's explanation with a fixed fallback after a move.
+    // Only the same unquantified choice may regain that explanation. Never carry a new estimate across it.
+    static boolean acceptsPrevious(FirstChoice saved, FirstChoice current, Estimate prior) {
+        if (Objects.equals(saved, current)) return true;
+        if (prior != null || current == null || current.low() != -1 || current.high() != -1) return false;
+        return FirstChoice.unverified(current.journal(), current.route(), current.division(), current.revision())
+                .equals(saved);
     }
 
     private static String digest(byte[] data) {

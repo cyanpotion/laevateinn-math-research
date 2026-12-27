@@ -64,6 +64,10 @@ public final class JournalStage implements Stage {
     public record FirstChoice(String journal, String route, String division, int low, int high, String basis,
                               String uncertainty, String revision) {
         @Override public String toString() { return "FirstChoice[首投建议]"; }
+
+        static FirstChoice unverified(String journal, String route, String division, String revision) {
+            return new FirstChoice(journal, route, division, -1, -1, "本机没有有效的本稿估计依据", "无法估计", revision);
+        }
     }
 
     private record Archive(int edition, String revision, String attempt, String rules, String slot,
@@ -303,7 +307,7 @@ public final class JournalStage implements Stage {
             return new FirstChoice(label, route, division, -1, -1, reason[1].strip(),
                     row.path("不确定性").asText(), revision);
         }
-        return new FirstChoice(label, route, division, -1, -1, "本机没有有效的本稿估计依据", "无法估计", revision);
+        return FirstChoice.unverified(label, route, division, revision);
     }
 
     /** A main-line-only optimization must never silently discard an unresolved player choice. */
