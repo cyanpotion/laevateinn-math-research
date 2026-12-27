@@ -149,7 +149,7 @@ async function exercise(client, state, tag) {
   expect({ runtime, screen: 'ROOM', shellEnabled: false, busy: false });
   const catalog = (await client.tool('engine_commands')).structuredContent.data;
   const required = { ui_click: ['x', 'y'], ui_key: ['key'], press: ['id'], add_topic: ['title', 'question'],
-    save_draft: ['title', 'body'], instruct: ['text'], quit: [] };
+    filter_topics: ['conditions'], save_draft: ['title', 'body'], instruct: ['text'], quit: [] };
   for (const [name, fields] of Object.entries(required)) {
     const command = catalog.find(item => item.name === name);
     assert.ok(command?.inputSchema, 'Missing command ' + name);
@@ -291,6 +291,14 @@ async function exercise(client, state, tag) {
   await act('add_topic', { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' },
     { screen: 'POOL', cards: 1, badge: 'X' });
   await capture('03-pool');
+  await act('filter_topics', { conditions: '评级=A' },
+    { screen: 'POOL', cards: 0, poolTotal: 1, poolFiltered: true });
+  await capture('03b-filter-empty');
+  await act('filter_topics', { conditions: '关键词=座位\n来源=手录\n复评=否' },
+    { screen: 'POOL', cards: 1, poolTotal: 1, poolFiltered: true, badge: 'X' });
+  await capture('03c-filter');
+  await click('clear_topic_filter', { screen: 'POOL', cards: 1, poolFiltered: false, selected: 0 });
+  passed(runtime + ' filter by grade, source, review and keyword without changing local cards');
   await click('card_detail', { screen: 'CARD', cards: 1, badge: 'X' });
   await capture('03a-card');
   await click('card_close', { screen: 'POOL', cards: 1, selected: 0 });

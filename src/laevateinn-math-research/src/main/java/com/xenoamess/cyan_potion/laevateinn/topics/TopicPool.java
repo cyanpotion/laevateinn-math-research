@@ -204,6 +204,19 @@ public final class TopicPool {
         return List.copyOf(locked(this::read).cards);
     }
 
+    /** Use the same revision of cards and draw history when a second room is updating both. */
+    public record Inventory(List<Card> cards, List<Batch> batches) {
+        public Inventory {
+            cards = List.copyOf(cards);
+            batches = List.copyOf(batches);
+        }
+    }
+
+    public Inventory inventory() throws IOException {
+        var state = locked(this::read);
+        return new Inventory(state.cards, state.batches);
+    }
+
     /** All recorded draws in chronological order. */
     public List<Batch> batches() throws IOException {
         return List.copyOf(locked(this::read).batches);

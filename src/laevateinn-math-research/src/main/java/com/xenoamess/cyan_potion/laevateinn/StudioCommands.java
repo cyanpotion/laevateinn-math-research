@@ -38,6 +38,10 @@ final class StudioCommands {
             new Spec("add_topic", "Add a handwritten question with state.screen=POOL and state.trash=false. "
                     + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),
+            new Spec("filter_topics", "Filter local cards in state.screen=POOL. One condition per line: "
+                    + "关键词=text, 领域=field, 评级=A/B/C/D/待评/冻结, 来源=手录/抽取, 批次=batch prefix, "
+                    + "复评=是/否, 开题=是/否. Read state.cards, state.poolTotal and state.poolFiltered. "
+                    + "Press clear_topic_filter to reset." + TEST_DATA, text("conditions", 4096, TEXT)),
             new Spec("save_draft", "Archive local notes and a plain-text PDF preview without compiling TeX."
                     + EDITABLE + " Requires state.busy=false, state.formalArticle=false and no pending request."
                     + " Only the title is trimmed after validation." + TEST_DATA,

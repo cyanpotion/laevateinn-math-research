@@ -25,15 +25,19 @@ final class StudioPool {
     private StudioPool() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
-        c.title("思维池", 87, 170, 36, INK);
-        if (s.trash) c.text("垃圾桶", 213, 167, 18, GOLD);
-        else {
-            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 238, 136, 144, 44, false, false);
-            else c.text("选题簿", 213, 167, 18, GOLD);
-            c.button("weights", "领域配比", 393, 136, 144, 44, false, true);
-            c.button("add", "手录琉璃卡", 548, 136, 152, 44, true, true);
+        c.title("思维池", 87, 143, 34, INK);
+        if (!s.trash) {
+            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 238, 110, 144, 40, false, false);
+            c.button("weights", "领域配比", 393, 110, 144, 40, false, true);
+            c.button("add", "手录琉璃卡", 548, 110, 152, 40, true, true);
         }
-        c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 711, 136, 124, 44, false, false);
+        c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 711, 110, 124, 40, false, false);
+
+        boolean filtered = s.topicFilter.active();
+        String count = (filtered ? "匹配 " + s.cards.size() + " 张，共 " : "共 ") + s.poolTotal + " 张";
+        c.text((s.trash ? "垃圾桶" : "选题簿") + "   ·   " + count, 89, 183, 18, filtered ? GOLD : MUTED);
+        if (filtered) c.button("clear_topic_filter", "清除筛选", 618, 159, 118, 34, false, false);
+        c.button("topic_filter", "筛选", 747, 159, 88, 34, filtered, true);
 
         Graphics2D g = c.g;
         g.setColor(new Color(0xEDE4CD));
@@ -57,11 +61,17 @@ final class StudioPool {
         g.drawLine(88, 621, 834, 621);
         if (s.cards.isEmpty()) {
             plate(c, null, 448);
-            c.title(s.trash ? "暂时没有丢弃的卡片" : "从你的第一个问题开始", 346, 376, 30, INK);
-            c.lines(s.trash ? "在思维池点「移入垃圾桶」后，可以在这里找回题卡。已开题的卡片留在思维池。"
-                            : "不用登录也能开题。点「手录琉璃卡」，首行写题名，换行写下研究问题。",
-                    347, 427, 454, 20, 3, MUTED);
-            if (!s.trash) {
+            if (filtered && s.poolTotal > 0) {
+                c.title("没有匹配的题卡", 346, 376, 30, INK);
+                c.lines("调整条件，或点「清除筛选」查看全部题卡。", 347, 427, 454, 20, 2, MUTED);
+            } else if (s.trash) {
+                c.title("暂时没有丢弃的卡片", 346, 376, 30, INK);
+                c.lines("在思维池点「移入垃圾桶」后，可以在这里找回题卡。已开题的卡片留在思维池。",
+                        347, 427, 454, 20, 3, MUTED);
+            } else {
+                c.title("从你的第一个问题开始", 346, 376, 30, INK);
+                c.lines("不用登录也能开题。点「手录琉璃卡」，首行写题名，换行写下研究问题。",
+                        347, 427, 454, 20, 3, MUTED);
                 c.lines("想找灵感时，登录并授权后选上方的十连、三十连或一百连。确认资料后才会联网检索。",
                         347, 534, 454, 18, 3, GOLD);
             }

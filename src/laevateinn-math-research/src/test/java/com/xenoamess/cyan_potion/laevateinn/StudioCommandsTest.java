@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioCommandsTest {
     @Test void catalogIsStrictAndDetached() {
         var commands = StudioCommands.catalog();
-        assertEquals(List.of("ui_click", "ui_key", "press", "add_topic", "save_draft", "instruct", "quit"),
+        assertEquals(List.of("ui_click", "ui_key", "press", "add_topic", "filter_topics", "save_draft", "instruct", "quit"),
                 commands.stream().map(Command::name).toList());
         for (Command entry : commands) {
             JsonNode schema = entry.inputSchema();
@@ -75,6 +75,48 @@ final class StudioCommandsTest {
             }
             session.execute("quit", JSON.createObjectNode());
             assertTrue(session.state().get("quitting").asBoolean());
+        }
+    }
+
+    @Test void localFilterKeepsCardIdentityThroughTrashAndDoesNotExportSearchText(@TempDir Path home)
+            throws Exception {
+        var conditions = JSON.createObjectNode().put("conditions", "关键词=primes\n来源=手录\n开题=否");
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            assertThrows(IllegalArgumentException.class, () -> room.execute("filter_topics", conditions));
+            reject("filter_topics", JSON.createObjectNode().put("conditions", "x".repeat(4097)));
+            reject("filter_topics", JSON.createObjectNode().put("conditions", true));
+            room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("add_topic", JSON.createObjectNode().put("title", "Primes").put("question", "Count primes"));
+            room.execute("add_topic", JSON.createObjectNode().put("title", "Leaves").put("question", "Count leaves"));
+            room.execute("filter_topics", conditions);
+            assertTrue(room.state().path("poolFiltered").asBoolean());
+            assertEquals(2, room.state().path("poolTotal").asInt());
+            assertEquals(1, room.state().path("cards").asInt());
+            assertFalse(room.state().toString().contains("primes"));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("filter_topics",
+                    JSON.createObjectNode().put("conditions", "开题=maybe")));
+            assertTrue(room.state().path("poolFiltered").asBoolean());
+            assertEquals("Primes", room.cards.getFirst().title());
+            room.execute("press", JSON.createObjectNode().put("id", "trash"));
+            assertEquals(0, room.state().path("cards").asInt());
+            assertEquals(1, room.state().path("poolTotal").asInt());
+            assertThrows(IllegalArgumentException.class, () ->
+                    room.execute("press", JSON.createObjectNode().put("id", "start")));
+            room.execute("press", JSON.createObjectNode().put("id", "trash_view"));
+            assertEquals("Primes", room.cards.getFirst().title());
+            room.execute("press", JSON.createObjectNode().put("id", "restore"));
+            room.execute("press", JSON.createObjectNode().put("id", "trash_view"));
+            room.execute("press", JSON.createObjectNode().put("id", "clear_topic_filter"));
+            assertFalse(room.state().path("poolFiltered").asBoolean());
+            assertEquals(2, room.cards.size());
+            assertEquals("Primes", room.cards.get(room.selected).title());
+            room.execute("filter_topics", conditions);
+            room.execute("add_topic", JSON.createObjectNode().put("title", "Cycles").put("question", "Count cycles"));
+            assertEquals("Cycles", room.cards.get(room.selected).title());
+            assertFalse(room.state().path("poolFiltered").asBoolean());
+            assertEquals(3, room.cards.size());
+            assertEquals(0, room.state().path("papers").asInt());
+            assertFalse(room.state().path("busy").asBoolean());
         }
     }
 

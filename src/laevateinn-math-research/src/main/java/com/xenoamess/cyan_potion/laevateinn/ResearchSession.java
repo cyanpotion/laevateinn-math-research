@@ -235,6 +235,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     LeanToolchains.Selection lean;
     LeanToolchains.Catalog releases = LeanToolchains.offline();
     List<Card> cards = List.of();
+    StudioTopicFilter topicFilter = StudioTopicFilter.ALL;
+    int poolTotal;
     List<Paper> papers = List.of();
     List<Notebook.Kind> kinds = List.of();
     boolean trash;
@@ -371,9 +373,36 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         Files.writeString(path, value);
     }
 
+    private void refreshTopics(StudioTopicFilter filter, boolean keepCard) throws IOException {
+        var pool = notebook.topics().inventory();
+        var visible = pool.cards().reversed().stream().filter(c -> c.trashed() == trash).toList();
+        var matches = filter.filter(visible, pool.batches());
+        int index = 0;
+        if (keepCard && selected >= 0 && selected < cards.size()) {
+            String id = cards.get(selected).id();
+            index = Math.min(selected, Math.max(0, matches.size() - 1));
+            for (int i = 0; i < matches.size(); i++) {
+                if (matches.get(i).id().equals(id)) {
+                    index = i;
+                    break;
+                }
+            }
+        }
+        poolTotal = visible.size();
+        cards = matches;
+        topicFilter = filter;
+        selected = index;
+    }
+
+    private void filterTopics(String input) throws IOException {
+        if (screen != Screen.POOL) throw new IllegalStateException();
+        refreshTopics(StudioTopicFilter.parse(input), true);
+        message = topicFilter.active() ? "当前匹配 " + cards.size() + " 张，范围内共有 " + poolTotal + " 张。"
+                : "已清除筛选。";
+    }
+
     private void refresh() throws IOException {
-        cards = notebook.topics().cards().reversed().stream().filter(c -> c.trashed() == trash).toList();
-        selected = Math.clamp(selected, 0, Math.max(0, cards.size() - 1));
+        refreshTopics(topicFilter, true);
         var readable = new java.util.ArrayList<Paper>();
         var labels = new java.util.ArrayList<Notebook.Kind>();
         int skipped = 0;
@@ -579,6 +608,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var result = JSON.createObjectNode().put("runtime", nativeMode ? "native" : "headless")
                 .put("screen", screen.name()).put("revision", revision).put("trash", trash)
                 .put("revealing", reveal != null)
+                .put("poolTotal", poolTotal).put("poolFiltered", topicFilter.active())
                 .put("cards", cards.size()).put("papers", papers.size()).put("selected", selected)
                 .put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
@@ -637,6 +667,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
                 case "ui_key" -> key(args.get("key").textValue(), local);
                 case "press" -> press(args.get("id").textValue(), local);
+                case "filter_topics" -> filterTopics(args.get("conditions").textValue());
                 case "add_topic" -> add(args.get("title").textValue(), args.get("question").textValue());
                 case "save_draft" -> save(args.get("title").textValue(), args.get("body").textValue());
                 case "instruct" -> {
@@ -772,6 +803,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "story_add" -> {
                 story.addQuestion(notebook);
                 trash = false;
+                topicFilter = StudioTopicFilter.ALL;
+                cards = List.of();
                 selected = 0;
                 navigate(Screen.POOL);
             }
@@ -850,6 +883,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     touches.put(id, count + 1);
                 }
             }
+            case "clear_topic_filter" -> filterTopics("");
             case "trash_view" -> { trash = !trash; selected = 0; navigate(Screen.POOL); }
             case "trash", "restore" -> {
                 String cardId = cards.get(selected).id();
@@ -904,8 +938,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void add(String title, String text) throws IOException {
         if (screen != Screen.POOL || trash) throw new IllegalStateException();
         notebook.topics().add(title.strip(), text.strip());
-        selected = 0;
-        refresh();
+        refreshTopics(StudioTopicFilter.ALL, false);
         message = "收好了。琉璃卡代表手录，暂未参加学术评级。";
     }
 
@@ -1152,6 +1185,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "rebuild_zip" -> StudioExport.rebuild(this, home);
             case "verify_zip" -> StudioExport.verify(this, home);
             case "tools_scan" -> inspect(id);
+            case "topic_filter" -> edit("筛选题卡  ·  每行一项，清空恢复全部", topicFilter.template(), value -> {
+                try {
+                    filterTopics(value);
+                } catch (IllegalArgumentException invalid) {
+                    message = "未修改筛选。请核对字段名与可选值，每行填写一项。";
+                }
+            });
             case "weights" -> {
                 var preferences = new com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences(profile);
                 edit("选题领域配比  ·  清空表示不限制", preferences.template(), value -> {
@@ -1190,6 +1230,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                             String[] parts = value.split("\\R", 2);
                             if (parts.length != 2) throw new IllegalArgumentException();
                             notebook.topics().add(parts[0].strip(), parts[1].strip());
+                            topicFilter = StudioTopicFilter.ALL;
+                            cards = List.of();
                             selected = 0;
                             trash = false;
                             navigate(Screen.POOL);
