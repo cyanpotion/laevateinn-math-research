@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 
 import java.io.IOException;
@@ -12,6 +13,12 @@ import java.util.UUID;
 
 /** Each session owns one metered Responses call on the approved registration. */
 final class ResponsesResearchProvider implements ResearchProvider {
+    // Opt into the transport's idle checks. Only a verified final response may reach the workflow.
+    private static final ResponseActivity MONITOR = new ResponseActivity() {
+        @Override public void activity(Phase phase) { }
+        @Override public void accept(String preview) { }
+    };
+
     private final Advisor advisor;
     private final UUID owner;
 
@@ -47,7 +54,7 @@ final class ResponsesResearchProvider implements ResearchProvider {
                     if (closed) throw new Unavailable(Delivery.REJECTED);
                 }
                 var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
-                        ignored -> { }, choice, remaining);
+                        MONITOR, choice, remaining);
                 return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
             } catch (Advisor.RoundFailure failure) {
                 throw new Unavailable(Delivery.valueOf(failure.delivery().name()));
