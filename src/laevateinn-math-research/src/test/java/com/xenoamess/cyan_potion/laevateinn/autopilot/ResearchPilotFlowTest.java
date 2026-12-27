@@ -344,7 +344,13 @@ final class ResearchPilotFlowTest {
         var review = rules.scoringSnapshot(5, RuleLoader.Role.COORDINATOR);
         var audit = rules.snapshot(6, RuleLoader.Role.COORDINATOR);
         notebook.saveRun(id, ResearchRun.start(id, 6).instruct("audit", STEER));
+        String independentSheet = ReviewMalformedReplyTest.review(notebook, id, home, profile, true);
         var channel = new LocalChannel() {
+            @Override String review(int step, UUID request) {
+                // Retain the cross-role marker on a valid independent sheet.
+                return independentSheet.replace("\"R1\"", "\"" + request + "\"");
+            }
+
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
                     throws IOException {
                 var prompt = message.instructions() + message.input();
