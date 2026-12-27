@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -27,6 +28,9 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final int target;
     private final CodexRuntime codex;
     private final NetworkProxy network;
+    private final RuleLoader rules;
+    private final String selectionRevision;
+    private final boolean privateRules;
     private volatile boolean closed;
     private volatile ResearchAgent live;
     private volatile ResearchAgent running;
@@ -44,10 +48,14 @@ final class StudioChannel implements ResearchPilot.Channel {
         owner = advisor.profiles().stream().filter(Profile::selected).findFirst().orElseThrow(IOException::new);
         codex = room.codex.installed() ? room.codex : null;
         network = room.network;
+        rules = room.notebook.rules();
+        selectionRevision = rules.selectionRevision();
+        privateRules = rules.isPrivate();
     }
 
     String description() {
         var text = new StringBuilder(codex == null ? "Responses" : "原版 Codex 0.180.0 与 Responses");
+        text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");
         for (int start = firstStep; start <= 7;) {
             var choice = models.choice(start);
             int end = start;
@@ -68,6 +76,8 @@ final class StudioChannel implements ResearchPilot.Channel {
         try {
             return !closed && !network.damaged() && owner.identity().isPresent() && advisor.planEnabled()
                     && sameModels.getAsBoolean()
+                    // Switching back to the same files still requires a fresh delegation.
+                    && selectionRevision.equals(rules.selectionRevision())
                     && StudioGoal.target(profile, id) == expected
                     && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
                     && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null))

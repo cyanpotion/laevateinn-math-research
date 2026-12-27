@@ -37,7 +37,7 @@ final class StudioQueue implements AutoCloseable {
     StudioQueue(ResearchSession room, Path profile, Path home, StudioConsent consent) {
         this.room = room;
         this.profile = profile;
-        this.rules = new RuleLoader(home.resolve("math_research_public"));
+        this.rules = RuleLoader.selected(home, profile);
         this.consent = consent;
     }
 
@@ -228,6 +228,7 @@ final class StudioQueue implements AutoCloseable {
         var ids = new ArrayList<String>();
         var preview = new StringBuilder();
         String lean = version();
+        String revision = rules.selectionRevision();
         String policy = policy();
         var schedule = room.schedule;
         var budgets = room.budget.summaries();
@@ -262,7 +263,7 @@ final class StudioQueue implements AutoCloseable {
                 列表按顺序选取最多 100 篇可开题的新题。另有 %d 张冲突或待核题卡未纳入。
                 %s
                 有空位时才创建独立本机 Git。Lean 选择 %s。模型会收到各篇题名、问题、后续英文稿、
-                研究指令与证据、审稿和引用材料、经验以及每轮重读的公共规范。不会发送本机身份卡。
+                研究指令与证据、审稿和引用材料、经验以及每轮重读的所选规范。不会发送本机身份卡。
                 公开检索、写作、独立审稿与盲核可能多次消耗 ChatGPT 方案用量。允许在各自目录保存修订、
                 编译 PDF、准备证明并对经核定的材料进行受限的本机检查。允许记录本机经验并上架。
                 不授予任意 Shell 权限，不投稿或发布预印本。暂停递补只会停止尚未委托的论文。
@@ -270,12 +271,20 @@ final class StudioQueue implements AutoCloseable {
                 .formatted(list.size(), schedule.parallel(), schedule.attempts(), skipped, budgets.apply(null), lean)
                 + preview;
         long permission = ++ticket;
-        consent.requestBatch(room.advisor::profiles, room::edit, text -> room.message = text, ids, payload, value -> {
+        // Check before requestBatch records the account for unopened papers, then again at handoff.
+        StudioConsent.Dialog review = (title, text, accept) -> room.edit(title, text, value -> {
+            if (!revision.equals(rules.selectionRevision()) || !policy.equals(policy())) {
+                room.message = "研究规范已变，未关联账号或开始委托。请重新核对。";
+                return;
+            }
+            accept.accept(value);
+        });
+        consent.requestBatch(room.advisor::profiles, review, text -> room.message = text, ids, payload, value -> {
             if (!showing() || permission != ticket || active() || !value.equals(payload)
                     || !room.schedule.equals(schedule) || !store.read().equals(before)
-                    || !version().equals(lean) || !policy().equals(policy)
-                    || list.stream().anyMatch(g -> !g.channel.validWithGoal(g.priorGoal))) {
-                room.message = "账号、队列或研究设置已变。未开始委托，请重新核对。";
+                    || !version().equals(lean) || list.stream().anyMatch(g -> !g.channel.validWithGoal(g.priorGoal))
+                    || !policy().equals(policy)) {
+                room.message = "账号、队列、规范或研究设置已变。未开始委托，请重新核对。";
                 return;
             }
             waiting.addAll(list);

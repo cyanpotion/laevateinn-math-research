@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -178,6 +179,44 @@ class AdvisorTest {
             for (String privateText : List.of("PUBLIC_RULE", "MY_RECORD", "TOPIC_DATA", "APPROVED_DRAFT")) {
                 assertFalse(service.instructions.contains(privateText));
             }
+        }
+    }
+
+    @Test void aLiveProfileUsesOnlyApprovedExcerptsAndRejectsAnEarlierDraw() throws Exception {
+        var profile = home.resolve("profile");
+        var bundled = Files.createDirectory(home.resolve("math_research_public"));
+        var library = Files.createDirectory(home.resolve("local-rules"));
+        for (Path directory : List.of(bundled, library)) {
+            Files.writeString(directory.resolve("rules.json"), """
+                    {"format":1,"name":"math_research_public","common":[],"steps":{"0":["MEMORY.md"],"1":["MEMORY.md"]}}
+                    """);
+        }
+        Files.writeString(bundled.resolve("MEMORY.md"), "Bundled opening.");
+        Files.writeString(library.resolve("MEMORY.md"), "Keep local.\nCheck all assumptions.");
+        var choice = new RuleSelection(home, profile);
+        var rules = RuleLoader.selected(home, profile);
+        var reserved = rules.snapshot(0, RuleLoader.Role.COORDINATOR).digest();
+        try (var advisor = new Advisor(home, profile, service)) {
+            advisor.login();
+            choice.choosePrivate(library);
+            assertThrows(Advisor.Notice.class, () -> advisor.research(1, "question", IGNORE));
+            var excerpt = choice.preview("MEMORY.md", "2");
+            choice.approve(excerpt);
+            assertThrows(Advisor.Notice.class, () -> advisor.draw(null, "topic", IGNORE, null, reserved));
+            assertEquals(0, service.calls);
+            advisor.research(1, "question", IGNORE);
+            assertTrue(service.instructions.contains("Check all assumptions."));
+            for (var withheld : List.of("Keep local.", "Bundled opening.", "MEMORY.md", library.toString(),
+                    excerpt.digest(), rules.snapshot(1, RuleLoader.Role.COORDINATOR).digest())) {
+                assertFalse(service.instructions.contains(withheld));
+            }
+            choice.revoke("MEMORY.md");
+            assertThrows(Advisor.Notice.class, () -> advisor.research(1, "next", IGNORE));
+            assertEquals(1, service.calls);
+            choice.useBundled();
+            advisor.research(1, "next", IGNORE);
+            assertTrue(service.instructions.contains("Bundled opening."));
+            assertFalse(service.instructions.contains("Check all assumptions."));
         }
     }
 

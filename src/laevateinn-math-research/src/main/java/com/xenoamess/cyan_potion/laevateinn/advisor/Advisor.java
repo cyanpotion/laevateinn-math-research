@@ -87,9 +87,13 @@ public final class Advisor implements AutoCloseable {
     private final Map<UUID, Choice> pins = new HashMap<>();
     private volatile boolean closed;
 
-    /** gameHome contains math_research_public. profile is private registration storage. */
+    /** Uses this profile's registration and its current research rule selection. */
     public Advisor(Path gameHome, Path profile) {
-        this(gameHome, new AdvisorService.Direct(new ChatGptAuth(profile), new ResponsesClient()));
+        this(gameHome, profile, new AdvisorService.Direct(new ChatGptAuth(profile), new ResponsesClient()));
+    }
+
+    Advisor(Path gameHome, Path profile, AdvisorService service) {
+        this(RuleLoader.selected(gameHome, profile), null, ignored -> service, false);
     }
 
     Advisor(Path gameHome, AdvisorService service) {
@@ -116,7 +120,8 @@ public final class Advisor implements AutoCloseable {
             throw new Notice("无法读取 ChatGPT 注册列表，请检查本机账号档案。");
         }
         var responses = new ResponsesClient(proxy);
-        return new Advisor(gameHome, accounts, id -> new AdvisorService.Registered(accounts, id, responses), remember);
+        return new Advisor(RuleLoader.selected(gameHome, profile), accounts,
+                id -> new AdvisorService.Registered(accounts, id, responses), remember);
     }
 
     Advisor(Path gameHome, ChatGptAccounts accounts, Function<UUID, AdvisorService> service) {
@@ -124,7 +129,11 @@ public final class Advisor implements AutoCloseable {
     }
 
     Advisor(Path gameHome, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember) {
-        this.rules = new RuleLoader(gameHome.resolve("math_research_public"));
+        this(new RuleLoader(gameHome.resolve("math_research_public")), accounts, service, remember);
+    }
+
+    private Advisor(RuleLoader rules, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember) {
+        this.rules = rules;
         this.accounts = accounts;
         this.service = service;
         this.remember = remember && accounts != null;
@@ -511,7 +520,7 @@ public final class Advisor implements AutoCloseable {
         return turn(owner, 0, topicPoolRequest, delta, override);
     }
 
-    /** Send only if the exact step-zero instructions match the reservation's public rule version. */
+    /** Send only if the exact step-zero instructions match the reservation's rule version. */
     public String draw(UUID owner, String topicPoolRequest, Consumer<String> delta, Choice override, String digest)
             throws IOException, InterruptedException {
         if (digest == null || digest.isBlank()) throw new Notice("缺少本轮选题规范摘要，请重新核对。");

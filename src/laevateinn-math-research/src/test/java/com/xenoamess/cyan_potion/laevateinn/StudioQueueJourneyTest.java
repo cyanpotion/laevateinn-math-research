@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.AfterEach;
@@ -320,6 +321,41 @@ final class StudioQueueJourneyTest {
         room.tick();
         assertFalse(active());
         assertEquals(0, room.delegatedPapers());
+        assertTrue(room.notebook.store().list().isEmpty());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void aChangedSelectionInvalidatesBothAnOpenPreviewAndTheApprovedWaitingList() throws Exception {
+        var preview = preview();
+        assertTrue(preview.text().contains("内置公共规范"));
+        var choice = new RuleSelection(home, profile);
+        var library = Files.createDirectory(home.resolve("local-rules"));
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"1":["MEMORY.md"]}}
+                """);
+        Files.writeString(library.resolve("MEMORY.md"), "Keep local.\nCheck all assumptions.");
+        choice.choosePrivate(library);
+        choice.approve(choice.preview("MEMORY.md", "2"));
+        preview.approve();
+        assertFalse(active());
+        assertTrue(room.message.contains("重新核对"));
+        assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
+        var approved = preview();
+        assertTrue(approved.text().contains("逐段核准"));
+        assertFalse(approved.text().contains(library.toString()));
+        assertFalse(approved.text().contains("Keep local."));
+        approved.approve();
+        assertTrue(active());
+        choice.revoke("MEMORY.md");
+        choice.approve(choice.preview("MEMORY.md", "2"));
+        room.tick();
+        assertFalse(active());
+        assertTrue(room.message.contains("重新授权"));
+        preview().approve();
+        assertTrue(active());
+        Files.writeString(library.resolve("MEMORY.md"), "Keep local.\nChanged opening policy.");
+        room.tick();
+        assertFalse(active(), "Changed private text needs a new excerpt approval before repository creation");
         assertTrue(room.notebook.store().list().isEmpty());
         assertTrue(calls.isEmpty());
     }

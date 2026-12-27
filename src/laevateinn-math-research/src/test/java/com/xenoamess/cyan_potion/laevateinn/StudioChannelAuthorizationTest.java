@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -83,6 +85,19 @@ final class StudioChannelAuthorizationTest {
     private ResearchPilot.Delivery refused() {
         return assertThrows(ResearchPilot.Unavailable.class, () -> channel.sendObserved(UUID.randomUUID(),
                 new Message("Test instructions", "Count leaves."), false, false, 4)).delivery();
+    }
+
+    @Test void switchingBackToTheSameRulesCannotRestoreAnOldDelegation() throws Exception {
+        var selection = new RuleSelection(profile.getParent(), profile);
+        selection.choosePrivate(Files.createDirectory(profile.resolveSibling("local-rules")));
+        selection.useBundled();
+        assertFalse(channel.valid());
+        assertEquals(ResearchPilot.Delivery.REJECTED, refused());
+        assertEquals(0, requests.get());
+        assertTrue(BudgetLog.load(profile).receipts().isEmpty());
+        try (var fresh = new StudioChannel(room, PAPER, profile, 70, 4)) {
+            assertTrue(fresh.valid());
+        }
     }
 
     @Test void aUsageStopInAnotherWindowInvalidatesAnOutstandingQueueApproval() throws Exception {
