@@ -225,6 +225,20 @@ final class StudioDiscussionTransferTest {
         assertEquals(pending, ledger.pending(owner, paper).orElseThrow());
     }
 
+    @Test void anotherPaperCannotReplaceThisPapersInterruptedDiscussion() throws Exception {
+        var first = stopped(STEERING, PARTIAL, true);
+        var book = room.notebook;
+        var other = book.start(book.topics().add("Path", "How long is a path?").id(), "");
+        room.handoff.stopped(new StudioHandoff.Discussion(original, book, other, book.run(other.id()).orElseThrow(),
+                "Other paper only", "", "Other reply", true));
+        click("transfer_open");
+        assertPreview(first.material(), true);
+        click("transfer_cancel");
+        assertIdle(original);
+        room.handoff.startingDiscussion(room);
+        assertFalse(room.handoff.available(room));
+    }
+
     @Test void privateSteeringOrReplyFragmentsBlockTheWholePreview() throws Exception {
         String contact = "contact@example.test";
         for (boolean inReply : List.of(true, false)) {

@@ -9,13 +9,15 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /** A new delegation after a confirmed usage stop. No browser session or Codex state crosses logins. */
 final class StudioHandoff {
     private UUID bound;
-    private Discussion stopped;
+    private final Map<String, Discussion> interruptedDiscussions = new HashMap<>();
     private Preview preview;
 
     // Only content visible to the player. Never serialize a conversation, the CLI database or tool output.
@@ -47,19 +49,17 @@ final class StudioHandoff {
     }
 
     void stopped(Discussion discussion) {
-        stopped = discussion;
+        interruptedDiscussions.put(discussion.paper().id(), discussion);
         bound = discussion.from();
     }
 
     void startingDiscussion(ResearchSession s) {
-        if (stopped != null && stopped.book() == s.notebook && stopped.paper().id().equals(s.paper.id())) {
-            stopped = null;
-        }
+        interruptedDiscussions.remove(s.paper.id());
     }
 
     void clear() {
         preview = null;
-        stopped = null;
+        interruptedDiscussions.clear();
         bound = null;
     }
 
@@ -73,6 +73,7 @@ final class StudioHandoff {
     }
 
     boolean discussion(ResearchSession s) {
+        var stopped = s.paper == null ? null : interruptedDiscussions.get(s.paper.id());
         return stopped != null && stopped.book() == s.notebook && stopped.from().equals(bound)
                 && stopped.paper().equals(s.paper) && stopped.run().equals(s.run);
     }
@@ -145,7 +146,7 @@ final class StudioHandoff {
         String title, summary, content;
         boolean accepted;
         if (discussion(s)) {
-            var interrupted = stopped;
+            var interrupted = interruptedDiscussions.get(id);
             if (s.unresolvedForTransfer(prior.id(), id) || s.unresolvedForTransfer(next.id(), id)) {
                 s.message = "本篇另有待核对的讨论请求。请先核对，避免重复发送。";
                 return;
@@ -163,7 +164,7 @@ final class StudioHandoff {
             summary = "新账号将另开只读 Codex 会话，发送下文和本步规范。\n不复制原账号记录，不自动采纳中断前的回答。";
             content = "模型   " + choice.slug() + "  ·  " + choice.effort() + "\n" + material;
             start = () -> {
-                if (stopped != interrupted || !choice.equals(s.advisor.resolveChoice(null))
+                if (interruptedDiscussions.get(id) != interrupted || !choice.equals(s.advisor.resolveChoice(null))
                         || !s.codex.installed() || s.unresolvedForTransfer(prior.id(), id)
                         || s.unresolvedForTransfer(next.id(), id)) throw new IOException();
                 s.discuss(material, true);
@@ -200,7 +201,7 @@ final class StudioHandoff {
                 () -> StudioAccounts.approvalBlock(s.advisor, false).isEmpty() ? s.advisor.profiles() : List.of(),
                 approved.start());
         bound = approved.next().id();
-        stopped = null;
+        interruptedDiscussions.remove(id);
         s.message = "已交接本篇。原账号仍暂停，其他任务保持原关联。";
     }
 }
