@@ -728,10 +728,17 @@ public final class Advisor implements AutoCloseable {
     /** Rechecks the approved owner before transmitting any manuscript text. */
     public String research(UUID owner, int step, String questionAndApprovedDraft, Consumer<String> delta)
             throws IOException, InterruptedException {
+        return research(owner, step, questionAndApprovedDraft, delta, null);
+    }
+
+    /** Bind a desk preview to the coordinator snapshot that supplies the actual instructions. */
+    public String research(UUID owner, int step, String questionAndApprovedDraft, Consumer<String> delta, String digest)
+            throws IOException, InterruptedException {
         if (step < 1 || step > 7) {
             throw new IllegalArgumentException("论文研究步骤应为 1 至 7。");
         }
-        return turn(owner, step, questionAndApprovedDraft, delta, null);
+        return turn(owner, step, questionAndApprovedDraft, delta, null,
+                digest == null ? rules : rules.requiringDigest(digest));
     }
 
     /** Release an unaccepted slot, retain an unresolved reservation, or count the accepted turn once. */

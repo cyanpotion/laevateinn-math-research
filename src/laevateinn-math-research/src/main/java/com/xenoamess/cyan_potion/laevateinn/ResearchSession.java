@@ -1992,9 +1992,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
                 String draft = snapshot.map(d -> d.title() + "\n" + d.body()).orElse("");
                 String notes = String.join("\n", run.instructions().stream().map(ResearchRun.Instruction::text).toList());
-                String rulesAtPreview = notebook.rules().selectionRevision();
+                var rulesAtPreview = AdviceRules.read(notebook.rules(), run.step());
                 String channel = StudioDesk.manualPreview(mode, embedded, run.step());
-                consent.request(this, paper.id(), channel + "\n发送框内内容和本步所选规范至 ChatGPT。确认前可删改框内内容。",
+                // Check before accepting the edit so a stale preview cannot bind the paper to this account.
+                StudioConsent.Dialog preview = (title, initial, accept) -> edit(title, initial, value -> {
+                    if (!currentDiscussion()) return;
+                    if (!rulesAtPreview.ready() || !rulesAtPreview.equals(AdviceRules.read(notebook.rules(), run.step()))) {
+                        message = "本步规范未就绪或已变化，未发送。请核对「本步规范」后重新预览。";
+                        return;
+                    }
+                    accept.accept(value);
+                });
+                consent.request(this, preview, paper.id(), channel + " · " + rulesAtPreview.label()
+                                + "\n发送框内内容和本步所选规范至 ChatGPT。确认前可删改。",
                         paper.title() + "\n" + question + "\n" + (run.step() == 3 ? "优化目标 " + StudioGoal.target(profile, paper.id())
                                 + "%，只作参考，主线充分时停下。\n" : "") + notes + "\n" + draft + selectedExcerpt(), value -> {
                             if (!currentDiscussion()) return;
@@ -2002,7 +2012,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                                 message = "无法核对预览时的论文通道，未发送。请重开论文。";
                                 return;
                             }
-                            if (!notebook.rules().selectionRevision().equals(rulesAtPreview)) {
+                            if (run.step() != rulesAtPreview.step()
+                                    || !notebook.rules().selectionRevision().equals(rulesAtPreview.revision())) {
                                 message = "研究规范选择已变化，请重新核对后发送。";
                                 return;
                             }
@@ -2011,7 +2022,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                                 return;
                             }
                             helperNote = "";
-                            discuss(value, embedded);
+                            discuss(value, embedded, rulesAtPreview.digest());
                         });
             }
             default -> {
@@ -2020,6 +2031,26 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 edit("选题方向  ·  下一步预览发送内容，确认后才会联网", "数学综合",
                         focus -> confirmDraw(n, focus));
             }
+        }
+    }
+
+    // Keep only local version identifiers in the dialog, never filenames or private excerpts.
+    private record AdviceRules(int step, String revision, String digest, boolean privateSource) {
+        static AdviceRules read(RuleLoader rules, int step) {
+            try {
+                String revision = rules.selectionRevision();
+                var snapshot = rules.snapshot(step, RuleLoader.Role.COORDINATOR);
+                return new AdviceRules(step, revision, snapshot.digest(), snapshot.privateSource());
+            } catch (IOException | SecurityException unavailable) {
+                return new AdviceRules(step, "", "", false);
+            }
+        }
+
+        boolean ready() { return !digest.isEmpty(); }
+
+        String label() {
+            if (!ready()) return "本步规范未就绪，无法发送";
+            return (privateSource ? "私人规范 · 仅已核准摘录" : "内置公共规范") + " · 版本 " + digest.substring(0, 12);
         }
     }
 
@@ -2465,6 +2496,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void discuss(String content, boolean embedded) throws IOException {
+        discuss(content, embedded, notebook.rules().snapshot(run.step(), RuleLoader.Role.COORDINATOR).digest());
+    }
+
+    private void discuss(String content, boolean embedded, String digest) throws IOException {
         var mode = activePaperMode;
         if (mode == null || !notebook.exists(paper.id()) || paperMode(paper.id()) != mode) {
             throw new StudioConsent.Unavailable("无法核对本篇固定通道，请重开论文。");
@@ -2484,6 +2519,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         handoff.startingDiscussion(this);
         supplements.setLength(0);
         async("正在使用 ChatGPT 方案 · " + mode.label() + (embedded ? " 讨论" : " 问博士"), () -> {
+            var approvedRules = sourceNotebook.rules().requiringDigest(digest);
             int token = task;
             var delta = new com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity() {
                 @Override public void accept(String text) { update(text, false); }
@@ -2504,14 +2540,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (embedded) {
                 Path root = profile.resolve("discussions").resolve(paperId);
                 Path executable = mode == StudioExecution.Mode.CODEX ? codex.verified() : null;
-                var prompt = executable == null ? ResearchPrompt.prepare(sourceNotebook.rules(), step, false) : null;
+                var prompt = executable == null ? ResearchPrompt.prepare(approvedRules, step, false) : null;
                 UUID request = ledger.begin(owner, paperId);
                 try {
                     if (executable != null) {
                         try (var agent = advisor.codex(owner, executable, root, request)) {
                             agent.useNetwork(network);
                             running = agent;
-                            result = agent.run(step, content, java.time.Duration.ofMinutes(30), delta);
+                            result = agent.run(step, content, java.time.Duration.ofMinutes(30), delta, digest);
                         }
                     } else {
                         result = StudioAdvice.directDiscussion(advisor, owner, prompt, content, delta);
@@ -2550,13 +2586,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
             } else if (mode == StudioExecution.Mode.CODEX) {
                 boolean search = ResearchPrompt.requiresAdviceSearch(step);
-                var prompt = ResearchPrompt.prepare(sourceNotebook.rules(), step, search);
+                var prompt = ResearchPrompt.prepare(approvedRules, step, search);
                 try (var agent = advisor.codex(owner, codex.verified(), profile.resolve("advice").resolve(paperId),
                         UUID.randomUUID(), null, search)) {
                     agent.useNetwork(network);
                     result = StudioAdvice.viaCodex(prompt, content, search, agent, delta);
                 }
-            } else result = advisor.research(owner, step, content, delta);
+            } else result = advisor.research(owner, step, content, delta, digest);
             return () -> {
                 reply = result;
                 if (base != null && !result.isBlank()) {

@@ -330,9 +330,15 @@ public final class ResearchAgent implements AutoCloseable {
      */
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
+        return run(step, questionAndApprovedDraft, timeout, delta, null);
+    }
+
+    /** Require the preview's rule digest for this request while retaining live checks after the reply. */
+    public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta, String digest)
+            throws IOException, InterruptedException {
         if (webSearch) throw new Notice("只读讨论须使用未开启检索的独立会话。");
         if (step < 1 || step > 7) throw new IllegalArgumentException("请选择第 1 至 7 步。");
-        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState(clock.nanoTime())).text();
+        return submit(step, null, questionAndApprovedDraft, timeout, delta, new RoundState(clock.nanoTime()), digest).text();
     }
 
     /**
@@ -371,7 +377,7 @@ public final class ResearchAgent implements AutoCloseable {
             throw round.failure("请核对本轮研究指令、资料、时限和回复接收器。");
         }
         try {
-            var result = submit(0, message.instructions(), message.input(), timeout, delta, round);
+            var result = submit(0, message.instructions(), message.input(), timeout, delta, round, null);
             if (expired()) throw new RoundTimeout();
             return result;
         } catch (InterruptedException stopped) {
@@ -432,7 +438,7 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     private MeteredRound submit(int discussionStep, String instructions, String input, Duration timeout,
-                                Consumer<String> delta, RoundState round)
+                                Consumer<String> delta, RoundState round, String digest)
             throws IOException, InterruptedException {
         if (!validInput(input, timeout, delta)) {
             throw new IllegalArgumentException("请提供研究资料、正数时限和回复接收器。");
@@ -463,7 +469,16 @@ public final class ResearchAgent implements AutoCloseable {
             beforeRequest();
             // Only interactive discussions need the local prompt. Automatic rounds already include their
             // own approved rules, and adding coordinator material here would contaminate a blind review.
-            var discussion = instructions == null ? ResearchPrompt.prepareRound(rules, discussionStep, false) : null;
+            ResearchPrompt.Round discussion = null;
+            if (instructions == null) {
+                try {
+                    var source = digest == null ? rules : rules.requiringDigest(digest);
+                    discussion = ResearchPrompt.prepareRound(source, discussionStep, false);
+                } catch (IOException | SecurityException unavailable) {
+                    // The discussion ledger can safely release this request. No process has been started.
+                    throw round.failure("本步规范不可用或已变化，未发送。请重新预览。");
+                }
+            }
             String text = discussion == null ? input : discussion.prompt().instructions()
                     + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n" + input;
             result = execute(claimDirectory(round), instructions, text, timeout, delta, round);
