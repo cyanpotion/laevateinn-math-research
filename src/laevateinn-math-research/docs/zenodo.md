@@ -12,9 +12,11 @@
 
 **已有稿件时**，在「填写信息」保留开头两行，填入所选站点和相同的本机账号标识，点「确认」。也可以直接点预检报告上方的「配置令牌」，管理这份表单指定的站点和账号。即使公开字段还没填全，也能先配置令牌。
 
-两个入口都会打开独立密码框。核对站点、域名和本机账号，在 [Zenodo 正式站](https://zenodo.org/account/settings/applications/tokens/new/)或 [Zenodo Sandbox](https://sandbox.zenodo.org/)使用本人账号创建对应站点的个人访问令牌。桌面窗口提示发布需要 `deposit:write` 和 `deposit:actions`，可查阅 [Zenodo API 说明](https://developers.zenodo.org/)。**只在独立掩码框中输入令牌**，请勿将它填入本机账号、普通表单、对话、论文或确认行。
+两个入口都会在游戏内打开「Zenodo 个人访问令牌」面板。核对站点、域名和本机账号，在 [Zenodo 正式站](https://zenodo.org/account/settings/applications/tokens/new/)或 [Zenodo Sandbox](https://sandbox.zenodo.org/)使用本人账号创建对应站点的个人访问令牌。发布需要 `deposit:write` 和 `deposit:actions`，可查阅 [Zenodo API 说明](https://developers.zenodo.org/)。
 
-| 窗口操作 | 结果 |
+**只在该面板的掩码框内输入令牌。** 可用 `Ctrl+V` 粘贴，不能从框内复制或剪切。请点击下方按钮操作，按回车不会提交，`Esc` 取消。不要把令牌填进本机账号、普通表单、聊天、论文或确认行。
+
+| 面板操作 | 结果 |
 | --- | --- |
 | 仅保存 | 本次会话使用新令牌，不联网验证 |
 | 测试并保存 | 只读取本站草稿列表。读取成功才保存，写入和发布权限仍待核实 |

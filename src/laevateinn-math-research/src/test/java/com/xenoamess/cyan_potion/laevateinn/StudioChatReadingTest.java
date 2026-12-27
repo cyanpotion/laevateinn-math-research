@@ -73,7 +73,7 @@ final class StudioChatReadingTest {
         assertEquals(middle, canvas.find("chat_copy_3").y());
     }
 
-    @Test void deletingTheSelectedThreadRestoresItsNeighborAndScopeChangesClearThePosition() {
+    @Test void deletingTheSelectedThreadRestoresItsNeighborAndChangingEditionsKeepsItsPosition() {
         int first = chat.dialogue.current();
         draw();
         chat.scroll(100);
@@ -87,11 +87,13 @@ final class StudioChatReadingTest {
         assertEquals(first, chat.dialogue.current());
         assertNotNull(canvas.find("chat_edit_0"));
 
+        int position = canvas.find("chat_edit_0").y();
         room.edition++;
-        assertTrue(chat.sync(room));
+        assertFalse(chat.sync(room));
         draw();
-        assertNull(canvas.find("chat_bottom"));
-        assertNotNull(canvas.find("chat_copy_5"));
+        assertEquals(first, chat.dialogue.current());
+        assertNotNull(canvas.find("chat_bottom"));
+        assertEquals(position, canvas.find("chat_edit_0").y());
     }
 
     @Test void anOffsetInsideADiscardedPreviewFallsBackToFollowingTheLastAnswer() {
