@@ -24,7 +24,13 @@ public final class ChatGptAccounts {
      * usageStoppedAt records when a usage stop was received locally. It has no effect on resumption.
      */
     public record Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
-                          boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt) {
+                          boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
+                          Optional<UsageWindows> windows) {
+        public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
+                       boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt) {
+            this(id, alias, identity, lastVerifiedAt, selected, usageLimited, usageStoppedAt, Optional.empty());
+        }
+
         /** A profile without a known local usage stop time. */
         public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
                        boolean selected, boolean usageLimited) {
@@ -36,9 +42,10 @@ public final class ChatGptAccounts {
             return "Profile[" + id + "]";
         }
 
-        /** Direct inference provides no remaining percentage. */
+        /** Only a service-supplied meter can label a window. Usage stops remain authoritative. */
         public String usageHint() {
-            return usageLimited ? "收到用量限制，已暂停。重置时间未知，请在「管理用量」核对后恢复。" : "剩余比例未知";
+            if (usageLimited) return "收到用量限制，已暂停。重置时间未知，请在「管理用量」核对后恢复。";
+            return windows.flatMap(meter -> meter.summary(Instant.now())).orElse("请在「管理用量」查看额度");
         }
 
         /** A manual option for a new task. This cannot authorize or transfer an existing task. */
@@ -80,6 +87,8 @@ public final class ChatGptAccounts {
         boolean signingOut;
         boolean loginCancelled;
         boolean limited;
+        UsageWindows windows;
+        Account observedLogin;
         long revision;
 
         Slot(Session session, boolean limited) {
@@ -145,8 +154,21 @@ public final class ChatGptAccounts {
             Optional<Instant> stopped = slot.limited && entry.stoppedAt() > 0
                     ? Optional.of(Instant.ofEpochMilli(entry.stoppedAt())) : Optional.empty();
             return new Profile(entry.id(), entry.alias(), slot.identity(), verified,
-                    entry.id().equals(selected), slot.limited, stopped);
+                    entry.id().equals(selected), slot.limited, stopped,
+                    slot.observedLogin != null && slot.observedLogin == slot.identity().orElse(null)
+                            ? Optional.ofNullable(slot.windows) : Optional.empty());
         }).toList();
+    }
+
+    /** Attach a measurement only to the selected, still-identical browser grant that initiated it. */
+    public synchronized void observeWindows(UUID owner, Account identity, UsageWindows windows) {
+        Slot slot = slots.get(owner);
+        if (slot == null || !owner.equals(selected) || identity == null || !identity.planEnabled()
+                || slot.identity().orElse(null) != identity || windows == null) return;
+        if (slot.observedLogin == identity && slot.windows != null
+                && !windows.observedAt().isAfter(slot.windows.observedAt())) return;
+        slot.observedLogin = identity;
+        slot.windows = windows;
     }
 
     /** Suggests an account for explicit confirmation. A usage stop never suggests a replacement. */
@@ -168,6 +190,8 @@ public final class ChatGptAccounts {
             }
             store.check(id);
             clearExpiredSelection(id, slot);
+            slot.observedLogin = null;
+            slot.windows = null;
             slot.signingIn = true;
             slot.loginCancelled = false;
             slot.revision++;
@@ -308,6 +332,8 @@ public final class ChatGptAccounts {
             if (slot.signingOut) {
                 throw new IllegalStateException("此账号正在退出。");
             }
+            slot.observedLogin = null;
+            slot.windows = null;
             slot.signingOut = true;
             slot.verified = false;
             slot.loginCancelled = true;

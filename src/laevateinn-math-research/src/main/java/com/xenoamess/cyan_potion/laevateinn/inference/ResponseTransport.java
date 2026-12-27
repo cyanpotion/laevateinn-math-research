@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
@@ -19,6 +20,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -72,8 +74,12 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     JsonNode models(String token) throws IOException, InterruptedException {
+        return models(token, null);
+    }
+
+    JsonNode models(String token, Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         HttpRequest request = request(token, "models").header("Accept", "application/json").GET().build();
-        return exchange(request, ignored -> { }, (body, receipt) -> {
+        return exchange(request, ignored -> { }, windows, (body, receipt) -> {
             JsonNode catalog = JSON.readTree(body);
             if (catalog.hasNonNull("error")) throw receipt.serviceFailure(catalog, "error");
             return catalog;
@@ -82,10 +88,15 @@ final class ResponseTransport implements AutoCloseable {
 
     JsonNode respond(String token, JsonNode body, ResponseBounds delta, Consumer<Progress> progress)
             throws IOException, InterruptedException {
+        return respond(token, body, delta, progress, null);
+    }
+
+    JsonNode respond(String token, JsonNode body, ResponseBounds delta, Consumer<Progress> progress,
+                     Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         HttpRequest request = request(token, "responses").header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(ResponseBounds.encode(body))).build();
-        return exchange(request, progress, (stream, receipt) -> readStream(stream, receipt, delta, progress));
+        return exchange(request, progress, windows, (stream, receipt) -> readStream(stream, receipt, delta, progress));
     }
 
     private HttpRequest.Builder request(String token, String resource) throws Failure {
@@ -110,22 +121,23 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
-    private JsonNode exchange(HttpRequest request, Consumer<Progress> progress, Decoder decoder)
-            throws IOException, InterruptedException {
+    private JsonNode exchange(HttpRequest request, Consumer<Progress> progress, Consumer<UsageWindows> windows,
+                              Decoder decoder) throws IOException, InterruptedException {
         checkActive();
-        if (shared != null) return exchange(shared, request, progress, decoder);
+        if (shared != null) return exchange(shared, request, progress, windows, decoder);
         var client = routedClient(request.uri());
         active.add(client);
         try {
             checkActive();
-            return exchange(client, request, progress, decoder);
+            return exchange(client, request, progress, windows, decoder);
         } finally {
             client.shutdownNow();
             active.remove(client);
         }
     }
 
-    private JsonNode exchange(HttpClient client, HttpRequest request, Consumer<Progress> progress, Decoder decoder)
+    private JsonNode exchange(HttpClient client, HttpRequest request, Consumer<Progress> progress,
+                              Consumer<UsageWindows> windows, Decoder decoder)
             throws IOException, InterruptedException {
         var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), 64L << 20);
         progress.accept(Progress.SENDING);
@@ -133,6 +145,13 @@ final class ResponseTransport implements AutoCloseable {
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
                 response.headers().firstValue("retry-after").orElse(""));
         try (InputStream body = response.body()) {
+            if (windows != null && (receipt.status == 200 || receipt.status == 429)) {
+                try {
+                    UsageWindows.fromHeaders(response.headers(), Instant.now()).ifPresent(windows);
+                } catch (RuntimeException ignored) {
+                    // Optional meter data must not change admission, error handling or streaming.
+                }
+            }
             if (receipt.status != 200) {
                 JsonNode error;
                 try {

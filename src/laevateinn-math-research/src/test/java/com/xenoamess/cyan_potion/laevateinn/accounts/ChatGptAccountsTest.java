@@ -210,7 +210,7 @@ class ChatGptAccountsTest {
         reopened.select(one);
         assertThrows(IOException.class, () -> reopened.accessToken(one));
         reopened.resumeAfterUsageCheck(one);
-        assertEquals("剩余比例未知", reopened.profiles().getFirst().usageHint());
+        assertEquals("请在「管理用量」查看额度", reopened.profiles().getFirst().usageHint());
         assertEquals(sessions.get(one).token, reopened.accessToken(one));
         assertFalse(open().profiles().getFirst().usageLimited());
     }

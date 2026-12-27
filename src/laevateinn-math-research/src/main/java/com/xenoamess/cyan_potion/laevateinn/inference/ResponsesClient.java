@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.inference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 
 import java.io.IOException;
 import java.net.ProxySelector;
@@ -128,7 +129,13 @@ public final class ResponsesClient implements AutoCloseable {
 
     /** Fetches a fresh catalog in server order. */
     public List<Model> models(String accessToken) throws IOException, InterruptedException {
-        JsonNode catalog = transport.models(accessToken).path("models");
+        return models(accessToken, null);
+    }
+
+    /** Observe optional Codex windows only for this catalog request. */
+    public List<Model> models(String accessToken, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        JsonNode catalog = transport.models(accessToken, windows).path("models");
         if (!catalog.isArray()) {
             throw new Failure(Kind.MODEL, "missing_catalog");
         }
@@ -206,7 +213,7 @@ public final class ResponsesClient implements AutoCloseable {
                           Consumer<String> delta, Consumer<String> onDocumentRead)
             throws IOException, InterruptedException {
         return respond(accessToken, slug, effort, instructions, prompt, webSearch ? Search.OPTIONAL : Search.DISABLED,
-                documents, maxRequests, delta, onDocumentRead, ignored -> { });
+                documents, maxRequests, delta, onDocumentRead, ignored -> { }, null);
     }
 
     /**
@@ -216,8 +223,15 @@ public final class ResponsesClient implements AutoCloseable {
      */
     public Result respondWithSearch(String accessToken, String slug, String effort, String instructions,
                                     String prompt, Consumer<String> delta) throws IOException, InterruptedException {
-        return respond(accessToken, slug, effort, instructions, prompt, Search.REQUIRED, Map.of(), 1,
-                delta, ignored -> { }, ignored -> { });
+        return respondOnce(accessToken, slug, effort, instructions, prompt, true, delta, null);
+    }
+
+    /** One chat request with search required or disabled, and a request-local meter observer. */
+    public Result respondOnce(String token, String slug, String effort, String instructions, String input,
+                              boolean requireSearch, Consumer<String> delta, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        return respond(token, slug, effort, instructions, input, requireSearch ? Search.REQUIRED : Search.DISABLED,
+                Map.of(), 1, delta, ignored -> { }, ignored -> { }, windows);
     }
 
     /** A request may be in flight without a server acknowledgment. HTTP 200 alone is insufficient. */
@@ -231,15 +245,23 @@ public final class ResponsesClient implements AutoCloseable {
     public Result respondRound(String token, String slug, String effort, String instructions, String input,
                                boolean requireSearch, Consumer<String> delta, Consumer<Progress> progress)
             throws IOException, InterruptedException {
+        return respondRound(token, slug, effort, instructions, input, requireSearch, delta, progress, null);
+    }
+
+    /** Observe optional Codex windows only for this research round. */
+    public Result respondRound(String token, String slug, String effort, String instructions, String input,
+                               boolean requireSearch, Consumer<String> delta, Consumer<Progress> progress,
+                               Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, input, requireSearch ? Search.SOURCED : Search.DISABLED,
-                Map.of(), 1, delta, ignored -> { }, Objects.requireNonNull(progress));
+                Map.of(), 1, delta, ignored -> { }, Objects.requireNonNull(progress), windows);
     }
 
     private enum Search { DISABLED, OPTIONAL, REQUIRED, SOURCED }
 
     private Result respond(String accessToken, String slug, String effort, String instructions, String prompt,
                            Search search, Map<String, String> documents, int maxRequests,
-                           Consumer<String> delta, Consumer<String> onDocumentRead, Consumer<Progress> progress)
+                           Consumer<String> delta, Consumer<String> onDocumentRead, Consumer<Progress> progress,
+                           Consumer<UsageWindows> windows)
             throws IOException, InterruptedException {
         Objects.requireNonNull(delta);
         Objects.requireNonNull(onDocumentRead);
@@ -280,7 +302,7 @@ public final class ResponsesClient implements AutoCloseable {
         long in = 0;
         long out = 0;
         for (int round = 1; ; round++) {
-            JsonNode response = transport.respond(accessToken, request, previews, progress);
+            JsonNode response = transport.respond(accessToken, request, previews, progress, windows);
             JsonNode usage = response.path("usage");
             in = addTokens(in, usage.path("input_tokens"));
             out = addTokens(out, usage.path("output_tokens"));

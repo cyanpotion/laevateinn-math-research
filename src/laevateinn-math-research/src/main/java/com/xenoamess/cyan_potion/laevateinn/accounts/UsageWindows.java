@@ -1,0 +1,110 @@
+package com.xenoamess.cyan_potion.laevateinn.accounts;
+
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.net.http.HttpHeaders;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
+
+/** A passive, short-lived Codex meter. This does not measure the game's subscription balance. */
+public final class UsageWindows {
+    private static final Duration MAX_AGE = Duration.ofMinutes(5);
+    private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+            .withZone(ZoneId.systemDefault());
+    private final Instant observed;
+    private final String source;
+    private final List<Window> windows;
+
+    private record Window(String name, int minutes, int remaining, Instant reset) {
+        String period() {
+            if (minutes % 1440 == 0) return minutes / 1440 + "天";
+            if (minutes % 60 == 0) return minutes / 60 + "小时";
+            return minutes + "分钟";
+        }
+
+        String label() {
+            return period() + "余约" + remaining + "%";
+        }
+    }
+
+    private UsageWindows(Instant observed, String source, List<Window> windows) {
+        this.observed = observed;
+        this.source = source;
+        this.windows = windows;
+    }
+
+    /** Only read the primary and secondary windows explicitly identified as Codex. */
+    public static Optional<UsageWindows> fromHeaders(HttpHeaders headers, Instant now) {
+        return read(now, "OpenAI 响应头", (name, field) -> {
+            var values = headers.allValues("x-codex-" + name + "-" + field);
+            return values.isEmpty() ? "" : values.size() == 1 ? values.getFirst().strip() : "invalid";
+        });
+    }
+
+    /** Decode only an update received on the registration's private Codex connection. */
+    public static Optional<UsageWindows> fromNotification(JsonNode params, Instant now) {
+        var meter = params.path("rateLimits");
+        if (!"codex".equals(meter.path("limitId").textValue())) return Optional.empty();
+        return read(now, "Codex 通知", (name, field) -> {
+            var value = meter.path(name).path(switch (field) {
+                case "used-percent" -> "usedPercent";
+                case "window-minutes" -> "windowDurationMins";
+                default -> "resetsAt";
+            });
+            if (value.isMissingNode() || value.isNull()) return "";
+            return value.isNumber() ? value.asText() : "invalid";
+        });
+    }
+
+    @FunctionalInterface private interface Value {
+        String get(String name, String field);
+    }
+
+    private static Optional<UsageWindows> read(Instant now, String source, Value data) {
+        var windows = Stream.of("primary", "secondary")
+                .map(name -> window(now, name, data)).flatMap(Optional::stream).toList();
+        return windows.isEmpty() ? Optional.empty() : Optional.of(new UsageWindows(now, source, windows));
+    }
+
+    private static Optional<Window> window(Instant now, String name, Value data) {
+        String used = data.get(name, "used-percent");
+        String length = data.get(name, "window-minutes");
+        String epoch = data.get(name, "reset-at");
+        if (!used.matches("[0-9]{1,3}([.][0-9]{1,12})?") || !length.matches("[1-9][0-9]{0,6}")
+                || !epoch.isEmpty() && !epoch.matches("[0-9]{1,11}")) return Optional.empty();
+        BigDecimal percent = new BigDecimal(used);
+        if (percent.compareTo(BigDecimal.valueOf(100)) > 0) return Optional.empty();
+        int remaining = BigDecimal.valueOf(100).subtract(percent).setScale(0, RoundingMode.HALF_UP).intValueExact();
+        Instant reset = epoch.isEmpty() ? null : Instant.ofEpochSecond(Long.parseLong(epoch));
+        if (reset != null && !reset.isAfter(now)) return Optional.empty();
+        return Optional.of(new Window(name.equals("primary") ? "主窗口" : "副窗口",
+                Integer.parseInt(length), remaining, reset));
+    }
+
+    /** Time received on this machine, not a promise of continued availability. */
+    public Instant observedAt() { return observed; }
+
+    private Stream<Window> current(Instant now) {
+        if (now.isBefore(observed) || Duration.between(observed, now).compareTo(MAX_AGE) >= 0) return Stream.empty();
+        return windows.stream().filter(w -> w.reset == null || now.isBefore(w.reset));
+    }
+
+    /** Compact label for a single account row. Never use this hint for scheduling decisions. */
+    public Optional<String> summary(Instant now) {
+        return current(now).findFirst().map(window -> "Codex " + window.label());
+    }
+
+    /** Reset times are local. Omit expired samples instead of estimating the new window. */
+    public List<String> details(Instant now) {
+        return current(now).map(w -> "Codex " + w.name + " · " + w.label() + " · "
+                + (w.reset == null ? "未提供重置时间" : STAMP.format(w.reset) + " 重置")
+                + " · " + source + " " + STAMP.format(observed)).toList();
+    }
+}

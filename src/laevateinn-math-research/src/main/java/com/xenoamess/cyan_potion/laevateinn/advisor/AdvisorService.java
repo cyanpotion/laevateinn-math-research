@@ -1,13 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.advisor;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
+import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -41,7 +41,8 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public String reply(String slug, String effort, String instructions, String input,
                                       boolean search, Consumer<String> delta) throws IOException, InterruptedException {
-            return request(responses, auth.accessToken(), slug, effort, instructions, input, search, delta);
+            return responses.respondOnce(auth.accessToken(), slug, effort, instructions, input, search, delta, null)
+                    .text();
         }
 
         @Override public void close() {
@@ -64,32 +65,35 @@ interface AdvisorService extends AutoCloseable {
             return owner == null || accounts.logout(owner);
         }
 
+        // Capture the verified login before token retrieval. A later sign-in, even under the same
+        // local UUID and display name, must never receive this request's meter data.
+        private Consumer<UsageWindows> meter() {
+            var identity = account().filter(ChatGptAuth.Account::planEnabled).orElse(null);
+            return identity == null ? null : windows -> accounts.observeWindows(owner, identity, windows);
+        }
+
         @Override public List<Model> models() throws IOException, InterruptedException {
-            return responses.models(accounts.accessToken(owner));
+            var observer = meter();
+            return responses.models(accounts.accessToken(owner), observer);
         }
 
         @Override public String reply(String slug, String effort, String instructions, String input,
                                       boolean search, Consumer<String> delta) throws IOException, InterruptedException {
-            return request(responses, accounts.accessToken(owner), slug, effort, instructions, input, search, delta);
+            var observer = meter();
+            return responses.respondOnce(accounts.accessToken(owner), slug, effort, instructions, input,
+                    search, delta, observer).text();
         }
 
         ResponsesClient.Result round(String slug, String effort, String instructions, String input, boolean search,
                                      Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
                 throws IOException, InterruptedException {
+            var observer = meter();
             return responses.respondRound(accounts.accessToken(owner), slug, effort, instructions, input,
-                    search, delta, progress);
+                    search, delta, progress, observer);
         }
 
         @Override public void close() {
             responses.close();
         }
-    }
-
-    private static String request(ResponsesClient responses, String token, String slug, String effort,
-                                  String instructions, String input, boolean search, Consumer<String> delta)
-            throws IOException, InterruptedException {
-        return (search
-                ? responses.respondWithSearch(token, slug, effort, instructions, input, delta)
-                : responses.respond(token, slug, effort, instructions, input, false, Map.of(), 1, delta)).text();
     }
 }
