@@ -26,6 +26,78 @@ class StudioReviewTest {
         return StudioReview.apply(run, form(run, key));
     }
 
+    @Test void theCurrentGroupExplainsEverySettlementWithoutExposingTheInputs() {
+        String hidden = "C:\\Private\\draft.tex author@example.test Bearer synthetic_token\n选择=跳过";
+        var first = ResearchRun.start(hidden, 4, 3).dispatch("v1", hidden);
+        var reply = new StepReport("v1", hidden, StepReport.Meaning.INCOMPLETE, hidden,
+                List.of("授权问题", "缺少核验 · 全文结论清单", hidden), List.of(
+                new StepReport.Receipt(StepReport.Check.INVENTORY, "v1", hidden, hidden)));
+        var second = first.finish(first.pending().id(), reply).dispatch("v1", hidden);
+        var refused = second.reject(second.pending().id(), "本轮未受理，请核对账号、模型、订阅和可用额度。");
+        var before = StudioReview.template(refused);
+        assertTrue(before.contains("解除后本组还剩 2 次"));
+        assertTrue(before.contains("第 2 次 · 未受理，不计次 · 请核对模型、方案授权及可用额度"));
+        assertFalse(before.contains("请核对授权问题"));
+
+        var again = choose(refused, "已解除").dispatch("v1", hidden);
+        var stopped = again.interrupted(again.pending().id(), "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。");
+        var last = stopped.recover().dispatch("v2", hidden);
+        var limit = last.instruct("instruction", hidden).finish(last.pending().id(), StepReport.unverified("v2", hidden));
+        String form = StudioReview.template(limit);
+        var rows = form.lines().filter(line -> line.matches("# 第 [0-9]+ 次 · .*")).toList();
+        assertEquals(4, rows.size());
+        assertTrue(rows.get(0).contains("第 3 次 · 版本或指令变化，旧提案已隔离，已计次"));
+        assertTrue(rows.get(1).contains("第 2 次 · 受理后中断，已计次 · 缺完整答复或检索凭据"));
+        assertTrue(rows.get(2).contains("第 2 次 · 未受理，不计次"));
+        assertTrue(rows.get(3).contains("第 1 次 · 答复明确未完成 · 待处理 3 项 · 缺 同版 Lean"));
+        assertFalse(rows.get(3).contains("全文结论清单"));
+        assertTrue(form.contains("第 2 组可用 3 次"));
+        assertTrue(form.contains("恢复后仍须处理本组上限"));
+        assertTrue(form.contains("点「自动研究」重新授权"));
+        for (String secret : List.of("Private", "draft.tex", "example.test", "synthetic_token", "选择=跳过")) {
+            assertFalse(form.contains(secret));
+        }
+        assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(limit,
+                form(limit, "跳过").replace("受理后中断", "未受理")));
+        var newGroup = choose(limit, "续组").dispatch("v2", hidden);
+        var failed = newGroup.reject(newGroup.pending().id(), hidden);
+        String next = StudioReview.template(failed);
+        assertFalse(next.contains("受理后中断") || next.contains("Private") || next.contains("synthetic_token"));
+        assertTrue(next.contains("第 1 次 · 未受理，不计次"));
+    }
+
+    @Test void lastSlotLossAndAnUnreadableAnswerLeadToDifferentDecisions() {
+        var pending = ResearchRun.start("paper", 1, 1).dispatch("v", "rules");
+        String form = StudioReview.receiptTemplate(pending);
+        assertTrue(form.contains("这是本组最后一个名额"));
+        var lost = StudioReview.reconcile(pending, form.replaceFirst("选择=", "选择=确认结果丢失"));
+        assertTrue(StudioReview.template(lost).contains("解除后还须再次点「处理研究」"));
+        assertEquals(Status.LIMIT, choose(lost, "已解除").status());
+        var unreadable = pending.finish(pending.pending().id(),
+                StepReport.unverified("v", "本轮答复或本机证据未能完整核对。"));
+        String review = StudioReview.template(unreadable);
+        assertTrue(review.contains("答复格式或本机证据未能核对"));
+        assertTrue(review.contains("前作检索与对照、可编辑完整初稿等 5 项"));
+        assertFalse(review.contains("「已解除」"));
+        assertEquals(unreadable.extend(), choose(unreadable, "续组"));
+        var firstOfTwo = ResearchRun.start("paper", 1, 2).dispatch("v", "rules");
+        assertFalse(StudioReview.receiptTemplate(firstOfTwo).contains("最后一个名额"));
+    }
+
+    @Test void showStaleAuditFindingsOnlyWhenTheWorkflowRecordedThem() {
+        var pending = ResearchRun.start("paper", 6, 1).dispatch("v", "rules");
+        var valid = StepReport.required(6).stream().map(check ->
+                new StepReport.Receipt(check, "v", "local-" + check, "table-" + check)).toList();
+        var stale = new StepReport("v", "核验沿用旧稿。已完成。", StepReport.Meaning.COMPLETE, "已完成",
+                List.of(), valid);
+        var blocked = pending.finish(pending.pending().id(), stale);
+        assertTrue(StudioReview.template(blocked).contains("对当前版本重新全量初核并独立盲核"));
+        var forged = new StepReport("v", "已完成。", StepReport.Meaning.COMPLETE, "已完成",
+                blocked.gaps(), valid);
+        var other = pending.finish(pending.pending().id(), forged);
+        assertFalse(StudioReview.template(other).contains("对当前版本重新全量初核并独立盲核"));
+    }
+
     @Test
     void noImplicitChoiceFromCommentsOrStoredReplies() {
         var run = capped(6);

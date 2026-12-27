@@ -40,8 +40,22 @@ final class StudioReview {
         text.append("# 第 ").append(run.step()).append(" 步 · 第 ").append(run.group())
                 .append(" 组 · 已用 ").append(run.used()).append('/').append(run.limit())
                 .append(" 次 · 累计 ").append(run.total()).append(" 次\n");
+        if (run.status() == ResearchRun.Status.LIMIT) {
+            text.append("# 本组次数已用完。取消后仍可回到这里决定。\n");
+        } else if (run.status() == ResearchRun.Status.BLOCKED) {
+            text.append("# 先核实阻碍已消除，再填「已解除」。");
+            if (run.used() == run.limit()) {
+                text.append("本组次数已用完，解除后还须再次点「处理研究」。\n");
+            } else {
+                text.append("解除后本组还剩 ").append(run.limit() - run.used()).append(" 次。\n");
+            }
+        }
         for (var choice : choices) {
             text.append("# 「").append(choice.key).append("」 ").append(choice.detail).append('\n');
+        }
+        if (run.step() > 0 && (run.status() == ResearchRun.Status.LIMIT || run.status() == ResearchRun.Status.BLOCKED
+                || run.status() == ResearchRun.Status.COLLISION)) {
+            text.append("# 如需继续，待本篇就绪后回到「研究记录」，点「自动研究」重新授权。\n");
         }
         if (choices.isEmpty()) text.append("# 本次研究已结束，没有可执行的操作。\n");
         var skippedSteps = run.skipped();
@@ -56,6 +70,7 @@ final class StudioReview {
         } else if (!run.gaps().isEmpty() && run.phase() != ResearchRun.Status.COLLISION) {
             text.append("# 本步未验证，还有 ").append(run.gaps().size()).append(" 项待核对。\n");
         }
+        appendRounds(run, text);
         summarizeLastRound(run, text);
         int shown = 0;
         for (var event : run.history().reversed()) {
@@ -84,22 +99,110 @@ final class StudioReview {
                 .toString();
     }
 
+    // One line per settled attempt in this group. A rejected reservation can reuse its
+    // number, while an interrupted or quarantined response consumes it. Never show IDs.
+    private static void appendRounds(ResearchRun run, StringBuilder text) {
+        boolean first = true;
+        var history = run.history();
+        for (int i = history.size() - 1; i >= 0; i--) {
+            var event = history.get(i);
+            if (event.step() != run.step() || event.group() != run.group()
+                    || event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.attempt() == null) continue;
+            String result = switch (event.action()) {
+                case REJECT -> "未受理，不计次" + transportReason(history, i);
+                case INTERRUPT -> "受理后中断，已计次" + transportReason(history, i);
+                case QUARANTINE -> "版本或指令变化，旧提案已隔离，已计次";
+                case PASS -> "本轮验收通过";
+                case COLLISION -> covered(event) ? "前作覆盖核心问题" : "缺少可核验的衍生目标";
+                case RETRY, BLOCK -> roundResult(event);
+                default -> null;
+            };
+            if (result == null) continue;
+            if (first) {
+                text.append("# 本组逐轮结果 · 从新到旧，仅说明各轮当时的判定\n");
+                first = false;
+            }
+            text.append("# 第 ").append(event.attempt().number()).append(" 次 · ").append(result).append('\n');
+        }
+    }
+
+    // reject() and interrupted() carry earlier gaps forward. Only a newly appended,
+    // recognized reason may be attributed to this particular transport attempt.
+    private static String transportReason(List<ResearchRun.Event> history, int index) {
+        if (index == 0) return "";
+        var before = history.get(index - 1).gaps();
+        var after = history.get(index).gaps();
+        if (after.size() != before.size() + 1 || !after.subList(0, before.size()).equals(before)) return "";
+        return switch (after.getLast()) {
+            case "授权问题" -> " · 请核对授权问题";
+            case "本轮未受理，请核对账号、模型、订阅和可用额度。" -> " · 请核对模型、方案授权及可用额度";
+            case "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。" ->
+                    " · 缺完整答复或检索凭据，请核对授权和检索能力";
+            case "缺少能交给复核人的匿名稿件。" -> " · 请备好同版匿名稿件再独立复核";
+            case "本轮授权资料或规范已变化，请重新核对", "无法重新核对本轮授权或规范" ->
+                    " · 请重新核对本轮授权资料和规范";
+            case "本地准备未完成，请核对本步要求及稿件。" -> " · 请核对本步要求和本机稿件";
+            case "人工已核实请求未受理" -> " · 已人工核实";
+            case "人工已核实请求已受理但结果无法恢复" -> " · 已人工核实结果无法恢复";
+            default -> "";
+        };
+    }
+
+    private static String roundResult(ResearchRun.Event event) {
+        var report = event.report();
+        if (report == null) return "缺少本轮报告，请核对研究记录";
+        String verdict = switch (report.meaning()) {
+            case COMPLETE -> "答复称已完成，验收条件不足";
+            case INCOMPLETE -> "答复明确未完成";
+            case UNCLEAR -> "本轮答复或本机证据未能完整核对。".equals(report.reply())
+                    ? "答复格式或本机证据未能核对，请检查本步资料" : "答复缺少明确结论";
+            case BLOCKED -> "本轮遇到阻碍";
+            case COLLISION -> "疑似撞题，缺少可确认覆盖的原句或唯一同版回执";
+        };
+        var result = new StringBuilder(verdict);
+        if (!report.unresolved().isEmpty()) result.append(" · 待处理 ").append(report.unresolved().size()).append(" 项");
+        // The model can supply arbitrary gaps. Only inspect the suffix added by the local verifier.
+        var checks = localChecks(event);
+        var missing = EnumSet.noneOf(Check.class);
+        for (Check check : StepReport.required(event.step())) {
+            if (checks.contains("缺少核验 · " + check.description())) missing.add(check);
+        }
+        if (!missing.isEmpty()) {
+            result.append(" · 缺 ").append(missing.stream().limit(2).map(Check::description)
+                    .collect(Collectors.joining("、")));
+            if (missing.size() > 2) result.append("等 ").append(missing.size()).append(" 项");
+        }
+        if (checks.stream().anyMatch(g -> g.startsWith("回执版本不符 · ") || g.startsWith("回执重复 · "))) {
+            result.append(" · 回执版本不符或重复");
+        }
+        return result.toString();
+    }
+
+    private static List<String> localChecks(ResearchRun.Event event) {
+        var issues = event.report().unresolved();
+        var gaps = event.gaps();
+        if (gaps.size() < issues.size() || !gaps.subList(0, issues.size()).equals(issues)) return List.of();
+        return gaps.subList(issues.size(), gaps.size());
+    }
+
+    private static boolean covered(ResearchRun.Event event) {
+        var report = event.report();
+        return event.action() == ResearchRun.Action.COLLISION && report != null
+                && report.meaning() == StepReport.Meaning.COLLISION && event.gaps().equals(List.of(report.quote()));
+    }
+
     // Only local journal actions and typed receipts can describe the last round.
     // Do not render instructions hidden in a model reply, receipt source, gap or task ID.
     private static void summarizeLastRound(ResearchRun run, StringBuilder text) {
         for (var event : run.history().reversed()) {
             if (event.step() != run.step() || event.action() == ResearchRun.Action.DERIVE) return;
-            String unavailable = switch (event.action()) {
-                case INSTRUCT -> "指令已更新，旧证据待复查";
-                case QUARANTINE -> "版本或指令变化，旧提案已隔离";
-                case INTERRUPT -> "受理后中断，未收到完整结果";
-                case REJECT -> event.gaps().contains("授权问题") ? "请求未受理，请核对授权问题" : "请求未受理";
-                default -> null;
-            };
-            if (unavailable != null) {
-                text.append("# 上轮 · ").append(unavailable).append("。\n");
+            if (event.action() == ResearchRun.Action.INSTRUCT) {
+                text.append("# 指令已更新，旧证据待复查。\n");
                 return;
             }
+            if (event.action() == ResearchRun.Action.QUARANTINE || event.action() == ResearchRun.Action.INTERRUPT
+                    || event.action() == ResearchRun.Action.REJECT) return;
             if (event.report() == null) continue;
             if (run.pending() != null && (!run.pending().revision().equals(event.report().revision())
                     || event.attempt() == null
@@ -111,9 +214,7 @@ final class StudioReview {
             if (event.attempt() != null) text.append("第 ").append(event.attempt().number()).append(" 次");
             text.append("，仅核对该轮稿件。\n");
             var report = event.report();
-            boolean covered = event.action() == ResearchRun.Action.COLLISION
-                    && report.meaning() == StepReport.Meaning.COLLISION
-                    && event.gaps().equals(List.of(report.quote()));
+            boolean covered = covered(event);
             if (covered) {
                 text.append("# 已有前作覆盖核心问题。请对照原文的假设、结论和覆盖范围后决定。\n");
             } else {
@@ -172,14 +273,16 @@ final class StudioReview {
         }
         // finish() appends its own checks after the report's free-form unresolved entries.
         // Never let a pasted issue masquerade as one of those local checks.
-        for (int i = report.unresolved().size(); i < event.gaps().size(); i++) {
-            switch (event.gaps().get(i)) {
+        for (String check : localChecks(event)) {
+            switch (check) {
                 case "主任务尚无明确完成结论及原句" -> text.append("# 主任务缺少明确的完成结论或支持原句。\n");
                 case "回复仍含条件或未完成事项，请核对全文" -> text.append("# 回复仍含条件或未完成事项，请核对全文。\n");
                 case "审稿仍有建设性意见或提高空间，须处理后复审" ->
                         text.append("# 审稿仍有建设性意见或提高空间，须处理后复审。\n");
                 case "核验中途停下，请继续全量初核、独立盲核和修复复核" ->
                         text.append("# 核验中途停下，请继续全量初核、独立盲核和修复复核。\n");
+                case "回复表明核验沿用旧稿或未重做，请对本版重新完成全量初核和独立盲核" ->
+                        text.append("# 核验沿用旧稿或没有重做，请对当前版本重新全量初核并独立盲核。\n");
                 case "请核对盲核会话和表格的独立性" ->
                         text.append("# 初核与盲核可能共用会话或表格，需独立复核。\n");
                 case "须在两次独立轮次分别提交审稿记录" ->
@@ -206,6 +309,9 @@ final class StudioReview {
                 + "# 「保持未知」 无法判断是否受理或结果仍可找回。保留原编号和名额，不计次。\n"
                 + "# 「确认未受理」 已核实请求未送出或在受理前被拒绝。释放预留，不计次。\n"
                 + "# 「确认结果丢失」 已核实请求已受理，且结果无法恢复。计 1 次。\n"
+                + (run.pending().number() == run.limit()
+                        ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定续组、停下或跳过。\n"
+                        : "")
                 + "# 后两项都会进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n"
                 + "# 记录 " + run.history().size() + " · 绑定 " + binding(run) + "\n";
     }
@@ -245,13 +351,15 @@ final class StudioReview {
     private static List<Choice> choices(ResearchRun run) {
         return switch (run.status()) {
             case LIMIT -> List.of(
-                    new Choice("续组", "本组已达上限。同一步再给 " + run.limit() + " 次机会。", ResearchRun::extend),
-                    STOP, new Choice("跳过", switch (run.step()) {
+                    new Choice("续组", "留在本步，保留待核项。第 " + (run.group() + 1) + " 组可用 "
+                            + run.limit() + " 次。", ResearchRun::extend),
+                    new Choice("停下", "保留进度。恢复后仍须处理本组上限。", ResearchRun::stop),
+                    new Choice("跳过", switch (run.step()) {
                         case 0 -> "保留已核实的卡，带着缺额进入思维池。";
                         case 7 -> "保留未核实项，直接上架。";
                         default -> "保留未核实项，进入第 " + (run.step() + 1) + " 步。";
                     }, ResearchRun::skip));
-            case BLOCKED -> List.of(new Choice("已解除", "请先核实阻碍已解除。保留次数，到限后仍须另行决定。",
+            case BLOCKED -> List.of(new Choice("已解除", "只清除阻碍，已用次数不变。",
                     ResearchRun::recover), STOP);
             case COLLISION -> List.of(
                     new Choice("A", "撞题后保留原稿，从第 1 步另找衍生问题，重新查重。", ResearchRun::derive),
