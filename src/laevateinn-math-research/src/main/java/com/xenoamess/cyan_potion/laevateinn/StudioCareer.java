@@ -36,11 +36,9 @@ final class StudioCareer {
                         int unreadable, int accepted, int published, int zoneOne, Set<Achievement> pending,
                         Decisions decisions, List<FailureReviews.Pending> reviews) {}
 
-    private record Review(int index, List<String> comparison) {}
-
     private final Career career;
     private volatile View view;
-    private Review review;
+    private StudioCareerReview review;
 
     StudioCareer(Path profile) {
         career = new Career(profile);
@@ -78,7 +76,7 @@ final class StudioCareer {
             case "career_review_prev" -> openReview(notebook, review.index() - 1);
             case "career_review_next" -> openReview(notebook, review.index() + 1);
             case "career_review_done" -> {
-                if (review.comparison().isEmpty()) throw new IllegalStateException();
+                if (!review.canConfirm()) throw new IllegalStateException();
                 var selected = view.reviews().get(review.index());
                 review = null;
                 career.confirmReview(notebook, selected);
@@ -91,22 +89,7 @@ final class StudioCareer {
 
     private void openReview(Notebook notebook, int index) {
         if (index < 0 || index >= view.reviews().size()) throw new IllegalStateException();
-        review = new Review(index, List.of());
-        try {
-            byte[] comparison = view.reviews().get(index).comparison(notebook);
-            // Use only a complete covered reference from the same redacted viewer as research history.
-            var lines = StudioSearchHistory.opening(comparison, true, false).lines().toList();
-            for (int i = 6; i + 1 < lines.size(); i++) {
-                if (!lines.get(i).equals("覆盖关系 覆盖核心问题")) continue;
-                var entry = lines.subList(i - 6, i + 2);
-                if (entry.stream().noneMatch(line -> line.contains("（内容已隐藏）"))) {
-                    review = new Review(index, List.copyOf(entry));
-                    return;
-                }
-            }
-        } catch (IOException | RuntimeException invalid) {
-            // Keep the other targets available. An unverifiable comparison has no confirmation button.
-        }
+        review = StudioCareerReview.open(career, notebook, view.reviews().get(index), index);
     }
 
     // Only effective journal entries can request evidence. Career remains the sole source of awards.
@@ -203,7 +186,7 @@ final class StudioCareer {
     void paint(StudioCanvas c) {
         View current = view;
         if (review != null) {
-            paintReview(c, current.reviews().size());
+            review.paint(c, current.reviews().size());
             return;
         }
         c.title("学术生涯", 86, 166, 36, INK);
@@ -255,30 +238,6 @@ final class StudioCareer {
                 : !current.pending.isEmpty() ? "请在投稿记录补证。更正或撤回依据后，成就会重新计算，好感度不变。"
                 : "每篇论文首次上架增加 1 点好感。人工跳过仍计入，导入阅读不计。";
         c.lines(note, 88, 705, 745, 17, 1, current == null || current.unreadable > 0 ? GOLD : MUTED);
-    }
-
-    private void paintReview(StudioCanvas c, int count) {
-        c.title("一起复盘", 86, 164, 33, INK);
-        c.text("撞题后选 C 结束的研究    " + (review.index() + 1) + " / " + count, 256, 162, 19, GOLD);
-        c.button("career_review_back", "回学术生涯", 679, 125, 155, 45, false, false);
-        var lines = review.comparison();
-        if (lines.isEmpty()) {
-            c.lines("未能核对本机存档，或对照内容须隐藏。请在「研究历程」核对开题依据，再刷新档案。"
-                    + "本次没有计分。", 87, 240, 738, 21, 4, MUTED);
-        } else {
-            c.lines("博士　我们把前作的条件和结论并排看一遍。下次换题前，先找出哪一条假设真的变了。",
-                    87, 211, 737, 21, 2, INK);
-            c.lines(lines.get(0), 87, 282, 737, 20, 1, GOLD);
-            c.lines(lines.get(3), 87, 313, 737, 19, 1, MUTED);
-            c.lines(lines.get(4), 87, 353, 737, 19, 2, INK);
-            c.lines(lines.get(5), 87, 415, 737, 19, 2, INK);
-            c.lines(lines.get(7), 87, 478, 737, 19, 3, INK);
-            c.lines("以上节选自模型的前作对照，完整内容见「研究历程」。请自行核对原文。", 87, 577, 737, 18, 1, MUTED);
-            c.lines("同一目标只记一次好感，增加 0.25 点。不上架，不增加完成篇数。", 87, 609, 737, 18, 1, MUTED);
-            c.button("career_review_done", "已核对原文，一起记下", 556, 649, 276, 48, true, false);
-        }
-        if (review.index() > 0) c.button("career_review_prev", "上一项", 87, 649, 144, 48, false, false);
-        if (review.index() + 1 < count) c.button("career_review_next", "下一项", 249, 649, 144, 48, false, false);
     }
 
     static String shelfProgress(int completed) {

@@ -3,7 +3,10 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
+import com.xenoamess.cyan_potion.laevateinn.conjecture.ConjectureBook;
+import com.xenoamess.cyan_potion.laevateinn.ideas.IdeaDesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +19,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.util.List;
+import java.util.UUID;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -65,6 +69,112 @@ class StudioCareerReviewTest {
         for (String id : controls) {
             assertTrue(session.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
         }
+    }
+
+    private record Example(String paper, UUID page, UUID evidence) {}
+
+    private Example tree() throws IOException {
+        var card = book.topics().add("Longest paths", "Must two longest paths in a tree share an edge?");
+        String id = book.start(card.id(), "stable", 1).id();
+        book.saveDraft(id, "Longest paths", "Compare two longest paths in a tree.");
+        var ideas = new ConjectureBook(profile, book.store());
+        String statement = IdeaDesk.template(book, id, 1, home, profile)
+                .replace("陈述=", "陈述=任意两条最长路径都有公共边").replace("条件=", "条件=有边的有限树");
+        assertTrue(IdeaDesk.save(book, id, 1, home, profile, statement).contains("手录猜想已保存"));
+        var page = ideas.pages().getLast().id();
+        String example = IdeaDesk.template(book, id, 1, home, profile)
+                .replace("操作=猜想", "操作=反例").replace("猜想号=", "猜想号=" + page)
+                .replace("对象=", "对象=四叶星形树").replace("假设核对=", "假设核对=连通无圈且有四条边")
+                .replace("违反结论=", "违反结论=两条直径没有公共边").replace("复验=", "复验=AOB 与 COD 均长 2");
+        assertTrue(IdeaDesk.save(book, id, 1, home, profile, example).contains("手录证据已保存"));
+        return new Example(id, page, ideas.inspect(page).page().history().getLast().id());
+    }
+
+    private void decide(Example example, String decision) throws IOException {
+        String form = IdeaDesk.template(book, example.paper(), 1, home, profile)
+                .replace("操作=猜想", "操作=复核").replace("猜想号=", "猜想号=" + example.page())
+                .replace("证据号=", "证据号=" + example.evidence()).replace("决定=", "决定=" + decision)
+                .replace("理由=", "理由=已逐边核对两条路径的交集");
+        String result = IdeaDesk.save(book, example.paper(), 1, home, profile, form);
+        assertTrue(result.contains("人工复核已记录"), result);
+    }
+
+    @Test void aReviewedCounterexampleNeedsAnExplicitGoalDecisionAndCompletionOnlyAddsTheBalance() throws Exception {
+        var example = tree();
+        String id = example.paper();
+        decide(example, "采纳");
+        assertTrue(career.snapshot(book, InstantSource.system()).pendingReviews().isEmpty());
+        var paused = book.saveRun(id, book.run(id).orElseThrow().pause());
+        var ideas = new ConjectureBook(profile, book.store());
+        var history = ideas.pages();
+        try (var room = new ResearchSession(home, profile, false)) {
+            press(room, "career", "career_review", "career_review_back");
+            assertEquals(0, room.career.affection());
+            press(room, "career_review");
+            assertTrue(room.state().toString().contains("career_review_done"));
+            assertFalse(room.state().toString().contains("四叶星形树"));
+            press(room, "career_review_done", "room", "story");
+            assertEquals(0.25, room.state().path("story").path("affection").asDouble());
+            assertEquals(0, room.state().path("story").path("papers").asInt());
+        }
+        assertEquals(history, ideas.pages());
+        assertEquals(paused, book.run(id).orElseThrow());
+        String receipt = Files.readString(profile.resolve("career/failure-reviews.json"));
+        for (String text : List.of("四叶星形树", "最长路径", "AOB", "Longest paths", example.evidence().toString()))
+            assertFalse(receipt.contains(text));
+        try (var room = new ResearchSession(home, profile, false)) {
+            press(room, "career");
+            assertEquals(0.25, room.career.affection());
+            assertFalse(room.state().toString().contains("career_review"));
+        }
+        var run = paused.resume();
+        for (int step = 1; step <= 7; step++) {
+            run = run.dispatch("opening", "offline");
+            run = LegacySkip.skip(run.finish(run.pending().id(), StepReport.unverified("opening", "Unverified")));
+        }
+        book.saveRun(id, run);
+        var finished = career.refresh(book);
+        assertEquals(1, finished.completed());
+        assertEquals(1, finished.affection());
+    }
+
+    @Test void pendingReopenedRejectedAndConflictingFindingsCannotConfirmAnOldReview() throws Exception {
+        var example = tree();
+        String id = example.paper();
+        book.saveRun(id, book.run(id).orElseThrow().stop());
+        assertTrue(career.snapshot(book, InstantSource.system()).pendingReviews().isEmpty());
+        decide(example, "采纳");
+        var page = new StudioCareer(profile);
+        page.refresh(book);
+        assertFalse(page.review(book, "career_review"));
+        decide(example, "重查");
+        assertTrue(career.snapshot(book, InstantSource.system()).pendingReviews().isEmpty());
+        decide(example, "采纳");
+        assertThrows(IOException.class, () -> page.review(book, "career_review_done"));
+        decide(example, "否决");
+        assertTrue(career.snapshot(book, InstantSource.system()).pendingReviews().isEmpty());
+        decide(example, "采纳");
+        var ideas = new ConjectureBook(profile, book.store());
+        var source = ideas.source(id, 1, "猜想簿手录", "");
+        var proof = ideas.append(example.page(), new ConjectureBook.PaperProof(source, "待查", "条件", "依据"));
+        ideas.append(example.page(), new ConjectureBook.Review(proof.id(), ConjectureBook.Decision.ACCEPT, "玩家", "冲突"));
+        assertTrue(career.snapshot(book, InstantSource.system()).pendingReviews().isEmpty());
+        assertEquals(0, career.refresh(book).affection());
+    }
+
+    @Test void resumedOrRevisedResearchCannotUseAnOldCounterexampleReceipt() throws Exception {
+        var example = tree();
+        decide(example, "采纳");
+        String id = example.paper();
+        var paused = book.saveRun(id, book.run(id).orElseThrow().pause());
+        var choice = career.snapshot(book, InstantSource.system()).pendingReviews().getFirst();
+        book.saveRun(id, paused.resume());
+        assertThrows(IOException.class, () -> career.confirmReview(book, choice));
+        book.saveDraft(id, "Another version", "Two paths can have disjoint edge sets.");
+        book.saveRun(id, book.run(id).orElseThrow().pause());
+        assertThrows(IOException.class, () -> career.confirmReview(book, choice));
+        assertTrue(career.snapshot(book, InstantSource.system()).pendingReviews().isEmpty());
+        assertEquals(0, career.refresh(book).affection());
     }
 
     @Test void onlyExplicitJointReviewReachesTheNotebookAndSurvivesRestart() throws Exception {

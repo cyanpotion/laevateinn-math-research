@@ -159,6 +159,11 @@ public final class Career {
         failureReviews.confirm(notebook, selected);
     }
 
+    /** Return only the statement, its conditions and four counterexample fields for the local review. */
+    public List<String> inspectRefutation(Notebook notebook, FailureReviews.Refutation selected) throws IOException {
+        return failureReviews.inspect(notebook, selected);
+    }
+
     /** Only actual submissions effective at this instant count towards awards or decision statistics. */
     public static List<Timeline> submittedAsOf(List<Timeline> journals, Instant now) {
         return SubmissionLedger.asOf(journals, now).stream().map(SubmissionLedger.Attempt::current)
@@ -177,6 +182,7 @@ public final class Career {
         var reviewed = new HashSet<String>();
         reviews.forEach(entry -> reviewed.add(entry.targetId()));
         var pending = new ArrayList<FailureReviews.Pending>();
+        var held = new HashMap<String, FailureReviews.Held>();
         var completed = new HashSet<String>();
         ledger.read().forEach(entry -> completed.add(entry.paperId()));
         // A collection can be shared. Only a paper linked to this player's original card earns credit.
@@ -195,9 +201,14 @@ public final class Career {
                 var recheck = evidence.rechecks().get(id);
                 boolean firstFinish = !completed.contains(id) && finished(run);
                 boolean failed = run.status() == ResearchRun.Status.FAILED && !completed.contains(id);
-                if (!firstFinish && !failed && proof.isEmpty() && recheck == null) continue;
+                boolean checkIdeas = !completed.contains(id) && !paper.versions().isEmpty() && FailureReviews.canReview(run);
+                if (!firstFinish && !failed && !checkIdeas && proof.isEmpty() && recheck == null) continue;
                 var origin = notebook.origin(id).orElseThrow(IOException::new);
                 if (!id.equals(links.get(origin.id()))) continue;
+                if (checkIdeas) {
+                    String target = targetId(origin.id(), run);
+                    if (!reviewed.contains(target)) held.put(id, new FailureReviews.Held(target, paper.versions().size()));
+                }
                 if (failed) {
                     var candidate = FailureReviews.pending(run, origin.id());
                     if (candidate != null && !reviewed.contains(candidate.targetId())) pending.add(candidate);
@@ -215,6 +226,12 @@ public final class Career {
             } catch (IOException unreadablePaper) {
                 unreadable.add(id);
             }
+        }
+        try {
+            pending.addAll(failureReviews.refutations(notebook, held));
+        } catch (IOException unavailable) {
+            // A damaged conjecture book must not suppress completion, collision or publication evidence.
+            unreadable.addAll(held.keySet());
         }
         var current = new Evidence(reviews, currentRechecks);
         var completions = ledger.merge(observed);
