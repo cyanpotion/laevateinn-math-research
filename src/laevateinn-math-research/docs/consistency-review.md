@@ -38,9 +38,9 @@
 
 ### 3. Windows 主机能安全完成一篇论文的本机检查
 
-[首版平台](release-scope.md)、[工作区权限](research-desk.md)和[复现包](reproduction.md)要求本机运行并隔离。依据 [Lake 的沙箱说明](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/)，不能从 Windows 上成功编译 Lean 推出安全的 Comparator 可用。所选工具的版本、依赖、受信任的声明和实际隔离条件都要检查。[Palomar 对声明与证明的要求](https://palomar-registry.org/how-to-submit)允许 Challenge 声明留有意的证明空位，Solution 的实际证明依赖必须完整。不能只扫描整个目录里是否出现某个词。
+**审查后已修订。** 本次审查原建议以隔离作为签发本机回执的前提。现行[本机证明检查](local-proof-checks.md)已取代该建议。原生与隔离模式都要核实版本、依赖、受信任的声明和实际执行环境。Windows 编译 Lean 成功不能代替 Comparator 的比对结果。[Palomar 对声明与证明的要求](https://palomar-registry.org/how-to-submit)允许 Challenge 声明留有意的证明空位，Solution 的实际证明依赖必须完整。
 
-建议在 Windows 主机验证玩家批准的本机隔离环境。用同一套版本分别跑正确证明、弱化陈述、证明依赖占位、依赖版本不符、缺少隔离能力五例。仅第一例可全过。用两个独立的非空目标再测 Lean 和 Comparator 各过一个不同目标，交集必须为零。空清单、漏登与未核定分母均不能宣称全文通过。验收同时检查编译、实验与复现进程不能读账号凭据、其他论文或写原始输入。不得通过关闭隔离换取通过。记录宿主和实际执行环境，始终标明官方核验未执行。
+建议在 Windows 分别验证受限原生核对与专用 WSL 2。对同一份可重建的正确证明，两者应按同样标准出具回执并如实记录隔离状态。另测弱化陈述、证明依赖占位、依赖版本不符、原生输入多出命令和指定的 WSL 无法启动，均须保留缺口。用两个独立的非空目标再测 Lean 和 Comparator 各过一个不同目标，交集必须为零。空清单、漏登与未核定分母均不能宣称全文通过。始终标明官方核验未执行。其他工具的权限与[隔离验收](codex-isolation.md)另行检查。
 
 ## 已复现的评分问题
 

@@ -25,7 +25,7 @@
 | 自动研究中的 Codex 请求 | `research-runs/<论文编号>/<注册编号>/<请求编号>` | 在本篇授权内逐次启动，独立复核和主请求分开。中断后按本篇记录核对 |
 
 - [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)仅在授权时已安装原版程序、且本轮不要求检索时使用 Codex。目前适用于第 4、5、7 步。每次启动再校验程序。第 1、2、3、6 步需要公开检索，直接使用 Responses。未安装 Codex 时，第 4、5、7 步也可直接用 Responses。直接请求不启动 App Server。
-- **只读约束作用于 Codex 会话。** [研究调度器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)另行核对结构化答复，交由游戏的本机服务保存、编译、评分和检查。稿件及规则作为请求内容传入，真实论文仓库不会成为 Codex 的工作目录。游戏在本地提交稿件不需要向 Codex 提供 Git、TeX 或 Python 命令行。第 4 步的 Linux 或专用 WSL [证明隔离](local-proof-checks.md)也单独配置。
+- **只读约束作用于 Codex 会话。** [研究调度器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)另行核对结构化答复，交由游戏的本机服务保存、编译、评分和检查。稿件及规则作为请求内容传入，真实论文仓库不会成为 Codex 的工作目录。游戏在本地提交稿件不需要向 Codex 提供 Git、TeX 或 Python 命令行。第 4 步的[本机证明检查](local-proof-checks.md)由游戏单独执行。选择原生核对不会向 Codex 开放命令执行权限。
 - 访问推理服务需要网络。禁用网络搜索和 Shell 工具只限制模型能调用的工具，不会使推理离线。「检查 Codex」不会登录玩家日常使用的 CLI，也不会读取订阅余量。[原生用量读取接口](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRateLimits.java)要求另行授权的原生登录和可核对的账号身份，不能把游戏传入的 `ACCESS_TOKEN` 当作该登录。用量读数本身不能授权切号、续发或恢复委托。
 
 ## 原版能限制什么

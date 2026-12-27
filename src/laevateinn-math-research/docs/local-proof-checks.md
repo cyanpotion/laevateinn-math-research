@@ -2,23 +2,25 @@
 
 [第一次打开研究室](getting-started.md) · [数学结论清单](claims-desktop.md) · [自动研究流程](workflow.md) · [本机核验规范](../math_research_public/docs/research/PALOMAR_RELEASE_GUIDE.md)
 
-**Windows 能原生编译和重放 Lean 证明。** 游戏第 4 步还要隔离编译论文、独立比对目标和核验每项回执。当前 Windows 版使用专用 WSL 2 完成这套隔离流程。通过后只标记「本机通过，官方核验未执行」。这项检查不会向 Palomar 发送材料，也不会建立公开仓库、发布预印本或办理登记。自动研究本身需要按授权与模型通信。下面的证明进程在本机 Linux 隔离环境中运行。
+**Windows 默认可在本机核对受限的核心 Lean 证明，无需 WSL。** 第 4 步按实际运行情况记录「已隔离」或「未隔离」。两种方式都能签发同等的本机检查回执，都要求编译、内核重放、公理审计和逐项目标比对通过。隔离状态只说明工具在哪里、怎样运行。
+
+通过后只标记「本机通过，官方核验未执行」。这项检查不会向 Palomar 发送材料，也不会建立公开仓库、发布预印本或办理登记。自动研究本身需要按授权与模型通信。
 
 运行前请核对三项准备工作。缺少任一项，研究记录会保留缺口。
 
 1. 打开本篇最新的可编辑英文稿。在研究桌点「正式排版」可以编译最新笔记。已有正式稿时点「编辑正式稿」。见[排版与版本说明](manual/desk-and-chat.md)。
 2. 独立核对全文结论。改稿后请按新版重新核定。
-3. 备好与本篇版本锁一致的工具链和隔离环境。研究记录中的「形式化准备」只盘点文件。真正的重放由第 4 步调用。第 5、6 步发现同版通过记录失效时也可能重新调用。
+3. 备好与本篇版本锁一致的可信工具链。研究记录中的「形式化准备」只做盘点。真正的重放由第 4 步调用。第 5、6 步发现同版通过记录失效时也可能重新调用。
 
-**开发版验证范围**　Windows 上已核对 JVM 参数传递、样例文件装入、人工核定和缺少隔离环境时的处理。进程测试使用合成回执。尚未用真实 Linux 工具链完成端到端验收。启动入口见[Windows x64 和 Linux x64 发行目录说明](getting-started.md#已有打包好的游戏目录)。
+开发版的实测范围见[本机联测记录](release-scope.md#已做的本机联测)。启动入口见[Windows x64 和 Linux x64 发行目录说明](getting-started.md#已有打包好的游戏目录)。
 
-## 哪些工作可以在 Windows 原生完成
+## 原生核对接受哪些输入
 
-[Lean 支持原生 Windows x64](https://lean-lang.org/doc/reference/latest/platforms/)。可以在 Windows 下编辑和编译 Lean 文件，用 `leanexport.exe` 导出声明，再用 `leanchecker.exe` 重放。并非每个环境都需要 WSL。
+建议在「研究记录 → 研究助手 → 数学结论 → 整理结论」检查本版候选。愿意采用时，把 `# 启用候选=否` 改为 `# 启用候选=是`，保留同行摘要与预览。游戏会补齐缺少的文件。若已有文件不同，先核对差异，原件会保留。启用候选与核定全文是两项独立的决定。
 
-游戏还要处理智能体生成的证明。证明的编译过程可能执行代码，因此不能直接在玩家账号下运行未经核对的项目。当前第 4 步用隔离环境从冻结的论文源码重新编译，再核对目标、允许的公理、内核和每条数学结论的对应关系。以 [Lake 4.37.1 的环境检查](https://github.com/leanprover/lean4/blob/v4.37.1/src/lake/Lake/CLI/Check.lean#L833-L858)为例，默认的 `lake check` 和 `lake comparator` 需要 Linux 命名空间。仅给出导出文件也不能证明这些文件来自当前稿件。这里的版本号是本次测试样本，每篇论文仍可单独选用工具链。
+原生核对不使用系统沙箱。游戏从本版解答中读取目标、声明和证明策略，按[受限语法](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)重新生成题面、解答、依赖清单和比较配置。只有重建结果与核定的四份材料逐字节相同，且输入摘要、公理检查和目标都相符，才把重建的内容交给可信工具链。游戏不会执行论文目录中的脚本、插件或任意 Lean 工程，也不接受外部导出文件代替本次重放。
 
-在研究桌的「研究记录 → 形式化准备」可以查看原生工具盘点。固定本篇版本后，Windows 会分别检查同一目录的 `lean.exe`、`lake.exe`、`leanexport.exe`、`leanchecker.exe` 和 `lib`，优先核对本篇对应的显式安装，再看 Elan 工具链目录和 PATH。版本标记只供对照，盘点过程中不会执行工具或论文代码。
+「研究记录 → 形式化准备」列出工具和配置。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
 
 ### 开发者复测固定样例
 
@@ -28,15 +30,38 @@
 py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py --toolchain 'F:\Lean\lean-4.37.1-windows'
 ```
 
-2026 年 12 月 27 日在 Windows 11 使用[官方 4.37.1 Windows 包](https://github.com/leanprover/lean4/releases/tag/v4.37.1)中的真实程序与 Init 库跑过。算术命题 `2 + 2 = 4` 编译、导出和独立重放都成功。默认隔离尝试退出码为 2，提示需要 Linux 命名空间。仅对固定样例直接比对导出文件时，正确解得到 `accepted`。把声明换成同样为真的 `3 + 1 = 4` 后，比对器报告声明不一致。报告中的 `sandboxed=false` 表明本次比对未隔离，不能用于验收任何一篇论文。不要让这条诊断路径运行外部稿件。
+2026 年 12 月 27 日在 Windows 11 使用[官方 4.37.1 Windows 包](https://github.com/leanprover/lean4/releases/tag/v4.37.1)中的真实程序与 Init 库跑过。算术命题 `2 + 2 = 4` 编译、导出和独立重放都成功。默认隔离尝试退出码为 2，提示需要 Linux 命名空间。仅对固定样例直接比对导出文件时，正确解得到 `accepted`。把声明换成同样为真的 `3 + 1 = 4` 后，比对器报告声明不一致。`sandboxed=false` 表示这次比对未隔离。这个诊断脚本没有核对任何论文的同版清单，不能用其输出给论文补签回执。
 
 ## 选择版本和运行环境
 
 1. 打开论文，在「研究桌 → 研究记录 → 固定 Lean」确认本篇版本。默认 `stable` 取核对过的最新正式版，不自动选 RC。离线时可填写确切版本。见[版本锁说明](getting-started.md#开题后固定本篇的-lean-版本)。
 2. 查看本篇目录的 `lean/lean-toolchain`。固定后沿用这个版本。切换新论文的默认值不改变旧稿。若选了预发布版，也须能从实际 Lean 和 Lake 输出中核实相同标记。无法核实时停止。
-3. 根据平台选下面一种配置。游戏不自动安装工具。请使用可信、专用的工具链，不从论文包运行安装程序。工具链根目录下应有 `bin/lean`、`bin/lake`、`bin/leanexport`、`bin/leanchecker` 和配套的 `lib`。只在 Windows 安装同名程序无法提供这里需要的 Linux 隔离。
+3. 根据下表确认默认运行方式。若本次启动明确指定了工具链，先核对下方的启动属性。游戏不自动安装工具。请使用可信、专用的工具链，不从论文包运行安装程序。工具链根目录下应有 `bin/lean`、`bin/lake`、`bin/leanexport`、`bin/leanchecker` 和配套的 `lib`。Windows 原生工具带 `.exe` 后缀。
 
-### Windows 桌面
+| 当前环境 | 第 4 步怎样运行 |
+| --- | --- |
+| Windows 未指定专用 WSL | 使用 Windows 原生工具链核对受限输入，记录未隔离 |
+| Windows 已指定专用 WSL | 只在选定的发行版中走隔离流程。配置缺项、工具不符或隔离失败时停下，不改用原生，也不使用默认发行版 |
+| Linux 已安装可用的 `/usr/bin/bwrap` | 默认走隔离流程。隔离启动失败时核对环境，不自动改用原生 |
+| Linux 未安装 bubblewrap | 可使用 Linux 原生工具链核对受限输入，记录未隔离 |
+
+### 指定原生工具链
+
+要明确选择原生核对，在启动游戏时用 JVM 属性 `laevateinn.proof.nativeRoot` 指定可信工具链的绝对路径，填包含 `bin` 和 `lib` 的根目录。请使用与论文目录分开的实际目录。默认采用原生模式时，游戏查找本机 Elan 中与本篇版本锁匹配的已安装版本。
+
+**启动属性优先于档案设置。** 显式指定 `nativeRoot` 后，本次启动会忽略档案中保存的 WSL 设置。它不能与下面的两个 WSL 启动属性同时指定。要重新使用档案设置，移除启动属性后重启。以下示例在 Windows 发行目录中用 PowerShell 执行，请换成与本篇版本一致的目录。
+
+```powershell
+$previous = $env:JDK_JAVA_OPTIONS
+try {
+    $env:JDK_JAVA_OPTIONS = "$previous -Dlaevateinn.proof.nativeRoot=F:/Lean/lean-4.37.1-windows"
+    .\Laevateinn.cmd
+} finally {
+    $env:JDK_JAVA_OPTIONS = $previous
+}
+```
+
+### Windows 可选的专用 WSL 2
 
 使用能创建嵌套 Linux 用户、挂载、进程和网络命名空间的专用 WSL 2 发行版。在 Windows 运行 `wsl.exe --list --verbose`，按[微软的 WSL 命令说明](https://learn.microsoft.com/zh-cn/windows/wsl/basic-commands)核对发行版名称和版本。请在选定的发行版里预先备好 Linux 工具链、bubblewrap 及下文列出的系统工具。游戏不会自行选用默认 WSL 发行版。
 
@@ -74,11 +99,11 @@ try {
 }
 ```
 
-Windows 的「形式化准备」只读取本次重放会使用的 WSL 配置。它会区分尚未设置、已保存、启动参数覆盖、缺项和无法读取。打开报告只检查配置格式，不会启动 WSL、探测发行版或验证工具与隔离能力。即使 WSL 重放成功，这也是 Windows 客户端的一次本机检查，不算 Linux 客户端验收。
+Windows 的「形式化准备」可以查看本次生效的配置。打开报告不会启动 WSL、探测发行版或验证其隔离能力。WSL 重放成功只计入 Windows 客户端的本机检查，不能代替 Linux 客户端验收。
 
 ### 原生 Linux 桌面
 
-「研究设置 → 证明环境」在原生 Linux 上只显示说明，无需填写 WSL 设置。重放时通过 Elan 查找与版本锁相符的已安装工具链。默认检查 `~/.elan/toolchains`，自定义安装时为游戏进程传入绝对路径 `ELAN_HOME`。其中应有 `leanprover--lean4---` 加确切版本标记的目录。工具链根、`bin` 和 `lib` 应用实际目录，不能与待验证的论文目录互相包含。Windows 的两项 JVM 属性不参与这里的查找。
+Linux 无需填写 WSL 设置。使用 Elan 时默认检查 `~/.elan/toolchains`，自定义安装时为游戏进程传入绝对路径 `ELAN_HOME`。其中应有 `leanprover--lean4---` 加确切版本标记的目录。工具链根、`bin` 和 `lib` 应用实际目录，不能与待验证的论文目录互相包含。Windows 的两项 WSL 属性不参与这里的查找。
 
 在 Linux 发行目录中可按下例指定 Elan 位置。若从源码仓库根目录启动，脚本名换成 `scripts/run-laevateinn.sh`。Linux 客户端尚未进行实机验收。
 
@@ -86,7 +111,7 @@ Windows 的「形式化准备」只读取本次重放会使用的 WSL 配置。�
 ELAN_HOME="$HOME/.elan" bash Laevateinn.sh
 ```
 
-## 先查隔离条件
+## 仅在使用隔离模式时检查这些条件
 
 以下命令在目标 Linux 终端中运行。Windows 可先用 `wsl.exe --distribution LeanProof --cd / --exec /bin/sh` 打开选定发行版。换成实际工具链目录后，从与论文无关的位置检查。示例只查询可信工具的版本、帮助和隔离能力，不读取论文。
 
@@ -123,12 +148,14 @@ ELAN_HOME="$HOME/.elan" bash Laevateinn.sh
 ```
 
 - 两行版本输出中的 **Lean 版本**应与本篇锁一致。Lake 自己有单独的版本号。帮助中要有 `check` 与 `comparator`，比较器需支持 `bwrap` 隔离。单独安装一个同名第三方程序不会替代 Lake 内置命令。
-- 最后一行 `Nested namespace probe completed` 只说明这次简化的可写目录和嵌套隔离探测完成。若失败，检查 [bubblewrap 选项](https://github.com/containers/bubblewrap/blob/main/bwrap.xml)、系统命名空间限制、动态库和执行权限。不要关闭隔离或改用管理员权限跑稿件。
+- 最后一行 `Nested namespace probe completed` 只说明这次简化的可写目录和嵌套隔离探测完成。若失败，检查 [bubblewrap 选项](https://github.com/containers/bubblewrap/blob/main/bwrap.xml)、系统命名空间限制、动态库和执行权限。隔离重放失败后不会自动切换运行方式。请勿使用管理员权限运行稿件。
 - 正式启动器还需要 `/usr/lib`、`/lib` 及相应动态加载器，按需使用 `/usr/lib64`、`/lib64` 和 `/etc/alternatives/which`。系统工具只读，工具链的 `bin` 与 `lib` 只读映射到 `/tools`。程序使用固定路径 `/usr/bin/bwrap`，不会继承论文给出的命令、构建脚本和插件。
 
 ## 准备一份可核对的样例
 
 请为练习单独开题，避免覆盖已有证明。若正在自动研究，先暂停并核对未结请求。在研究桌点「快速笔记」保存以下两行，第一行是标题。再点「打开目录」，在**本篇**的 `lean` 目录里分别保存下面四个 UTF-8 文件。路径大小写要一致，使用普通文件，不使用链接。桌面助手保存的 `DraftV001.lean` 等练习稿不会自动转成这四个输入。
+
+**原生模式逐字节核对。** 示例与游戏的[生成格式](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)一致。请保存为无 BOM 的 UTF-8，使用 LF 换行。两份 Lean 文件与 `lake-manifest.json` 末尾各有一个 LF，`comparator.json` 末尾没有换行。两份 JSON 各占一行，不要自动缩进、重排字段或调整公理顺序。
 
 ```text
 Reflexivity on natural numbers
@@ -151,29 +178,16 @@ theorem Example.identity (n : Nat) : n = n := by
 ### `lean/comparator.json`
 
 ```json
-{
-  "challenge_module": "Challenge",
-  "solution_module": "Solution",
-  "theorem_names": ["Example.identity"],
-  "definition_names": [],
-  "permitted_axioms": ["propext", "Classical.choice", "Quot.sound"]
-}
+{"challenge_module":"Challenge","solution_module":"Solution","theorem_names":["Example.identity"],"definition_names":[],"permitted_axioms":["Classical.choice","Quot.sound","propext"]}
 ```
 
 ### `lean/lake-manifest.json`
 
 ```json
-{
-  "version": "1.2.0",
-  "name": "LocalReplay",
-  "lakeDir": ".lake",
-  "packagesDir": ".lake/packages",
-  "packages": [],
-  "fixedToolchain": false
-}
+{"version":"1.2.0","name":"LocalReplay","lakeDir":".lake","packagesDir":".lake/packages","packages":[],"fixedToolchain":false}
 ```
 
-这里的 `version` 表示 [Lake 清单格式版本](https://github.com/leanprover/lean4/blob/master/src/lake/Lake/Load/Manifest.lean)，与 Lean 编译器版本分开。示例使用 `1.2.0`。实际项目请保留对应 Lake 生成的原始清单。游戏按三段式版本检查兼容范围，从 `0.5.0` 起，主版本至多为 1。旧式整数 `n` 表示 `0.n.0`。只有缺少 `version` 时才读取旧字段 `schemaVersion`。
+这里的 `version` 表示 [Lake 清单格式版本](https://github.com/leanprover/lean4/blob/master/src/lake/Lake/Load/Manifest.lean)，与 Lean 编译器版本分开。原生模式只接受上面的生成格式。隔离重放的清单版本兼容范围从 `0.5.0` 起，主版本至多为 1。旧式整数 `n` 表示 `0.n.0`。只有缺少 `version` 时才读取旧字段 `schemaVersion`。
 
 如果只填 `{"packages":[]}`、把 Lean 版本填在这里或给出不兼容的格式，程序会在启动工具前停下，回读旧记录时也不会计入通过。请从可信的同版工程恢复正确清单，核对依赖后重新执行。程序不会代填版本或改写清单来匹配回执。
 
@@ -193,22 +207,26 @@ theorem Example.identity (n : Nat) : n = n := by
 
 ## 本版支持到哪里
 
-- 只支持不带外部依赖的核心 Lean 定理。可用 `Init` 或 `Std`，允许简单的 `module`、`public section` 和公开声明。Mathlib、额外模块、外部核、定义比较、自编构建脚本和插件都在当前范围之外。不得为了适配而删掉论文的必要条件或依赖。
-- 目标名使用英文字母、数字、下划线、单引号和点分命名空间，每段以字母或下划线开始，总长不超过 240。每个目标只出现一次，声明头和 `:= by` 在同一行。两份文件中从 `theorem` 到 `:=` 之前的声明头去掉首尾空白后须完全相同，内部空格也计入摘要。独立声明的 `by sorry` 只留在 Challenge。证明文件中的续行应缩进，不接受占位、额外公理、元编程命令或原生归约替代证明。
+- 两种方式都只支持不带外部依赖的核心 Lean 定理。Mathlib、额外模块、外部核、定义比较、自编构建脚本和插件都在当前范围之外。不得为了适配而删掉论文的必要条件或依赖。
+- **原生核对**每批最多 1,000 项。点分目标名的各段以英文字母开头，后接英文字母、数字或下划线。声明只使用支持的参数、常量和运算符。每项最多 32 行受限策略，例如 `rfl`、`assumption` 或 `exact h`。不接受自行添加的导入、命令或注释。
+- **隔离重放**可用 `Init` 或 `Std`，允许简单的 `module`、`public section` 和公开声明。目标名还可包含单引号或以下划线开头。
+- 目标名总长不超过 240。每个目标只出现一次，声明头和 `:= by` 在同一行。两份文件中从 `theorem` 到 `:=` 之前的声明头去掉首尾空白后须完全相同，内部空格也计入摘要。独立声明的 `by sorry` 只留在 Challenge。证明文件中的续行应缩进，不接受占位、额外公理、元编程命令或原生归约替代证明。
 - Challenge 至多 100 KiB、1,000 行，Solution 至多 1 MiB、10,000 行。两份 JSON 各不超过 64 KiB。比较清单须完整覆盖登记目标，只允许示例列出的三种公理或其子集。当前自动入口绑定本版 `manuscript/main.tex`。另有独立 `.tex` 补充稿源时，不能把主文件的通过计为全文通过。
 
 ## 怎样判断结果
 
-每次命令都在新的隔离工作目录 `/work` 执行。程序只经标准输入带入四份材料、游戏生成的 `lakefile.toml` 和在证明后附加逐项 `#print axioms` 的 `Audit.lean`。本篇目录没有直接挂入，`/work` 和 `/tmp` 各有 512 MiB 临时空间，退出即丢弃。不会复用论文原有的 `.lake` 或已编译产物，也不在隔离区联网安装依赖。
+**原生核对。** 工具先报告 Lean 和 Lake 的版本。游戏运行 `lean Audit.lean` 逐项核对公理，分别编译 `Challenge.lean` 和 `Solution.lean`，用 `leanexport` 生成两份导出。随后用 `leanchecker --silent --from-export Solution.ndjson` 重放解答，再让 `lake comparator --json` 比对本轮刚生成的两份导出。两份导出的摘要、实际命令和版本都要留档。
 
-程序先查 Lean、Lake 版本和 `lake help comparator`，再运行 `lean Audit.lean`、`lake check` 和 `lake comparator`。有结构化报告时后两项附加 `--json`。程序识别 0.1.0 和 0.2.0 报告格式。只提供文字报告的兼容版本须有完整的构建、导出、目标和内核记录。解析失败不会降级重试。参见 [Lean 验证说明](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)及 Lake 的[文字输出](https://github.com/leanprover/lean4/blob/v4.36.0/src/lake/Lake/CLI/Check.lean)、[第一版 JSON](https://github.com/leanprover/lean4/blob/v4.37.0-rc1/src/lake/Lake/CLI/Check.lean)与[当前报告定义](https://github.com/leanprover/lean4/blob/master/src/lake/Lake/CLI/Check.lean)。这些源码链接只用于对照输出格式，不限定玩家的工具链版本。
+**隔离重放。** 每条命令都在新的隔离工作目录 `/work` 执行。程序只经标准输入带入四份材料、游戏生成的 `lakefile.toml` 和在证明后附加逐项 `#print axioms` 的 `Audit.lean`。本篇目录没有直接挂入，`/work` 和 `/tmp` 各有 512 MiB 临时空间，退出即丢弃。程序先查 Lean、Lake 版本和 `lake help comparator`，再运行 `lean Audit.lean`、`lake check` 和 `lake comparator`。有结构化报告时后两项附加 `--json`。程序识别 0.1.0 和 0.2.0 报告格式。只提供文字报告的兼容版本须有完整的构建、导出、目标和内核记录。解析失败不会降级重试。
+
+两种方式都从本版材料重新编译，不复用论文已有的 `.lake` 或编译产物。参考 [Lean 验证说明](https://lean-lang.org/doc/reference/latest/ValidatingProofs/)及 Lake 的[文字输出](https://github.com/leanprover/lean4/blob/v4.36.0/src/lake/Lake/CLI/Check.lean)、[第一版 JSON](https://github.com/leanprover/lean4/blob/v4.37.0-rc1/src/lake/Lake/CLI/Check.lean)与[当前报告定义](https://github.com/leanprover/lean4/blob/master/src/lake/Lake/CLI/Check.lean)。这些源码链接只用于对照输出格式，不限定玩家的工具链版本。
 
 | 本机记录 | 怎样看 |
 | --- | --- |
 | `research/claims.json` | 本版登记。若已有独立登记，程序会核对并保留，不自动覆盖冲突。 |
 | `research/proofs/<摘要>.json` 中的 `claims` | 独立清点，逐项记录编号、目标和声明摘要。`INVENTORY` 只表示清点成立。 |
-| 同目录另一份记录中的 `runs` | 分别查看 `LEAN` 与 `COMPARATOR` 的命令、版本、输入摘要、退出状态、日志及 `targets`。按 `id` 对齐 `target`、`statementSha256` 与公理。工具未运行时可为空，整批未通过时不能推断某一条已经通过。 |
+| 同目录另一份记录中的 `runs` | 核对宿主、实际执行平台和是否隔离。分别查看 `LEAN` 与 `COMPARATOR` 的命令、版本、输入摘要、退出状态、日志及 `targets`。按 `id` 对齐 `target`、`statementSha256` 与公理。工具未运行时可为空，整批未通过时不能推断某一条已经通过。 |
 | `LOCAL_PROOFS` | 同版完整清单中每个编号都进入两列交集，且无未解决差异。只看两列数量、退出码或模型评价不足以验收。 |
 | 玩家档案 `proof-checks` | 已通过检查的本机索引，关联本版、人工核定记录、规则和回执。修改内容或更换版本后应重新核对。 |
 
-**若反复失败**，先查日志中最早出现的缺口。工具不匹配时检查版本锁与隔离环境，声明不符时对照两份文件和核定表，出现未许可公理时检查实际证明依赖。每个隔离命令有 120 秒超时，程序最多等待 130 秒。单次合并输出超过 512 KiB、被中断、超时或日志格式无法核实时都不能记为通过。保留原始材料，再按本版重跑。
+**若反复失败**，先查日志中最早出现的缺口。工具不匹配时检查版本锁和所选环境。原生输入不符时对照四份文件、换行和核定表，出现未许可公理时检查实际证明依赖。隔离模式下每条命令有 120 秒超时，程序最多等待 130 秒，单次合并输出上限为 512 KiB。两种方式下，中断、超时或日志无法核实都不能记为通过。保留原始材料，再按本版重跑。
