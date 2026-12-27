@@ -4,13 +4,18 @@ import com.auth0.jwt.JWT;
 import com.auth0.jwt.algorithms.Algorithm;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -35,8 +40,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -52,9 +59,11 @@ class ChatGptAuthTest {
     private HttpServer server;
     private URI base;
     private ChatGptAuth auth;
+    private final AtomicInteger requests = new AtomicInteger();
     private volatile Map<String, String> params;
     private final List<Map<String, String>> grants = new CopyOnWriteArrayList<>();
     private volatile Map<String, String> revoked;
+    private volatile String issuedIdToken;
     private volatile String subject = "fixture-subject";
     private volatile String scope = "openid resource.invoke chatgpt.tokens.use.direct";
     private volatile int revokeStatus = 200;
@@ -77,12 +86,12 @@ class ChatGptAuthTest {
     @BeforeEach
     void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/.well-known/jwks.json", e -> reply(e, 200, Map.of("keys", List.of(
+        endpoint("/.well-known/jwks.json", e -> reply(e, 200, Map.of("keys", List.of(
                 Map.of("kid", "fixture", "kty", "RSA", "n", modulus, "e", "AQAB")))));
-        server.createContext("/.well-known/openid-configuration", e -> reply(e, 200, Map.of(
+        endpoint("/.well-known/openid-configuration", e -> reply(e, 200, Map.of(
                 "issuer", OpenAiOidc.ISSUER, "revocation_endpoint", OpenAiOidc.ISSUER + "/api/accounts/oauth/revoke")));
-        server.createContext("/api/accounts/oauth/token", this::token);
-        server.createContext("/api/accounts/oauth/revoke", e -> {
+        endpoint("/api/accounts/oauth/token", this::token);
+        endpoint("/api/accounts/oauth/revoke", e -> {
             revoked = parse(new String(e.getRequestBody().readAllBytes(), UTF_8));
             e.sendResponseHeaders(revokeStatus, -1);
             e.close();
@@ -92,8 +101,16 @@ class ChatGptAuthTest {
         auth = new ChatGptAuth(directory, this::browse, base);
     }
 
+    private void endpoint(String path, HttpHandler handler) {
+        server.createContext(path, exchange -> {
+            requests.incrementAndGet();
+            handler.handle(exchange);
+        });
+    }
+
     @AfterEach
     void stop() {
+        if (auth != null) auth.disconnect();
         server.stop(0);
     }
 
@@ -134,6 +151,7 @@ class ChatGptAuthTest {
             String jwt = JWT.create().withKeyId("fixture").withSubject(subject).withAudience(CLIENT)
                     .withIssuer(OpenAiOidc.ISSUER).withIssuedAt(Instant.now()).withExpiresAt(Instant.now().plusSeconds(60))
                     .withClaim("nonce", params.get("nonce")).withClaim("email", "a@example.test").sign(signer);
+            issuedIdToken = jwt;
             var tokens = new HashMap<String, Object>(Map.of("token_type", "Bearer", "id_token", jwt,
                     "expires_in", lifetime, "access_token", "first-access", "scope", scope));
             if (issueRefreshToken) tokens.put("refresh_token", "first-refresh");
@@ -147,6 +165,184 @@ class ChatGptAuthTest {
             e.sendResponseHeaders(status, bytes.length);
             e.getResponseBody().write(bytes);
         }
+    }
+
+    private ChatGptAuth remembering() {
+        return new ChatGptAuth(directory, this::browse, base, HttpClient.Builder.NO_PROXY, true);
+    }
+
+    private void reopen(boolean expected) throws IOException {
+        int before = requests.get();
+        auth = new ChatGptAuth(directory, uri -> fail("Restore must not open the browser"),
+                base, HttpClient.Builder.NO_PROXY, true);
+        assertEquals(expected, auth.restore());
+        assertEquals(expected, auth.remembered());
+        assertEquals(expected, auth.account().isPresent());
+        assertEquals(before, requests.get(), "Restoring the local identity must be offline");
+    }
+
+    private void assertNoPlaintextCredentials() throws IOException {
+        try (var tree = Files.walk(directory)) {
+            for (var file : tree.filter(Files::isRegularFile).toList()) {
+                if (Files.size(file) == 0) continue; // Windows denies reads of the empty session lock.
+                // Preserve bytes in binary files and catch both ASCII and UTF-16 strings.
+                String content = new String(Files.readAllBytes(file), ISO_8859_1).replace("\0", "");
+                for (String secret : List.of("first-access", "first-refresh", "new-access", "new-refresh",
+                        "rotated-access", "rotated-refresh", issuedIdToken, subject, "a@example.test")) {
+                    assertFalse(content.contains(secret), "A local file contains a plaintext login field");
+                }
+            }
+        }
+    }
+
+    @Test @Timeout(45) @EnabledOnOs(OS.WINDOWS)
+    void anotherProcessCanRestoreTheSavedLoginOnlyAfterTheOwnerDisconnects() throws Exception {
+        auth = remembering();
+        auth.login();
+        auth.disconnect();
+        reopen(true);
+        int before = requests.get();
+        assertEquals("false", restoreInAnotherProcess());
+        assertTrue(auth.remembered());
+        auth.disconnect();
+        assertEquals("true", restoreInAnotherProcess());
+        assertEquals(before, requests.get());
+        reopen(true);
+        assertTrue(auth.logout());
+    }
+
+    private String restoreInAnotherProcess() throws Exception {
+        var home = Files.createTempDirectory(directory, "window-");
+        var classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
+        var command = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-Duser.home=" + home, "-Djava.io.tmpdir=" + home, "-Djava.awt.headless=true",
+                "--enable-native-access=ALL-UNNAMED", "-cp", classpath, RestoreWindow.class.getName(),
+                directory.toString(), base.toString());
+        for (String name : List.of("TEMP", "TMP", "TMPDIR")) command.environment().put(name, home.toString());
+        var child = command.directory(home.toFile()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        try {
+            assertTrue(child.waitFor(15, TimeUnit.SECONDS));
+            assertEquals(0, child.exitValue());
+            return child.inputReader(UTF_8).readLine();
+        } finally {
+            if (child.isAlive()) child.destroyForcibly().waitFor();
+        }
+    }
+
+    public static final class RestoreWindow {
+        public static void main(String[] args) {
+            var window = new ChatGptAuth(Path.of(args[0]), uri -> { throw new AssertionError(); },
+                    URI.create(args[1]), HttpClient.Builder.NO_PROXY, true);
+            try {
+                System.out.println(window.restore());
+            } finally {
+                window.disconnect();
+            }
+        }
+    }
+
+    @ParameterizedTest @ValueSource(ints = {200, 400}) @EnabledOnOs(OS.WINDOWS)
+    void reopensOfflineRefreshesOnFirstUseAndForgetsOnExplicitLogout(int status) throws Exception {
+        auth = remembering();
+        var identity = auth.login();
+        assertTrue(auth.remembered());
+        assertEquals("first-access", auth.accessToken());
+        assertNoPlaintextCredentials();
+        int before = requests.get();
+        auth.disconnect();
+        assertTrue(auth.account().isEmpty());
+        assertEquals(before, requests.get());
+        assertNull(revoked);
+        assertNoPlaintextCredentials();
+
+        reopen(true);
+        var restored = auth.account().orElseThrow();
+        assertEquals(identity, restored);
+        assertNotSame(identity, restored);
+        assertEquals("new-access", auth.accessToken());
+        assertEquals("new-access", auth.accessToken());
+        assertSame(restored, auth.account().orElseThrow());
+        assertEquals(2, grants.size());
+        assertEquals("first-refresh", grants.getLast().get("refresh_token"));
+        assertNoPlaintextCredentials();
+        revokeStatus = status;
+        assertEquals(status == 200, auth.logout());
+        assertEquals("new-refresh", revoked.get("token"));
+        assertFalse(auth.remembered());
+        auth.disconnect();
+        reopen(false);
+        assertThrows(IOException.class, auth::accessToken);
+        assertNoPlaintextCredentials();
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void rotationBeforeCloseReplacesTheRefreshTokenForTheNextWindow() throws Exception {
+        lifetime = 1;
+        auth = remembering();
+        auth.login();
+        tokenFailure = Map.of("token_type", "Bearer", "expires_in", 3600,
+                "access_token", "rotated-access", "refresh_token", "rotated-refresh");
+        Thread.sleep(Duration.ofMillis(1100));
+        assertEquals("rotated-access", auth.accessToken());
+        assertEquals("first-refresh", grants.getLast().get("refresh_token"));
+        auth.disconnect();
+        assertNull(revoked);
+        assertNoPlaintextCredentials();
+        tokenFailure = null;
+        reopen(true);
+        assertEquals("new-access", auth.accessToken());
+        assertEquals(3, grants.size());
+        assertEquals("rotated-refresh", grants.getLast().get("refresh_token"));
+        assertTrue(auth.logout());
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void disconnectedRefreshSurvivesRestartButTerminalRejectionRemovesTheSavedGrant() throws Exception {
+        auth = remembering();
+        auth.login();
+        auth.disconnect();
+        reopen(true);
+        server.removeContext("/api/accounts/oauth/token");
+        endpoint("/api/accounts/oauth/token", HttpExchange::close);
+        assertThrows(IOException.class, auth::accessToken);
+        assertTrue(auth.remembered());
+        auth.disconnect();
+        assertNoPlaintextCredentials();
+
+        server.removeContext("/api/accounts/oauth/token");
+        endpoint("/api/accounts/oauth/token", this::token);
+        tokenStatus = 400;
+        tokenFailure = Map.of("error", "invalid_grant");
+        reopen(true);
+        assertThrows(OpenAiOidc.InvalidGrant.class, auth::accessToken);
+        assertEquals("first-refresh", grants.getLast().get("refresh_token"));
+        assertTrue(auth.account().isEmpty());
+        assertFalse(auth.remembered());
+        auth.disconnect();
+        reopen(false);
+        assertThrows(IOException.class, auth::accessToken);
+        assertEquals(2, grants.size());
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void defaultLoginAndAnAccessOnlyReplacementDoNotLeaveRecoverableSessions() throws Exception {
+        auth.login();
+        assertFalse(auth.remembered());
+        auth.disconnect();
+        reopen(false);
+        auth.disconnect();
+
+        auth = remembering();
+        auth.login();
+        assertTrue(auth.remembered());
+        issueRefreshToken = false;
+        assertTrue(auth.login().planEnabled());
+        assertFalse(auth.remembered());
+        assertEquals("first-access", auth.accessToken());
+        auth.disconnect();
+        assertNull(revoked);
+        reopen(false);
+        assertNoPlaintextCredentials();
     }
 
     @Test

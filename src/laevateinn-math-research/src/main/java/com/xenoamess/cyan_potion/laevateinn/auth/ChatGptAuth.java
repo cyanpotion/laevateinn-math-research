@@ -17,7 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * A local ChatGPT registration. Tokens live only in this process.
+ * A local ChatGPT registration. Only the renewable grant may survive an interactive desktop session.
  * Call login, accessToken and logout on worker threads.
  */
 public final class ChatGptAuth {
@@ -70,6 +70,16 @@ public final class ChatGptAuth {
     private final Path registration;
     private final LoopbackLogin.Browser browser;
     private final OpenAiOidc oidc;
+    /** No bearer token, ID token or browser data is serialized. */
+    private record Renewal(int version, Registration binding, String label, Set<String> scopes, String refresh) {
+        @Override public String toString() { return "ChatGPT renewal"; }
+    }
+
+    private final boolean remember;
+    private SessionVault vault;
+    private Registration binding;
+    private boolean disconnected;
+    private volatile boolean stored;
     private volatile Session session;
     private Thread pending;
     private LoopbackLogin pendingFlow;
@@ -88,8 +98,18 @@ public final class ChatGptAuth {
         this(directory, browser, server, null);
     }
 
+    /** Opt in to protected storage only on a player's own desktop, never for automation. */
+    public ChatGptAuth(Path directory, ProxySelector proxy, boolean remember) {
+        this(directory, LoopbackLogin::browse, URI.create(OpenAiOidc.ISSUER), proxy, remember);
+    }
+
     ChatGptAuth(Path directory, LoopbackLogin.Browser browser, URI server, ProxySelector proxy) {
-        registration = directory.toAbsolutePath().resolve("chatgpt-registration.json");
+        this(directory, browser, server, proxy, false);
+    }
+
+    ChatGptAuth(Path directory, LoopbackLogin.Browser browser, URI server, ProxySelector proxy, boolean remember) {
+        this.remember = remember;
+        registration = directory.toAbsolutePath().normalize().resolve("chatgpt-registration.json");
         this.browser = browser;
         oidc = proxy == null ? new OpenAiOidc(server) : new OpenAiOidc(server, proxy);
     }
@@ -99,11 +119,89 @@ public final class ChatGptAuth {
         return Optional.ofNullable(session).map(Session::account);
     }
 
+    /** No network traffic. Selection and all permission to send research must be given afresh. */
+    public synchronized boolean restore() {
+        if (disconnected || !remember || pending != null || session != null || !Files.isRegularFile(registration,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+        try {
+            Registration saved = load();
+            if (saved.client() == null) return false;
+            vault = new SessionVault(registration.getParent());
+            var renewal = vault.load(saved.host(), saved.client(), saved.subjectHash());
+            if (renewal.isEmpty()) return false;
+            byte[] encoded = renewal.get();
+            try {
+                Renewal data = JSON.readValue(encoded, Renewal.class);
+                if (data == null || data.version() != 1 || !saved.equals(data.binding())
+                        || data.label() == null || data.label().isBlank()
+                        || data.refresh() == null || data.refresh().isBlank()) return false;
+                Set<String> scopes = Set.copyOf(data.scopes());
+                binding = saved;
+                Account identity = new Account(data.label(), scopes.contains("chatgpt.tokens.use.direct"));
+                session = new Session(identity, saved.client(), scopes, null, data.refresh(), Instant.EPOCH);
+                stored = true;
+                return true;
+            } finally {
+                Arrays.fill(encoded, (byte) 0);
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            // Damage, a different OS user, or a locked keyring must never imply a signed-in user.
+            return false;
+        } finally {
+            if (session == null) releaseVault();
+        }
+    }
+
+    /** Whether the current grant can be recovered after this window closes. No I/O on the paint path. */
+    public boolean remembered() {
+        return stored && session != null;
+    }
+
+    private void releaseVault() {
+        if (vault != null) vault.close();
+        vault = null;
+        binding = null;
+        stored = false;
+    }
+
+    private boolean eraseRenewal() {
+        stored = false;
+        if (vault == null || binding == null) return true;
+        try {
+            vault.clear(binding.host(), binding.client(), binding.subjectHash());
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private void keepRenewal(Session next) {
+        if (vault == null || binding == null) return;
+        if (next.refresh() == null) {
+            eraseRenewal();
+            return;
+        }
+        try {
+            byte[] encoded = JSON.writeValueAsBytes(new Renewal(1, binding, next.account().label(),
+                    next.scopes(), next.refresh()));
+            try {
+                vault.save(binding.host(), binding.client(), binding.subjectHash(), encoded);
+                stored = true;
+            } finally {
+                Arrays.fill(encoded, (byte) 0);
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            // Never retry a superseded refresh token, or fall back to storing plaintext.
+            eraseRenewal();
+        }
+    }
+
     /** Start a fresh browser flow. Interrupt the caller to cancel a pending login. */
     public Account login() throws IOException, InterruptedException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         LoopbackLogin flow;
         synchronized (this) {
+            if (disconnected) throw new InterruptedException();
             if (pending != null) {
                 throw new IOException("正在等待 ChatGPT 登录。");
             }
@@ -112,6 +210,13 @@ public final class ChatGptAuth {
         }
         try {
             Registration saved = load();
+            synchronized (this) {
+                flow.checkActive();
+                if (remember && vault == null) {
+                    vault = new SessionVault(registration.getParent());
+                    if (!saved.equals(load())) throw new LoginFailure("本机账号已变更，请重新登录。");
+                }
+            }
             String client = saved.client();
             boolean consent = account().map(a -> !a.planEnabled()).orElse(false);
             for (int attempt = 0; ; attempt++) {
@@ -142,9 +247,10 @@ public final class ChatGptAuth {
                 var next = readSession(tokens, label, client, null);
                 synchronized (this) {
                     flow.checkActive();
-                    if (saved.client() == null) {
-                        save(new Registration(saved.host(), client, hash));
-                    }
+                    var verified = new Registration(saved.host(), client, hash);
+                    if (saved.client() == null) save(verified);
+                    binding = verified;
+                    keepRenewal(next);
                     session = next;
                     return next.account();
                 }
@@ -154,6 +260,7 @@ public final class ChatGptAuth {
                 if (pending == Thread.currentThread()) {
                     pending = null;
                     pendingFlow = null;
+                    if (session == null) releaseVault();
                 }
             }
         }
@@ -170,14 +277,18 @@ public final class ChatGptAuth {
                     return session.access();
                 }
                 session = null;
+                releaseVault();
                 throw new OpenAiOidc.InvalidGrant();
             }
             try {
                 var response = oidc.token(Map.of("grant_type", "refresh_token", "client_id", session.client(),
                         "resource", OpenAiOidc.RESOURCE, "refresh_token", session.refresh()));
                 session = readSession(response, session.account().label(), session.client(), session);
+                keepRenewal(session);
             } catch (OpenAiOidc.InvalidGrant e) {
                 session = null;
+                eraseRenewal();
+                releaseVault();
                 throw e;
             }
             if (!session.account().planEnabled()) {
@@ -187,27 +298,45 @@ public final class ChatGptAuth {
         return session.access();
     }
 
-    /** Cancels pending login and clears local tokens. False means remote revocation is unconfirmed. */
-    public synchronized boolean logout() {
+    private void cancelLogin() {
         if (pending != null) {
             pendingFlow.cancel();
             pending.interrupt();
         }
+    }
+
+    /** Closing the desktop discards the in-memory access token without revoking a remembered grant. */
+    public synchronized void disconnect() {
+        disconnected = true;
+        cancelLogin();
+        session = null;
+        releaseVault();
+    }
+
+    /** Explicit sign-out revokes this registration only, then removes its local renewal. */
+    public synchronized boolean logout() {
+        cancelLogin();
         Session previous = session;
         session = null;
-        if (previous == null) {
-            return true;
-        }
-        if (previous.refresh() == null) {
-            // The revocation request requires a refresh token. Local sign-out alone cannot confirm it.
-            return false;
-        }
+        boolean remote = previous == null;
+        boolean local;
         try {
-            return oidc.revoke(previous.client(), previous.refresh());
+            if (previous != null && previous.refresh() != null) {
+                remote = oidc.revoke(previous.client(), previous.refresh());
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return false;
+        } finally {
+            // Interruptible I/O would otherwise skip local deletion on an interrupted revocation.
+            boolean interrupted = Thread.interrupted();
+            try {
+                local = eraseRenewal();
+                releaseVault();
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt();
+            }
         }
+        return remote && local;
     }
 
     private static Session readSession(JsonNode data, String label, String client, Session previous) throws IOException {
