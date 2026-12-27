@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -113,6 +114,51 @@ final class StudioAssistantUsageTest {
             assertFalse(blocked.contains("Private"), blocked);
             assertFalse(blocked.contains(home.toString()), blocked);
         }
+    }
+
+    @Test void privateAttachmentsOnAnImportedPdfCannotBePreviewedForDiscussion() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        var source = Files.write(home.resolve("Private.pdf"), PaperPdf.draft("Private", "Synthetic text."));
+        String id = notebook.importPdf(source).id();
+        attachLetter(notebook, id, profile);
+        checkReadOnly(notebook, id, profile);
+    }
+
+    @Test void shelvingInAnotherWindowRetiresPreviewsWithoutAddingAnEdition() throws IOException {
+        var profile = home.resolve("profile");
+        var notebook = new Notebook(home, profile);
+        String id = notebook.start(notebook.topics().add("Trees", "How many leaves?").id(), null, 1).id();
+        notebook.saveDraft(id, "Trees", "Consider a finite tree.");
+        attachLetter(notebook, id, profile);
+        assertTrue(StudioAssistantUsage.report(notebook, id, 1, home, profile).contains("投稿附信（letters）  可预览摘录"));
+
+        var other = new Notebook(home, profile);
+        var run = other.run(id).orElseThrow();
+        for (int step = 1; step <= 7; step++) {
+            run = run.dispatch("v1", "rules");
+            run = run.finish(run.pending().id(), StepReport.unverified("v1", "Open")).skip();
+        }
+        other.saveRun(id, run);
+        assertEquals(Notebook.Kind.COMPLETED, notebook.kind(id));
+        assertEquals(1, notebook.store().open(id).versions().size());
+        checkReadOnly(notebook, id, profile);
+    }
+
+    private void attachLetter(Notebook notebook, String id, Path profile) throws IOException {
+        String form = StudioAssistantActions.template("letters", notebook, id, 1, home, profile);
+        StudioAssistantActions.save("letters", notebook, id, 1, home, profile, form + " Private text.");
+        assertFalse(StudioAssistantActions.excerpt("letters", notebook, id, 1, home, profile).isBlank());
+    }
+
+    private void checkReadOnly(Notebook notebook, String id, Path profile) throws IOException {
+        var before = snapshot();
+        String report = StudioAssistantUsage.report(notebook, id, 1, home, profile);
+        assertEquals(before, snapshot());
+        assertTrue(report.contains("可预览 0 / 16"), report);
+        assertTrue(report.contains("只读"), report);
+        assertFalse(report.contains("可预览摘录"), report);
+        assertFalse(report.contains("Private"), report);
     }
 
     @Test void historicalMissingAndCancelledScansNeverOfferMaterial() throws IOException {

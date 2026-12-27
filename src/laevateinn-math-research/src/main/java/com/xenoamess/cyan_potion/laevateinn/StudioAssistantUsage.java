@@ -26,12 +26,15 @@ final class StudioAssistantUsage {
         if (edition < 1 || edition > versions.size() || versions.get(edition - 1).number() != edition) {
             throw new IOException("请先选择本篇已保存的稿件版本。");
         }
+        boolean latest = edition == versions.size();
+        boolean readOnly = latest && notebook.kind(paperId) != Notebook.Kind.NOTES;
         int available = 0;
         var rows = new StringBuilder();
         for (String key : KEYS) {
             checkCancelled();
+            if (readOnly) break;
             String state;
-            if (edition < versions.size()) {
+            if (!latest) {
                 state = "历史版只读，请打开最新版";
             } else if (System.nanoTime() - started >= SCAN_BUDGET) {
                 state = "未检查，已到时限，请重试";
@@ -56,7 +59,7 @@ final class StudioAssistantUsage {
                     .append("）  ").append(state);
         }
         checkCancelled();
-        if (edition == versions.size()) {
+        if (latest) {
             // The version list contains paths only. An in-place change can leave the entire list equal.
             try {
                 notebook.store().readVersion(paperId, edition);
@@ -73,6 +76,11 @@ final class StudioAssistantUsage {
             }
             if (!versions.equals(notebook.store().open(paperId).versions())) {
                 throw new IOException("扫描期间稿件版本已变更，请打开最新版重新查看。");
+            }
+            // Shelving can disable the desktop's excerpt action without changing the edition.
+            if (readOnly || notebook.kind(paperId) != Notebook.Kind.NOTES) {
+                checkCancelled();
+                return heading(edition, 0) + "\n本篇只读，可浏览助手报告。摘录仅限最新版可编辑研究笔记。";
             }
         }
         checkCancelled();
