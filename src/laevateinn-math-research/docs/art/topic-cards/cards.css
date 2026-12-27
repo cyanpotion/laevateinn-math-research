@@ -2,7 +2,8 @@
 :root { --serif:"Source Han Serif SC","Noto Serif CJK SC",SimSun,serif; --roman:"Baskerville","Times New Roman",serif }
 body { margin:0; color:#f6eede; background:radial-gradient(ellipse at 50% 30%,#1b463e,#0a2425 76%) fixed;
   font:15px "Microsoft YaHei","Noto Sans CJK SC",sans-serif }
-header,main { max-width:1232px; width:calc(100% - 48px); margin:auto }
+header,main,footer { max-width:1484px; width:calc(100% - 48px); margin:auto }
+main { --columns:6 }
 header { padding:36px 0 10px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px }
 h1,h2,p { margin:0 }
 h1 { font:bold 30px var(--serif); letter-spacing:2px }
@@ -15,7 +16,7 @@ button { cursor:pointer; font:inherit; color:inherit; background:none; border:1p
 nav button:hover,button[aria-pressed=true] { color:#143c36; background:#eed7a4 }
 button:focus-visible { outline:3px solid #ffe298; outline-offset:4px }
 section { margin:30px 0 40px }
-.deck { display:grid; grid-template-columns:repeat(5,224px); justify-content:space-between; gap:16px }
+.deck { display:grid; grid-template-columns:repeat(var(--columns),224px); justify-content:space-between; gap:16px }
 .card { width:224px; height:278px; position:relative; isolation:isolate; display:block; padding:0; border:none; overflow:hidden;
   border-radius:10px; box-shadow:0 2px 2px #0006,0 11px 12px -6px #00100eb0; transition:transform .24s }
 .card:hover { transform:translateY(-5px) }
@@ -28,7 +29,8 @@ b { font:bold 19px/1.26 var(--serif); width:100%; text-wrap:balance }
 .copy span { position:absolute; bottom:15px; letter-spacing:3px; font:14px var(--serif); padding-left:3px }
 .long b { font-size:16px }
 .long .copy em { padding-top:4px; font-size:13px }
-.view { font-size:14px; color:#b7d3c5; line-height:1.9; margin:2px auto 36px }
+.view { font-size:14px; color:#b7d3c5; line-height:1.9; margin:30px auto 36px }
+.view a { color:#f7d59a; text-underline-offset:.22em }
 .scene .card { background:var(--d); color:#fff9e6 }
 .scene .art {  width:228px; height:228px; top:-2px; left:-2px; z-index:-3 }
 .scene .card:not(.back)::before { content:""; background:linear-gradient(transparent 29%,var(--d) 60%); z-index:-2 }
@@ -59,8 +61,8 @@ dialog::backdrop { background:#010e13b3 }
 dialog h3 { font:bold 23px/1.4 var(--serif); margin:16px 0 }
 dialog p { margin:14px 0; line-height:1.8 }
 dialog button { border-color:#886635; float:right }
-@media(max-width:1247px) { .deck { grid-template-columns:repeat(auto-fit,224px); justify-content:center } }
-@media(max-width:720px) { h2 { flex-wrap:wrap; gap:9px } h2 span { flex-basis:100% } header,main { width:calc(100% - 24px) } }
+@media(max-width:1471px) { .deck { grid-template-columns:repeat(auto-fit,224px); justify-content:center } }
+@media(max-width:720px) { h2 { flex-wrap:wrap; gap:9px } h2 span { flex-basis:100% } header,main,footer { width:calc(100% - 24px) } }
 @media(prefers-reduced-motion:no-preference) {
   .drawing .card { animation:turn .64s cubic-bezier(.2,.76,.22,1) both; animation-delay:calc(var(--order) * .15s) }
   @keyframes turn { 0% { transform:perspective(600px) rotateY(90deg) translateY(16px); opacity:.15 }
@@ -114,12 +116,27 @@ dialog button { border-color:#886635; float:right }
 .chalk b { font-family:KaiTi,var(--serif); font-size:22px }
 .long .chalk b { font-size:16px }
 .chalk .copy span { bottom:27px; color:var(--l) }
+/* The F face is the game's complete 224 × 278 artwork. Only the title and footer are live text. */
+.card.discard { background:none; border-radius:0; clip-path:none; mask:none; box-shadow:none; color:#fff9e6 }
+.card.discard:not(.back)::before { content:none }
+.card.discard img { display:block; position:absolute; inset:0; pointer-events:none }
+.card.discard b { position:absolute; inset:151px 16px auto; height:72px; display:grid; align-content:center;
+  writing-mode:horizontal-tb; width:auto; text-wrap:balance; letter-spacing:0; text-shadow:none; text-align:center }
+.card.discard span { position:absolute; inset:auto 16px 15px; font:14px/18px var(--serif); color:#bdc7d2; letter-spacing:2px }
+.paper .discard,.ink .discard,.folded .discard { color:#222f2b }
+.paper .discard span,.ink .discard span,.folded .discard span { color:#393d49 }
+.ink .discard b { font-family:KaiTi,var(--serif) }
+.ink .discard span,.folded .discard span,.glass .discard span,.crystal .discard span { bottom:20px }
+.print .discard b,.plan .discard b { text-align:left }
+.print .discard span { color:#faf4e7 }
+.glass .discard b { top:163px }
+.chalk .discard span { bottom:27px }
+.card.discard:focus-visible { outline:3px solid #ffe298; outline-offset:4px }
 .card:focus-visible { outline:none; box-shadow:inset 0 0 0 4px #fff, inset 0 0 0 7px #14836a }
-.all main,.all header { max-width:2544px }
+.all main,.all header,.all footer { max-width:3064px }
 .all main { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:3.1%; padding-bottom:30px }
 .all section { container-type:inline-size; margin:0; padding-top:clamp(18px,1.6vw,36px) }
-.all .deck { zoom:var(--scale); grid-template-columns:repeat(5,224px); justify-content:space-between }
-.all .view { grid-column:1/-1; margin:30px 0 0 }
+.all .deck { zoom:var(--scale); grid-template-columns:repeat(var(--columns),224px); justify-content:space-between }
 .all h2 { font-size:clamp(18px,1.3vw,26px); margin-bottom:14px }
 .all h2 span { font-size:clamp(12px,.86vw,18px) }
 @media(max-width:1160px) {
@@ -127,6 +144,7 @@ dialog button { border-color:#886635; float:right }
   .all section { padding-top:26px }
 }
 @media(max-width:760px) {
+  .all main { --columns:3 }
   .all h2 span { display:none }
   .all h2 { gap:12px; margin-bottom:8px }
   .all header { padding-top:18px }
@@ -141,14 +159,14 @@ dialog button { border-color:#886635; float:right }
 
 #choose { gap:4px }
 #choose button { min-width:39px; padding-inline:11px }
-.single main,.single header { max-width:1232px }
-.single main { grid-template-columns:repeat(5,minmax(0,224px)); column-gap:2.25% }
+.single main,.single header,.single footer { max-width:1232px }
+.single main { --columns:1; grid-template-columns:repeat(5,minmax(0,224px)); column-gap:2.25% }
 .single section { padding-top:32px }
 .single h2 { font-size:20px; gap:10px; margin-bottom:13px }
 .single h2 span { display:none }
 .single .deck { grid-template-columns:224px }
 .single .card { --order:0!important }
-.single .view { margin:30px 0 0; font-size:14px }
+.single .view { font-size:14px }
 .single h1 { font-size:28px }
 .single h2 small { font-size:24px }
 .single header button { font-size:15px }

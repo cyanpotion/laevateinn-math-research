@@ -16,6 +16,7 @@ const topics = [
   ["B", "随机树的高度", "带指定路径的随机树|高度及其极限分布", "最长路径会如何增长？", "组合数学"],
   ["C", "稀疏图的团覆盖", "带边权限制的稀疏图|最小团覆盖及其稳定性", "最少需要多少个团？", "图论"],
   ["D", "格点计数的余项", "凸区域内整格点计数|的余项与边界曲率", "暂缓 · 缺少边界估计", "再议 · 补齐上界"],
+  ["F", "偶环的顶点着色", "给定颜色限制的偶环|顶点着色与最小色数", "最少需要几种颜色？", "图论"],
   ["X", "潮汐中的对称性", "非周期观测下潮汐序列|的平移对称性与重构", "有限观测能否还原周期？", "手录 · 待评"]
 ];
 const palette = [
@@ -227,10 +228,21 @@ function chalk(i,back) {
 }
 const flip = document.querySelector("#flip"), lengthToggle = document.querySelector("#length");
 const pressed = button => button.getAttribute("aria-pressed")==="true";
-function card(theme,i,back,full) {
-  const [grade,name,longTitle,question,field] = topics[i];
-  const [dark,light,hue,ink,paper] = palette[i];
+function card(theme,index,back,full) {
+  const [grade,name,longTitle,question,field] = topics[index];
   const [type] = themes[theme];
+  const title = full ? longTitle.replace("|","<br>") : name;
+  if (!back && grade === "F") {
+    // Game assets already include the F mark and the transparent outer contour.
+    const skin = type === "scene" ? "campus" : type;
+    return `<button class="card discard" data-i="${index}" style="--order:${index}"
+      aria-label="F 废牌 · ${longTitle.replace("|","")}">
+      <img src="../../../src/main/resources/art/topic-cards/discard/${skin}.png" alt="" width="224" height="278">
+      <b>${title}</b><span>F 废牌</span></button>`;
+  }
+  // The legacy atlases and procedural illustrations use ABCDX, then the common back.
+  const i = "ABCDX".indexOf(grade);
+  const [dark,light,hue,ink,paper] = palette[i];
   const source = {scene:"campus",ink:"ink",glass:"glass",folded:"folded",crystal:"crystal"}[type];
   const tile = back ? 5 : i;
   const bg = source ? `<i class="art" style="background-image:url('${source}.png');background-position:${tile%3*50}% ${tile>2?100:0}%"></i>` : "";
@@ -240,15 +252,15 @@ function card(theme,i,back,full) {
   const svg = `<svg viewBox="0 0 224 278" fill="none" stroke="currentColor" stroke-width=".85"
     style="color:${color}" aria-hidden="true">${drawing}</svg>`;
   const face = back ? "" : `<span class="letter">${grade}</span>
-    <span class="copy"><b>${full ? longTitle.replace("|","<br>") : name}</b><em>${question}</em><span>${field}</span></span>`;
-  return `<button class="card${back?" back":""}" data-i="${i}"
-    style="--order:${i};${back?"":`--d:${dark};--l:${light};--h:${hue};--p:${ink};--fg:${paper}`}"
+    <span class="copy"><b>${title}</b><em>${question}</em><span>${field}</span></span>`;
+  return `<button class="card${back?" back":""}" data-i="${index}"
+    style="--order:${index};${back?"":`--d:${dark};--l:${light};--h:${hue};--p:${ink};--fg:${paper}`}"
     aria-label="${back ? "揭开所有卡片" : grade+" · "+longTitle.replace("|","")}">${bg}${svg}${face}</button>`;
 }
-let focusGrade=0;
+let focusGrade = Math.max(0,topics.findIndex(([grade])=>grade===location.hash.slice(1).toUpperCase()));
 const choose=document.querySelector("#choose");
 choose.innerHTML=[...topics.map(t=>t[0]),"全部卡面"].map((grade,i)=>
-  `<button data-filter="${i}" aria-pressed="${i===0}">${grade}</button>`).join("");
+  `<button data-filter="${i}" aria-pressed="${i===focusGrade}">${grade}</button>`).join("");
 choose.onclick=event=>{
   const button=event.target.closest("button");
   if (!button) return;
@@ -265,21 +277,23 @@ zoomButton.onclick=()=>{
 };
 function scaleOverview() {
   const section=main.querySelector('section');
-  if (section) main.style.setProperty('--scale',String(Math.min(1,section.clientWidth/(document.body.classList.contains('single')?224:1232))));
+  if (!section) return;
+  const columns = Number(getComputedStyle(main).getPropertyValue("--columns"));
+  const width = 224*columns + 28*(columns-1);
+  main.style.setProperty("--scale",String(Math.min(1,section.getBoundingClientRect().width/width)));
 }
 window.addEventListener("resize",scaleOverview);
 function render() {
   const back=pressed(flip), full=pressed(lengthToggle);
-  const single=focusGrade<5 || back;
+  const single=focusGrade<topics.length || back;
   document.body.classList.toggle("single",single);
   document.body.classList.toggle("all",single || !pressed(zoomButton));
   zoomButton.hidden=single;
   main.className=full?"long":"";
   main.innerHTML = themes.map(([type,title,note],t)=>`<section class="${type}">
     <h2><small>${String(t+1).padStart(2,"0")}</small>${title}<span>${note}</span></h2>
-    <div class="deck">${single ? card(t,back?0:focusGrade,back,full) : repeat(5,i=>card(t,i,false,full))}</div>
-    </section>`).join("")+
-    '<p class="view">点击卡片细读题目。X 为手录示例，抽取不会生成 X。</p>';
+    <div class="deck">${single ? card(t,back?0:focusGrade,back,full) : repeat(topics.length,i=>card(t,i,false,full))}</div>
+    </section>`).join("");
   scaleOverview();
 }
 function reveal() {
@@ -303,10 +317,12 @@ main.onclick=event=>{
   if (!clicked) return;
   if (pressed(flip)) return reveal();
   const [grade,,title,question,field]=topics[clicked.dataset.i];
-  dialog.querySelector("small").textContent=grade+"　／　"+field;
+  dialog.querySelector("small").textContent=(grade==="F"?"F 废牌":grade)+"　／　"+field;
   dialog.querySelector("h3").textContent=title.replace('|','');
   dialog.querySelector("p").textContent=question;
-  dialog.querySelector("p+p").textContent="选题卡排版试样。这里的题目和评级仅作展示。";
+  dialog.querySelector("p+p").textContent=grade==="F"
+    ? "本例的落选原因是与前作的重合情况待核。捞回思维池后仍保留 F 标记和风险。"
+    : "选题卡排版试样。这里的题目和评级仅作展示。";
   dialog.showModal();
 };
 render();
