@@ -99,7 +99,22 @@ final class CodexProcess {
 
     /** Probe the CLI in the same isolated directories before exposing the app token to any process. */
     static void checkVersion(ProcessBuilder server) throws IOException {
-        checkVersion(diagnosticCommand(server, "--version").start(), Duration.ofSeconds(10));
+        requireActiveCheck();
+        checkVersion(diagnosticCommand(server, "--version").start());
+    }
+
+    static void checkVersion(Process probe) throws IOException {
+        // Scanning a new Windows installation can delay even --version. Only this token-free
+        // diagnostic gets the packaging probe's allowance. RPC and turn deadlines stay separate.
+        checkVersion(probe, Duration.ofSeconds(90));
+        // The process may have exited just as cancellation arrived, including during cleanup.
+        requireActiveCheck();
+    }
+
+    private static void requireActiveCheck() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedIOException("Codex version check interrupted");
+        }
     }
 
     static void checkVersion(Process probe, Duration timeout) throws IOException {

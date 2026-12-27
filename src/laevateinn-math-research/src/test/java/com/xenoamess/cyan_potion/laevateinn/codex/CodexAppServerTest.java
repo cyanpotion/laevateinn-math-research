@@ -10,6 +10,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
@@ -160,6 +161,50 @@ class CodexAppServerTest {
                 wire.send(bad + FINAL + valid + DONE);
                 checkUsage(server, -1, -1);
             }
+        }
+    }
+
+    @Test
+    void slowFirstLaunchStillRequiresTheExactCliVersion() throws IOException {
+        for (boolean expected : List.of(true, false)) {
+            FakeProcess probe = new FakeProcess() {
+                @Override public boolean waitFor(Duration timeout) {
+                    assertEquals(Duration.ofSeconds(90), timeout);
+                    return timeout.compareTo(Duration.ofSeconds(16)) >= 0;
+                }
+            };
+            probe.send("codex-cli " + (expected ? CodexAppServer.REQUIRED_VERSION : "0.1.0") + "\n");
+            probe.messages.close();
+            if (expected) CodexProcess.checkVersion(probe);
+            else assertThrows(IOException.class, () -> CodexProcess.checkVersion(probe));
+            assertFalse(probe.isAlive());
+        }
+    }
+
+    @Test
+    void cancellationBeforeOrAtTheEndOfTheProbePreventsServerStartup(@TempDir Path root) throws IOException {
+        var missing = new ProcessBuilder(root.resolve("absent").toString());
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedIOException.class, () -> CodexProcess.checkVersion(missing));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        FakeProcess probe = new FakeProcess() {
+            @Override public void destroy() {
+                super.destroy();
+                Thread.currentThread().interrupt();
+            }
+        };
+        probe.send("codex-cli " + CodexAppServer.REQUIRED_VERSION + "\n");
+        probe.messages.close();
+        try {
+            assertThrows(InterruptedIOException.class, () -> CodexProcess.checkVersion(probe));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertFalse(probe.isAlive());
+        } finally {
+            Thread.interrupted();
         }
     }
 
@@ -660,7 +705,7 @@ class CodexAppServerTest {
         assertFalse(frame.toString().contains("private"));
     }
 
-    private static final class FakeProcess extends Process {
+    private static class FakeProcess extends Process {
         private final PipedInputStream input = new PipedInputStream(16384);
         private final PipedOutputStream messages = new PipedOutputStream(input);
         private final CompletableFuture<Void> requestSent = new CompletableFuture<>();

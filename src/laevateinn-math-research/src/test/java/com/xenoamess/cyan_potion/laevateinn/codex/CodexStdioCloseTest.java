@@ -110,7 +110,7 @@ class CodexStdioCloseTest {
             Thread.currentThread().interrupt();
             try {
                 assertThrows(InterruptedIOException.class,
-                        () -> CodexProcess.checkVersion(process, Duration.ofSeconds(5)));
+                        () -> CodexProcess.checkVersion(process));
                 assertTrue(Thread.currentThread().isInterrupted());
             } finally {
                 Thread.interrupted();

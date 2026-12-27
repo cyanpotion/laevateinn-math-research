@@ -54,7 +54,8 @@ class CodexRuntimeTest {
             session.execute("press", JSON.createObjectNode().put("id", "settings"));
             assertTrue(session.codex.installed());
             click(session, "verify_codex");
-            assertTimeoutPreemptively(Duration.ofSeconds(40), () -> {
+            // Allow for the token-free version check on a freshly installed Windows executable.
+            assertTimeoutPreemptively(Duration.ofMinutes(2), () -> {
                 while (session.state().get("busy").asBoolean()) {
                     Thread.sleep(16);
                     session.tick();
