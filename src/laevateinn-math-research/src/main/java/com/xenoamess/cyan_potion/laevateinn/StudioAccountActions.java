@@ -77,6 +77,7 @@ final class StudioAccountActions {
                         || resume && (!row.selected() || !row.usageLimited())) {
                     throw new IllegalStateException();
                 }
+                if (researchBusy(s)) return;
                 if (!row.selected()) clearReply(s);
                 s.async("正在核对所选账号及模型目录", () -> {
                     if (resume) s.advisor.resumeAfterUsageCheck(owner);
@@ -87,6 +88,7 @@ final class StudioAccountActions {
             }
             case "logout" -> {
                 if (row.identity().isEmpty()) throw new IllegalStateException();
+                if (row.selected() && researchBusy(s)) return;
                 String label = row.selected() ? "当前选中的" : "";
                 s.edit("退出" + label + "第 " + (index + 1) + " 位账号  ·  输入「退出」确认，保留本机别名", "", value -> {
                     if (!stillCurrent(s, index, row)) return;
@@ -94,7 +96,10 @@ final class StudioAccountActions {
                         s.message = "未确认退出，登录状态不变。";
                         return;
                     }
-                    if (row.selected()) clearReply(s);
+                    if (row.selected()) {
+                        if (researchBusy(s)) return;
+                        clearReply(s);
+                    }
                     s.async("正在退出此账号", () -> {
                         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                         boolean revoked = s.advisor.logout(owner);
@@ -140,6 +145,14 @@ final class StudioAccountActions {
     private static boolean busy(ResearchSession s) {
         if (s.progress.isEmpty()) return false;
         s.message = "请等待当前请求结束或先取消，再操作账号。";
+        return true;
+    }
+
+    // Queued grants and background turns can outlive the foreground worker and its progress line.
+    private static boolean researchBusy(ResearchSession s) {
+        if (!s.researchInProgress()) return false;
+        s.message = s.queue.active() ? "请先在「研究队列」暂停递补，等已委托的研究结束或暂停后再操作账号。"
+                : "请先暂停自动研究，等本轮结束后再操作当前账号。";
         return true;
     }
 
