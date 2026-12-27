@@ -40,7 +40,16 @@ final class CodexStdio implements AutoCloseable {
             "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
             "item/mcpToolCall/progress", "thread/tokenUsage/updated");
 
-    private final Map<Integer, LinkedBlockingQueue<Frame>> pending = new HashMap<>();
+    // A terminal event may be consumed before the sender resumes. Publish a matching
+    // successful reply on the reader thread, before it queues any later notifications.
+    static final class Reply {
+        private final LinkedBlockingQueue<Frame> receiver = new LinkedBlockingQueue<>(1);
+        private volatile Frame result;
+
+        Frame result() { return result; }
+    }
+
+    private final Map<Integer, Reply> pending = new HashMap<>();
     private final LinkedBlockingQueue<Frame> events = new LinkedBlockingQueue<>(8192);
     private final BufferedWriter output;
     private final Process process;
@@ -112,8 +121,12 @@ final class CodexStdio implements AutoCloseable {
         JsonNode id = frame.body().path("id");
         if (!id.isIntegralNumber() || !id.canConvertToInt()) return false;
         synchronized (shutdown) {
-            var receiver = pending.remove(id.intValue());
-            return receiver != null && receiver.offer(frame);
+            var reply = pending.remove(id.intValue());
+            if (reply == null) return false;
+            if (!frame.body().has("error") && frame.body().path("result").isObject()) {
+                reply.result = new Frame(frame.sequence(), frame.body().get("result"));
+            }
+            return reply.receiver.offer(frame);
         }
     }
 
@@ -158,29 +171,32 @@ final class CodexStdio implements AutoCloseable {
     }
 
     Frame requestFrame(String method, Map<String, ?> params) throws IOException {
-        var receiver = new LinkedBlockingQueue<Frame>(1);
+        return requestFrame(method, params, new Reply());
+    }
+
+    Frame requestFrame(String method, Map<String, ?> params, Reply receipt) throws IOException {
         long deadline = System.nanoTime() + requestTimeout;
         synchronized (this) {
             int id = ++nextId;
             var request = Map.of("id", id, "method", method, "params", params);
             synchronized (shutdown) {
                 if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
-                pending.put(id, receiver);
+                pending.put(id, receipt);
             }
             send(request);
         }
         // In particular, turn/interrupt must not wait for a prior turn/steer to be acknowledged.
-        Frame frame = receive(receiver, deadline - System.nanoTime(), Stage.REPLY);
+        Frame frame = receive(receipt.receiver, deadline - System.nanoTime(), Stage.REPLY);
         JsonNode reply = frame.body();
         JsonNode error = reply.path("error");
         if (!reply.has("result") && error.path("code").isIntegralNumber() && error.path("message").isTextual()) {
             throw new CodexExchangeException(Stage.REPLY, Reason.REJECTED);
         }
-        if (reply.has("error") || !reply.path("result").isObject()) {
+        if (receipt.result == null) {
             close(Reason.MALFORMED);
             throw new CodexExchangeException(Stage.REPLY, Reason.MALFORMED);
         }
-        return new Frame(frame.sequence(), reply.get("result"));
+        return receipt.result;
     }
 
     Frame event(long nanos) throws IOException {
@@ -214,7 +230,7 @@ final class CodexStdio implements AutoCloseable {
         synchronized (shutdown) {
             if (disconnected != null) return;
             disconnected = reason;
-            pending.values().forEach(receiver -> receiver.offer(EOF));
+            pending.values().forEach(reply -> reply.receiver.offer(EOF));
             pending.clear();
             if (reason == Reason.CLOSED) events.clear();
             events.offer(EOF);

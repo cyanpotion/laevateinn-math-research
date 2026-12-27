@@ -33,6 +33,7 @@ public final class CodexAppServer implements AutoCloseable {
     private Counts tokenBaseline;
     private volatile String turnId;
     private long lastSteer;
+    private CodexStdio.Reply pendingSteer;
     private volatile boolean interruptRequested;
 
     CodexAppServer(CodexStdio rpc, Path work) {
@@ -163,6 +164,7 @@ public final class CodexAppServer implements AutoCloseable {
                 "sandboxPolicy", Map.of("type", "readOnly", "networkAccess", false)));
         try {
             lastSteer = 0;
+            pendingSteer = null;
             turnStarted = reply.sequence();
             turnId = required(reply.body().path("turn"), "id");
             return turnId;
@@ -176,22 +178,34 @@ public final class CodexAppServer implements AutoCloseable {
     public void steer(String text) throws IOException {
         String active;
         var message = input(text);
+        var receipt = new CodexStdio.Reply();
         synchronized (this) {
             active = activeTurn();
-            if (interruptRequested || lastSteer == Long.MAX_VALUE) {
+            if (interruptRequested || pendingSteer != null) {
                 throw new IllegalStateException("This turn can no longer receive input");
             }
-            // Until the acknowledgement is validated, no queued proposal can satisfy this instruction.
-            lastSteer = Long.MAX_VALUE;
+            pendingSteer = receipt;
         }
         var reply = rpc.requestFrame("turn/steer", Map.of("threadId", threadId, "expectedTurnId", active,
-                "input", message));
+                "input", message), receipt);
         synchronized (this) {
-            if (interruptRequested || !active.equals(turnId) || !active.equals(required(reply.body(), "turnId"))) {
+            if (interruptRequested || pendingSteer != receipt || !active.equals(required(reply.body(), "turnId"))) {
                 throw new CodexExchangeException(Stage.REPLY, Reason.MISMATCH);
             }
             lastSteer = reply.sequence();
+            pendingSteer = null;
         }
+    }
+
+    // Called with this turn locked. Resolve by wire order without waiting for the sender.
+    private long steerBefore(String active, long terminal) {
+        if (pendingSteer == null) return lastSteer;
+        var reply = pendingSteer.result();
+        if (reply != null && reply.sequence() < terminal && active.equals(reply.body().path("turnId").textValue())) {
+            return reply.sequence();
+        }
+        pendingSteer = null; // A late reply cannot confirm a steer on a retired turn.
+        return Long.MAX_VALUE;
     }
 
     /** Ask the server to stop the current turn. Await its terminal status separately. */
@@ -436,7 +450,7 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 Counts counts;
                 synchronized (this) {
-                    long after = Math.max(lastSteer, lastRetry);
+                    long after = Math.max(steerBefore(active, frame.sequence()), lastRetry);
                     Counts snapshot = usage.snapshot(after);
                     counts = snapshot == null || tokenBaseline == null ? null : snapshot.minus(tokenBaseline);
                     tokenBaseline = snapshot;
