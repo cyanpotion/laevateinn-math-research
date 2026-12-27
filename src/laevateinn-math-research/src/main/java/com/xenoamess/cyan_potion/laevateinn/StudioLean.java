@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains.Selection;
+import com.xenoamess.cyan_potion.laevateinn.lean.NativeLeanInventory;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
@@ -72,8 +73,9 @@ final class StudioLean {
             case INVALID_OVERRIDE -> "启动参数格式无效。请修正或移除两项后重启，不会回退到档案设置。";
             case UNREADABLE -> "无法安全读取档案设置。请核对「研究设置 → 证明环境」及本机档案权限。";
         });
-        text.append("\n比较隔离  ·  未启动 WSL，未探测发行版、Lean、Lake、leanexport、leanchecker 或 bubblewrap。")
-                .append("重放时使用发行版内与本篇锁一致的工具链。");
+        text.append("\n比较隔离  ·  未启动 WSL，未探测发行版内的 Lean、Lake、leanexport、leanchecker 或 bubblewrap。")
+                .append("重放时使用发行版内与本篇锁一致的工具链。")
+                .append("\n当前 Lake 的内置隔离不支持原生 Windows。第 4 步仍需专用 WSL 2，原生编译盘点不出具核验回执。");
     }
 
     private static void mathlib(StringBuilder text, Selection locked, Optional<String> pin) {
@@ -108,6 +110,7 @@ final class StudioLean {
             text.append("新论文偏好与本篇版本锁不同，本篇沿用锁定版本。");
         }
         if (File.separatorChar == '\\') {
+            text.append("\nWindows 原生编译  ·  ").append(NativeLeanInventory.discover(paper, preference, locked).summary());
             try {
                 mathlib(text, locked, LeanEnvironment.workspaceMathlib(paper, locked));
             } catch (IOException | IllegalArgumentException unavailable) {

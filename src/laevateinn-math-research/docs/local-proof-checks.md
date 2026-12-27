@@ -2,7 +2,7 @@
 
 [第一次打开研究室](getting-started.md) · [数学结论清单](claims-desktop.md) · [自动研究流程](workflow.md) · [本机核验规范](../math_research_public/docs/research/PALOMAR_RELEASE_GUIDE.md)
 
-**本机通过，官方核验未执行。** 这项检查不会向 Palomar 发送材料，也不会建立公开仓库、发布预印本或办理登记。自动研究本身需要按授权与模型通信。下面的证明进程在本机 Linux 隔离环境中运行。
+**Windows 能原生编译和重放 Lean 证明。** 游戏第 4 步还要隔离编译论文、独立比对目标和核验每项回执。当前 Windows 版使用专用 WSL 2 完成这套隔离流程。通过后只标记「本机通过，官方核验未执行」。这项检查不会向 Palomar 发送材料，也不会建立公开仓库、发布预印本或办理登记。自动研究本身需要按授权与模型通信。下面的证明进程在本机 Linux 隔离环境中运行。
 
 运行前请核对三项准备工作。缺少任一项，研究记录会保留缺口。
 
@@ -11,6 +11,24 @@
 3. 备好与本篇版本锁一致的工具链和隔离环境。研究记录中的「形式化准备」只盘点文件。真正的重放由第 4 步调用。第 5、6 步发现同版通过记录失效时也可能重新调用。
 
 **开发版验证范围**　Windows 上已核对 JVM 参数传递、样例文件装入、人工核定和缺少隔离环境时的处理。进程测试使用合成回执。尚未用真实 Linux 工具链完成端到端验收。启动入口见[Windows x64 和 Linux x64 发行目录说明](getting-started.md#已有打包好的游戏目录)。
+
+## 哪些工作可以在 Windows 原生完成
+
+[Lean 支持原生 Windows x64](https://lean-lang.org/doc/reference/latest/platforms/)。可以在 Windows 下编辑和编译 Lean 文件，用 `leanexport.exe` 导出声明，再用 `leanchecker.exe` 重放。并非每个环境都需要 WSL。
+
+游戏还要处理智能体生成的证明。证明的编译过程可能执行代码，因此不能直接在玩家账号下运行未经核对的项目。当前第 4 步用隔离环境从冻结的论文源码重新编译，再核对目标、允许的公理、内核和每条数学结论的对应关系。以 [Lake 4.37.1 的环境检查](https://github.com/leanprover/lean4/blob/v4.37.1/src/lake/Lake/CLI/Check.lean#L833-L858)为例，默认的 `lake check` 和 `lake comparator` 需要 Linux 命名空间。仅给出导出文件也不能证明这些文件来自当前稿件。这里的版本号是本次测试样本，每篇论文仍可单独选用工具链。
+
+在研究桌的「研究记录 → 形式化准备」可以查看原生工具盘点。固定本篇版本后，Windows 会分别检查同一目录的 `lean.exe`、`lake.exe`、`leanexport.exe`、`leanchecker.exe` 和 `lib`，优先核对本篇对应的显式安装，再看 Elan 工具链目录和 PATH。版本标记只供对照，盘点过程中不会执行工具或论文代码。
+
+### 开发者复测固定样例
+
+从仓库根目录运行以下命令。将路径改为自己信任的 Windows Lean 工具链根目录，另需可从 PATH 找到的 `git.exe`、`which.exe` 和 `env.exe`。诊断仅使用脚本中的固定源码，在空白临时目录执行，不接收论文或其他导出文件。
+
+```powershell
+py -3.13 -I -B -X utf8 src/laevateinn-math-research/tools/probe_native_lean.py --toolchain 'F:\Lean\lean-4.37.1-windows'
+```
+
+2026 年 12 月 27 日在 Windows 11 使用[官方 4.37.1 Windows 包](https://github.com/leanprover/lean4/releases/tag/v4.37.1)中的真实程序与 Init 库跑过。算术命题 `2 + 2 = 4` 编译、导出和独立重放都成功。默认隔离尝试退出码为 2，提示需要 Linux 命名空间。仅对固定样例直接比对导出文件时，正确解得到 `accepted`。把声明换成同样为真的 `3 + 1 = 4` 后，比对器报告声明不一致。报告中的 `sandboxed=false` 表明本次比对未隔离，不能用于验收任何一篇论文。不要让这条诊断路径运行外部稿件。
 
 ## 选择版本和运行环境
 

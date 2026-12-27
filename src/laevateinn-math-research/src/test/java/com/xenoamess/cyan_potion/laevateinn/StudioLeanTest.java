@@ -100,6 +100,34 @@ final class StudioLeanTest {
         }
     }
 
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void nativeWindowsFilesNeverStandInForTheIsolatedLinuxReplay() throws IOException {
+        Path tools = home.resolve("PRIVATE-tools");
+        var choice = LeanToolchains.local("4.88.1", tools);
+        String unlocked = inspect(choice);
+        assertTrue(unlocked.contains("当前 Lake 的内置隔离不支持原生 Windows"));
+        assertFalse(unlocked.contains("版本标记与本篇锁一致"));
+        write("lean/lean-toolchain", "4.88.1");
+        var missing = inspect(choice);
+        assertTrue(missing.contains("Windows 原生编译"));
+        assertTrue(missing.contains("lean.exe") && missing.contains("leanchecker.exe"));
+        assertFalse(Files.exists(tools));
+        Files.createDirectories(tools.resolve("lib"));
+        Files.createDirectories(tools.resolve("bin"));
+        for (var name : new String[]{"lean", "lake", "leanexport", "leanchecker"}) {
+            Files.writeString(tools.resolve("bin/" + name + ".exe"), "inert file");
+        }
+        Files.writeString(tools.resolve("lean-toolchain"), "4.88.1");
+        var complete = inspect(choice);
+        assertTrue(complete.contains("版本标记与本篇锁一致"));
+        assertTrue(complete.contains("实际版本和编译能力未核实"));
+        assertTrue(complete.contains("第 4 步仍需专用 WSL 2"));
+        assertTrue(complete.contains("未启动 WSL") && complete.contains("不出具核验回执"));
+        Files.writeString(tools.resolve("lean-toolchain"), "4.88.1-rc1");
+        assertTrue(inspect(choice).contains("版本标记与本篇锁冲突"));
+        assertEquals("4.88.1", Files.readString(paper.resolve("lean/lean-toolchain")));
+    }
+
     @Test void noGlobalChoiceWritesOrSubstitutesForAMissingLock() throws IOException {
         String stable = inspect(LeanToolchains.latest());
         assertTrue(stable.contains("stable 跟随最新正式版"));
