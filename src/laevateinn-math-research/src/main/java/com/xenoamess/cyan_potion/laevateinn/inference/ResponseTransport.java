@@ -11,16 +11,20 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
 
 import java.io.BufferedReader;
+import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.BitSet;
@@ -237,6 +241,7 @@ final class ResponseTransport implements AutoCloseable {
         else if ("GET".equals(request.method())) {
             timer = closeAtDeadline(response.body(), start + request.timeout().orElseThrow().toNanos());
         }
+        boolean readingStream = false;
         try (InputStream body = watched != null ? watched : response.body()) {
             if (stream != null) stream.signal(Phase.CONNECTED);
             if (windows != null && (receipt.status == 200 || receipt.status == 429)) {
@@ -256,7 +261,9 @@ final class ResponseTransport implements AutoCloseable {
                 String shape = error.has("detail") ? "detail" : error.has("error") ? "error" : "other";
                 throw receipt.serviceFailure(error, shape);
             }
+            readingStream = stream != null;
             JsonNode result = decoder.read(body, receipt);
+            readingStream = false;
             checkActive();
             if (watched != null && watched.stalled) throw receipt.failure(Kind.INTERRUPTED, "stream_stalled");
             return result;
@@ -270,10 +277,28 @@ final class ResponseTransport implements AutoCloseable {
             if (Thread.interrupted()) {
                 throw new InterruptedException();
             }
+            if (readingStream && !closed) {
+                throw new Failure(Kind.INTERRUPTED, "body_interrupted", "", receipt.status,
+                        receipt.requestId, readShape(ex), receipt.retryAfter);
+            }
             throw receipt.failure(Kind.INTERRUPTED, "body_interrupted");
         } finally {
             if (timer != null) timer.interrupt();
         }
+    }
+
+    // HttpClient may wrap a failed read several times. Never retain the exceptions or inspect
+    // their messages, which can contain request data. Bound the walk even for cyclic causes.
+    static String readShape(IOException error) {
+        Throwable cause = error;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
+                return "stream_read_timeout";
+            }
+            if (cause instanceof EOFException) return "stream_read_eof";
+            if (cause instanceof SocketException) return "stream_read_socket";
+        }
+        return "stream_read_io";
     }
 
     // Optional status fields vary by output type. Explicit failure markers always take precedence.
