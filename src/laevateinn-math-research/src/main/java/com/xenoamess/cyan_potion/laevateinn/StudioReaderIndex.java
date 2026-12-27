@@ -62,8 +62,7 @@ final class StudioReaderIndex {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消本篇查找。");
     }
 
-    // A PDF line wrap can separate two words or split one. Preserve real spaces and mathematical symbols.
-    private static String normalize(String value, boolean joinLines) {
+    private static String normalize(String value, boolean keepWraps) {
         String input = Normalizer.normalize(value, Normalizer.Form.NFC);
         var text = new StringBuilder(input.length());
         boolean space = false, wrapped = false;
@@ -75,11 +74,27 @@ final class StudioReaderIndex {
                 wrapped |= cp == '\r' || cp == '\n' || cp == '\f' || cp == '\u2028' || cp == '\u2029';
                 continue;
             }
-            if (space && !text.isEmpty() && !(joinLines && wrapped)) text.append(' ');
+            if (space && !text.isEmpty()) text.append(keepWraps && wrapped ? '\n' : ' ');
             space = wrapped = false;
             text.appendCodePoint(cp);
         }
         return text.toString();
+    }
+
+    // Each wrap may independently split a word or stand for a space. Real spaces are never optional.
+    private static Pattern phrasePattern(String phrase) {
+        var pattern = new StringBuilder();
+        for (int i = 0; i < phrase.length();) {
+            int cp = phrase.codePointAt(i);
+            if (cp == ' ') {
+                pattern.append("[ \\n]");
+            } else {
+                if (i > 0 && phrase.charAt(i - 1) != ' ') pattern.append("\\n?+");
+                pattern.append(Pattern.quote(Character.toString(cp)));
+            }
+            i += Character.charCount(cp);
+        }
+        return Pattern.compile(pattern.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
     // PDFBox's glyph callback cannot throw a checked exception. Stop without using the unfinished page.
@@ -95,7 +110,7 @@ final class StudioReaderIndex {
         private boolean partial, sawText;
 
         Pages(String phrase) {
-            term = Pattern.compile(phrase, Pattern.LITERAL | Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+            term = phrasePattern(phrase);
             setShouldSeparateByBeads(false);
         }
 
@@ -134,10 +149,10 @@ final class StudioReaderIndex {
             String source = text.toString();
             text.getBuffer().setLength(0);
             pageSize = 0;
-            String words = normalize(source, false);
+            String words = normalize(source, true);
             if (words.isEmpty()) return;
             searchable++;
-            if (term.matcher(words).find() || term.matcher(normalize(source, true)).find()) {
+            if (term.matcher(words).find()) {
                 hits.add(getCurrentPageNo() - 1);
             }
         }
