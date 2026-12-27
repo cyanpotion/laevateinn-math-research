@@ -89,7 +89,7 @@ final class StudioProposal {
         if (start >= 0 && end >= start + 3 && !insideExample(lines.subList(0, start))) {
             var draft = parse(String.join("\n", lines.subList(start + 1, end)));
             if (draft != null && !draft.title().startsWith(">") && draft.body().lines()
-                    .anyMatch(line -> !line.isBlank() && !line.stripLeading().startsWith(">"))) {
+                    .map(StudioProposal::strip).anyMatch(line -> !line.isEmpty() && !line.startsWith(">"))) {
                 return draft.title() + "\n" + draft.body();
             }
         }
@@ -101,13 +101,14 @@ final class StudioProposal {
         String open = null;
         var wrappers = new ArrayDeque<String>();
         String previous = "";
-        for (String line : before) {
-            if (!line.isBlank()) previous = line.strip();
+        for (String raw : before) {
+            String line = strip(raw);
+            if (!line.isEmpty()) previous = line;
             var fence = FENCE.matcher(line);
             if (fence.lookingAt()) {
                 String mark = fence.group(1);
                 if (open == null) open = mark;
-                else if (mark.startsWith(open) && line.substring(fence.end()).isBlank()) open = null;
+                else if (mark.startsWith(open) && fence.end() == line.length()) open = null;
                 continue;
             }
             if (open != null) continue;
@@ -121,7 +122,7 @@ final class StudioProposal {
             }
         }
         return open != null || !wrappers.isEmpty() || OLD_DRAFT.matcher(previous).matches()
-                || !before.isEmpty() && before.getLast().stripLeading().startsWith(">");
+                || !before.isEmpty() && strip(before.getLast()).startsWith(">");
     }
 
     /** Archive only the text approved by the player. Saving never dispatches or settles research. */
@@ -130,7 +131,7 @@ final class StudioProposal {
             throw new IOException("提案与当前论文集合或研究任务不符，请重新核对。");
         }
         var draft = parse(form);
-        String report = normalize(reply).strip();
+        String report = strip(normalize(reply));
         if (draft == null || draft.equals(parse(report)) || draft.body().equals(report)) {
             throw new IOException("请填写英文标题和正文，勿将整份研究报告或提示文字存为稿件。");
         }
@@ -158,14 +159,26 @@ final class StudioProposal {
         String text = normalize(form);
         int split = text.indexOf('\n');
         if (split < 1) return null;
-        String title = text.substring(0, split).strip();
-        String body = text.substring(split + 1).strip();
+        String title = strip(text.substring(0, split));
+        String body = strip(text.substring(split + 1));
         // The model may echo the sample lines from ResearchPrompt instead of replacing them.
         if (SAMPLE.matcher(title).find() || SAMPLE.matcher(body).find()
                 || FENCE.matcher(text).find() || body.endsWith("```") || REPORT.matcher(text).find()) return null;
         // Reject blank and non-Latin prose without excluding equations or original-language citations.
         if (!LATIN.matcher(title).find() || !LATIN.matcher(body).find()) return null;
         return new Notebook.Draft(title, body);
+    }
+
+    // Copied reports and quotations may include non-breaking spaces. Keep spacing inside the manuscript.
+    private static String strip(String text) {
+        int start = 0, end = text.length();
+        while (start < end && space(text.charAt(start))) start++;
+        while (end > start && space(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static boolean space(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
     }
 
     private static String normalize(String text) {
