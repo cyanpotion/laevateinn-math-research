@@ -221,7 +221,14 @@ public final class JournalPlanner {
 
     /** The candidate, local occupancy excluding this paper, risks and hard conflicts. */
     public record Assessment(Candidate candidate, List<Slot> occupied, List<String> conflicts,
-                             List<String> risks, Optional<Forecast> estimate, Optional<LocalDate> eligibleFrom) {
+                             List<String> risks, Optional<Forecast> estimate, Optional<LocalDate> eligibleFrom,
+                             boolean occupancyUncertain) {
+        /** Earlier assessments only tracked identified registrations. */
+        public Assessment(Candidate candidate, List<Slot> occupied, List<String> conflicts,
+                          List<String> risks, Optional<Forecast> estimate, Optional<LocalDate> eligibleFrom) {
+            this(candidate, occupied, conflicts, risks, estimate, eligibleFrom, false);
+        }
+
         /** A feasible plan is not an invitation to submit. */
         public boolean feasible() {
             return conflicts.isEmpty();
@@ -299,6 +306,12 @@ public final class JournalPlanner {
                 state.choices().remove(id);
             }
             if (t.occupiesSlot()) {
+                // Some older registrations contain only punctuation. Keep the manual status,
+                // but neither invent a journal identity nor fall back to an obsolete plan.
+                if (SubmissionLedger.journalKey(entry.journal()).isEmpty()) {
+                    live.remove(id);
+                    return;
+                }
                 var source = new Journal(entry.journal(), Set.of(), Set.of());
                 Target target = old != null && old.target().journal().matches(source)
                         ? old.target() : new Target(source, entry.articleType());
@@ -320,11 +333,16 @@ public final class JournalPlanner {
             var timelines = submissions.timelines();
             var attempts = SubmissionLedger.asOf(timelines, now.toInstant());
             var live = occupied(state, history, attempts);
+            var manual = history.get(id);
+            if (manual != null && manual.occupiesSlot() && !live.containsKey(id))
+                throw new IOException("本篇在投或计划记录的刊名无法识别，请先核对投稿档案。");
+            long unidentified = history.values().stream().filter(Timeline::occupiesSlot)
+                    .filter(t -> !live.containsKey(t.registration().paperId())).count();
             if (automatic) state.choices().remove(id);
             if (choice != null) state.choices().put(id, choice);
             Target desired = state.choices().get(id);
             var reviews = req.options().stream().map(candidate ->
-                    assess(req, candidate, now, limit, live, history.get(id), attempts, historical)).toList();
+                    assess(req, candidate, now, limit, live, unidentified, manual, attempts, historical)).toList();
             boolean preferFree = req.budget().preference() == Preference.PREFER_FREE;
             // Preserve the expert's input ordering among equally available, equally priced classes.
             var priority = Comparator.comparing((Assessment a) -> preferFree && !a.candidate().price().free())
@@ -353,7 +371,7 @@ public final class JournalPlanner {
     }
 
     private static Assessment assess(Request request, Candidate candidate, ZonedDateTime now, int limit,
-                                     Map<String, Slot> slots, Timeline timeline, List<Attempt> attempts,
+                                     Map<String, Slot> slots, long unidentified, Timeline timeline, List<Attempt> attempts,
                                      Map<String, Set<String>> historical) {
         LocalDate today = now.toLocalDate();
         var gaps = new ArrayList<String>();
@@ -387,6 +405,9 @@ public final class JournalPlanner {
                 gaps.add("无法满足强制要求 · " + use.label);
             } else if (policy.rule() == Rule.UNKNOWN) {
                 risks.add("政策未查明 · " + use.label);
+            } else if (policy.rule() == Rule.REQUIRED && (use == Use.RESEARCH || use == Use.WRITING)
+                    && !request.actualAssistance().contains(use)) {
+                risks.add("期刊要求但本稿未登记使用 · " + use.label);
             } else if (policy.rule() == Rule.REQUIRED) {
                 risks.add("需满足期刊要求 · " + use.label);
             }
@@ -398,11 +419,18 @@ public final class JournalPlanner {
         if (occupied.size() >= limit) gaps.add("项目同刊名额已满");
         if (policy.waiting() == null) risks.add("期刊同时等待上限未查明");
         else if (policy.waitingSource().current(today) && occupied.size() >= policy.waiting()) gaps.add("期刊等待名额已满");
+        if (unidentified > 0) {
+            int ceiling = policy.waiting() == null || !policy.waitingSource().current(today)
+                    ? limit : Math.min(limit, policy.waiting());
+            if (occupied.size() + unidentified >= ceiling)
+                gaps.add("在投或计划记录中有无法识别的刊名，无法确认剩余名额，请核对投稿档案");
+            else risks.add("部分在投或计划记录的刊名无法识别，请复核同刊占用情况");
+        }
         LocalDate next = null;
         if (policy.cooldownDays() == null || policy.applies() == Applicability.UNKNOWN) {
             risks.add("期刊冷却期或适用情形未查明");
-        } else if (policy.cooldownSource().current(today)
-                && policy.applies() == Applicability.APPLIES && policy.cooldownDays() > 0) {
+        }
+        if (policy.cooldownSource().current(today) && policy.applies() == Applicability.APPLIES) {
             var event = limitingTrigger(policy, keys, attempts, now, gaps, risks);
             if (event != null) {
                 if (policy.event() == null)
@@ -435,7 +463,7 @@ public final class JournalPlanner {
                 && prediction.basis().current(today);
         if (!supported) risks.add("本稿录用概率无法估计");
         return new Assessment(candidate, occupied, List.copyOf(gaps), List.copyOf(risks),
-                supported ? Optional.of(prediction) : Optional.empty(), Optional.ofNullable(next));
+                supported ? Optional.of(prediction) : Optional.empty(), Optional.ofNullable(next), unidentified > 0);
     }
 
     // One route can link an abbreviation to a second route known only by its ISSN.
@@ -473,12 +501,21 @@ public final class JournalPlanner {
             default -> null;
         };
         var declared = policy.event() == null ? null : new Trigger(policy.event(), now.getZone());
+        boolean calculate = policy.cooldownDays() != null && policy.cooldownDays() > 0;
+        // Even without a known positive wait, check a future manual date against the source zone.
+        if (!calculate && (declared == null || !declared.date().isAfter(now.toLocalDate()))) return null;
         Trigger latest = null;
         boolean undated = false;
+        boolean unidentified = false;
         for (var attempt : attempts) {
             if (type == null) break;
             var timeline = attempt.current();
-            if (!keys.contains("name/" + normalize(timeline.registration().journal()))) continue;
+            String journal = SubmissionLedger.journalKey(timeline.registration().journal());
+            if (journal.isEmpty()) {
+                unidentified |= timeline.confirmed(type);
+                continue;
+            }
+            if (!keys.contains("name/" + journal)) continue;
             // Keep the warning for an explicit future trigger on this attempt. Undated follow-up
             // events and later transfers are not yet evidence of another cooldown.
             for (var event : attempt.deferred()) {
@@ -497,9 +534,15 @@ public final class JournalPlanner {
                 // A manual date has no zone of its own if a matching record supplies one.
                 if (trigger.date().equals(policy.event())) declared = null;
                 // Across time zones the last decision may not have the last midnight.
-                if (latest == null || trigger.expires(policy).isAfter(latest.expires(policy))) latest = trigger;
+                if (calculate && (latest == null || trigger.expires(policy).isAfter(latest.expires(policy)))) latest = trigger;
             }
         }
+        if (declared != null && declared.date().isAfter(now.toLocalDate())) {
+            gaps.add("冷却期起算日期在将来，请复核");
+            return null;
+        }
+        if (!calculate) return null;
+        if (unidentified) risks.add("有已核实的" + policy.trigger() + "因刊名无法识别而未计入，请核对冷却期起算日期");
         if (undated) {
             if (policy.event() == null) {
                 gaps.add("同刊已核实的" + policy.trigger() + "有缺失，请补录冷却期起算日期");
@@ -507,13 +550,7 @@ public final class JournalPlanner {
             }
             risks.add("同刊档案有未登记日期的记录，请核对起算日期是否已涵盖该记录");
         }
-        if (declared != null) {
-            if (declared.date().isAfter(now.toLocalDate())) {
-                gaps.add("冷却期起算日期在将来，请复核");
-                return null;
-            }
-            if (latest == null || declared.expires(policy).isAfter(latest.expires(policy))) return declared;
-        }
+        if (declared != null && (latest == null || declared.expires(policy).isAfter(latest.expires(policy)))) return declared;
         if (latest == null) gaps.add("缺少冷却期起算日期");
         return latest;
     }

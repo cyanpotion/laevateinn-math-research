@@ -108,8 +108,9 @@ final class VenueReport {
         if (!manual) {
             if (request.budget().preference() == Preference.PREFER_FREE)
                 out.append(paid ? "没有可行的免费路线。" : "优先选择免费路线。");
-            out.append(selected.occupied().isEmpty() ? "同刊暂无其他在投或计划。" : "同刊已有其他稿件。")
-                    .append("同等条件按表内适配顺序选择。");
+            if (selected.occupancyUncertain()) out.append("已考虑刊名不明的在投或计划可能占用的名额。");
+            else out.append(selected.occupied().isEmpty() ? "同刊暂无其他在投或计划。" : "同刊已有其他稿件。");
+            out.append("同等条件按表内适配顺序选择。");
         }
         if (paid) out.append("新增必付费用最高 ").append(price.maximum()).append(' ')
                 .append(label(price.currency())).append("，请核对费用和适配理由。");
@@ -194,11 +195,14 @@ final class VenueReport {
         }
         long submitted = assessment.occupied().stream().filter(Slot::submitted).count();
         var limits = candidate.limits();
-        out.append("\n同刊其他稿件  在投 ").append(submitted).append(" 篇，计划 ")
+        out.append(assessment.occupancyUncertain() ? "\n已识别的同刊其他稿件" : "\n同刊其他稿件")
+                .append("  在投 ").append(submitted).append(" 篇，计划 ")
                 .append(assessment.occupied().size() - submitted).append(" 篇。期刊等待上限")
                 .append(limits.waiting() == null ? "未查明" : " " + limits.waiting() + " 篇");
         if (!current(limits.waitingSource(), today)) {
             out.append("（名额依据待复核，暂不计算余量）");
+        } else if (assessment.occupancyUncertain()) {
+            out.append("（部分记录的刊名无法识别，暂不显示确切余量）");
         } else if (limits.waiting() != null) {
             int cap = Math.min(projectLimit, limits.waiting());
             int remaining = Math.max(0, cap - assessment.occupied().size());
