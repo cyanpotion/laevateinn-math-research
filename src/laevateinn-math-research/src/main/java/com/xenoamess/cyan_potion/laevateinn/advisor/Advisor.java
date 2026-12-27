@@ -142,11 +142,14 @@ public final class Advisor implements AutoCloseable {
 
     /** Capture this ID when the player approves a request. */
     public Optional<UUID> selectedAccount() {
-        return Optional.ofNullable(selectedId);
+        return selectedProfile().map(Profile::id);
     }
 
     private Optional<Profile> selectedProfile() {
-        return profiles().stream().filter(Profile::selected).findFirst();
+        // Codex can refresh directly through the roster and lose the grant outside Advisor.run().
+        UUID owner = selectedId;
+        if (owner == null) return Optional.empty();
+        return profiles().stream().filter(p -> p.selected() && owner.equals(p.id())).findFirst();
     }
 
     /** No remaining percentage is inferred from a plan or rate-limit error. */
@@ -206,21 +209,20 @@ public final class Advisor implements AutoCloseable {
 
     /** Whether an identity has been verified for the current session. */
     public boolean signedIn() {
-        return !closed && service.apply(selectedId).account().isPresent();
+        if (accounts == null) return !closed && service.apply(null).account().isPresent();
+        return selectedProfile().flatMap(Profile::identity).isPresent();
     }
 
     /** Whether this session has separately authorized plan usage. */
     public boolean planEnabled() {
         if (closed) return false;
         if (accounts == null) return service.apply(null).account().map(ChatGptAuth.Account::planEnabled).orElse(false);
-        // A token refresh on another worker can clear the roster selection independently.
-        return selectedProfile().filter(p -> p.id().equals(selectedId)).flatMap(Profile::identity)
-                .map(ChatGptAuth.Account::planEnabled).orElse(false);
+        return selectedProfile().flatMap(Profile::identity).map(ChatGptAuth.Account::planEnabled).orElse(false);
     }
 
     /** Selected slug, or the preference label before a compatible default is available. */
     public synchronized String model() {
-        Choice selected = pins.getOrDefault(selectedId, LATEST);
+        Choice selected = pins.getOrDefault(selectedAccount().orElse(null), LATEST);
         if (!selected.slug().isEmpty()) {
             return selected.slug();
         }
@@ -230,14 +232,14 @@ public final class Advisor implements AutoCloseable {
 
     /** Preferred reasoning effort for the next turn. */
     public synchronized String effort() {
-        return pins.getOrDefault(selectedId, LATEST).effort();
+        return pins.getOrDefault(selectedAccount().orElse(null), LATEST).effort();
     }
 
     /** Single-registration login, also usable when a roster has only one account. */
     public void login() throws IOException, InterruptedException {
         if (accounts != null) {
             List<Profile> profiles = profiles();
-            UUID id = selectedId;
+            UUID id = selectedAccount().orElse(null);
             if (id == null) {
                 if (profiles.size() > 1) {
                     throw new Notice("请选择要登录的账号。");
@@ -330,11 +332,15 @@ public final class Advisor implements AutoCloseable {
     }
 
     private void clearSelection() {
+        forgetSelection();
+        List.copyOf(agents).forEach(ResearchAgent::close);
+    }
+
+    private void forgetSelection() {
         catalog = Catalog.EMPTY;
         rejected.clear();
         if (accounts == null) pins.clear();
         selectedId = null;
-        List.copyOf(agents).forEach(ResearchAgent::close);
     }
 
     /** Signs out only this registration. Other registrations and their tasks stay untouched. */
@@ -880,6 +886,9 @@ public final class Advisor implements AutoCloseable {
         } finally {
             synchronized (this) {
                 if (active.remove(Thread.currentThread()) == fetching) fetching = null;
+                // A temporary connection failure leaves the roster selection intact. Only drop
+                // this owner's cache after the roster itself has withdrawn the selection.
+                if (owner != null && owner.equals(selectedId) && selectedProfile().isEmpty()) forgetSelection();
                 if (switching == Thread.currentThread()) {
                     switching = null;
                 }

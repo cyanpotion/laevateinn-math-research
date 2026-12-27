@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.advisor;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts.Refresh;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -72,6 +74,70 @@ class AdvisorAccountsTest {
             assertTrue(reopened.listModels().isEmpty());
             assertEquals("xhigh", reopened.effort());
             assertThrows(Advisor.Notice.class, () -> reopened.chat(owner, "old approval", IGNORE));
+        }
+    }
+
+    @Test void expiredFirstRefreshDropsTheSelectionAndRequiresExplicitReauthorization() throws Exception {
+        UUID a;
+        UUID b;
+        try (var first = open()) {
+            a = first.addAccount("A");
+            b = first.addAccount("B");
+            first.login(a);
+            first.login(b);
+        }
+        var refresh = new HashMap<UUID, Refresh>();
+        refresh.put(a, Refresh.EXPIRED);
+        accounts = SyntheticAccounts.restore(home, id -> refresh.getOrDefault(id, Refresh.OK));
+        try (var advisor = new Advisor(home, accounts, Offline::new, true)) {
+            assertTrue(advisor.remembered(a));
+            var notice = assertThrows(Advisor.Notice.class, () -> advisor.selectAccount(a));
+            assertFalse(notice.getMessage().contains("SENSITIVE"));
+            assertFalse(advisor.remembered(a));
+            assertFalse(advisor.signedIn());
+            assertFalse(advisor.planEnabled());
+            assertTrue(advisor.selectedAccount().isEmpty());
+            assertTrue(advisor.listModels().isEmpty());
+            assertTrue(advisor.remembered(b));
+            assertThrows(Advisor.Notice.class, advisor::login, "Multiple accounts require a new choice");
+            advisor.selectAccount(b);
+            assertEquals(b, advisor.selectedAccount().orElseThrow());
+            refresh.remove(a);
+            advisor.login(a);
+            assertEquals(b, advisor.selectedAccount().orElseThrow());
+            advisor.selectAccount(a);
+            assertEquals(a.toString(), advisor.listModels().getFirst().slug());
+        }
+    }
+
+    @Test void offlineFirstRefreshCanRetryButAnIndependentExpiredRefreshHidesTheOldPin() throws Exception {
+        UUID owner;
+        try (var first = open()) {
+            owner = first.addAccount("A");
+            first.login(owner);
+        }
+        var refresh = new java.util.concurrent.atomic.AtomicReference<>(Refresh.OFFLINE);
+        accounts = SyntheticAccounts.restore(home, id -> refresh.get());
+        try (var advisor = new Advisor(home, accounts, Offline::new, true)) {
+            var notice = assertThrows(Advisor.Notice.class, () -> advisor.selectAccount(owner));
+            assertTrue(notice.getMessage().contains("网络"));
+            assertFalse(notice.getMessage().contains("SENSITIVE"));
+            assertTrue(advisor.remembered(owner));
+            assertTrue(advisor.planEnabled());
+            assertEquals(owner, advisor.selectedAccount().orElseThrow());
+            assertTrue(advisor.listModels().isEmpty());
+            refresh.set(Refresh.OK);
+            assertEquals(owner.toString(), advisor.refreshModels().getFirst().slug());
+            advisor.select(owner.toString(), "high");
+            // Codex also retrieves a token directly from the roster, outside Advisor.run().
+            refresh.set(Refresh.EXPIRED);
+            assertThrows(IOException.class, () -> accounts.accessToken(owner));
+            assertEquals("最新 Astra", advisor.model());
+            assertEquals("xhigh", advisor.effort());
+            assertTrue(advisor.selectedAccount().isEmpty());
+            assertTrue(advisor.listModels().isEmpty());
+            assertThrows(Advisor.Notice.class, () -> advisor.chat(owner, "stale", IGNORE));
+            assertEquals(0, requests);
         }
     }
 
