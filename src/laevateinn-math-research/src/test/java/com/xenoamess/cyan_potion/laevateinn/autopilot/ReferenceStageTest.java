@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Answer;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -14,6 +15,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -723,6 +725,43 @@ class ReferenceStageTest {
         var complete = stage.apply(last, answer(partial, "resolved", 36, false), answer(fixed, "last-blind", 34, true));
         assertTrue(complete.gaps().isEmpty(), complete.gaps().toString());
         assertEquals(7, finish(last, complete).step());
+    }
+
+    @Test void onlyTheCoordinatorGetsTheArticleSyntaxForAnOrdinaryReferenceRevision() throws Exception {
+        var ready = ready(false);
+        var c = pending(ready.notebook(), ready.profile(), ready.run());
+        String prompt = StageReply.instruction(stage.format(c, false));
+        String syntax = ArticleSource.formulaSyntax();
+        assertTrue(prompt.contains("mode=\"revise\""));
+        assertTrue(prompt.contains(syntax));
+        assertEquals(prompt.indexOf(syntax), prompt.lastIndexOf(syntax));
+        String example = JSON.writeValueAsString("$\\frac{1}{n}$");
+        assertTrue(prompt.contains(example));
+        String blind = StageReply.instruction(stage.format(c, true));
+        assertTrue(blind.contains("只读全量盲核"));
+        assertFalse(blind.contains("mode=\"revise\""));
+        assertFalse(blind.contains(syntax));
+        assertFalse(blind.contains(example));
+
+        String body = BODY.replace(QUOTE, "Assign each vertex weight " + JSON.readTree(example).textValue() + ". " + QUOTE);
+        ReferenceStageInventory.checkStructure(body);
+        String source = ArticleSource.write("Trees", body);
+        assertTrue(TexPreflight.inspect(source).issues().isEmpty());
+        assertEquals(body, ArticleSource.read(source).orElseThrow().body());
+    }
+
+    @Test void unsupportedRevisionMathCannotReplaceTheManuscriptOrCreateAuditEvidence() throws Exception {
+        var ready = ready(false);
+        var c = pending(ready.notebook(), ready.profile(), ready.run());
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", BODY.replace(QUOTE, "Set the weight to $\\boxed{x}$. " + QUOTE))
+                .put("reason", "根据引文第一段，说明顶点权重的定义。");
+        edit.putArray("issues").add("C1");
+        var failure = assertThrows(IOException.class, () -> stage.apply(c, answer(edit, "revision", 10, false), null));
+        assertTrue(failure.getMessage().contains("未支持的命令"), failure.getMessage());
+        assertEquals(c.revision(), c.currentRevision());
+        assertEquals(BODY, c.notebook().draft(c.id()).orElseThrow().body());
+        assertTrue(c.notebook().store().readEvidence(c.id(), ReferenceStageArchive.path(c.run().pending().id())).isEmpty());
     }
 
     @Test void changesAreCompiledButDoNotReuseEarlierChecks() throws Exception {

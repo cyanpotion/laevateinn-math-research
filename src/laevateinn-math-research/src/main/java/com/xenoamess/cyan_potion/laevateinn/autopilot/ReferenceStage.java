@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageArchive.Previous;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.UnavailableBuild;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit;
@@ -61,10 +62,13 @@ public final class ReferenceStage implements Stage {
                 如 I2-C1-MATHEMATICS。三类错误分歧也按本版问题号分别复查，如 I2-C1-SUBSTANTIVE_ERROR。
                 同一处有多个问题时逐项交表，改号或合并也不能漏查。无分歧或待核也需显式空数组。
                 需修订用 mode="revise"，提供 issues（本轮修订涉及的原 R/C 编号数组）、reason（原因、来源位置和影响）、
-                title、body（修订后的完整英文稿，含 # References）。引用标记放在主张同行同句的句末标点之前。
+                title（单行英文标题）、body（修订后的完整英文稿，含 # References）。引用标记放在主张同行同句的句末标点之前。
                 禁止删除必要引文或缩减主张来凑通过。
                 改稿后须重新编译、全量初核和独立盲核。只交实际完成的本轮结果，不能自行认定全步通过。
-                """;
+                修订稿用普通段落和 # 至 ### 节标题，不用文档命令、环境、宏或代码。
+                区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
+                JSON 字符串中每个反斜杠写两次，例如 "$\\\\frac{1}{n}$"。提交前逐个核对命令，未列出的改用基本符号或英文说明。
+                """ + ArticleSource.formulaSyntax();
     }
 
     // A changed edition invalidates the scored pair. Do not silently reinstate a skipped review.
