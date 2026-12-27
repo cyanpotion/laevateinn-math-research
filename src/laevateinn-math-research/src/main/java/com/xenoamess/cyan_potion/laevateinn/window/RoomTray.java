@@ -29,6 +29,7 @@ final class RoomTray implements AutoCloseable {
     private final Runnable revealEditor;
     private final Runnable requestExit;
     private boolean attempted;
+    private boolean restoring;
     private volatile boolean closed;
     private volatile boolean available;
 
@@ -44,6 +45,7 @@ final class RoomTray implements AutoCloseable {
             uninstall();
             gameQueue.accept(() -> {
                 // Restore the taskbar entry without taking focus from another application.
+                restoring = false;
                 if (!closed && !window.isShowing()) window.showWindow();
             });
         }
@@ -65,8 +67,16 @@ final class RoomTray implements AutoCloseable {
         return true;
     }
 
+    boolean pollMinimize() {
+        if (closed || editing.getAsBoolean() || !window.isShowing()) return false;
+        // The window manager may acknowledge a restore after the tray callback's game frame.
+        if (!restoring) return window.isIconified();
+        finishRestore();
+        return false;
+    }
+
     void update() {
-        if (closed || editing.getAsBoolean() || !window.isShowing() || !window.isIconified()) return;
+        if (!pollMinimize()) return;
         if (!attempted) {
             attempted = true;
             EventQueue.invokeLater(this::install);
@@ -120,9 +130,18 @@ final class RoomTray implements AutoCloseable {
 
     private void restore() {
         if (closed || !available || returnToEditor()) return;
+        showRoom(() -> glfwRestoreWindow(window.getWindow()));
+    }
+
+    void showRoom(Runnable unminimize) {
         if (!window.isShowing()) window.showWindow();
-        if (window.isIconified()) glfwRestoreWindow(window.getWindow());
-        window.focusWindow();
+        if (window.isIconified()) unminimize.run();
+        finishRestore();
+    }
+
+    private void finishRestore() {
+        restoring = window.isIconified();
+        if (!restoring) window.focusWindow();
     }
 
     private static BufferedImage notebook() {
