@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.advisor;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 
@@ -20,6 +21,14 @@ interface AdvisorService extends AutoCloseable {
     List<Model> models() throws IOException, InterruptedException;
     String reply(String slug, String effort, String instructions, String input, boolean search,
                  Consumer<String> delta) throws IOException, InterruptedException;
+
+    /** A single-turn adapter must never silently discard history or flatten the speaker roles. */
+    default String reply(String slug, String effort, String instructions, List<Turn> history, String input,
+                         boolean search, Consumer<String> delta) throws IOException, InterruptedException {
+        if (!history.isEmpty()) throw new IOException("当前连接不支持多轮对话。");
+        return reply(slug, effort, instructions, input, search, delta);
+    }
+
     @Override void close();
 
     record Direct(ChatGptAuth auth, ResponsesClient responses) implements AdvisorService {
@@ -41,8 +50,14 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public String reply(String slug, String effort, String instructions, String input,
                                       boolean search, Consumer<String> delta) throws IOException, InterruptedException {
-            return responses.respondOnce(auth.accessToken(), slug, effort, instructions, input, search, delta, null)
-                    .text();
+            return reply(slug, effort, instructions, List.of(), input, search, delta);
+        }
+
+        @Override public String reply(String slug, String effort, String instructions, List<Turn> history,
+                                      String input, boolean search, Consumer<String> delta)
+                throws IOException, InterruptedException {
+            return responses.respondOnce(auth.accessToken(), slug, effort, instructions, history, input,
+                    search, delta, null).text();
         }
 
         @Override public void close() {
@@ -79,8 +94,14 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public String reply(String slug, String effort, String instructions, String input,
                                       boolean search, Consumer<String> delta) throws IOException, InterruptedException {
+            return reply(slug, effort, instructions, List.of(), input, search, delta);
+        }
+
+        @Override public String reply(String slug, String effort, String instructions, List<Turn> history,
+                                      String input, boolean search, Consumer<String> delta)
+                throws IOException, InterruptedException {
             var observer = meter();
-            return responses.respondOnce(accounts.accessToken(owner), slug, effort, instructions, input,
+            return responses.respondOnce(accounts.accessToken(owner), slug, effort, instructions, history, input,
                     search, delta, observer).text();
         }
 

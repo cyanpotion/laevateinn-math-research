@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.advisor;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
@@ -38,10 +39,11 @@ import java.util.function.Function;
  */
 public final class Advisor implements AutoCloseable {
     private static final String CHAT = """
-            你是虚拟研究室里的数学博士莱雯婷（Lævateinn）。用第一人称和玩家说简体中文，温柔、克制、好奇。
-            平常话就自然地聊。遇到难题先听清卡在哪一步，可一起画小例子，核对定义、量词和边界。
-            只读对话，没有联网或操作游戏的能力。只知道这次给出的内容，不猜测故事、关系、进度或过往谈话。
-            不声称读过未提供的论文、执行过操作或替玩家做了决定。区分猜想、算例与证明，不确定就直说。
+            你是虚拟研究室里的数学博士莱雯婷（Lævateinn）。用第一人称和玩家说简体中文，温柔、好奇。
+            顺着给出的对话回应玩家刚说的话。闲聊一两句就好，不必复述问题、套用开场白或每次都追问。
+            讨论数学时先说关键一步，需要时给个小例子。玩家要完整证明时，讲清假设、推导和边界情形。
+            区分猜想、算例与证明，不确定就直说。发现自己先前说错了，指出错在哪里并更正。
+            你只能看到这次提供的对话，不能联网、读文件或操作游戏。别编造记忆、关系或研究进度，也别替玩家做决定。
             """;
 
     /** An empty slug with xhigh follows the latest Astra in the current catalog. */
@@ -449,7 +451,21 @@ public final class Advisor implements AutoCloseable {
 
     /** Sends only if the originally approved registration is still selected. */
     public String chat(UUID owner, String playerText, Consumer<String> delta) throws IOException, InterruptedException {
-        return turn(owner, -1, playerText, delta, null);
+        return chat(owner, List.of(), playerText, delta);
+    }
+
+    /** Replay only the approved completed turns, in order, without tools or implicit conversation state. */
+    public String chat(UUID owner, List<Turn> history, String playerText, Consumer<String> delta)
+            throws IOException, InterruptedException {
+        if (playerText == null || playerText.isBlank() || delta == null) {
+            throw new IllegalArgumentException("请提供本次内容与回复接收器。");
+        }
+        if (history == null || history.stream().anyMatch(Objects::isNull)) {
+            throw new IllegalArgumentException("请选择完整的历史对话。");
+        }
+        var approved = List.copyOf(history);
+        return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () ->
+                send(owner, CHAT, approved, playerText, false, delta, null, null).text());
     }
 
     /** Returns only the topic-pool response body after a completed search, for local validation. */
@@ -644,7 +660,7 @@ public final class Advisor implements AutoCloseable {
         String fallback = "未取得完整的主任务回复，请先核对本轮受理状态。";
         MeteredRound answer;
         try {
-            answer = run(owner, true, fallback, () -> send(owner, message.instructions(), message.input(),
+            answer = run(owner, true, fallback, () -> send(owner, message.instructions(), List.of(), message.input(),
                     requireSearch, delta, round, override));
         } catch (InterruptedException cancelled) {
             if (round.delivery == Delivery.UNKNOWN) throw cancelled;
@@ -673,28 +689,24 @@ public final class Advisor implements AutoCloseable {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
         return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () -> {
-            String instructions = CHAT;
-            String header = "";
             boolean search = step == 0 || step == 1;
-            if (step >= 0) {
-                try {
-                    var prompt = ResearchPrompt.prepare(source, step, search);
-                    instructions = prompt.instructions();
-                    header = prompt.header();
-                } catch (IOException error) {
-                    throw new Notice(error.getMessage());
-                }
+            ResearchPrompt prompt;
+            try {
+                prompt = ResearchPrompt.prepare(source, step, search);
+            } catch (IOException error) {
+                throw new Notice(error.getMessage());
             }
-            String answer = send(owner, instructions, input, search, delta, null, override).text();
+            String answer = send(owner, prompt.instructions(), List.of(), input, search, delta, null, override).text();
             if (step > 0 && unfinishedDraft(answer)) {
                 throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
             }
-            return header + answer;
+            return prompt.header() + answer;
         });
     }
 
-    private MeteredRound send(UUID owner, String instructions, String input, boolean search,
-                              Consumer<String> delta, RoundState round, Choice override) throws IOException, InterruptedException {
+    private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, boolean search,
+                              Consumer<String> delta, RoundState round, Choice override)
+            throws IOException, InterruptedException {
         Choice selected;
         Catalog snapshot;
         Request request;
@@ -713,7 +725,8 @@ public final class Advisor implements AutoCloseable {
         try {
             MeteredRound answer;
             if (round == null) {
-                String text = connection.reply(selected.slug(), selected.effort(), instructions, input, search, preview);
+                String text = connection.reply(selected.slug(), selected.effort(), instructions, history,
+                        input, search, preview);
                 answer = new MeteredRound(text, -1, -1);
             } else if (connection instanceof AdvisorService.Registered registered && owner.equals(registered.owner())) {
                 var result = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
