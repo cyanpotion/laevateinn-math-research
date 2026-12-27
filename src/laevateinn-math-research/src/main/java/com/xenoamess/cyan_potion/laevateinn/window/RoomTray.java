@@ -6,12 +6,8 @@ import java.awt.Color;
 import java.awt.EventQueue;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
-import java.awt.MenuItem;
-import java.awt.PopupMenu;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.beans.PropertyChangeListener;
 import java.util.Arrays;
@@ -43,6 +39,7 @@ final class RoomTray implements AutoCloseable {
     // AWT owns the icon and its subscriptions. Never query or mutate GLFW state on that thread.
     private SystemTray owner;
     private TrayIcon icon;
+    private TrayPopup popup;
     private final PropertyChangeListener watch = event ->
             EventQueue.invokeLater(() -> checkAvailability(event.getNewValue()));
 
@@ -122,7 +119,12 @@ final class RoomTray implements AutoCloseable {
         if (owner == null) return;
         owner.removePropertyChangeListener("trayIcons", watch);
         owner.removePropertyChangeListener("systemTray", watch);
-        owner.remove(icon);
+        if (popup != null) {
+            icon.removeMouseListener(popup);
+            popup.close();
+            popup = null;
+        }
+        if (icon != null) owner.remove(icon);
         icon = null;
         owner = null;
     }
@@ -152,23 +154,10 @@ final class RoomTray implements AutoCloseable {
             owner = SystemTray.getSystemTray();
             var text = menuText(GraphicsEnvironment.getLocalGraphicsEnvironment()
                     .getAvailableFontFamilyNames(Locale.ENGLISH));
-            var menu = new PopupMenu();
-            menu.setFont(text.font());
-            var open = new MenuItem(text.open());
-            open.setFont(text.font());
-            open.addActionListener(event -> gameQueue.accept(this::restore));
-            menu.add(open);
-            var quit = new MenuItem(text.quit());
-            quit.setFont(text.font());
-            quit.addActionListener(event -> gameQueue.accept(this::quit));
-            menu.add(quit);
-            icon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn", menu);
+            popup = new TrayPopup(text, () -> gameQueue.accept(this::restore), () -> gameQueue.accept(this::quit));
+            icon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn");
             icon.setImageAutoSize(true);
-            icon.addMouseListener(new MouseAdapter() {
-                @Override public void mouseClicked(MouseEvent event) {
-                    if (event.getButton() == MouseEvent.BUTTON1) gameQueue.accept(RoomTray.this::restore);
-                }
-            });
+            icon.addMouseListener(popup);
             owner.addPropertyChangeListener("trayIcons", watch);
             owner.addPropertyChangeListener("systemTray", watch);
             owner.add(icon);

@@ -6,7 +6,6 @@ import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
-import java.awt.event.ActionEvent;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -171,14 +170,14 @@ final class RoomTrayTest {
             var left = first.park(desktop);
             var right = second.park(desktop);
             EventQueue.invokeAndWait(() -> {
-                var menu = right.getPopupMenu();
+                var menu = popup(right);
+                assertNull(right.getPopupMenu(), "Windows must not paint the labels through its AWT menu peer");
                 var text = RoomTray.menuText(GraphicsEnvironment.getLocalGraphicsEnvironment()
                         .getAvailableFontFamilyNames(Locale.ENGLISH));
-                assertEquals(text.font(), menu.getFont());
-                assertEquals(text.font(), menu.getItem(0).getFont());
-                assertEquals(text.font(), menu.getItem(1).getFont());
-                assertEquals(text.open(), menu.getItem(0).getLabel());
-                assertEquals(text.quit(), menu.getItem(1).getLabel());
+                assertEquals(text.font(), menu.item(0).getFont());
+                assertEquals(text.font(), menu.item(1).getFont());
+                assertEquals(text.open(), menu.item(0).getText());
+                assertEquals(text.quit(), menu.item(1).getText());
             });
             EventQueue.invokeAndWait(() -> desktop.remove(left));
             first.drain();
@@ -224,12 +223,13 @@ final class RoomTrayTest {
         click(icon, 0);
     }
 
+    private static TrayPopup popup(TrayIcon icon) {
+        return Arrays.stream(icon.getMouseListeners()).filter(TrayPopup.class::isInstance)
+                .map(TrayPopup.class::cast).findFirst().orElseThrow();
+    }
+
     private static void click(TrayIcon icon, int index) throws Exception {
-        EventQueue.invokeAndWait(() -> {
-            var item = icon.getPopupMenu().getItem(index);
-            var event = new ActionEvent(item, ActionEvent.ACTION_PERFORMED, "open");
-            for (var listener : item.getActionListeners()) listener.actionPerformed(event);
-        });
+        EventQueue.invokeAndWait(() -> popup(icon).item(index).doClick(0));
     }
 
     private static final class TestWindow extends GameWindow {
