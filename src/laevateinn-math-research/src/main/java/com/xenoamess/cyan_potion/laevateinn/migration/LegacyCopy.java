@@ -60,8 +60,9 @@ public final class LegacyCopy {
     }
 
     private static Object directory(Path path) throws IOException {
-        require(RecoveryFiles.attributes(path).isDirectory());
-        return RecoveryFiles.fileKey(path);
+        var entry = RecoveryFiles.inspect(path);
+        require(entry.attributes().isDirectory());
+        return entry.key();
     }
 
     /** Recheck one selected paper and all approved files before starting a new game repository. */
@@ -194,8 +195,7 @@ public final class LegacyCopy {
         for (var entry : index.entries()) expected.add(entry.file());
         try (var contents = Files.newDirectoryStream(history)) {
             for (var file : contents) {
-                require(expected.remove(file.getFileName().toString()) && RecoveryFiles.attributes(file).isRegularFile());
-                RecoveryFiles.fileKey(file);
+                require(expected.remove(file.getFileName().toString()) && RecoveryFiles.inspect(file).attributes().isRegularFile());
                 if (java.io.File.separatorChar == '/') require(!Files.isExecutable(file));
             }
         }

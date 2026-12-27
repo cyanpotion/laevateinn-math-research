@@ -98,8 +98,9 @@ public final class CollectionMigration {
             require(parent.equals(parent.toRealPath()) && Files.isDirectory(parent, NOFOLLOW_LINKS), LOCATION);
             return Files.getFileStore(parent);
         }
-        require(RecoveryFiles.attributes(parent).isDirectory(), LOCATION);
-        return RecoveryFiles.fileKey(parent);
+        var entry = RecoveryFiles.inspect(parent);
+        require(entry.attributes().isDirectory(), LOCATION);
+        return entry.key();
     }
 
     /** Immutable manifest held locally until the player authorizes creating the copy. */

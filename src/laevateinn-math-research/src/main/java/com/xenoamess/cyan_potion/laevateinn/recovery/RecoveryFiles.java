@@ -69,6 +69,18 @@ public final class RecoveryFiles {
         return identity(path, attributes(path));
     }
 
+    /** Metadata and opaque identity from one path inspection. Reinspect after any I/O. */
+    public record Entry(BasicFileAttributes attributes, Object key) {}
+
+    /**
+     * For a caller that needs the type or size as well as the identity, walk the path once.
+     * Does not cache metadata or accept attributes obtained outside these checks.
+     */
+    public static Entry inspect(Path path) throws IOException {
+        var attrs = attributes(path);
+        return new Entry(attrs, identity(path, attrs));
+    }
+
     private record Key(boolean directory, Object volumeAndFile) {}
 
     static Object directoryKey(Path directory) throws IOException {

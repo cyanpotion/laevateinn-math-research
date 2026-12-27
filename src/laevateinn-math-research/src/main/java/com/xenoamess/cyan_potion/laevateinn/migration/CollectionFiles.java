@@ -72,8 +72,9 @@ final class CollectionFiles implements AutoCloseable {
     private void lock(Path file) throws IOException {
         if (!Files.notExists(file.getParent(), NOFOLLOW_LINKS)) RecoveryFiles.attributes(file.getParent());
         if (Files.notExists(file, NOFOLLOW_LINKS)) return;
-        Object key = RecoveryFiles.fileKey(file);
-        var info = RecoveryFiles.attributes(file);
+        var entry = RecoveryFiles.inspect(file);
+        var info = entry.attributes();
+        Object key = entry.key();
         require(info.isRegularFile() && info.size() == 0, UNSAFE);
         var channel = FileChannel.open(file, READ, NOFOLLOW_LINKS);
         handles.add(channel);
@@ -143,9 +144,9 @@ final class CollectionFiles implements AutoCloseable {
         var keys = new HashMap<Path, Object>();
         var entries = new HashMap<Path, Item>();
         for (Path lock : locks.keySet()) {
-            Object key = RecoveryFiles.fileKey(lock);
-            require(key.equals(locks.get(lock)) && RecoveryFiles.attributes(lock).size() == 0, CHANGED);
-            keys.put(root.relativize(lock), key);
+            var entry = RecoveryFiles.inspect(lock);
+            require(entry.key().equals(locks.get(lock)) && entry.attributes().size() == 0, CHANGED);
+            keys.put(root.relativize(lock), entry.key());
         }
         visit(root, keys, entries, false);
         require(entries.keySet().stream().filter(p -> p.getNameCount() == 1).count() == papers.size(), CHANGED);
@@ -178,8 +179,9 @@ final class CollectionFiles implements AutoCloseable {
             Path relative = root.relativize(file);
             int depth = relative.getNameCount();
             require(depth <= 64 && keys.size() < 250_000, UNSAFE);
-            var attributes = RecoveryFiles.attributes(file);
-            Object key = RecoveryFiles.fileKey(file);
+            var entry = RecoveryFiles.inspect(file);
+            var attributes = entry.attributes();
+            Object key = entry.key();
             String name = file.getFileName().toString();
             boolean ignored = skip;
             if (depth == 1) {
