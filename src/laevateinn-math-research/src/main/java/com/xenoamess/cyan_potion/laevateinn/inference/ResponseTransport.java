@@ -42,6 +42,7 @@ import java.util.function.Consumer;
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
 final class ResponseTransport implements AutoCloseable {
     private static final int MAX_OUTPUT_ITEMS = 4096;
+    private static final int MAX_ERROR_BYTES = 64 * 1024;
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -246,6 +247,11 @@ final class ResponseTransport implements AutoCloseable {
         HttpResponse<InputStream> response = client.send(request, handler);
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
                 response.headers().firstValue("retry-after").orElse(""));
+        // Only statuses already treated as explicit rejections by Advisor.RoundState.
+        boolean rejectedPost = "POST".equals(request.method()) && switch (receipt.status) {
+            case 400, 401, 402, 403, 404, 405, 413, 415, 422, 429 -> true;
+            default -> false;
+        };
         IdleBody watched = stream != null && stream.listener != null
                 ? new IdleBody(response.body(), silence, noProgress) : null;
         Thread timer = null;
@@ -269,7 +275,10 @@ final class ResponseTransport implements AutoCloseable {
             if (receipt.status != 200) {
                 JsonNode error;
                 try {
-                    error = JSON.readTree(body.readNBytes(64 * 1024));
+                    // A valid JSON prefix alone cannot establish a subscription usage stop.
+                    byte[] bytes = body.readNBytes(rejectedPost ? MAX_ERROR_BYTES + 1 : MAX_ERROR_BYTES);
+                    if (bytes.length > MAX_ERROR_BYTES) throw receipt.serviceFailure(JSON.missingNode(), "partial");
+                    error = JSON.readTree(bytes);
                 } catch (JsonProcessingException ignored) {
                     error = JSON.missingNode();
                 }
@@ -283,7 +292,13 @@ final class ResponseTransport implements AutoCloseable {
             if (watched != null && watched.stalled) throw receipt.failure(Kind.INTERRUPTED, "stream_stalled");
             return result;
         } catch (IOException ex) {
-            if (watched != null && watched.stalled) {
+            boolean stalled = watched != null && watched.stalled;
+            // A lost error body cannot undo an explicit refusal. Keep only the response headers.
+            if (rejectedPost && !closed && !Thread.currentThread().isInterrupted()
+                    && (stalled || !(ex instanceof Failure))) {
+                throw receipt.serviceFailure(JSON.missingNode(), "partial");
+            }
+            if (stalled) {
                 stream.signal(Phase.STALLED);
                 throw receipt.failure(Kind.INTERRUPTED, "stream_stalled");
             }
