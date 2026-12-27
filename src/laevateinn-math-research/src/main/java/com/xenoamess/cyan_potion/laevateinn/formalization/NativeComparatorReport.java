@@ -1,0 +1,75 @@
+package com.xenoamess.cyan_potion.laevateinn.formalization;
+
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+/** Checks a native Lake comparison of two fixed exports. The caller binds both inputs to their builds. */
+final class NativeComparatorReport {
+    private static final Pattern TARGET = Pattern.compile("[a-zA-Z_][a-zA-Z_0-9']*(?:\\.[a-zA-Z_][a-zA-Z_0-9']*)*");
+    private static final String INVALID = "原生 Comparator 核验未通过，请核对导出内容、目标、公理清单与报告格式。";
+
+    private NativeComparatorReport() {}
+
+    /**
+     * @return the sandbox state reported by Lake for the comparison itself
+     * @throws IOException if the report does not establish the requested comparison
+     * @see <a href="https://github.com/leanprover/lean4/blob/v4.38.0-rc2/src/lake/Lake/CLI/Check.lean#L928-L1042">CompareReport 0.2.0</a>
+     */
+    static boolean verify(byte[] json, List<String> targets, Set<String> axioms) throws IOException {
+        require(json != null && json.length > 0 && json.length <= 512 * 1024);
+        require(targets != null && !targets.isEmpty() && axioms != null);
+        var seen = new HashSet<String>();
+        for (String target : targets) {
+            require(target != null && target.length() <= 240 && TARGET.matcher(target).matches() && seen.add(target));
+        }
+        JsonNode actual;
+        try {
+            actual = JSON.readTree(UTF_8.newDecoder().decode(ByteBuffer.wrap(json)).toString());
+        } catch (IOException invalid) {
+            // Parser exceptions can quote private process output.
+            throw new IOException(INVALID);
+        }
+        require(actual != null && actual.isObject() && actual.path("sandboxed").isBoolean());
+        boolean sandboxed = actual.path("sandboxed").booleanValue();
+        String version = actual.path("version").textValue();
+        require("0.1.0".equals(version) || "0.2.0".equals(version));
+        var permitted = actual.path("report").path("config").path("permitted_axioms");
+        require(permitted.isArray() && permitted.size() == axioms.size());
+        var allowed = new HashSet<String>();
+        for (var name : permitted) {
+            require(name.isTextual() && Formalization.AXIOMS.contains(name.textValue()) && allowed.add(name.textValue()));
+        }
+        require(allowed.equals(axioms));
+
+        // Exact tree equality rejects extra commands, checkers or unexpected output at any depth.
+        var config = Map.of("challenge_module", "Challenge", "solution_module", "Solution",
+                "theorem_names", targets, "definition_names", List.of(), "permitted_axioms", permitted);
+        var empty = Map.of("str", Map.of("string", ""));
+        var skipped = Map.of("judgement", "skipped", "output", empty);
+        var success = Map.of("judgement", "success", "output", empty);
+        var comparisons = "0.1.0".equals(version) ? success : Map.of("comparator", success);
+        var kernel = Map.of("judgement", "success", "output", Map.of("proc", Map.of("stdout", "", "stderr", "")));
+        var report = Map.of("config", config, "resolve_dependencies", skipped,
+                "build_challenge", skipped, "build_solution", skipped,
+                "export_challenge", skipped, "export_solution", skipped,
+                "compare_statements", comparisons, "check_axioms", success,
+                "kernel_reports", Map.of("Lean default", kernel));
+        require(actual.equals(JSON.valueToTree(Map.of("version", version, "sandboxed", sandboxed,
+                "judgement", "accepted", "report", report))));
+        return sandboxed;
+    }
+
+    private static void require(boolean valid) throws IOException {
+        if (!valid) throw new IOException(INVALID);
+    }
+}

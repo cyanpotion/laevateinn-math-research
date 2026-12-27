@@ -1,0 +1,107 @@
+package com.xenoamess.cyan_potion.laevateinn.formalization;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.FileSystems;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.require;
+
+/** Fixed native commands for regenerated, restricted declarations and two freshly compiled exports. */
+final class NativeLeanCommands {
+    private static final String INVALID = "请核对原生工具链根目录、定理目标和允许的公理。";
+    private static final Pattern SEGMENT = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
+    // Match the declaration grammar enforced by NativeProofInputs through ProofDraft.
+    private static final Set<String> RESERVED = Set.of("axiom", "sorry", "admit", "sorryAx", "native_decide",
+            "run_tac", "run_cmd", "elab", "macro", "syntax", "unsafe", "implemented_by", "initialize",
+            "builtin_initialize", "set_option", "def", "example", "import", "partial", "theorem", "lemma",
+            "attribute", "opaque", "instance", "structure", "inductive", "by", "where", "do", "let",
+            "module", "namespace", "section", "open", "end", "private", "public", "extern", "IO", "Lean", "System");
+
+    // Keep the required kernel primitives and their order aligned with tools/probe_native_lean.py.
+    private static final List<String> PRIMITIVES = List.of("Nat.add", "Nat.sub", "Nat.mul", "Nat.pow",
+            "Nat.gcd", "Nat.div", "Nat.mod", "Nat.beq", "Nat.ble", "Nat.land", "Nat.lor", "Nat.xor",
+            "Nat.shiftLeft", "Nat.shiftRight", "String.ofList", "Char.ofNat", "List", "eagerReduce",
+            "Nat", "String", "String.mk", "Char", "optParam", "autoParam", "semiOutParam", "outParam",
+            "Quot", "Quot.mk", "Quot.lift", "Quot.ind");
+    private static final List<String> AXIOM_ORDER = List.of("propext", "Quot.sound", "Classical.choice");
+
+    private NativeLeanCommands() {}
+
+    /** output is a fixed stdout destination in the fresh workspace, or empty for captured diagnostics. */
+    record Invocation(String name, List<String> argv, String output) {
+        Invocation {
+            argv = List.copyOf(argv);
+        }
+
+        @Override public String toString() { return "Native Lean[" + name + "]"; }
+    }
+
+    /** The caller verifies the installation and prepares a fresh workspace. No file access here. */
+    static List<Invocation> plan(Path tools, List<String> targets, Set<String> axioms) throws IOException {
+        require(tools != null && tools.getFileSystem() == FileSystems.getDefault() && tools.isAbsolute()
+                && tools.getParent() != null && tools.equals(tools.normalize()) && !tools.toString().startsWith("\\\\"),
+                INVALID);
+        for (Path part : tools) {
+            String segment = part.toString();
+            require(segment.length() <= 255 && !segment.endsWith(".") && !segment.endsWith(" ")
+                    && segment.codePoints().noneMatch(c -> Character.isISOControl(c)
+                    || "\"<>:|?*;\\/".indexOf(c) >= 0), INVALID);
+        }
+        var symbols = symbols(targets, axioms);
+        var bin = tools.resolve("bin");
+        String suffix = File.separatorChar == '\\' ? ".exe" : "";
+        String lean = bin.resolve("lean" + suffix).toString();
+        String lake = bin.resolve("lake" + suffix).toString();
+        String exporter = bin.resolve("leanexport" + suffix).toString();
+        String checker = bin.resolve("leanchecker" + suffix).toString();
+        var steps = List.of(
+                new Invocation("leanVersion", List.of(lean, "--version"), ""),
+                new Invocation("lakeVersion", List.of(lake, "--version"), ""),
+                new Invocation("audit", List.of(lean, "Audit.lean"), ""),
+                new Invocation("challenge", List.of(lean, "-o", "Challenge.olean", "Challenge.lean"), ""),
+                new Invocation("solution", List.of(lean, "-o", "Solution.olean", "Solution.lean"), ""),
+                export(exporter, "Challenge", symbols),
+                export(exporter, "Solution", symbols),
+                new Invocation("replay", List.of(checker, "--silent", "--from-export", "Solution.ndjson"), ""),
+                // Lake compares these two exports. It must never evaluate the paper's Lake project.
+                new Invocation("compare", List.of(lake, "comparator", "--json",
+                        "--challenge-from-export", "Challenge.ndjson", "--solution-from-export", "Solution.ndjson",
+                        "--inadvisably-no-sandbox"), ""));
+        for (var step : steps) {
+            // Reserve a separator and two quotes for every argument, plus the UTF-16 terminator.
+            long units = 1;
+            for (var arg : step.argv()) units += arg.length() + 3L;
+            require(units <= 30_000, "原生核验命令过长，请缩短定理名称或工具链目录。");
+        }
+        return steps;
+    }
+
+    private static List<String> symbols(List<String> targets, Set<String> axioms) throws IOException {
+        require(targets != null && !targets.isEmpty() && targets.size() <= 1000 && axioms != null, INVALID);
+        var seen = new HashSet<>(PRIMITIVES);
+        seen.addAll(Formalization.AXIOMS);
+        var symbols = new ArrayList<>(PRIMITIVES);
+        for (String target : targets) {
+            require(target != null && target.length() <= 240 && seen.add(target), INVALID);
+            for (String part : target.split("\\.", -1)) {
+                require(SEGMENT.matcher(part).matches() && !RESERVED.contains(part), INVALID);
+            }
+            symbols.add(target);
+        }
+        for (String axiom : axioms) require(axiom != null && Formalization.AXIOMS.contains(axiom), INVALID);
+        for (String axiom : AXIOM_ORDER) if (axioms.contains(axiom)) symbols.add(axiom);
+        return symbols;
+    }
+
+    private static Invocation export(String program, String module, List<String> symbols) {
+        var argv = new ArrayList<>(List.of(program, module, "--"));
+        argv.addAll(symbols);
+        return new Invocation("export" + module, argv, module + ".ndjson");
+    }
+}

@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
@@ -237,6 +238,57 @@ class LocalProofVerifierTest {
         } finally {
             if (previous != null) System.setProperty("laevateinn.proof.wsl", previous);
             if (previousTools != null) System.setProperty("laevateinn.proof.toolchain", previousTools);
+        }
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void selectsNativeWithoutWslAndNeverOverridesAnExplicitSetting() throws Exception {
+        var nativeRoot = NativeProofReplay.ROOT;
+        var props = List.of(nativeRoot, "laevateinn.proof.wsl", "laevateinn.proof.toolchain");
+        var original = props.stream().map(System::clearProperty).toList();
+        try {
+            assertTrue(NativeProofReplay.selected(null, root));
+            System.setProperty("laevateinn.proof.wsl", "Selected");
+            assertFalse(NativeProofReplay.selected(null, root));
+            System.setProperty("laevateinn.proof.toolchain", "/opt/lean");
+            assertFalse(NativeProofReplay.selected(null, root));
+            System.setProperty(nativeRoot, root.toString());
+            assertThrows(LocalProofVerifier.Diagnostic.class, () -> NativeProofReplay.selected(null, root));
+        } finally {
+            for (int i = 0; i < props.size(); i++) {
+                if (original.get(i) == null) System.clearProperty(props.get(i));
+                else System.setProperty(props.get(i), original.get(i));
+            }
+        }
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
+    @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void nativeKernelRejectsAnInvalidProofEvenWithMatchingHeaders(@TempDir Path paper) throws Exception {
+        String version = System.getProperty("laevateinn.test.nativeVersion", "4.37.1");
+        LeanToolchains.lock(paper, version);
+        var declarations = JSON.createArrayNode();
+        declarations.addObject().put("target", "trial").put("statement", ": (2 : Nat) + 2 = 5").put("proof", "rfl");
+        var draft = ProofDraft.assemble(List.of("trial"), declarations);
+        for (var file : draft.files().entrySet()) Files.write(paper.resolve(file.getKey()), file.getValue());
+        byte[] tex = "Two plus two equals five.".getBytes(UTF_8);
+        byte[] claims = "{\"claims\":[{\"id\":\"A\",\"target\":\"trial\"}]}".getBytes(UTF_8);
+        Files.write(Files.createDirectories(paper.resolve("manuscript")).resolve("main.tex"), tex);
+        Files.write(Files.createDirectories(paper.resolve("research")).resolve("claims.json"), claims);
+        var claim = new Claim("A", "trial", sha256("theorem trial : (2 : Nat) + 2 = 5".getBytes(UTF_8)), true);
+        var reviewed = new Inventory("bad", "test", sha256(claims), Map.of("main.tex", sha256(tex)),
+                true, List.of(), List.of(claim));
+        String previous = System.setProperty(NativeProofReplay.ROOT, System.getProperty("laevateinn.test.nativeLean"));
+        try {
+            var outcome = LocalProofVerifier.verify(paper, reviewed);
+            assertTrue(outcome.result().inventoryVerified());
+            assertFalse(outcome.result().passed());
+            assertEquals(List.of(StepReport.Check.INVENTORY),
+                    outcome.result().receipts().stream().map(StepReport.Receipt::check).toList());
+            assertTrue(outcome.result().report().contains("（audit）"), outcome.result()::report);
+        } finally {
+            if (previous == null) System.clearProperty(NativeProofReplay.ROOT);
+            else System.setProperty(NativeProofReplay.ROOT, previous);
         }
     }
 

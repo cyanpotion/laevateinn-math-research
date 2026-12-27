@@ -21,11 +21,9 @@ import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha
 
 /**
  * Local Lake replay of player-reviewed, independently inventoried proof sources. No model input or publication.
- * Native Linux selects the Elan installation for this paper's exact pin. Windows takes a locally selected
- * WSL distribution and toolchain root from the trusted player profile, or two explicit startup
- * properties, {@code laevateinn.proof.wsl} for a dedicated WSL distribution and
- * {@code laevateinn.proof.toolchain} for its trusted toolchain root below /opt or /usr/local.
- * Both require bubblewrap with nested namespaces and the bundled Lake check and comparator commands.
+ * Windows uses a native build of reviewed, game-rendered declarations unless an explicit WSL
+ * installation is selected. Linux prefers bubblewrap where installed. A trusted native toolchain
+ * may be selected with laevateinn.proof.nativeRoot. No backend is retried under a different policy.
  * Only core Lean projects without external dependencies are supported.
  *
  * @see <a href="https://lean-lang.org/doc/reference/latest/ValidatingProofs/">Validating a Lean proof</a>
@@ -97,8 +95,13 @@ public final class LocalProofVerifier {
             try {
                 var frozen = JSON.readValue(bytes, Inventory.class);
                 var source = ProofSource.freeze(new ProofInputs(root), frozen);
-                Runner sandbox = fixture == null ? ProofSandbox.open(root, source.inputs().toolchain(), profile)::invoke : fixture;
-                replay(sandbox, source, frozen, runs, issues);
+                if (fixture == null && NativeProofReplay.selected(profile, root)) {
+                    runs.addAll(NativeProofReplay.replay(root, source, frozen));
+                } else {
+                    Runner runner = fixture == null
+                            ? ProofSandbox.open(root, source.inputs().toolchain(), profile)::invoke : fixture;
+                    replay(runner, source, frozen, runs, issues);
+                }
             } catch (IOException | IllegalArgumentException | SecurityException failed) {
                 issues.add(failed instanceof Diagnostic ? failed.getMessage()
                         : "本机重放未完成，请核对清单、同版证明材料、锁定工具链及所选运行环境。");
@@ -120,11 +123,8 @@ public final class LocalProofVerifier {
         String lock = source.inputs().toolchain();
         var compiler = runner.invoke(List.of("lean", "--version"), source.payload());
         var lake = runner.invoke(List.of("lake", "--version"), source.payload());
-        var compilerLine = LEAN.matcher(compiler.output().strip());
-        var lakeLine = LAKE.matcher(lake.output().strip());
-        require(compiler.ok() && lake.ok() && compilerLine.matches() && lakeLine.matches()
-                && locked(compilerLine.group(1), lock) && locked(lakeLine.group(2), lock), VERSION);
-        String lakeVersion = lakeLine.group(1);
+        var versions = versions(compiler, lake, lock);
+        String lakeVersion = versions.lake();
         // Discover the installed protocol before running either check. Never retry a failed JSON
         // check in text mode. Older Lake releases expose only the sandboxed progress protocol.
         var help = runner.invoke(List.of("lake", "help", "comparator"), source.payload());
@@ -153,11 +153,21 @@ public final class LocalProofVerifier {
                     : !process.output().contains("no-sandbox");
             if (!valid) issues.add((lean ? "Lean" : "本机 Comparator")
                     + (process.timedOut() ? " 核验超时。" : " 缺少重放、内核、公理或目标比对的完整通过记录。"));
-            runs.add(new Run(tool, source.forTool(tool), lean ? compilerLine.group(1) : lakeVersion,
+            runs.add(new Run(tool, source.forTool(tool), lean ? versions.lean() : lakeVersion,
                     lakeVersion, java.io.File.separatorChar == '\\' ? "Windows" : "Linux", "Linux",
                     true, isolated, valid, args, probes + audit.output() + "\n" + String.join(" ", args) + "\n" + process.output(),
                     process.exitCode(), process.timedOut(), valid ? targets : List.of()));
         }
+    }
+
+    record Versions(String lean, String lake) {}
+
+    static Versions versions(Observation compiler, Observation lake, String lock) throws IOException {
+        var compilerLine = LEAN.matcher(compiler.output().strip());
+        var lakeLine = LAKE.matcher(lake.output().strip());
+        require(compiler.ok() && lake.ok() && compilerLine.matches() && lakeLine.matches()
+                && locked(compilerLine.group(1), lock) && locked(lakeLine.group(2), lock), VERSION);
+        return new Versions(compilerLine.group(1), lakeLine.group(1));
     }
 
     private static boolean locked(String version, String lock) {
@@ -169,7 +179,7 @@ public final class LocalProofVerifier {
         }
     }
 
-    private static List<Target> audited(Inventory inventory, Observation audit) throws IOException {
+    static List<Target> audited(Inventory inventory, Observation audit) throws IOException {
         var lines = audit.output().lines().filter(line -> !line.isBlank()).toList();
         String error = "逐项目标公理审计未完成，请核对本机证明、占位和额外公理。";
         require(audit.ok() && lines.size() == inventory.claims().size(), error);
