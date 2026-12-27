@@ -20,6 +20,7 @@ public final class MathematicalDays {
      *
      * @param args optional --home, --profile, --session paths and --headless flag.
      *             A session requires separate home and profile folders inside its parent directory.
+     *             An interactive launcher using a custom profile can opt in to --reopen.
      *             Windows launchers may append -base64 to each path option and pass Base64 of UTF-8.
      * @throws Exception if startup, saving or session publication fails
      */
@@ -70,6 +71,7 @@ public final class MathematicalDays {
             Path profile = null;
             Path session = null;
             boolean headless = false;
+            boolean reopen = false;
             for (int i = 0; i < args.length; i++) {
                 String option = args[i];
                 boolean encoded = option.equals("--home-base64") || option.equals("--profile-base64")
@@ -77,6 +79,7 @@ public final class MathematicalDays {
                 if (encoded) option = option.substring(0, option.length() - "-base64".length());
                 switch (option) {
                     case "--headless" -> headless = true;
+                    case "--reopen" -> reopen = true;
                     case "--home", "--profile", "--session" -> {
                         if (++i == args.length || args[i].isBlank() || args[i].startsWith("--")) {
                             throw new IllegalArgumentException(option + " requires a path");
@@ -92,6 +95,9 @@ public final class MathematicalDays {
                 }
             }
             if (headless && session == null) throw new IllegalArgumentException("--headless requires --session");
+            if (reopen && (home == null || profile == null || session != null)) {
+                throw new IllegalArgumentException("--reopen requires interactive --home and --profile");
+            }
             if (session != null) {
                 if (home == null || profile == null) {
                     throw new IllegalArgumentException("--session requires isolated --home and --profile paths");
@@ -100,11 +106,14 @@ public final class MathematicalDays {
             }
             if (home == null) home = DesktopPaths.DEFAULT_HOME;
             if (profile == null) profile = DesktopPaths.defaultProfile();
-            // Only the uncustomized Windows launcher supplies this exact command line and process session ID.
+            // Without explicit opt-in a custom profile must never inherit a launcher session.
             String desktopSession = null;
-            if (args.length == 2 && args[0].equals("--home-base64")) {
+            if (reopen || args.length == 2 && args[0].equals("--home-base64")) {
                 String id = System.getProperty("laevateinn.desktop.session", "");
                 if (id.matches("[0-9]{1,10}") && Long.parseLong(id) <= Integer.MAX_VALUE) desktopSession = id;
+            }
+            if (reopen && desktopSession == null) {
+                throw new IllegalArgumentException("--reopen requires a numeric laevateinn.desktop.session");
             }
             return new Options(home, profile, session, headless, desktopSession);
         }
