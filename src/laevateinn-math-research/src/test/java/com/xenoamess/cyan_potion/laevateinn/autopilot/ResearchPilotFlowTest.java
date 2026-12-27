@@ -215,6 +215,9 @@ final class ResearchPilotFlowTest {
             }
 
             @Override String answer(int step, Message message) throws IOException {
+                if (step == 5 && blind.size() >= 2 && blind.size() <= 4) {
+                    assertTrue(message.input().contains("独立复核尚未完成"));
+                }
                 if (step == 5 && blind.size() == 5) {
                     return completed("{}").replace("本轮核对完成。", "本轮核对完成。修订稿尚未完成。");
                 }
@@ -229,19 +232,49 @@ final class ResearchPilotFlowTest {
                     reviews.stream().map(ResearchRun.Event::action).toList());
             for (var review : reviews) {
                 assertEquals(Meaning.COMPLETE, review.report().meaning());
-                assertEquals(StepReport.required(5).size(), review.report().receipts().size());
+                if (review.report().localGaps().isEmpty()) {
+                    assertEquals(StepReport.required(5).size(), review.report().receipts().size());
+                }
             }
             assertTrue(reviews.getFirst().report().positiveConclusion(5));
             for (var rejected : reviews.subList(1, 4)) {
                 assertFalse(rejected.report().positiveConclusion(5));
-                assertTrue(rejected.report().unresolved().stream().anyMatch(gap -> gap.contains("独立复核")));
+                assertTrue(rejected.report().receipts().isEmpty());
+                assertEquals(List.of(ResearchPilot.INDEPENDENT_INCOMPLETE), rejected.report().localGaps());
             }
+            assertTrue(reviews.get(1).report().unresolved().contains("本轮核对完成。仍有一条建设性意见。"));
+            assertTrue(reviews.get(2).report().unresolved().contains("补充单顶点反例"));
             var unfinished = reviews.get(4).report();
             assertTrue(unfinished.unresolved().isEmpty());
             assertFalse(unfinished.positiveConclusion(5));
             assertTrue(reviews.getLast().report().positiveConclusion(5));
             assertEquals(6, result.step());
             assertEquals(Status.BLOCKED, result.status());
+        }
+    }
+
+    @Test void supplementaryReviewerMustClearTheReviewPolicyAndCanOnlyRetainAnArchivalCommit() throws Exception {
+        var pending = ResearchRun.start(id, 6).dispatch(revision, "previous");
+        notebook.saveRun(id, pending.finish(pending.pending().id(), StepReport.unverified(revision, "须补审")));
+        var channel = new LocalChannel() {
+            @Override String review(int step, UUID request) {
+                if (blind.size() > 1) return super.review(step, request);
+                return completed("{\"study\":\"" + request + "\",\"reviewRules\":\"supplementary\"}")
+                        .replace("本轮核对完成。", "本轮核对完成。仍有建设性意见。");
+            }
+
+            @Override String answer(int step, Message message) {
+                return main.size() == 1 ? completed("{}") : BLOCKED;
+            }
+        };
+        try (var pilot = pilot(ignored -> { })) {
+            var result = run(pilot, channel);
+            var reports = result.history().stream().filter(e -> e.report() != null).toList();
+            assertEquals(3, reports.size());
+            var audit = reports.get(1);
+            assertEquals(Action.RETRY, audit.action());
+            assertTrue(audit.report().unresolved().contains("本轮核对完成。仍有建设性意见。"));
+            assertEquals(List.of(Check.COMMIT), audit.report().receipts().stream().map(Receipt::check).toList());
         }
     }
 

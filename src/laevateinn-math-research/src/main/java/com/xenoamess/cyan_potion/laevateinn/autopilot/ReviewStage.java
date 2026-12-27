@@ -188,7 +188,8 @@ public final class ReviewStage implements Stage {
                 var expected = step == 5 ? ResearchRun.Action.PASS : ResearchRun.Action.RETRY;
                 if (event.action() != expected || !event.report().gaps(5).isEmpty()) return false;
             }
-            if (match.size() != 1 || event.attempt() == null || !event.attempt().rulesVersion().equals(rules)
+            if (unfinishedIndependent(event.report()) || match.size() != 1 || event.attempt() == null
+                    || !event.attempt().rulesVersion().equals(rules)
                     || !event.report().revision().equals(c.revision()) || !match.getFirst().revision().equals(c.revision())
                     || !match.getFirst().location().equals("research/reviews/" + match.getFirst().source() + ".json")) {
                 return false;
@@ -299,6 +300,13 @@ public final class ReviewStage implements Stage {
         return "auto-" + UUID.nameUUIDFromBytes(answer.requestId().toLowerCase(Locale.ROOT).getBytes(UTF_8));
     }
 
+    // Older journals could retain a REVIEW receipt despite a local veto. Before gap provenance
+    // was recorded the exact veto message may appear anywhere in the unresolved list.
+    private static boolean unfinishedIndependent(StepReport report) {
+        var gaps = report.localGapCount() == 0 ? report.unresolved() : report.localGaps();
+        return gaps.contains(ResearchPilot.INDEPENDENT_INCOMPLETE);
+    }
+
     private static boolean previousMatches(Context c, String previousId) {
         for (var event : c.run().history().reversed()) {
             if (event.step() != c.run().step() || event.action() == ResearchRun.Action.INSTRUCT
@@ -307,7 +315,7 @@ public final class ReviewStage implements Stage {
             }
             if (event.report() == null) continue;
             var receipts = event.report().receipts().stream().filter(r -> r.check() == Check.REVIEW).toList();
-            return receipts.size() == 1 && event.attempt() != null
+            return !unfinishedIndependent(event.report()) && receipts.size() == 1 && event.attempt() != null
                     && event.attempt().rulesVersion().equals(c.run().pending().rulesVersion())
                     && event.report().revision().equals(c.revision()) && receipts.getFirst().equals(
                     new Receipt(Check.REVIEW, c.revision(), previousId, "research/reviews/" + previousId + ".json"));

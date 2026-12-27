@@ -181,6 +181,21 @@ class ReviewStageTest {
         assertFalse(checks(changed).contains(Check.EQUAL_REVIEWS));
     }
 
+    @Test void aLegacyReviewReceiptWithAnIndependentVetoCannotSeedConvergence() throws Exception {
+        var c = start();
+        var first = submit(c, review(c, SENTENCE), coordination(SECOND));
+        assertTrue(checks(first).contains(Check.REVIEW));
+        var gaps = new ArrayList<>(first.gaps());
+        gaps.add("独立复核答复仍有缺口，请继续核对。");
+        // Older reports have real scorer receipts but no count separating local and model gaps.
+        c = next(c, new Evidence(first.revision(), first.receipts(), gaps));
+        var fresh = submit(c, review(c, SECOND), coordination(SENTENCE));
+        assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(fresh));
+        c = next(c, fresh);
+        var repeated = submit(c, review(c, SENTENCE), coordination(SECOND));
+        assertTrue(checks(repeated).contains(Check.EQUAL_REVIEWS));
+    }
+
     @Test void handEnteredOpinionsNeverReachTheAutomaticPromptOrCloseByDeclaration() throws Exception {
         var c = start();
         String form = ReviewDesk.template(c.notebook(), c.id(), 1, HOME, root)
@@ -293,7 +308,11 @@ class ReviewStageTest {
         var main = coordination(SENTENCE).put("clear", false);
         String updated = "Consider a finite tree with two leaves.";
         main.putObject("replacement").put("title", TITLE).put("body", updated + "\n" + SECOND);
-        var edit = submit(c, review, main);
+        // Partial feedback can still fix a concrete defect, but is never a completed assessment.
+        var time = Instant.EPOCH;
+        var partial = new Answer(review, "partial", false, time, time.plusSeconds(1), true,
+                StepReport.Meaning.INCOMPLETE);
+        var edit = stage.apply(c, answer(main, "respond", false), partial);
         assertFalse(edit.requiresPlayer());
         assertNotEquals(c.revision(), edit.revision());
         assertTrue(edit.receipts().isEmpty());
@@ -330,6 +349,13 @@ class ReviewStageTest {
         var missingPolicy = ReviewStage.recheck(c, answer(coordination(updated), "main-r", false),
                 answer(review(c, updated), "blind-r", true));
         assertTrue(missingPolicy.receipts().isEmpty());
+        var prior = supplementary(c, SECOND);
+        var gaps = new ArrayList<>(prior.gaps());
+        gaps.add(ResearchPilot.INDEPENDENT_INCOMPLETE);
+        var veto = new StepReport(c.revision(), "协调完成", StepReport.Meaning.COMPLETE, "完成",
+                gaps, prior.receipts(), gaps.size());
+        c = reserve(c.notebook(), c.run().finish(c.run().pending().id(), c.currentRevision(), veto));
+        assertFalse(ReviewStage.current(c));
         first = supplementary(c, updated);
         assertEquals(Set.of(Check.REVIEW, Check.NO_IMPROVEMENTS), checks(first));
         c = next(c, first);
