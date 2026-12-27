@@ -84,15 +84,24 @@ class ReviewDeskTest {
         assertThrows(IOException.class, () -> ReviewDesk.template(book, id, 1, HOME, profile));
         String third = clear(fill(ReviewDesk.template(book, id, 2, HOME, profile), "round-3"))
                 .replace("处理.1.1=", "处理.1.1=补充有限性 | 见第二版第 1 行");
-        ReviewDesk.save(book, id, 2, HOME, profile, third);
+        String saved = ReviewDesk.save(book, id, 2, HOME, profile, third);
+        assertTrue(saved.contains("历史数值对照"), saved);
         var restored = new Notebook(root, profile);
         String after = ReviewDesk.report(restored, id, 2, HOME, profile);
-        assertTrue(after.contains("满足初筛"), after);
+        assertTrue(after.contains("历史数值对照"), after);
+        assertTrue(after.contains("未取得本批前版独立重评"));
+        assertFalse(after.contains("满足初筛"), after);
         assertTrue(after.contains("旧版仍待修 0 条"));
         assertFalse(ReviewDesk.excerpt(restored, id, 2, HOME, profile).contains("待修编号"));
         assertTrue(after.contains("不推进研究阶段"));
         assertTrue(after.contains("第 3 轮 · 第 2 版"));
         assertTrue(after.contains("第 2 轮 · 第 1 版"));
+        String fourth = clear(fill(ReviewDesk.template(restored, id, 2, HOME, profile), "round-4"))
+                .replace("\n本轮复核=", "\n本轮复核=再次核实第二版第 2 行有限性假设");
+        assertFalse(ReviewDesk.save(restored, id, 2, HOME, profile, fourth).contains("历史数值对照"));
+        String current = ReviewDesk.report(restored, id, 2, HOME, profile);
+        assertFalse(current.contains("历史数值对照"));
+        assertTrue(current.contains("满足初筛"), current);
         Files.writeString(book.store().open(id).directory().resolve("manuscript/main.tex"), "unsaved edit");
         String changed = ReviewDesk.report(restored, id, 2, HOME, profile);
         assertFalse(changed.contains("满足初筛"));

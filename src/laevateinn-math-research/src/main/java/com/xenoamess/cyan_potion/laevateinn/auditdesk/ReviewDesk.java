@@ -22,6 +22,8 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 public final class ReviewDesk {
     private static final String ID = "审稿编号=";
     private static final String DIVIDER = "\n【审稿意见与复核】\n";
+    private static final String CROSS_EDITION =
+            "跨版分数仅作历史数值对照。未取得本批前版独立重评，不能据此判断提升幅度或认定本版两轮同分。\n";
 
     private ReviewDesk() {}
 
@@ -78,6 +80,7 @@ public final class ReviewDesk {
         boolean fresh = false;
         if (history.size() >= 2) {
             var before = history.get(history.size() - 2);
+            if (before.edition() != last.edition()) out.append(CROSS_EDITION);
             var priorSheet = Sheet.read(before.comments());
             missing += missingReasons(out, "上轮", priorSheet);
             if (pair && reviewed) {
@@ -87,7 +90,7 @@ public final class ReviewDesk {
         }
         if (missing > 0) out.append("近两轮缺少 ").append(missing).append(" 处评分理由或定位。\n");
         if (!pair) out.append("待补两轮相同口径、原分与精确综合分逐项相等的审稿。\n");
-        if (currentWork && reviewed && currentRules && pair && fresh && missing == 0
+        if (currentWork && reviewed && currentRules && history.size() - first >= 2 && pair && fresh && missing == 0
                 && issues.clear() && issues.improvementsExhausted()) {
             out.append("登记分数与意见满足初筛条件，仍需核实证据。\n");
         }
@@ -254,6 +257,7 @@ public final class ReviewDesk {
         store.append(snapshot, new Entry(edition, result, form.replace("\r\n", "\n")));
         String notice = ReviewIssues.hasDeferredDisposition(sheet.comments())
                 ? "处理记录中仍有未完成的修改或复核，已保留对应的待修编号。\n" : "";
+        if (!history.isEmpty() && history.getLast().edition() != edition) notice += CROSS_EDITION;
         if (result.sameScores() && !history.isEmpty()) {
             var prior = history.getLast();
             if (!freshReview(prior, edition, Sheet.read(prior.comments()), sheet))
