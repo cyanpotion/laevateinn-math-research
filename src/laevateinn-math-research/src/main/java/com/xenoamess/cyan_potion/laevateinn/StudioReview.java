@@ -561,10 +561,13 @@ final class StudioReview {
         return "# 本轮可能先发" + review + "请求，再发协调请求。两次请求共用一个名额，请逐一核对。\n";
     }
 
-    private static String receiptChoices(ResearchRun run) {
+    private static String receiptChoices(ResearchRun run, StudioReceiptStatus status) {
         if (mayHaveTwoRequests(run)) {
+            String release = status.releaseBlock().isEmpty()
+                    ? "# 「确认未受理」 仅当已核实本轮全部请求均未受理，才可释放预留，不计次。\n"
+                    : "# " + status.releaseBlock() + "。不可选「确认未受理」。\n";
             return "# 「保持未知」 无法判断是否有请求已受理，或结果可能找回。保留原编号和名额，不计次。\n"
-                    + "# 「确认未受理」 仅当已核实本轮全部请求均未受理，才可释放预留，不计次。\n"
+                    + release
                     + "# 「确认结果丢失」 任一请求已受理且本轮结果无法恢复，按本轮中断计 1 次。即使后一次被拒也一样。\n";
         }
         return "# 「保持未知」 无法判断是否受理或结果仍可找回。保留原编号和名额，不计次。\n"
@@ -574,27 +577,41 @@ final class StudioReview {
 
     // Reconciliation never shares choices with the ordinary pause, resume or blocker dialogs.
     static String receiptTemplate(ResearchRun run) {
+        return receiptTemplate(run, StudioReceiptStatus.unavailable(run));
+    }
+
+    static String receiptTemplate(ResearchRun run, StudioReceiptStatus status) {
         if (!awaitingReceipt(run)) throw new IllegalStateException("没有待核对的请求。");
         return FIELD + "\n# 先确认其他窗口和后台都已停止处理这篇论文。若仍在运行或无法确认，请取消。\n"
                 + "# 第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 预留第 " + run.pending().number()
                 + " 次 · 已用 " + run.used() + "/" + run.limit() + " 次\n"
                 + (mayHaveTwoRequests(run) ? requestOrder(run) : "")
+                + status.summary()
                 + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"
                 + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不发送请求。\n"
-                + receiptChoices(run)
+                + receiptChoices(run, status)
                 + (run.pending().number() == run.limit()
                         ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定续组、停下或跳过。\n"
                         : "")
-                + "# 后两项都会进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n"
+                + (status.releaseBlock().isEmpty()
+                        ? "# 后两项都会进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n"
+                        : "# 确认结果丢失后进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n")
                 + "# 记录 " + run.history().size() + " · 绑定 " + binding(run) + "\n";
     }
 
     static ResearchRun reconcile(ResearchRun run, String form) {
-        String selection = selection(form, receiptTemplate(run));
+        return reconcile(run, form, StudioReceiptStatus.unavailable(run));
+    }
+
+    static ResearchRun reconcile(ResearchRun run, String form, StudioReceiptStatus status) {
+        String selection = selection(form, receiptTemplate(run, status));
         String id = run.pending().id();
         return switch (selection) {
             case "保持未知" -> run.uncertain(id);
-            case "确认未受理" -> run.reject(id, "人工已核实请求未受理");
+            case "确认未受理" -> {
+                if (!status.releaseBlock().isEmpty()) throw new IllegalArgumentException(status.releaseBlock());
+                yield run.reject(id, "人工已核实请求未受理");
+            }
             case "确认结果丢失" -> run.interrupted(id, "人工已核实请求已受理但结果无法恢复");
             default -> throw new IllegalArgumentException("请只选择一种受理情况。");
         };

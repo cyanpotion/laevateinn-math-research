@@ -95,6 +95,26 @@ final class StudioBudget {
         }
     }
 
+    @FunctionalInterface
+    interface ReleaseCheck {
+        boolean confirm(BudgetLog current) throws IOException;
+    }
+
+    // Only for the final manual refusal checkpoint. Never borrow a running request's lease.
+    synchronized boolean tryConfirmRelease(ReleaseCheck check) throws IOException {
+        if (!active.isEmpty()) return false;
+        try {
+            acquire();
+        } catch (IOException unavailable) {
+            return false;
+        }
+        try {
+            return check.confirm(log);
+        } finally {
+            release();
+        }
+    }
+
     synchronized Ticket begin(UUID registration, String paper, int step, boolean independent,
                               String model, UUID request) throws IOException {
         acquire();

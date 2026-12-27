@@ -120,7 +120,7 @@ final class StudioDecisions {
 
         void reconcile(Dialog dialog) {
             if (!canReconcile()) return;
-            String template = StudioReview.receiptTemplate(run);
+            String template = StudioReview.receiptTemplate(run, StudioReceiptStatus.read(s.profile, run));
             requestDecision(dialog, template, template, "核对请求  ·  请先确认其他窗口和后台都已停止处理本篇");
         }
 
@@ -148,9 +148,14 @@ final class StudioDecisions {
                 if (!current()) return;
                 boolean receipt = StudioReview.awaitingReceipt(run);
                 if (receipt && !canReconcile()) return;
+                var status = receipt ? StudioReceiptStatus.read(s.profile, run) : null;
+                if (receipt && !template.equals(StudioReview.receiptTemplate(run, status))) {
+                    s.message = "本轮预算回执已变化，名额仍保留。请重新点「核对请求」。";
+                    return;
+                }
                 ResearchRun next;
                 try {
-                    next = receipt ? StudioReview.reconcile(run, input) : StudioReview.apply(run, input);
+                    next = receipt ? StudioReview.reconcile(run, input, status) : StudioReview.apply(run, input);
                 } catch (IllegalArgumentException invalid) {
                     String text = input.replace("\r\n", "\n");
                     int first = text.indexOf('\n');
@@ -164,7 +169,9 @@ final class StudioDecisions {
                                 : "首行请填「续组」「停下」或「跳过」其中一项";
                         case BLOCKED -> "阻碍消除后填「已解除」，也可填「停下」" + (run.canReaudit() ? "或「重核引用」" : "");
                         case COLLISION -> "首行只填 A 或 C，取消可保留待决定状态";
-                        case PENDING, UNKNOWN -> "首行请填「保持未知」「确认未受理」或「确认结果丢失」";
+                        case PENDING, UNKNOWN -> status.releaseBlock().isEmpty()
+                                ? "首行请填「保持未知」「确认未受理」或「确认结果丢失」"
+                                : status.releaseBlock() + "。请填「保持未知」或「确认结果丢失」";
                         default -> throw new IllegalStateException();
                     };
                     s.message = "决定未保存。" + prompt + "。";
@@ -177,11 +184,28 @@ final class StudioDecisions {
                         s.message = "请先暂停研究，待本轮结束后再重核引用。";
                         return;
                     }
-                    s.checkpoint(next);
+                    if (receipt && run.pending().calls() != null
+                            && next.history().getLast().action() == ResearchRun.Action.REJECT) {
+                        if (!release(next, status)) {
+                            s.message = "预算记录正在使用、已变化或无法核对。未释放名额，请稍后重新核对。";
+                            return;
+                        }
+                    } else {
+                        s.checkpoint(next);
+                    }
                     next = s.run;
                     s.kind = notebook.kind(paper.id());
                 }
                 s.message = decisionMessage(next);
+            });
+        }
+
+        private boolean release(ResearchRun next, StudioReceiptStatus expected) throws IOException {
+            return s.budget.tryConfirmRelease(log -> {
+                var current = StudioReceiptStatus.match(log, run);
+                if (!current.equals(expected) || !current.releaseBlock().isEmpty()) return false;
+                s.checkpoint(next);
+                return true;
             });
         }
 
