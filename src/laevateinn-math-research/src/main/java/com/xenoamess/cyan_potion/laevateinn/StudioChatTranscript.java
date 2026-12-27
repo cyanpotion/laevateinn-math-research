@@ -86,16 +86,17 @@ final class StudioChatTranscript {
     private String prompt = "", preview = "";
     private double position;
     private int maximum;
-    private boolean follow = true;
+
+    private int scrollPixel() {
+        return (int) Math.round(position);
+    }
 
     void scroll(double offset) {
         if (!Double.isFinite(offset) || offset == 0) return;
         position = Math.clamp(position - offset * 84, 0, maximum);
-        follow = position == maximum;
     }
 
     void bottom() {
-        follow = true;
         position = maximum;
     }
 
@@ -109,6 +110,9 @@ final class StudioChatTranscript {
     }
 
     private void layout(StudioCanvas c, List<Turn> turns, String question, String partial) {
+        // Reflow can bring the last pixel back into view without a scroll event.
+        boolean follow = scrollPixel() == maximum;
+        double gap = maximum - position;
         if (history != turns) {
             // If the oldest visible turns have aged out, anchor the reader to the same line.
             if (!turns.isEmpty()) {
@@ -146,7 +150,7 @@ final class StudioChatTranscript {
         int height = 8 + (pending == null ? 0 : pending.height());
         for (Pair pair : pairs) height += pair.height();
         maximum = Math.max(0, height - VIEW.height);
-        position = follow ? maximum : Math.clamp(position, 0, maximum);
+        position = Math.clamp(follow ? maximum - gap : position, 0, maximum);
     }
 
     void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered) {
@@ -155,7 +159,7 @@ final class StudioChatTranscript {
         c.g = (Graphics2D) old.create();
         try {
             c.g.clip(VIEW);
-            int top = VIEW.y + 8 - (int) Math.round(position);
+            int top = VIEW.y + 8 - scrollPixel();
             for (int i = 0; i <= pairs.size() && top < VIEW.y + VIEW.height; i++) {
                 boolean done = i < pairs.size();
                 Pair pair = done ? pairs.get(i) : pending;
@@ -182,7 +186,7 @@ final class StudioChatTranscript {
                 int y = VIEW.y + (int) Math.round(position * (VIEW.height - height) / maximum);
                 c.g.setColor(new Color(0x704c776b, true));
                 c.g.fillRoundRect(821, y, 5, height, 5, 5);
-                if (position < maximum) latest(c, hovered);
+                if (scrollPixel() < maximum) latest(c, hovered);
             }
         } finally {
             c.g.dispose();
