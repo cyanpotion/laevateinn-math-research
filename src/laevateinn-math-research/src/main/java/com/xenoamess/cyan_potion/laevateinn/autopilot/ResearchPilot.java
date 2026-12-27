@@ -278,7 +278,7 @@ public final class ResearchPilot implements AutoCloseable {
         Stage.Context context = context(ready, grant);
         update(context, "核对本篇资料与所选规范");
         var policies = Policies.prepare(context, stage);
-        return instructions.planner(run -> select(run == ready ? context : context(run, grant), stage, grant),
+        return instructions.plannerWithCalls(run -> select(run == ready ? context : context(run, grant), stage, grant),
                 (reserved, round) -> {
                     if (ready.step() == 1 && ResearchInstructions.openingFindings(ready, round.revision(), round.rules().digest())
                             .filter(summary -> !grant.channel.allowsOpeningSummary(summary)).isPresent()) {
@@ -447,13 +447,14 @@ public final class ResearchPilot implements AutoCloseable {
                 throw new ReviewStage.Unavailable();
             }
             check(ctx, round, grant, policies);
+            var calls = run.pending().calls();
             Received second = null;
             List<String> blindGaps = List.of();
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
                 if (round.independent().isEmpty()) return Result.rejected("缺少能交给复核人的匿名稿件。");
                 update(ctx, "独立只读复核与公开检索");
                 var blind = format(ctx, round.independent().orElseThrow(), stage, true, null);
-                UUID request = UUID.randomUUID();
+                UUID request = calls.independent();
                 check(ctx, round, grant, policies);
                 Instant started = Instant.now();
                 sending = true;
@@ -476,7 +477,7 @@ public final class ResearchPilot implements AutoCloseable {
             var principal = format(ctx, round.coordinator(), stage, false, second);
             boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3 || run.step() == 6;
             update(ctx, search ? "研究与公开检索" : "正在研究");
-            var request = UUID.randomUUID();
+            var request = calls == null ? UUID.randomUUID() : calls.coordinator();
             check(ctx, round, grant, policies);
             Instant started = Instant.now();
             sending = true;

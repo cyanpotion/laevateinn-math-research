@@ -1,10 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn.workflow;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Immutable journal and checkpoint for one paper or draw batch. Persist the reservation
@@ -26,12 +29,36 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON, REAUDIT, RECHECK
     }
 
+    /** Potential role calls for one reservation. Only the local budget records actual starts. */
+    public record CallIds(UUID independent, UUID coordinator) {
+        public CallIds {
+            if (independent == null || coordinator == null || independent.equals(coordinator)) {
+                throw new IllegalArgumentException("独立核对和协调请求须分别编号");
+            }
+        }
+
+        public static CallIds random() {
+            return new CallIds(UUID.randomUUID(), UUID.randomUUID());
+        }
+
+        @Override public String toString() { return "CallIds[local]"; }
+    }
+
     /** Request reservation. Number is one-based within the current group. */
     public record Attempt(String id, int step, int group, int number, String revision,
-                          String rulesVersion, int instructionCount) {
+                          String rulesVersion, int instructionCount,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) CallIds calls) {
+        public Attempt(String id, int step, int group, int number, String revision,
+                       String rulesVersion, int instructionCount) {
+            this(id, step, group, number, revision, rulesVersion, instructionCount, null);
+        }
+
         public Attempt {
             if (id.isBlank() || revision.isBlank() || rulesVersion.isBlank()) {
                 throw new IllegalArgumentException("派发前须读取当前版本和规范");
+            }
+            if (calls != null && step != 5 && step != 6) {
+                throw new IllegalArgumentException("本步不预留独立核对请求");
             }
         }
     }
@@ -65,9 +92,20 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 || (phase == Status.PENDING || phase == Status.UNKNOWN) != (pending != null)
                 || pending != null && (pending.step != step || pending.group != group || used >= limit
                 || pending.number != used + 1)
-                || !matchesDispatch(id, phase, pending, history)) {
+                || !matchesDispatch(id, phase, pending, history) || !distinctCalls(history)) {
             throw new IllegalArgumentException("研究进度与请求记录不符");
         }
+    }
+
+    // Holds and settlements repeat the same attempt. Only a dispatch allocates new call IDs.
+    private static boolean distinctCalls(List<Event> history) {
+        var seen = new HashSet<UUID>();
+        for (var event : history) {
+            if (event.action != Action.DISPATCH || event.attempt == null) continue;
+            var calls = event.attempt.calls;
+            if (calls != null && (!seen.add(calls.independent) || !seen.add(calls.coordinator))) return false;
+        }
+        return true;
     }
 
     // A refusal releases the slot, so its retry may share every key except the dispatch ID.
@@ -142,9 +180,13 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
 
     /** Reserve a unique request even after a previous reservation was refused. */
     public ResearchRun dispatch(String revision, String rulesVersion) {
+        return dispatch(revision, rulesVersion, null);
+    }
+
+    public ResearchRun dispatch(String revision, String rulesVersion, CallIds calls) {
         require(Status.READY);
         var request = new Attempt(id + "-attempt-" + (history.size() + 1), step, group, used + 1,
-                revision, rulesVersion, instructions().size());
+                revision, rulesVersion, instructions().size(), calls);
         return change(Action.DISPATCH, Status.PENDING, used, request, gaps, null);
     }
 

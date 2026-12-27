@@ -111,14 +111,24 @@ public final class ResearchInstructions {
 
     /** Scheduler adapter. Continuation details are already encoded as data in the coordinator input. */
     public ResearchScheduler.Planner planner(Selection selection, Sender sender) {
+        return planner(selection, sender, false);
+    }
+
+    /** The pilot binds local request IDs to the reservation after both messages have been assembled. */
+    public ResearchScheduler.Planner plannerWithCalls(Selection selection, Sender sender) {
+        return planner(selection, sender, true);
+    }
+
+    private ResearchScheduler.Planner planner(Selection selection, Sender sender, boolean bindCalls) {
         Objects.requireNonNull(selection);
         Objects.requireNonNull(sender);
         return ready -> {
             var approved = selection.load(ready);
             var round = prepare(ready, approved);
-            var expected = ready.dispatch(round.revision(), round.rules().digest());
+            var calls = bindCalls && (ready.step() == 5 || ready.step() == 6) ? ResearchRun.CallIds.random() : null;
+            var expected = ready.dispatch(round.revision(), round.rules().digest(), calls);
             var started = new AtomicBoolean();
-            return new ResearchScheduler.Prepared(round.revision(), round.rules().digest(), (reserved, ignored) -> {
+            return new ResearchScheduler.Prepared(round.revision(), round.rules().digest(), calls, (reserved, ignored) -> {
                 if (!expected.equals(reserved) || !started.compareAndSet(false, true)) {
                     throw new IllegalStateException("本次资料与预留请求不符或已经使用");
                 }

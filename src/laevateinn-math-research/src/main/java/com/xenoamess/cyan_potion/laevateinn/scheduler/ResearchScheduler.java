@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.scheduler;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.CallIds;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
@@ -36,7 +37,11 @@ public final class ResearchScheduler implements AutoCloseable {
     }
 
     /** Snapshot keys and a single-use worker bound to those exact inputs. */
-    public record Prepared(String revision, String rulesVersion, Worker worker) {
+    public record Prepared(String revision, String rulesVersion, CallIds calls, Worker worker) {
+        public Prepared(String revision, String rulesVersion, Worker worker) {
+            this(revision, rulesVersion, null, worker);
+        }
+
         public Prepared {
             Objects.requireNonNull(worker);
         }
@@ -358,7 +363,7 @@ public final class ResearchScheduler implements AutoCloseable {
         }
 
         var prepared = planner.prepare(ready);
-        var reservation = ready.dispatch(prepared.revision(), prepared.rulesVersion());
+        var reservation = ready.dispatch(prepared.revision(), prepared.rulesVersion(), prepared.calls());
         // A player may have paused or changed the instructions during preparation. Only
         // the writer that installed this particular reservation is allowed to send it.
         var actual = checkpoints.update(id, run -> !closed && !job.withdrawn && ready.equals(run) ? reservation : run);

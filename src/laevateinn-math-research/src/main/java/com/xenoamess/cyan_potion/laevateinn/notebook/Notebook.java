@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.notebook;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -882,8 +883,10 @@ public final class Notebook {
             if (!root.has("harness")) root.putNull("harness");
             else if (root.get("harness").isNull()) throw new IOException("开题记录中的执行通道无效。");
         }
-        // Pre-attribution reports have no trusted local gaps.
+        legacyAttempt(tree.path("run").path("pending"));
         for (var event : tree.path("run").path("history")) {
+            legacyAttempt(event.path("attempt"));
+            // Pre-attribution reports have no trusted local gaps.
             if (event.path("report") instanceof ObjectNode report
                     && !report.has("localGapCount")) {
                 report.put("localGapCount", 0);
@@ -894,6 +897,11 @@ public final class Notebook {
             throw new IOException("开题记录与论文编号不符");
         }
         return Optional.of(value);
+    }
+
+    // Earlier reservations have no link to individual budget entries. Never allocate IDs on load.
+    private static void legacyAttempt(JsonNode node) {
+        if (node instanceof ObjectNode attempt && !attempt.has("calls")) attempt.putNull("calls");
     }
 
     private void write(State state, Optional<byte[]> expected) throws IOException {
