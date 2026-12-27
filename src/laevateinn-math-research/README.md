@@ -8,9 +8,11 @@
 
 [设计一致性审查与开工建议](docs/consistency-review.md)　记录了已复现的评分问题，以及开始多篇自动研究前要验证的恢复、订阅和本机形式化流程。
 
-**已有可运行的桌面开发版。** 在仓库根目录用 Temurin 25、Git 和 Maven Wrapper 启动。Windows 运行 `.\scripts\run-laevateinn.ps1`，Linux 运行 `bash scripts/run-laevateinn.sh`。仅在 Windows 测试。联网抽题还需要本机 Python 3 和获准的 ChatGPT 方案。
+**已有可运行的桌面开发版。** 在仓库根目录用 Temurin 25、Git 和 Maven Wrapper 启动。Windows 运行 `.\scripts\run-laevateinn.ps1`，Linux 运行 `bash scripts/run-laevateinn.sh`。仅在 Windows 测试。联网抽题还需要本机 Python 3.11 或更高版本和获准的 ChatGPT 方案。
 
-第一次可以离线试用。点「思维池 → 手录琉璃卡」，输入题名和问题，再点「写论文」。在研究桌写英文草稿，确认后去书架翻页、放大、切换版本或打开论文目录。保存笔记不会把它标记成已完成论文。
+第一次可以离线试用。点「思维池 → 手录琉璃卡」，输入题名和问题，再点「写论文」。在研究桌点「快速笔记」写英文草稿，确认后去书架翻页、放大、切换版本或打开论文目录。保存笔记不会把它标记成已完成论文。
+
+**要让博士写首稿**，开题后直接点研究桌上的「自动研究」。先查看[委托范围与中断处理](docs/automatic-research.md)，再确认本篇授权。研究需要联网检索、本机排版和作者核对。所有研究成果均须独立复查。自动上架不会向期刊投稿或发布预印本。
 
 [离线写第一篇](docs/manual/first-paper.md) · [研究助手](docs/manual/research-tools.md) · [备份与恢复](docs/manual/storage-map.md)
 
