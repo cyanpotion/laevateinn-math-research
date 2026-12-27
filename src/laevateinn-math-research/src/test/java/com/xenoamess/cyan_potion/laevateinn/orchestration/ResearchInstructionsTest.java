@@ -183,7 +183,7 @@ class ResearchInstructionsTest {
                 "按编号交集", "连续两次独立可比", "持续循环直到全部验收标准通过", "paper_lessons_learned/<paper_id>.md");
         for (int step = 0; step <= 7; step++) {
             var round = assembly.prepare(ResearchRun.start("p", step),
-                    step == 0 ? new Batch("p", "b", 30, 21, "本批领域及输出约束") : PAPER);
+                    step == 0 ? new Batch("p", "b", 10, 0, "本批领域及输出约束") : PAPER);
             var message = round.coordinator();
             assertTrue(message.instructions().contains(expected.get(step)));
             String local = message.instructions().split("本轮规范原文", 2)[0];
@@ -196,18 +196,21 @@ class ResearchInstructionsTest {
                 assertTrue(local.contains(StepReport.Check.EXHAUSTED.description()));
             }
             assertTrue(message.instructions().contains(round.rules().text()));
-            assertTrue(message.instructions().contains("计入本次后剩余 9 次"));
             assertTrue(round.summary().contains(round.rules().digest()));
             assertTrue(round.inputDigest().matches("[a-f0-9]{64}"));
             assertFalse(round.toString().contains("本篇原问题"));
             assertFalse(message.instructions().contains("本篇原问题"));
             assertEquals(step == 5 || step == 6, round.independent().isPresent());
             if (step == 0) {
-                assertTrue(message.instructions().contains("只补 9 张"));
+                assertTrue(local.contains("本批检索目标 10 张"));
+                assertTrue(local.contains("按实际合格数量收录"));
+                assertFalse(local.contains("只补"));
+                assertFalse(local.contains("计入本次后剩余"));
                 assertTrue(message.instructions().contains("不在 JSON 外添加验收说明"));
                 assertTrue(message.input().contains("本批领域及输出约束"));
                 assertTrue(round.rules().paths().contains("analysis/review_topics.py"));
             } else {
+                assertTrue(local.contains("计入本次后剩余 9 次"));
                 assertTrue(message.input().contains("本篇原问题"));
                 assertTrue(message.input().contains(PAPER.frozen()));
             }
@@ -224,7 +227,7 @@ class ResearchInstructionsTest {
         assertThrows(IllegalArgumentException.class, () -> assembly.prepare(ResearchRun.start("q", 3), PAPER));
         assertThrows(IllegalArgumentException.class, () -> assembly.prepare(ResearchRun.start("p", 0), PAPER));
         assertThrows(IllegalArgumentException.class, () -> assembly.prepare(ready, new Batch("p", "r", 10, 0, "draw")));
-        assertThrows(IllegalArgumentException.class, () -> new Batch("p", "r", 100, 100, "draw"));
+        assertThrows(IllegalArgumentException.class, () -> new Batch("p", "r", 10, 8, "draw"));
         assertThrows(IllegalArgumentException.class, () -> new Paper("p", "r", "title", "?", "", "", 70));
         assertThrows(IllegalArgumentException.class, () -> new Paper("p", "r", "title", "?", "source", "", 101));
     }
