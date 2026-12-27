@@ -97,15 +97,18 @@ public final class OpeningStage implements Stage {
         boolean collision = coordinator.meaning() == Meaning.COLLISION;
         boolean deriving = derived(context);
         boolean blocked = coordinator.meaning() == Meaning.BLOCKED && deriving;
-        if (!collision && !blocked && coordinator.meaning() != Meaning.COMPLETE) {
+        boolean incomplete = coordinator.meaning() == Meaning.INCOMPLETE;
+        if (!collision && !blocked && !incomplete && coordinator.meaning() != Meaning.COMPLETE) {
             return Evidence.missing(context, "本轮未确认完整初稿，保留原稿待继续。");
         }
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         context.ensureCurrent();
         JsonNode data = coordinator.data();
         var proposed = data.path("derivative");
         if (!deriving && data.hasNonNull("derivative") && (!proposed.isTextual() || !proposed.textValue().isBlank())) {
             return Evidence.missing(context, "玩家尚未选择 A，不得更换研究目标。");
         }
+        if (incomplete) return OpeningDraft.keep(context, data);
         OpeningStageSearch search;
         String derivative = "";
         Notebook.Draft article = null;
@@ -204,7 +207,7 @@ public final class OpeningStage implements Stage {
         return draft;
     }
 
-    private static boolean english(String text) {
+    static boolean english(String text) {
         return ENGLISH_WORD.matcher(text).find() && text.codePoints().noneMatch(
                 cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN);
     }
