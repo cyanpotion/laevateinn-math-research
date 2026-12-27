@@ -109,6 +109,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final String model;
     private final String effort;
     private final Function<CodexNetwork, ResearchSession.Provider> provider;
+    private final ChatGptAccounts accounts;
     private CodexNetwork network = CodexNetwork.SYSTEM;
     private Consumer<UsageWindows> windowObserver;
     private final Consumer<ResearchAgent> release;
@@ -130,14 +131,14 @@ public final class ResearchAgent implements AutoCloseable {
     public ResearchAgent(ChatGptAuth auth, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
         this(stateRoot, requestId, rules, model, effort, release,
-                ResearchSession.authorized(auth, executable));
+                ResearchSession.authorized(auth, executable), null);
     }
 
     /** Bind the approved login now and obtain its token right before launching the process. */
     public ResearchAgent(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID requestId,
                          RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
         this(stateRoot, requestId, rules, model, effort, release,
-                ResearchSession.authorized(accounts, owner, executable));
+                ResearchSession.authorized(accounts, owner, executable), accounts);
     }
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
@@ -147,18 +148,20 @@ public final class ResearchAgent implements AutoCloseable {
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
                   ResearchSession.Provider provider, Consumer<ResearchAgent> release) {
-        this(stateRoot, requestId, rules, model, effort, release, ignored -> provider);
+        this(stateRoot, requestId, rules, model, effort, release, ignored -> provider, null);
         Objects.requireNonNull(provider);
     }
 
-    private ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
-                          Consumer<ResearchAgent> release, Function<CodexNetwork, ResearchSession.Provider> provider) {
+    ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
+                  Consumer<ResearchAgent> release, Function<CodexNetwork, ResearchSession.Provider> provider,
+                  ChatGptAccounts accounts) {
         this.stateRoot = stateRoot.toAbsolutePath().normalize();
         this.requestId = Objects.requireNonNull(requestId);
         this.rules = Objects.requireNonNull(rules);
         this.model = Objects.requireNonNull(model);
         this.effort = Objects.requireNonNull(effort);
         this.provider = Objects.requireNonNull(provider);
+        this.accounts = accounts;
         this.release = Objects.requireNonNull(release);
     }
 
@@ -253,8 +256,16 @@ public final class ResearchAgent implements AutoCloseable {
 
     private void checkRequestGrant(ResearchSession target) throws InterruptedException, IOException {
         beforeRequest();
-        requireGrant(target);
+        requireSendGrant(target);
         beforeRequest(); // Even a local grant lookup may have waited on a concurrent token refresh.
+    }
+
+    private void requireSendGrant(ResearchSession target) throws IOException {
+        // Read other windows' usage stops at send boundaries, never on every streamed delta.
+        if (accounts != null && accounts.refreshUsagePause()) {
+            throw new IOException("此账号已达 ChatGPT 用量上限，请在「管理用量」核对。");
+        }
+        requireGrant(target);
     }
 
     private static boolean validInput(String input, Duration timeout, Consumer<String> delta) {
@@ -432,11 +443,12 @@ public final class ResearchAgent implements AutoCloseable {
                 if (!running()) {
                     throw new IOException("当前没有可补充说明的研究请求。");
                 }
+                if (Thread.currentThread().isInterrupted()) throw new IOException("本次补充说明已取消，未发送。");
                 target = session;
                 sendingInstruction = true;
             }
             try {
-                requireGrant(target);
+                requireSendGrant(target);
                 if (!running()) throw new IOException();
                 // A sender interrupted while waiting for the controls or grant has sent nothing.
                 // Leave the paper running so it can receive a later approved instruction.

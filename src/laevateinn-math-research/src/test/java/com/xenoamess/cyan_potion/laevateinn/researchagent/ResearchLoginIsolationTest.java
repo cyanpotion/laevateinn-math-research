@@ -83,6 +83,48 @@ class ResearchLoginIsolationTest {
         }
     }
 
+    @Test void anExternalUsageStopBlocksAnInstructionEvenWhileTheOriginalPaperIsStillStreaming() throws Exception {
+        var accounts = SyntheticAccounts.open(home);
+        var owner = accounts.add("研究室");
+        var identity = accounts.login(owner);
+        accounts.select(owner);
+        var paper = new Paper(() -> accounts.profiles().stream().anyMatch(p -> p.selected()
+                && !p.usageLimited() && p.identity().orElse(null) == identity));
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+             var agent = new ResearchAgent(home, UUID.randomUUID(), new RuleLoader(home), "test", "high",
+                     unused -> {}, network -> () -> directory -> paper, accounts)) {
+            var result = pool.submit(() -> paper.run(agent, "A"));
+            assertTrue(paper.ready.await(5, TimeUnit.SECONDS));
+            agent.steer("before pause");
+            SyntheticAccounts.open(home).markUsageLimited(owner);
+            assertTrue(paper.authorized()); // The running window has not re-read the pause yet.
+            assertThrows(IOException.class, () -> agent.steer("after pause"));
+            assertEquals(List.of("before pause"), paper.instructions);
+            assertFalse(paper.authorized());
+            assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test void aPauseBetweenThreadStartupAndDispatchPreventsTheInitialManuscriptFromBeingSent() throws Exception {
+        var accounts = SyntheticAccounts.open(home);
+        var owner = accounts.add("研究室");
+        accounts.login(owner);
+        accounts.select(owner);
+        var other = SyntheticAccounts.open(home);
+        var paper = new Paper(() -> true);
+        paper.onGrant = () -> {
+            paper.onGrant = () -> {};
+            assertDoesNotThrow(() -> other.markUsageLimited(owner));
+        };
+        paper.finish.countDown();
+        try (var agent = new ResearchAgent(home, UUID.randomUUID(), new RuleLoader(home), "test", "high",
+                unused -> {}, network -> () -> directory -> paper, accounts)) {
+            var failure = assertThrows(ResearchAgent.RoundFailure.class, () -> paper.run(agent, "A"));
+            assertEquals(ResearchAgent.Delivery.REJECTED, failure.delivery());
+            assertNull(paper.input);
+        }
+    }
+
     private final class Paper implements ResearchSession {
         private final BooleanSupplier grant;
         private final CountDownLatch ready = new CountDownLatch(1);
