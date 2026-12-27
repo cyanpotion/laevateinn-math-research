@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.storage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,6 +15,50 @@ final class PaperGitTest {
     private static final String SOLUTION = "lean/drafts/v001/Solution.lean";
     private static final byte[] PROOF = "example : True := by trivial\n".getBytes(UTF_8);
     @TempDir Path temp;
+
+    @Test
+    void realGitFailuresRetainTheirDiagnosticsAndNeverRepeatACommit() throws IOException {
+        var git = new PaperGit(temp);
+        git.init();
+        var paths = List.of("note.tex");
+        Files.writeString(temp.resolve("note.tex"), "First draft");
+        Path branch = temp.resolve(".git/refs/heads/master");
+        Path lock = Files.createFile(branch.resolveSibling("master.lock"));
+        var blocked = assertThrows(IOException.class, () -> git.commit("First draft", paths));
+        assertTrue(blocked.getMessage().contains("master.lock"), blocked.getMessage());
+        assertFalse(Files.exists(branch));
+        Files.delete(lock);
+
+        git.commit("First draft", paths);
+        git.checkClean(paths);
+        String tip = Files.readString(branch);
+        // A no-op commit generally explains the failure on stdout instead of stderr.
+        var unchanged = assertThrows(IOException.class, () -> git.commit("No changes", paths));
+        assertTrue(unchanged.getCause().getMessage().matches("(?s)本地 Git 操作失败 .+"), unchanged.getMessage());
+        assertEquals(tip, Files.readString(branch));
+        assertEquals(1, Files.readAllLines(temp.resolve(".git/logs/HEAD")).size());
+    }
+
+    @Test
+    void verboseStatusAndIgnoredPathErrorsDrainBeyondTheDiagnosticLimit() throws IOException {
+        var git = new PaperGit(temp);
+        git.init();
+        Path notes = Files.createDirectory(temp.resolve("notes"));
+        var paths = new ArrayList<String>();
+        for (int i = 0; i < 120; i++) {
+            String name = "draft-" + i + "-" + "x".repeat(90) + ".tex";
+            Files.createFile(notes.resolve(name));
+            paths.add("notes/" + name);
+        }
+        var dirty = assertThrows(IOException.class, () -> git.checkClean(List.of("notes")));
+        assertTrue(dirty.getMessage().contains("目标文件有外部修改"), dirty.getMessage());
+        Files.writeString(Files.createDirectories(temp.resolve(".git/info")).resolve("exclude"), "/notes/*.tex\n");
+        var rejected = assertThrows(IOException.class, () -> git.commit("Ignored files", paths));
+        String detail = rejected.getCause().getMessage();
+        assertTrue(detail.contains("draft-"), detail);
+        assertTrue(detail.getBytes(UTF_8).length <= "本地 Git 操作失败 ".getBytes(UTF_8).length + 4096);
+        assertFalse(Files.exists(temp.resolve(".git/refs/heads/master")));
+    }
 
     @Test
     void savesNestedProofWithoutAddingNeighboursOrRestoringAnExternalDeletion() throws IOException {

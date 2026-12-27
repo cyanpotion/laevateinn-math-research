@@ -1,13 +1,18 @@
 package com.xenoamess.cyan_potion.laevateinn.storage;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Only local history owned by the desk may be updated. Opening a book never invokes Git. */
 final class PaperGit {
@@ -128,10 +133,17 @@ final class PaperGit {
         }
     }
 
-    private static String readLog(Path file) throws IOException {
-        try (var input = Files.newInputStream(file)) {
-            return new String(input.readNBytes(4096), java.nio.charset.StandardCharsets.UTF_8);
-        }
+    // Both pipes must drain while Git runs, even on a single-core machine. Only keep the diagnostic prefix.
+    private static FutureTask<String> readLog(InputStream input) {
+        var task = new FutureTask<String>(() -> {
+            try (input) {
+                byte[] prefix = input.readNBytes(4096);
+                input.transferTo(OutputStream.nullOutputStream());
+                return new String(prefix, java.nio.charset.StandardCharsets.UTF_8);
+            }
+        });
+        Thread.ofPlatform().daemon().name("paper-git-output").start(task);
+        return task;
     }
 
     private Result run(List<String> args) throws IOException {
@@ -152,32 +164,31 @@ final class PaperGit {
             env.put("GIT_" + role + "_NAME", "Research Desk");
             env.put("GIT_" + role + "_EMAIL", "desk@example.invalid");
         }
-        Path logs = Files.createTempDirectory("paper-git-");
-        Path output = logs.resolve("stdout");
-        Path errors = logs.resolve("stderr");
+        // A Windows lock on a redirected output file must never turn a completed commit into a failed save.
+        Process process = builder.start();
+        var output = readLog(process.getInputStream());
+        var errors = readLog(process.getErrorStream());
         try {
-            Process process = builder.redirectOutput(output.toFile()).redirectError(errors.toFile()).start();
-            try {
-                if (!process.waitFor(30, TimeUnit.SECONDS)) {
-                    throw new IOException("论文 Git 操作超时");
-                }
-                String diagnostics = readLog(errors);
-                if (process.exitValue() != 0) {
-                    throw new IOException("本地 Git 操作失败 " + (diagnostics.isBlank() ? readLog(output) : diagnostics).strip());
-                }
-                return new Result(readLog(output), diagnostics);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IOException("本地 Git 操作已中断", interrupted);
-            } finally {
-                if (process.isAlive()) {
-                    process.destroyForcibly();
-                }
+            process.getOutputStream().close();
+            if (!process.waitFor(30, TimeUnit.SECONDS)) {
+                throw new IOException("论文 Git 操作超时");
             }
+            String diagnostics = errors.get(2, TimeUnit.SECONDS);
+            if (process.exitValue() != 0) {
+                String detail = diagnostics.isBlank() ? output.get(2, TimeUnit.SECONDS) : diagnostics;
+                throw new IOException("本地 Git 操作失败 " + detail.strip());
+            }
+            return new Result(output.get(2, TimeUnit.SECONDS), diagnostics);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("本地 Git 操作已中断", interrupted);
+        } catch (ExecutionException | TimeoutException failure) {
+            String message = process.exitValue() == 0 ? "未能读取本地 Git 操作结果" : "本地 Git 操作失败";
+            throw new IOException(message, failure);
         } finally {
-            Files.deleteIfExists(output);
-            Files.deleteIfExists(errors);
-            Files.deleteIfExists(logs);
+            if (process.isAlive()) process.destroyForcibly();
+            output.cancel(true);
+            errors.cancel(true);
         }
     }
 }
