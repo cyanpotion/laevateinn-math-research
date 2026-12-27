@@ -6,7 +6,7 @@
 
 ## 桌面端实际检查的内容
 
-「研究设置 → 检查 Codex」只探测游戏内的独立安装。按[安装说明](getting-started.md)将原版程序放在游戏模块目录中。Windows x64 路径为 `runtime/codex/0.180.0/bin/codex.exe`，Linux x64 路径为 `runtime/codex/0.180.0/bin/codex`。Linux 未实机验收。
+「研究设置 → 检查 Codex」只探测游戏内的独立安装。发行包已附带原版程序，从源码运行时可按[安装说明](getting-started.md#检查与补装-codex)补装。Windows x64 路径为 `runtime/codex/0.180.0/bin/codex.exe`，Linux x64 路径为 `runtime/codex/0.180.0/bin/codex`。Linux 未实机验收。
 
 1. [桌面启动器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntime.java)检查文件的真实路径和[对应平台的 SHA-256](../src/main/resources/codex-0.180.0.properties)。找不到或不匹配时停止，不从系统 PATH 寻找替代品。该检查覆盖主程序文件，不能证明系统沙箱生效。
 2. [进程适配器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)先移除 `ACCESS_TOKEN`，运行 `--version`，要求返回 `codex-cli 0.180.0`。随后以占位令牌启动标准输入输出模式的 App Server。[握手](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)核对应用名、版本、独立主目录及 `config/read` 返回的配置。
@@ -16,21 +16,24 @@
 
 ## 真实请求的边界
 
-[自动研究](automatic-research.md)调用 Codex 时，与手动「Codex 讨论」共用上述主程序校验和只读配置。实际推理使用玩家授权给游戏的注册账号。每次请求有自己的状态目录，目录下分别使用 `codex-home`、`profile`、`work` 和 `tmp`。以下路径相对于玩家档案，可能留下稿件、研究资料和敏感对话，请勿随报告分享。
+[自动研究](automatic-research.md)调用 Codex 时，与「论文讨论」的 Codex 通道共用上述主程序校验和只读约束。公开检索按本轮任务单独配置。实际推理使用玩家授权给游戏的注册账号。每次请求有自己的状态目录，目录下分别使用 `codex-home`、`profile`、`work` 和 `tmp`。以下路径相对于玩家档案，可能留下稿件、研究资料和敏感对话，请勿随报告分享。
 
 | 用途 | 状态目录 | 令牌与请求 |
 | --- | --- | --- |
 | 设置里的本机检查 | `probes/<随机编号>` | 只用占位令牌，不发模型请求 |
-| 手动 Codex 讨论 | `discussions/<论文编号>/<注册编号>/<请求编号>` | 每次单独确认，送达不明时用讨论记录核对 |
+| 测试方案连接、和博士聊聊、选题抽卡 | 分别在 `codex-checks/`、`chat/`、`codex-draw/` 下按注册编号和请求编号分开 | 仅抽卡要求公开检索。方案测试和日常聊天都不启用检索 |
+| 问博士 | `advice/<论文编号>/<注册编号>/<请求编号>` | 第 1 步要求公开检索，其他步骤不开启检索 |
+| 论文讨论 | `discussions/<论文编号>/<注册编号>/<请求编号>` | 每次单独确认，不检索。送达不明时用讨论记录核对 |
 | 自动研究中的 Codex 请求 | `research-runs/<论文编号>/<注册编号>/<请求编号>` | 在本篇授权内逐次启动，独立复核和主请求分开。中断后按本篇记录核对 |
 
-- [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)仅在授权时已安装原版程序、且本轮不要求检索时使用 Codex。目前适用于第 4、5、7 步。每次启动再校验程序。第 1、2、3、6 步需要公开检索，直接使用 Responses。未安装 Codex 时，第 4、5、7 步也可直接用 Responses。直接请求不启动 App Server。
+- [StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java)按开题时固定的通道只装配一种研究服务。默认使用原版 Codex 0.180.0，每次启动前再校验程序。程序缺失、校验失败或检索凭据不足时不会改走直连。主动选择 Responses 直连开题的论文不启动 App Server。
+- [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)按[步骤和角色](workflow.md#自动研究的执行顺序)为每次请求设置检索权限。需要检索时，Codex 还须在本轮回答前取得打开公开网页或页内查找的[工具回执](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexWebEvidence.java)。回复中的网址不能代替回执。
 - **只读约束作用于 Codex 会话。** [研究调度器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)另行核对结构化答复，交由游戏的本机服务保存、编译、评分和检查。稿件及规则作为请求内容传入，真实论文仓库不会成为 Codex 的工作目录。游戏在本地提交稿件不需要向 Codex 提供 Git、TeX 或 Python 命令行。第 4 步的[本机证明检查](local-proof-checks.md)由游戏单独执行。选择原生核对不会向 Codex 开放命令执行权限。
-- 访问推理服务需要网络。禁用网络搜索和 Shell 工具只限制模型能调用的工具，不会使推理离线。「检查 Codex」不会登录玩家日常使用的 CLI，也不会读取订阅余量。[原生用量读取接口](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRateLimits.java)要求另行授权的原生登录和可核对的账号身份，不能把游戏传入的 `ACCESS_TOKEN` 当作该登录。用量读数本身不能授权切号、续发或恢复委托。
+- 即使本轮关闭检索，访问推理服务仍需要网络。「检查 Codex」不会登录玩家日常使用的 CLI，也不会读取订阅余量。[原生用量读取接口](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRateLimits.java)要求另行授权的原生登录和可核对的账号身份，不能把游戏传入的 `ACCESS_TOKEN` 当作该登录。用量读数本身不能授权切号、续发或恢复委托。
 
 ## 原版能限制什么
 
-- [该版本的沙箱策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1332)中，`read-only` 默认禁网且不给写权限，仍允许读取系统权限可见的文件。空工作目录无法限定可读范围。[审批策略](https://learn.chatgpt.com/docs/agent-approvals-security)中的 `never` 关闭审批提问，沙箱允许的命令仍可运行。当前适配器另行禁用 Shell、统一执行、代码工具、插件、MCP 和网络搜索。
+- [该版本的沙箱策略](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/protocol.rs#L1296-L1332)中，`read-only` 默认禁网且不给写权限，仍允许读取系统权限可见的文件。空工作目录无法限定可读范围。[审批策略](https://learn.chatgpt.com/docs/agent-approvals-security)中的 `never` 关闭审批提问，沙箱允许的命令仍可运行。当前适配器另行禁用 Shell、统一执行、代码工具、插件和 MCP。仅在需要检索的请求中启用服务端网页搜索。
 - [Windows 沙箱](https://learn.chatgpt.com/docs/windows/windows-sandbox)有 MXC、`elevated` 和 `unelevated`。MXC 依赖主机支持，优先选择 MXC 仍可能回退。`elevated` 需要管理员批准配置，命令使用低权限身份和防火墙规则。`unelevated` 网络隔离较弱，不能拒读指定路径。游戏应阻止降级到该模式。[就绪状态](https://learn.chatgpt.com/docs/app-server)中的 `ready` 也可能来自旧实现，不能单独用于放行。
 - 0.180.0 生成的 `v2/ThreadShellCommandParams.json` 明确说明 `thread/shellCommand` 在沙箱外以完整权限运行。游戏不向模型或游戏 MCP 透传此接口，也不转发任意 `command/exec`、进程启动或配置写入请求。收到命令与文件审批时返回 `decline`，追加权限返回空集合，未知请求拒绝。
 
