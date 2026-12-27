@@ -10,7 +10,7 @@ import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 
-/** Session-local reader controls. Rendering uses only the bound page numbers, never the PDF or the profile. */
+/** Session-local reader controls. Rendering uses only the bound page numbers and line positions. */
 final class StudioReadTools {
     private static final Color INK = new Color(0x143E37);
     private static final Color GOLD = new Color(0x89591C);
@@ -23,6 +23,7 @@ final class StudioReadTools {
     private StudioReaderIndex.Result result;
 
     int hitCount() { return result == null ? 0 : result.pages().size(); }
+    float baseline(int page) { return result == null ? -1 : result.baselines().getOrDefault(page, -1f); }
     int markCount() { return marks.size(); }
     boolean marked(int page) { return marks.contains(page); }
 
@@ -120,7 +121,7 @@ final class StudioReadTools {
             case "reader_mark_next" -> show(s, adjacent(marks, s.page, true));
             case "reader_hit_next", "reader_hit_prev" -> {
                 if (hitCount() == 0) throw new IllegalStateException();
-                show(s, adjacent(result.pages(), s.page, id.equals("reader_hit_next")));
+                showHit(s, adjacent(result.pages(), s.page, id.equals("reader_hit_next")));
             }
             default -> throw new IllegalArgumentException();
         }
@@ -153,6 +154,7 @@ final class StudioReadTools {
         var key = current;
         var book = s.notebook;
         int start = s.page;
+        int offset = s.readOffset;
         s.async("正在本机查找本版 PDF 的文字…", () -> {
             StudioReaderIndex.Result found;
             try {
@@ -171,9 +173,9 @@ final class StudioReadTools {
             return () -> {
                 if (!reading(s) || current != key || s.notebook != book) return;
                 result = found;
-                if (hitCount() > 0 && s.page == start && !found.pages().contains(start)) {
+                if (hitCount() > 0 && s.page == start && s.readOffset == offset) {
                     try {
-                        show(s, adjacent(found.pages(), start, true));
+                        showHit(s, found.pages().contains(start) ? start : adjacent(found.pages(), start, true));
                     } catch (IOException unavailable) {
                         s.message = "已找到匹配页，但未能跳转，请重新打开这版 PDF。";
                         return;
@@ -182,9 +184,16 @@ final class StudioReadTools {
                 if (current != key) return;
                 if (!found.hasText()) s.message = "没有提取到可查找的文字。扫描图像需要另行识别。";
                 else s.message = (hitCount() == 0 ? "未找到匹配。" : "共 " + hitCount() + " 页匹配，可循环查看。")
+                        + (found.baselines().isEmpty() ? "" : "可定位的页以金色箭头标出首处匹配行。")
                         + (found.partial() ? "部分页面无文字或超过读取上限，结果可能不全。" : "");
             };
         });
+    }
+
+    private void showHit(ResearchSession s, int page) throws IOException {
+        if (page != s.page) s.showPage(page);
+        float y = baseline(page);
+        if (y >= 0) s.readOffset = StudioReader.matchOffset(s.pdf, y);
     }
 
     private static void show(ResearchSession s, int page) throws IOException {

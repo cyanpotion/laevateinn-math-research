@@ -27,6 +27,10 @@ final class StudioReader {
         return pdf == null ? 0 : Math.max(0, height(pdf) - HEIGHT);
     }
 
+    static int matchOffset(BufferedImage pdf, float baseline) {
+        return Math.clamp(Math.round(baseline * height(pdf)) - HEIGHT / 2, 0, maxOffset(pdf));
+    }
+
     static String position(int offset, int limit) {
         if (limit <= 0) return "整页可见";
         if (offset <= 0) return "页首";
@@ -44,7 +48,7 @@ final class StudioReader {
 
         int limit = maxOffset(s.pdf);
         int offset = Math.clamp(s.readOffset, 0, limit);
-        drawPage(c.g, s.pdf, offset, limit);
+        drawPage(c.g, s.pdf, offset, limit, s.readTools.baseline(s.page));
         c.text("第 " + s.edition + " 版", 64, 217, 16, INK);
         c.g.setColor(RULE);
         for (int y : new int[]{193, 259, 469, 654}) c.g.drawLine(61, y, 163, y);
@@ -101,7 +105,7 @@ final class StudioReader {
         c.button("folder", imported ? "副本目录" : "论文目录", 1276, 669, 104, 43, false, true);
     }
 
-    private static void drawPage(Graphics2D canvas, BufferedImage pdf, int offset, int limit) {
+    private static void drawPage(Graphics2D canvas, BufferedImage pdf, int offset, int limit, float baseline) {
         int w = Math.min(WIDTH, pdf.getWidth());
         int h = height(pdf);
         int visible = Math.min(h, HEIGHT);
@@ -113,6 +117,12 @@ final class StudioReader {
             g.fillRect(x + 3, y + 4, w, visible);
             g.setColor(RULE);
             g.drawRect(x - 1, y - 1, w + 1, visible + 1);
+            int row = Math.min(h - 1, Math.round(baseline * h)) - offset;
+            if (baseline >= 0 && row >= 0 && row < visible) {
+                // Keep the marker in the margin, outside both the original pixels and the controls.
+                g.setColor(GOLD);
+                g.fillPolygon(new int[]{x - 13, x - 3, x - 13}, new int[]{y + row - 6, y + row, y + row + 6}, 3);
+            }
             if (limit > 0) {
                 int thumb = Math.max(16, HEIGHT * HEIGHT / h);
                 int top = TOP + (int) Math.round((HEIGHT - thumb) * (double) offset / limit);

@@ -1,6 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -14,6 +20,63 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(90)
 final class StudioReaderSearchEditTest {
     @TempDir Path home;
+
+    @Test void searchScrollsToTheFirstMatchingLineOnEachPageAndMarksOnlyTheMargin() throws Exception {
+        var file = home.resolve("cropped.pdf");
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (int y : List.of(130, 400)) {
+                var page = new PDPage();
+                page.setCropBox(new PDRectangle(20, 70, 540, 700));
+                doc.addPage(page);
+                try (var writer = new PDPageContentStream(doc, page)) {
+                    writer.beginText();
+                    writer.setFont(font, 12);
+                    writer.newLineAtOffset(60, 720);
+                    writer.showText("Introduction");
+                    writer.newLineAtOffset(0, y - 720);
+                    writer.showText("Private   graph");
+                    writer.newLineAtOffset(0, -15);
+                    writer.showText("theory");
+                    writer.newLineAtOffset(0, -15);
+                    writer.showText("Graph theory again");
+                    writer.endText();
+                }
+            }
+            doc.save(file.toFile());
+        }
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            session.notebook.importPdf(file);
+            for (var id : List.of("library", "book_0", "reader")) press(session, id);
+            find(session, "gRaPh theory");
+            assertEquals(2, session.state().path("matchingPages").asInt(), session.message);
+            assertFalse(session.state().toString().contains("gRaPh"));
+            assertEquals(0, session.page);
+            assertMarked(session, 1280);
+            press(session, "reader_hit_next");
+            assertEquals(1, session.page);
+            assertMarked(session, 740);
+            press(session, "reader_hit_prev");
+            assertEquals(0, session.page);
+            assertMarked(session, 1280);
+            int position = session.readOffset;
+            find(session, "absent");
+            assertEquals(position, session.readOffset);
+            var canvas = new StudioCanvas();
+            canvas.paint(session);
+            assertNotEquals(0xA76E27, canvas.frame.getRGB(170, 109 + 1280 - position) & 0xffffff);
+        }
+    }
+
+    private static void assertMarked(ResearchSession session, int baseline) throws Exception {
+        int row = baseline - session.readOffset;
+        assertTrue(row >= 0 && row < 620, "Hit outside the reader at row " + row);
+        var canvas = new StudioCanvas();
+        canvas.paint(session);
+        assertEquals(0xA76E27, canvas.frame.getRGB(170, 109 + row) & 0xffffff);
+        assertArrayEquals(session.pdf.getRGB(0, session.readOffset, 1080, 620, null, 0, 1080),
+                canvas.frame.getRGB(180, 109, 1080, 620, null, 0, 1080));
+    }
 
     @Test void submittingInvalidTextDiscardsPreviousHitsButCancellingKeepsThem() throws Exception {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {

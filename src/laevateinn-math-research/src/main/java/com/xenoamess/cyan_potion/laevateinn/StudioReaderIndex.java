@@ -14,7 +14,9 @@ import java.io.InterruptedIOException;
 import java.io.StringWriter;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /** Worker-only search of one authorized PDF snapshot. No OCR, filesystem lookup or retained text. */
@@ -25,8 +27,12 @@ final class StudioReaderIndex {
 
     private StudioReaderIndex() {}
 
-    record Result(List<Integer> pages, boolean partial, boolean hasText) {
-        Result { pages = List.copyOf(pages); }
+    // Baselines are fractions of the displayed crop height. Keep no glyphs or search text.
+    record Result(List<Integer> pages, boolean partial, boolean hasText, Map<Integer, Float> baselines) {
+        Result {
+            pages = List.copyOf(pages);
+            baselines = Map.copyOf(baselines);
+        }
     }
 
     static Result find(byte[] pdf, String query) throws IOException {
@@ -50,7 +56,7 @@ final class StudioReaderIndex {
                 }
                 checkCancelled();
                 return new Result(reader.hits, reader.partial || reader.searchable < document.getNumberOfPages(),
-                        reader.searchable > 0 || reader.sawText);
+                        reader.searchable > 0 || reader.sawText, reader.baselines);
             }
         } catch (IOException | RuntimeException | StackOverflowError malformed) {
             checkCancelled();
@@ -105,9 +111,11 @@ final class StudioReaderIndex {
     private static final class Pages extends PDFTextStripper {
         private final Pattern term;
         private final List<Integer> hits = new ArrayList<>();
+        private final Map<Integer, Float> baselines = new HashMap<>();
+        private final List<Float> lines = new ArrayList<>();
         private final StringWriter text = new StringWriter();
         private int pageSize, total, operators, searchable;
-        private boolean partial, sawText;
+        private boolean partial, sawText, lineStarted;
 
         Pages(String phrase) {
             term = phrasePattern(phrase);
@@ -143,6 +151,20 @@ final class StudioReaderIndex {
             super.processTextPosition(position);
         }
 
+        @Override protected void writeLineSeparator() throws IOException {
+            super.writeLineSeparator();
+            lineStarted = false;
+        }
+
+        @Override protected void writeString(String value, List<TextPosition> positions) throws IOException {
+            super.writeString(value, positions);
+            if (lineStarted || value.codePoints().allMatch(cp -> Character.isWhitespace(cp)
+                    || Character.isSpaceChar(cp))) return;
+            lineStarted = true;
+            // getY is already relative to the top of the cropped, rotated page.
+            lines.add(positions.isEmpty() ? Float.NaN : positions.getFirst().getY());
+        }
+
         @Override protected void endPage(PDPage page) throws IOException {
             super.endPage(page);
             checkCancelled();
@@ -150,11 +172,29 @@ final class StudioReaderIndex {
             text.getBuffer().setLength(0);
             pageSize = 0;
             String words = normalize(source, true);
-            if (words.isEmpty()) return;
-            searchable++;
-            if (term.matcher(words).find()) {
-                hits.add(getCurrentPageNo() - 1);
+            if (!words.isEmpty()) {
+                searchable++;
+                var match = term.matcher(words);
+                if (match.find()) recordHit(page, words, match.start());
             }
+            lines.clear();
+            lineStarted = false;
+        }
+
+        private void recordHit(PDPage page, String words, int start) {
+            int index = getCurrentPageNo() - 1;
+            hits.add(index);
+            // Normalization folds empty lines. If text and geometry disagree, keep just the page hit.
+            int line = 0, count = 1;
+            for (int i = words.indexOf('\n'); i >= 0; i = words.indexOf('\n', i + 1)) {
+                count++;
+                if (i < start) line++;
+            }
+            if (count != lines.size()) return;
+            var crop = page.getCropBox();
+            float height = page.getRotation() % 180 == 0 ? crop.getHeight() : crop.getWidth();
+            float y = lines.get(line) / height;
+            if (y >= 0 && y <= 1) baselines.put(index, y);
         }
     }
 }

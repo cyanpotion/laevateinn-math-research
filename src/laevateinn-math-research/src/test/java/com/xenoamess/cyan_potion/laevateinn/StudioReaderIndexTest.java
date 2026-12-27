@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
@@ -78,6 +79,31 @@ class StudioReaderIndexTest {
         assertEquals(List.of(0), StudioReaderIndex.find(bytes, "[0]+b.*").pages());
         assertEquals(List.of(2), StudioReaderIndex.find(bytes, "e\u0301TUDE").pages());
         assertTrue(StudioReaderIndex.find(bytes, "^.*$").pages().isEmpty());
+    }
+
+    @Test void firstMatchUsesTheRotatedCropAndDoesNotKeepOffPageCoordinates() throws Exception {
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (int angle : List.of(0, 90, 180, 270, 0)) {
+                var page = new PDPage();
+                page.setCropBox(new PDRectangle(20, 70, 500, 600));
+                page.setRotation(angle);
+                doc.addPage(page);
+                try (var writer = new PDPageContentStream(doc, page)) {
+                    writer.beginText();
+                    writer.setFont(font, 10);
+                    writer.newLineAtOffset(120, doc.getNumberOfPages() == 5 ? 710 : 220);
+                    writer.showText("Needle");
+                    writer.endText();
+                }
+            }
+            var result = StudioReaderIndex.find(save(doc), "needle");
+            assertEquals(List.of(0, 1, 2, 3, 4), result.pages());
+            assertEquals(List.of(0.75f, 0.2f, 0.25f, 0.8f), result.pages().stream().limit(4)
+                    .map(result.baselines()::get).toList());
+            assertFalse(result.baselines().containsKey(4));
+            assertThrows(UnsupportedOperationException.class, () -> result.baselines().clear());
+        }
     }
 
     @Test void blankAndImageOnlyPagesNeitherShiftNumbersNorCountAsSearchable() throws Exception {
