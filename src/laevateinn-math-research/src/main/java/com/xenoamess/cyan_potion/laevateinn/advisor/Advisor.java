@@ -551,8 +551,16 @@ public final class Advisor implements AutoCloseable {
         return executeMeteredRound(owner, message, requireSearch, delta).text();
     }
 
-    /** The final answer and its own service-reported token counts. Each unknown count is -1. */
-    public record MeteredRound(String text, long inputTokens, long outputTokens) {
+    /** Final answer, token counts (-1 if unknown) and search pages from this response only. */
+    public record MeteredRound(String text, long inputTokens, long outputTokens, List<String> searchSources) {
+        public MeteredRound {
+            searchSources = List.copyOf(searchSources);
+        }
+
+        public MeteredRound(String text, long inputTokens, long outputTokens) {
+            this(text, inputTokens, outputTokens, List.of());
+        }
+
         @Override public String toString() { return "MeteredRound[research]"; }
     }
 
@@ -693,7 +701,7 @@ public final class Advisor implements AutoCloseable {
             } else if (connection instanceof AdvisorService.Registered registered && owner.equals(registered.owner())) {
                 var result = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
                         round::progress);
-                answer = new MeteredRound(result.text(), result.inputTokens(), result.outputTokens());
+                answer = new MeteredRound(result.text(), result.inputTokens(), result.outputTokens(), result.searchSources());
             } else {
                 throw new Notice("请先选择本轮绑定的注册账号。");
             }

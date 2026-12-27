@@ -414,6 +414,116 @@ class ResponsesClientTest {
         return MESSAGE.replace("\"role\"", "\"phase\":\"" + phase + "\",\"role\"").replace("已完成", text);
     }
 
+    private static String search(String... urls) {
+        var sources = ResponseTransport.JSON.createArrayNode();
+        for (String url : urls) sources.addObject().put("type", "url").put("url", url);
+        return SEARCH.replace("\"query\"", "\"sources\":" + sources + ",\"query\"");
+    }
+
+    private static String cited(String phase, String url) {
+        return message(phase, "答复中的 https://model.example.test/guess").replace("\"text\":",
+                "\"annotations\":[{\"type\":\"url_citation\",\"url\":\"" + url + "\"}],\"text\":");
+    }
+
+    private ResponsesClient.Result round() throws IOException, InterruptedException {
+        return client.respondRound(TOKEN, "chosen", "high", "rules", "question", true, preview::add, ignored -> { });
+    }
+
+    @Test
+    void publicPageCanonicalizesUnicodeWithoutChangingPathCaseOrEscapedSeparators() {
+        String page = "https://example.test/%E8%AE%BA%E6%96%87/A%2Fb";
+        assertEquals(page, ResponsesClient.publicPage("HTTPS://Example.Test.:443/论文/A%2fb?q=代数#页码").orElseThrow());
+        assertEquals(page, ResponsesClient.publicPage("https://example.test/%e8%ae%ba%e6%96%87/A%2Fb").orElseThrow());
+        assertEquals("http://example.test:8080/Title",
+                ResponsesClient.publicPage("http://Example.Test:8080/Title?query=terms").orElseThrow());
+        assertTrue(ResponsesClient.publicPage(null).isEmpty());
+        for (String suffix : List.of("?q=math&X-Amz-Signature=PRIVATE", "?%61ccess_token=PRIVATE",
+                "?API_KEY=PRIVATE", "?X-Goog-Credential=PRIVATE", "#sig=PRIVATE", "#令牌=PRIVATE",
+                "/%E4%BB%A4%E7%89%8C/PRIVATE", "/%EF%BC%A0name", "/%FF", "/" + "文".repeat(250))) {
+            assertTrue(ResponsesClient.publicPage("https://example.test/article" + suffix).isEmpty());
+        }
+    }
+
+    @Test
+    void onlyCompletedSearchAndFinalCitationsContributeInMetadataOrder() throws Exception {
+        String proposed = "data: {\"type\":\"response.output_item.done\",\"item\":"
+                + search("https://proposed.example.test/preview") + "}\n\n";
+        String output = String.join(",",
+                cited("commentary", "https://example.test/comment"),
+                search("HTTPS://Math.Example.Test/paper?a=1#part", "http://example.test/a%20b?q=PRIVATE",
+                        "https://math.example.test/paper#duplicate"),
+                search("https://example.test/ignored").replace("\"search\"", "\"open_page\""),
+                cited("partial_answer", "https://example.test/partial"),
+                cited("final_answer", "https://example.test/other?q=PRIVATE#quote"),
+                cited("final_answer", "http://example.test/a%20b"),
+                search("https://example.test/last"));
+        replies.add(new Reply(200, proposed + completed(output)));
+        var result = round();
+        assertEquals(List.of("https://math.example.test/paper", "http://example.test/a%20b",
+                "https://example.test/other", "https://example.test/last"), result.searchSources());
+        assertThrows(UnsupportedOperationException.class, () -> result.searchSources().clear());
+        assertFalse(result.toString().contains("example.test"));
+        assertFalse(result.toString().contains(result.responseId()));
+        assertFalse(result.toString().contains(result.text()));
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    void unsafePagesIncompleteMetadataAndNonFinalCitationsCannotProveASource() throws Exception {
+        String bad = search("file:///private", "http://localhost/a", "http://x.localHOST./a",
+                "https://x.local", "http://127.0.0.1/a", "http://[::1]/a", "https://intranet.lan/",
+                "https://x.internal/", "https://user:PRIVATE@example.test/", "https://example.test:65536/",
+                "https://example.test:0/", "https://example.test/bad%2", "https://example.test/%74oken/PRIVATE",
+                "https://example.test/%2540private", "https://example.test/bearer%20PRIVATE",
+                "https://example.test/user%40example.test", "https://example.test/sk-SECRET123456",
+                "https://example.test/sessionid=PRIVATE", "https://example.test/%0aprivate",
+                "https://example.test/temporary?X-Amz-Signature=PRIVATE");
+        String good = search("https://example.test/article");
+        String answer = cited("final_answer", "https://example.test/other");
+        String output = String.join(",", bad, good.replace("\"url\",", "\"url_citation\","),
+                good.replace("\"url\",", "\"url\",\"status\":\"in_progress\","),
+                good.replace("\"type\":\"search\"", "\"type\":\"search\",\"error\":{}"),
+                cited("commentary", "https://example.test/comment"),
+                answer.replace("\"url_citation\",", "\"url_citation\",\"incomplete_details\":{},"),
+                answer.replace("\"url_citation\"", "\"url\""));
+        replies.add(new Reply(200, completed(output)));
+        assertEquals("web_search_no_source", assertThrows(Failure.class, this::round).code());
+        replies.add(new Reply(200, completed(good + "," + SEARCH.replace("completed", "failed") + "," + answer)));
+        assertEquals("web_search_unverified", assertThrows(Failure.class, this::round).code());
+        replies.add(new Reply(200, completed(SEARCH + "," + answer)));
+        assertEquals(List.of("https://example.test/other"), round().searchSources());
+        replies.add(new Reply(200, completed(search("https://example.test/lookup?q=trees") + "," + MESSAGE)));
+        assertEquals(List.of("https://example.test/lookup"), round().searchSources());
+        assertEquals(4, requests.size());
+    }
+
+    @Test
+    void capAppliesToDistinctCleanPagesWithoutTruncatingAnAddress() throws Exception {
+        String base = "https://math.example.test/";
+        String longest = base + "a".repeat(2048 - base.length());
+        var pages = new ArrayList<>(List.of(longest + "b", longest, longest + "?query=duplicate"));
+        for (int i = 0; i < 140; i++) pages.add(base + i);
+        replies.add(new Reply(200, completed(search(pages.toArray(String[]::new)) + "," + MESSAGE)));
+        var sources = round().searchSources();
+        assertEquals(128, sources.size());
+        assertEquals(longest, sources.getFirst());
+        assertEquals(base + "126", sources.getLast());
+    }
+
+    @Test
+    void otherSearchModesNeverRetainPages() throws Exception {
+        String answer = cited("final_answer", "https://example.test/other");
+        String output = search("https://example.test/paper") + "," + answer;
+        replies.add(new Reply(200, completed(output)));
+        assertTrue(ask(1).searchSources().isEmpty());
+        replies.add(new Reply(200, completed(output)));
+        assertTrue(client.respondWithSearch(TOKEN, "chosen", "high", "", "question", preview::add)
+                .searchSources().isEmpty());
+        replies.add(new Reply(200, completed(answer)));
+        assertTrue(client.respondRound(TOKEN, "chosen", "high", "", "question", false, preview::add, ignored -> { })
+                .searchSources().isEmpty());
+    }
+
     @Test
     void finalAnswerExcludesSearchCommentaryAndPartialAnswers() throws Exception {
         replies.add(new Reply(200, DELTA + completed(String.join(",",

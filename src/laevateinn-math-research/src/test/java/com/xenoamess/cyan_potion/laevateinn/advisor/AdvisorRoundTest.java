@@ -147,10 +147,11 @@ class AdvisorRoundTest {
         assertEquals(expected.effort(), sent.at("/reasoning/effort").textValue());
     }
 
-    @Test void overlappingRoundsKeepTheirModelsAndTokensWithTheirOwnFinalAnswer() throws Exception {
-        replies.add(completed(SEARCH + "," + MESSAGE.replace("result", "first"),
+    @Test void overlappingRoundsKeepTheirModelsTokensAndSourcesWithTheirOwnFinalAnswer() throws Exception {
+        replies.add(completed(SEARCH.replace("/tree", "/tree?q=PRIVATE#one") + "," + MESSAGE.replace("result", "first"),
                 "{\"input_tokens\":3000000000,\"output_tokens\":7}"));
-        replies.add(completed(MESSAGE.replace("result", "second"), "{\"input_tokens\":0,\"output_tokens\":23}"));
+        replies.add(completed(SEARCH.replace("/tree", "/proof") + "," + MESSAGE.replace("result", "second"),
+                "{\"input_tokens\":0,\"output_tokens\":23}"));
         var started = new CountDownLatch(1);
         var resume = new CountDownLatch(1);
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -167,11 +168,14 @@ class AdvisorRoundTest {
                 assertEquals(PIN, advisor.resolveChoice(null));
                 assertEquals(ASTRA, advisor.resolveChoice(LATEST));
                 var blind = new Message("独立复核", "Frozen tree example");
-                var second = advisor.executeMeteredRound(owner, blind, false, previews::add, REVIEW);
+                var second = advisor.executeMeteredRound(owner, blind, true, previews::add, REVIEW);
                 assertEquals("{\"second\":1}", second.text());
                 assertEquals(0, second.inputTokens());
                 assertEquals(23, second.outputTokens());
+                assertEquals(List.of("https://math.example.test/proof"), second.searchSources());
+                assertThrows(UnsupportedOperationException.class, () -> second.searchSources().clear());
                 assertFalse(second.toString().contains("second"));
+                assertFalse(second.toString().contains("math.example.test"));
             } finally {
                 resume.countDown();
             }
@@ -179,6 +183,7 @@ class AdvisorRoundTest {
             assertEquals("{\"first\":1}", result.text());
             assertEquals(3_000_000_000L, result.inputTokens());
             assertEquals(7, result.outputTokens());
+            assertEquals(List.of("https://math.example.test/tree"), result.searchSources());
         }
         assertEquals(2, requests.size());
         assertNextChoice(ASTRA);
@@ -314,6 +319,7 @@ class AdvisorRoundTest {
         var unknown = advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add);
         assertEquals(-1, unknown.inputTokens());
         assertEquals(-1, unknown.outputTokens());
+        assertEquals(new Advisor.MeteredRound("{\"result\":1}", -1, -1), unknown);
         var inputOnly = advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add);
         assertEquals(8, inputOnly.inputTokens());
         assertEquals(-1, inputOnly.outputTokens());

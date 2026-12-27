@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.net.URI;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -15,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -44,12 +46,20 @@ public final class ResponsesClient implements AutoCloseable {
         }
     }
 
-    /** Final answer and usage summed over all requests. Missing counts are -1. */
+    /** Final answer, usage (-1 if unknown) and public pages from this turn's required source metadata. */
     public record Result(String text, String responseId, int requests, long inputTokens,
-                         long outputTokens, List<String> documentsRead) {
+                         long outputTokens, List<String> documentsRead, List<String> searchSources) {
         public Result {
             documentsRead = List.copyOf(documentsRead);
+            searchSources = List.copyOf(searchSources);
         }
+
+        public Result(String text, String responseId, int requests, long inputTokens,
+                      long outputTokens, List<String> documentsRead) {
+            this(text, responseId, requests, inputTokens, outputTokens, documentsRead, List.of());
+        }
+
+        @Override public String toString() { return "Result[research]"; }
     }
 
     /** Distinguishes plan limits, ordinary throttling and failures requiring user action. */
@@ -268,7 +278,7 @@ public final class ResponsesClient implements AutoCloseable {
             Set<String> requested = new HashSet<>();
             StringBuilder text = new StringBuilder();
             boolean searched = false;
-            boolean source = false;
+            var sources = new LinkedHashSet<String>();
             // Older models omit phase entirely. When present, only final_answer is a result.
             boolean phased = response.path("output").valueStream().anyMatch(item ->
                     "message".equals(item.path("type").asText()) && item.hasNonNull("phase"));
@@ -301,7 +311,9 @@ public final class ResponsesClient implements AutoCloseable {
                             }
                             // Non-final phases can be replayed during a read, so validate those too.
                             if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
-                            if (search == Search.SOURCED) source |= hasUrl(part.path("annotations"), "url_citation");
+                            if (search == Search.SOURCED) {
+                                collectPages(sources, part.path("annotations"), "url_citation");
+                            }
                             String value = part.path("text").textValue();
                             if (value.length() > ResponseBounds.TEXT_CHARS - text.length()) {
                                 throw new Failure(Kind.INCOMPLETE, "output_too_long");
@@ -320,7 +332,7 @@ public final class ResponsesClient implements AutoCloseable {
                         if (search != Search.SOURCED || "search".equals(action.path("type").textValue())
                                 && !ResponseTransport.invalidItem(action)) {
                             searched = true;
-                            if (search == Search.SOURCED) source |= hasUrl(action.path("sources"), "url");
+                            if (search == Search.SOURCED) collectPages(sources, action.path("sources"), "url");
                         }
                     }
                     case "reasoning" -> {
@@ -334,7 +346,7 @@ public final class ResponsesClient implements AutoCloseable {
             if ((search == Search.REQUIRED || search == Search.SOURCED) && !searched) {
                 throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
             }
-            if (search == Search.SOURCED && !source) {
+            if (search == Search.SOURCED && sources.isEmpty()) {
                 throw new Failure(Kind.INCOMPLETE, "web_search_no_source");
             }
             if (pending.isEmpty()) {
@@ -342,7 +354,8 @@ public final class ResponsesClient implements AutoCloseable {
                 if (answer.isBlank()) {
                     throw new Failure(Kind.INCOMPLETE, "no_answer");
                 }
-                Result result = new Result(answer, response.path("id").asText(""), round, in, out, reads);
+                Result result = new Result(answer, response.path("id").asText(""), round, in, out, reads,
+                        List.copyOf(sources));
                 transport.checkActive();
                 return result;
             }
@@ -377,25 +390,65 @@ public final class ResponsesClient implements AutoCloseable {
         ids.stream().sorted().forEach(allowed::add);
     }
 
-    // Validate the shape locally. Never fetch model-supplied links or resolve their hosts.
-    private static boolean hasUrl(JsonNode entries, String type) {
-        if (!entries.isArray()) return false;
+    private static final Pattern LOCAL_HOST = Pattern.compile(
+            "\\.(?:localhost|local|localdomain|lan|internal|intranet|corp|home|arpa|onion|[0-9]+|0x[0-9a-f]+)$");
+    private static final Pattern PRIVATE_PAGE = Pattern.compile(
+            "(?i)[@%?#\\\\\\p{C}\\p{Zl}\\p{Zp}\\uFFFD]|密码|口令|令牌|凭据|密钥|私钥|账号|帐号|邮箱|授权"
+            + "|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-z0-9_-]{6,}|eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"
+            + "|(?:token|password|passwd|secret|bearer|cookie|authorization|api[ _-]?key|private[ _-]?key|"
+            + "signature|credential|session(?:id)?|(?<![a-z0-9])(?:auth|oauth2?|signed|login|sig|key|account|"
+            + "user(?:s|name)?|e-?mail))(?=$|[^a-z0-9])");
+    private static final Pattern PRIVATE_PARAMETER = Pattern.compile(
+            "(?i)(?:^|[?&#;])\\h*(?:(?:[a-z0-9_-]*token|api[_-]?key|secret|passwd|password|auth(?:orization)?|"
+            + "x-(?:amz|goog)-(?:signature|credential)|signature|sig|session(?:id)?|cookie|密码|口令|令牌|凭据|密钥)\\h*[=:])");
+    private static final Pattern ESCAPE = Pattern.compile("%[a-fA-F0-9]{2}");
+
+    /**
+     * Shared, offline comparison key for a public search page. Drop ordinary search parameters
+     * and fragments. Discard signed links entirely. Never resolve a host or request a page here.
+     */
+    public static Optional<String> publicPage(String address) {
+        if (address == null) return Optional.empty();
+        try {
+            URI url = URI.create(address);
+            if (!"https".equalsIgnoreCase(url.getScheme()) && !"http".equalsIgnoreCase(url.getScheme())
+                    || url.getHost() == null || url.getRawUserInfo() != null || url.getRawAuthority().endsWith(":")
+                    || url.getPort() == 0 || url.getPort() > 65535 || url.getRawPath().length() > 2048) {
+                return Optional.empty();
+            }
+            String host = url.getHost().toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
+            if (!host.contains(".") || host.contains(":") || host.length() > 253 || LOCAL_HOST.matcher(host).find()) {
+                return Optional.empty();
+            }
+            String decoded = Normalizer.normalize(host + url.getPath(), Normalizer.Form.NFKC);
+            if (PRIVATE_PAGE.matcher(decoded).find() || privateParameter(url.getQuery())
+                    || privateParameter(url.getFragment())) return Optional.empty();
+
+            String scheme = url.getScheme().toLowerCase(Locale.ROOT);
+            int standard = scheme.equals("https") ? 443 : 80;
+            String port = url.getPort() < 0 || url.getPort() == standard ? "" : ":" + url.getPort();
+            // Keep reserved escapes such as %2F intact. Match UTF-8 URLs with their display form.
+            String page = URI.create(scheme + "://" + host + port + url.getRawPath()).toASCIIString();
+            if (page.length() > 2048) return Optional.empty();
+            return Optional.of(ESCAPE.matcher(page).replaceAll(match -> match.group().toUpperCase(Locale.ROOT)));
+        } catch (IllegalArgumentException malformed) {
+            return Optional.empty();
+        }
+    }
+
+    private static boolean privateParameter(String text) {
+        return text != null && PRIVATE_PARAMETER.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).find();
+    }
+
+    // Validate and collect in one pass over the terminal metadata. Never fetch links or resolve hosts.
+    private static void collectPages(Set<String> pages, JsonNode entries, String type) {
+        if (!entries.isArray()) return;
         for (JsonNode entry : entries) {
+            if (pages.size() == 128) return;
             if (!type.equals(entry.path("type").textValue()) || !entry.path("url").isTextual()
                     || ResponseTransport.invalidItem(entry)) continue;
-            try {
-                URI url = URI.create(entry.path("url").textValue());
-                if (url.getHost() == null || url.getRawUserInfo() != null || url.getPort() == 0
-                        || url.getPort() > 65535) continue;
-                String host = url.getHost().toLowerCase(Locale.ROOT).replaceFirst("\\.$", "");
-                if (("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))
-                        && host.contains(".") && !host.endsWith(".localhost") && !host.endsWith(".local")
-                        && !host.matches("[0-9.]+") && !host.contains(":")) return true;
-            } catch (IllegalArgumentException malformed) {
-                // Look for a usable source among the remaining entries.
-            }
+            publicPage(entry.path("url").textValue()).ifPresent(pages::add);
         }
-        return false;
     }
 
     private record Read(String callId, String id) { }
