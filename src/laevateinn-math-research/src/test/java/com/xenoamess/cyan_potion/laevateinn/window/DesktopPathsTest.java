@@ -36,14 +36,21 @@ final class DesktopPathsTest {
         Path outside = root.resolve("elsewhere");
         Files.writeString(setting, outside.toString());
         assertThrows(IOException.class, () -> DesktopPaths.open(home, profile, session));
+        assertFalse(DesktopPaths.automated(profile));
         assertFalse(Files.exists(outside));
         Files.writeString(setting, run.resolve("papers").toString());
         try (var _ = DesktopPaths.open(home, profile, session)) {
+            assertTrue(DesktopPaths.automated(profile.resolve(".")));
+            assertFalse(DesktopPaths.automated(run.resolve("other-profile")));
             DesktopPaths.checkCollection(home, profile, home.resolve("researches"));
             assertThrows(IOException.class, () -> DesktopPaths.checkCollection(home, profile, outside));
             assertThrows(IOException.class, () -> DesktopPaths.checkCollection(home, profile, profile.resolve("papers")));
             assertThrows(IOException.class, () -> DesktopPaths.checkCollection(home, profile, run));
             assertThrows(IOException.class, () -> DesktopPaths.checkCollection(home, profile, Path.of("relative")));
+        }
+        assertFalse(DesktopPaths.automated(profile));
+        try (var _ = DesktopPaths.open(home, profile, null)) {
+            assertFalse(DesktopPaths.automated(profile));
         }
         DesktopPaths.checkCollection(home, profile, outside);
         assertFalse(Files.exists(run.resolve("papers")));

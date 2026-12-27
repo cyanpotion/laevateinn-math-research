@@ -71,6 +71,7 @@ public final class Advisor implements AutoCloseable {
     private final RuleLoader rules;
     private final ChatGptAccounts accounts;
     private final Function<UUID, AdvisorService> service;
+    private final boolean remember;
     private volatile UUID selectedId;
     private Thread switching;
     // Object identity distinguishes successive turns even when a worker and registration are reused.
@@ -102,25 +103,41 @@ public final class Advisor implements AutoCloseable {
 
     /** Share the session's live route between authorization and inference without changing JVM defaults. */
     public static Advisor withAccounts(Path gameHome, Path profile, ProxySelector proxy) throws IOException {
+        return withAccounts(gameHome, profile, proxy, false);
+    }
+
+    /** Remember desktop sign-ins without selecting an account or making a request on startup. */
+    public static Advisor withAccounts(Path gameHome, Path profile, ProxySelector proxy, boolean remember)
+            throws IOException {
         ChatGptAccounts accounts;
         try {
-            accounts = new ChatGptAccounts(profile, proxy);
+            accounts = new ChatGptAccounts(profile, proxy, remember);
         } catch (IOException | RuntimeException error) {
             throw new Notice("无法读取 ChatGPT 注册列表，请检查本机账号档案。");
         }
         var responses = new ResponsesClient(proxy);
-        return new Advisor(gameHome, accounts, id -> new AdvisorService.Registered(accounts, id, responses));
+        return new Advisor(gameHome, accounts, id -> new AdvisorService.Registered(accounts, id, responses), remember);
     }
 
     Advisor(Path gameHome, ChatGptAccounts accounts, Function<UUID, AdvisorService> service) {
+        this(gameHome, accounts, service, false);
+    }
+
+    Advisor(Path gameHome, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember) {
         this.rules = new RuleLoader(gameHome.resolve("math_research_public"));
         this.accounts = accounts;
         this.service = service;
+        this.remember = remember && accounts != null;
     }
 
     /** Local settings only. Profile data may contain email addresses. */
     public List<Profile> profiles() {
         return accounts == null || closed ? List.of() : accounts.profiles();
+    }
+
+    /** A saved sign-in grants no permission to use the account or resume a previous task. */
+    public boolean remembered(UUID id) {
+        return !closed && accounts != null && id != null && accounts.remembered(id);
     }
 
     /** Capture this ID when the player approves a request. */
@@ -308,12 +325,16 @@ public final class Advisor implements AutoCloseable {
 
     private boolean disconnectSelected() {
         UUID previous = selectedId;
-        List.copyOf(agents).forEach(ResearchAgent::close);
+        clearSelection();
+        return service.apply(previous).logout();
+    }
+
+    private void clearSelection() {
         catalog = Catalog.EMPTY;
         rejected.clear();
         if (accounts == null) pins.clear();
         selectedId = null;
-        return service.apply(previous).logout();
+        List.copyOf(agents).forEach(ResearchAgent::close);
     }
 
     /** Signs out only this registration. Other registrations and their tasks stay untouched. */
@@ -898,12 +919,21 @@ public final class Advisor implements AutoCloseable {
         };
     }
 
-    /** Cancels pending work, signs out and releases the HTTP client. */
+    /** Cancel work and release the HTTP client. A remembered sign-in survives a normal desktop exit. */
     @Override public synchronized void close() {
         if (!closed) {
             closed = true;
-            UUID previous = selectedId;
             try {
+                if (remember) {
+                    cancelRequests(null);
+                    try {
+                        clearSelection();
+                    } finally {
+                        accounts.disconnect();
+                    }
+                    return;
+                }
+                UUID previous = selectedId;
                 logout();
                 if (accounts != null) {
                     for (Profile profile : accounts.profiles()) {

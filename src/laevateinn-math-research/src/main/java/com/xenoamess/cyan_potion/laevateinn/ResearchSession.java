@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 import com.xenoamess.cyan_potion.laevateinn.window.TextEditor;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.mcp.AutomationTarget;
@@ -284,7 +285,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         network = new NetworkProxy(this.profile);
         zenodoCredentials = new ZenodoCredentials(network);
         zenodoSettingsPrompt = zenodoCredentials::manage;
-        advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network) : supplied;
+        advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network,
+                nativeMode && !DesktopPaths.automated(this.profile)) : supplied;
         boolean settingsOk = true;
         try {
             cardSkin = StudioCardSkin.load(this.profile);
@@ -1210,7 +1212,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     void switchCollection(Path path, boolean verifiedCopy) throws IOException {
         if (screen != Screen.SETTINGS || !path.isAbsolute() || !Files.isDirectory(path))
             throw new IllegalArgumentException();
-        com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths.checkCollection(home, profile, path);
+        DesktopPaths.checkCollection(home, profile, path);
         if (researchInProgress()) {
             message = "请先暂停正在研究的论文，等请求结束后再切换论文集合。";
             return;

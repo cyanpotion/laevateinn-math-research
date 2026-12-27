@@ -68,6 +68,11 @@ public final class DesktopPaths implements AutoCloseable {
         return new DesktopPaths(player, run);
     }
 
+    /** Includes native automation windows as well as headless sessions. */
+    public static boolean automated(Path profile) {
+        return AUTOMATED.containsKey(absolute(profile));
+    }
+
     /**
      * Check the saved or newly selected collection before scanning it or updating the preference.
      *

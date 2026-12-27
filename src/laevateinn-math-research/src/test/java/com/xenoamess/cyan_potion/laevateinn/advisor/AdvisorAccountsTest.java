@@ -31,6 +31,8 @@ class AdvisorAccountsTest {
     @TempDir Path home;
     private ChatGptAccounts accounts;
     private int requests;
+    private int logoutCalls;
+    private int closes;
     private boolean offline;
     private boolean delayModels;
     private UUID replacedCatalog;
@@ -44,6 +46,85 @@ class AdvisorAccountsTest {
     private Advisor open() throws IOException {
         accounts = SyntheticAccounts.open(home);
         return new Advisor(home, accounts, Offline::new);
+    }
+
+    @Test void rememberedStartupDoesNotSelectARegistrationOrFetchModels() throws Exception {
+        UUID owner;
+        try (var advisor = open()) {
+            owner = advisor.addAccount("A");
+            advisor.login(owner);
+            advisor.selectAccount(owner);
+            advisor.select(owner.toString(), "high");
+        }
+        var offline = new java.net.ProxySelector() {
+            @Override public List<java.net.Proxy> select(java.net.URI uri) {
+                throw new AssertionError("Opening a profile must not request a network route");
+            }
+            @Override public void connectFailed(java.net.URI uri, java.net.SocketAddress address, IOException failure) {
+                fail("Unexpected connection attempt");
+            }
+        };
+        try (var reopened = Advisor.withAccounts(home, home, offline, true)) {
+            assertEquals(owner, reopened.profiles().getFirst().id());
+            assertFalse(reopened.remembered(owner), "A registration alone cannot restore a session");
+            assertFalse(reopened.planEnabled());
+            assertTrue(reopened.selectedAccount().isEmpty());
+            assertTrue(reopened.listModels().isEmpty());
+            assertEquals("xhigh", reopened.effort());
+            assertThrows(Advisor.Notice.class, () -> reopened.chat(owner, "old approval", IGNORE));
+        }
+    }
+
+    @Test void rememberedExitCancelsWorkAndDropsTheSelectionWithoutAnExplicitLogout() throws Exception {
+        accounts = SyntheticAccounts.open(home);
+        var advisor = new Advisor(home, accounts, Offline::new, true);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); advisor) {
+            UUID owner = advisor.addAccount("A");
+            advisor.login(owner);
+            advisor.selectAccount(owner);
+            advisor.select(owner.toString(), "high");
+            assertFalse(advisor.remembered(owner), "A login is not evidence that a session was saved");
+            var pending = pool.submit(() -> advisor.chat(owner, "pause", IGNORE));
+            try {
+                assertTrue(preview.await(5, TimeUnit.SECONDS));
+                advisor.close();
+                var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+                assertInstanceOf(InterruptedException.class, failure.getCause());
+            } finally {
+                release.countDown();
+            }
+            assertFalse(advisor.remembered(owner));
+            assertTrue(advisor.selectedAccount().isEmpty());
+            assertTrue(advisor.listModels().isEmpty());
+            assertFalse(advisor.planEnabled());
+            assertEquals("xhigh", advisor.effort());
+            assertTrue(accounts.profiles().stream().noneMatch(ChatGptAccounts.Profile::selected));
+            assertThrows(IOException.class, () -> accounts.add("closed"));
+            assertThrows(Advisor.Notice.class, () -> advisor.refreshModels());
+        }
+        assertEquals(0, logoutCalls);
+        assertEquals(1, closes);
+        assertEquals(1, requests);
+    }
+
+    @Test void explicitLogoutStillSignsOutAndTheLegacyConstructorStillLogsOutOnClose() throws Exception {
+        accounts = SyntheticAccounts.open(home);
+        try (var advisor = new Advisor(home, accounts, Offline::new, true)) {
+            UUID id = advisor.addAccount("A");
+            advisor.login(id);
+            advisor.selectAccount(id);
+            assertTrue(advisor.logout(id));
+            assertEquals(1, logoutCalls);
+            assertTrue(advisor.selectedAccount().isEmpty());
+        }
+        assertEquals(1, logoutCalls);
+        try (var advisor = open()) {
+            UUID id = advisor.profiles().getFirst().id();
+            advisor.login(id);
+            advisor.selectAccount(id);
+        }
+        assertEquals(2, logoutCalls);
+        assertEquals(2, closes);
     }
 
     @Test void importsLegacyRegistrationAndKeepsPrioritySeparateFromSelection() throws Exception {
@@ -426,8 +507,11 @@ class AdvisorAccountsTest {
             }
             accounts.login(owner);
         }
-        @Override public boolean logout() { return owner == null || accounts.logout(owner); }
-        @Override public void close() { }
+        @Override public boolean logout() {
+            logoutCalls++;
+            return owner == null || accounts.logout(owner);
+        }
+        @Override public void close() { closes++; }
 
         @Override public List<Model> models() throws IOException, InterruptedException {
             if (offline) {
