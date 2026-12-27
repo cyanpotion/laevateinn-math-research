@@ -3,7 +3,9 @@ package com.xenoamess.cyan_potion.laevateinn.window;
 import com.xenoamess.cyan_potion.base.GameManager;
 import com.xenoamess.cyan_potion.base.render.OffscreenJava2D;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
+import com.xenoamess.cyan_potion.laevateinn.StudioPrologue;
 import com.xenoamess.cyan_potion.mcp.AutomationBridge;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
@@ -33,7 +35,7 @@ public final class MathematicalDays {
              var reopen = DesktopReopen.open(home, profile, options.desktopSession())) {
             if (reopen.secondary()) return;
             OffscreenJava2D.configureWindowsPipeline();
-            try (var session = new ResearchSession(home, profile, !options.headless())) {
+            try (var session = options.openSession()) {
                 if (options.headless()) {
                     try (var bridge = new AutomationBridge(session, options.session(), 0)) {
                         while (!session.quitting() && !Thread.currentThread().isInterrupted()) {
@@ -66,6 +68,14 @@ public final class MathematicalDays {
     }
 
     record Options(Path home, Path profile, Path session, boolean headless, String desktopSession) {
+        ResearchSession openSession() throws IOException {
+            // Both windowed and headless automation start in the room and can request a replay explicitly.
+            Path game = home.toAbsolutePath().normalize();
+            Path player = profile.toAbsolutePath().normalize();
+            return session == null ? StudioPrologue.openDesktop(game, player)
+                    : new ResearchSession(game, player, !headless);
+        }
+
         static Options parse(String... args) {
             Path home = null;
             Path profile = null;

@@ -21,6 +21,12 @@
 
 在仓库根目录准备 Temurin 25、Git、中文字体和桌面环境。Windows 在 PowerShell 执行 `.\scripts\run-laevateinn.ps1`，Linux 执行 `bash scripts/run-laevateinn.sh`。首次启动由 Maven Wrapper 构建，缺少依赖时需要联网下载。已有构建可加 `-SkipBuild` 或 `--skip-build`。详见[开发版使用与测试](desktop.md)。
 
+### 第一次见到博士
+
+用新档案和空书架打开游戏时，[雨天序章](prologue-script.md)会自动播放一次，无须登录。按空格、回车或点「下一句」逐句看。按 Esc 可以随时回研究室。最后可以选「我先去选题」打开思维池，也可以先「听博士讲完」。两条路都不会自动建卡、开题或填写身份卡。
+
+跳过或中途退出后，下次启动直接进研究室。已有档案或书架上已有论文时也不会自动播放。想再看，点「更多功能 → 重读序章」。
+
 ### 开题前选好推理通道
 
 按 F4 进入[「研究设置 → 推理通道」](client.md#选择推理通道)。聊天、抽卡、新论文和连接测试默认都用 Codex，可分别改为「直连」，由游戏调用 Responses。两种方式都需要联网和 ChatGPT 方案授权。缺少 Codex 时不会自动改道。

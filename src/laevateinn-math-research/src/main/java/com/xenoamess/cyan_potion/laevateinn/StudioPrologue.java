@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
 import java.awt.BasicStroke;
 import java.awt.Color;
@@ -8,10 +9,16 @@ import java.awt.Font;
 import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.io.IOException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.regex.Pattern;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** Local, replayable scene. Only the parent session can leave the room or open the topic pool. */
-final class StudioPrologue {
+public final class StudioPrologue {
     private record Line(String speaker, String text) {}
     private record Question(String title, String question) {}
     private record Script(List<Line> lines, Question question) {}
@@ -22,11 +29,55 @@ final class StudioPrologue {
     private static final Color MINT = new Color(0xa1e8d3);
     private static final Color INK = new Color(0x10322e);
     private static final int TREE_APPEARS = 6, PATHS_APPEAR = 8;
+    private static final Pattern DESKTOP_SIGNAL = Pattern.compile(
+            "\\.desktop-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.(?:lock|wake)");
 
     private final Script script;
     private final List<Line> lesson;
     private boolean explaining;
     private int page;
+
+    /** Open an interactive desktop, showing the local introduction once for an empty player and shelf. */
+    public static ResearchSession openDesktop(Path home, Path profile) throws IOException {
+        // Opening the room itself creates local records. Check for pre-existing saves before that happens.
+        boolean first = empty(profile, true) && empty(home.resolve("researches"), false);
+        var room = new ResearchSession(home, profile, true);
+        if (first && room.papers.isEmpty() && room.cards.isEmpty() && claimOpening(room.profile)) {
+            room.screen = ResearchSession.Screen.PROLOGUE;
+            room.message = "";
+        }
+        return room;
+    }
+
+    private static boolean empty(Path directory, boolean player) {
+        try {
+            if (Files.notExists(directory, NOFOLLOW_LINKS)) return true;
+            if (!Files.isDirectory(directory, NOFOLLOW_LINKS)) return false;
+            try (var entries = Files.newDirectoryStream(directory)) {
+                for (Path entry : entries) {
+                    // The single-instance launcher can create these empty files before the first window opens.
+                    if (!player || !DESKTOP_SIGNAL.matcher(entry.getFileName().toString()).matches()
+                            || !Files.isRegularFile(entry, NOFOLLOW_LINKS) || Files.size(entry) != 0) return false;
+                }
+            }
+            return true;
+        } catch (IOException | DirectoryIteratorException | SecurityException uncertain) {
+            return false;
+        }
+    }
+
+    private static boolean claimOpening(Path profile) {
+        try {
+            ProfileFiles.update(profile, "studio", "prologue-opened.txt", current -> {
+                if (current.isPresent()) throw new IOException("序章已播放");
+                return new byte[]{'1'};
+            });
+            return true;
+        } catch (IOException | SecurityException unavailable) {
+            // A concurrent launch or an unavailable marker must never keep a reader out of the room.
+            return false;
+        }
+    }
 
     StudioPrologue() throws IOException {
         try (var input = StudioPrologue.class.getResourceAsStream("/story/prologue.json")) {
