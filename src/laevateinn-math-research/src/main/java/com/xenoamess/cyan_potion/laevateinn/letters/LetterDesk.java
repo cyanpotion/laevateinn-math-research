@@ -72,7 +72,7 @@ public final class LetterDesk {
             // A missing or unverifiable attachment must not fall back to another edition.
             return "";
         }
-        if (!draft.saved) return "";
+        if (!draft.saved || draft.rules.blocked()) return "";
         return "第 " + edition + " 版 · 英文投稿附信检查摘要（未附原文）\n" + draft.checklist(draft.text)
                 + "\n仅依据模板与关键词，尚未核实期刊要求、声明和实际研究过程。";
     }
@@ -89,6 +89,7 @@ public final class LetterDesk {
                               Path profile, String form) throws IOException {
         if (form == null || form.length() > LIMIT + 256) throw new IOException("请核对附信长度。");
         Draft draft = load(notebook, paperId, edition, gameHome, profile);
+        if (draft.rules.blocked()) throw new IOException(draft.rules.notice);
         String[] parts = form.split("\\R", 2);
         if (parts.length != 2 || !parts[0].equals(draft.header())) {
             throw new IOException("请保留附信首行。若稿件、草稿或投稿规范已变，请重新打开核对。");
@@ -107,13 +108,14 @@ public final class LetterDesk {
         return draft.summary(body, true);
     }
 
-    private record Draft(Path profile, String file, int edition, String title, String rules, boolean saved, String text,
-                         String manuscript, String guidance) {
+    private record Draft(Path profile, String file, int edition, String title, Rules rules, boolean saved, String text,
+                         String manuscript) {
         @Override public String toString() { return "Private cover letter"; }
 
         String header() {
+            if (rules.blocked()) return "# 第 " + edition + " 版 · 仅供查阅 · " + rules.notice;
             return "# 第 " + edition + " 版 · 保留此行 · 下方为英文附信草稿 · 仅本机保存 · "
-                    + hash(profile + "\0" + file + "\0" + rules + "\0" + text);
+                    + hash(profile + "\0" + file + "\0" + rules.binding + "\0" + text);
         }
 
         String checklist(String body) {
@@ -135,11 +137,12 @@ public final class LetterDesk {
         }
 
         String summary(String body, boolean exists) {
-            return "第 " + edition + " 版 · 英文投稿附信 · " + (exists ? "已保存本地草稿，文件前缀 " + file.substring(0, 14) : "未保存，请打开编辑")
+            String status = exists ? "已保存本地草稿，文件前缀 " + file.substring(0, 14)
+                    : rules.blocked() ? "未保存，仅供查阅" : "未保存，请打开编辑";
+            return "第 " + edition + " 版 · 英文投稿附信 · " + status
                     + "\n" + checklist(body)
                     + "请按期刊最新要求核对工具名称、实际用途、涉及的研究或写作环节、作者复核方式和披露位置。"
-                    + "\n" + (rules.isEmpty() ? "投稿规范不可用，请检查公共规范包。" : "本次读取投稿规范 " + rules.substring(0, 12) + "。")
-                    + guidance
+                    + "\n" + rules.notice
                     + (exists ? LetterScope.report(manuscript, body, title) : "")
                     + "\n附信未核对附件清单或作者同意。请逐件确认文件及版本，由各作者核实声明。"
                     + "\n逐句核对贡献、定理限制和引用。改投时请重新核对稿型、适配理由及声明。"
@@ -165,22 +168,13 @@ public final class LetterDesk {
                 throw new IOException("无法核对本版导入的 PDF。请检查存档文件及其摘要后再试。");
             }
         }
-        String rules;
-        String guidance = "";
-        try {
-            var snapshot = new RuleLoader(gameHome.resolve("math_research_public"))
-                    .snapshot("journal_delivery", RuleLoader.Role.COORDINATOR);
-            rules = snapshot.digest();
-            guidance = LetterScope.guidance(snapshot.text());
-        } catch (IOException missing) {
-            rules = "";
-        }
+        Rules rules = rules(gameHome, profile);
         profile = profile.toAbsolutePath().normalize();
         String file = "v" + edition + "-" + key + ".txt";
         var stored = ProfileFiles.read(profile, "letters", file, LIMIT);
         if (stored.isEmpty()) {
             return new Draft(profile, file, edition, title, rules, false,
-                    LETTER.formatted(title == null ? "[Full manuscript title]" : title).strip(), manuscript, guidance);
+                    LETTER.formatted(title == null ? "[Full manuscript title]" : title).strip(), manuscript);
         }
         String text;
         try {
@@ -189,7 +183,31 @@ public final class LetterDesk {
             throw new IOException("已保存的附信不是有效的 UTF-8 文本。请保留原件并从备份恢复。");
         }
         if (!validBody(text)) throw new IOException("已保存的附信为空或含无效字符。请保留原件并核对备份。");
-        return new Draft(profile, file, edition, title, rules, true, text, manuscript, guidance);
+        return new Draft(profile, file, edition, title, rules, true, text, manuscript);
+    }
+
+    private record Rules(String binding, String notice, boolean blocked) {}
+
+    private static Rules rules(Path home, Path profile) {
+        var loader = RuleLoader.selected(home, profile);
+        try {
+            String revision = loader.selectionRevision();
+            Rules current;
+            try {
+                var snapshot = loader.snapshot("journal_delivery", RuleLoader.Role.COORDINATOR);
+                String guidance = snapshot.privateSource() ? "\n本次使用私人规范中已核准的摘录。"
+                        : LetterScope.guidance(snapshot.text());
+                current = new Rules(snapshot.digest() + "\0" + revision,
+                        "本次读取投稿规范 " + snapshot.digest().substring(0, 12) + "。" + guidance, false);
+            } catch (IOException | SecurityException missing) {
+                if (loader.isPrivate()) throw missing;
+                current = new Rules(revision, "投稿规范不可用，请检查公共规范包。", false);
+            }
+            if (revision.equals(loader.selectionRevision())) return current;
+        } catch (IOException | SecurityException unavailable) {
+            // Preserve access to the local draft. Do not expose the private source or loader diagnostics.
+        }
+        return new Rules("", "投稿规范不可用，请核对规范来源和摘录核准。", true);
     }
 
     private static boolean validBody(String body) {

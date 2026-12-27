@@ -33,6 +33,7 @@ public final class PriorDesk {
     public static String excerpt(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         Sheet sheet = open(notebook, paperId, edition, gameHome, profile);
+        if (sheet.rules.blocked()) return "";
         var search = sheet.search();
         if (search.entries().isEmpty() && search.date().isBlank() && search.channels().isBlank()
                 && search.terms().isBlank() && search.gaps().isBlank()) return "";
@@ -51,6 +52,7 @@ public final class PriorDesk {
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         Sheet sheet = open(notebook, paperId, edition, gameHome, profile);
+        if (sheet.rules.blocked()) return "# 第 " + edition + " 版。仅供查阅。" + sheet.warning() + "\n" + sheet.search.body();
         return "# 第 " + edition + " 版。仅保存在本机。日期填 YYYY-MM-DD，未知留空。请保留末行绑定。\n"
                 + sheet.search.body() + sheet.binding;
     }
@@ -61,6 +63,7 @@ public final class PriorDesk {
         if (form == null || form.length() > 140_000) return "未保存。请核对表单长度。";
         if (notebook.store().open(paperId).versions().size() != edition) return "未保存。请打开最新版本。";
         Sheet sheet = open(notebook, paperId, edition, gameHome, profile);
+        if (sheet.rules.blocked()) return "未保存。" + sheet.warning();
         String normalized = form.replace("\r\n", "\n").stripTrailing();
         if (!normalized.endsWith("\n" + sheet.binding) || !normalized.startsWith("# ")) {
             return "未保存。请重开表单，核对论文、稿件版本、规范和前作记录。";
@@ -76,32 +79,38 @@ public final class PriorDesk {
         } catch (IllegalArgumentException invalid) {
             return "未保存。" + invalid.getMessage();
         }
-        PriorLedger.write(profile, paperId, edition, sheet.digest, sheet.previous, sheet.rules + "\n" + search.body());
+        PriorLedger.write(profile, paperId, edition, sheet.digest, sheet.previous, sheet.rules.digest + "\n" + search.body());
         return "第 " + edition + " 版的检索记录和 " + search.entries().size()
                 + " 条前作已保存在本机。未联网或核验原文，未改变研究进度。\n\n" + search.report();
     }
 
-    private record Sheet(String digest, String rules, String previous, String binding, PriorSearch search) {
+    private record Rules(String digest, String selection, boolean privateSource) {
+        boolean blocked() { return privateSource && digest.equals("-"); }
+    }
+
+    private record Sheet(String digest, Rules rules, String previous, String binding, PriorSearch search) {
         String warning() {
-            if (rules.equals("-")) return "第 1 步公共规范不可用。请核对规范包。";
-            return previous.isEmpty() || previous.startsWith(rules + "\n") ? ""
+            if (rules.blocked()) return "第 1 步所选规范不可用。请核对规范来源和摘录核准。";
+            if (rules.digest.equals("-")) return "第 1 步公共规范不可用。请核对规范包。";
+            return previous.isEmpty() || previous.startsWith(rules.digest + "\n") ? ""
                     : "登记时的规范不同或缺失，请按当前规范复查。";
         }
 
         String notice() {
             String warning = warning();
-            if (rules.equals("-")) return warning;
-            String label = "第 1 步公共规范  ·  " + rules.substring(0, 12);
+            if (rules.digest.equals("-")) return warning;
+            String label = (rules.privateSource ? "第 1 步私人规范（已核准摘录）" : "第 1 步公共规范")
+                    + "  ·  " + rules.digest.substring(0, 12);
             return warning.isEmpty() ? label : label + "\n" + warning;
         }
     }
 
     private static Sheet open(Notebook notebook, String id, int edition, Path home, Path profile) throws IOException {
         String digest = hash(notebook.store().readVersion(id, edition));
-        String rules = rules(home);
+        Rules rules = rules(home, profile);
         String previous = PriorLedger.read(profile, id, edition, digest);
         String binding = "绑定=" + hash(profile.toAbsolutePath().normalize() + "\0" + id + "\0" + edition
-                + "\0" + digest + "\0" + rules + "\0" + previous);
+                + "\0" + digest + "\0" + rules.digest + "\0" + rules.selection + "\0" + previous);
         try {
             PriorSearch search = previous.isEmpty() ? new PriorSearch("", "", "", "", List.of())
                     : PriorSearch.parse(previous.substring(previous.indexOf('\n') + 1));
@@ -111,14 +120,22 @@ public final class PriorDesk {
         }
     }
 
-    private static String rules(Path home) {
+    private static Rules rules(Path home, Path profile) {
+        var loader = RuleLoader.selected(home, profile);
         try {
-            Path bundle = home.toRealPath().resolve("math_research_public");
-            if (!bundle.equals(bundle.toRealPath())) return "-";
-            return new RuleLoader(bundle).snapshot(1, RuleLoader.Role.COORDINATOR).digest();
+            String revision = loader.selectionRevision();
+            Rules current;
+            try {
+                var snapshot = loader.snapshot(1, RuleLoader.Role.COORDINATOR);
+                current = new Rules(snapshot.digest(), revision, snapshot.privateSource());
+            } catch (IOException | SecurityException missing) {
+                current = new Rules("-", revision, loader.isPrivate());
+            }
+            if (revision.equals(loader.selectionRevision())) return current;
         } catch (IOException | SecurityException unavailable) {
-            return "-";
+            // Keep earlier local evidence readable without substituting the bundled rules.
         }
+        return new Rules("-", "", true);
     }
 
     private static String hash(String value) {
