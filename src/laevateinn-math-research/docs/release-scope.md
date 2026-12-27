@@ -68,6 +68,16 @@ Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认
 
 `5b84dfbe7` 的 Windows 联测通过 596 项。补充普通 429 的人工核对和交接分支后，`e9735a93a` 的专项回归通过 150 项。两轮有重叠。Windows 真实引擎窗口和无窗口分别启动最终包，每种模式各收到首次运行 32 条、重启 6 条 MCP 事件，内置 Codex 版本均为 0.180.0。回读并校验 Windows 压缩包 602 项和 Linux 压缩包 476 项。Linux 未做运行验收。上述交接测试使用合成账号和材料，仍需玩家在真实订阅中核对使用体验。
 
+### 抽卡实录、会话与输入
+
+`2ef1128e7` 的 Windows 和 Linux 发行包均从独立快照生成，随附 Codex 0.180.0。回读压缩包并核对清单，Windows 共 602 项，Linux 共 476 项。Windows 真实引擎窗口和无窗口各跑一次启动与重启，分别收到 32 条首次运行事件和 6 条重启事件。没有在 Linux 运行游戏。
+
+截至 `96980487a` 的专项回归选择了 748 项。Windows 桌面环境通过 746 项，另两项在无窗口模式补跑通过。后两次提交只增加测试。以下检查使用合成数据。
+
+- [等待与灵感实录](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawWaitJourneyTest.java)在本机回环服务分段返回选题。反复切换、回看和跟随最新文字没有重发请求。成功收录 10 张，取消或提前断流时未发牌。截图遮挡实录，自动化不能操作面板。[帧率测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawFrameTest.java)使用模拟时钟验证前台循环、降低动效和后台暂停重绘，未测玩家机器的实际显示帧率。
+- [游戏内表单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioFormJourneyTest.java)和[聊天阅读位置](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioChatReadingTest.java)在无窗口模式验证。[源码检查](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioInputBoundaryTest.java)阻止重新引入常用的 Swing 与 AWT 文本输入弹窗。
+- [测试方案连接](../src/test/java/com/xenoamess/cyan_potion/laevateinn/advisor/StudioCodexPlanProbeTest.java)使用原版 Codex 进程和本机回环服务。[研究路径](research-providers.md)另测模拟适配器。真实订阅、模型输出速度和第三方服务未由这些测试验证。
+
 ## Windows 验收清单
 
 首版游戏的规则测试、脚本测试、真实引擎窗口测试与人工验收都在 Windows 开展。按运行方式分别留证。打包阶段可以检查发行文件清单，不能据此填写 Linux 运行结果。下列清单包含上表尚未覆盖的人工验收场景。
