@@ -243,6 +243,23 @@ class SyncRulesTest(unittest.TestCase):
                 self.assertIn(sync.MANIFEST, self.invoke("--snapshot", expected=2))
                 reads.assert_called_once_with(path)
 
+    def test_moving_a_draw_input_to_another_step_cannot_pass_release_or_baseline_checks(self):
+        path = self.public / sync.MANIFEST
+        original = path.read_bytes()
+        for name in (GUIDE, "docs/research/TOPIC_SELECTION.md", "docs/research/JOURNAL_POOL.md",
+                     sync.TOPICS, *sync.INDEX_TEMPLATES):
+            with self.subTest(name=name):
+                manifest = json.loads(original)
+                steps = manifest["steps"]
+                steps["0"].remove(name)
+                if name not in steps["2"]:
+                    steps["2"].append(name)
+                path.write_text(json.dumps(manifest), encoding="utf-8")
+                with redirect_stderr(StringIO()) as error, redirect_stdout(StringIO()):
+                    self.assertEqual(2, sync.main(["--check-package", "--public", str(self.public)]))
+                self.assertIn(sync.MANIFEST, error.getvalue())
+                self.assertIn(sync.MANIFEST, self.invoke("--snapshot", expected=2))
+
     def test_release_stops_at_unknown_files_without_reading_contents_or_printing_names(self):
         for name in (PRIVATE + ".md", "papers/" + PRIVATE, "docs/research/AUTHOR_PROFILE.md"):
             with self.subTest(name=name):

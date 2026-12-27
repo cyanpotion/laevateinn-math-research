@@ -45,6 +45,33 @@ class RuleLoaderTest {
     }
 
     @Test
+    void publicDrawFollowsEachTopicGuideEvenWhenTheScorerAndTimestampsStayUnchanged() throws IOException {
+        var original = new RuleLoader(PUBLIC).snapshot(0, COORDINATOR);
+        for (String file : original.paths()) write(file, Files.readString(PUBLIC.resolve(file)));
+        var loader = new RuleLoader(root);
+        var before = loader.snapshot(0, COORDINATOR);
+        String tool = "analysis/review_topics.py";
+        assertTrue(before.paths().containsAll(List.of(tool, "papers/INDEX.md", "docs/research/Research_Scouting_Index.md")));
+        assertFalse(before.text().contains("def rate("));
+        for (String name : List.of("TOPIC_REVIEW.md", "TOPIC_SELECTION.md", "JOURNAL_POOL.md")) {
+            String file = "docs/research/" + name;
+            Path path = root.resolve(file);
+            FileTime stamp = Files.getLastModifiedTime(path);
+            String marker = "本次增加的核查项 " + name;
+            write(file, Files.readString(path) + "\n" + marker);
+            Files.setLastModifiedTime(path, stamp);
+            var current = loader.snapshot(0, COORDINATOR);
+            assertTrue(current.text().contains(marker));
+            assertFalse(before.text().contains(marker));
+            assertNotEquals(before.hashes().get(file), current.hashes().get(file));
+            assertEquals(before.hashes().get(tool), current.hashes().get(tool));
+            var reserved = loader.requiringDigest(before.digest());
+            assertThrows(IOException.class, () -> reserved.snapshot(0, COORDINATOR));
+            before = current;
+        }
+    }
+
+    @Test
     void auditRolesGetDistinctSectionsOfSameVersionAndObserveUncommittedChanges() throws IOException {
         var original = new RuleLoader(PUBLIC).snapshot(6, COORDINATOR);
         for (String path : original.paths()) {

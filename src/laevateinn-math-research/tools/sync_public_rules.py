@@ -21,6 +21,9 @@ AUTHOR_TEMPLATE = "templates/author-card.example.json"
 INDEX_TEMPLATES = ("papers/INDEX.md", "docs/research/Research_Scouting_Index.md")
 VALIDATOR = "analysis/render_review_zh.py"
 TOPICS = "analysis/review_topics.py"
+TOPIC_REVIEW = "docs/research/TOPIC_REVIEW.md"
+TOPIC_SELECTION = "docs/research/TOPIC_SELECTION.md"
+JOURNAL_POOL = "docs/research/JOURNAL_POOL.md"
 # Match the desktop execution pins, not a script or digest supplied by either checkout.
 SCRIPT_PINS = {
     VALIDATOR: "7c9b1b33adb879f7d7b8c535fa37b8e0689a0ffa176fd239d729a7f4161a1738",
@@ -32,7 +35,7 @@ FILES = (
     TOPICS,
     "docs/paper_lessons_learned/paper_checklist.md",
     "docs/research/ITERATION_PROTOCOL.md",
-    "docs/research/JOURNAL_POOL.md",
+    JOURNAL_POOL,
     "docs/research/LITERATURE_MONITORING.md",
     "docs/research/PALOMAR_RELEASE_GUIDE.md",
     "docs/research/REFERENCE_AUDIT.md",
@@ -41,8 +44,8 @@ FILES = (
     POLICY,
     "docs/research/REVIEW_RUBRIC.md",
     "docs/research/Research_Storage.md",
-    "docs/research/TOPIC_REVIEW.md",
-    "docs/research/TOPIC_SELECTION.md",
+    TOPIC_REVIEW,
+    TOPIC_SELECTION,
     "docs/research/ZENODO_RELEASE_GUIDE.md",
 )
 # The private tree's counterparts may contain identities, history or instructions.
@@ -141,13 +144,15 @@ def check_manifest(manifest):
     if covered != set(FILES + PUBLIC_RULES):
         raise ValueError()
     for step, names in {
-        "0": (TOPICS, *INDEX_TEMPLATES),
+        # The total inventory can stay unchanged while the draw loses its rubric to step 2.
+        "0": (TOPIC_REVIEW, TOPIC_SELECTION, JOURNAL_POOL, TOPICS, *INDEX_TEMPLATES),
         "3": (POLICY,),
         "5": (VALIDATOR, POLICY),
         "6": tuple("docs/research/REFERENCE_AUDIT" + end for end in (".md", "_PROMPT.md", "_TEMPLATE.md")),
     }.items():
-        if not set(names) <= set(steps[step]):
-            raise ValueError()
+        for name in names:
+            if name not in steps[step]:
+                raise InvalidEntry(f"{MANIFEST} (step {step} requires {name})")
     roles = manifest["sections"]["6"]
     if (not all(isinstance(roles[key], str) and roles[key].strip() for key in ("use", "independent"))
             or roles["use"].strip() == roles["independent"].strip()
