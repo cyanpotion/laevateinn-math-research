@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
@@ -69,21 +70,64 @@ class StudioRevealTest {
     }
 
     @Test
-    void hundredDrawReachesLastGroupAndUsesItsActualMaterial() throws IOException {
+    void hundredDrawReachesLastGroupAndUsesItsActualFaces() throws IOException {
         var canvas = new StudioCanvas();
-        var reveal = new StudioReveal(batch(100), START);
-        canvas.g = canvas.frame.createGraphics();
+        var draw = batch(100);
+        var reveal = new StudioReveal(draw, START);
+        var slot = new Rectangle(104, 158, 224, 278);
+        int first = paintHash(canvas, reveal, 4400, slot);
+        assertCard(canvas, StudioCardSkin.CAMPUS, draw.cards().getFirst(), 0);
+        int last = paintHash(canvas, reveal, 42100, slot);
+        assertCard(canvas, StudioCardSkin.CAMPUS, draw.cards().get(90), 0);
+        assertNotEquals(first, last);
+        assertEquals(first, paintHash(canvas, reveal, 4400, slot));
+    }
+
+    @Test
+    void everySkinSuppliesBothSidesInNormalAndReducedMotion() throws IOException {
+        var canvas = new StudioCanvas();
+        var draw = batch(10);
+        var row = new Rectangle(104, 158, 1232, 278);
+        var backs = new HashSet<Integer>();
+        var fronts = new HashSet<Integer>();
+        for (var skin : StudioCardSkin.values()) {
+            var animated = new StudioReveal(draw, START, false, skin);
+            var quiet = new StudioReveal(draw, START, true, skin);
+            int reverse = paintHash(canvas, animated, 1550, row);
+            assertCard(canvas, skin, null, 0);
+            assertEquals(reverse, paintHash(canvas, quiet, 0, row), skin.name());
+            int face = paintHash(canvas, animated, 5100, row);
+            // The first row contains D, C, B, A and a manually entered X.
+            for (int i = 0; i < 5; i++) assertCard(canvas, skin, draw.cards().get(i), i);
+            assertEquals(face, paintHash(canvas, quiet, 5100, row), skin.name());
+            assertTrue(backs.add(reverse), "Repeated back: " + skin);
+            assertTrue(fronts.add(face), "Repeated faces: " + skin);
+        }
+    }
+
+    /** Compare opaque pixels at native size, excluding the shadow and animated highlights outside the card. */
+    private static void assertCard(StudioCanvas canvas, StudioCardSkin skin, Card card, int column) {
+        var expected = new BufferedImage(224, 278, BufferedImage.TYPE_INT_ARGB_PRE);
+        var base = canvas.g;
+        canvas.g = expected.createGraphics();
         try {
-            reveal.paint(canvas, START + 4_400_000_000L);
-            int first = canvas.frame.getRGB(300, 187);
-            reveal.paint(canvas, START + 42_100_000_000L);
-            int last = canvas.frame.getRGB(300, 187);
-            assertNotEquals(first, last);
-            reveal.paint(canvas, START + 4_400_000_000L);
-            assertEquals(first, canvas.frame.getRGB(300, 187));
+            if (card == null) StudioCardArt.back(canvas, skin, 0, 0);
+            else StudioCardArt.face(canvas, skin, card, 0, 0);
         } finally {
             canvas.g.dispose();
+            canvas.g = base;
         }
+        int checked = 0;
+        for (int y = 0; y < 278; y++) {
+            for (int x = 0; x < 224; x++) {
+                int pixel = expected.getRGB(x, y);
+                if (pixel >>> 24 != 255) continue;
+                int actual = canvas.frame.getRGB(104 + 252 * column + x, 158 + y);
+                if (pixel != actual) assertEquals(pixel, actual, skin + " column " + column + " at " + x + "," + y);
+                checked++;
+            }
+        }
+        assertTrue(checked > 40_000, "Missing card artwork: " + skin);
     }
 
     @Test
@@ -147,33 +191,36 @@ class StudioRevealTest {
     }
 
     @Test
-    void denseDrawKeepsPaperVisibleAsGroupsChange() throws IOException {
+    void denseDrawFoldsAcrossTheChosenBackAtEveryGroupBoundary() throws IOException {
         var canvas = new StudioCanvas();
-        var reveal = new StudioReveal(batch(100), START);
-        canvas.g = canvas.frame.createGraphics();
-        try {
-            // The fold covers both faces at the midpoint, without an edge-on flash.
-            for (int group = 1; group < 10; group++) {
-                reveal.paint(canvas, START + 1_550_000_000L + 4_100_000_000L * group + 270_000_000L);
-                var paper = new Color(canvas.frame.getRGB(164, 350));
-                assertTrue(paper.getRed() > 200 && paper.getGreen() > 180, "group " + group);
-            }
-        } finally {
-            canvas.g.dispose();
+        var reveal = new StudioReveal(batch(100), START, false, StudioCardSkin.ORBIT);
+        var slot = new Rectangle(105, 159, 222, 276);
+        int back = paintHash(canvas, reveal, 1550, slot);
+        for (int group = 1; group < 10; group++) {
+            int midpoint = 1550 + 4100 * group + 270;
+            assertEquals(back, paintHash(canvas, reveal, midpoint, slot), "group " + group);
+            assertNotEquals(back, paintHash(canvas, reveal, midpoint + 270, slot));
         }
     }
 
     @Test
-    void darkIronFacesShowQuestionReasonAndCondition() throws IOException {
+    void deferredCardsShowQuestionReasonAndConditionOnlyAfterTurning() throws IOException {
         var canvas = new StudioCanvas();
-        var first = withFirstCard("A 有上界吗", "缺乏样本 A", "补齐样本 A");
-        var changed = withFirstCard("B 有下界吗", "缺失引理 B", "证明引理 B");
-        for (int y : new int[]{302, 329, 383}) {
-            var strip = new Rectangle(126, y, 180, 24);
-            assertNotEquals(paintHash(canvas, first, 5100, strip), paintHash(canvas, changed, 5100, strip));
+        var original = withFirstCard("A 有上界吗", "缺乏样本 A", "补齐样本 A");
+        var variants = List.of(withFirstCard("B 有下界吗", "缺乏样本 A", "补齐样本 A"),
+                withFirstCard("A 有上界吗", "缺失引理 B", "补齐样本 A"),
+                withFirstCard("A 有上界吗", "缺乏样本 A", "证明引理 B"));
+        var slot = new Rectangle(104, 158, 224, 278);
+        for (var skin : StudioCardSkin.values()) {
+            var reveal = new StudioReveal(original, START, false, skin);
+            int back = paintHash(canvas, reveal, 1550, slot);
+            int face = paintHash(canvas, reveal, 5100, slot);
+            for (var variant : variants) {
+                var changed = new StudioReveal(variant, START, false, skin);
+                assertEquals(back, paintHash(canvas, changed, 1550, slot), skin.name());
+                assertNotEquals(face, paintHash(canvas, changed, 5100, slot), skin.name());
+            }
         }
-        var back = new Rectangle(115, 243, 202, 175);
-        assertEquals(paintHash(canvas, first, 1300, back), paintHash(canvas, changed, 1300, back));
     }
 
     @Test
@@ -192,7 +239,7 @@ class StudioRevealTest {
     }
 
     @Test
-    void badgesAreCenteredAndTheTallyStaysInsideTheMiddleOfTheBoard() throws IOException {
+    void theTallyStaysInsideTheMiddleOfTheBoard() throws IOException {
         var canvas = new StudioCanvas();
         var draw = batch(10); // D, C, B, A, X across the first row.
         var outside = List.of(new Rectangle(0, 780, 420, 32), new Rectangle(1020, 780, 420, 32));
@@ -201,19 +248,6 @@ class StudioRevealTest {
         }
         var tally = new Rectangle(420, 780, 600, 32);
         assertNotEquals(paintHash(canvas, draw, 1500, tally), paintHash(canvas, draw, 5100, tally));
-        var cream = new Color(0xFFF6DD).getRGB();
-        for (int i = 0; i < 5; i++) {
-            int x = 216 + i * 252;
-            var strokes = new Rectangle(0, 0, -1, -1);
-            for (int dx = -18; dx <= 18; dx++) {
-                for (int dy = -18; dy <= 18; dy++) {
-                    if (canvas.frame.getRGB(x + dx, 199 + dy) == cream) strokes.add(dx, dy);
-                }
-            }
-            assertFalse(strokes.isEmpty(), draw.cards().get(i).badge());
-            assertEquals(0, strokes.getCenterX(), 2);
-            assertEquals(0, strokes.getCenterY(), 2);
-        }
     }
 
     @Test
@@ -230,6 +264,18 @@ class StudioRevealTest {
         var current = new Rectangle(487, 316, 211, 264);
         assertEquals(paintHash(canvas, original, 5650, current), paintHash(canvas, changed, 5650, current));
         assertEquals(paintHash(canvas, original, 5810, current), paintHash(canvas, changed, 5810, current));
+    }
+
+    @Test
+    void aRecenteredPairUsesTheSameBackEvenAfterRewindingFromTheLastGroup() throws IOException {
+        var canvas = new StudioCanvas();
+        var skin = StudioCardSkin.FOLDED;
+        var pair = new Rectangle(470, 289, 500, 320);
+        int expected = paintHash(canvas, new StudioReveal(batch(2), START, true, skin), 0, pair);
+        var reveal = new StudioReveal(batch(12), START, false, skin);
+        assertEquals(expected, paintHash(canvas, reveal, 5650, pair));
+        assertNotEquals(expected, paintHash(canvas, reveal, 8050, pair));
+        assertEquals(expected, paintHash(canvas, reveal, 5650, pair));
     }
 
     @Test
@@ -354,7 +400,7 @@ class StudioRevealTest {
             cards.set(0, new Card("c0", title + (i == 0 ? "结构" : "边界"), "问题", "图论", "来源", "B",
                     false, false, "", "", "", "", "batch"));
             var changed = new Batch("batch", 10, "数学", "2026-01-01", 10, cards, List.of(), "", Map.of(), Map.of());
-            hashes[i] = paintHash(canvas, changed, 5100, new Rectangle(120, 284, 189, 20));
+            hashes[i] = paintHash(canvas, changed, 5100, new Rectangle(104, 158, 224, 278));
         }
         assertNotEquals(hashes[0], hashes[1]);
     }

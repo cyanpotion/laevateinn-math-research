@@ -8,10 +8,8 @@ import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.FontMetrics;
-import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.RadialGradientPaint;
-import java.awt.RenderingHints;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
@@ -30,14 +28,15 @@ final class StudioReveal {
     private static final Material[] MATERIALS = Material.values();
     private static final Color INK = new Color(0x133C35), CREAM = new Color(0xFFF6DD);
     private static final Color GOLD = new Color(0xF5D38B), BRASS = new Color(0xAA8042);
-    private static final Font STAMP = new Font(Font.SERIF, Font.BOLD, 37);
-    private static final Font TALLY = STAMP.deriveFont(18f);
-    private static final BufferedImage BOARD = board(), BACK = back();
+    private static final Font TALLY = new Font(Font.SERIF, Font.BOLD, 18);
+    private static final BufferedImage BOARD = board();
     private static final Color SHADOW = new Color(0x58050E0B, true);
     private static final Color FOIL = new Color(0x74FFFFDB, true);
     private static final BasicStroke GOLD_LINE = line(2.6f), PLAIN_LINE = line(1.7f);
 
     private final Batch batch;
+    private final StudioCardSkin skin;
+    private BufferedImage reverse;
     private final boolean reducedMotion;
     private final long start, duration;
     private final int groups;
@@ -55,7 +54,12 @@ final class StudioReveal {
     }
 
     StudioReveal(Batch batch, long startNanos, boolean reducedMotion) {
+        this(batch, startNanos, reducedMotion, StudioCardSkin.CAMPUS);
+    }
+
+    StudioReveal(Batch batch, long startNanos, boolean reducedMotion, StudioCardSkin skin) {
         this.batch = batch;
+        this.skin = skin;
         this.reducedMotion = reducedMotion;
         start = startNanos;
         groups = Math.ceilDiv(batch.cards().size(), 10);
@@ -218,7 +222,9 @@ final class StudioReveal {
             g.setColor(material.paper);
             g.fillOval(x - 14, 782, 28, 28);
             g.setColor(material.ink);
-            StudioPool.emblem(g, material.name(), TALLY, x, 796);
+            var glyph = TALLY.createGlyphVector(g.getFontRenderContext(), material.name());
+            var bounds = glyph.getVisualBounds();
+            g.drawGlyphVector(glyph, (float) (x - bounds.getCenterX()), (float) (796 - bounds.getCenterY()));
             c.text("× " + counts[i], x + 21, 803, 18, CREAM);
         }
     }
@@ -293,21 +299,14 @@ final class StudioReveal {
             g.setColor(SHADOW);
             g.fillRoundRect(-106, -132, 224, 278, 20, 20);
             int index = group * 10 + i;
-            if (reducedMotion && turn == 0) {
-                waiting(c, index + 1);
-            } else if (group > 0 && turn < 1) {
-                // A short final group is re-centred. An old card moved to a new slot looks like
-                // a duplicate draw, so wipe from a neutral back in that layout.
-                if (turn > 0.5) face(c, index);
-                else if (count == 10) face(c, index - 10);
-                else g.drawImage(BACK, -112, -139, null);
-                if (turn > 0) fold(g, turn);
-            } else if (turn >= 0.5) {
+            if (!reducedMotion && group > 0 && turn < 1) {
+                fold(c, index, count, turn);
+            } else if (turn < 0.5) {
+                back(c);
+            } else {
                 float fade = (float) (0.35 + 0.65 * ease((turn - 0.5) * 3));
                 g.setComposite(AlphaComposite.SrcOver.derive(alpha * fade));
                 face(c, index);
-            } else {
-                g.drawImage(BACK, -112, -139, null);
             }
             Material material = badges[index];
             if (trace > 0 && material == best[group]) frame(g, material, trace);
@@ -322,39 +321,29 @@ final class StudioReveal {
         }
     }
 
-    /** Match the final card's dark header and light paper to avoid large luminance changes. */
-    private static void waiting(StudioCanvas c, int number) {
+    private void fold(StudioCanvas c, int index, int count, double turn) {
         var g = c.g;
-        g.setColor(INK);
-        g.fillRoundRect(-112, -139, 224, 278, 20, 20);
-        g.setColor(BRASS);
-        g.drawRoundRect(-107, -134, 214, 268, 18, 18);
-        g.setColor(CREAM);
-        g.fillRoundRect(-102, -60, 204, 188, 12, 12);
-        c.text("待揭晓", -32, -91, 21, CREAM);
-        g.setColor(GOLD);
-        star(g, -74, -98, 6);
-        star(g, 74, -98, 6);
-        divider(g, -70, 70, 77);
-        g.setFont(STAMP);
-        g.setColor(BRASS);
-        String label = number < 10 ? "0" + number : Integer.toString(number);
-        g.drawString(label, -g.getFontMetrics().stringWidth(label) / 2, 36);
-    }
-
-    private static void fold(Graphics2D g, double turn) {
-        int edge = (int) (448 * (turn > 0.5 ? turn - 0.5 : turn)) - 112;
-        var clip = g.getClip();
-        if (turn > 0.5) g.clipRect(edge, -139, 112 - edge, 278);
-        else g.clipRect(-112, -139, edge + 112, 278);
-        g.setColor(CREAM);
-        g.fillRoundRect(-112, -139, 224, 278, 20, 20);
-        g.setColor(BRASS);
-        g.drawRoundRect(-106, -133, 212, 266, 17, 17);
-        star(g, 0, 0, 18);
-        g.setClip(clip);
-        g.setColor(GOLD);
-        g.drawLine(edge, -130, edge, 130);
+        boolean incoming = turn > 0.5;
+        int edge = (int) (448 * (incoming ? turn - 0.5 : turn)) - 112;
+        // A shorter last row is re-centred. Never move an earlier face to a new slot.
+        if (!incoming && (count < 10 || edge == 112)) {
+            back(c);
+        } else {
+            // Keep the regions disjoint even if the artwork contains translucent details.
+            var clip = g.getClip();
+            g.clipRect(incoming ? -112 : edge, -139, incoming ? edge + 112 : 112 - edge, 278);
+            face(c, incoming ? index : index - 10);
+            g.setClip(clip);
+            if (turn > 0) {
+                g.clipRect(incoming ? edge : -112, -139, incoming ? 112 - edge : edge + 112, 278);
+                back(c);
+                g.setClip(clip);
+            }
+        }
+        if (turn > 0) {
+            g.setColor(GOLD);
+            g.drawLine(edge, -130, edge, 130);
+        }
     }
 
     private static BasicStroke line(float thickness) {
@@ -383,136 +372,39 @@ final class StudioReveal {
         }
     }
 
-    private static BufferedImage back() {
-        var image = new BufferedImage(224, 278, BufferedImage.TYPE_INT_ARGB_PRE);
-        var g = image.createGraphics();
-        try {
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            g.translate(112, 139);
-            drawBack(g);
-        } finally {
-            g.dispose();
-        }
-        return image;
-    }
-
-    private static void drawBack(Graphics2D g) {
-        g.setPaint(new GradientPaint(-100, -130, new Color(0x286658), 85, 120, INK));
-        g.fillRoundRect(-112, -139, 224, 278, 20, 20);
-        g.setColor(GOLD);
-        g.setStroke(new BasicStroke(2));
-        g.drawRoundRect(-106, -133, 212, 266, 17, 17);
-        g.drawRoundRect(-99, -126, 198, 252, 14, 14);
-        var beforePetals = g.getTransform();
-        for (int k = 0; k < 9; k++) {
-            g.draw(new Ellipse2D.Double(-79, -33, 158, 66));
-            g.rotate(Math.PI / 9);
-        }
-        g.setTransform(beforePetals);
-        star(g, 0, 0, 22);
-        star(g, 0, -103, 9);
-        star(g, 0, 103, 9);
+    private void back(StudioCanvas c) {
+        if (reverse == null) reverse = renderCard(c, null, null);
+        c.g.drawImage(reverse, -112, -139, null);
     }
 
     private void face(StudioCanvas c, int index) {
         int slot = index % faces.length;
         var saved = faces[slot];
         if (saved == null || saved.index() != index) {
-            var image = saved == null ? new BufferedImage(224, 278, BufferedImage.TYPE_INT_ARGB_PRE) : saved.pixels();
-            var base = c.g;
-            var surface = image.createGraphics();
-            try {
-                surface.setRenderingHints(base.getRenderingHints());
-                surface.setComposite(AlphaComposite.Clear);
-                surface.fillRect(0, 0, image.getWidth(), image.getHeight());
-                surface.setComposite(AlphaComposite.SrcOver);
-                surface.translate(112, 139);
-                c.g = surface;
-                // Use the same studio text font as the group badges, independent of the serif card stamp.
-                drawFace(c, batch.cards().get(index), badges[index], base.getFont());
-                faces[slot] = saved = new Face(index, image);
-            } finally {
-                c.g = base;
-                surface.dispose();
-            }
+            var image = renderCard(c, batch.cards().get(index), saved == null ? null : saved.pixels());
+            faces[slot] = saved = new Face(index, image);
         }
         c.g.drawImage(saved.pixels(), -112, -139, null);
     }
 
-    private static void drawFace(StudioCanvas c, Card card, Material material, Font font) {
-        var g = c.g;
-        Color ink = material.ink;
-        g.setPaint(new GradientPaint(-97, -137, ink.brighter(), 97, 61, ink));
-        g.fillRoundRect(-112, -139, 224, 278, 20, 20);
-        g.setColor(material == Material.A ? GOLD : new Color(255, 246, 212, 163));
-        g.drawRoundRect(-108, -135, 216, 270, 17, 17);
-        if (material == Material.A) g.drawRoundRect(-105, -132, 210, 264, 14, 14);
-        if (material == Material.D) {
-            for (int x : new int[]{-101, 101}) for (int y : new int[]{-126, 126}) g.fillOval(x - 3, y - 3, 6, 6);
-        }
-        for (int side : new int[]{-1, 1}) {
-            g.drawLine(36 * side, -98, 55 * side, -98);
-            g.drawLine(75 * side, -98, 89 * side, -98);
-            int x = side * 65;
-            switch (material) {
-                case A -> star(g, x, -98, 9);
-                case B -> g.drawOval(x - 4, -102, 8, 8);
-                case C -> g.fillPolygon(new int[]{x, x + 3, x, x - 3}, new int[]{-104, -98, -92, -98}, 4);
-                case D -> g.fillOval(x - 2, -100, 4, 4);
-                case X -> g.drawPolygon(new int[]{x, x + 5, x, x - 5}, new int[]{-105, -98, -91, -98}, 4);
-            }
-        }
-        g.setPaint(new GradientPaint(0, -64, CREAM, 85, 139, material.paper));
-        g.fillRoundRect(-102, -60, 204, 188, 12, 12);
-        g.setColor(ink.darker());
-        g.fillOval(-27, -125, 54, 54);
-        g.setColor(CREAM);
-        g.drawOval(-27, -125, 54, 54);
-        if (material == Material.A) g.drawOval(-30, -128, 60, 60);
-        StudioPool.emblem(g, card.badge(), STAMP, 0, -98);
-        divider(g, -81, 81, 77);
-        g.clipRect(-93, -56, 186, 182);
-        title(c, font, card.title().strip());
-        var body = g.getFontMetrics(font.deriveFont(16f));
-        boolean deferred = material == Material.D && !card.reason().isBlank();
-        detail(c, body, card.question(), 27, deferred ? 1 : 2, ink);
-        if (deferred) detail(c, body, "暂缓 · " + card.reason(), 52, 1, ink);
-        String note = switch (material) {
-            case D -> card.condition().isBlank() ? card.field() : "再议 · " + card.condition();
-            case X -> "复评  " + card.grade();
-            default -> card.field();
-        };
-        detail(c, body, note, 108, 1, ink);
-    }
-
-    private static void detail(StudioCanvas c, FontMetrics metrics, String text, int y, int rows, Color ink) {
-        for (String line : wrap(text, metrics, 172, rows).lines()) {
-            c.text(line, -86, y, 16, ink);
-            y += 24;
-        }
-    }
-
-    private static void title(StudioCanvas c, Font font, String title) {
-        boolean han = title.length() <= 66 && title.codePoints().allMatch(Character::isIdeographic);
-        int size = han ? 20 : 19;
-        var metrics = c.g.getFontMetrics(font.deriveFont((float) size));
-        var layout = wrap(title, metrics, 180, 2);
-        // Try a third row and smaller type before splitting a long word or dropping the ending.
-        while ((layout.truncated() || layout.splitWord()) && size > 16) {
-            size = size == 20 ? 18 : 16;
-            metrics = c.g.getFontMetrics(font.deriveFont((float) size));
-            layout = wrap(title, metrics, 180, 3);
-        }
-        int rows = layout.lines().size();
-        if (han && rows > 1 && !layout.truncated()) {
-            // Balance Chinese titles so a single character is not stranded on the last line.
-            int width = Math.ceilDiv(metrics.stringWidth(title), rows) + size - 1;
-            var balanced = wrap(title, metrics, Math.min(width, 180), rows);
-            if (!balanced.truncated()) layout = balanced;
-        }
-        for (int i = 0; i < rows; i++) {
-            String line = layout.lines().get(i);
-            c.text(line, -metrics.stringWidth(line) / 2, -18 + 11 * (2 * i - rows + 1), size, INK);
+    /** Rasterize one common back and reuse ten full-size surfaces across all groups. */
+    private BufferedImage renderCard(StudioCanvas c, Card card, BufferedImage image) {
+        if (image == null) image = new BufferedImage(224, 278, BufferedImage.TYPE_INT_ARGB_PRE);
+        var base = c.g;
+        var surface = image.createGraphics();
+        try {
+            surface.setRenderingHints(base.getRenderingHints());
+            surface.setFont(base.getFont());
+            surface.setComposite(AlphaComposite.Clear);
+            surface.fillRect(0, 0, image.getWidth(), image.getHeight());
+            surface.setComposite(AlphaComposite.SrcOver);
+            c.g = surface;
+            if (card == null) StudioCardArt.back(c, skin, 0, 0);
+            else StudioCardArt.face(c, skin, card, 0, 0);
+            return image;
+        } finally {
+            c.g = base;
+            surface.dispose();
         }
     }
 
