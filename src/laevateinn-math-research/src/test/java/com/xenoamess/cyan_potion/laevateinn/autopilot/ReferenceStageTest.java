@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -484,6 +485,104 @@ class ReferenceStageTest {
         assertEquals(6, finish(second, evidence).step());
         assertEquals(ResearchRun.Status.READY, finish(second, evidence).status());
         assertFalse(evidence.receipts().stream().anyMatch(r -> r.check() == Check.BLIND));
+    }
+
+    @Test void legacyIssueIdsSurviveAndNewOnesStayDistinctAcrossEditions() throws Exception {
+        var packet = JSON.createObjectNode();
+        packet.putArray("issues").add("C1").add("R1");
+        var data = table();
+        finding(data, 1, "MATHEMATICS", "FAIL");
+        data.withArray("pending").add("C9"); // no such subject in this manuscript
+        for (int edition : List.of(1, 1, 2)) {
+            ReferenceStageIssues.collect(packet, edition, Set.of("R1", "C1"), data);
+        }
+        assertEquals(Set.of("C1", "R1", "I1-C1-MATHEMATICS", "I2-C1-MATHEMATICS"),
+                ReferenceStageIssues.stored(packet.path("issues")));
+        assertFalse(ReferenceStageIssues.matches(2, "I2-C1-MATHEMATICS", "C2"));
+        assertTrue(ReferenceStageIssues.matches(2, "I1-C1-MATHEMATICS", "C2"));
+        assertTrue(ReferenceStageIssues.matches(2, "C1", "C2"));
+        for (String injected : List.of("I1-C1-OTHER", "I1-C1-MATHEMATICS", "C1", "text", "I0-R1-EDIT")) {
+            var invalid = packet.withArray("issues").deepCopy().add(injected);
+            assertThrows(IOException.class, () -> ReferenceStageIssues.stored(invalid));
+        }
+    }
+
+    @Test void sameOccurrenceInDifferentFaultCategoriesRequiresSeparateRulings() throws Exception {
+        var first = start();
+        register(first);
+        var initial = table();
+        var faults = (ObjectNode) initial.path("faults");
+        faults.withArray("UNDISCLOSED_SECONDARY").add("C1");
+        faults.withArray("SUBSTANTIVE_ERROR").add("C1");
+        var sealed = stage.apply(first, answer(initial, "initial", 10, false), null);
+        var next = pending(first.notebook(), first.profile(), finish(first, sealed));
+        assertTrue(ReferenceStageArchive.previous(next).issues().isEmpty());
+        var partial = compare();
+        recheck(partial, "I1-C1-UNDISCLOSED_SECONDARY", "C1");
+        var audit = stage.apply(next, answer(partial, "ruling", 16, false), answer(table(), "blind", 14, true));
+        assertTrue(audit.gaps().stream().anyMatch(g -> g.contains("I1-C1-SUBSTANTIVE_ERROR")), audit.gaps().toString());
+        var again = pending(next.notebook(), next.profile(), finish(next, audit));
+        assertEquals(Set.of("I1-C1-UNDISCLOSED_SECONDARY", "I1-C1-SUBSTANTIVE_ERROR"),
+                ReferenceStageArchive.previous(again).issues());
+    }
+
+    private static void finding(ObjectNode report, int row, String metric, String verdict) {
+        ((ObjectNode) report.path("rows").get(row).path("checks").path(metric)).put("result", verdict);
+    }
+
+    private static void recheck(ObjectNode resolution, String issue, String now) {
+        resolution.withArray("rechecks").addObject().put("id", issue).put("now", now)
+                .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
+                .put("basis", "已按旧问题与本版原文逐项复查。");
+    }
+
+    @Test void revisionCannotDropInitialOrBlindFindingsOrMergeDifferentProblemsAtOneCitation() throws Exception {
+        var first = start();
+        register(first);
+        var initial = table();
+        finding(initial, 0, "METADATA", "FAIL");
+        finding(initial, 1, "MATHEMATICS", "FAIL");
+        var sealed = stage.apply(first, answer(initial, "first", 10, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(first, sealed));
+        assertTrue(stage.needsIndependent(second));
+        var blind = table();
+        finding(blind, 1, "ORIGINAL_TEXT", "PENDING");
+        ((ObjectNode) blind.path("faults")).withArray("SUBSTANTIVE_ERROR").add("C1");
+        blind.withArray("pending").add("R1");
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", BODY.replace("Every tree", "Each tree")).put("reason", "逐条厘清原文第 1 页的含义并修正书目。");
+        edit.putArray("issues").add("R1"); // The coordinator omitted all the C1 problems.
+        var changed = stage.apply(second, answer(edit, "revision", 16, false), answer(blind, "blind", 14, true));
+        var current = pending(first.notebook(), first.profile(), finish(second, changed));
+        assertFalse(stage.needsIndependent(current));
+        var issues = ReferenceStageArchive.previous(current).issues();
+        String reminders = stage.context(current);
+        for (String id : List.of("I1-R1-METADATA", "I1-C1-MATHEMATICS", "I1-C1-ORIGINAL_TEXT",
+                "I1-C1-SUBSTANTIVE_ERROR", "I1-R1-PENDING")) {
+            assertTrue(issues.contains(id), issues.toString());
+            assertTrue(reminders.contains(id));
+        }
+        assertFalse(issues.contains("C1") || issues.contains("R1"));
+        register(current, "S2", ORIGIN);
+        var fixed = table();
+        ((ObjectNode) fixed.path("rows").get(1)).put("claim", "Each tree is connected");
+        var checked = stage.apply(current, answer(fixed, "new-initial", 20, false), null);
+        var next = pending(current.notebook(), current.profile(), finish(current, checked));
+        var partial = compare();
+        for (String issue : issues) if (!issue.endsWith("-MATHEMATICS")) {
+            recheck(partial, issue, issue.contains("-R1-") ? "R1" : "C1");
+        }
+        var audit = stage.apply(next, answer(partial, "resolution", 26, false), answer(fixed, "new-blind", 24, true));
+        assertTrue(audit.gaps().stream().anyMatch(g -> g.contains("I1-C1-MATHEMATICS")), audit.gaps().toString());
+        var ready = finish(next, audit);
+        assertEquals(6, ready.step());
+        current = pending(next.notebook(), next.profile(), ready);
+        var retry = stage.apply(current, answer(fixed, "retry-initial", 30, false), null);
+        var last = pending(current.notebook(), current.profile(), finish(current, retry));
+        recheck(partial, "I1-C1-MATHEMATICS", "C1");
+        var complete = stage.apply(last, answer(partial, "resolved", 36, false), answer(fixed, "last-blind", 34, true));
+        assertTrue(complete.gaps().isEmpty(), complete.gaps().toString());
+        assertEquals(7, finish(last, complete).step());
     }
 
     @Test void changesAreCompiledButDoNotReuseEarlierChecks() throws Exception {

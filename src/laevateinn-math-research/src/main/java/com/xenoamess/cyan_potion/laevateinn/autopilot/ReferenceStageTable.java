@@ -108,7 +108,10 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         for (var fault : Fault.values()) {
             var affected = ids(data.path("faults").path(fault.name()));
             require(rows.keySet().containsAll(affected), "三类错误指向未登记的条目。");
-            faults.put(fault, affected);
+            // Two disputed fault categories at one occurrence need two separate decisions.
+            var problems = new HashSet<String>();
+            for (String id : affected) problems.add(ReferenceStageIssues.id(c.edition(), id, fault.name()));
+            faults.put(fault, problems);
         }
         var pending = ids(data.path("pending"));
         return new ReferenceStageTable(new Table(freeze, answer.requestId(), digest, answer.started(), answer.submitted(),
@@ -154,7 +157,10 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             require(rulings.put(cell, decide(c, index, ruling, id)) == null, "同一分歧存在重复裁定。");
         }
         for (var prior : data.path("rechecks")) {
-            require(rechecks.put(field(prior, "id"), decide(c, index, prior, field(prior, "now"))) == null,
+            String issue = field(prior, "id");
+            String now = field(prior, "now");
+            require(ReferenceStageIssues.matches(c.edition(), issue, now), "同版问题须复查原书目或引文。");
+            require(rechecks.put(issue, decide(c, index, prior, now)) == null,
                     "同一旧问题存在重复复核。");
         }
         return new Comparison(table.freeze(), coordinator.requestId(), digest, coordinator.submitted(), table.tableSha256(),

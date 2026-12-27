@@ -54,9 +54,13 @@ public final class ReferenceStage implements Stage {
         return AUDIT + """
                 初核轮只交 audit 表，明确尚待盲核。对照轮用 mode="compare"，compared 列全部已比对的 R/C 编号，
                 rulings 列分歧裁定（id、metric、quote、locator、result、basis），rechecks 列旧问题和三类错误分歧的复查
-                （原 id、现编号 now、quote、locator、result、basis），pending 列待核编号。无分歧或待核也需显式空数组。
-                需修订用 mode="revise"，提供 issues（本轮问题编号数组）、reason（原因、来源位置和影响）、
-                title、body（修订后的完整英文稿，含 # References）。禁止删除必要引文或缩减主张来凑通过。
+                （原问题号 id、现 R/C 编号 now、quote、locator、result、basis），pending 列待核编号。
+                旧问题号按清单原样填写。新版问题号格式为 I原稿版号-原R或C编号-指标或类别，
+                如 I2-C1-MATHEMATICS。三类错误分歧也按本版问题号分别复查，如 I2-C1-SUBSTANTIVE_ERROR。
+                同一处有多个问题时逐项交表，改号或合并也不能漏查。无分歧或待核也需显式空数组。
+                需修订用 mode="revise"，提供 issues（本轮修订涉及的原 R/C 编号数组）、reason（原因、来源位置和影响）、
+                title、body（修订后的完整英文稿，含 # References）。引用标记放在主张同行同句的句末标点之前。
+                禁止删除必要引文或缩减主张来凑通过。
                 改稿后须重新编译、全量初核和独立盲核。只交实际完成的本轮结果，不能自行认定全步通过。
                 """;
     }
@@ -148,14 +152,25 @@ public final class ReferenceStage implements Stage {
         var packet = ReferenceStageArchive.packet(c, coordinator, independent, previous.issues());
         ReferenceStageInventory index = null;
         try {
+            if (previous.initial() != null) {
+                // A revision can arrive instead of a comparison. Do not discard the blind reader's
+                // findings or let the coordinator choose which observed problems survive that edit.
+                var subjects = new HashSet<String>();
+                previous.initial().data().path("rows").forEach(row -> subjects.add(row.path("id").asText().strip()));
+                ReferenceStageIssues.collect(packet, c.edition(), subjects, previous.initial().data(),
+                        independent.data(), coordinator.data());
+            }
             if ("revise".equals(coordinator.data().path("mode").textValue())) {
-                return revise(c, coordinator, previous, packet);
+                return revise(c, coordinator, packet);
             }
             index = ReferenceStageInventory.read(c);
             packet.put("manifest", index.manifest()).put("pdf", index.pdfHash());
             var sites = packet.putObject("manuscriptSites");
             index.sites().forEach((id, site) -> sites.put(id, site.locator()));
-            if (independent == null) return seal(c, coordinator, previous.issues(), packet, index);
+            if (independent == null) {
+                ReferenceStageIssues.collect(packet, c.edition(), index.sites().keySet(), coordinator.data());
+                return seal(c, coordinator, previous.issues(), packet, index);
+            }
             return compare(c, coordinator, independent, previous, packet, index);
         } catch (ReferenceStageInventory.Missing | UnavailableBuild failure) {
             // Let the coordinator repair the manuscript first. A failed audit can also reflect a
@@ -188,6 +203,9 @@ public final class ReferenceStage implements Stage {
         require(result.receipts().stream().anyMatch(r -> r.check() == Check.INITIAL),
                 "初核清单未齐或仍有待核项，请补足原始证据或修订。");
         packet.put("sealed", true);
+        // Current initial findings are adjudicated by the matching blind round. They become
+        // historical obligations if this edition is changed or that comparison cannot close.
+        issues.stream().sorted().forEach(packet.putArray("issuesBeforeSeal")::add);
         var pages = packet.putObject("sourcePages");
         initial.locations().forEach(pages::put);
         check(c);
@@ -230,7 +248,7 @@ public final class ReferenceStage implements Stage {
         return new Evidence(c.revision(), result.receipts(), gaps, !proofs);
     }
 
-    private static Evidence revise(Context c, Answer main, Previous previous, ObjectNode packet)
+    private static Evidence revise(Context c, Answer main, ObjectNode packet)
             throws IOException, InterruptedException {
         JsonNode edit = main.data();
         String title = field(edit, "title");
@@ -241,10 +259,7 @@ public final class ReferenceStage implements Stage {
         var original = c.notebook().draft(c.id(), c.edition());
         require(original.isPresent() && !original.get().body().equals(body), "修稿须包含实际的正文或书目改动。");
         ReferenceStageInventory.checkStructure(body);
-        var outstanding = new HashSet<>(previous.issues());
-        outstanding.addAll(issues);
-        var recorded = packet.putArray("issues");
-        outstanding.stream().sorted().forEach(recorded::add);
+        ReferenceStageIssues.edits(packet, c.edition(), issues);
         check(c);
         var saved = c.notebook().saveArticle(c.id(), c.edition(), title, body);
         int edition = saved.versions().size();

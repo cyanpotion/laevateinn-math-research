@@ -149,7 +149,7 @@ final class ReferenceStageArchive {
             }
             String attempt = event.attempt().id();
             JsonNode packet = committed(c.notebook(), c.id(), event);
-            var issues = ReferenceStageTable.ids(packet.path("issues"));
+            var issues = ReferenceStageIssues.stored(packet.path("issues"));
             String policy = c.run().pending() == null ? currentAuditRules(c) : c.run().pending().rulesVersion();
             if (!fresh || !packet.path("sealed").asBoolean() || !c.revision().equals(packet.path("revision").textValue())
                     || !policy.equals(packet.path("rules").textValue())) {
@@ -162,7 +162,10 @@ final class ReferenceStageArchive {
             String digest = digest(main);
             var receipt = new Receipt(Check.INITIAL, c.revision(), answer.requestId(), "sha256:" + digest);
             if (!receipts.contains(receipt)) return Previous.empty(issues);
-            return new Previous(answer, attempt, packet.path("manifest").asText(), digest, packet.path("sourcePages"), issues);
+            var prior = packet.has("issuesBeforeSeal")
+                    ? ReferenceStageIssues.stored(packet.path("issuesBeforeSeal")) : issues;
+            require(issues.containsAll(prior), "初核记录丢失旧问题。");
+            return new Previous(answer, attempt, packet.path("manifest").asText(), digest, packet.path("sourcePages"), prior);
         }
         return Previous.empty(Set.of());
     }
