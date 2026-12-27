@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -911,6 +912,60 @@ final class ResearchPilotFlowTest {
             assertEquals(stopped.gaps(), unknown.gaps());
             assertFalse(ResearchPilot.rateLimited(unknown));
             assertTrue(applied.isEmpty());
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "NO_SOURCE, 缺少可核对的网页来源",
+            "SEARCH_UNVERIFIED, 未确认检索完成",
+            "INCOMPLETE, 回复不完整",
+            "DISCONNECTED, 连接中断"
+    })
+    void acceptedFailureKeepsItsReasonAndEarlierGapsWithoutReplay(ResearchPilot.Unavailable.Issue issue,
+                                                                  String reason) throws Exception {
+        var prior = ResearchRun.start(id, 2).dispatch(revision, "previous-rules");
+        String earlier = "请更新期刊收费依据";
+        String gap = "本轮已受理，" + reason + "，未采用结果。";
+        notebook.saveRun(id, prior.reject(prior.pending().id(), earlier).recover());
+        class InterruptedChannel extends LocalChannel {
+            @Override String answer(int step, Message message) throws IOException {
+                throw ResearchPilot.Unavailable.accepted(issue);
+            }
+        }
+        ResearchRun stopped;
+        try (var pilot = pilot(ignored -> { })) {
+            var channel = new InterruptedChannel();
+            stopped = run(pilot, channel);
+            assertEquals(List.of(2), channel.main);
+            assertTrue(applied.isEmpty());
+            assertEquals(Status.BLOCKED, stopped.status());
+            assertEquals(2, stopped.step());
+            assertEquals(1, stopped.used());
+            assertEquals(1, stopped.total());
+            assertNull(stopped.pending());
+            assertFalse(ResearchPilot.rateLimited(stopped));
+            var event = stopped.history().getLast();
+            assertEquals(Action.INTERRUPT, event.action());
+            assertNull(event.report());
+            assertEquals(List.of(earlier, gap), stopped.gaps());
+            assertEquals(stopped.gaps(), event.gaps());
+        }
+
+        notebook = new Notebook(home, profile);
+        try (var reopened = pilot(ignored -> { })) {
+            var checkpoint = notebook.run(id).orElseThrow();
+            assertEquals(stopped, checkpoint);
+            var retry = new LocalChannel();
+            assertThrows(IOException.class, () -> reopened.start(checkpoint, 70, revision, retry));
+            assertTrue(retry.requests.isEmpty());
+            assertEquals(stopped, notebook.run(id).orElseThrow());
+
+            reopened.change(id, ResearchRun::recover);
+            var repeated = run(reopened, new InterruptedChannel());
+            assertEquals(Status.BLOCKED, repeated.status());
+            assertEquals(2, repeated.total());
+            assertEquals(List.of(earlier, gap, gap + "（记录 2）"), repeated.gaps());
         }
     }
 

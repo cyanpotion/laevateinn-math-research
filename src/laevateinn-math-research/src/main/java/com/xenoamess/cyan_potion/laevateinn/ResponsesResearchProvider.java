@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
 
@@ -58,13 +59,18 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
             } catch (Advisor.RoundFailure failure) {
                 var delivery = Delivery.valueOf(failure.delivery().name());
+                var issue = Issue.valueOf(failure.diagnostic().name());
                 if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
-                    throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens());
+                    throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens(), issue);
                 }
                 if (delivery != Delivery.UNKNOWN && failure.rateLimited() && !failure.usageLimited()) {
                     throw Unavailable.rateLimited(delivery);
                 }
-                throw new Unavailable(delivery);
+                throw switch (delivery) {
+                    case UNKNOWN -> Unavailable.unconfirmed(issue);
+                    case ACCEPTED -> Unavailable.accepted(issue);
+                    case REJECTED -> new Unavailable(delivery);
+                };
             } finally {
                 synchronized (this) {
                     worker = null;

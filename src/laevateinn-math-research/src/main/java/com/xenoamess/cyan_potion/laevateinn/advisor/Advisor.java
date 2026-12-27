@@ -741,6 +741,7 @@ public final class Advisor implements AutoCloseable {
     public static final class RoundFailure extends IOException {
         private static final long serialVersionUID = 1L;
         private final Delivery delivery;
+        private final Diagnostic diagnostic;
         private final boolean usageLimited;
         private final boolean rateLimited;
         private final long inputTokens;
@@ -749,6 +750,7 @@ public final class Advisor implements AutoCloseable {
         private RoundFailure(RoundState round, String text) {
             super(text);
             delivery = round.delivery;
+            diagnostic = round.diagnostic;
             usageLimited = round.limited;
             rateLimited = round.rateLimited;
             inputTokens = round.inputTokens;
@@ -756,6 +758,7 @@ public final class Advisor implements AutoCloseable {
         }
 
         public Delivery delivery() { return delivery; }
+        public Diagnostic diagnostic() { return diagnostic; }
         public boolean usageLimited() { return usageLimited; }
         /** Throttling alone cannot establish that the account exhausted its quota. */
         public boolean rateLimited() { return rateLimited; }
@@ -764,11 +767,41 @@ public final class Advisor implements AutoCloseable {
         public long outputTokens() { return outputTokens; }
     }
 
+    /** No server-provided text, credentials, addresses or request identifiers leave the transport. */
+    public enum Diagnostic {
+        UNKNOWN, DEADLINE, DISCONNECTED, PROTOCOL, SERVICE, CANCELLED, SEARCH_UNVERIFIED, NO_SOURCE, INCOMPLETE;
+
+        private static Diagnostic from(Failure failure) {
+            if (failure.kind() == ResponsesClient.Kind.INCOMPLETE && "web_search_no_source".equals(failure.code())) {
+                return NO_SOURCE;
+            }
+            return switch (classify(failure)) {
+                case SEARCH_UNVERIFIED -> SEARCH_UNVERIFIED;
+                case INCOMPLETE, NO_ANSWER -> INCOMPLETE;
+                case TIMEOUT -> DEADLINE;
+                case INVALID_STREAM -> PROTOCOL;
+                case MISSING_COMPLETION, TRUNCATED_BODY, SOCKET_INTERRUPTED, INTERRUPTED_STREAM -> DISCONNECTED;
+                default -> switch (failure.kind()) {
+                    // A search error envelope is processed before the ordinary event switch.
+                    // Keep an explicit service, quota or authorization error authoritative.
+                    case FAILED -> switch (failure.shape()) {
+                        case "response.web_search_call.failed", "response.web_search_call.incomplete",
+                                "response.web_search_call.cancelled", "response.web_search_call.canceled" -> SEARCH_UNVERIFIED;
+                        default -> SERVICE;
+                    };
+                    case TEMPORARY -> SERVICE;
+                    default -> UNKNOWN;
+                };
+            };
+        }
+    }
+
     private static final class RoundState implements ResponsesClient.RoundProgress {
         private final long started = System.nanoTime();
         private final long allowance;
         private volatile boolean cancelled;
         volatile Delivery delivery = Delivery.REJECTED;
+        volatile Diagnostic diagnostic = Diagnostic.UNKNOWN;
         volatile boolean limited;
         volatile boolean rateLimited;
         volatile long inputTokens = -1, outputTokens = -1;
@@ -786,6 +819,7 @@ public final class Advisor implements AutoCloseable {
         }
 
         RoundFailure timeout() {
+            diagnostic = Diagnostic.DEADLINE;
             return new RoundFailure(this, switch (delivery) {
                 case REJECTED -> "本轮时限已到，未发送或已明确拒绝。";
                 case UNKNOWN -> "本轮已超时，受理状态不明，请先核对，不能直接重发。";
@@ -806,6 +840,7 @@ public final class Advisor implements AutoCloseable {
         }
 
         void failed(Failure failure) {
+            diagnostic = Diagnostic.from(failure);
             limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
             rateLimited = failure.kind() == ResponsesClient.Kind.RATE_LIMIT;
             // A refusal or a usage stop after an accepted event cannot refund the attempt.
@@ -893,6 +928,7 @@ public final class Advisor implements AutoCloseable {
         if (cancelled || Thread.currentThread().isInterrupted()) {
             if (round.delivery == Delivery.UNKNOWN) throw new InterruptedException();
             Thread.currentThread().interrupt();
+            round.diagnostic = Diagnostic.CANCELLED;
             throw new RoundFailure(round, "本轮主任务已中断。");
         }
         throw round.timeout();
@@ -913,6 +949,7 @@ public final class Advisor implements AutoCloseable {
         } catch (InterruptedException cancelled) {
             if (round.delivery == Delivery.UNKNOWN) throw cancelled;
             Thread.currentThread().interrupt();
+            round.diagnostic = Diagnostic.CANCELLED;
             throw new RoundFailure(round, "本轮主任务已中断。");
         } catch (IOException error) {
             if (round.nanosLeft() <= 0 && !round.limited) throw round.timeout();

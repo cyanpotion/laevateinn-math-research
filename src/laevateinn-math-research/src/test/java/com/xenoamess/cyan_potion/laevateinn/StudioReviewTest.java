@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -268,6 +269,61 @@ class StudioReviewTest {
                 pending.reject(id, partial), blocked(4, 2, 0, refusal))) {
             for (String view : both(run)) assertFalse(view.contains("核对后恢复"));
         }
+    }
+
+    @Test void acceptedFailuresShowTheCauseOnBothViewsAndRemainCountedAfterRecovery() {
+        var pending = ResearchRun.start(SENSITIVE, 2, 2).dispatch("v", SENSITIVE);
+        for (var issue : Issue.values()) {
+            if (issue == Issue.UNKNOWN) continue;
+            var failed = pending.interrupted(pending.pending().id(), issue.acceptedGap());
+            for (var run : List.of(failed, failed.pause(), failed.stop().resume())) {
+                for (String view : both(run)) {
+                    assertTrue(view.contains(issue.acceptedGap()), issue.name());
+                    assertTrue(view.contains("已计次，不会自动重发"));
+                    assertFalse(view.contains("缺完整答复或检索凭据") || view.contains("核对后恢复"));
+                }
+            }
+            assertThrows(IllegalArgumentException.class, () -> choose(failed, "续组"));
+            var recovered = choose(failed, "已解除");
+            assertEquals(failed.recover(), recovered);
+            assertEquals(1, recovered.used());
+            assertTrue(StudioReview.guidance(recovered).isEmpty());
+            for (String view : both(recovered)) {
+                assertTrue(view.contains(" · " + issue.label()), issue.name());
+                assertFalse(view.contains(issue.acceptedGap()));
+            }
+        }
+    }
+
+    @Test void repeatedInterruptionsHaveDistinctRecordsButNoInternalSuffixOnScreen() {
+        var issue = Issue.NO_SOURCE;
+        var first = ResearchRun.start(SENSITIVE, 2, 2).dispatch("v", SENSITIVE);
+        var blocked = first.interrupted(first.pending().id(), issue.acceptedGap());
+        var next = blocked.recover().dispatch("v", SENSITIVE);
+        var repeated = next.interrupted(next.pending().id(), issue.acceptedGap(next.gaps()));
+        for (String view : both(repeated)) {
+            assertEquals(2, view.lines().filter(line -> line.contains("受理后中断")
+                    && line.endsWith(" · " + issue.label())).count());
+            assertFalse(view.contains("（记录 2）"));
+        }
+        assertEquals(Status.LIMIT, choose(repeated, "已解除").status());
+    }
+
+    @Test void neitherAQuotedIssueNorAnInventedRecordNumberCanDiagnoseATransportFailure() {
+        String reason = Issue.SEARCH_UNVERIFIED.acceptedGap();
+        var pending = ResearchRun.start(SENSITIVE, 2, 2).dispatch("v", SENSITIVE);
+        String id = pending.pending().id();
+        var quoted = blocked(2, 2, 0, reason);
+        var next = quoted.recover().dispatch("v", SENSITIVE);
+        for (var run : List.of(quoted, blocked(2, 2, 1, reason), pending.reject(id, reason),
+                pending.interrupted(id, reason + SENSITIVE), pending.interrupted(id, reason + "（记录 2）"),
+                next.interrupted(next.pending().id(), reason))) {
+            for (String view : both(run)) assertFalse(view.contains(Issue.SEARCH_UNVERIFIED.label()));
+        }
+        var actual = next.interrupted(next.pending().id(), Issue.SEARCH_UNVERIFIED.acceptedGap(next.gaps()));
+        for (String view : both(actual)) assertTrue(view.contains(reason));
+        assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(actual,
+                form(actual, "已解除").replace(reason, Issue.NO_SOURCE.acceptedGap())));
     }
 
     @Test void reopeningAuditIsAnExplicitDecisionAndInvalidatesAFormerSkip() {

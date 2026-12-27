@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -24,7 +25,6 @@ final class StudioReview {
     private static final String FIELD = "选择=";
     private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
-    private static final String INCOMPLETE = "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";
     static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
     private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。若显示用量暂停，请先查「管理用量」，"
             + "确认可用后选原账号点「核对后恢复」。";
@@ -152,13 +152,30 @@ final class StudioReview {
         return after.getLast();
     }
 
+    // A model can quote a diagnosis in an earlier report. Only the exact next record on
+    // the same interrupted request qualifies, and only the fixed label is displayed.
+    private static Issue acceptedIssue(List<ResearchRun.Event> history, int index, String reason) {
+        if (index == 0 || reason.isEmpty()) return null;
+        var event = history.get(index);
+        var previous = history.get(index - 1);
+        if (event.action() != ResearchRun.Action.INTERRUPT || event.report() != null
+                || event.attempt() == null || !event.attempt().equals(previous.attempt())) return null;
+        for (var issue : Issue.values()) {
+            if (reason.equals(issue.acceptedGap(previous.gaps()))) return issue;
+        }
+        return null;
+    }
+
     static String transportReason(List<ResearchRun.Event> history, int index) {
-        return switch (transportGap(history, index)) {
+        String reason = transportGap(history, index);
+        var issue = acceptedIssue(history, index, reason);
+        if (issue == Issue.UNKNOWN) return " · 缺完整答复或检索凭据，请核对授权和检索能力";
+        if (issue != null) return " · " + issue.label();
+        return switch (reason) {
             case BUDGET -> " · 本机预算暂停";
             case "暂停前尚未发出请求", "停机前尚未发出请求" -> " · 尚未发出请求";
             case "授权问题" -> " · 请核对授权问题";
             case REFUSAL -> " · 请核对模型、方案授权及可用额度";
-            case INCOMPLETE -> " · 缺完整答复或检索凭据，请核对授权和检索能力";
             case "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。" ->
                     " · 请核对第 5 步公共规范包和 Python 环境后恢复研究";
             case "缺少能交给复核人的匿名稿件。" -> " · 请备好同版匿名稿件再独立复核";
@@ -205,8 +222,18 @@ final class StudioReview {
                                 "可在「研究状态 → 用量记录」核对本机记录。预算暂停不代表订阅额度耗尽。");
                     }
                     if (event.action() == ResearchRun.Action.INTERRUPT) {
+                        var issue = acceptedIssue(history, i, reason);
+                        if (issue != null && issue != Issue.UNKNOWN) {
+                            String check = switch (issue) {
+                                case SEARCH_UNVERIFIED -> "请核对本篇所用模型和通道能否完成联网检索。";
+                                case NO_SOURCE -> "请核对检索工具能否返回实际查阅的网页来源。";
+                                case CONNECTION, DISCONNECTED, DEADLINE -> "请核对网络连接和服务状态。";
+                                default -> "请核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
+                            };
+                            return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + check);
+                        }
                         String review = "本轮已受理但结果不完整。先核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
-                        return run.step() > 0 && reason.equals(INCOMPLETE)
+                        return run.step() > 0 && issue == Issue.UNKNOWN
                                 ? List.of(review, CHECK_ACCOUNT, REAUTHORIZE) : List.of(review);
                     }
                     if (run.step() > 0 && (reason.equals(REFUSAL) || reason.equals("授权问题"))) {

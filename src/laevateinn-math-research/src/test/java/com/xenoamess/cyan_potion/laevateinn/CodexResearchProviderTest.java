@@ -106,6 +106,66 @@ class CodexResearchProviderTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"responseStreamDisconnected,null,DISCONNECTED,false", "httpConnectionFailed,null,CONNECTION,false",
+            "responseTooManyFailedAttempts,null,SERVICE,false", "unrecognized,null,UNKNOWN,false",
+            "responseStreamDisconnected,429,UNKNOWN,true"})
+    void acceptedSearchKeepsTheSafeFailureUnlessThrottled(String type, String status, Unavailable.Issue expected,
+                                                         boolean throttled) throws Exception {
+        var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+        server.events = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"ws_1"}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","items":[],\
+                "error":{"message":"private error","codexErrorInfo":{"%s":{"httpStatusCode":%s}}}}}}
+                """.formatted(type, status);
+        try (var session = enabled.open(request(true, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertEquals(expected, failure.issue());
+            assertEquals(throttled, failure.rateLimited());
+            assertEquals(-1, failure.inputTokens());
+            assertEquals(-1, failure.outputTokens());
+            assertFalse(accounts.profiles().getFirst().usageLimited());
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("private"));
+            assertEquals(1, bindings);
+        }
+    }
+
+    @Test void malformedCompletionAfterAPreviewRetainsAcceptanceAndProtocolFailure() throws Exception {
+        server.events = """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"private preview"}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"invalid","items":[]}}}
+                """;
+        try (var session = provider.open(request(false, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertEquals(Unavailable.Issue.PROTOCOL, failure.issue());
+            assertEquals(-1, failure.inputTokens());
+            assertEquals(-1, failure.outputTokens());
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("private"));
+        }
+    }
+
+    @Test void cancellationDuringReleaseRetainsVerifiedUsageAndTheSafeCause() throws Exception {
+        server.events = completed("private proposal");
+        try (var session = provider.open(request(false, false))) {
+            // The native reply and its receipt arrived before the local cancellation.
+            server.released = session::close;
+            var pending = new FutureTask<>(() -> session.execute(control));
+            Thread.startVirtualThread(pending);
+            var stopped = assertThrows(ExecutionException.class, () -> pending.get(10, TimeUnit.SECONDS));
+            var failure = assertInstanceOf(Unavailable.class, stopped.getCause());
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertEquals(Unavailable.Issue.CANCELLED, failure.issue());
+            assertEquals(4, failure.inputTokens());
+            assertEquals(2, failure.outputTokens());
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("private"));
+        }
+    }
+
     @Test void searchIsScopedToOneRequestAndUsesOnlyConfirmedSources() throws Exception {
         var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
         assertEquals(Set.of(Capability.WEB_SEARCH, Capability.LIVE_STEER), enabled.capabilities());

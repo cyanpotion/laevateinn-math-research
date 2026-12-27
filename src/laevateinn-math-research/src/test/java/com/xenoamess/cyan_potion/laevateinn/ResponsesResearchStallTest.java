@@ -130,6 +130,8 @@ class ResponsesResearchStallTest {
                         assertTrue(System.nanoTime() - start >= Duration.ofSeconds(140).toNanos());
                         assertEquals(Delivery.UNKNOWN, first.get().delivery());
                         assertEquals(Delivery.ACCEPTED, second.get().delivery());
+                        assertEquals(Unavailable.Issue.DEADLINE, first.get().issue());
+                        assertEquals(Unavailable.Issue.DEADLINE, second.get().issue());
                         emit(working, COMPLETE);
                     }
                     assertEquals("Answer", answer.get(5, TimeUnit.SECONDS).text());

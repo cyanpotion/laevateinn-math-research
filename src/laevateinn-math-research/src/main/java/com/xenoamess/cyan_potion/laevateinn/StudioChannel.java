@@ -76,15 +76,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     String unconfirmedNotice() {
-        String cause = switch (issue) {
-            case CONNECTION -> "连接失败";
-            case CANCELLED -> "等待已取消";
-            case DEADLINE -> "本机等待超时";
-            case DISCONNECTED -> "连接中断";
-            case PROTOCOL -> "回执格式异常";
-            case SERVICE -> "服务异常";
-            case UNKNOWN -> "";
-        };
+        String cause = issue.label();
         return (cause.isEmpty() ? "" : cause + "，") + "请求状态不明，未自动重发，请核对。";
     }
 
@@ -204,7 +196,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 var result = opened.session().execute(control);
                 if (request.search() && result.searchSources().stream().noneMatch(source -> !source.isBlank())) {
                     ticket.finish(new Usage(Outcome.FAILED, result.inputTokens(), result.outputTokens()));
-                    throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.ACCEPTED);
+                    throw ResearchPilot.Unavailable.accepted(ResearchPilot.Unavailable.Issue.NO_SOURCE);
                 }
                 ticket.finish(new Usage(Outcome.COMPLETED, result.inputTokens(), result.outputTokens()));
                 return new ResearchPilot.Response(result.text(), result.searchSources());

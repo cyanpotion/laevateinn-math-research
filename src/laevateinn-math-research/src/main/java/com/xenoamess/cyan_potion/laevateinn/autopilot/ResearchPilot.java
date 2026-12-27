@@ -34,7 +34,33 @@ public final class ResearchPilot implements AutoCloseable {
         @java.io.Serial private static final long serialVersionUID = 1L;
         private enum Reason { OTHER, BUDGET, RATE_LIMIT }
         // Only a fixed, payload-free category may reach the game. It never authorizes a retry.
-        public enum Issue { UNKNOWN, DEADLINE, CONNECTION, DISCONNECTED, PROTOCOL, SERVICE, CANCELLED }
+        public enum Issue {
+            UNKNOWN(""),
+            DEADLINE("本机等待超时"),
+            CONNECTION("连接失败"),
+            DISCONNECTED("连接中断"),
+            PROTOCOL("回执格式异常"),
+            SERVICE("服务异常"),
+            CANCELLED("等待已取消"),
+            SEARCH_UNVERIFIED("未确认检索完成"),
+            NO_SOURCE("缺少可核对的网页来源"),
+            INCOMPLETE("回复不完整");
+
+            private final String label;
+
+            Issue(String label) { this.label = label; }
+
+            public String label() { return label; }
+
+            public String acceptedGap() {
+                if (this == UNKNOWN) return "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";
+                return "本轮已受理，" + label + "，未采用结果。";
+            }
+
+            public String acceptedGap(List<String> previous) {
+                return distinctGap(previous, acceptedGap());
+            }
+        }
 
         private final Delivery delivery;
         private final Issue issue;
@@ -67,6 +93,10 @@ public final class ResearchPilot implements AutoCloseable {
             return new Unavailable(Delivery.UNKNOWN, Reason.OTHER, -1, -1, java.util.Objects.requireNonNull(issue));
         }
 
+        public static Unavailable accepted(Issue issue) {
+            return new Unavailable(Delivery.ACCEPTED, Reason.OTHER, -1, -1, java.util.Objects.requireNonNull(issue));
+        }
+
         public boolean rateLimited() { return reason == Reason.RATE_LIMIT; }
         public Issue issue() { return issue; }
         public Delivery delivery() { return delivery; }
@@ -75,10 +105,15 @@ public final class ResearchPilot implements AutoCloseable {
 
         /** The service completed this request, but the proposal may not enter the workflow. */
         public static Unavailable withheld(long inputTokens, long outputTokens) {
+            return withheld(inputTokens, outputTokens, Issue.UNKNOWN);
+        }
+
+        public static Unavailable withheld(long inputTokens, long outputTokens, Issue issue) {
             if (inputTokens < 0 || outputTokens < 0 || inputTokens > Long.MAX_VALUE - outputTokens) {
                 throw new IllegalArgumentException("Invalid completed usage");
             }
-            return new Unavailable(Delivery.ACCEPTED, Reason.OTHER, inputTokens, outputTokens);
+            return new Unavailable(Delivery.ACCEPTED, Reason.OTHER, inputTokens, outputTokens,
+                    java.util.Objects.requireNonNull(issue));
         }
 
         public static Unavailable budget() { return new Unavailable(Delivery.REJECTED, Reason.BUDGET); }
@@ -95,10 +130,10 @@ public final class ResearchPilot implements AutoCloseable {
 
     // The reason must add a distinct gap even if the model previously supplied identical text.
     private static String rateLimitGap(List<String> previous) {
-        return rateLimitGap(previous, RATE_LIMIT_GAP);
+        return distinctGap(previous, RATE_LIMIT_GAP);
     }
 
-    private static String rateLimitGap(List<String> previous, String message) {
+    private static String distinctGap(List<String> previous, String message) {
         String gap = message;
         for (int n = 2; previous.contains(gap); n++) gap = message + "（记录 " + n + "）";
         return gap;
@@ -121,7 +156,7 @@ public final class ResearchPilot implements AutoCloseable {
                             && event.report() == null && after.equals(run.gaps())
                             && after.size() == before.size() + 1 && after.subList(0, before.size()).equals(before)
                             && (after.getLast().equals(rateLimitGap(before))
-                            || after.getLast().equals(rateLimitGap(before, LEGACY_RATE_LIMIT_GAP)));
+                            || after.getLast().equals(distinctGap(before, LEGACY_RATE_LIMIT_GAP)));
                 }
                 default -> { return false; }
             }
@@ -473,7 +508,7 @@ public final class ResearchPilot implements AutoCloseable {
                 return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
             if (e.delivery == Delivery.ACCEPTED || accepted) {
-                return Result.interrupted("本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。");
+                return Result.interrupted(e.issue().acceptedGap(run.gaps()));
             }
             return Result.rejected("本轮未受理，请核对账号、模型、订阅和可用额度。");
         } catch (IOException | RuntimeException e) {
