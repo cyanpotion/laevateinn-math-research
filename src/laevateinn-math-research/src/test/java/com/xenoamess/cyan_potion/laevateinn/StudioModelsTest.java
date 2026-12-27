@@ -1,8 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,6 +51,7 @@ final class StudioModelsTest {
     private final AtomicInteger calls = new AtomicInteger();
     private final ArrayDeque<Prompt> dialogs = new ArrayDeque<>();
     private volatile String catalog = CATALOG;
+    private volatile int status = 200;
     private HttpServer server;
     private ResearchSession room;
     private UUID owner;
@@ -57,7 +62,7 @@ final class StudioModelsTest {
             try (exchange) {
                 calls.incrementAndGet();
                 byte[] bytes = catalog.getBytes(UTF_8);
-                exchange.sendResponseHeaders(200, bytes.length);
+                exchange.sendResponseHeaders(status, bytes.length);
                 exchange.getResponseBody().write(bytes);
             }
         });
@@ -276,6 +281,58 @@ final class StudioModelsTest {
         room.advisor.login(owner);
         room.advisor.selectAccount(owner);
         assertFalse(before.valid(room));
+    }
+
+    @Test void resumingTheSameLoginCannotReviveAnOldDrawOrPaperApproval() throws Exception {
+        var profile = home.resolve("profile");
+        var advisor = room.advisor;
+        var other = advisor.addAccount("backup");
+        advisor.login(other);
+        var draw = StudioDraw.prepare(room, profile, 1, "图论", 1);
+        var original = advisor.profiles().getFirst();
+        try (var paper = new StudioChannel(room, "trees", profile, 70, 4)) {
+            // This path pauses the same roster without clearing the selected model catalog.
+            catalog = """
+                    {"error":{"code":"subscription_sharing_usage_limit_exceeded"}}
+                    """;
+            status = 429;
+            assertThrows(IOException.class, () -> advisor.inspectModels(advisor.profiles().getLast()));
+            assertTrue(advisor.profiles().getLast().usageLimited());
+            advisor.resumeRegistration(other);
+            assertTrue(paper.valid());
+            assertThrows(IOException.class, () -> advisor.inspectModels(original));
+            assertTrue(advisor.usageLimited());
+            // Nothing checked this paper or the catalog while the stop was visible.
+            advisor.resumeRegistration(owner);
+            assertFalse(advisor.usageLimited());
+            assertSame(original.identity().orElseThrow(), advisor.profiles().getFirst().identity().orElseThrow());
+            assertEquals(ASTRA, advisor.resolveChoice(null));
+            assertFalse(paper.valid());
+            var rejected = assertThrows(ResearchPilot.Unavailable.class, () -> paper.sendObserved(UUID.randomUUID(),
+                    new Message("Synthetic role", "Count leaves."), false, false, 4));
+            assertEquals(ResearchPilot.Delivery.REJECTED, rejected.delivery());
+            assertTrue(BudgetLog.load(profile).receipts().isEmpty());
+            var stopped = draw.run(draw.preview(), progress -> fail("The old draw must not start"));
+            assertTrue(stopped.message().contains("授权"));
+            try (var fresh = new StudioChannel(room, "trees", profile, 70, 4)) {
+                assertTrue(fresh.valid());
+                assertTrue(StudioDraw.prepare(room, profile, 1, "图论", 1).preview().contains("图论"));
+            }
+            assertEquals(3, calls.get());
+        }
+    }
+
+    @Test void anObservedExternalStopAlsoRetiresThePreviewAfterLocalResume() throws Exception {
+        var draw = room.models.snapshot(room, "", 0);
+        var paper = room.models.snapshot(room, "trees", 1);
+        SyntheticAccounts.open(home.resolve("profile")).markUsageLimited(owner);
+        assertTrue(room.advisor.refreshUsagePause());
+        room.advisor.resumeRegistration(owner);
+        assertFalse(draw.valid(room));
+        assertFalse(paper.valid(room));
+        assertTrue(room.models.snapshot(room, "", 0).valid(room));
+        assertTrue(room.models.snapshot(room, "trees", 1).valid(room));
+        assertEquals(1, calls.get());
     }
 
     @Test void incompleteOrStaleFormsNeverPartiallyChangePreferences() throws Exception {

@@ -178,6 +178,11 @@ public final class Advisor implements AutoCloseable {
         return selectedProfile().map(Profile::id);
     }
 
+    /** Session-local revision of the selected registration's grant, independent of catalog refreshes. */
+    public long selectedGrantRevision() throws Notice {
+        return roster().selectedGrantRevision();
+    }
+
     private Optional<Profile> selectedProfile() {
         // Codex can refresh directly through the roster and lose the grant outside Advisor.run().
         UUID owner = selectedId;

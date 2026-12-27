@@ -126,7 +126,7 @@ final class StudioModels {
     }
 
     /** A draw pins only step 0. A paper pins the remaining steps, regardless of which desk is visible. */
-    record Snapshot(Paper key, Account login, int firstStep, List<Choice> choices) {
+    record Snapshot(Paper key, Account login, long grantRevision, int firstStep, List<Choice> choices) {
         Snapshot { choices = List.copyOf(choices); }
 
         Choice choice(int step) {
@@ -149,13 +149,16 @@ final class StudioModels {
     Snapshot snapshot(ResearchSession s, String paperId, int firstStep) throws IOException {
         checkStep(paperId, firstStep);
         synchronized (s.advisor) {
+            // A concurrent Codex usage stop can be acknowledged before the next model check.
+            long revision = s.advisor.selectedGrantRevision();
             var settings = settings(s, paperId);
             var choices = new ArrayList<Choice>();
             int end = firstStep == 0 ? 1 : STEPS.size();
             for (int step = firstStep; step < end; step++) {
                 choices.add(s.advisor.resolveChoice(settings.override(step)));
             }
-            return new Snapshot(settings.key(), settings.login(), firstStep, choices);
+            if (revision != s.advisor.selectedGrantRevision()) throw new IOException(CHANGED);
+            return new Snapshot(settings.key(), settings.login(), revision, firstStep, choices);
         }
     }
 

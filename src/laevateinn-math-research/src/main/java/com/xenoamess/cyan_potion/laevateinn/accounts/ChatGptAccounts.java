@@ -146,7 +146,7 @@ public final class ChatGptAccounts {
     private UUID selected;
     private boolean disconnected;
     // Rendering must never wait on the local roster lock, even during a slow settings write.
-    private record Snapshot(List<Profile> profiles, Set<UUID> remembered) {}
+    private record Snapshot(List<Profile> profiles, Set<UUID> remembered, long selectedGrantRevision) {}
     private volatile Snapshot snapshot;
 
     /** Uses the original ChatGptAuth state directory, importing a previous registration if present. */
@@ -227,6 +227,11 @@ public final class ChatGptAccounts {
         return snapshot.profiles();
     }
 
+    /** Pair with the selected UUID and login. A usage stop retires the old grant even after resume. */
+    public long selectedGrantRevision() {
+        return snapshot.selectedGrantRevision();
+    }
+
     private void publish() {
         var remembered = new HashSet<UUID>();
         var profiles = store.entries().stream().map(entry -> {
@@ -242,7 +247,7 @@ public final class ChatGptAccounts {
                     slot.observedLogin != null && slot.observedLogin == identity.orElse(null)
                             ? Optional.ofNullable(slot.windows) : Optional.empty(), entry.enabled());
         }).toList();
-        snapshot = new Snapshot(profiles, Set.copyOf(remembered));
+        snapshot = new Snapshot(profiles, Set.copyOf(remembered), selected == null ? -1 : slots.get(selected).revision);
     }
 
     /** A background meter can report only for its own still-enabled browser grant. */
