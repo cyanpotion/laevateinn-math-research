@@ -742,6 +742,7 @@ public final class Advisor implements AutoCloseable {
         private static final long serialVersionUID = 1L;
         private final Delivery delivery;
         private final boolean usageLimited;
+        private final boolean rateLimited;
         private final long inputTokens;
         private final long outputTokens;
 
@@ -749,12 +750,15 @@ public final class Advisor implements AutoCloseable {
             super(text);
             delivery = round.delivery;
             usageLimited = round.limited;
+            rateLimited = round.rateLimited;
             inputTokens = round.inputTokens;
             outputTokens = round.outputTokens;
         }
 
         public Delivery delivery() { return delivery; }
         public boolean usageLimited() { return usageLimited; }
+        /** Throttling alone cannot establish that the account exhausted its quota. */
+        public boolean rateLimited() { return rateLimited; }
         /** Counts from this request's verified completion, or -1 when unavailable. */
         public long inputTokens() { return inputTokens; }
         public long outputTokens() { return outputTokens; }
@@ -766,6 +770,7 @@ public final class Advisor implements AutoCloseable {
         private volatile boolean cancelled;
         volatile Delivery delivery = Delivery.REJECTED;
         volatile boolean limited;
+        volatile boolean rateLimited;
         volatile long inputTokens = -1, outputTokens = -1;
 
         RoundState(Duration remaining) {
@@ -802,6 +807,7 @@ public final class Advisor implements AutoCloseable {
 
         void failed(Failure failure) {
             limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
+            rateLimited = failure.kind() == ResponsesClient.Kind.RATE_LIMIT;
             // A refusal or a usage stop after an accepted event cannot refund the attempt.
             if (delivery != Delivery.UNKNOWN) return;
             boolean refused = switch (failure.status()) {

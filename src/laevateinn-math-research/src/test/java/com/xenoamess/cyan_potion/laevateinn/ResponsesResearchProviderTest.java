@@ -105,6 +105,50 @@ class ResponsesResearchProviderTest {
         assertEquals(3, calls.get());
     }
 
+    @Test void throttlingPreservesDeliveryWithoutPausingTheAccountOrRetrying() {
+        status = 429;
+        answer = "{}";
+        var refused = assertThrows(Unavailable.class, () -> open().execute(READY));
+        assertTrue(refused.rateLimited());
+        assertEquals(Delivery.REJECTED, refused.delivery());
+        assertFalse(advisor.usageLimited());
+        assertEquals(1, calls.get());
+
+        status = 200;
+        answer = """
+                data: {"type":"response.created","response":{"status":"in_progress"}}
+
+                data: {"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"PRIVATE"}}}
+
+                """;
+        var admitted = assertThrows(Unavailable.class, () -> open().execute(READY));
+        assertTrue(admitted.rateLimited());
+        assertEquals(Delivery.ACCEPTED, admitted.delivery());
+        assertEquals(-1, admitted.inputTokens());
+        assertEquals(-1, admitted.outputTokens());
+        assertFalse(admitted.getMessage().contains("PRIVATE"));
+        assertFalse(advisor.usageLimited());
+        assertEquals(2, calls.get());
+    }
+
+    @Test void ambiguousServiceErrorsAndExplicitQuotaStopsStayDistinctFromThrottling() {
+        status = 503;
+        answer = "{\"error\":{\"code\":\"rate_limit_exceeded\"}}";
+        var unresolved = assertThrows(Unavailable.class, () -> open().execute(READY));
+        assertEquals(Delivery.UNKNOWN, unresolved.delivery());
+        assertFalse(unresolved.rateLimited());
+        assertFalse(advisor.usageLimited());
+        assertEquals(1, calls.get());
+
+        status = 429;
+        answer = "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\"}}";
+        var exhausted = assertThrows(Unavailable.class, () -> open().execute(READY));
+        assertEquals(Delivery.REJECTED, exhausted.delivery());
+        assertFalse(exhausted.rateLimited());
+        assertTrue(advisor.usageLimited());
+        assertEquals(2, calls.get());
+    }
+
     private void assertWithheld(String body, long input, long output) {
         answer = body;
         try (var session = open()) {

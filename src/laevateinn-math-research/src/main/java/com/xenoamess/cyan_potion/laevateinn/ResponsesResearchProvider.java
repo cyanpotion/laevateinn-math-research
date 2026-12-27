@@ -61,6 +61,9 @@ final class ResponsesResearchProvider implements ResearchProvider {
                 if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
                     throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens());
                 }
+                if (delivery != Delivery.UNKNOWN && failure.rateLimited() && !failure.usageLimited()) {
+                    throw Unavailable.rateLimited(delivery);
+                }
                 throw new Unavailable(delivery);
             } finally {
                 synchronized (this) {

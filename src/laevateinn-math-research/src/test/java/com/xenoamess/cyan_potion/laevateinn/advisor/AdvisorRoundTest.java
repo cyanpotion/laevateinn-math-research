@@ -394,10 +394,14 @@ class AdvisorRoundTest {
     @Test void aPlanStopIsDistinctFromThrottlingAndOnlyPausesThisRegistration() throws Exception {
         replies.add(new Reply(429, "{\"error\":{\"code\":\"rate_limit_exceeded\"}}"));
         replies.add(new Reply(429, LIMIT));
-        assertFalse(failure(false).usageLimited());
+        var throttled = failure(false);
+        assertTrue(throttled.rateLimited());
+        assertFalse(throttled.usageLimited());
+        assertFalse(advisor.usageLimited());
         var stop = failure(false);
         assertEquals(Delivery.REJECTED, stop.delivery());
         assertTrue(stop.usageLimited());
+        assertFalse(stop.rateLimited());
         assertTrue(failure(false).usageLimited());
         assertTrue(advisor.usageLimited());
         UUID other = advisor.addAccount("乙");
