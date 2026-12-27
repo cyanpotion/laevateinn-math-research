@@ -85,7 +85,8 @@ public final class ReviewStageArchive {
         var current = history.getLast();
         var result = current.result();
         var sheet = ReviewDesk.Sheet.read(current.comments());
-        boolean complete = result.missing().isEmpty() && ScoreForm.missingReasons(sheet.scores()) == 0;
+        boolean complete = result.missing().isEmpty() && ScoreForm.missingReasons(sheet.scores()) == 0
+                && !sheet.unfinished();
         String before = "";
         boolean equal = false;
         if (complete && result.sameScores() && history.size() > 1) {
@@ -93,7 +94,7 @@ public final class ReviewStageArchive {
             var old = ReviewDesk.Sheet.read(prior.comments());
             before = prior.result().input().reviewId();
             equal = prior.edition() == current.edition() && prior.result().input().revision().equals(result.input().revision())
-                    && ScoreForm.missingReasons(old.scores()) == 0
+                    && ScoreForm.missingReasons(old.scores()) == 0 && !old.unfinished()
                     && ScoreForm.freshEvidence(old.scores(), sheet.scores()) && matches(notebook, id, prior);
         }
         var issues = issues(history);

@@ -48,6 +48,7 @@ public final class ReviewStage implements Stage {
                 excerpt（原样摘录本轮复核的一处英文正文）、review（中文复核位置、理由及本轮实际验证范围）、
                 scores（对象）、issues（可执行的中文意见字符串数组，逐条写明位置、理由和建议）、
                 noAdvice 与 exhausted（分别表示无建设性意见、无实质提升空间的布尔值）。
+                若尚有未审部分，标 INCOMPLETE，写明缺口。复核须有具体位置与独立依据，仅改标点不算新证据。
                 scores 按本轮 RESEARCH_REVIEW_V2.json 逐项给出。键为“基础·”加各项 label_zh，
                 另列“已验证贡献·”加 verified_contribution 各权重项对应的基础中文标签。
                 每项是含 score、at、reason、gap、confidence 的对象。分数用 0 至 5 的半分数值，
@@ -131,7 +132,7 @@ public final class ReviewStage implements Stage {
         }
         if (replacement != null) return revise(c, replacement, main.data().path("proofDraft"));
         if (!round.complete() || blind.meaning() != StepReport.Meaning.COMPLETE) {
-            return Evidence.missing(c, "独立评审尚缺完整原分、共同证据基准或明确的审阅结论。");
+            return Evidence.missing(c, "请补齐原分和共同证据基准，核对审阅与修订说明中尚未完成的事项后重新复审。");
         }
         var receipts = new ArrayList<Receipt>();
         var gaps = new ArrayList<String>();

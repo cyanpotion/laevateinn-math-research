@@ -35,6 +35,21 @@ class ReviewDeskTest {
     }
 
     @Test
+    void bothReviewersExplanationsAreCheckedWithoutReopeningOldIssuesOrQuotedEvidence() {
+        String scores = "本轮复核=The proof is valid. · 核对了首行证明\n";
+        String comments = "# 协调者复核 Endpoints. · 首行修改已对读\n处理.1.1=已改 | 原意见仍需补充\n";
+        assertFalse(new ReviewDesk.Sheet("", "", scores, comments).unfinished());
+        assertTrue(new ReviewDesk.Sheet("", "", scores.replace("核对了首行证明", "仅完成一半"), comments).unfinished());
+        assertTrue(new ReviewDesk.Sheet("", "", scores.replace("核对了首行证明", "仍有 **建设性** 意见"),
+                comments).unfinished());
+        assertTrue(new ReviewDesk.Sheet("", "", scores, comments.replace("首行修改已对读", "尚未逐项复核")).unfinished());
+        assertTrue(new ReviewDesk.Sheet("", "", scores, comments.replace("首行修改已对读", "审稿未完成")).unfinished());
+        assertFalse(new ReviewDesk.Sheet("", "", scores, comments.replace("首行修改已对读", "没有未完成事项")).unfinished());
+        assertFalse(new ReviewDesk.Sheet("", "", scores.replace("核对了首行证明", "无待修项，未进行本机形式化"),
+                comments).unfinished());
+    }
+
+    @Test
     void tracksIssuesAndReviewsAcrossEditionsWithoutGrantingWorkflowCredit() throws Exception {
         var profile = root.resolve("profile");
         var book = new Notebook(root, profile);

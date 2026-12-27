@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.text.Normalizer;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -120,7 +121,14 @@ final class ScoreForm {
     }
 
     private static String evidence(String text) {
-        String value = text.replaceAll("[\\p{Z}\\p{Cf}\\s]", "");
+        // The automatic scorecard records confidence separately from the facts it reviewed.
+        int confidence = text.lastIndexOf(" · 把握度 ");
+        if (confidence > 0 && text.contains(" · 缺口 ")) text = text.substring(0, confidence);
+        // A pasted review can pick up Markdown, full-width letters and sentence punctuation.
+        // Keep internal numeric delimiters so that e.g. locations 1.23 and 12.3 stay distinct.
+        String value = Normalizer.normalize(text, Normalizer.Form.NFKC)
+                .replaceAll("[\\p{Z}\\p{Cf}\\s]", "")
+                .replaceAll("(?<![0-9])\\p{P}|\\p{P}(?![0-9])", "");
         return switch (value) {
             case "无", "略", "同上", "待补", "未复核", "待复核" -> "";
             default -> value.codePoints().anyMatch(Character::isLetterOrDigit) ? value : "";

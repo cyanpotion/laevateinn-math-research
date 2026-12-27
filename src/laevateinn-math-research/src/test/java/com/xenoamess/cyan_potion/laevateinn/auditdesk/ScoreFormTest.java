@@ -64,6 +64,19 @@ class ScoreFormTest {
     }
 
     @Test
+    void punctuationFullWidthTextAndFormattingDoNotSupplyASecondObservation() {
+        String old = "本轮复核=附录 B，式 1.23 已核对";
+        assertFalse(ScoreForm.freshEvidence(old, "本轮复核=**附录Ｂ** 式１.２３已核对。"));
+        assertTrue(ScoreForm.freshEvidence(old, "本轮复核=附录 B，式 12.3 已核对"));
+        String score = "基础·数学正确性=4\n依据·基础·数学正确性=第三节";
+        assertFalse(ScoreForm.freshEvidence(score, score + "。"));
+        assertFalse(ScoreForm.freshEvidence(score, score + "\n本轮复核=同上。"));
+        String basis = score + " · 已核对端点证明 · 缺口 无 · 把握度 高";
+        assertFalse(ScoreForm.freshEvidence(basis, basis.replace("把握度 高", "把握度 中")));
+        assertTrue(ScoreForm.freshEvidence(basis, basis.replace("第三节", "第四节")));
+    }
+
+    @Test
     void blankScoresStayApplicableAndAreNeverZeroes() throws IOException {
         var form = ScoreForm.template(PUBLIC);
         var input = parse(form);

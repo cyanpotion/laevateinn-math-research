@@ -7,12 +7,14 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -167,6 +169,9 @@ public final class ReviewDesk {
         var previous = before.result();
         var last = history.getLast().result();
         String rounds = "第 " + (end - 1) + "、" + end + " 轮";
+        if (Sheet.read(before.comments()).unfinished() || Sheet.read(history.getLast().comments()).unfinished()) {
+            return rounds + "中有尚未完成的审阅或修订，请处理后在同版重新独立复审。";
+        }
         try {
             String earlier = before.edition() == edition ? revision
                     : ReviewRevision.revision(notebook, paperId, before.edition());
@@ -296,6 +301,29 @@ public final class ReviewDesk {
     }
 
     record Sheet(String binding, String id, String scores, String comments) {
+        // Check the archived explanations too. The top-level summary may contradict them.
+        // The manuscript quote, instructions, prior issues and their dispositions are not conclusions.
+        private static final Pattern UNFINISHED = Pattern.compile(
+                "(?:只|仅)(?:完成|做|查|审阅|核对|复核|处理|修改)了?(?:一半|部分|前半|摘要|提纲)"
+                + "|(?:审|核|做|改|查)到一半|先到这里|下一轮再(?:复核|核对|修|改|审|继续)"
+                + "|(?:审稿|审阅|复核|核对|修订|改稿|意见处理|评审)未(?:全部|完全)?(?:完成|结束|进行)"
+                + "|(?:^|[。!?,;:])未(?:全部|完全)?完成(?:[。!?,;:]|$)"
+                + "|(?:尚未|未能|还没(?:有)?|并未)(?:全部|完全|逐项)?(?:完成|审阅|审完|核对|复核|处理|修改|改完|解决)"
+                + "|(?:仍需|还需|尚需|仍待|尚待|有待)要?(?:补|修|改|核对|复核|处理|解决|审阅|重审)"
+                + "|(?:仍|还|尚)有[^。！？,;]{0,20}(?:建设性|提升空间|改进空间|提高空间|待修|待核|未解决)");
+
+        boolean unfinished() {
+            return scores.lines().filter(line -> line.startsWith("本轮复核=")).anyMatch(Sheet::unfinishedNote)
+                    || comments.lines().filter(line -> line.startsWith("# 协调者复核 ")).anyMatch(Sheet::unfinishedNote);
+        }
+
+        private static boolean unfinishedNote(String line) {
+            int divider = line.indexOf(" · ");
+            String note = divider < 0 ? line : line.substring(divider + 3);
+            return UNFINISHED.matcher(Normalizer.normalize(note, Normalizer.Form.NFKC)
+                    .replaceAll("[\\p{Z}\\p{Cf}\\s*_~]", "")).find();
+        }
+
         static Sheet read(String form) {
             if (form == null || form.length() > 65_536 || form.getBytes(UTF_8).length > 65_536) {
                 throw new IllegalArgumentException("请填写不超过 64 KiB 的审稿表。");

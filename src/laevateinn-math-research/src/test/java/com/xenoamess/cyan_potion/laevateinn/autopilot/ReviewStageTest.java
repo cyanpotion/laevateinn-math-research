@@ -38,11 +38,16 @@ class ReviewStageTest {
     private final Stage stage = new ReviewStage();
     @TempDir Path root;
 
-    private Context start() throws IOException {
+    private Context start() throws IOException, InterruptedException {
+        return start(false);
+    }
+
+    private Context start(boolean compiled) throws IOException, InterruptedException {
         var book = new Notebook(root, root);
         var paper = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable");
         String id = paper.id();
-        book.saveDraft(id, TITLE, BODY);
+        if (compiled) book.saveArticle(id, 0, TITLE, BODY);
+        else book.saveDraft(id, TITLE, BODY);
         var run = ResearchRun.start(id, 4);
         while (run.status() == ResearchRun.Status.READY) {
             run = run.dispatch("earlier", "previous");
@@ -209,6 +214,40 @@ class ReviewStageTest {
         assertEquals(Set.of(Check.REVIEW), checks(result));
         var record = c.notebook().store().readEvidence(c.id(), result.receipts().getFirst().location());
         assertFalse(JSON.readTree(record.orElseThrow()).toString().contains("private-local-review"));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void aPositiveSummaryCannotOverrideAnUnfinishedReviewOrCoordination() throws Exception {
+        var c = start(true);
+        c = next(c, submit(c, review(c, SENTENCE), coordination(SECOND)));
+        var partial = review(c, SECOND).put("review", "本轮仅完成一半，末段证明尚未核对，仍有建设性意见。");
+        var stopped = submit(c, partial, coordination(SENTENCE));
+        assertEquals(5, finish(c, stopped).step());
+        assertTrue(stopped.receipts().isEmpty());
+        c = next(c, stopped);
+        var incomplete = coordination(SECOND).put("impact", "审稿意见仍需处理，修订只做了一半。");
+        var pending = submit(c, review(c, SENTENCE), incomplete);
+        assertTrue(pending.receipts().isEmpty());
+        c = next(c, pending);
+        var resumed = submit(c, review(c, SECOND), coordination(SENTENCE));
+        assertFalse(checks(resumed).contains(Check.EQUAL_REVIEWS));
+        c = next(c, resumed);
+        var done = submit(c, review(c, SENTENCE), coordination(SECOND));
+        assertEquals(6, finish(c, done).step());
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void cosmeticChangesToTheSameEvidenceCannotAdvanceACompiledPaper() throws Exception {
+        var c = start(true);
+        var old = review(c, SENTENCE);
+        c = next(c, submit(c, old, coordination(SECOND)));
+        var repeated = old.deepCopy().put("review", old.path("review").textValue() + "。");
+        var same = submit(c, repeated, coordination(SECOND));
+        assertEquals(5, finish(c, same).step());
+        assertFalse(checks(same).contains(Check.EQUAL_REVIEWS));
+        c = next(c, same);
+        var fresh = submit(c, review(c, SECOND), coordination(SENTENCE));
+        assertEquals(6, finish(c, fresh).step());
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
