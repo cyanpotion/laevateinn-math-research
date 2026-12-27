@@ -70,12 +70,16 @@ public final class FullJourneyDraw {
             calls.add(JSON.readTree(exchange.getRequestBody()));
             reply(exchange, search(title, question, source, count));
         });
+        // The loopback server above speaks Responses. Leave the paper default independent of this fixture.
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         server.start();
         try (var room = new ResearchSession(home, profile, false,
                 SyntheticAdvisor.open(home, profile, server.getAddress().getPort()))) {
+            room.accounts.refresh.close();
             var owner = room.advisor.addAccount("合成选题账号");
             room.advisor.login(owner);
-            room.advisor.selectAccount(owner);
+            assertTrue(room.advisor.followPriority());
+            room.advisor.refreshModels();
             var prompts = new ArrayDeque<Prompt>();
             room.editor = (label, text, accept) -> prompts.add(new Prompt(text, accept));
             press(room, "pool");
@@ -85,6 +89,7 @@ public final class FullJourneyDraw {
             var point = JSON.createObjectNode().put("x", draw.get("x").intValue()).put("y", draw.get("y").intValue());
             assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> room.message);
             prompts.remove().accept().accept("图论中的计数");
+            assertEquals(1, prompts.size(), () -> room.message);
             var preview = prompts.remove();
             assertTrue(preview.text().contains("图论中的计数"));
             assertTrue(preview.text().contains("目标 " + count + " 张，已收录 0 张，缺额 " + count + " 张"));
