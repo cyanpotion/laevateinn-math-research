@@ -48,6 +48,23 @@
 
 [选题请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/topics/TopicPool.java)里的 `count` 是本批目标张数，`targets` 是各领域的建议数量，`weights` 是可选的领域配比。回复里的 `candidates` 可以为空，也可能包含落选题。揭牌张数以本机审核结果为准。若请求中断且无法确认结果，就不能按收录零张处理。
 
+### 抽卡回执里有什么
+
+[抽卡回执](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDrawRequest.java)保存在玩家档案的 `draw-requests/<请求编号>`。每条记录有八列，用制表符分隔。识别不到的服务端编号留空，没有可用的事件序号时记为 `-1`。
+
+| 列 | 字段 | 用途和限制 |
+| --- | --- | --- |
+| 1 | 客户端请求编号（UUID） | 两条通道都用预览里的编号关联本批。直连时，[发送端](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java)还将它写入 `X-Client-Request-Id` 请求头。可用于[向服务方核对请求](https://developers.openai.com/api/reference/overview/)，不能据此判定服务已受理或授权重发 |
+| 2、3 | 通道、目标张数 | `DIRECT` 或 `CODEX`，以及本批的 `count`。实收数另查本机审核报告 |
+| 4 | 直连请求 ID | 来自服务端响应头 `x-request-id`，与客户端请求编号分开记录 |
+| 5 | 直连响应 ID | 从已核验的响应事件读取 `response.id` 或 `response_id`，用于识别同一份回复 |
+| 6 | 直连最后事件序号 | 最近保存的 `sequence_number`，表示本机已核验到的事件位置。写盘可能滞后，不能凭序号判断已完成或推算用量 |
+| 7、8 | 原版 Codex 0.180.0 的 `threadId`、`turnId` | [本机进程](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)确认的原线程与原轮次编号。二者只用于关联，不能凭编号重新启动生成 |
+
+游戏只把上述元数据写入抽卡回执，不把原始事件流保存到磁盘。回执不含提示词、正文或凭据。[迁移检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/migration/ProfileRecords.java)排除 `draw-requests` 目录及可识别的回执记录。回执保存失败不会丢弃已核验的答复，也不会触发重新生成。
+
+### 中断后能否接收原结果
+
 点「后台抽卡」只会收起进度面板。原任务仍在运行时可点「查看抽卡」继续跟踪。[中断后](thought-pool.md#请求中断后怎样核对)只可查询或接续原请求。能否继续接收结果取决于原连接的状态。
 
 | 抽卡通道 | 能继续接收的条件 | 原连接结束后 |
@@ -55,7 +72,19 @@
 | 用 ChatGPT 登录（SIWC）的 [Responses 直连](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java) | 游戏发送一次 `POST /v1/responses`，使用 `stream=true`、`store=false`，沿原连接接收输出 | 游戏不请求后台生成，断流后不能凭回复编号重新下载结果，也不会重新提交输入 |
 | 原版 [Codex App Server 0.180.0](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) | 抽卡线程设置 `ephemeral=true`，只发一次 `turn/start`。原进程与连接仍在、原授权仍有效且未超时或取消时，才能继续等待同一轮的事件 | 线程和轮次编号不足以恢复已终止的生成。游戏不会调用 `thread/resume` 找回这轮抽卡，也不会另开一轮替代它 |
 
-本机已有完整审核记录时可重播揭牌。若无法核实原请求的结果，就保留未确认状态。再次确认带有新编号的预览会发起独立请求，可能另耗方案用量。
+**直连的事件游标只用于核对。** [OpenAI 后台模式指南](https://developers.openai.com/api/docs/guides/background)说明，启用后台生成和流式传输后，可用响应 ID 和 `starting_after` 从已保存的事件位置续读。[SIWC 对 ChatGPT 方案的限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)要求 HTTP 请求使用 `stream=true`、`store=false`，不支持 `background`。本游戏因此不能用上述后台接口轮询或续读断开的抽卡请求。
+
+**原版 Codex 只在同一轮内核对终帧。** 原版 0.180.0 的[线程参数](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L124-L129)包含临时线程选项，[终帧](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/turn.rs#L600-L605)携带线程编号和本轮数据，[轮次摘要](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs#L390-L424)可能只含展示信息。
+
+如果缺少答复的 `item/completed`，[游戏](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)仍可检查原连接上的 `turn/completed`。从这条终帧取回正文并交给本机审核，需要同时满足以下条件。
+
+- 线程和轮次都与原请求匹配，状态为 `completed`，没有错误或取消。
+- 只有一条待核对的消息。`itemsView=summary` 下只有一条完整的 `agentMessage`，且编号与先前观察到的消息一致。带有阶段标记时，必须能确认它是最终答复 `final_answer`。
+- 在该答复开始前，已经取得本轮可核验的网页检索证据。
+
+仅有截断的文字、失败或中断的终帧、其他轮次的摘要都不能代替完整结果。
+
+本机已有完整审核记录时可重播揭牌。若无法核实原请求的结果，就保留未确认状态。失败、取消、超时或退出后均不重发。再次确认带有新编号的预览会发起独立请求，可能另耗方案用量。
 
 ## 第 0 至 7 步逐项核对
 
