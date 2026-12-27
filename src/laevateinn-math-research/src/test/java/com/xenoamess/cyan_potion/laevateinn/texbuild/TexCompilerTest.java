@@ -51,7 +51,7 @@ class TexCompilerTest {
                 地址=Undisclosed
                 """);
         authors.save("别名=乙\n英文署名=José Example");
-        return authors.preview("作者=甲|机构,邮箱,ORCID\n作者=乙\n致谢=50% #1 {trial} $5 ^ ~");
+        return authors.preview("作者=甲|机构,邮箱,ORCID\n作者=乙\n致谢=50% #1 {trial} $5 ^ ~\nAI使用说明=Language review.");
     }
 
     @Test void signingSubstitutesOnlyTheVerifiedSelectionAndCannotBypassTheAnonymousCompiler(@TempDir Path profile)
@@ -130,6 +130,7 @@ class TexCompilerTest {
             assertTrue(text.contains("Acknowledgments"));
             assertTrue(text.contains("50%"));
             assertTrue(text.contains("$5"));
+            assertTrue(text.contains("Language review."));
             assertFalse(text.contains("Undisclosed"));
         }
     }
@@ -203,6 +204,9 @@ class TexCompilerTest {
         Thread.currentThread().interrupt();
         try {
             assertThrows(InterruptedException.class, () -> TexCompiler.compile(TITLE, BODY, source));
+            var selected = new IdentityBook.Snapshot(List.of(Map.of("英文署名", "Example")), Map.of());
+            Thread.currentThread().interrupt();
+            assertThrows(InterruptedException.class, () -> TexCompiler.compileSigned(source, selected));
         } finally {
             Thread.interrupted();
         }
