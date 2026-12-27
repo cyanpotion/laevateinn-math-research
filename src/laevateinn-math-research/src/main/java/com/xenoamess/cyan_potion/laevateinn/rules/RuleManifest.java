@@ -134,10 +134,14 @@ record RuleManifest(List<String> files, String coordinator, String independent) 
                 BigDecimal sum = BigDecimal.ZERO;
                 for (var entry : weights.properties()) {
                     JsonNode value = entry.getValue();
-                    require(foundation.contains(entry.getKey()) && value.isNumber()
-                            && value.decimalValue().signum() > 0 && value.decimalValue().compareTo(BigDecimal.valueOf(100)) <= 0,
+                    require(foundation.contains(entry.getKey()) && value.isNumber(), file + " 权重或维度无效");
+                    BigDecimal weight = value.decimalValue();
+                    // Reject sparse exponents before add() expands them. Valid positive weights
+                    // must supply the intervening digits somewhere in the policy to reach 100.
+                    require(weight.signum() > 0 && weight.compareTo(BigDecimal.valueOf(100)) <= 0
+                            && weight.scale() <= content.length(),
                             file + " 权重或维度无效");
-                    sum = sum.add(value.decimalValue());
+                    sum = sum.add(weight);
                 }
                 require(sum.compareTo(BigDecimal.valueOf(100)) == 0, file + " 权重之和必须为 100");
             }

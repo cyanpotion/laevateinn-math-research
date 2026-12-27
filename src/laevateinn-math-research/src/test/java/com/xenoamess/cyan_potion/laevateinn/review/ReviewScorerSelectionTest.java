@@ -15,7 +15,7 @@ import java.util.Map;
 import static com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader.Role.INDEPENDENT;
 import static org.junit.jupiter.api.Assertions.*;
 
-@Isolated("The missing laevateinn.python test path must never reach concurrent scoring or topic draws")
+@Isolated("Temporarily sets a legacy interpreter preference")
 class ReviewScorerSelectionTest {
     private static final Path HOME = Path.of("").toAbsolutePath();
     private static final Path BUNDLED = HOME.resolve("math_research_public");
@@ -75,7 +75,7 @@ class ReviewScorerSelectionTest {
     }
 
     @Test
-    void readingAnApprovedScorecardDoesNotRequirePython(@TempDir Path temp) throws IOException {
+    void approvedPrivateRulesCanPreflightAndScoreWithoutAnInterpreter(@TempDir Path temp) throws IOException {
         Path profile = Files.createDirectory(temp.resolve("profile"));
         select(profile, temp.resolve("library"));
         var scorer = new ReviewScorer(HOME, profile);
@@ -84,7 +84,8 @@ class ReviewScorerSelectionTest {
         try {
             assertEquals(first.rulesDigest(), scorer.snapshot().digest());
             assertTrue(scorer.isCurrent(first, "paper", "v1"));
-            assertThrows(IOException.class, scorer::preflight);
+            assertEquals(first.rulesDigest(), scorer.preflight());
+            assertEquals(first.scores(), scorer.evaluate(input("two"), first).scores());
         } finally {
             if (old == null) System.clearProperty("laevateinn.python");
             else System.setProperty("laevateinn.python", old);

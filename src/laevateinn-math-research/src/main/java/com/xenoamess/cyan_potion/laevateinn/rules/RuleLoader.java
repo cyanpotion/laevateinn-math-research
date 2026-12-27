@@ -124,7 +124,7 @@ public final class RuleLoader {
 
     /**
      * The scorer always runs against the trusted bundle. A private task must depend on the
-     * same scoring inputs. The caller still verifies its trusted script allowlist before execution.
+     * same scoring inputs. The Java scorer verifies its reference implementation digest before use.
      */
     public Snapshot scoringSnapshot(int step, Role role) throws IOException {
         require(step == 0 || step == 5, "仅第 0 和第 5 步使用评分工具。");

@@ -4,83 +4,135 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class ReviewToolTest {
     private static final Path PUBLIC = Path.of("math_research_public");
+    private static final ReviewScorer.Input INPUT =
+            new ReviewScorer.Input("paper", "r", "one", "baseline", Map.of(), Map.of(), null);
 
-    @Test
-    void invalidOverrideNeverFallsBackOrRevealsPrivatePaths(@TempDir Path temp) throws IOException {
-        String executable = File.separatorChar == '\\' ? "python.exe" : "python3";
-        Path candidate = Files.writeString(temp.resolve(executable), "selection fixture only");
-        if (!Files.isExecutable(candidate)) assertTrue(candidate.toFile().setExecutable(true));
-        String search = "bad\0path" + File.pathSeparator + temp;
-        assertEquals(candidate, ReviewTool.python("", search));
-        for (String bad : new String[]{"relative", "bad\0path", temp.toString(), temp.resolve("missing").toString()}) {
-            var failure = assertThrows(IOException.class, () -> ReviewTool.python(bad, search));
-            assertTrue(failure.getMessage().contains("-Dlaevateinn.python"));
-            assertFalse(failure.getMessage().contains(bad));
-        }
+    private RuleLoader.Snapshot snapshot() throws IOException {
+        return new RuleLoader(PUBLIC).snapshot(5, RuleLoader.Role.INDEPENDENT);
     }
 
     @Test
     void removedAfterSnapshotReportsOnlyThePublicRelativeName(@TempDir Path temp) throws IOException {
-        var snapshot = new RuleLoader(PUBLIC).snapshot(5, RuleLoader.Role.INDEPENDENT);
-        var input = new ReviewScorer.Input("paper", "r", "one", "baseline", Map.of(), Map.of(), null);
-        var failure = assertThrows(IOException.class, () -> ReviewTool.run(temp, snapshot, input, null));
+        var snapshot = snapshot();
+        var failure = assertThrows(IOException.class, () -> ReviewTool.run(temp, snapshot, INPUT, null));
         assertTrue(failure.getMessage().contains(ReviewTool.SCRIPT));
         assertFalse(failure.getMessage().contains(temp.toString()));
     }
 
-    private Process child(String code) throws IOException {
-        Path interpreter = ReviewTool.python(System.getProperty("laevateinn.python", ""), System.getenv("PATH"));
-        return new ProcessBuilder(interpreter.toString(), "-I", "-S", "-B", "-c", code)
-                .directory(Path.of(System.getProperty("java.io.tmpdir")).toFile())
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+    private void copyPublicRules(Path temp) throws IOException {
+        for (var file : snapshot().paths()) {
+            Files.createDirectories(temp.resolve(file).getParent());
+            Files.copy(PUBLIC.resolve(file), temp.resolve(file));
+        }
     }
 
     @Test
-    void interruptedExchangeReapsChildAndPreservesInterrupt() throws IOException {
-        Process child = child("import time; time.sleep(30)");
+    void normalizedReferenceStillRequiresTheOriginalSnapshotBytesAtScoringTime(@TempDir Path temp) throws IOException {
+        copyPublicRules(temp);
+        var reference = temp.resolve(ReviewTool.SCRIPT);
+        String script = Files.readString(reference).replace("\r\n", "\n");
+        Files.writeString(reference, script.replace("\n", "\r\n"));
+        var local = new ReviewScorer(temp);
+        var approved = local.snapshot();
+        assertEquals(approved.digest(), local.preflight());
+        assertEquals(15, ReviewTool.run(temp, approved, INPUT, null).scores().size());
+        Files.writeString(reference, script);
+        assertThrows(IOException.class, () -> ReviewTool.run(temp, approved, INPUT, null));
+    }
+
+    @Test
+    void policyChangeAfterApprovalInvalidatesScoringAndPreflight(@TempDir Path temp) throws IOException {
+        copyPublicRules(temp);
+        var approved = new ReviewScorer(temp).snapshot();
+        ReviewTool.checkAvailable(temp, approved);
+        var policy = temp.resolve(ReviewTool.POLICY);
+        Files.writeString(policy, Files.readString(policy).replace("数学正确性", "数学正确度"));
+        assertThrows(IOException.class, () -> ReviewTool.run(temp, approved, INPUT, null));
+        assertThrows(IOException.class, () -> ReviewTool.checkAvailable(temp, approved));
+    }
+
+    @Test
+    void byteBudgetStillCountsEscapedLabelsForBothReviews(@TempDir Path temp) throws IOException {
+        copyPublicRules(temp);
+        var policy = temp.resolve(ReviewTool.POLICY);
+        Files.writeString(policy, Files.readString(policy).replaceFirst("数学正确性", "测".repeat(24_000)));
+        var approved = new ReviewScorer(temp).snapshot();
+        assertEquals(15, ReviewTool.run(temp, approved, INPUT, null).scores().size());
+        var error = assertThrows(IOException.class, () -> ReviewTool.run(temp, approved, INPUT, INPUT));
+        assertTrue(error.getMessage().contains("过大"));
+        assertFalse(error.getMessage().contains("测"));
+    }
+
+    @Test
+    void reportLimitsDecimalTextLengthAndAcceptsCompactZeroes() throws IOException {
+        var snapshot = snapshot();
+        for (var value : new BigDecimal[]{BigDecimal.ZERO.setScale(1500), BigDecimal.valueOf(4).setScale(998)}) {
+            var input = withScore(value);
+            var report = ReviewTool.run(PUBLIC, snapshot, input, input);
+            assertEquals(value, report.scores().getFirst().exact());
+            assertEquals(value, report.priorScores().getFirst().display());
+        }
+        var tooLong = withScore(BigDecimal.valueOf(4).setScale(999));
+        assertThrows(IOException.class, () -> ReviewTool.run(PUBLIC, snapshot, tooLong, null));
+        assertThrows(IOException.class, () -> ReviewTool.run(PUBLIC, snapshot, INPUT, tooLong));
+    }
+
+    private ReviewScorer.Input withScore(BigDecimal value) {
+        return new ReviewScorer.Input("paper", "r", "one", "baseline", Map.of("correctness", value), Map.of(), null);
+    }
+
+    @Test
+    void snapshotAndScoringAcceptLongExactWeightSumsButRejectSparseExponents(@TempDir Path temp) throws IOException {
+        copyPublicRules(temp);
+        var policy = temp.resolve(ReviewTool.POLICY);
+        // Together the first three terms carry to 98 at scale 1080. Each token is short enough to decode.
+        var text = Files.readString(policy)
+                .replace("\"correctness\": 30", "\"correctness\": 97." + "9".repeat(920))
+                .replace("\"depth\": 25", "\"depth\": 9." + "9".repeat(159) + "e-921")
+                .replace("\"proof_completeness\": 25", "\"proof_completeness\": 1e-1080")
+                .replace("\"lean_quality\": 15", "\"lean_quality\": 1")
+                .replace("\"counterexamples\": 5", "\"counterexamples\": 1");
+        Files.writeString(policy, text);
+        var scorer = new ReviewScorer(temp);
+        var approved = scorer.snapshot();
+        assertEquals(approved.digest(), scorer.preflight());
+        assertEquals(15, ReviewTool.run(temp, approved, INPUT, null).scores().size());
+        var sparse = text.replace("1e-1080", "1e-200000");
+        Files.writeString(policy, sparse);
+        assertThrows(IOException.class, scorer::snapshot);
+        assertThrows(IOException.class, () -> ReviewMetrics.parse(sparse));
+    }
+
+    @Test
+    void cancelledScoringPreservesTheInterrupt() throws IOException {
+        var snapshot = snapshot();
         try {
             Thread.currentThread().interrupt();
-            var error = assertThrows(IOException.class, () -> ReviewTool.exchange(child, new byte[0], 30_000));
+            var error = assertThrows(IOException.class, () -> ReviewTool.run(PUBLIC, snapshot, INPUT, null));
             assertTrue(Thread.currentThread().isInterrupted());
             assertTrue(error.getMessage().contains("已中断"));
-            assertFalse(child.isAlive());
         } finally {
             Thread.interrupted();
-            if (child.isAlive()) child.destroyForcibly();
         }
     }
 
     @Test
-    void timedOutExchangeCleansUpEvenWithBlockedInput() throws IOException {
-        Process child = child("import time; time.sleep(30)");
-        try {
-            var error = assertThrows(IOException.class, () -> ReviewTool.exchange(child, new byte[256 * 1024], 100));
-            assertTrue(error.getMessage().contains("超时"));
-            assertFalse(child.isAlive());
-        } finally {
-            if (child.isAlive()) child.destroyForcibly();
-        }
-    }
-
-    @Test
-    void diagnosticReportsExitCodeWithoutForwardingInterpreterOutput() throws IOException {
-        Process child = child("import sys; sys.stdin.read(); print('private'); sys.exit(12)");
-        var error = assertThrows(IOException.class, () -> ReviewTool.exchange(child, new byte[0], 10_000));
-        assertTrue(error.getMessage().contains("退出码 12"));
+    void oversizedPriorRecordFailsWithoutEchoingIt() throws IOException {
+        var snapshot = snapshot();
+        var prior = new ReviewScorer.Input("paper", "r", "private".repeat(40_000), "base",
+                Map.of(), Map.of(), null);
+        var error = assertThrows(IOException.class, () -> ReviewTool.run(PUBLIC, snapshot, INPUT, prior));
+        assertTrue(error.getMessage().contains("过大"));
         assertFalse(error.getMessage().contains("private"));
-        assertFalse(child.isAlive());
     }
 }

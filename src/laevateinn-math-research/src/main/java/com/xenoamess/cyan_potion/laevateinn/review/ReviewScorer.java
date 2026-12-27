@@ -25,18 +25,18 @@ public final class ReviewScorer {
         rules = new RuleLoader(root);
     }
 
-    /** Use the selected review instructions, but always run the scorer from the bundled package. */
+    /** Use the selected review instructions with the bundled scoring policy. */
     public ReviewScorer(Path gameHome, Path profile) {
         root = gameHome.resolve("math_research_public").toAbsolutePath().normalize();
         rules = RuleLoader.selected(gameHome, profile);
     }
 
-    /** Read the independent review instructions and check scoring compatibility without starting Python. */
+    /** Read the independent review instructions and check the selected library's scoring compatibility. */
     public RuleLoader.Snapshot snapshot() throws IOException {
         return rules.scoringSnapshot(5, RuleLoader.Role.INDEPENDENT);
     }
 
-    /** Check the pinned script and locate the interpreter without launching it or submitting any scores. */
+    /** Validate the pinned reference and the complete v2 policy without submitting any scores. */
     public String preflight() throws IOException {
         var snapshot = snapshot();
         ReviewTool.checkAvailable(root, snapshot);
@@ -104,7 +104,7 @@ public final class ReviewScorer {
     }
 
     /**
-     * Run the audited Python scorer. Supply only the immediately preceding review, or null.
+     * Evaluate the v2 scorecard locally. Supply only the immediately preceding review, or null.
      * A changed rubric requires an explicit reassessment of the earlier frozen manuscript.
      */
     public Result evaluate(Input current, Result previous) throws IOException {
