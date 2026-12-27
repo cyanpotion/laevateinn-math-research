@@ -23,10 +23,14 @@ final class StudioClockwork {
     private StudioClockwork() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
-        var now = LocalDateTime.now();
+        paint(c, s, LocalDateTime.now());
+    }
+
+    static void paint(StudioCanvas c, ResearchSession s, LocalDateTime now) {
         c.title("窗边日常", 78, 159, 36, INK);
-        c.text(greetingStatus(s.options, now.toLocalTime()), 265, 152, 18, GOLD);
-        c.button("room_options", "日常设置", 666, 121, 174, 46, false, true);
+        // Keep the editor away from the return buttons on the mailbox, calendar and bookmark pages.
+        c.button("room_options", "日常设置", 250, 121, 164, 46, false, true);
+        c.text(quietStatus(s.options, now.toLocalTime(), s.rest.resting()), 434, 152, 18, GOLD);
 
         panel(c, 81);
         envelope(c);
@@ -64,18 +68,31 @@ final class StudioClockwork {
         return s.progress.isEmpty() ? quiet : quiet + "后台任务继续。";
     }
 
-    // Scheduled quiet hours only silence greetings. A manual break also pauses touch interactions.
+    static String quietStatus(StudioRoomOptions options, LocalTime now, boolean resting) {
+        // Only show a music deadline when the schedule itself is keeping the room silent.
+        if (resting || options.muted() || options.volume() == 0 || options.audibleAt(now)) {
+            return greetingStatus(options, now);
+        }
+        String subject = options.greetingsEnabled() ? "安静时段 · 问候和音乐" : "问候已关 · 音乐";
+        return subject + "暂停至" + quietEnd(options, now);
+    }
+
     static String greetingStatus(StudioRoomOptions options, LocalTime now) {
         if (!options.greetingsEnabled()) return "按时问候已关闭";
         if (options.quietFrom() == null) return "";
         if (options.greetingsAt(now)) return "每日 " + options.quietFrom() + "–" + options.quietUntil() + " 暂停问候";
+        return "安静时段 · 问候暂停至" + quietEnd(options, now);
+    }
+
+    private static String quietEnd(StudioRoomOptions options, LocalTime now) {
         String day = now.isBefore(options.quietUntil()) ? "今天" : "明天";
-        return "安静时段 · 问候暂停至" + day + " " + options.quietUntil();
+        return day + " " + options.quietUntil();
     }
 
     static void lecture(StudioCanvas c) {
         c.title("博士讲堂", 78, 159, 36, INK);
-        c.button("daily", "窗边日常", 674, 117, 164, 42, false, false);
+        // A second click on the report's close button must not leave the level selector.
+        c.button("daily", "窗边日常", 480, 117, 164, 42, false, false);
         c.g.setColor(INK);
         c.g.fillRoundRect(82, 190, 754, 149, 16, 16);
         c.g.setColor(EDGE);
@@ -98,10 +115,11 @@ final class StudioClockwork {
         node(c, "D", x + 63, y + 42, 13);
         node(c, "O", x, y, 13);
 
+        // Keep choices clear of the entry button on the left and the next-page button below.
         for (int i = 0; i < LEVELS.length; i++) {
-            int top = 373 + i * 84;
-            c.button("lecture_" + i, StudioLecture.title(i), 82, top, 193, 52, i == 0, false);
-            c.lines(LEVELS[i], 303, top + 33, 529, 19, 1, INK);
+            int top = 373 + i * 75;
+            c.lines(LEVELS[i], 82, top + 33, 529, 19, 1, INK);
+            c.button("lecture_" + i, StudioLecture.title(i), 643, top, 193, 52, i == 0, false);
         }
     }
 
@@ -140,5 +158,12 @@ final class StudioClockwork {
         c.g.fillRoundRect(544, 214, 5, 15, 4, 4);
         int day = date.getDayOfMonth();
         c.text(String.valueOf(day), day < 10 ? 524 : 517, 267, 25, INK);
+        if (date.getMonthValue() == 3 && day == 14) {
+            c.g.setColor(PAPER);
+            c.g.fillOval(551, 215, 24, 24);
+            c.g.setColor(GOLD);
+            c.g.drawOval(551, 215, 24, 24);
+            c.text("π", 563 - c.width("π", 18) / 2, 232, 18, GOLD);
+        }
     }
 }
