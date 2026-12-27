@@ -36,6 +36,13 @@ final class ExportChecks {
     private static final Pattern LOCATION = Pattern.compile(
             "(?i)(?<![a-z])(?:[a-z]:[/\\\\]|file:/|/(?:users|home|root|tmp|mnt|var|private)/"
                     + "|~[/\\\\]|\\\\\\\\[a-z0-9_.-]{1,128}\\\\|%(?:userprofile|appdata)%[/\\\\])");
+    // In TeX only, a complete function declaration can start like a drive path. A macro on
+    // its own, an extension or an additional path component must still trigger review.
+    private static final String MATH_SPACE = "\\\\(?:mathbb|mathcal|mathbf|mathrm|mathfrak)\\{[a-zA-Z]}(?:\\^[a-zA-Z0-9])?";
+    private static final String MAPPING = "\\h*+[a-zA-Z]:" + MATH_SPACE + "\\h*+\\\\(?:to|rightarrow|longrightarrow)\\h*+"
+            + "(?:" + MATH_SPACE + "|[a-zA-Z])\\h*+";
+    private static final Pattern MAPPING_FORMULA = Pattern.compile("(?<!\\\\)(?:\\$" + MAPPING + "\\$|"
+            + "\\\\\\(" + MAPPING + "\\\\\\)|\\\\\\[" + MAPPING + "\\\\])(?!(?:[/\\\\]|\\.\\w))");
     private static final Pattern IDENTITY = Pattern.compile(
             "(?i)\\\\(?:author|thanks|affil(?:iation)?|address|email|institute)\\b\\h*\\{\\s*[^}\\s]"
                     + "|\\b(?:orcid|pdfauthor|mailto)\\b|[a-z0-9._+-]@[a-z0-9.-]{1,128}\\.[a-z]{2,}");
@@ -53,16 +60,17 @@ final class ExportChecks {
         return !stem.isBlank() && !DEVICE.matcher(name.substring(0, name.indexOf('.')).stripTrailing()).matches();
     }
 
-    private static String source(byte[] bytes) {
+    private static String unescape(String text) {
         // Also recognize the plain-text draft editor's escaped punctuation.
-        return new String(bytes, UTF_8).replace("\\textbackslash{}", "\\").replace("\\_", "_")
+        return text.replace("\\textbackslash{}", "\\").replace("\\_", "_")
                 .replace("\\textasciitilde{}", "~").replace("\\%", "%");
     }
 
     // The raw scan also covers uncompressed metadata. Compressed page streams need a text-layer check.
     private static boolean checkCredentials(Map<Material, byte[]> selection, List<String> findings) throws IOException {
         for (var item : selection.entrySet()) {
-            String text = item.getKey() == Material.SOURCE ? source(item.getValue()) : new String(item.getValue(), ISO_8859_1);
+            String text = item.getKey() == Material.SOURCE ? unescape(new String(item.getValue(), UTF_8))
+                    : new String(item.getValue(), ISO_8859_1);
             if (CREDENTIAL.matcher(text).find()) throw new IOException(SENSITIVE);
         }
         if (!selection.containsKey(Material.PDF)) return true;
@@ -147,9 +155,11 @@ final class ExportChecks {
         var findings = new ArrayList<String>();
         boolean complete = checkCredentials(selection, findings);
         if (selection.containsKey(Material.SOURCE)) {
-            String source = source(selection.get(Material.SOURCE));
-            if (LOCATION.matcher(source).find()) findings.add("源码含疑似本机路径");
-            if (IDENTITY.matcher(source).find()) findings.add("源码含疑似身份或联系信息");
+            String source = new String(selection.get(Material.SOURCE), UTF_8);
+            if (LOCATION.matcher(unescape(MAPPING_FORMULA.matcher(source).replaceAll(" "))).find()) {
+                findings.add("源码含疑似本机路径");
+            }
+            if (IDENTITY.matcher(unescape(source)).find()) findings.add("源码含疑似身份或联系信息");
             checkInputs(selection.get(Material.SOURCE), findings);
         }
         if (selection.containsKey(Material.PDF)) {
