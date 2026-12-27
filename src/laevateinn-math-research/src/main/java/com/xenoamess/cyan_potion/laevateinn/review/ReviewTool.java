@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.review;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.toolcheck.ResearchTools;
 
 import java.io.File;
 import java.io.IOException;
@@ -130,19 +131,19 @@ final class ReviewTool {
 
     static Path python(String override, String search) throws IOException {
         String executable = File.separatorChar == '\\' ? "python.exe" : "python3";
-        String[] paths = override.isBlank() ? (search == null ? "" : search).split(File.pathSeparator)
-                : new String[]{override};
+        boolean fromPath = override.isBlank();
+        String[] paths = fromPath ? (search == null ? "" : search).split(File.pathSeparator) : new String[]{override};
         for (String item : paths) {
+            Path entry = ResearchTools.searchDirectory(item);
+            if (entry == null) continue;
+            Path path = fromPath ? entry.resolve(executable) : entry;
             try {
-                Path path = override.isBlank() ? Path.of(item, executable) : Path.of(item);
-                if (path.isAbsolute() && Files.isRegularFile(path) && Files.isExecutable(path) && Files.size(path) > 0) {
-                    return path;
-                }
-            } catch (java.nio.file.InvalidPathException | IOException ignored) {
-                // Skip malformed PATH entries. An explicit selection never falls back to another interpreter.
+                if (Files.isRegularFile(path) && Files.isExecutable(path) && Files.size(path) > 0) return path;
+            } catch (IOException ignored) {
+                // Skip unreadable PATH entries. An explicit selection never falls back to another interpreter.
             }
         }
-        String reason = override.isBlank() ? "未找到可用的 Python" : "指定的 Python 路径无效或文件不可执行";
+        String reason = fromPath ? "未找到可用的 Python" : "指定的 Python 路径无效或文件不可执行";
         throw new IOException(reason + "，请用 -Dlaevateinn.python 指定受信任的 Python 3.11 或更新版本的绝对路径");
     }
 

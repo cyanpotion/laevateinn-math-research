@@ -298,6 +298,10 @@ class ResearchToolsTest {
             var discovered = find(discover(), Tool.PYTHON);
             assertEquals(configured, discovered.candidates().getFirst().path());
             assertEquals(Origin.PLAYER, discovered.candidates().getFirst().origin());
+            if (WINDOWS) {
+                System.setProperty("laevateinn.python", "  \"" + configured + "\"  ");
+                assertEquals(configured, find(discover(), Tool.PYTHON).candidates().getFirst().path());
+            }
             var preferred = discover(null, null, Map.of(Tool.PYTHON, explicit), Map.of());
             assertEquals(explicit, find(preferred, Tool.PYTHON).candidates().getFirst().path());
             var blocked = discover(root, null, Map.of(), Map.of());

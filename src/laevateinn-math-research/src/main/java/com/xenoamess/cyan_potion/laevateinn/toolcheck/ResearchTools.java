@@ -190,7 +190,7 @@ public final class ResearchTools {
         }
         // TopicReview and ReviewTool both honor this explicit local interpreter. Include the same
         // choice in discovery without bypassing executable checks or the collection exclusion.
-        Path interpreter = path(System.getProperty("laevateinn.python"));
+        Path interpreter = searchDirectory(System.getProperty("laevateinn.python"));
         if (interpreter != null && !chosen.containsKey(Tool.PYTHON)) {
             chosen = new LinkedHashMap<>(chosen);
             chosen.put(Tool.PYTHON, interpreter);
@@ -199,10 +199,10 @@ public final class ResearchTools {
     }
 
     /**
-     * Parse one local PATH entry without expanding arguments or using the working directory.
-     * Windows permits quotes around the entire directory name.
+     * Parse one local PATH entry or explicit executable path without expanding arguments or using the working directory.
+     * Windows permits quotes around the entire path.
      *
-     * @param value one entry after splitting PATH on the platform separator
+     * @param value an explicit path or one entry after splitting PATH on the platform separator
      * @return the absolute local path, or null for a malformed or unsafe entry
      */
     public static Path searchDirectory(String value) {
