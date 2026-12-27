@@ -17,19 +17,24 @@ import java.io.IOException;
 import java.text.AttributedString;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 import static org.lwjgl.glfw.GLFW.*;
 
 /** Local draft editor. Clipboard access is confined to native editing shortcuts. */
 final class StudioChatInput {
     private static final int LIMIT = 4096, HISTORY = 64, LINE_HEIGHT = 30;
+    private static final int HISTORY_UNITS = 16_000_000;
     private static final Font FONT = new Font(Font.DIALOG, Font.PLAIN, 20);
     private static final Color INK = new Color(0x143e37), HIGHLIGHT = new Color(0x9bd6c0);
 
     // UTF-16 offsets are always code point boundaries. Two wrapped rows share one offset.
-    private record State(String text, int anchor, int caret, boolean previousRow) {}
+    private record Change(int start, int end, String replacement, int anchor, int caret, boolean previousRow) {}
     private record Line(int start, int end, TextLayout layout) {
         float xAt(int offset) {
             return layout == null ? 0 : layout.getCaretInfo(TextHitInfo.afterOffset(offset - start))[0];
@@ -37,7 +42,12 @@ final class StudioChatInput {
     }
 
     private final Clipboard clipboard;
-    private final Deque<State> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
+    private final Deque<Change> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
+    private final int limit;
+    private final Document document;
+    private final Offsets hard = new Offsets();
+    private boolean overflowed, scrolled;
+    private int length;
     private String text = "";
     private int anchor, caret;
     private boolean previousRow;
@@ -48,26 +58,62 @@ final class StudioChatInput {
 
     StudioChatInput() { this(null); }
 
-    StudioChatInput(Clipboard clipboard) { this.clipboard = clipboard; }
+    StudioChatInput(Clipboard clipboard) { this(clipboard, LIMIT, false); }
+
+    /** An explicit code point limit selects the multiline form editor. */
+    StudioChatInput(Clipboard clipboard, int limit) { this(clipboard, limit, true); }
+
+    private StudioChatInput(Clipboard clipboard, int limit, boolean form) {
+        if (limit < 1) throw new IllegalArgumentException();
+        this.clipboard = clipboard;
+        this.limit = limit;
+        document = form ? new Document() : null;
+        hard.add(0);
+    }
+
+    boolean overflowed() { return overflowed; }
+    boolean canUndo() { return !undo.isEmpty(); }
+    boolean canRedo() { return !redo.isEmpty(); }
+
+    void start() { move(0, false, false); first = 0; }
+
+    void select(int start, int end) {
+        Objects.checkFromToIndex(start, end, text.length());
+        anchor = insidePair(start) ? start - 1 : start;
+        move(start == end ? anchor : end, true, false);
+    }
+
+    int lineNumber() { return hard.index(caret) + 1; }
+    int lineCount() { return hard.size; }
+
+    boolean jump(int oneBasedLine) {
+        if (oneBasedLine < 1 || oneBasedLine > hard.size) return false;
+        move(hard.at(oneBasedLine - 1), false, false);
+        return true;
+    }
 
     String text() { return text; }
 
     /** Sending or switching drafts must not let undo recover a different conversation. */
     void replace(String value) {
-        text = clean(value, LIMIT);
+        text = document == null ? clean(value, limit) : value;
+        changed();
         move(text.length(), false, false);
         first = 0;
-        lines.clear();
         undo.clear();
         redo.clear();
     }
 
     void type(int codePoint) {
-        if (printable(codePoint)) insert(Character.toString(codePoint));
+        if (accepted(codePoint)) insert(Character.toString(codePoint));
     }
 
     void type(String committed) {
-        if (committed.codePoints().allMatch(StudioChatInput::printable)) insert(committed);
+        if (committed.codePoints().allMatch(this::accepted)) insert(committed);
+    }
+
+    private boolean accepted(int cp) {
+        return printable(cp) || document != null && (cp == '\n' || cp == '\r' || cp == '\t');
     }
 
     private static boolean printable(int cp) {
@@ -109,8 +155,12 @@ final class StudioChatInput {
         }
         switch (key) {
             case GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER -> {
-                if (!shift) return false;
+                if (!shift && document == null) return false;
                 insert("\n");
+            }
+            case GLFW_KEY_TAB -> {
+                if (document == null) return false;
+                insert("\t");
             }
             case GLFW_KEY_BACKSPACE, GLFW_KEY_DELETE -> {
                 int start = Math.min(anchor, caret), end = Math.max(anchor, caret);
@@ -128,16 +178,20 @@ final class StudioChatInput {
                 move(next, shift, false);
             }
             case GLFW_KEY_HOME, GLFW_KEY_END -> {
-                Line line = lines.get(row());
+                Line line = line(row());
                 boolean end = key == GLFW_KEY_END;
                 move(end ? line.end() : line.start(), shift, end);
             }
-            case GLFW_KEY_UP, GLFW_KEY_DOWN -> {
+            case GLFW_KEY_UP, GLFW_KEY_DOWN, GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN -> {
+                boolean page = key == GLFW_KEY_PAGE_UP || key == GLFW_KEY_PAGE_DOWN;
+                if (page && document == null) return false;
                 int row = row();
-                float x = Float.isNaN(preferredX) ? lines.get(row).xAt(caret) : preferredX;
-                int next = row + (key == GLFW_KEY_UP ? -1 : 1);
-                if (next < 0 || next >= lines.size()) move(next < 0 ? 0 : text.length(), shift, false);
-                else hit(lines.get(next), x, shift);
+                float x = Float.isNaN(preferredX) ? line(row).xAt(caret) : preferredX;
+                int delta = page ? visible() : 1;
+                int next = row + (key == GLFW_KEY_UP || key == GLFW_KEY_PAGE_UP ? -delta : delta);
+                if (next < 0 || next >= rows()) move(next < 0 ? 0 : text.length(), shift, false);
+                else hit(line(next), x, shift);
+                if (page) first = Math.clamp(first + next - row, 0, Math.max(0, rows() - visible()));
                 preferredX = x;
             }
             default -> { return false; }
@@ -147,7 +201,18 @@ final class StudioChatInput {
 
     private int adjacent(int step) {
         if (step < 0 ? caret == 0 : caret == text.length()) return caret;
-        return text.offsetByCodePoints(caret, step);
+        int next = text.offsetByCodePoints(caret, step);
+        if (betweenCRLF(next)) next += step;
+        return next;
+    }
+
+    private boolean betweenCRLF(int offset) {
+        return offset > 0 && offset < text.length() && text.charAt(offset - 1) == '\r' && text.charAt(offset) == '\n';
+    }
+
+    private boolean insidePair(int offset) {
+        return betweenCRLF(offset) || offset > 0 && offset < text.length()
+                && Character.isSurrogatePair(text.charAt(offset - 1), text.charAt(offset));
     }
 
     private void clipboard(int key) {
@@ -169,43 +234,196 @@ final class StudioChatInput {
 
     private void insert(String value) {
         int start = Math.min(anchor, caret), end = Math.max(anchor, caret);
-        String part = clean(value, LIMIT - text.codePointCount(0, start) - text.codePointCount(end, text.length()));
+        int remaining = limit - (length - text.codePointCount(start, end));
+        String part;
+        if (document == null) {
+            part = clean(value, remaining);
+        } else {
+            if (value.length() > 2L * remaining) {
+                overflowed = true;
+                return;
+            }
+            part = value.replace("\r\n", "\n").replace('\r', '\n');
+            if (part.codePointCount(0, part.length()) > remaining) {
+                overflowed = true;
+                return;
+            }
+        }
         if (!part.isEmpty()) edit(start, end, part);
     }
 
     private void edit(int start, int end, String value) {
-        String updated = text.substring(0, start) + value + text.substring(end);
-        if (!updated.equals(text)) {
-            if (undo.size() >= HISTORY) undo.removeFirst();
-            undo.addLast(snapshot());
+        if (value.length() != end - start || !text.startsWith(value, start)) {
+            apply(undo, start, end, value);
             redo.clear();
-            text = updated;
-            lines.clear();
+        } else {
+            overflowed = length > limit;
         }
         move(start + value.length(), false, false);
     }
 
-    private State snapshot() { return new State(text, anchor, caret, previousRow); }
+    // Remember only the range replaced by an edit. A keystroke in a manuscript must not
+    // retain a full copy of that manuscript for each of the 64 undo entries.
+    private void apply(Deque<Change> history, int start, int end, String value) {
+        var inverse = new Change(start, start + value.length(), text.substring(start, end), anchor, caret, previousRow);
+        history.addLast(inverse);
+        long units = 0;
+        for (var item : history) units += item.replacement().length();
+        while (history.size() > HISTORY || history.size() > 1 && units > HISTORY_UNITS) {
+            units -= history.removeFirst().replacement().length();
+        }
+        text = text.substring(0, start) + value + text.substring(end);
+        changed();
+    }
+
+    private void changed() {
+        length = text.codePointCount(0, text.length());
+        overflowed = length > limit;
+        lines.clear();
+        hard.reset(text.length());
+        hard.add(0);
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n' || c == '\r' && !betweenCRLF(i + 1)) hard.add(i + 1);
+        }
+        if (document != null) document.invalidate();
+    }
 
     private void restore(boolean forward) {
         var state = (forward ? redo : undo).pollLast();
         if (state == null) return;
-        (forward ? undo : redo).addLast(snapshot());
-        text = state.text();
+        apply(forward ? undo : redo, state.start(), state.end(), state.replacement());
         anchor = state.anchor();
         move(state.caret(), true, state.previousRow());
-        lines.clear();
     }
 
     private void move(int next, boolean selecting, boolean previous) {
-        caret = next;
+        scrolled = false;
+        caret = insidePair(next) ? next + 1 : next;
         if (!selecting) anchor = caret;
         previousRow = previous;
         preferredX = Float.NaN;
     }
 
+    // Logical lines and wrapped rows need only their starting offsets, even for a file of empty lines.
+    private static final class Offsets {
+        private int[] starts = new int[32];
+        private int size;
+
+        void reset(int length) {
+            size = 0;
+            if (length == 0 && starts.length > 1024) starts = new int[32];
+        }
+
+        void add(int offset) {
+            if (size == starts.length) starts = Arrays.copyOf(starts, size * 2);
+            starts[size++] = offset;
+        }
+
+        int at(int index) { return starts[index]; }
+
+        int index(int offset) {
+            int found = Arrays.binarySearch(starts, 0, size, offset);
+            return found < 0 ? -found - 2 : found;
+        }
+    }
+
+    /** A form can hold millions of characters. Shape only visible rows and keep their layouts for blinking. */
+    private final class Document {
+        private final Offsets visual = new Offsets();
+        private final Map<Integer, Line> layouts = new LinkedHashMap<>();
+        // Sparse Unicode pages. Repeated symbols never require more font measurements.
+        private final float[][] advances = new float[(Character.MAX_CODE_POINT >>> 8) + 1][];
+
+        void invalidate() {
+            visual.reset(text.length());
+            layouts.clear();
+        }
+
+        // One wide space per tab keeps the displayed and original UTF-16 offsets identical.
+        private float advance(int cp) {
+            if (cp == '\t') cp = 0x2003;
+            int page = cp >>> 8, slot = cp & 255;
+            if (advances[page] == null) advances[page] = new float[256];
+            float[] widths = advances[page];
+            if (widths[slot] == 0) {
+                widths[slot] = 1 + (float) FONT.getStringBounds(Character.toString(cp), context).getWidth();
+            }
+            return widths[slot] - 1;
+        }
+
+        void measure() {
+            if (visual.size != 0) return;
+            float available = width > 0 ? Math.max(1, width - 2) : Float.MAX_VALUE;
+            int start = 0;
+            float used = 0;
+            visual.add(start);
+            for (int i = 0; i < text.length();) {
+                int cp = text.codePointAt(i);
+                if (cp == '\r' || cp == '\n') {
+                    i++;
+                    if (betweenCRLF(i)) i++;
+                    start = i;
+                    visual.add(start);
+                    used = 0;
+                } else {
+                    float add = advance(cp);
+                    // Bound shaping even for a single uninterrupted run of zero-width characters.
+                    if (i > start && (used + add > available || i - start >= 2048)) {
+                        start = i;
+                        visual.add(start);
+                        used = 0;
+                    }
+                    used += add;
+                    i += Character.charCount(cp);
+                }
+            }
+        }
+
+        int end(int row) {
+            if (row + 1 == visual.size) return text.length();
+            int end = visual.at(row + 1);
+            if (text.charAt(end - 1) == '\n') end--;
+            if (end > 0 && text.charAt(end - 1) == '\r') end--;
+            return end;
+        }
+
+        Line layout(int row) {
+            var cached = layouts.get(row);
+            if (cached != null) return cached;
+            int start = visual.at(row), end = end(row);
+            var value = text.substring(start, end).replace('\t', '\u2003');
+            var line = new Line(start, end, value.isEmpty() ? null : new TextLayout(value, FONT, context));
+            if (layouts.size() >= 128) layouts.remove(layouts.keySet().iterator().next());
+            layouts.put(row, line);
+            return line;
+        }
+    }
+
+    int rows() {
+        measure();
+        return document == null ? lines.size() : document.visual.size;
+    }
+
+    int firstRow() { return first; }
+
+    void scroll(double offset) {
+        if (!Double.isFinite(offset) || offset == 0 || width <= 0 || height <= 0) return;
+        int amount = Math.clamp(Math.round(Math.ceil(Math.abs(offset) * 3)), 1, Integer.MAX_VALUE);
+        first = Math.clamp((long) first + (offset > 0 ? -amount : amount), 0, Math.max(0, rows() - visible()));
+        scrolled = true;
+    }
+
+    private Line line(int row) {
+        return document == null ? lines.get(row) : document.layout(row);
+    }
+
     /** Measure once per draft, font context and width. Keep hard line breaks out of TextLayout. */
     private void measure() {
+        if (document != null) {
+            document.measure();
+            return;
+        }
         if (!lines.isEmpty()) return;
         int start = 0;
         while (true) {
@@ -232,6 +450,10 @@ final class StudioChatInput {
 
     private int row() {
         measure();
+        if (document != null) {
+            int current = document.visual.index(caret);
+            return previousRow && current > 0 && document.end(current - 1) == caret ? current - 1 : current;
+        }
         for (int i = lines.size() - 1; i > 0; i--) {
             int start = lines.get(i).start();
             if (start < caret) return i;
@@ -243,7 +465,7 @@ final class StudioChatInput {
     private void hit(Line line, float x, boolean shift) {
         int position = line.start();
         if (line.layout() != null) position += line.layout().hitTestChar(x, 0).getInsertionIndex();
-        if (position < text.length() && Character.isLowSurrogate(text.charAt(position))) position--;
+        if (insidePair(position)) position--;
         move(position, shift, position == line.end());
     }
 
@@ -264,8 +486,8 @@ final class StudioChatInput {
         measure();
         int dy = Math.clamp(y, top, top + height - 1) - top;
         int index = first + Math.min(visible() - 1, dy / LINE_HEIGHT);
-        if (index >= lines.size()) move(text.length(), selecting, false);
-        else hit(lines.get(index), Math.clamp(x, left, left + width - 1) - left, selecting);
+        if (index >= rows()) move(text.length(), selecting, false);
+        else hit(line(index), Math.clamp(x, left, left + width - 1) - left, selecting);
     }
 
     private int visible() { return Math.max(1, height / LINE_HEIGHT); }
@@ -274,6 +496,11 @@ final class StudioChatInput {
         if (w != width || !context.equals(c.g.getFontRenderContext())) {
             context = c.g.getFontRenderContext();
             lines.clear();
+            if (document != null) {
+                document.invalidate();
+                Arrays.fill(document.advances, null);
+            }
+            scrolled = false;
         }
         left = x;
         top = y;
@@ -281,21 +508,24 @@ final class StudioChatInput {
         height = h;
         if (w <= 0 || h <= 0) return;
         int current = row();
-        first = Math.clamp(first, Math.max(0, current - visible() + 1), Math.min(current, Math.max(0, lines.size() - visible())));
+        int last = Math.max(0, rows() - visible());
+        first = scrolled ? Math.clamp(first, 0, last)
+                : Math.clamp(first, Math.max(0, current - visible() + 1), Math.min(current, last));
         Graphics2D g = (Graphics2D) c.g.create(x, y, w, h);
         try {
             var metrics = g.getFontMetrics(FONT);
             int baseline = (LINE_HEIGHT + metrics.getAscent() - metrics.getDescent()) / 2;
             int start = Math.min(anchor, caret), end = Math.max(anchor, caret);
             g.translate(0, baseline);
-            for (int i = first; i < Math.min(lines.size(), first + visible()); i++) {
-                Line line = lines.get(i);
+            for (int i = first; i < Math.min(rows(), first + visible()); i++) {
+                Line line = line(i);
                 TextLayout layout = line.layout();
                 if (start < end) {
                     int from = Math.max(start, line.start()), to = Math.min(end, line.end());
                     g.setColor(HIGHLIGHT);
                     if (from < to) g.fill(layout.getLogicalHighlightShape(from - line.start(), to - line.start()));
-                    if (start <= line.end() && end > line.end() && text.charAt(line.end()) == '\n') {
+                    if (start <= line.end() && end > line.end()
+                            && (text.charAt(line.end()) == '\n' || text.charAt(line.end()) == '\r')) {
                         g.fillRect(Math.round(line.xAt(line.end())), 2 - baseline, 6, LINE_HEIGHT - 4);
                     }
                 }

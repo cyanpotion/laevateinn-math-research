@@ -1,0 +1,330 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import java.awt.Color;
+import java.awt.GradientPaint;
+import java.awt.datatransfer.Clipboard;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
+
+import static org.lwjgl.glfw.GLFW.*;
+
+/** One local, editable form. Captions and line numbers never become part of the answer. */
+final class StudioForm implements ResearchSession.Prompt {
+    private static final int LIMIT = 5_000_000, LEFT = 78, WIDTH = 766, LINE_HEIGHT = 30, TITLE_ROWS = 4;
+    private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
+            MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
+    private final StudioChatInput body, number;
+    private StudioChatInput dragging;
+    private Consumer<String> submit;
+    private String heading, instructions, original, hint;
+    private List<String> notes;
+    private int generation, page;
+    private boolean expanded, skip, jumping, discard, oversized;
+
+    StudioForm() { this(null); }
+
+    StudioForm(Clipboard clipboard) {
+        body = new StudioChatInput(clipboard, LIMIT);
+        number = new StudioChatInput(clipboard, 8);
+    }
+
+    @Override public void request(String title, String initial, Consumer<String> accept) {
+        // A delayed preflight can finish while another draft is open. Preserve the active draft.
+        if (showing()) return;
+        Objects.requireNonNull(initial);
+        Objects.requireNonNull(title);
+        submit = Objects.requireNonNull(accept);
+        nextScope();
+        String[] parts = title.strip().split("\\h+·\\h+|\\R", 2);
+        if (!parts[0].isEmpty() && parts[0].length() <= 13) {
+            heading = parts[0];
+            instructions = parts.length > 1 ? parts[1] : "";
+        } else {
+            heading = "编辑内容";
+            instructions = title;
+        }
+        oversized = initial.codePointCount(0, initial.length()) > LIMIT;
+        original = oversized ? "" : initial;
+        body.replace(original);
+        body.start();
+        hint = "";
+    }
+
+    boolean showing() { return submit != null; }
+    int scope() { return showing() ? generation : 0; }
+
+    private void nextScope() {
+        generation = generation == Integer.MIN_VALUE ? -1 : generation - 1;
+    }
+
+    private void focusLineNumber(boolean active) {
+        if (jumping != active) nextScope();
+        jumping = active;
+        hint = "";
+    }
+
+    void clear() {
+        submit = null;
+        dragging = null;
+        body.replace("");
+        number.replace("");
+        heading = instructions = original = hint = "";
+        notes = null;
+        page = 0;
+        expanded = skip = jumping = discard = oversized = false;
+    }
+
+    private void cancel() {
+        if (!discard && !original.equals(body.text())) {
+            discard = true;
+            hint = "尚有未保存的修改。继续编辑或点「放弃修改」。";
+        } else clear();
+    }
+
+    private void confirm() {
+        if (oversized || body.overflowed()) return;
+        String value = body.text();
+        boolean blank = true;
+        for (int i = 0; i < value.length();) {
+            int cp = value.codePointAt(i);
+            if (Character.getType(cp) == Character.SURROGATE
+                    || Character.isISOControl(cp) && cp != '\t' && cp != '\n' && cp != '\r') {
+                body.select(i, i + 1);
+                hint = "第 " + body.lineNumber() + " 行含无效字符，请替换选中内容。";
+                return;
+            }
+            blank &= Character.isWhitespace(cp) || Character.isSpaceChar(cp) || Character.getType(cp) == Character.FORMAT;
+            i += Character.charCount(cp);
+        }
+        if (blank && (!value.isEmpty() || original.isEmpty())) {
+            hint = "请输入有效内容，或取消本次编辑。";
+            return;
+        }
+        // A successful answer can open another form synchronously.
+        var accepted = submit;
+        clear();
+        accepted.accept(value);
+    }
+
+    private void startJump() {
+        if (!jumping) number.replace(Integer.toString(Math.max(1, body.lineNumber() - offset())));
+        number.key(GLFW_KEY_A, GLFW_MOD_CONTROL);
+        focusLineNumber(true);
+    }
+
+    private int offset() { return skip ? 1 : 0; }
+
+    private void jump() {
+        int max = body.lineCount() - offset();
+        String digits = number.text().strip();
+        int target = digits.matches("[0-9]{1,8}") ? Integer.parseInt(digits) : 0;
+        if (number.overflowed() || target < 1 || target > max) {
+            number.key(GLFW_KEY_A, GLFW_MOD_CONTROL);
+            hint = max == 0 ? "首行下方还没有正文。" : "请输入 1 至 " + max + " 之间的行号。";
+            return;
+        }
+        body.jump(target + offset());
+        focusLineNumber(false);
+    }
+
+    private StudioChatInput focused() { return jumping ? number : body; }
+
+    private void edited(String before) {
+        if (!before.equals(focused().text())) {
+            hint = "";
+            if (!jumping) discard = false;
+        }
+    }
+
+    void key(int key, int mods) {
+        if (!showing() || (mods & (GLFW_MOD_ALT | GLFW_MOD_SUPER)) != 0) return;
+        cancelDrag();
+        if (key == GLFW_KEY_ESCAPE) {
+            if (jumping) focusLineNumber(false);
+            else if (!discard) cancel();
+            return;
+        }
+        if (oversized) return;
+        boolean ctrl = (mods & GLFW_MOD_CONTROL) != 0;
+        if (ctrl && key == GLFW_KEY_G) {
+            startJump();
+            return;
+        }
+        if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && (jumping || ctrl)) {
+            if (jumping) jump();
+            else confirm();
+            return;
+        }
+        if (!jumping || key != GLFW_KEY_TAB) editKey(key, mods);
+    }
+
+    private void editKey(int key, int mods) {
+        String before = focused().text();
+        focused().key(key, mods);
+        edited(before);
+    }
+
+    void type(String committed) {
+        if (!showing() || oversized) return;
+        String before = focused().text();
+        focused().type(committed);
+        edited(before);
+    }
+
+    void scroll(double dy) {
+        if (showing() && !oversized) body.scroll(dy);
+    }
+
+    void click(String id, int x, int y) {
+        cancelDrag();
+        if (!showing()) return;
+        if (id.equals("form_cancel")) {
+            cancel();
+            return;
+        }
+        if (id.equals("form_back") || id.equals("form_next")) {
+            page = Math.clamp(page + (id.equals("form_back") ? -1 : 1), 0, pages() - 1);
+            return;
+        }
+        if (oversized) return;
+        switch (id) {
+            case "form_input", "form_line" -> {
+                focusLineNumber(id.equals("form_line"));
+                dragging = focused();
+                dragging.clickInComposer(x, y);
+            }
+            case "form_jump" -> startJump();
+            case "form_go" -> jump();
+            case "form_return" -> focusLineNumber(false);
+            case "form_skip" -> { skip = !skip; hint = ""; }
+            case "form_undo" -> editKey(GLFW_KEY_Z, GLFW_MOD_CONTROL);
+            case "form_redo" -> editKey(GLFW_KEY_Y, GLFW_MOD_CONTROL);
+            case "form_confirm" -> { if (!jumping) confirm(); }
+            default -> { }
+        }
+    }
+
+    boolean drag(int x, int y) {
+        if (dragging == null) return false;
+        dragging.drag(x, y);
+        return true;
+    }
+
+    void cancelDrag() { dragging = null; }
+
+    private int pages() { return notes == null ? 1 : Math.max(1, Math.ceilDiv(notes.size(), TITLE_ROWS)); }
+
+    void paint(StudioCanvas c) {
+        if (!showing()) return;
+        c.controls.clear();
+        if (notes == null) notes = StudioTransferPanel.wrap(c.metrics(18), instructions);
+        // Grow once when a short answer becomes a draft. Deleting a selection must not move its controls.
+        expanded |= body.text().length() > 90 || body.lineCount() > 3;
+        int rows = expanded ? 12 : 3;
+        int caption = Math.min(notes.size(), TITLE_ROWS) * 25;
+        int fieldHeight = rows * LINE_HEIGHT + 24;
+        int height = 88 + caption + fieldHeight + 148;
+        // A repeated click must miss both authorization buttons on the following preview.
+        int top = expanded ? 806 - height : 440 - height / 2;
+        var g = c.g;
+        g.setColor(new Color(5, 23, 19, 49));
+        g.fillRect(0, 0, 1440, 900);
+        g.setColor(new Color(18, 10, 6, 104));
+        g.fillRoundRect(39, top + 9, 852, height, 25, 25);
+        g.setPaint(new GradientPaint(35, top, new Color(0xFFFBEC), 585, top + height, new Color(0xF4E5C8)));
+        g.fillRoundRect(35, top, 852, height, 25, 25);
+        g.setColor(new Color(0xC39A62));
+        g.drawRoundRect(42, top + 7, 838, height - 14, 20, 20);
+        header(c, top);
+        int fieldTop = top + 88 + caption;
+        if (oversized) {
+            c.text("原稿超过 500 万字符，无法在此编辑。原文已保留。", LEFT, fieldTop + 50, 20, ALERT);
+        } else {
+            field(c, fieldTop, fieldHeight, rows);
+            tools(c, fieldTop + fieldHeight + 14);
+        }
+        footer(c, top + height - 76);
+    }
+
+    private void header(StudioCanvas c, int top) {
+        c.title(heading, LEFT, top + 54, 32, INK);
+        c.g.setColor(RULE);
+        c.g.drawLine(LEFT, top + 69, LEFT + WIDTH, top + 69);
+        if (pages() > 1) {
+            if (page > 0) c.button("form_back", "上页", 566, top + 23, 80, 36, false, true);
+            if (page + 1 < pages()) c.button("form_next", "下页", 764, top + 23, 80, 36, false, true);
+            String count = (page + 1) + " / " + pages();
+            int size = 17;
+            while (size > 10 && c.width(count, size) > 112) size--;
+            c.text(count, 705 - c.width(count, size) / 2, top + 48, size, MUTED);
+        }
+        int first = page * TITLE_ROWS;
+        for (int i = 0; i < TITLE_ROWS && first + i < notes.size(); i++) {
+            c.text(notes.get(first + i), LEFT, top + 96 + i * 25, 18, MUTED);
+        }
+    }
+
+    private void field(StudioCanvas c, int y, int height, int visible) {
+        var g = c.g;
+        g.setColor(new Color(0xFFFCF2));
+        g.fillRoundRect(LEFT, y, WIDTH, height, 14, 14);
+        g.setColor(jumping ? RULE : new Color(0x579184));
+        g.drawRoundRect(LEFT, y, WIDTH, height, 14, 14);
+        c.area("form_input", LEFT, y, WIDTH, height, true);
+        body.paint(c, LEFT + 14, y + 12, WIDTH - 34, height - 24, !jumping, true);
+        int total = body.rows();
+        if (total > visible) {
+            int track = height - 24;
+            int thumb = Math.max(15, track * visible / total);
+            int offset = (int) ((long) (track - thumb) * body.firstRow() / (total - visible));
+            g.setColor(new Color(0xECE4D0));
+            g.fillRoundRect(LEFT + WIDTH - 13, y + 12, 6, track, 6, 6);
+            g.setColor(new Color(0x689084));
+            g.fillRoundRect(LEFT + WIDTH - 13, y + 12 + offset, 6, thumb, 6, 6);
+        }
+    }
+
+    private void tools(StudioCanvas c, int y) {
+        int line = body.lineNumber() - offset();
+        String position = line == 0 ? "首行" : (skip ? "正文 " : "第 ") + line + " / " + (body.lineCount() - offset()) + " 行";
+        if (jumping) {
+            c.text("行号", LEFT, y + 26, 18, MUTED);
+            c.g.setColor(Color.WHITE);
+            c.g.fillRoundRect(128, y, 126, 38, 9, 9);
+            c.area("form_line", 128, y, 126, 38, true);
+            number.paint(c, 137, y + 4, 108, 30, true, true);
+            c.button("form_go", "跳转", 265, y, 86, 38, true, true);
+            c.button("form_return", "返回", 360, y, 86, 38, false, true);
+            c.text(position, 469, y + 26, 15, MUTED);
+        } else {
+            c.text(position, LEFT, y + 26, 18, MUTED);
+            if (body.canUndo()) c.button("form_undo", "撤销", 328, y, 90, 38, false, true);
+            else c.disabledButton("撤销", 328, y, 90, 38);
+            if (body.canRedo()) c.button("form_redo", "重做", 430, y, 90, 38, false, true);
+            else c.disabledButton("重做", 430, y, 90, 38);
+            c.button("form_jump", "跳行 Ctrl+G", 532, y, 140, 38, false, true);
+        }
+        c.area("form_skip", 684, y, 160, 38, true);
+        c.g.setColor(skip ? GOLD : MUTED);
+        c.g.drawRoundRect(692, y + 10, 17, 17, 4, 4);
+        if (skip) c.g.fillRoundRect(695, y + 13, 12, 12, 3, 3);
+        c.text("行号跳过首行", 719, y + 26, 18, skip ? GOLD : MUTED);
+    }
+
+    private void footer(StudioCanvas c, int y) {
+        String warning = body.overflowed() ? "输入超过 500 万字符。本次未插入，请缩短后重试。" : hint;
+        if (!oversized) {
+            String guide = jumping ? "Enter 跳转　Esc 返回正文" : "Enter 换行　Ctrl+Enter 确认　Esc 取消";
+            c.text(warning.isEmpty() ? guide : warning, LEFT, y + 30, 17, warning.isEmpty() ? MUTED : ALERT);
+        }
+        c.button("form_cancel", discard ? "放弃修改" : "取消", 554, y, 134, 46, false, true);
+        if (!oversized) {
+            if (jumping || body.overflowed() || body.text().isEmpty() && original.isEmpty()) {
+                c.disabledButton("确认", 704, y, 140, 46);
+            } else {
+                c.button("form_confirm", body.text().isEmpty() ? "确认清空" : "确认", 704, y, 140, 46, true, true);
+            }
+        }
+    }
+}
