@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
@@ -211,7 +212,10 @@ public final class LessonBook {
     private static Set<String> rows(String content) {
         // A restored file can start directly with a link or check after its byte-order mark.
         String body = content.startsWith("\uFEFF") ? content.substring(1) : content;
-        return new HashSet<>(body.lines().toList());
+        // Markdown hard breaks leave trailing spaces on otherwise identical links and checks.
+        var rows = new HashSet<String>();
+        body.lines().forEach(line -> rows.add(line.stripTrailing()));
+        return rows;
     }
 
     private static String append(String current, String header, List<String> additions) {
@@ -286,7 +290,18 @@ public final class LessonBook {
             }
         }
         require(content.equals(render(id, entries, content)), error);
-        return entries;
+        if (entries.size() == 1) return entries;
+
+        // Validate every original block first. Restored copies can carry separate request
+        // keys for identical content. Keep all bindings and combine them only on a later save.
+        record Key(String revision, Lesson lesson) { }
+        var merged = new LinkedHashMap<Key, Entry>();
+        for (var entry : entries) {
+            var key = new Key(entry.revision(), entry.lesson());
+            merged.computeIfAbsent(key, k -> new Entry(k.revision(), new ArrayList<>(), k.lesson()))
+                    .requests().addAll(entry.requests());
+        }
+        return new ArrayList<>(merged.values());
     }
 
     private Path directory(boolean create) throws IOException {
