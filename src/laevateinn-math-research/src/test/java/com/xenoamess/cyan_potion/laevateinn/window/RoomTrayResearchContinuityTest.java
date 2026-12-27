@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
 import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.base.GameWindow;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
@@ -10,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -22,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -37,8 +40,7 @@ final class RoomTrayResearchContinuityTest {
     private final CountDownLatch release = new CountDownLatch(1);
     private final AtomicInteger sends = new AtomicInteger();
 
-    @ParameterizedTest @ValueSource(booleans = {true, false})
-    void minimizeCloseAndReopenPreserveOneAuthorizedTurn(boolean finishHidden, @TempDir Path home) throws Exception {
+    private static Notebook prepare(Path home) throws IOException {
         var profile = home.resolve("profile");
         Files.writeString(Files.createDirectories(profile.resolve("studio")).resolve("room.txt"),
                 "触碰=关\n动态光照=关\n按时问候=关\n静音=开\n");
@@ -47,23 +49,34 @@ final class RoomTrayResearchContinuityTest {
                 {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}
                 """);
         Files.writeString(rules.resolve("opening.md"), "Check the opening conditions.");
-        var book = new Notebook(home, profile);
-        var topic = book.topics().add("Finite trees", "How many edges does a tree have?");
-        var id = book.startReviewed(topic, "stable", 2, Notebook.Harness.DIRECT).id();
-        book.saveDraft(id, "Finite trees", "Every path is a tree.");
+        return new Notebook(home, profile);
+    }
 
+    private static HttpServer serve(HttpHandler proposals) throws IOException {
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setExecutor(Thread::startVirtualThread);
         server.createContext("/v1/models", exchange -> respond(exchange, """
                 {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
                 "supported_reasoning_levels":["xhigh"]}]}
                 """));
-        server.createContext("/v1/responses", this::proposal);
+        server.createContext("/v1/responses", proposals);
         server.start();
+        return server;
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void minimizeCloseAndReopenPreserveOneAuthorizedTurn(boolean finishHidden, @TempDir Path home) throws Exception {
+        var profile = home.resolve("profile");
+        var book = prepare(home);
+        var topic = book.topics().add("Finite trees", "How many edges does a tree have?");
+        var id = book.startReviewed(topic, "stable", 2, Notebook.Harness.DIRECT).id();
+        book.saveDraft(id, "Finite trees", "Every path is a tree.");
+        var server = serve(this::proposal);
         var window = new Window();
         var inputs = new ArrayDeque<Runnable>();
         try (var room = open(home, profile, server.getAddress().getPort());
              var tray = new RoomTray(window, inputs::add, () -> false, () -> fail(), () -> fail())) {
+            room.nativeCollision(action -> fail("An ordinary block is not a collision"));
             click(room, "library", "book_0", "research_record", "auto_start");
             assertEquals(0, sends.get());
             click(room, "approval_confirm");
@@ -132,6 +145,77 @@ final class RoomTrayResearchContinuityTest {
         }
     }
 
+    @Test void parkedCollisionReturnsToTheWaitingPaperWithoutResendingEitherTurn(@TempDir Path home) throws Exception {
+        var book = prepare(home);
+        for (var name : new String[]{"Finite trees", "Simple paths"}) {
+            var topic = book.topics().add(name, "How many edges are there in " + name + "?");
+            book.startReviewed(topic, "stable", 2, Notebook.Harness.DIRECT);
+        }
+        var papers = book.store().list();
+        var first = papers.getFirst().id();
+        var second = papers.getLast().id();
+        var firstWaiting = new CountDownLatch(1);
+        var firstRelease = new CountDownLatch(1);
+        var server = serve(exchange -> {
+            if (sends.get() == 0) proposal(exchange, firstWaiting, firstRelease, """
+                    {"status":"COLLISION","summary":"前作定理一覆盖原问题。","quote":"前作定理一覆盖原问题。","gaps":[],
+                     "data":{"channels":"合成资料目录","terms":"trees, paths","limits":"仅在本机模拟",
+                       "prior":[{"reference":"A. Example, Counting edges (2024).","url":"https://example.org/trees",
+                        "locator":"p. 2, Theorem 1","assumptions":"有限无向树","result":"边数等于顶点数减一",
+                        "comparison":"与原目标完全相同","relation":"covered"}]}}
+                    """);
+            else proposal(exchange);
+        });
+        var window = new Window();
+        var messages = new ConcurrentLinkedQueue<String>();
+        try (var room = open(home, home.resolve("profile"), server.getAddress().getPort());
+             var tray = new RoomTray(window, task -> fail(), () -> false, () -> fail(), () -> fail())) {
+            room.nativeCollision(review -> tray.collision(review, (title, body) -> messages.add(title + " / " + body)));
+            click(room, "library", "book_0", "research_record", "auto_start", "approval_confirm");
+            assertTrue(firstWaiting.await(15, TimeUnit.SECONDS));
+            click(room, "library", "book_1", "research_record", "auto_start", "approval_confirm");
+            assertTrue(waiting.await(15, TimeUnit.SECONDS));
+            var pending = book.run(second).orElseThrow();
+            assertEquals(ResearchRun.Status.PENDING, pending.status());
+            tray.park(() -> true);
+            EventQueue.invokeAndWait(() -> { });
+            frame(room, tray, window);
+            assertFalse(window.isShowing());
+            firstRelease.countDown();
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            while (messages.isEmpty() && System.nanoTime() < end) {
+                frame(room, tray, window);
+                Thread.sleep(10);
+            }
+            assertEquals(ResearchRun.Status.COLLISION, book.run(first).orElseThrow().status());
+            assertEquals(pending, book.run(second).orElseThrow());
+            assertEquals("PENDING", room.state().path("status").asText());
+            assertTrue(room.researchInProgress());
+            assertFalse(window.isShowing());
+            for (int i = 0; i < 4; i++) frame(room, tray, window);
+            EventQueue.invokeAndWait(() -> { });
+            assertEquals(1, messages.size());
+            assertEquals("研究室 · 撞题待处理 / 有研究暂停，等待你决定。打开研究室，在「研究记录」中点「处理研究」。", messages.remove());
+            tray.openReminder();
+            tray.openReminder();
+            frame(room, tray, window);
+            assertTrue(window.isShowing());
+            assertEquals(1, window.focuses);
+            assertEquals("RESEARCH", room.state().path("screen").asText());
+            assertEquals("COLLISION", room.state().path("status").asText());
+            assertTrue(room.state().path("controls").valueStream().anyMatch(c -> c.path("id").asText().equals("manual_review")));
+            assertEquals(pending, book.run(second).orElseThrow());
+            finish(room, tray, window);
+            assertEquals(ResearchRun.Status.BLOCKED, book.run(second).orElseThrow().status());
+            assertEquals(ResearchRun.Status.COLLISION, book.run(first).orElseThrow().status());
+            assertEquals(2, sends.get());
+        } finally {
+            firstRelease.countDown();
+            release.countDown();
+            server.stop(0);
+        }
+    }
+
     private static ResearchSession open(Path home, Path profile, int port) throws Exception {
         // The synthetic advisor constructor is package-private in the parent package.
         var ctor = ResearchSession.class.getDeclaredConstructor(Path.class, Path.class, boolean.class, Advisor.class);
@@ -184,6 +268,13 @@ final class RoomTrayResearchContinuityTest {
     }
 
     private void proposal(HttpExchange exchange) throws IOException {
+        proposal(exchange, waiting, release, """
+                {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
+                """);
+    }
+
+    private void proposal(HttpExchange exchange, CountDownLatch waiting, CountDownLatch release, String reply)
+            throws IOException {
         exchange.getRequestBody().readAllBytes();
         sends.incrementAndGet();
         waiting.countDown();
@@ -200,9 +291,7 @@ final class RoomTrayResearchContinuityTest {
                 .putObject("action").put("type", "search").putArray("sources")
                 .addObject().put("type", "url").put("url", "https://example.invalid/tree");
         output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
-                .putArray("content").addObject().put("type", "output_text").put("text", """
-                        {"status":"BLOCKED","summary":"缺少原始资料。","quote":"缺少原始资料。","gaps":["核对原文"],"data":{}}
-                        """);
+                .putArray("content").addObject().put("type", "output_text").put("text", reply);
         respond(exchange, "data: " + event + "\n\n");
     }
 

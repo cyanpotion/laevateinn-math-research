@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import static org.lwjgl.glfw.GLFW.GLFW_FALSE;
@@ -35,6 +36,9 @@ final class RoomTray implements AutoCloseable {
     private boolean restoring;
     private volatile boolean closed;
     private volatile IconState state = IconState.NEW;
+    private volatile Reminder reminder;
+
+    private record Reminder(Runnable review, BiConsumer<String, String> display) { }
 
     // AWT owns the icon and its subscriptions. Never query or mutate GLFW state on that thread.
     private SystemTray owner;
@@ -50,6 +54,7 @@ final class RoomTray implements AutoCloseable {
             gameQueue.accept(() -> {
                 // Restore the taskbar entry without taking focus from another application.
                 restoring = false;
+                reminder = null;
                 if (!closed && !window.isShowing()) window.showWindow();
             });
         }
@@ -98,6 +103,7 @@ final class RoomTray implements AutoCloseable {
         if (!parking) return;
         if (returnToEditor() || !window.isShowing()) {
             parking = false;
+            reminder = null;
             return;
         }
         if (state == IconState.INSTALLING) return;
@@ -105,7 +111,36 @@ final class RoomTray implements AutoCloseable {
         if (state == IconState.READY) {
             hide.run();
             window.setShowing(false);
-        } else if (!window.isIconified()) minimize.run();
+            notifyParked();
+        } else {
+            reminder = null;
+            if (!window.isIconified()) minimize.run();
+        }
+    }
+
+    void collision(Runnable review) {
+        collision(review, (title, text) -> icon.displayMessage(title, text, TrayIcon.MessageType.WARNING));
+    }
+
+    // A single reminder per stay in the tray. Keep the first waiting paper as its destination.
+    void collision(Runnable review, BiConsumer<String, String> display) {
+        if (closed || reminder != null || state == IconState.UNAVAILABLE) return;
+        if (!parking && (state != IconState.READY || window.isShowing())) return;
+        reminder = new Reminder(review, display);
+        if (!parking) notifyParked();
+    }
+
+    private void notifyParked() {
+        var pending = reminder;
+        if (pending == null) return;
+        EventQueue.invokeLater(() -> {
+            if (closed || state != IconState.READY || pending != reminder) return;
+            try {
+                pending.display().accept("研究室 · 撞题待处理", "有研究暂停，等待你决定。打开研究室，在「研究记录」中点「处理研究」。");
+            } catch (RuntimeException unavailable) {
+                // Desktop notifications are optional. The decision stays in the research journal.
+            }
+        });
     }
 
     private void hide() {
@@ -158,6 +193,7 @@ final class RoomTray implements AutoCloseable {
             icon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn");
             icon.setImageAutoSize(true);
             icon.addMouseListener(popup);
+            icon.addActionListener(event -> gameQueue.accept(this::openReminder));
             owner.addPropertyChangeListener("trayIcons", watch);
             owner.addPropertyChangeListener("systemTray", watch);
             owner.add(icon);
@@ -175,10 +211,17 @@ final class RoomTray implements AutoCloseable {
         if (!returnToEditor()) requestExit.run();
     }
 
+    void openReminder() {
+        if (reminder != null) restore();
+    }
+
     private void restore() {
         if (closed || state != IconState.READY) return;
         parking = false;
-        if (!returnToEditor()) showRoom(this::unminimize);
+        if (returnToEditor()) return;
+        var pending = reminder;
+        showRoom(this::unminimize);
+        if (pending != null) pending.review().run();
     }
 
     private void unminimize() {
@@ -194,10 +237,12 @@ final class RoomTray implements AutoCloseable {
         // A launch can arrive while AWT is still installing the icon for a close request.
         parking = false;
         if (closed || returnToEditor()) return;
+        reminder = null;
         if (!window.isShowing() || window.isIconified()) showRoom(unminimize);
     }
 
     void showRoom(Runnable unminimize) {
+        reminder = null;
         if (!window.isShowing()) window.showWindow();
         if (window.isIconified()) unminimize.run();
         finishRestore();
@@ -227,6 +272,7 @@ final class RoomTray implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
+        reminder = null;
         if (state != IconState.NEW) EventQueue.invokeLater(this::uninstall);
     }
 }

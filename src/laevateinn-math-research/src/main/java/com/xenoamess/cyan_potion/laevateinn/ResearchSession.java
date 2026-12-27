@@ -117,10 +117,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     FileManager fileManager = path -> Desktop.getDesktop().open(path.toFile());
     private boolean quit;
     private Runnable exitRequest = () -> quit = true;
+    private Consumer<Runnable> collisionNotice = ignored -> { };
 
     /** Route an explicit desktop exit through the editor and save guards. */
     public void nativeExit(Runnable requestExit) {
         exitRequest = java.util.Objects.requireNonNull(requestExit);
+    }
+
+    /** Hand the desktop a local navigation action only. Both callbacks run on the game thread. */
+    public void nativeCollision(Consumer<Runnable> notice) {
+        collisionNotice = java.util.Objects.requireNonNull(notice);
     }
     private long revision, rendered = -1;
     private Thread worker;
@@ -2368,7 +2374,23 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             automationStatus.put(id, outcome);
             refreshAutomatic(id, true);
+            if (state != null && state.status() == ResearchRun.Status.COLLISION) {
+                collisionNotice.accept(() -> reviewCollision(source, state));
+            }
         }));
+    }
+
+    private void reviewCollision(Notebook source, ResearchRun expected) {
+        if (quit || notebook != source || worker != null || !acceptsNavigation()
+                || privateDraftReport() || screen == Screen.REPLY || screen == Screen.DIFF) return;
+        try {
+            if (!expected.equals(source.run(expected.id()).orElse(null))) return;
+            openQueued(expected.id());
+            navigate(Screen.RESEARCH);
+        } catch (IOException | RuntimeException inaccessible) {
+            message = "请从书架打开本篇，核对研究记录。";
+        }
+        revision++;
     }
 
     private void confirmDraw(int n, String focus) throws IOException {

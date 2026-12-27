@@ -70,6 +70,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
                 () -> previousClose.invoke(window.getWindow()));
         // Only a separate native dialog owns focus. Embedded forms are restored with the room itself.
         tray = new RoomTray(window, inputs::add, warning::showing, warning::reveal, close::requestExit);
+        if (game.sessionFile == null) session.nativeCollision(tray::collision);
         guardedClose = handle -> close.windowClose(game.sessionFile != null,
                 () -> glfwSetWindowShouldClose(handle, false), () -> inputs.add(tray::park));
         texture = getResourceManager().fetchResource(Texture.class, Texture.STRING_PURE_COLOR,

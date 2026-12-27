@@ -5,11 +5,14 @@ import java.awt.EventQueue;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
 import java.awt.SystemTray;
+import java.awt.Toolkit;
 import java.awt.TrayIcon;
+import java.awt.event.ActionEvent;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -95,6 +98,98 @@ final class RoomTrayTest {
         }
     }
 
+    @Test void collisionsWaitForParkingAndShareOneNoticeUntilTheRoomIsReopened() throws Exception {
+        var window = new TestWindow();
+        var notices = new AtomicInteger();
+        var reviews = new AtomicInteger();
+        try (var tray = window.tray) {
+            tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+            var ready = new CompletableFuture<Boolean>();
+            try {
+                tray.park(ready::join);
+                tray.collision(reviews::incrementAndGet, (title, text) -> {
+                    if (EventQueue.isDispatchThread()) notices.incrementAndGet();
+                });
+                window.frame();
+            } finally {
+                ready.complete(true);
+            }
+            window.drain();
+            assertTrue(window.isShowing());
+            assertEquals(0, notices.get());
+            window.frame();
+            tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+            window.drain();
+            assertFalse(window.isShowing());
+            assertEquals(1, notices.get());
+            window.editing = true;
+            tray.openReminder();
+            assertEquals(1, window.editorRequests);
+            assertEquals(0, reviews.get());
+            assertFalse(window.isShowing());
+            window.editing = false;
+            tray.openReminder();
+            tray.openReminder();
+            assertTrue(window.isShowing());
+            assertEquals(1, reviews.get());
+            assertEquals(1, window.focusRequests);
+            tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+            window.iconified = true;
+            tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+            window.drain();
+            assertEquals(1, notices.get());
+        }
+    }
+
+    @Test void fallbackToTheTaskbarDiscardsAnyPendingReminder() throws Exception {
+        var window = new TestWindow();
+        var notices = new AtomicInteger();
+        try (var tray = window.tray) {
+            var ready = new CompletableFuture<Boolean>();
+            try {
+                tray.park(ready::join);
+                tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+            } finally {
+                ready.complete(false);
+            }
+            window.drain();
+            window.frame();
+            tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+            window.drain();
+            tray.openReminder();
+            assertEquals(0, notices.get());
+            assertEquals(1, window.minimizes);
+            assertEquals(0, window.focusRequests);
+        }
+    }
+
+    @Test void reopeningOrClosingCancelsAQueuedNotificationBeforeItCanBeDisplayed() throws Exception {
+        var window = new TestWindow();
+        var notices = new AtomicInteger();
+        try (var tray = window.tray) {
+            tray.park(() -> true);
+            window.drain();
+            window.frame();
+            var ready = new CompletableFuture<Void>();
+            try {
+                EventQueue.invokeLater(ready::join);
+                tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+                tray.reopen();
+                tray.openReminder();
+                tray.park();
+                window.frame();
+                tray.collision(() -> fail(), (title, text) -> notices.incrementAndGet());
+                tray.close();
+            } finally {
+                ready.complete(null);
+            }
+            window.drain();
+            tray.openReminder();
+            assertEquals(0, notices.get());
+            assertEquals(1, window.focusRequests);
+        }
+    }
+
     @Test void trayExitReopensTheHiddenRoomForAnEmbeddedForm() throws Exception {
         var window = new TestWindow();
         try (var tray = window.tray) {
@@ -171,6 +266,35 @@ final class RoomTrayTest {
             assertEquals(1, window.minimizes);
             assertEquals(0, window.hides);
             assertEquals(0, window.focusRequests);
+        }
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "laevateinn.test.tray", matches = "true")
+    void nativeTrayActivationAndMenuOpenReturnToThePendingDecisionOnlyOnce() throws Exception {
+        var window = new TestWindow();
+        var reviews = new AtomicInteger();
+        try (var tray = window.tray) {
+            var icon = window.park(SystemTray.getSystemTray());
+            tray.collision(reviews::incrementAndGet);
+            window.drain();
+            assertFalse(window.isShowing());
+            var events = Toolkit.getDefaultToolkit().getSystemEventQueue();
+            for (int i = 0; i < 2; i++) events.postEvent(new ActionEvent(icon, ActionEvent.ACTION_PERFORMED, ""));
+            window.drain();
+            assertTrue(window.isShowing());
+            assertEquals(1, reviews.get());
+            assertEquals(1, window.focusRequests);
+            tray.park();
+            window.frame();
+            tray.collision(reviews::incrementAndGet, (title, body) -> { throw new SecurityException(); });
+            open(icon);
+            window.drain();
+            assertTrue(window.isShowing());
+            assertEquals(2, reviews.get());
+            assertEquals(2, window.focusRequests);
+        } finally {
+            EventQueue.invokeAndWait(() -> { });
         }
     }
 
