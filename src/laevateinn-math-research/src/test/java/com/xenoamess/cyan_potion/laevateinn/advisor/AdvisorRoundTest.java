@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,8 +35,13 @@ class AdvisorRoundTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final String MODELS = """
             {"models":[{"slug":"gpt-6-astra","display_name":"Default","visibility":"list","supported_reasoning_levels":["xhigh"]},
+                       {"slug":"review","display_name":"Review","visibility":"list","supported_reasoning_levels":["medium"]},
                        {"slug":"selected","display_name":"Test","visibility":"list","supported_reasoning_levels":["high"]}]}
             """;
+    private static final Choice PIN = new Choice("selected", "high");
+    private static final Choice LATEST = new Choice("", "xhigh");
+    private static final Choice ASTRA = new Choice("gpt-6-astra", "xhigh");
+    private static final Choice REVIEW = new Choice("review", "medium");
     private static final String PREVIEW = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"预览\"}\n\n";
     private static final String SEARCH = """
             {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
@@ -54,6 +61,7 @@ class AdvisorRoundTest {
     private final List<String> previews = new ArrayList<>();
     @TempDir Path home;
     private HttpServer server;
+    private volatile String catalog = MODELS;
     private Advisor advisor;
     private UUID owner;
 
@@ -63,7 +71,7 @@ class AdvisorRoundTest {
             try (exchange) {
                 Reply reply;
                 if ("GET".equals(exchange.getRequestMethod()) && "/v1/models".equals(exchange.getRequestURI().getPath())) {
-                    reply = new Reply(200, MODELS);
+                    reply = new Reply(200, catalog);
                 } else {
                     requests.add(new Request(exchange.getRequestHeaders().getFirst("Authorization"),
                             JSON.readTree(exchange.getRequestBody())));
@@ -132,7 +140,13 @@ class AdvisorRoundTest {
         assertTrue(requests.isEmpty());
     }
 
-    @Test void overlappingRoundsKeepTokensWithTheirOwnFinalAnswer() throws Exception {
+    private void assertNextChoice(Choice expected) {
+        var sent = requests.remove().body();
+        assertEquals(expected.slug(), sent.path("model").textValue());
+        assertEquals(expected.effort(), sent.at("/reasoning/effort").textValue());
+    }
+
+    @Test void overlappingRoundsKeepTheirModelsAndTokensWithTheirOwnFinalAnswer() throws Exception {
         replies.add(completed(SEARCH + "," + MESSAGE.replace("result", "first"),
                 "{\"input_tokens\":3000000000,\"output_tokens\":7}"));
         replies.add(completed(MESSAGE.replace("result", "second"), "{\"input_tokens\":0,\"output_tokens\":23}"));
@@ -146,11 +160,13 @@ class AdvisorRoundTest {
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                 }
-            }));
+            }, LATEST));
             try {
                 assertTrue(started.await(5, TimeUnit.SECONDS));
+                assertEquals(PIN, advisor.resolveChoice(null));
+                assertEquals(ASTRA, advisor.resolveChoice(LATEST));
                 var blind = new Message("独立复核", "Frozen tree example");
-                var second = advisor.executeMeteredRound(owner, blind, false, previews::add);
+                var second = advisor.executeMeteredRound(owner, blind, false, previews::add, REVIEW);
                 assertEquals("{\"second\":1}", second.text());
                 assertEquals(0, second.inputTokens());
                 assertEquals(23, second.outputTokens());
@@ -164,6 +180,93 @@ class AdvisorRoundTest {
             assertEquals(7, result.outputTokens());
         }
         assertEquals(2, requests.size());
+        assertNextChoice(ASTRA);
+        assertNextChoice(REVIEW);
+        assertEquals(PIN, advisor.resolveChoice(null));
+    }
+
+    @Test void drawUsesTheBatchChoiceOnlyAndKeepsTheSearchRequirement() throws Exception {
+        Path rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"0":["draw.md"]}}
+                """);
+        Files.writeString(rules.resolve("common.md"), "COMMON");
+        Files.writeString(rules.resolve("draw.md"), "DRAW_ONLY");
+        replies.add(completed(SEARCH + "," + MESSAGE));
+        replies.add(completed(MESSAGE));
+        assertEquals("{\"result\":1}", advisor.draw(owner, "合成抽题", previews::add, LATEST));
+        var body = requests.element().body();
+        assertTrue(body.path("instructions").textValue().contains("DRAW_ONLY"));
+        assertEquals("web_search", body.at("/tools/0/type").textValue());
+        assertEquals("required", body.path("tool_choice").textValue());
+        assertNextChoice(ASTRA);
+        assertThrows(Advisor.Notice.class, () -> advisor.draw(owner, "合成抽题", previews::add));
+        assertNextChoice(PIN);
+    }
+
+    @Test void rejectedOverrideBlocksOnlyThatChoiceAcrossBackendsUntilCatalogRefresh() throws Exception {
+        replies.add(new Reply(400, "{\"error\":{\"code\":\"model_not_found\"}}"));
+        var rejected = assertThrows(RoundFailure.class,
+                () -> advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add, LATEST));
+        assertEquals(Delivery.REJECTED, rejected.delivery());
+        assertNextChoice(ASTRA);
+        assertThrows(Advisor.Notice.class, () -> advisor.resolveChoice(ASTRA));
+        assertThrows(Advisor.Notice.class, () -> advisor.resolveChoice(LATEST));
+        assertThrows(Advisor.Notice.class, () -> advisor.codex(owner, home, home, UUID.randomUUID(), LATEST));
+        assertEquals(PIN, advisor.resolveChoice(null));
+        try (var agent = advisor.codex(owner, home.resolve("unused"), home, UUID.randomUUID(), REVIEW)) {
+            assertFalse(agent.running());
+            assertEquals(PIN, advisor.resolveChoice(null));
+        }
+        advisor.refreshModels();
+        assertEquals(ASTRA, advisor.resolveChoice(LATEST));
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test void staleOrInvalidChoicesCannotFallBackAfterRefreshOrAccountSwitch() throws Exception {
+        Choice approved = advisor.resolveChoice(LATEST);
+        catalog = MODELS.replace("gpt-6-astra", "gpt-7-astra");
+        advisor.refreshModels();
+        var replacement = new Choice("gpt-7-astra", "xhigh");
+        assertEquals(replacement, advisor.resolveChoice(LATEST));
+        for (var invalid : List.of(approved, new Choice("selected", "xhigh"), new Choice("", "high"),
+                new Choice("review", null), new Choice(null, "high"))) {
+            assertThrows(Advisor.Notice.class, () -> advisor.resolveChoice(invalid));
+            var failure = assertThrows(RoundFailure.class,
+                    () -> advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add, invalid));
+            assertEquals(Delivery.REJECTED, failure.delivery());
+        }
+        assertEquals(PIN, advisor.resolveChoice(null));
+        UUID other = advisor.addAccount("乙");
+        advisor.login(other);
+        advisor.selectAccount(other);
+        assertEquals(replacement, advisor.resolveChoice(null));
+        var wrongOwner = assertThrows(RoundFailure.class,
+                () -> advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add, replacement));
+        assertEquals(Delivery.REJECTED, wrongOwner.delivery());
+        assertThrows(Advisor.Notice.class, () -> advisor.draw(owner, "旧抽题", previews::add, replacement));
+        assertThrows(Advisor.Notice.class, () -> advisor.codex(owner, home, home, UUID.randomUUID(), replacement));
+        assertTrue(requests.isEmpty());
+        assertTrue(previews.isEmpty());
+    }
+
+    @Test void anOverrideCannotBypassOrTransferAPlanStop() throws Exception {
+        replies.add(new Reply(429, LIMIT));
+        var stopped = assertThrows(RoundFailure.class,
+                () -> advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add, REVIEW));
+        assertTrue(stopped.usageLimited());
+        assertNextChoice(REVIEW);
+        assertThrows(Advisor.Notice.class, () -> advisor.resolveChoice(null));
+        assertThrows(Advisor.Notice.class, () -> advisor.resolveChoice(ASTRA));
+        var blocked = assertThrows(RoundFailure.class,
+                () -> advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add, ASTRA));
+        assertTrue(blocked.usageLimited());
+        assertEquals(Delivery.REJECTED, blocked.delivery());
+        UUID other = advisor.addAccount("乙");
+        advisor.login(other);
+        advisor.selectAccount(other);
+        assertEquals(REVIEW, advisor.resolveChoice(REVIEW));
+        assertTrue(requests.isEmpty());
     }
 
     @Test void missingUsageIsIndependentOfPriorSuccessFailureAndTheOtherCount() throws Exception {

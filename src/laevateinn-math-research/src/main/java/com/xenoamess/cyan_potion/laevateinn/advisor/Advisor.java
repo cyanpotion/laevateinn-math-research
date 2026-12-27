@@ -37,7 +37,8 @@ public final class Advisor implements AutoCloseable {
             不声称读过未提供的论文、执行过操作或替玩家做了决定。区分猜想、算例与证明，不确定就直说。
             """;
 
-    private record Choice(String slug, String effort) { }
+    /** An empty slug with xhigh follows the latest Astra in the current catalog. */
+    public record Choice(String slug, String effort) { }
     private static final Choice LATEST = new Choice("", "xhigh");
 
     private record Catalog(List<Model> entries, String latest) {
@@ -353,8 +354,14 @@ public final class Advisor implements AutoCloseable {
         else pins.put(selectedId, next);
     }
 
-    private Choice resolveChoice() throws Notice {
-        Choice selected = pins.getOrDefault(selectedId, LATEST);
+    /** Resolve a single task's model locally. Null inherits this account's preference. */
+    public synchronized Choice resolveChoice(Choice override) throws Notice {
+        return resolveChoice(selectedId, override);
+    }
+
+    private Choice resolveChoice(UUID owner, Choice override) throws Notice {
+        requirePlan(owner);
+        Choice selected = override == null ? pins.getOrDefault(owner, LATEST) : override;
         Catalog visible = visibleCatalog();
         String slug = selected.slug();
         if (visible.entries().isEmpty()) {
@@ -385,10 +392,15 @@ public final class Advisor implements AutoCloseable {
     }
 
     /** Binds the approved task to its registration, including a dedicated Codex home. */
-    public synchronized ResearchAgent codex(UUID owner, Path executable, Path stateRoot, UUID requestId)
+    public ResearchAgent codex(UUID owner, Path executable, Path stateRoot, UUID requestId)
             throws IOException {
-        requirePlan(owner);
-        Choice selected = resolveChoice();
+        return codex(owner, executable, stateRoot, requestId, null);
+    }
+
+    /** Capture the approved model for this Codex task without changing account preferences. */
+    public synchronized ResearchAgent codex(UUID owner, Path executable, Path stateRoot, UUID requestId,
+                                             Choice override) throws IOException {
+        Choice selected = resolveChoice(owner, override);
         ResearchAgent agent;
         if (accounts != null) {
             agent = new ResearchAgent(accounts, owner, executable, stateRoot.resolve(owner.toString()), requestId,
@@ -414,7 +426,7 @@ public final class Advisor implements AutoCloseable {
 
     /** Sends only if the originally approved registration is still selected. */
     public String chat(UUID owner, String playerText, Consumer<String> delta) throws IOException, InterruptedException {
-        return turn(owner, -1, playerText, delta);
+        return turn(owner, -1, playerText, delta, null);
     }
 
     /** Returns only the topic-pool response body after a completed search, for local validation. */
@@ -424,7 +436,13 @@ public final class Advisor implements AutoCloseable {
 
     /** Draws only under the account that the player selected for this batch. */
     public String draw(UUID owner, String topicPoolRequest, Consumer<String> delta) throws IOException, InterruptedException {
-        return turn(owner, 0, topicPoolRequest, delta);
+        return draw(owner, topicPoolRequest, delta, null);
+    }
+
+    /** Use this batch's model for the search and draw only. */
+    public String draw(UUID owner, String topicPoolRequest, Consumer<String> delta, Choice override)
+            throws IOException, InterruptedException {
+        return turn(owner, 0, topicPoolRequest, delta, override);
     }
 
     /** One coordinator proposal for steps 1–7, with a local provenance header. Only step 1 searches. */
@@ -439,7 +457,7 @@ public final class Advisor implements AutoCloseable {
         if (step < 1 || step > 7) {
             throw new IllegalArgumentException("论文研究步骤应为 1 至 7。");
         }
-        return turn(owner, step, questionAndApprovedDraft, delta);
+        return turn(owner, step, questionAndApprovedDraft, delta, null);
     }
 
     /** Release an unaccepted slot, retain an unresolved reservation, or count the accepted turn once. */
@@ -503,6 +521,12 @@ public final class Advisor implements AutoCloseable {
     /** Same authorization and delivery rules as executeRound, with usage from that single response. */
     public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
                                             Consumer<String> delta) throws IOException, InterruptedException {
+        return executeMeteredRound(owner, message, requireSearch, delta, null);
+    }
+
+    /** Validate the task's own model and effort at dispatch, even after an earlier preview. */
+    public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
+                                            Consumer<String> delta, Choice override) throws IOException, InterruptedException {
         if (owner == null || message == null || !readable(message.instructions()) || !readable(message.input())
                 || delta == null) {
             throw new RoundFailure(Delivery.REJECTED, false, "本轮缺少注册账号、角色指令、资料或回复接收器。");
@@ -511,7 +535,7 @@ public final class Advisor implements AutoCloseable {
         String fallback = "未取得完整的主任务回复，请先核对本轮受理状态。";
         try {
             return run(owner, true, fallback, () -> send(owner, message.instructions(), message.input(),
-                    requireSearch, delta, round));
+                    requireSearch, delta, round, override));
         } catch (InterruptedException cancelled) {
             if (round.delivery == Delivery.UNKNOWN) throw cancelled;
             Thread.currentThread().interrupt();
@@ -525,7 +549,8 @@ public final class Advisor implements AutoCloseable {
         }
     }
 
-    private String turn(UUID owner, int step, String input, Consumer<String> delta) throws IOException, InterruptedException {
+    private String turn(UUID owner, int step, String input, Consumer<String> delta, Choice override)
+            throws IOException, InterruptedException {
         if (input == null || input.isBlank() || delta == null) {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
@@ -542,7 +567,7 @@ public final class Advisor implements AutoCloseable {
                     throw new Notice(error.getMessage());
                 }
             }
-            String answer = send(owner, instructions, input, search, delta, null).text();
+            String answer = send(owner, instructions, input, search, delta, null, override).text();
             if (step > 0 && unfinishedDraft(answer)) {
                 throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
             }
@@ -551,13 +576,13 @@ public final class Advisor implements AutoCloseable {
     }
 
     private MeteredRound send(UUID owner, String instructions, String input, boolean search,
-                              Consumer<String> delta, RoundState round) throws IOException, InterruptedException {
+                              Consumer<String> delta, RoundState round, Choice override) throws IOException, InterruptedException {
         Choice selected;
         Catalog snapshot;
         Request request;
         synchronized (this) {
             request = checkActive();
-            selected = resolveChoice();
+            selected = resolveChoice(owner, override);
             snapshot = catalog;
         }
         Consumer<String> preview = text -> {
