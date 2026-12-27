@@ -60,11 +60,32 @@ final class TopicReview {
         }
     }
 
+    private enum DecisionMode { EXPLICIT, LOCAL, INVALID }
+
     record Row(String key, String title, String question, String field, String source, String evidence,
                String reason, String condition, String overlap, String previousId, String previousBatchId, String change,
-               String decision, String freeze, String scores, List<String> points, String candidateLine, String reviewLine) {
+               String decision, DecisionMode mode, String freeze, String confidence,
+               String scores, List<String> points, String candidateLine) {
         boolean frozen() {
             return !freeze.isBlank() && !freeze.equals("—");
+        }
+
+        String decisionFor(String band) {
+            if (mode != DecisionMode.LOCAL) return decision;
+            if (!overlap.equals("clear") || !hasSource(this)) return "未入选";
+            return switch (band) {
+                case "A" -> "优先审议";
+                case "B" -> "条件预研";
+                default -> "未入选";
+            };
+        }
+
+        String reviewLine(String disposition) {
+            var fields = new ArrayList<String>();
+            fields.add(key);
+            fields.addAll(points);
+            fields.addAll(List.of(confidence, freeze, disposition, reason, condition, evidence));
+            return line(fields);
         }
 
         // The existing card reader shows the rationale, while the original evidence and attribution stay verbatim.
@@ -74,9 +95,10 @@ final class TopicReview {
             if (frozen()) out.append("冻结理由　").append(freeze).append('\n');
             out.append("初评意见　").append(reason).append('\n').append(key).append("  ·  ");
             if (assessment == null) {
-                out.append("评审处置与档位不符，未纳入审核报告");
+                out.append(mode == DecisionMode.INVALID ? "处置委托无效，未纳入审核报告" : "评审处置与档位不符，未纳入审核报告");
             } else {
-                out.append(assessment.summary()).append("  ·  处置 ").append(decision);
+                out.append(assessment.summary()).append("  ·  处置 ").append(decisionFor(assessment.grade()));
+                if (mode == DecisionMode.LOCAL) out.append("（本机按原分判定）");
             }
             out.append('\n').append(scores);
             if (!source.equals(retainedSource)) out.append("\n本次核对来源　").append(source);
@@ -131,7 +153,15 @@ final class TopicReview {
         String condition = text(item, "condition");
         String overlap = choice(item, "overlap", Set.of("clear", "duplicate", "uncertain"));
         String confidence = choice(item, "confidence", Set.of("高", "中", "低"));
-        String decision = choice(item, "decision", Set.of("优先审议", "条件预研", "未入选"));
+        DecisionMode mode = DecisionMode.EXPLICIT;
+        if (item.has("localDecision")) {
+            var local = item.get("localDecision");
+            mode = local.isBoolean() && local.booleanValue() && !item.has("decision")
+                    ? DecisionMode.LOCAL : DecisionMode.INVALID;
+        }
+        // The preflight table starts delegated rows without a recommendation. research.json retains the request.
+        String decision = mode == DecisionMode.EXPLICIT
+                ? choice(item, "decision", Set.of("优先审议", "条件预研", "未入选")) : "未入选";
         String freeze = optional(item, "freeze");
         // Preserve the reported conflict through scoring even if the response omits a separate veto.
         if (overlap.equals("duplicate") && (freeze.isBlank() || freeze.equals("—"))
@@ -142,33 +172,31 @@ final class TopicReview {
         if (!points.isArray() || points.size() != DIMENSIONS.size()) {
             throw new IllegalArgumentException("缺少八维原分");
         }
-        List<String> review = new ArrayList<>();
-        review.add(key);
+        List<String> levels = new ArrayList<>();
         for (JsonNode point : points) {
             if (point.isNull()) {
-                review.add("");
+                levels.add("");
             } else if (point.isIntegralNumber() && point.canConvertToInt()
                     && point.intValue() >= 0 && point.intValue() <= 5) {
-                review.add(point.asText());
+                levels.add(point.asText());
             } else {
                 throw new IllegalArgumentException("原分须为 0–5 的整数或 null");
             }
         }
         boolean frozen = !freeze.isBlank() && !freeze.equals("—");
-        if ((review.get(2).equals("0") || review.get(8).equals("0")) && !frozen) {
+        if ((levels.get(1).equals("0") || levels.get(7).equals("0")) && !frozen) {
             throw new IllegalArgumentException("零分冻结须提供理由");
         }
         var scores = new ArrayList<String>();
         for (int i = 0; i < DIMENSIONS.size(); i++) {
-            String raw = review.get(i + 1);
+            String raw = levels.get(i);
             scores.add(DIMENSIONS.get(i) + " " + (raw.isEmpty() ? "待补" : raw));
         }
         scores.add("把握度 " + confidence);
-        review.addAll(List.of(confidence, freeze, decision, reason, condition, evidence));
         return new Row(key, title, question, field, source, evidence, reason, condition, overlap,
                 optional(item, "previousId"), item.has("previousBatchId") ? optional(item, "previousBatchId") : null,
-                optional(item, "change"), decision, freeze, String.join("，", scores),
-                List.copyOf(review.subList(1, DIMENSIONS.size() + 1)), line(List.of(key, title, source)), line(review));
+                optional(item, "change"), decision, mode, freeze, confidence, String.join("，", scores),
+                List.copyOf(levels), line(List.of(key, title, source)));
     }
 
     // Only complete A-D rows reach admission. Compare original levels and tool totals, never the
@@ -252,15 +280,28 @@ final class TopicReview {
                 + "\"\n";
     }
 
-    private List<Row> checkDecisions(List<Row> rows, List<String> issues) throws IOException {
-        if (rows.stream().allMatch(row -> row.decision().equals("未入选"))) return rows;
+    private record Review(Row row, String decision) {}
+
+    private List<Review> checkDecisions(List<Row> proposals, List<String> issues) throws IOException {
+        // Keep rejected rows in the pool's freeze check, even if a second recommendation contradicts the veto.
+        List<Row> rows = new ArrayList<>();
+        for (Row row : proposals) {
+            if (row.mode() == DecisionMode.INVALID) {
+                issues.add(row.key() + " 委托本机判定须填 localDecision 为 true 且省略 decision");
+            } else {
+                rows.add(row);
+            }
+        }
+        if (rows.stream().allMatch(row -> row.mode() == DecisionMode.EXPLICIT && row.decision().equals("未入选"))) {
+            return rows.stream().map(row -> new Review(row, row.decision())).toList();
+        }
         String header = Files.readString(folder.resolve("reviews.tsv"));
         Files.writeString(folder.resolve("proposals.tsv"), header + String.join("", rows.stream()
-                .map(Row::reviewLine).toList()), StandardOpenOption.CREATE_NEW);
+                .map(row -> row.reviewLine(row.decision())).toList()), StandardOpenOption.CREATE_NEW);
         execute(List.of("-c", CHECK_DECISIONS));
         List<String> bands = Files.readAllLines(folder.resolve("bands.tsv"));
         if (bands.size() != rows.size()) throw new IOException("选题预核行数不符");
-        List<Row> eligible = new ArrayList<>();
+        List<Review> eligible = new ArrayList<>();
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
             String[] result = bands.get(i).split("\\t", -1);
@@ -269,9 +310,10 @@ final class TopicReview {
                 throw new IOException("选题预核编号或档位无效");
             }
             String band = result[1];
-            if (row.decision().equals("未入选") || band.equals("A")
-                    || (row.decision().equals("条件预研") && band.equals("B"))) {
-                eligible.add(row);
+            String decision = row.decisionFor(band);
+            if (decision.equals("未入选") || band.equals("A")
+                    || (decision.equals("条件预研") && band.equals("B"))) {
+                eligible.add(new Review(row, decision));
             } else {
                 issues.add(row.key() + " 的处置 " + row.decision() + " 与 " + band + " 档不符");
             }
@@ -281,12 +323,12 @@ final class TopicReview {
 
     Map<String, Assessment> review(List<Row> proposals, List<String> issues) throws IOException {
         run("--init");
-        List<Row> rows = checkDecisions(proposals, issues);
+        List<Review> rows = checkDecisions(proposals, issues);
         if (rows.isEmpty()) return Map.of();
         Files.writeString(folder.resolve("candidates.tsv"), String.join("", rows.stream()
-                .map(Row::candidateLine).toList()), StandardOpenOption.APPEND);
+                .map(r -> r.row().candidateLine()).toList()), StandardOpenOption.APPEND);
         Files.writeString(folder.resolve("reviews.tsv"), String.join("", rows.stream()
-                .map(Row::reviewLine).toList()), StandardOpenOption.APPEND);
+                .map(r -> r.row().reviewLine(r.decision())).toList()), StandardOpenOption.APPEND);
         run();
         run("--check");
 
@@ -299,8 +341,13 @@ final class TopicReview {
                 throw new IOException("审核报告重复编号");
             }
         }
-        if (grades.size() != rows.size() || rows.stream().anyMatch(r -> !grades.containsKey(r.key()))) {
-            throw new IOException("审核报告编号不符");
+        if (grades.size() != rows.size()) throw new IOException("审核报告编号不符");
+        for (Review review : rows) {
+            var assessment = grades.get(review.row().key());
+            if (assessment == null) throw new IOException("审核报告编号不符");
+            if (!review.decision().equals(review.row().decisionFor(assessment.grade()))) {
+                throw new IOException("本机处置与审核报告不符");
+            }
         }
         return grades;
     }

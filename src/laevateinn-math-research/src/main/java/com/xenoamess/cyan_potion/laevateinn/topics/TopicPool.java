@@ -451,10 +451,12 @@ public final class TopicPool {
                 overlap 仅判定与已有结果的重合。查到已被覆盖填 duplicate，未能排除重合填 uncertain。
                 只有实查前作、别名和更强结果，能具体说明未覆盖的差异时才填 clear。证明难度与可行性另记入证据和评分。
                 points 为问题动机、新增内容、数学后果、适用范围、文献排查、先导证据、
-                证明路线、形式化可行性八项 0–5 整数的数组，缺项用 null。confidence 取高、中、低，freeze 冻结理由或空串，
-                decision 按八项原分自检，优先审议仅限 A，条件预研仅限 A 或 B，未入选适用于所有档。
-                C 档的有限预研也填未入选。冻结、缺项或无法确认推荐条件时填未入选，仍须如实登记候选。
-                不得为凑档抬分。总分、档位和保守复算由本机生成，不在 JSON 中输出。reason 写取舍依据，condition 写复评条件。
+                证明路线、形式化可行性八项 0–5 整数的数组，缺项用 null。confidence 取高、中、低，freeze 填冻结理由或空串。
+                每个候选都填布尔字段 "localDecision":true，省略 decision。两者同时出现会被拒收。
+                本机按八项原分计算总分、档位和保守复算，并填写审核表处置。不要在 JSON 中输出计算结果或为凑档抬分。
+                审核表中优先审议仅限 A，条件预研仅限 A 或 B。本机对来源可定位且 overlap 为 clear 的 A、B 档分别采用这两项。
+                其他情况本机填未入选，C 档的有限预研也填未入选。未入选项照常登记。
+                reason 写取舍依据和预研建议，condition 写复评所需证据。
                 %s
                 """.formatted(count, scope, JSON.writeValueAsString(context));
     }
