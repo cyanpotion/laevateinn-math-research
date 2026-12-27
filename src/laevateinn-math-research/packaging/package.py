@@ -29,10 +29,12 @@ SETTINGS = "settings/LaevateinnSettings.x8l"
 PINS = f"codex-{codex.VERSION}.properties"
 MUSIC = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "study", "draw", "gold", "bells")}
 EXPRESSIONS = {"art/studio-laugh.png", "art/studio-puzzle.png"}
-TOPIC_CARDS = {f"art/topic-cards/{key}.png" for key in
-               ("campus", "orbit", "paper", "print", "ink", "glass", "folded", "plan", "crystal", "chalk")}
-# StudioSkinAtlas reads six horizontal tiles, each 224 by 278 pixels.
+CARD_SKINS = ("campus", "orbit", "paper", "print", "ink", "glass", "folded", "plan", "crystal", "chalk")
+TOPIC_CARDS = {f"art/topic-cards/{key}.png" for key in CARD_SKINS}
+DISCARD_CARDS = {f"art/topic-cards/discard/{key}.png" for key in CARD_SKINS}
+# Each skin keeps its six horizontal tiles and adds a separate F card.
 CARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 6 * 224, 278)
+DISCARD_HEADER = struct.pack(">I4sII", 13, b"IHDR", 224, 278)
 PUBLIC = {*rules.PACKAGE, *rules.OPTIONAL_TESTS}
 
 
@@ -100,7 +102,7 @@ def game_jar(source, stage, platform):
     name = "app/laevateinn.jar"
     with ZipFile(copy(source, stage / name)) as jar:
         metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{MODULE}"
-        assets = {*MUSIC, *EXPRESSIONS, *TOPIC_CARDS, "META-INF/MANIFEST.MF", "META-INF/LICENSE",
+        assets = {*MUSIC, *EXPRESSIONS, *TOPIC_CARDS, *DISCARD_CARDS, "META-INF/MANIFEST.MF", "META-INF/LICENSE",
                   metadata + "/pom.properties", metadata + "/pom.xml", "art/studio.png", "story/prologue.json",
                   "log4j.properties", PINS}
         files = [item.filename for item in jar.infolist() if not item.is_dir()]
@@ -108,6 +110,8 @@ def game_jar(source, stage, platform):
             raise ValueError("Rebuild the desktop game jar with all six WAV files before packaging.")
         if missing := TOPIC_CARDS.difference(files):
             raise ValueError("Missing topic-card sheets in game jar: " + ", ".join(sorted(missing)))
+        if missing := DISCARD_CARDS.difference(files):
+            raise ValueError("Missing discard cards in game jar: " + ", ".join(sorted(missing)))
         if not assets.issubset(files) or MAIN.replace(".", "/") + ".class" not in files:
             raise ValueError("Expected the built desktop game jar with its art, story, license and Codex pins.")
         if len(set(files)) != len(files) or any(
@@ -119,15 +123,20 @@ def game_jar(source, stage, platform):
                 if (audio.getnchannels() != 2 or audio.getsampwidth() != 2 or not audio.getnframes()
                         or not 8000 <= audio.getframerate() <= 192000 or audio.getcomptype() != "NONE"):
                     raise ValueError(f"Expected stereo 16-bit PCM: {track}")
-        for image in {"art/studio.png", *EXPRESSIONS, *TOPIC_CARDS}:
+        for image in {"art/studio.png", *EXPRESSIONS, *TOPIC_CARDS, *DISCARD_CARDS}:
             with jar.open(image) as stream:
                 if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                     raise ValueError(f"Missing PNG data in {image}.")
-                if image in TOPIC_CARDS:
+                if image in TOPIC_CARDS or image in DISCARD_CARDS:
                     header = stream.read(25)  # Length, IHDR, 13 bytes of image metadata, CRC.
-                    if (len(header) != 25 or not header.startswith(CARD_HEADER)
+                    expected = DISCARD_HEADER if image in DISCARD_CARDS else CARD_HEADER
+                    if (len(header) != 25 or not header.startswith(expected)
                             or crc32(header[4:-4]) != int.from_bytes(header[-4:], "big")):
-                        raise ValueError(f"Expected a 1344x278 topic-card sheet in {image}.")
+                        shape = "224x278 discard card" if image in DISCARD_CARDS else "1344x278 topic-card sheet"
+                        raise ValueError(f"Expected a {shape} in {image}.")
+                    # PNG color type 6 carries an explicit alpha channel. Check the IHDR only.
+                    if image in DISCARD_CARDS and (header[16] not in (8, 16) or header[17:21] != bytes((6, 0, 0, 0))):
+                        raise ValueError(f"Expected a non-interlaced RGBA PNG in {image}.")
         if bad := jar.testzip():
             raise ValueError(f"Invalid file in game jar: {bad}")
         version = re.search(r"(?m)^version=([\w.+-]+)\r?$", jar.read(metadata + "/pom.properties").decode())

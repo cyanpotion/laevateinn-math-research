@@ -54,5 +54,6 @@ node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows
 - `runtime/codex/0.180.0/` 随包提供原版程序、辅助程序和资源。Windows 验收在启动游戏前核对清单、[固定的主程序摘要](../src/main/resources/codex-0.180.0.properties)和 `codex.exe --version` 输出。
 - `app/classpath.args` 使用有序相对路径，`lib/` 存放对应依赖。引擎启动需要 `settings/` 中的窗口设置、`resources/` 中的文字、图标与着色器和引擎字体。
 - 游戏 jar 必须包含三张研究室插画、序章和五段配乐与一段暮钟音效，六个音频文件均为双声道 16 位 PCM。自动化不验证扬声器播放效果。
+- 十套题卡皮肤各保留一张横排六格的 1344×278 图集，并配一张同名的 F 废牌 `art/topic-cards/discard/<key>.png`。废牌为 224×278 的非隔行 RGBA 图。打包时逐张核对文件名、PNG 签名、IHDR 和头部校验码。
 - 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `NOTICE` 及 `legal/` 核对来源和随附声明。没有内嵌声明的部分依赖使用本地 POM 中的许可名称及可用链接。正式分发前仍须复核第三方许可和源代码交付。
 - 只分发尚未游玩、核对过摘要的发行目录。个人档案、旧安装、桌面设置、日志、论文及研究经验均不作为打包输入。维护公开规范时，先审查具体文件再增补白名单。

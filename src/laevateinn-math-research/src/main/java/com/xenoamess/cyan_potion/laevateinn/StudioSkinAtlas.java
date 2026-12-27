@@ -11,11 +11,12 @@ import java.io.UncheckedIOException;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.imageio.ImageIO;
 
-/** Immutable tiles in A, B, C, D, X, back order. Player content is always drawn separately. */
+/** A, B, C, D, X and the back share a sheet. Each skin has a separate discard face. */
 final class StudioSkinAtlas {
     static final int WIDTH = 224;
     static final int HEIGHT = 278;
     private static final ConcurrentHashMap<StudioCardSkin, BufferedImage> SHEETS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<StudioCardSkin, BufferedImage> DISCARDS = new ConcurrentHashMap<>();
 
     private static final int PAD = 10;
     private static final ConcurrentHashMap<StudioCardSkin, BufferedImage> SHADOWS = new ConcurrentHashMap<>();
@@ -23,6 +24,11 @@ final class StudioSkinAtlas {
     private StudioSkinAtlas() { }
 
     static void draw(Graphics2D g, StudioCardSkin skin, String badge, int x, int y) {
+        if ("F".equals(badge)) {
+            var discard = DISCARDS.computeIfAbsent(skin, style -> read("discard/" + style.key(), 1));
+            g.drawImage(discard, x, y, null);
+            return;
+        }
         int index = switch (badge) {
             case "A" -> 0;
             case "B" -> 1;
@@ -31,17 +37,18 @@ final class StudioSkinAtlas {
             case "X" -> 4;
             default -> 5;
         };
-        var sheet = SHEETS.computeIfAbsent(skin, StudioSkinAtlas::read);
+        var sheet = SHEETS.computeIfAbsent(skin, style -> read(style.key(), 6));
         int sx = index * WIDTH;
         g.drawImage(sheet, x, y, x + WIDTH, y + HEIGHT, sx, 0, sx + WIDTH, HEIGHT, null);
     }
 
-    private static BufferedImage read(StudioCardSkin skin) {
-        String name = "/art/topic-cards/" + skin.key() + ".png";
+    private static BufferedImage read(String key, int columns) {
+        String name = "/art/topic-cards/" + key + ".png";
         try (var stream = StudioSkinAtlas.class.getResourceAsStream(name)) {
             var image = stream == null ? null : ImageIO.read(stream);
-            if (image == null || image.getWidth() != 6 * WIDTH || image.getHeight() != HEIGHT) {
-                throw new IOException("缺少卡牌图集或图集尺寸无效 " + name);
+            if (image == null || image.getWidth() != columns * WIDTH || image.getHeight() != HEIGHT
+                    || columns == 1 && !image.getColorModel().hasAlpha()) {
+                throw new IOException("缺少卡牌图片或图片格式无效 " + name);
             }
             return image;
         } catch (IOException failure) {

@@ -61,7 +61,10 @@ final class StudioCardArt {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
             String badge = card.badge();
-            int grade = badge != null && badge.length() == 1 ? "ABCDX".indexOf(badge) : -1;
+            // The discard face has its own printed F and shares the D tile's text contrast.
+            boolean discard = "F".equals(badge);
+            String palette = discard ? "D" : badge;
+            int grade = palette != null && palette.length() == 1 ? "ABCDX".indexOf(palette) : -1;
             StudioSkinAtlas.draw(g, skin, grade < 0 ? "" : badge, 0, 0);
             if (grade < 0) {
                 frozen(g, card.title());
@@ -70,10 +73,11 @@ final class StudioCardArt {
             var scheme = layout(skin, grade);
             var title = card.title().strip();
             var text = copy(card);
-            if (skin == StudioCardSkin.INK && !title.isEmpty() && title.codePoints().allMatch(Character::isIdeographic)) {
+            if (!discard && skin == StudioCardSkin.INK && !title.isEmpty()
+                    && title.codePoints().allMatch(Character::isIdeographic)) {
                 vertical(g, scheme, title, text);
             } else {
-                horizontal(g, skin, scheme, title, text);
+                horizontal(g, skin, scheme, title, text, discard);
             }
             footer(g, skin, scheme, text.note());
         } finally {
@@ -84,6 +88,7 @@ final class StudioCardArt {
     record Copy(String question, String reason, String note) { }
 
     static Copy copy(Card card) {
+        if ("F".equals(card.badge())) return new Copy("", "", "F 废牌");
         String grade = card.grade();
         if ("D".equals(grade)) {
             String reason = StudioCard.reviewReason(card).strip().lines().findFirst().orElse("");
@@ -103,7 +108,8 @@ final class StudioCardArt {
         return new Copy(card.question(), "", card.field());
     }
 
-    private static void horizontal(Graphics2D g, StudioCardSkin skin, Layout scheme, String title, Copy text) {
+    private static void horizontal(Graphics2D g, StudioCardSkin skin, Layout scheme, String title, Copy text,
+                                   boolean discard) {
         boolean left = skin == StudioCardSkin.PRINT || skin == StudioCardSkin.PLAN;
         int margin = switch (skin) {
             case PRINT -> 16;
@@ -111,7 +117,7 @@ final class StudioCardArt {
             default -> 14;
         };
         int width = 224 - 2 * margin;
-        if (skin == StudioCardSkin.INK) {
+        if (skin == StudioCardSkin.INK && !discard) {
             // Mixed writing, especially equations, needs a horizontal line over the pale lower wash.
             g.setPaint(new GradientPaint(0, 116, new Color(249, 243, 222, 0), 0, 149, new Color(249, 243, 222, 226)));
             g.fillRect(0, 116, 224, 110);
@@ -129,12 +135,13 @@ final class StudioCardArt {
             rows = balance(title, g.getFontMetrics(font), width, rows);
         }
         int step = Math.round(size * 1.26f);
-        int y = scheme.top();
+        int y = discard ? (scheme.top() + scheme.bottom() - rows.lines().size() * step) / 2 : scheme.top();
         g.setColor(new Color(scheme.color()));
         for (String row : rows.lines()) {
             line(g, font, row, margin, y + step / 2, width, step - 1, left);
             y += step;
         }
+        if (discard) return;
         int body = longer ? 13 : 14;
         int start = y + (longer ? 4 : 9);
         detail(g, scheme, text, margin, width, left, start, y, body, skin != StudioCardSkin.PRINT);

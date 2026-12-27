@@ -1,8 +1,10 @@
 """Offline Windows staging checks. Use synthetic files and the repository's public assets only."""
+from binascii import crc32
 import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -154,7 +156,7 @@ class PackageTest(unittest.TestCase):
                  metadata + "/pom.xml": b"", "story/prologue.json": b"{}", "log4j.properties": b"",
                  package.PINS: "windows-x64=" + package.codex.PACKAGES["windows-x64"].executable_sha256}
         files.update({track: audio.getvalue() for track in package.MUSIC})
-        for image in {"art/studio.png", *package.EXPRESSIONS, *package.TOPIC_CARDS}:
+        for image in {"art/studio.png", *package.EXPRESSIONS, *package.TOPIC_CARDS, *package.DISCARD_CARDS}:
             files[image] = (resources / image).read_bytes()
         files.update(override or {})
         with ZipFile(source, "w") as jar:
@@ -167,6 +169,9 @@ class PackageTest(unittest.TestCase):
         cards = package.GAME / "src/main/resources/art/topic-cards"
         self.assertEqual(10, len(package.TOPIC_CARDS))
         self.assertEqual({f"art/topic-cards/{p.name}" for p in cards.glob("*.png")}, package.TOPIC_CARDS)
+        self.assertEqual({f"art/topic-cards/discard/{p.name}" for p in cards.glob("*.png")}, package.DISCARD_CARDS)
+        self.assertEqual({f"art/topic-cards/discard/{p.name}" for p in (cards / "discard").glob("*.png")},
+                         package.DISCARD_CARDS)
         self.assertEqual(("app/laevateinn.jar", "1"), package.game_jar(self.game_jar(), self.root / "out", "windows"))
 
     def test_missing_card_sheet_fails_with_the_exact_filename(self):
@@ -174,13 +179,20 @@ class PackageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"Missing topic-card sheets.*art/topic-cards/chalk\.png"):
             package.game_jar(jar, self.root / "stage", "windows")
 
+    def test_original_sheet_cannot_replace_a_missing_discard_card(self):
+        jar = self.game_jar(omit="art/topic-cards/discard/chalk.png")
+        with self.assertRaisesRegex(ValueError, r"Missing discard cards.*art/topic-cards/discard/chalk\.png"):
+            package.game_jar(jar, self.root / "stage", "windows")
+
     def test_card_folder_does_not_allow_extra_sheets_or_other_files(self):
         sheet = (package.GAME / "src/main/resources/art/topic-cards/campus.png").read_bytes()
-        for extra in ("preview.png", "notes.txt", "CAMPUS.png"):
+        for extra in ("preview.png", "notes.txt", "CAMPUS.png", "discard/other.png",
+                      "discard/notes.txt", "discard/CAMPUS.png"):
             with self.subTest(extra=extra):
                 jar = self.game_jar(override={"art/topic-cards/" + extra: sheet})
-                with self.assertRaisesRegex(ValueError, "Unexpected game jar contents"):
-                    package.game_jar(jar, self.root / extra, "windows")
+                with tempfile.TemporaryDirectory(dir=self.root) as stage:
+                    with self.assertRaisesRegex(ValueError, "Unexpected game jar contents"):
+                        package.game_jar(jar, Path(stage), "windows")
 
     def test_card_sheets_need_png_data_and_six_horizontal_tiles(self):
         studio = (package.GAME / "src/main/resources/art/studio.png").read_bytes()
@@ -191,6 +203,27 @@ class PackageTest(unittest.TestCase):
                 jar = self.game_jar(override={"art/topic-cards/orbit.png": data})
                 with self.assertRaisesRegex(ValueError, reason):
                     package.game_jar(jar, self.root / label, "windows")
+
+    def test_discard_cards_require_one_rgba_tile_with_a_valid_png_header(self):
+        name = "art/topic-cards/discard/orbit.png"
+        card = (package.GAME / "src/main/resources" / name).read_bytes()
+
+        def changed(width=224, height=278, depth=8, color=6, interlace=0):
+            ihdr = struct.pack(">4sIIBBBBB", b"IHDR", width, height, depth, color, 0, 0, interlace)
+            return card[:12] + ihdr + struct.pack(">I", crc32(ihdr)) + card[33:]
+
+        bad_crc = card[:32] + bytes([card[32] ^ 1]) + card[33:]
+        for label, data, reason in (("signature", b"not PNG", "Missing PNG data"),
+                                    ("short", card[:32], "224x278"), ("crc", bad_crc, "224x278"),
+                                    ("sheet", changed(width=1344), "224x278"),
+                                    ("height", changed(height=277), "224x278"),
+                                    ("rgb", changed(color=2), "RGBA"), ("invalid-depth", changed(depth=1), "RGBA"),
+                                    ("interlaced", changed(interlace=1), "RGBA")):
+            with self.subTest(label=label), tempfile.TemporaryDirectory(dir=self.root) as stage:
+                jar = self.game_jar(override={name: data})
+                with self.assertRaisesRegex(ValueError, reason) as error:
+                    package.game_jar(jar, Path(stage), "windows")
+                self.assertIn(name, str(error.exception))
 
     def test_native_label_requires_an_actual_windows_x64_library(self):
         path = self.root / "lwjgl" / "1" / "lwjgl-1-natives-windows.jar"
