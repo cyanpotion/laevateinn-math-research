@@ -2509,7 +2509,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     running = null;
                 }
             } else if (mode == StudioExecution.Mode.CODEX) {
-                boolean search = step == 1;
+                boolean search = ResearchPrompt.requiresAdviceSearch(step);
                 var prompt = ResearchPrompt.prepare(sourceNotebook.rules(), step, search);
                 try (var agent = advisor.codex(owner, codex.verified(), profile.resolve("advice").resolve(paperId),
                         UUID.randomUUID(), null, search)) {

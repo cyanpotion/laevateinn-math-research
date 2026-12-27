@@ -57,7 +57,7 @@ final class StudioAdviceModeTest {
     @BeforeEach void rules() throws IOException {
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
-                {"format":1,"name":"math_research_public","common":[],"steps":{"1":["trees.md"],
+                {"format":1,"name":"math_research_public","common":[],"steps":{"1":["trees.md"],"2":["trees.md"],
                  "6":["REFERENCE_AUDIT_PROMPT.md","REFERENCE_AUDIT.md","REFERENCE_AUDIT_TEMPLATE.md"]},
                  "sections":{"6":{"use":"Coordinator","independent":"Blind"}}}
                 """);
@@ -170,7 +170,7 @@ final class StudioAdviceModeTest {
     }
 
     private String viaCodex(int step, String evidence) throws Exception {
-        boolean search = step == 1;
+        boolean search = ResearchPrompt.requiresAdviceSearch(step);
         var accounts = SyntheticAccounts.open(home.resolve("profile"));
         var id = accounts.add("合成账号");
         accounts.login(id);
@@ -187,18 +187,19 @@ final class StudioAdviceModeTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(ints = {1, 6})
-    void codexAdviceOpensAnEphemeralThreadAndSearchesOnlyAtOpening(int step) throws Exception {
-        String answer = viaCodex(step, step == 1 ? OPEN : "");
+    @ParameterizedTest @ValueSource(ints = {1, 2, 6})
+    void codexAdviceUsesAnEphemeralThreadAndSearchesForOpeningAndJournals(int step) throws Exception {
+        boolean search = step == 1 || step == 2;
+        String answer = viaCodex(step, search ? OPEN : "");
         assertTrue(answer.contains(ANSWER));
         var thread = codex.pipe.sent(0).path("params");
         assertTrue(thread.path("ephemeral").asBoolean());
-        assertEquals(step == 1, thread.path("experimentalRawEvents").asBoolean());
+        assertEquals(search, thread.path("experimentalRawEvents").asBoolean());
         String instructions = thread.path("baseInstructions").asText();
         assertTrue(instructions.contains(RULE));
         assertFalse(instructions.contains("Blind only"));
-        assertEquals(step == 1, instructions.contains("web_search"));
-        assertEquals(step == 1, instructions.contains("open_page"));
+        assertEquals(search, instructions.contains("web_search"));
+        assertEquals(search, instructions.contains("open_page"));
         assertEquals(MATERIAL, codex.pipe.sent(1).at("/params/input/0/text").textValue());
         assertFalse(codex.pipe.isAlive());
     }

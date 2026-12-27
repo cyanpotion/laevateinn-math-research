@@ -603,7 +603,7 @@ public final class Advisor implements AutoCloseable {
     /** One explicitly approved, isolated example. Only the final answer is compared, never returned. */
     public boolean checkPlan(Profile expected, Choice choice) throws IOException, InterruptedException {
         return checkPlan(expected, choice, verify -> send(expected.id(), "", List.of(), CHECK_INPUT,
-                false, ignored -> {}, null, choice, verify).text());
+                Lookup.OFF, ignored -> {}, null, choice, verify).text());
     }
 
     /** One fixed example using the desktop's verified Codex executable and a fresh private thread. */
@@ -687,7 +687,7 @@ public final class Advisor implements AutoCloseable {
         }
         var approved = List.copyOf(history);
         return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () ->
-                send(owner, CHAT, approved, playerText, false, delta, null, choice).text());
+                send(owner, CHAT, approved, playerText, Lookup.OFF, delta, null, choice).text());
     }
 
     /** Returns only the topic-pool response body after a completed search, for local validation. */
@@ -719,7 +719,7 @@ public final class Advisor implements AutoCloseable {
         return ResearchPrompt.prepare(rules.requiringDigest(digest), 0, true).instructions();
     }
 
-    /** One coordinator proposal for steps 1–7, with a local provenance header. Only step 1 searches. */
+    /** One coordinator proposal for steps 1–7, with a local provenance header. */
     public String research(int step, String questionAndApprovedDraft, Consumer<String> delta)
             throws IOException, InterruptedException {
         return research(selectedId, step, questionAndApprovedDraft, delta);
@@ -909,7 +909,7 @@ public final class Advisor implements AutoCloseable {
         MeteredRound answer;
         try {
             answer = run(owner, true, fallback, () -> send(owner, message.instructions(), List.of(), message.input(),
-                    requireSearch, delta, round, override));
+                    requireSearch ? Lookup.SOURCED : Lookup.OFF, delta, round, override));
         } catch (InterruptedException cancelled) {
             if (round.delivery == Delivery.UNKNOWN) throw cancelled;
             Thread.currentThread().interrupt();
@@ -938,28 +938,31 @@ public final class Advisor implements AutoCloseable {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
         return run(owner, true, "请求未完成，请检查网络和方案授权后重试。", () -> {
-            boolean search = step == 0 || step == 1;
+            boolean search = ResearchPrompt.requiresAdviceSearch(step);
             ResearchPrompt prompt;
             try {
                 prompt = ResearchPrompt.prepare(source, step, search);
             } catch (IOException error) {
                 throw new Notice(error.getMessage());
             }
-            String answer = send(owner, prompt.instructions(), List.of(), input, search, delta, null, override).text();
-            if (step > 0 && unfinishedDraft(answer)) {
+            Lookup lookup = !search ? Lookup.OFF : step == 2 ? Lookup.SOURCED : Lookup.REQUIRED;
+            var answer = send(owner, prompt.instructions(), List.of(), input, lookup, delta, null, override);
+            if (step > 0 && unfinishedDraft(answer.text())) {
                 throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
             }
-            return prompt.header() + answer;
+            return prompt.proposal(answer.text(), answer.searchSources());
         });
     }
 
-    private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, boolean search,
+    private enum Lookup { OFF, REQUIRED, SOURCED }
+
+    private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, Lookup lookup,
                               Consumer<String> delta, RoundState round, Choice override)
             throws IOException, InterruptedException {
-        return send(owner, instructions, history, input, search, delta, round, override, null);
+        return send(owner, instructions, history, input, lookup, delta, round, override, null);
     }
 
-    private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, boolean search,
+    private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, Lookup lookup,
                               Consumer<String> delta, RoundState round, Choice override, Runnable beforeSending)
             throws IOException, InterruptedException {
         Choice selected;
@@ -985,13 +988,17 @@ public final class Advisor implements AutoCloseable {
         AdvisorService connection = service.apply(owner);
         try {
             MeteredRound answer;
-            if (round == null && (beforeSending == null || !(connection instanceof AdvisorService.Registered))) {
+            if (round == null && lookup != Lookup.SOURCED
+                    && (beforeSending == null || !(connection instanceof AdvisorService.Registered))) {
                 if (beforeSending != null) beforeSending.run();
                 String text = connection.reply(selected.slug(), selected.effort(), instructions, history,
-                        input, search, preview);
+                        input, lookup == Lookup.REQUIRED, preview);
                 answer = new MeteredRound(text, -1, -1);
-            } else if (connection instanceof AdvisorService.Registered registered && owner.equals(registered.owner())) {
-                var result = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
+            } else if (history.isEmpty() && (connection instanceof AdvisorService.Registered registered
+                    ? owner != null && owner.equals(registered.owner())
+                    : round == null && connection instanceof AdvisorService.Direct)) {
+                var result = connection.round(selected.slug(), selected.effort(), instructions, input,
+                        lookup == Lookup.SOURCED, preview,
                         round != null ? round : event -> {
                             if (beforeSending != null && event == ResponsesClient.Progress.SENDING) beforeSending.run();
                         });

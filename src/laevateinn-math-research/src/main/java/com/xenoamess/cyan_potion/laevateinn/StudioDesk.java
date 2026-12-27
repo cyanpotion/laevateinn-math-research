@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import java.awt.Color;
 import java.awt.Font;
@@ -35,7 +36,7 @@ final class StudioDesk {
                     : "论文讨论 · Responses 直连 · 只读，不联网检索，不可插话，保留本机请求登记";
         }
         return "问博士 · " + (codex ? "Codex 临时会话" : "Responses 直连")
-                + (step == 1 ? " · 本轮必须联网检索" : " · 本轮不联网检索") + "，不可插话";
+                + (ResearchPrompt.requiresAdviceSearch(step) ? " · 本轮必须联网检索" : " · 本轮不联网检索") + "，不可插话";
     }
 
     private static void manualButtons(StudioCanvas c, StudioExecution.Mode mode, int discussionX) {

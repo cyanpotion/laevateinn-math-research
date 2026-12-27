@@ -39,6 +39,13 @@ interface AdvisorService extends AutoCloseable {
         return reply(slug, effort, instructions, input, search, delta);
     }
 
+    /** A sourced round cannot be downgraded to a plain text reply. */
+    default ResponsesClient.Result round(String slug, String effort, String instructions, String input,
+                                         boolean search, Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
+            throws IOException, InterruptedException {
+        throw new IOException("当前连接不支持核对检索来源。");
+    }
+
     @Override void close();
 
     record Direct(ChatGptAuth auth, ResponsesClient responses) implements AdvisorService {
@@ -76,6 +83,12 @@ interface AdvisorService extends AutoCloseable {
 
         @Override public void close() {
             responses.close();
+        }
+
+        @Override public ResponsesClient.Result round(String slug, String effort, String instructions, String input,
+                                                       boolean search, Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
+                throws IOException, InterruptedException {
+            return responses.respondRound(auth.accessToken(), slug, effort, instructions, input, search, delta, progress);
         }
     }
 
@@ -133,8 +146,8 @@ interface AdvisorService extends AutoCloseable {
                     search, delta, observer).text();
         }
 
-        ResponsesClient.Result round(String slug, String effort, String instructions, String input, boolean search,
-                                     Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
+        @Override public ResponsesClient.Result round(String slug, String effort, String instructions, String input,
+                                                       boolean search, Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
                 throws IOException, InterruptedException {
             var observer = meter();
             return responses.respondRound(accounts.accessToken(owner), slug, effort, instructions, input,

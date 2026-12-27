@@ -17,6 +17,12 @@ public record ResearchPrompt(String instructions, String header) {
             必须使用 web_search 检索公开文献、同义表述和更强结果。检索词只用必要的公开学术概念，
             不把私人内容、手稿原句或内部资料交给搜索引擎。提供实际来源网址、定位和检索局限，摘要仅作线索。
             """;
+    private static final String JOURNAL_SEARCH = """
+            通读所附选刊资料后，必须使用 web_search 核对候选刊的官方作者指南、收稿状态、费用和 AI 政策。
+            只搜索公开刊名、刊号及政策术语，不把稿件、作者、私人资料或内部规则交给搜索引擎。
+            优先考虑适合本文且明确允许实际 AI 用途的二区、三区、四区期刊。尽量避开一区，若选须说明理由。
+            区分必付和可选费用。逐刊给出实际查阅的网址和依据，查不到的标为待核，不能推定免费或允许。
+            """;
     private static final String DRAW = """
             根据第 0 步量表和本批约束提出可追查的候选题。按证据评分，缺证据保留缺项，切勿凑数。
             将资料和依据填入请求指定的字段。只输出请求约定的一个 JSON 对象，不加代码围栏、前言或后记。
@@ -40,6 +46,17 @@ public record ResearchPrompt(String instructions, String header) {
             "反复审计。逐条按量表提出审阅意见、证据位置与复验方法，仅作自查。",
             "引用核验。只做协调者的初核与修订建议，逐处核对来源、定位及前提，列出待独立盲核项。",
             "梳理经验。依据本篇已有记录提炼去标识的教训、适用范围与可复验的检查方法。");
+
+    /** Topic draws and manual proposals share this policy. Paper discussions never request search. */
+    public static boolean requiresAdviceSearch(int step) {
+        return step == 0 || step == 1 || step == 2;
+    }
+
+    /** Tool-reported pages are review aids, separate from URLs the model wrote in its answer. */
+    public String proposal(String answer, List<String> sources) {
+        if (sources.isEmpty()) return header + answer;
+        return header + answer + "\n\n本轮检索来源 · 内容仍需复核\n" + String.join("\n", sources);
+    }
 
     /** Resolves the current coordinator snapshot. A search requirement needs a verifying transport. */
     public static ResearchPrompt prepare(RuleLoader rules, int step, boolean search) throws IOException {
@@ -70,7 +87,7 @@ public record ResearchPrompt(String instructions, String header) {
     }
 
     static Round prepareRound(RuleLoader rules, int step, boolean search) throws IOException {
-        if (step < 0 || step >= TASKS.size() || step == 0 && !search || step > 1 && search) {
+        if (step < 0 || step >= TASKS.size() || step == 0 && !search || search && !requiresAdviceSearch(step)) {
             throw new IllegalArgumentException("本步骤与检索方式不匹配。");
         }
         RuleLoader.Snapshot snapshot;
@@ -85,7 +102,9 @@ public record ResearchPrompt(String instructions, String header) {
         String source = (snapshot.privateSource() ? "私人规范（已核准摘录）" : "math_research_public")
                 + " · 第 " + step + " 步";
         String local = source + " · SHA-256 " + snapshot.digest();
-        String instructions = READ_ONLY + (search ? SEARCH : "本轮不能联网，未能核对的来源和时效性标为待核。\n")
+        String lookup = !search ? "本轮不能联网，未能核对的来源和时效性标为待核。\n"
+                : step == 2 ? JOURNAL_SEARCH : SEARCH;
+        String instructions = READ_ONLY + lookup
                 + TASKS.get(step) + "\n" + (step == 1 || step == 3 ? DRAFT : "")
                 + "规范来源 " + (snapshot.privateSource() ? source : local) + "\n" + snapshot.text();
         String header = step == 0 ? "" : "待复核提案 · " + local + "\n\n";
