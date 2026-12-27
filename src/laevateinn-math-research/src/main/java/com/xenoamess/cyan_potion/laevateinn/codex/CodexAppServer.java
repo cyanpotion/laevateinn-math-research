@@ -374,7 +374,6 @@ public final class CodexAppServer implements AutoCloseable {
 
     private Completion stopRestricted() {
         close();
-        turnId = null;
         return new Completion("failed", "", FailureKind.RESTRICTED, 0);
     }
 
@@ -389,7 +388,6 @@ public final class CodexAppServer implements AutoCloseable {
         } catch (IOException | RuntimeException aborted) {
             // A queued terminal cannot revive an expired turn or one whose preview consumer failed.
             close();
-            turnId = null;
             throw aborted;
         }
     }
@@ -535,6 +533,14 @@ public final class CodexAppServer implements AutoCloseable {
     @Override
     public void close() {
         interruptRequested = true;
-        rpc.close();
+        try {
+            rpc.close();
+        } finally {
+            // Wake a blocked startTurn before taking its monitor. A racing acknowledgement
+            // must not leave an active turn on a closed session.
+            synchronized (this) {
+                turnId = null;
+            }
+        }
     }
 }

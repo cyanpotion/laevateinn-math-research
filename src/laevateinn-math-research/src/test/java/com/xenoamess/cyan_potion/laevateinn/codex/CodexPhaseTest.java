@@ -1,18 +1,12 @@
 package com.xenoamess.cyan_potion.laevateinn.codex;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import org.junit.jupiter.api.Test;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -44,24 +38,9 @@ class CodexPhaseTest {
 
     private Completion run(String events) throws IOException {
         Path work = Path.of(".").toAbsolutePath().normalize();
-        String thread = new ObjectMapper().writeValueAsString(Map.of("id", 1, "result", Map.of(
-                "thread", Map.of("id", "T"), "model", "chosen", "modelProvider", CodexProcess.PROVIDER,
-                "cwd", work.toString(), "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly"))));
-        String turn = """
-                {"id":2,"result":{"turn":{"id":"A"}}}
-                """;
-        var wire = new ByteArrayInputStream((thread + "\n" + turn + events).getBytes(StandardCharsets.UTF_8));
-        var process = new Process() {
-            @Override public InputStream getInputStream() { return wire; }
-            @Override public OutputStream getOutputStream() { return OutputStream.nullOutputStream(); }
-            @Override public InputStream getErrorStream() { return InputStream.nullInputStream(); }
-            @Override public int waitFor() { return 0; }
-            @Override public int exitValue() { return 0; }
-            @Override public void destroy() { }
-        };
-        try (var server = new CodexAppServer(new CodexStdio(process), work)) {
-            server.startThread("chosen");
-            server.startTurn("Question", "high");
+        var wire = new CodexAppServerTest.FakeProcess();
+        try (var server = wire.openTurn(work)) {
+            wire.send(events);
             return server.awaitCompletion(Duration.ofSeconds(2), preview::append);
         }
     }

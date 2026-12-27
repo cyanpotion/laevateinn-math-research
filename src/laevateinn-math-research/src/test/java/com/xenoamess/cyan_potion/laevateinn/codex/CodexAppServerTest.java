@@ -12,12 +12,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.io.OutputStream;
-import java.io.PipedInputStream;
-import java.io.PipedOutputStream;
+import java.nio.channels.Channels;
+import java.nio.channels.Pipe;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -615,6 +616,94 @@ class CodexAppServerTest {
     }
 
     @Test
+    void interruptCanFinishBeforeAnOutstandingSteer(@TempDir Path root) throws Exception {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            var steer = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                    () -> server.steer("Correction")));
+            Thread.startVirtualThread(steer);
+            wire.steerSent.get(2, TimeUnit.SECONDS);
+            var interrupt = new FutureTask<Void>(() -> {
+                server.interrupt();
+                return null;
+            });
+            Thread.startVirtualThread(interrupt);
+            wire.interruptSent.get(2, TimeUnit.SECONDS);
+            wire.send("""
+                    {"id":5,"result":{}}
+                    """ + FINAL + DONE);
+            interrupt.get(2, TimeUnit.SECONDS);
+            assertFalse(steer.isDone());
+            assertEquals(CodexAppServer.FailureKind.INTERRUPTED,
+                    server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}).failureKind());
+            wire.send("""
+                    {"id":4,"error":{"code":-32600,"message":"private"}}
+                    """);
+            assertEquals(Reason.REJECTED, steer.get(2, TimeUnit.SECONDS).reason());
+        }
+    }
+
+    @Test
+    void closureAndExpiryWakeAllOutstandingRequestsAndTheEventConsumer() throws Exception {
+        checkShutdown(Reason.CLOSED);
+        checkShutdown(Reason.DEADLINE);
+    }
+
+    private static void checkShutdown(Reason reason) throws Exception {
+        var wire = new FakeProcess();
+        try (var rpc = new CodexStdio(wire)) {
+            var steer = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                    () -> rpc.request("turn/steer", Map.of())));
+            var interrupt = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                    () -> rpc.request("turn/interrupt", Map.of())));
+            var terminal = new FutureTask<>(() -> assertThrows(CodexExchangeException.class,
+                    () -> rpc.event(TimeUnit.SECONDS.toNanos(30))));
+            Thread.startVirtualThread(steer);
+            wire.steerSent.get(2, TimeUnit.SECONDS);
+            Thread.startVirtualThread(interrupt);
+            wire.interruptSent.get(2, TimeUnit.SECONDS);
+            Thread.startVirtualThread(terminal);
+            if (reason == Reason.CLOSED) {
+                rpc.close();
+            } else {
+                assertEquals(reason, assertThrows(CodexExchangeException.class, () -> rpc.event(0)).reason());
+            }
+            for (var pending : List.of(steer, interrupt, terminal)) {
+                assertEquals(reason, pending.get(2, TimeUnit.SECONDS).reason());
+            }
+            assertFalse(wire.isAlive());
+            assertEquals(reason, assertThrows(CodexExchangeException.class,
+                    () -> rpc.request("thread/start", Map.of())).reason());
+        }
+    }
+
+    @Test
+    void localCloseRetiresTheActiveTurnEvenWithAQueuedAnswer(@TempDir Path root) throws IOException {
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(FINAL + DONE);
+            server.close();
+            assertThrows(IllegalStateException.class, server::interrupt);
+            assertThrows(IllegalStateException.class, () -> server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}));
+            assertFalse(wire.isAlive());
+        }
+    }
+
+    @Test
+    void anUnsolicitedReplyCannotConfirmAFutureRequest() throws Exception {
+        var wire = new FakeProcess();
+        try (var rpc = new CodexStdio(wire)) {
+            wire.write("""
+                    {"id":1,"result":{}}
+                    """ + DONE);
+            assertEquals(Reason.MISMATCH, assertThrows(CodexExchangeException.class,
+                    () -> rpc.event(TimeUnit.SECONDS.toNanos(2))).reason());
+            assertThrows(CodexExchangeException.class, () -> rpc.request("turn/start", Map.of()));
+            assertFalse(wire.requestSent.isDone());
+        }
+    }
+
+    @Test
     void deniedToolAndDisconnectAfterFinalStillRequireTerminalEvidence(@TempDir Path root) throws IOException {
         var wire = new FakeProcess();
         try (var server = wire.openTurn(root)) {
@@ -679,7 +768,7 @@ class CodexAppServerTest {
         Thread.startVirtualThread(pending);
         wire.requestSent.get(2, TimeUnit.SECONDS);
         if (reply == null) wire.destroy();
-        else wire.send(reply);
+        else wire.write(reply);
         return pending.get(2, TimeUnit.SECONDS);
     }
 
@@ -746,20 +835,33 @@ class CodexAppServerTest {
         assertFalse(frame.toString().contains("private"));
     }
 
-    private static class FakeProcess extends Process {
-        private final PipedInputStream input = new PipedInputStream(16384);
-        private final PipedOutputStream messages = new PipedOutputStream(input);
+    static class FakeProcess extends Process {
+        private final Pipe pipe = Pipe.open();
+        private final InputStream input = Channels.newInputStream(pipe.source());
+        private final OutputStream messages = Channels.newOutputStream(pipe.sink());
+        private final ArrayDeque<String> script = new ArrayDeque<>();
+        private int outstanding;
         private final CompletableFuture<Void> requestSent = new CompletableFuture<>();
         private final CompletableFuture<Void> interruptSent = new CompletableFuture<>();
         private final CompletableFuture<Void> steerSent = new CompletableFuture<>();
         private final ByteArrayOutputStream output = new ByteArrayOutputStream() {
+            private int flushed;
+
             @Override
-            public void flush() {
+            public void flush() throws IOException {
+                if (count == flushed) return;
+                var last = JSON.readTree(buf, flushed, count - flushed);
+                flushed = count;
+                if (!last.has("method") || !last.has("id")) return;
+                synchronized (FakeProcess.this) {
+                    outstanding++;
+                    drain();
+                }
                 requestSent.complete(null);
-                if (toString(StandardCharsets.UTF_8).contains("turn/interrupt")) {
+                if ("turn/interrupt".equals(last.path("method").textValue())) {
                     interruptSent.complete(null);
                 }
-                if (toString(StandardCharsets.UTF_8).contains("turn/steer")) {
+                if ("turn/steer".equals(last.path("method").textValue())) {
                     steerSent.complete(null);
                 }
             }
@@ -769,7 +871,27 @@ class CodexAppServerTest {
         FakeProcess() throws IOException {
         }
 
-        void send(String frames) throws IOException {
+        // Deliver scripted acknowledgements only after a client request, preserving event order.
+        synchronized void send(String frames) throws IOException {
+            frames.lines().forEach(script::add);
+            drain();
+        }
+
+        private void drain() throws IOException {
+            while (!script.isEmpty()) {
+                String line = script.getFirst();
+                if (line.startsWith("{")) {
+                    var frame = JSON.readTree(line);
+                    if (frame.has("id") && !frame.has("method")) {
+                        if (outstanding == 0) return;
+                        outstanding--;
+                    }
+                }
+                write(script.removeFirst() + "\n");
+            }
+        }
+
+        private void write(String frames) throws IOException {
             messages.write(frames.getBytes(StandardCharsets.UTF_8));
             messages.flush();
         }

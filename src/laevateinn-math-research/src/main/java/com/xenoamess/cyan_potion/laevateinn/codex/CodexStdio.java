@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -22,7 +23,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-/** Serial requests, with an independent event stream so cancellation works while awaiting completion. */
+/** Serialize writes, then route replies by request ID independently of the event stream. */
 final class CodexStdio implements AutoCloseable {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -39,7 +40,7 @@ final class CodexStdio implements AutoCloseable {
             "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
             "item/mcpToolCall/progress", "thread/tokenUsage/updated");
 
-    private final LinkedBlockingQueue<Frame> replies = new LinkedBlockingQueue<>(2);
+    private final Map<Integer, LinkedBlockingQueue<Frame>> pending = new HashMap<>();
     private final LinkedBlockingQueue<Frame> events = new LinkedBlockingQueue<>(8192);
     private final BufferedWriter output;
     private final Process process;
@@ -77,7 +78,7 @@ final class CodexStdio implements AutoCloseable {
         try (input) {
             String line;
             long sequence = 0;
-            while ((line = input.readLine()) != null) {
+            while ((line = input.readLine()) != null && disconnected == null) {
                 JsonNode message = JSON.readTree(line);
                 if (!message.isObject() || (!message.has("id") && !message.path("method").isTextual())) {
                     reason = Reason.MALFORMED;
@@ -87,11 +88,9 @@ final class CodexStdio implements AutoCloseable {
                 if (message.has("id")) {
                     if (message.has("method")) {
                         decline(message.get("id"), method);
-                    } else {
-                        if (!replies.offer(new Frame(++sequence, message))) {
-                            reason = Reason.OVERFLOW;
-                            break;
-                        }
+                    } else if (!dispatch(new Frame(++sequence, message))) {
+                        reason = Reason.MISMATCH;
+                        break;
                     }
                 } else if (EVENTS.contains(method) || rateUpdate(method, message)) {
                     if (!events.offer(new Frame(++sequence, message))) {
@@ -109,6 +108,15 @@ final class CodexStdio implements AutoCloseable {
         }
     }
 
+    private boolean dispatch(Frame frame) {
+        JsonNode id = frame.body().path("id");
+        if (!id.isIntegralNumber() || !id.canConvertToInt()) return false;
+        synchronized (shutdown) {
+            var receiver = pending.remove(id.intValue());
+            return receiver != null && receiver.offer(frame);
+        }
+    }
+
     private void decline(JsonNode id, String method) throws IOException {
         switch (method) {
             case "item/commandExecution/requestApproval", "item/fileChange/requestApproval" ->
@@ -123,6 +131,7 @@ final class CodexStdio implements AutoCloseable {
         // Native pipe writes may block even after the caller is interrupted.
         var write = new FutureTask<Void>(() -> {
             synchronized (output) {
+                if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
                 output.write(JSON.writeValueAsString(frame));
                 output.write('\n');
                 output.flush();
@@ -137,6 +146,7 @@ final class CodexStdio implements AutoCloseable {
             close();
             throw new InterruptedIOException("Codex send interrupted");
         } catch (ExecutionException | TimeoutException failure) {
+            if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
             Reason reason = failure instanceof TimeoutException ? Reason.DEADLINE : Reason.WRITE_FAILED;
             close(reason);
             throw new CodexExchangeException(Stage.WRITE, reason);
@@ -147,17 +157,21 @@ final class CodexStdio implements AutoCloseable {
         return requestFrame(method, params).body();
     }
 
-    synchronized Frame requestFrame(String method, Map<String, ?> params) throws IOException {
-        int id = ++nextId;
+    Frame requestFrame(String method, Map<String, ?> params) throws IOException {
+        var receiver = new LinkedBlockingQueue<Frame>(1);
         long deadline = System.nanoTime() + requestTimeout;
-        send(Map.of("id", id, "method", method, "params", params));
-        Frame frame = receive(replies, deadline - System.nanoTime(), Stage.REPLY);
-        JsonNode reply = frame.body();
-        JsonNode received = reply.path("id");
-        if (!received.isIntegralNumber() || !received.canConvertToInt() || received.asInt() != id) {
-            close(Reason.MISMATCH);
-            throw new CodexExchangeException(Stage.REPLY, Reason.MISMATCH);
+        synchronized (this) {
+            int id = ++nextId;
+            var request = Map.of("id", id, "method", method, "params", params);
+            synchronized (shutdown) {
+                if (disconnected != null) throw new CodexExchangeException(Stage.WRITE, disconnected);
+                pending.put(id, receiver);
+            }
+            send(request);
         }
+        // In particular, turn/interrupt must not wait for a prior turn/steer to be acknowledged.
+        Frame frame = receive(receiver, deadline - System.nanoTime(), Stage.REPLY);
+        JsonNode reply = frame.body();
         JsonNode error = reply.path("error");
         if (!reply.has("result") && error.path("code").isIntegralNumber() && error.path("message").isTextual()) {
             throw new CodexExchangeException(Stage.REPLY, Reason.REJECTED);
@@ -196,11 +210,13 @@ final class CodexStdio implements AutoCloseable {
     }
 
     private void close(Reason reason) {
-        // request() can be blocked on the reply queue. Never wait for its monitor to cancel.
+        // Do not wait for a request that is blocked writing to the child.
         synchronized (shutdown) {
             if (disconnected != null) return;
             disconnected = reason;
-            replies.offer(EOF);
+            pending.values().forEach(receiver -> receiver.offer(EOF));
+            pending.clear();
+            if (reason == Reason.CLOSED) events.clear();
             events.offer(EOF);
             CodexProcess.stop(process, () -> {
                 try {
