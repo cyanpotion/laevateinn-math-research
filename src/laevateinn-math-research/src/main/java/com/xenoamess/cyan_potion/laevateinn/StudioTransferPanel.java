@@ -108,12 +108,16 @@ final class StudioTransferPanel {
 
     // The general canvas helper elides overflow. This preview must retain every paragraph and long token.
     static List<String> wrap(FontMetrics metrics, String text) {
+        return wrap(metrics, text, TEXT_WIDTH);
+    }
+
+    static List<String> wrap(FontMetrics metrics, String text, int width) {
         var result = new ArrayList<String>();
         var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
         var words = BreakIterator.getLineInstance(Locale.CHINESE);
         for (String line : text.replace("\t", "    ").split("\\R", -1)) {
-            if (line.isEmpty() || line.length() <= TEXT_WIDTH / TEXT && metrics.getFont().canDisplayUpTo(line) < 0
-                    && metrics.stringWidth(line) <= TEXT_WIDTH) {
+            if (line.isEmpty() || line.length() <= width / TEXT && metrics.getFont().canDisplayUpTo(line) < 0
+                    && metrics.stringWidth(line) <= width) {
                 result.add(line);
                 continue;
             }
@@ -124,7 +128,7 @@ final class StudioTransferPanel {
             words.setText(line);
             int previous = 0, next = words.next();
             for (int start = 0; start < line.length();) {
-                int end = measure.getLineBreakIndex(start, TEXT_WIDTH);
+                int end = measure.getLineBreakIndex(start, width);
                 while (next != BreakIterator.DONE && next <= end) {
                     previous = next;
                     next = words.next();
