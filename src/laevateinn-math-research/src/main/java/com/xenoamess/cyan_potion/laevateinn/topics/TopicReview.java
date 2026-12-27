@@ -56,16 +56,17 @@ final class TopicReview {
 
     record Row(String key, String title, String question, String field, String source, String evidence,
                String reason, String condition, String overlap, String previousId, String previousBatchId, String change,
-               String decision, String freeze, String scores, String candidateLine, String reviewLine) {
+               String decision, String freeze, String scores, List<String> points, String candidateLine, String reviewLine) {
         boolean frozen() {
             return !freeze.isBlank() && !freeze.equals("—");
         }
 
         // The existing card reader shows the rationale, while the original evidence and attribution stay verbatim.
-        String rationale(Assessment assessment, String retainedSource) {
-            StringBuilder out = new StringBuilder();
+        String rationale(Assessment assessment, String retainedSource, String conflict) {
+            StringBuilder out = new StringBuilder("本轮初评 · 待独立复核\n").append(conflict);
+            if (!previousId.isEmpty()) out.append("旧题复评 ").append(change).append('\n');
             if (frozen()) out.append("冻结理由　").append(freeze).append('\n');
-            out.append(reason).append('\n').append(key).append("  ·  ");
+            out.append("初评意见　").append(reason).append('\n').append(key).append("  ·  ");
             if (assessment == null) {
                 out.append("评审处置与档位不符，未纳入审核报告");
             } else {
@@ -156,7 +157,21 @@ final class TopicReview {
         return new Row(key, title, question, field, source, evidence, reason, condition, overlap,
                 optional(item, "previousId"), item.has("previousBatchId") ? optional(item, "previousBatchId") : null,
                 optional(item, "change"), decision, freeze, String.join("，", scores),
-                line(List.of(key, title, source)), line(review));
+                List.copyOf(review.subList(1, DIMENSIONS.size() + 1)), line(List.of(key, title, source)), line(review));
+    }
+
+    // Only complete A-D rows reach admission. Compare original levels and tool totals, never the
+    // sensitivity calculation or the model's proposed grade. One response cannot attest independence.
+    static String differences(Row kept, Assessment a, Row other, Assessment b) {
+        var flags = new ArrayList<String>();
+        for (int i = 0; i < DIMENSIONS.size(); i++) {
+            int gap = Math.abs(Integer.parseInt(kept.points().get(i)) - Integer.parseInt(other.points().get(i)));
+            if (gap >= 2) flags.add(DIMENSIONS.get(i) + "相差 " + gap + " 级");
+        }
+        int gap = Math.abs(Integer.parseInt(a.total()) - Integer.parseInt(b.total()));
+        if (gap >= 8) flags.add("总分相差 " + gap + " 分");
+        if (!a.grade().equals(b.grade())) flags.add("跨档");
+        return String.join("、", flags);
     }
 
     static boolean hasSource(Row row) {

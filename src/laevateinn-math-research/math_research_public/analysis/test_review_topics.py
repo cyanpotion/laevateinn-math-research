@@ -65,13 +65,13 @@ class TopicReview(unittest.TestCase):
     def test_report_cannot_silently_drop_a_row(self):
         self.record("T1", "55555555", "优先审议")
         self.record("T2", "22222222")
-        cmd = [sys.executable, "-B", review.__file__, str(self.folder)]
+        cmd = [sys.executable, "-B", "-X", "utf8", review.__file__, str(self.folder)]
         subprocess.run(cmd, check=True, capture_output=True)
         subprocess.run([*cmd, "--check"], check=True, capture_output=True)
         output = self.folder / review.REPORT
         text = output.read_text(encoding="utf-8")
         output.write_text(text.replace("题目 T2", ""), encoding="utf-8")
-        result = subprocess.run([*cmd, "--check"], text=True, capture_output=True)
+        result = subprocess.run([*cmd, "--check"], encoding="utf-8", capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("不一致", result.stderr)
 

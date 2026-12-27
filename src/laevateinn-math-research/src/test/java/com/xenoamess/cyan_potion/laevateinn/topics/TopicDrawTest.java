@@ -97,6 +97,24 @@ class TopicDrawTest {
         assertEquals(1, book.store().list().size());
     }
 
+    @Test void aRepeatInAFollowupIsNeitherASecondOpinionNorARevision() throws Exception {
+        var first = row("Trees 1", "Trees");
+        first.putArray("points").add(4).add(5).add(5).add(4).add(4).add(4).add(4).add(4);
+        var followup = rows(9, "Paths");
+        followup.addFirst(row("Trees 1", "Trees").put("verified", true));
+        var sent = new AtomicInteger();
+        var draw = plan(2, ignored -> sent.incrementAndGet() == 1
+                ? response(List.of(first)) : response(followup));
+        var batch = draw.run(draw.preview(), ignored -> {}).batch();
+        assertEquals(2, sent.get());
+        assertEquals(10, batch.cards().size());
+        assertEquals(1, batch.issues().size());
+        var kept = batch.cards().getFirst();
+        assertEquals("A", kept.grade());
+        assertTrue(kept.reason().startsWith("本轮初评 · 待独立复核"));
+        assertFalse(kept.reason().contains("跨档"));
+    }
+
     @Test void weightedFollowupsUseOnlyRemainingPlacesAndApprovedInputs() throws Exception {
         var pool = new TopicPool(profile, RULES);
         var weights = new LinkedHashMap<String, Integer>();

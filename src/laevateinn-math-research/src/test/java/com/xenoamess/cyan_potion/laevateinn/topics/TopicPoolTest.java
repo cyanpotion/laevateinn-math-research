@@ -396,6 +396,94 @@ class TopicPoolTest {
         assertEquals(legacy.toString(), Files.readString(file));
     }
 
+    @Test
+    void conflictingInitialScoresKeepTheMoreConservativeRowsEvidenceInEitherOrder() throws IOException {
+        var high = row("同题", "45544444").put("decision", "优先审议").put("reason", "建议优先");
+        var low = row("同题", "43544444").put("decision", "条件预研").put("reason", "排除更强归约");
+        for (var order : List.of(response(high, low), response(low, high))) {
+            Path home = Files.createTempDirectory(profile, "order");
+            var batch = new TopicPool(home, RULES).accept(10, "", List.of(), order);
+            assertEquals(2, batch.registered());
+            assertEquals(1, batch.cards().size());
+            assertEquals(1, batch.issues().size());
+            var kept = batch.cards().getFirst();
+            assertEquals("B", kept.grade());
+            for (String text : List.of("本轮初评", "待独立复核", "新增内容相差 2 级", "总分相差 8 分",
+                    "跨档", "80 / 100", "条件预研", "排除更强归约")) {
+                assertTrue(kept.reason().contains(text), kept.reason());
+            }
+            var folder = Path.of(batch.report()).getParent();
+            assertEquals(order, Files.readString(folder.resolve("research.json")));
+            assertTrue(Files.readString(folder.resolve("selection.txt")).contains("回查原文"));
+            assertTrue(Files.readString(folder.resolve("reviews.tsv")).contains("建议优先"));
+            assertEquals(batch, new TopicPool(home, RULES).latestReveal().orElseThrow());
+        }
+    }
+
+    @Test
+    void anAliasCannotHideALowerGradeOrMergeUnrelatedQuestions() throws IOException {
+        var high = row("同标题", "45544444").put("question", "甲问题");
+        var bridge = row("同标题", "44444444").put("question", "乙问题");
+        var low = row("另标题", "33333333").put("question", "乙问题");
+        var unrelated = row("独立题目", "44444444");
+        for (var order : List.of(response(high, unrelated, bridge, low),
+                response(low, unrelated, bridge, high), response(bridge, unrelated, high, low))) {
+            Path home = Files.createTempDirectory(profile, "aliases");
+            var batch = new TopicPool(home, RULES).accept(10, "", List.of(), order);
+            assertEquals(List.of("乙问题", "独立题目?", "甲问题"),
+                    batch.cards().stream().map(TopicPool.Card::question).toList());
+            assertEquals(List.of("C", "B", "A"), batch.cards().stream().map(TopicPool.Card::grade).toList());
+            assertEquals(1, batch.issues().size());
+            assertTrue(batch.cards().getFirst().reason().contains("跨档"));
+        }
+    }
+
+    @Test
+    void anyOneThresholdRequiresRecheckingWithoutTreatingRepeatsAsIndependentReviews() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var first = row("相同", "44444444").put("reviewer", "self-declared").put("verified", true);
+        var batch = pool.accept(10, "", List.of(), response(
+                row("单项", "44444453"), row("单项", "44444435"),
+                row("总分", "44444444"), row("总分", "34443334"),
+                row("档位", "44445554"), row("档位", "44444555"),
+                first, first.deepCopy().put("reviewer", "different"),
+                row("冻结", "55555555"), row("冻结", "50555555").put("freeze", "前作已覆盖")));
+        assertEquals(4, batch.cards().size());
+        assertTrue(batch.cards().get(0).reason().contains("证明路线相差 2 级"));
+        assertFalse(batch.cards().get(0).reason().contains("总分相差"));
+        assertTrue(batch.cards().get(1).reason().contains("总分相差 8 分"));
+        assertFalse(batch.cards().get(1).reason().contains("跨档"));
+        assertTrue(batch.cards().get(2).reason().contains("跨档"));
+        assertFalse(batch.cards().get(2).reason().contains("总分相差"));
+        assertEquals("T8 与本批 T7 重复", batch.issues().get(3));
+        assertTrue(batch.issues().get(4).contains("冻结意见不一致"));
+        assertFalse(batch.cards().get(3).reason().contains("同轮初评"));
+        assertTrue(batch.cards().stream().allMatch(c -> c.reason().contains("待独立复核")));
+        assertThrows(IllegalStateException.class, () -> pool.add("冻结", "另一种说法"));
+    }
+
+    @Test
+    void invalidAndStaleRowsDoNotDowngradeAnEligibleReappraisalOrUseAFieldQuota() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var card = pool.add("手录问题", "原问题", "手录来源");
+        var current = row("新表述", "45544444").put("previousId", card.id())
+                .put("previousBatchId", "").put("change", "条件已明确").put("evidence", "最新依据");
+        var lower = row("新表述", "43544444").put("previousId", card.id())
+                .put("previousBatchId", "").put("change", "有补充");
+        var batch = pool.accept(10, "", List.of(), Map.of("图论", 1, "其他", 9), response(
+                lower.deepCopy().put("field", "未知"), lower.deepCopy().put("previousBatchId", "old"),
+                lower.deepCopy().put("source", "未知"), current, row("其他图", "44444444")));
+        assertEquals(1, batch.cards().size());
+        var kept = batch.cards().getFirst();
+        assertEquals(card.id(), kept.id());
+        assertEquals("A", kept.grade());
+        assertEquals("最新依据", kept.evidence());
+        assertEquals("手录来源", kept.source());
+        assertTrue(kept.reason().contains("待独立复核"));
+        assertFalse(kept.reason().contains("跨档"));
+        assertTrue(batch.issues().getLast().contains("主领域名额已满"));
+    }
+
     private static String response(ObjectNode... candidates) {
         ObjectNode root = JSON.createObjectNode().put("cutoff", "2025-01-01");
         root.putArray("candidates").addAll(List.of(candidates));
