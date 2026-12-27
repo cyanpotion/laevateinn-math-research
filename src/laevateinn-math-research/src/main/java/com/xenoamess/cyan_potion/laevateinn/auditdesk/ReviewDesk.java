@@ -247,11 +247,12 @@ public final class ReviewDesk {
             throw new IOException("评分期间稿件或规范发生变化，请核对后重试。");
         }
         store.append(snapshot, new Entry(edition, result, form.replace("\r\n", "\n")));
-        String notice = "";
+        String notice = ReviewIssues.hasDeferredDisposition(sheet.comments())
+                ? "处理记录中仍有未完成的修改或复核，已保留对应的待修编号。\n" : "";
         if (result.sameScores() && !history.isEmpty()) {
             var prior = history.getLast();
             if (!freshReview(prior, edition, Sheet.read(prior.comments()), sheet))
-                notice = recheckHint(prior, edition) + "\n";
+                notice += recheckHint(prior, edition) + "\n";
         }
         return "已登记第 " + (history.size() + 1) + " 轮审稿。\n" + notice + result.summary();
     }
@@ -302,7 +303,7 @@ public final class ReviewDesk {
 
     record Sheet(String binding, String id, String scores, String comments) {
         // Check the archived explanations too. The top-level summary may contradict them.
-        // The manuscript quote, instructions, prior issues and their dispositions are not conclusions.
+        // The manuscript quote, instructions and prior issues are not conclusions.
         private static final Pattern UNFINISHED = Pattern.compile(
                 "(?:只|仅)(?:完成|做|查|审阅|核对|复核|处理|修改)了?(?:一半|部分|前半|摘要|提纲)"
                 + "|(?:审|核|做|改|查)到一半|先到这里|下一轮再(?:复核|核对|修|改|审|继续)"
@@ -313,7 +314,8 @@ public final class ReviewDesk {
                 + "|(?:仍|还|尚)有[^。！？,;]{0,20}(?:建设性|提升空间|改进空间|提高空间|待修|待核|未解决)");
 
         boolean unfinished() {
-            return scores.lines().filter(line -> line.startsWith("本轮复核=")).anyMatch(Sheet::unfinishedNote)
+            return ReviewIssues.hasDeferredDisposition(comments)
+                    || scores.lines().filter(line -> line.startsWith("本轮复核=")).anyMatch(Sheet::unfinishedNote)
                     || comments.lines().filter(line -> line.startsWith("# 协调者复核 ")).anyMatch(Sheet::unfinishedNote);
         }
 

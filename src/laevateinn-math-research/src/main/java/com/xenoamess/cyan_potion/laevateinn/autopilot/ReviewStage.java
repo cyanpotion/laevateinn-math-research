@@ -62,7 +62,7 @@ public final class ReviewStage implements Stage {
                 clear（确实无待修意见及提升空间时为 true）、resolutions 数组和 replacement。
                 resolutions 仅处理上下文中有编号的旧意见。每项含 id、change（单行中文修改说明）、
                 excerpt（当前冻结稿中能核实处理结果且在提出意见时的旧版里没有的英文原句）。
-                本版新增意见或本轮拟改的留到新版处理。
+                本版新增意见或本轮拟改的留到新版处理。尚未修完或未复核的意见保留原编号，不列入 resolutions。
                 无需改稿时 replacement 为 null。需修改时给出含 title 和 body 的完整英文新稿，
                 保留主线、参考文献和必要证明。正文用普通英文段落，# 至 ### 引导节标题，公式用美元符号包围，
                 禁止代码、文档外壳、文件操作与自定义宏。修改后须在新版重新独立审阅。

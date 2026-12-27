@@ -1,16 +1,26 @@
 package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
+import java.text.Normalizer;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Replays each paper's local forms. Declarations do not constitute a verified review. */
 final class ReviewIssues {
     private static final String NO_ADVICE = "无建设性意见";
     private static final String NO_GAIN = "无实质改进空间";
     private static final String RESOLVE = "处理.";
+    // A change and a citation can both be present while the author explicitly defers the fix.
+    // Limit this veto to the disposition itself. An old opinion may quote unfinished work.
+    private static final Pattern DEFERRED = Pattern.compile(
+            "(?:^|\\||尚|还|仍|暂|并|本轮|目前|此项|该项)(?:未能?|没有?)(?:实际|完全|全部|逐项)?"
+            + "(?:修改|修订|修复|处理|解决|落实|完成|复核|核对|核实|补齐|补充|改完)"
+            + "|(?:下一?轮|下次|以后|后续)再(?:补|修|改|处理|核对|复核|确认)"
+            + "|暂缓(?:处理|修改|复核)|(?:^|\\||仍|尚)待(?:处理|修改|修订|解决|复核|核对|补充)");
 
     record Status(String summary, boolean clear, boolean improvementsExhausted, List<String> pending) {
         String followUp(int firstRound) {
@@ -67,8 +77,22 @@ final class ReviewIssues {
 
     /** Call after replay has checked every disposition against the outstanding issues. */
     static boolean hasDisposition(String form) {
+        return dispositions(form).anyMatch(value -> !deferred(value));
+    }
+
+    static boolean hasDeferredDisposition(String form) {
+        return dispositions(form).anyMatch(ReviewIssues::deferred);
+    }
+
+    private static Stream<String> dispositions(String form) {
         return form.lines().map(String::strip).filter(line -> line.startsWith(RESOLVE))
-                .anyMatch(line -> line.contains("=") && !line.substring(line.indexOf('=') + 1).isBlank());
+                .filter(line -> line.contains("=")).map(line -> line.substring(line.indexOf('=') + 1))
+                .filter(value -> !value.isBlank());
+    }
+
+    private static boolean deferred(String value) {
+        return DEFERRED.matcher(Normalizer.normalize(value, Normalizer.Form.NFKC)
+                .replaceAll("[\\p{Z}\\p{Cf}\\s*_~]", "")).find();
     }
 
     private void apply(int round, String form) {
@@ -100,6 +124,9 @@ final class ReviewIssues {
                     if (proof.length != 2 || missingDetail(proof[0]) || missingDetail(proof[1])) {
                         throw new IllegalArgumentException("关闭意见须同时写明修改说明和复核依据，以 | 分隔。");
                     }
+                    // Keep the original number available for a future verified resolution,
+                    // including when replaying an older history that already contains this note.
+                    if (deferred(value)) continue;
                     pending.remove(key.substring(RESOLVE.length()));
                     closed++;
                 }

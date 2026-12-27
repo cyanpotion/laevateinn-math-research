@@ -43,12 +43,16 @@ class ReviewStageTest {
     }
 
     private Context start(boolean compiled) throws IOException, InterruptedException {
+        return start(compiled, 10);
+    }
+
+    private Context start(boolean compiled, int limit) throws IOException, InterruptedException {
         var book = new Notebook(root, root);
-        var paper = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable");
+        var paper = book.start(book.topics().add(TITLE, "Which trees are paths?").id(), "stable", limit);
         String id = paper.id();
         if (compiled) book.saveArticle(id, 0, TITLE, BODY);
         else book.saveDraft(id, TITLE, BODY);
-        var run = ResearchRun.start(id, 4);
+        var run = ResearchRun.start(id, 4, limit);
         while (run.status() == ResearchRun.Status.READY) {
             run = run.dispatch("earlier", "previous");
             run = run.finish(run.pending().id(), StepReport.unverified("earlier", "无本机工具"));
@@ -214,6 +218,46 @@ class ReviewStageTest {
         assertEquals(Set.of(Check.REVIEW), checks(result));
         var record = c.notebook().store().readEvidence(c.id(), result.receipts().getFirst().location());
         assertFalse(JSON.readTree(record.orElseThrow()).toString().contains("private-local-review"));
+    }
+
+    @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
+    void aDeferredFixCannotDisappearAtTheLimitOrPassOnMatchingScoresAfterExtension() throws Exception {
+        var c = start(false, 2);
+        var advice = review(c, SENTENCE).put("noAdvice", false).put("exhausted", false);
+        advice.withArray("issues").add(ISSUE);
+        String extra = "The two endpoints are distinct.";
+        var edit = coordination(SECOND).put("clear", false);
+        edit.putObject("replacement").put("title", TITLE).put("body", BODY + "\n" + extra);
+        c = next(c, submit(c, advice, edit));
+        assertEquals(2, c.edition());
+        var deferred = coordination(extra);
+        deferred.withArray("resolutions").addObject().put("id", "1.1").put("change", "首行尚未修改，下一轮再补")
+                .put("excerpt", extra);
+        var stopped = finish(c, submit(c, review(c, SECOND), deferred));
+        assertEquals(ResearchRun.Status.LIMIT, stopped.status());
+        c = reserve(new Notebook(root, root), stopped.extend());
+        var repeated = submit(c, review(c, extra), coordination(SECOND));
+        assertEquals(5, finish(c, repeated).step());
+        assertFalse(checks(repeated).contains(Check.NO_IMPROVEMENTS));
+        assertFalse(checks(repeated).contains(Check.EQUAL_REVIEWS));
+        c = next(c, repeated);
+        assertTrue(stage.context(c).contains(ISSUE));
+        String fixed = "Consider a finite tree with two leaves.";
+        var repair = coordination(SENTENCE).put("clear", false);
+        repair.putObject("replacement").put("title", TITLE).put("body", fixed + "\n" + SECOND + "\n" + extra);
+        var repaired = finish(c, submit(c, review(c, SENTENCE), repair));
+        assertEquals(ResearchRun.Status.LIMIT, repaired.status());
+        c = reserve(new Notebook(root, root), repaired.extend());
+        assertEquals(3, c.edition());
+        var verified = coordination(fixed);
+        verified.withArray("resolutions").addObject().put("id", "1.1").put("change", "首行明确限定为有限树")
+                .put("excerpt", fixed);
+        var first = submit(c, review(c, fixed), verified);
+        assertFalse(checks(first).contains(Check.EQUAL_REVIEWS));
+        c = next(c, first);
+        assertFalse(stage.context(c).contains(ISSUE));
+        var second = submit(c, review(c, SECOND), coordination(fixed));
+        assertEquals(6, finish(c, second).step());
     }
 
     @Test @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")

@@ -53,6 +53,23 @@ class ReviewIssuesTest {
         assertTrue(other.improvementsExhausted());
     }
 
+    @Test void aDeferredChangeOrMissingRecheckStaysOpenUntilVerifiedByOriginalId() {
+        for (String detail : List.of("首行尚未修改，下一轮再补 | 新版第二段", "已修改 | 仍未逐项复核",
+                "已修改 | 尚未复核原文", "下一轮再补 | 第 3 页", "此项暂缓处理 | 见第 2 节")) {
+            String note = "处理.1.1=" + detail + "\n" + CLEAN;
+            var archived = List.of("意见=首行补有限性条件", note, CLEAN);
+            var pending = ReviewIssues.evaluate(archived);
+            assertFalse(pending.clear());
+            assertEquals(List.of("1.1"), pending.pending());
+            assertFalse(ReviewIssues.hasDisposition(note));
+            assertTrue(ReviewIssues.template(archived).contains("处理.1.1="));
+            assertFalse(pending.summary().contains(detail));
+            var corrected = new java.util.ArrayList<>(archived);
+            corrected.add("处理.1.1=已补有限性，未修改结论 | 第三版首行已复核，无未解决意见\n" + CLEAN);
+            assertTrue(ReviewIssues.evaluate(corrected).clear());
+        }
+    }
+
     @Test void rejectsUnknownDuplicateOrUnsubstantiatedClosures() {
         invalid(PAIR + "\n" + CLOSE);
         invalid(PAIR, CLOSE, CLOSE);
