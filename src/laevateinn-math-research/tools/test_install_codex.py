@@ -198,28 +198,66 @@ class InstallCodexTest(unittest.TestCase):
                 self.assertEqual(attempts, [(stage, destination)] * 2)
                 self.assertEqual((destination / "binary").read_bytes(), BINARY)
 
+    @unittest.skipUnless(os.name == "nt", "Windows directory sharing semantics")
+    def test_windows_scanner_can_hold_executable_beyond_first_retry_window(self):
+        spec = self.package()
+        publish = installer.publish
+        waits = []
+
+        def scan(stage, destination):
+            # Keep a real non-delete-sharing handle open while the installer tries to
+            # rename the containing directory. Only the passage of time is simulated.
+            with (stage / spec.executable).open("rb") as held:
+                def wait(delay):
+                    self.assertFalse(destination.exists())
+                    self.assertTrue(stage.is_dir())
+                    waits.append(delay)
+                    if sum(waits) >= 2.5:
+                        held.close()
+
+                with patch.object(installer.time, "sleep", side_effect=wait):
+                    publish(stage, destination)
+
+        with patch.object(installer, "publish", side_effect=scan) as publication, \
+                patch.object(installer, "extract", wraps=installer.extract) as extract, \
+                patch.object(installer, "fetch", wraps=installer.fetch) as fetch:
+            binary = installer.install(self.root, spec, self.archive)
+        publication.assert_called_once()
+        fetch.assert_called_once()
+        extract.assert_called_once()
+        self.assertGreaterEqual(sum(waits), 2.5)
+        self.assertEqual(binary.read_bytes(), BINARY)
+        self.assertEqual(list(self.parent.iterdir()), [self.destination])
+
     def test_windows_persistent_access_denial_is_bounded_and_propagated(self):
         error = windows_error(5)
         with patch.object(Path, "rename", side_effect=error) as rename, patch.object(installer.time, "sleep") as wait:
             with self.assertRaises(PermissionError) as failed:
                 installer._publish_windows(self.root, self.destination)
         self.assertIs(failed.exception, error)
-        self.assertEqual(rename.call_count, 6)
-        self.assertEqual(wait.call_count, 5)
-        self.assertLessEqual(sum(call.args[0] for call in wait.call_args_list), 2)
+        self.assertEqual(rename.call_count, 9)
+        self.assertEqual(wait.call_count, 8)
+        self.assertLessEqual(sum(call.args[0] for call in wait.call_args_list), 5)
         self.assertFalse(self.destination.exists())
 
     def test_windows_destination_created_during_wait_stops_publication(self):
         self.parent.mkdir(parents=True)
         stage = self.parent / "stage"
         stage.mkdir()
-        with patch.object(Path, "rename", side_effect=windows_error(32)) as rename, \
-                patch.object(installer.time, "sleep", side_effect=lambda _: self.destination.mkdir()):
-            with self.assertRaises(FileExistsError):
-                installer._publish_windows(stage, self.destination)
-        rename.assert_called_once()
-        self.assertTrue(stage.is_dir())
-        self.assertEqual(list(self.destination.iterdir()), [])
+        for busy_count in (1, 6):
+            with self.subTest(busy_count=busy_count):
+                destination = self.parent / str(busy_count)
+                def race(_):
+                    if rename.call_count == busy_count:
+                        destination.mkdir()
+
+                with patch.object(Path, "rename", side_effect=windows_error(32)) as rename, \
+                        patch.object(installer.time, "sleep", side_effect=race):
+                    with self.assertRaises(FileExistsError):
+                        installer._publish_windows(stage, destination)
+                self.assertEqual(rename.call_count, busy_count)
+                self.assertTrue(stage.is_dir())
+                self.assertEqual(list(destination.iterdir()), [])
 
     def test_windows_unrelated_errors_never_wait_or_retry(self):
         for error in (windows_error(3), windows_error(87), windows_error(183), PermissionError("no winerror")):
