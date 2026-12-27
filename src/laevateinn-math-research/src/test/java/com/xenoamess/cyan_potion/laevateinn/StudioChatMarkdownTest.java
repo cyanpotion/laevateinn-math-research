@@ -62,6 +62,34 @@ final class StudioChatMarkdownTest {
         assertArrayEquals(render("x**2"), render("x\\*\\*2"));
     }
 
+    @Test void completeSimpleInlineAndStandaloneEquationsDrawEquivalentSymbols() {
+        assertArrayEquals(render("2 × 6 = 12，仍然是 **12 格**。"), render("$2 \\times 6 = 12$，仍然是 **12 格**。"));
+        assertArrayEquals(render("**π ≈ 3.14**，α ≤ β"), render("**\\(\\pi \\approx 3.14\\)**，$\\alpha \\leq \\beta$"));
+        assertArrayEquals(render("答案 x₁₂² + y⁻¹ ≠ 0"), render("答案 $x_{12}^2 + y^{-1} \\neq 0$"));
+        assertArrayEquals(render("x ∈ ℝ，A ∩ B = ∅"), render("$x \\in \\mathbb{R}$，$A \\cap B = \\emptyset$"));
+        assertArrayEquals(render("A = {1,2} ⊆ ℕ"), render("\\(A = \\{1,2\\} \\subseteq \\mathbb{N}\\)"));
+        for (var display : List.of("$$2 \\times 6 = 12$$", "\\[2 \\times 6 = 12\\]",
+                "\\[\n  2 \\times 6 = 12\n\\]", "$$\r\n2 \\times 6 = 12\r\n$$")) {
+            assertArrayEquals(render("2 × 6 = 12"), render(display), display);
+        }
+    }
+
+    @Test void unsupportedCommandsIncompleteExpressionsAndCodeStayLiteral() {
+        for (var formula : List.of("\\frac{a}{b} \\times 2", "x \\unknown \\pi", "\\timesx", "x \\alphaX",
+                "\\begin{matrix} 2 \\times 3 & b \\end{matrix}", "\\newcommand{\\A}{1}", "\\input{file}",
+                "x^{a}", "x^{}", "x_{1", "x^2^3", "x^12", "_4", "(a+b]", "x +", "1.2.3", "x \\times")) {
+            assertNull(StudioChatMath.display(formula), formula);
+            assertArrayEquals(render("\\$" + formula + "\\$"), render("$" + formula + "$"), formula);
+        }
+        assertArrayEquals(render("\\$2 \\times 6"), render("$2 \\times 6"));
+        assertArrayEquals(render("\\$\\$\n2 \\times 6\nx=12\n\\$\\$"), render("$$\n2 \\times 6\nx=12\n$$"));
+        assertArrayEquals(render("\\$\\$\n2 \\times 6"), render("$$\n2 \\times 6"));
+        assertArrayEquals(render("\\$20 \\$30"), render("$20 $30"));
+        assertArrayEquals(render("\\$x\\$\\$y\\$"), render("$x$$y$"));
+        assertFalse(Arrays.equals(render("`$2 \\times 6$`"), render("`2 × 6`")));
+        assertFalse(Arrays.equals(render("```\n$2 \\times 6$\n```"), render("```\n2 × 6\n```")));
+    }
+
     @Test void paragraphsListsAndCodeUseDistinctSpacingAndHangingIndentation() {
         int plain = measure("研究", 400).height();
         assertTrue(plain >= 30);

@@ -14,7 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-/** A measured chat message. Only text is drawn, including URLs, HTML, and TeX source. */
+/** A measured chat message. Only text is drawn, including links, HTML and simple mathematical symbols. */
 final class StudioChatMarkdown {
     private static final Color INK = new Color(0x143e37), MARK = new Color(0x8b5b1b);
     private static final Color CODE_PAPER = new Color(0xe5eadc), CODE_INK = new Color(0x174e48);
@@ -48,7 +48,7 @@ final class StudioChatMarkdown {
 
     private StudioChatMarkdown(FontRenderContext context, String text, int width) {
         this.width = width;
-        String fence = null, formulaEnd = null;
+        String fence = null;
         int gap = 0;
         String source = text.replace('\u2028', '\n').replace('\u2029', '\n');
         for (var lines = source.lines().iterator(); lines.hasNext();) {
@@ -63,11 +63,6 @@ final class StudioChatMarkdown {
                 }
                 continue;
             }
-            if (formulaEnd != null) {
-                add(context, new Inline(raw), BODY, 2, null, false);
-                if (line.endsWith(formulaEnd)) formulaEnd = null;
-                continue;
-            }
             if (line.isEmpty()) {
                 gap = 11;
                 continue;
@@ -80,7 +75,22 @@ final class StudioChatMarkdown {
                 continue;
             }
             if (line.equals("$$") || line.equals("\\[")) {
-                formulaEnd = line.equals("$$") ? "$$" : "\\]";
+                String end = line.equals("$$") ? "$$" : "\\]";
+                var block = new ArrayList<String>();
+                block.add(raw);
+                while (lines.hasNext()) {
+                    String part = lines.next().replace("\t", "    ");
+                    block.add(part);
+                    if (part.strip().endsWith(end)) break;
+                }
+                if (!rows.isEmpty()) height += gap;
+                gap = 0;
+                // Only reduce an entire one-line formula. A matrix or a streaming fragment stays literal.
+                String display = block.size() == 3 && block.getLast().strip().equals(end)
+                        ? math(block.get(1)) : null;
+                if (display != null) add(context, new Inline(display), BODY, 2, null, false);
+                else for (String part : block) add(context, new Inline(part), BODY, 2, null, false);
+                continue;
             }
             var heading = HEADING.matcher(line);
             var item = ITEM.matcher(line);
@@ -203,6 +213,21 @@ final class StudioChatMarkdown {
         }
     }
 
+    private static String math(String source) {
+        String display = StudioChatMath.display(source);
+        if (display == null || BODY.canDisplayUpTo(display) < 0) return display;
+        return display.codePoints().allMatch(cp -> BODY.canDisplay(cp) || FALLBACK_BOLD.canDisplay(cp)) ? display : null;
+    }
+
+    private static int closing(String line, int start, String delimiter) {
+        for (int i = line.indexOf(delimiter, start); i >= 0; i = line.indexOf(delimiter, i + 1)) {
+            int before = i;
+            while (before > start && line.charAt(before - 1) == '\\') before--;
+            if ((i - before) % 2 == 0) return i;
+        }
+        return -1;
+    }
+
     // Parse one line at a time. Open bold and code spans extend through the current streaming
     // fragment. There is no global cache that could retain a discarded conversation.
     private static Inline inline(String line) {
@@ -231,9 +256,16 @@ final class StudioChatMarkdown {
             if (ch == '$' || line.startsWith("\\(", i) || line.startsWith("\\[", i)) {
                 String close = ch == '$' ? line.startsWith("$$", i) ? "$$" : "$"
                         : line.charAt(i + 1) == '(' ? "\\)" : "\\]";
-                int end = line.indexOf(close, i + close.length());
+                int start = i + close.length();
+                int end = closing(line, start, close);
                 int stop = end < 0 ? line.length() : end + close.length();
-                out.append(line, i, stop);
+                boolean joined = ch == '$' && (i > 0 && line.charAt(i - 1) == '$'
+                        || stop < line.length() && line.charAt(stop) == '$');
+                // A currency range like "$20 to $30" is not an equation.
+                boolean price = close.equals("$") && stop < line.length() && Character.isDigit(line.charAt(stop));
+                String display = end < 0 || joined || price ? null : math(line.substring(start, end));
+                if (display == null) out.append(line, i, stop);
+                else out.append(display);
                 i = stop;
                 continue;
             }
