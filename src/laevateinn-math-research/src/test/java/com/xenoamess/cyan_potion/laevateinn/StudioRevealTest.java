@@ -6,7 +6,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.Color;
+import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.Rectangle;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -286,6 +289,76 @@ class StudioRevealTest {
             hashes[i] = paintHash(canvas, changed, 5100, new Rectangle(120, 284, 189, 20));
         }
         assertNotEquals(hashes[0], hashes[1]);
+    }
+
+    private static FontMetrics metrics() {
+        var g = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB).createGraphics();
+        try {
+            return g.getFontMetrics(new Font(Font.MONOSPACED, Font.PLAIN, 18));
+        } finally {
+            g.dispose();
+        }
+    }
+
+    @Test
+    void keepsWordsWholeEvenWhenOnlyTheBeginningOfSparseFits() {
+        var font = metrics();
+        int width = font.stringWidth("Clique Cover of Sp");
+        var title = StudioReveal.wrap("Clique Cover of Sparse Graphs", font, width, 2);
+        assertEquals(List.of("Clique Cover of", "Sparse Graphs"), title.lines());
+        assertFalse(title.splitWord());
+        assertFalse(title.truncated());
+        var mixed = StudioReveal.wrap("图论中Sparse Graphs与Clique Cover", font, font.stringWidth("Sparse  "), 8);
+        assertFalse(mixed.truncated());
+        assertFalse(mixed.splitWord());
+        for (String word : List.of("Sparse", "Graphs", "Clique", "Cover")) {
+            assertTrue(mixed.lines().stream().anyMatch(line -> line.contains(word)), mixed.lines().toString());
+        }
+        assertEquals("图论中SparseGraphs与CliqueCover", String.join("", mixed.lines()).replace(" ", ""));
+    }
+
+    @Test
+    void limitsWideCharactersAndEllipsisToThePrintedCard() {
+        var font = metrics();
+        for (String title : List.of("组合数学中的无空格中文", "ＡＢＣＤ", "W", "𠀀", "e\u0301", "👩‍🔬")) {
+            int width = font.stringWidth(title + title + title);
+            var result = StudioReveal.wrap(title.repeat(20), font, width, 3);
+            assertTrue(result.truncated());
+            assertTrue(result.lines().getLast().endsWith("…"));
+            assertTrue(result.lines().size() <= 3);
+            for (String line : result.lines()) {
+                assertTrue(font.stringWidth(line) <= width, line);
+                assertTrue(line.codePoints().noneMatch(cp -> cp >= 0xd800 && cp <= 0xdfff));
+                if (title.equals("e\u0301") || title.equals("👩‍🔬")) {
+                    assertEquals("", line.replace(title, "").replace("…", ""));
+                }
+            }
+        }
+        assertTrue(StudioReveal.wrap(" 跨行 ", font, 0, 1).lines().isEmpty());
+        assertFalse(StudioReveal.wrap("  ", font, 100, 3).truncated());
+        int ellipsis = font.stringWidth("…");
+        var tiny = StudioReveal.wrap("WWWW", font, ellipsis - 1, 1);
+        assertTrue(tiny.lines().isEmpty());
+        assertTrue(tiny.truncated());
+        assertEquals(List.of("…"), StudioReveal.wrap("WWWW", font, ellipsis, 1).lines());
+        assertEquals(List.of("Graph…"),
+                StudioReveal.wrap("Graph theory", font, font.stringWidth("Graph th"), 1).lines());
+    }
+
+    @Test
+    void longUnbrokenTokensStillAdvanceAndExactFitsKeepTheirLastLetter() {
+        var font = metrics();
+        int width = font.stringWidth("ABCDEFGH");
+        var complete = StudioReveal.wrap("ABCDEFGHIJKLMNOP", font, width, 2);
+        assertEquals(List.of("ABCDEFGH", "IJKLMNOP"), complete.lines());
+        assertFalse(complete.truncated());
+        assertTrue(complete.splitWord());
+        var overflow = StudioReveal.wrap("A".repeat(5000), font, width, 3);
+        assertEquals(3, overflow.lines().size());
+        assertTrue(overflow.truncated());
+        assertTrue(overflow.splitWord());
+        assertTrue(overflow.lines().getLast().endsWith("…"));
+        assertTrue(overflow.lines().stream().allMatch(line -> font.stringWidth(line) <= width));
     }
 
     @Test

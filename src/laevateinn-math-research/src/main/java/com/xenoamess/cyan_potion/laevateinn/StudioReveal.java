@@ -7,6 +7,7 @@ import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
+import java.awt.FontMetrics;
 import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.RadialGradientPaint;
@@ -14,9 +15,15 @@ import java.awt.RenderingHints;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Path2D;
 import java.awt.image.BufferedImage;
+import java.text.BreakIterator;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /** A time-based overlay of one saved draw. Painting never reads the pool or requests research. */
 final class StudioReveal {
+    private static final Pattern WHITESPACE = Pattern.compile("\\p{javaWhitespace}+");
     private static final long OPENING = 1_550_000_000L, FADE = 250_000_000L;
     private static final long GROUP = 4_100_000_000L, TURN = 540_000_000L, SPREAD = 1_134_000_000L;
     private static final long TRACE = 700_000_000L, FRAME = 33_333_333L;
@@ -377,7 +384,8 @@ final class StudioReveal {
                 surface.setComposite(AlphaComposite.SrcOver);
                 surface.translate(112, 139);
                 c.g = surface;
-                drawFace(c, batch.cards().get(index), badges[index]);
+                // Use the same studio text font as the group badges, independent of the serif card stamp.
+                drawFace(c, batch.cards().get(index), badges[index], base.getFont());
                 faces[slot] = saved = new Face(index, image);
             } finally {
                 c.g = base;
@@ -387,7 +395,7 @@ final class StudioReveal {
         c.g.drawImage(saved.pixels(), -112, -139, null);
     }
 
-    private static void drawFace(StudioCanvas c, Card card, Material material) {
+    private static void drawFace(StudioCanvas c, Card card, Material material, Font font) {
         var g = c.g;
         Color ink = material.ink;
         g.setPaint(new GradientPaint(-97, -137, ink.brighter(), 97, 61, ink));
@@ -425,48 +433,97 @@ final class StudioReveal {
         g.drawString(card.badge(), -62 - g.getFontMetrics().stringWidth(card.badge()) / 2, -85);
         c.title(material.label, -18, -89, 25, CREAM);
         divider(g, -81, 81, 77);
+        g.clipRect(-93, -56, 186, 182);
+        title(c, font, card.title().strip());
+        var body = g.getFontMetrics(font.deriveFont(16f));
         boolean deferred = material == Material.D && !card.reason().isBlank();
-        c.lines(card.question(), -86, 27, 176, 16, deferred ? 1 : 2, ink);
-        if (deferred) c.lines("暂缓 · " + card.reason(), -86, 52, 176, 16, 1, ink);
+        detail(c, body, card.question(), 27, deferred ? 1 : 2, ink);
+        if (deferred) detail(c, body, "暂缓 · " + card.reason(), 52, 1, ink);
         String note = switch (material) {
             case D -> card.condition().isBlank() ? card.field() : "再议 · " + card.condition();
             case X -> "复评  " + card.grade();
             default -> card.field();
         };
-        c.lines(note, -86, 108, 176, 16, 1, ink);
-        String title = card.title().strip();
-        // Balance two or three rows for long titles without taking space from the question.
-        if (title.length() <= 33 && title.chars().allMatch(Character::isIdeographic)) {
-            int size = title.length() <= 18 ? 20 : title.length() <= 30 ? 18 : 16;
-            int rows = Math.ceilDiv(title.length(), 180 / size);
-            int perLine = Math.ceilDiv(title.length(), Math.max(1, rows));
-            var metrics = g.getFontMetrics(g.getFont().deriveFont((float) size));
-            for (int i = 0; i < rows; i++) {
-                String line = title.substring(i * perLine, Math.min(title.length(), (i + 1) * perLine));
-                c.text(line, -metrics.stringWidth(line) / 2, -18 + 11 * (2 * i - rows + 1), size, INK);
+        detail(c, body, note, 108, 1, ink);
+    }
+
+    private static void detail(StudioCanvas c, FontMetrics metrics, String text, int y, int rows, Color ink) {
+        for (String line : wrap(text, metrics, 172, rows).lines()) {
+            c.text(line, -86, y, 16, ink);
+            y += 24;
+        }
+    }
+
+    private static void title(StudioCanvas c, Font font, String title) {
+        boolean han = title.length() <= 66 && title.codePoints().allMatch(Character::isIdeographic);
+        int size = han ? 20 : 19;
+        var metrics = c.g.getFontMetrics(font.deriveFont((float) size));
+        var layout = wrap(title, metrics, 180, 2);
+        // Try a third row and smaller type before splitting a long word or dropping the ending.
+        while ((layout.truncated() || layout.splitWord()) && size > 16) {
+            size = size == 20 ? 18 : 16;
+            metrics = c.g.getFontMetrics(font.deriveFont((float) size));
+            layout = wrap(title, metrics, 180, 3);
+        }
+        int rows = layout.lines().size();
+        if (han && rows > 1 && !layout.truncated()) {
+            // Balance Chinese titles so a single character is not stranded on the last line.
+            int width = Math.ceilDiv(metrics.stringWidth(title), rows) + size - 1;
+            var balanced = wrap(title, metrics, Math.min(width, 180), rows);
+            if (!balanced.truncated()) layout = balanced;
+        }
+        for (int i = 0; i < rows; i++) {
+            String line = layout.lines().get(i);
+            c.text(line, -metrics.stringWidth(line) / 2, -18 + 11 * (2 * i - rows + 1), size, INK);
+        }
+    }
+
+    record Rows(List<String> lines, boolean truncated, boolean splitWord) { }
+
+    /** Prefer natural line boundaries, then fall back to whole graphemes for an oversized token. */
+    static Rows wrap(String value, FontMetrics metrics, int width, int maxRows) {
+        String text = WHITESPACE.matcher(value.strip()).replaceAll(" ");
+        if (text.isEmpty()) return new Rows(List.of(), false, false);
+        if (maxRows <= 0 || width <= 0) return new Rows(List.of(), true, false);
+        if (text.length() <= 64 && metrics.stringWidth(text) <= width) return new Rows(List.of(text), false, false);
+        var lines = new ArrayList<String>(maxRows);
+        var words = BreakIterator.getLineInstance(Locale.ROOT);
+        var characters = BreakIterator.getCharacterInstance(Locale.ROOT);
+        words.setText(text);
+        characters.setText(text);
+        boolean split = false;
+        int start = 0;
+        while (start < text.length() && lines.size() < maxRows) {
+            int end = start;
+            for (int next = characters.following(start); next != BreakIterator.DONE; next = characters.next()) {
+                if (metrics.stringWidth(text.substring(start, next)) > width) break;
+                end = next;
             }
-        } else {
-            var metrics = g.getFontMetrics(g.getFont().deriveFont(19f));
-            int width = metrics.stringWidth(title);
-            if (width > 348) {
-                c.lines(title, -89, -40, 182, 16, 3, INK);
-            } else {
-                // Keep a Latin word together when a break between words fits both rows.
-                int split = -1, longest = 177;
-                if (width > 176 && !title.contains("\n")) {
-                    for (int at = title.indexOf(' '); at > 0; at = title.indexOf(' ', at + 1)) {
-                        int extent = Math.max(metrics.stringWidth(title.substring(0, at)),
-                                metrics.stringWidth(title.substring(at + 1)));
-                        if (extent < longest) {
-                            split = at;
-                            longest = extent;
-                        }
-                    }
+            if (end == text.length()) {
+                lines.add(text.substring(start));
+                return new Rows(lines, false, split);
+            }
+            boolean last = lines.size() == maxRows - 1 || end == start;
+            if (last) {
+                if (metrics.stringWidth("…") > width) break;
+                while (end > start && metrics.stringWidth(text.substring(start, end).stripTrailing() + "…") > width) {
+                    end = characters.preceding(end);
                 }
-                if (split > 0) title = title.substring(0, split) + "\n" + title.substring(split + 1);
-                c.lines(title, -89, -31, 182, 19, 2, INK);
+            }
+            if (end > start && !Character.isWhitespace(text.codePointAt(end)) && !words.isBoundary(end)) {
+                int previous = words.preceding(end);
+                if (previous > start && characters.isBoundary(previous)) end = previous;
+                else split = true;
+            }
+            String line = text.substring(start, end).stripTrailing();
+            lines.add(last ? line + "…" : line);
+            if (last) break;
+            start = end;
+            while (start < text.length() && Character.isWhitespace(text.codePointAt(start))) {
+                start += Character.charCount(text.codePointAt(start));
             }
         }
+        return new Rows(lines, start < text.length(), split);
     }
 
     private enum Material {
