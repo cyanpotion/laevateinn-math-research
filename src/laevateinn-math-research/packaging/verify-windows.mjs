@@ -105,7 +105,21 @@ async function press(client, id) {
   assert.equal((await client.command('press', { id })).ok, true, id);
 }
 
-async function checkNetworkSettings(client) {
+async function rejectDesktopAction(client, state, id) {
+  const button = state.controls.find(c => c.id === id);
+  assert.equal(button?.nativeOnly, true, id);
+  const denied = /Research room action unavailable/;
+  await assert.rejects(client.command('press', { id }), denied, id);
+  await assert.rejects(client.command('ui_click', { x: button.x, y: button.y }), denied, id);
+  const after = await client.state();
+  assert.equal(after.screen, state.screen, id);
+  assert.equal(after.quitting, false, id);
+  assert.equal(after.busy, false, id);
+  assert.equal(after.cards, state.cards, id);
+  assert.equal(after.papers, state.papers, id);
+}
+
+async function checkSettings(client) {
   await press(client, 'settings');
   const settings = await client.state();
   assert.equal(settings.screen, 'SETTINGS');
@@ -127,6 +141,24 @@ async function checkNetworkSettings(client) {
   const restored = await client.state();
   assert.equal(restored.screen, 'SETTINGS');
   assert.equal(restored.busy, false);
+
+  assert.equal(restored.controls.find(c => c.id === 'rule_library')?.nativeOnly, false);
+  await press(client, 'rule_library');
+  const rules = await client.state();
+  assert.equal(rules.screen, 'RULE_LIBRARY');
+  assert.equal(rules.controls.find(c => c.id === 'rule_back')?.nativeOnly, false);
+  const library = await readFile(await client.screenshot(join(run, 'rule-library.png')));
+  assert.ok(!library.equals(before) && !library.equals(view), 'Rule library retained a previous frame');
+  await rejectDesktopAction(client, rules, 'rule_choose');
+  await press(client, 'rule_back');
+  assert.equal((await client.state()).screen, 'SETTINGS');
+
+  await press(client, 'accounts');
+  const accounts = await client.state();
+  assert.equal(accounts.screen, 'ACCOUNTS');
+  await rejectDesktopAction(client, accounts, 'account_add');
+  await press(client, 'settings');
+  assert.equal((await client.state()).screen, 'SETTINGS');
 }
 
 async function checkEvents(client, expected) {
@@ -292,7 +324,8 @@ async function firstVisit(client, state) {
   assert.equal(state.cards + state.papers, 0);
   assert.equal(state.cardSkin, 'campus');
   await client.screenshot(join(run, 'room.png'));
-  await checkNetworkSettings(client);
+  await rejectDesktopAction(client, state, 'exit_game');
+  await checkSettings(client);
   for (const id of ['more', 'resources', 'resource_refresh']) await press(client, id);
   assert.equal((await client.state()).screen, 'RESOURCES');
   await client.screenshot(join(run, 'resources.png'));
@@ -313,6 +346,7 @@ async function firstVisit(client, state) {
   const pages = await checkTimeline(client);
   const events = [
     'press settings', 'press network', 'press network_back',
+    'press rule_library', 'press rule_back', 'press accounts', 'press settings',
     'press more', 'press resources', 'press resource_refresh', 'press pool',
     'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic',
     'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'press skin_view_back', 'press skin_apply',
