@@ -147,15 +147,23 @@ final class StudioQueueJourneyTest {
     }
 
     private ObjectNode startButton() {
+        return nativeButton("queue_start");
+    }
+
+    private ObjectNode nativeButton(String id) {
         var button = room.state().path("controls").valueStream()
-                .filter(c -> "queue_start".equals(c.path("id").textValue())).findFirst().orElseThrow();
+                .filter(c -> id.equals(c.path("id").textValue())).findFirst().orElseThrow();
         assertTrue(button.path("nativeOnly").asBoolean());
         return JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
     }
 
     private Prompt preview() {
+        return openPrompt("queue_start");
+    }
+
+    private Prompt openPrompt(String id) {
         assertTrue(prompts.isEmpty());
-        assertTrue(room.input("ui_click", startButton()).path("ok").asBoolean(), () -> room.message);
+        assertTrue(room.input("ui_click", nativeButton(id)).path("ok").asBoolean(), () -> room.message);
         assertEquals(1, prompts.size(), () -> room.message);
         return prompts.remove();
     }
@@ -369,16 +377,33 @@ final class StudioQueueJourneyTest {
         calls.getFirst().release().countDown();
         await(() -> !room.researchInProgress());
         var run = room.notebook.run(first).orElseThrow();
-        assertEquals(ResearchRun.Status.LIMIT, run.status());
+        assertEquals(ResearchRun.Status.BLOCKED, run.status());
+        assertEquals(1, run.limit());
         assertEquals(1, run.used());
+        assertEquals(1, run.total());
+        assertNull(run.pending());
         // A changed rule invalidates the answer before stage assessment. Keep only the original provenance.
         var result = run.history().getLast();
-        assertEquals(StepReport.Meaning.UNCLEAR, result.report().meaning());
-        assertTrue(result.report().receipts().isEmpty());
+        assertEquals(ResearchRun.Action.INTERRUPT, result.action());
+        assertNull(result.report());
+        assertEquals(List.of("本轮规范或核准范围已变化，请重新核对后继续。"), run.gaps());
         assertEquals(sent.digest(), result.attempt().rulesVersion());
         assertEquals(sent.hashes(), RuleHistory.sources(profile, 1, sent.digest()).orElseThrow());
         assertFalse(active());
         assertEquals(1, room.notebook.store().list().size());
+
+        // Clearing the blocker still leaves the exhausted group waiting for a separate decision.
+        press("queue_paper_0");
+        press("research_record");
+        var decision = openPrompt("manual_review");
+        assertTrue(decision.text().contains("规范或核准范围已变化"));
+        assertFalse(decision.text().contains("尚未核对原始定理") || decision.text().contains("需要核对原文"));
+        decision.accept().accept(decision.text().replaceFirst("选择=", "选择=已解除"));
+        room.tick();
+        var cleared = room.notebook.run(first).orElseThrow();
+        assertEquals(ResearchRun.Status.LIMIT, cleared.status());
+        assertEquals(1, cleared.used());
+        assertFalse(room.researchInProgress());
         assertEquals(1, calls.size());
     }
 

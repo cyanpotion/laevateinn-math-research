@@ -179,8 +179,7 @@ final class StudioAutoStartTest {
         assertTrue(calls.isEmpty());
     }
 
-    @Test void timelineOpensLocalSearchSectionsWithoutSendingTheDraft() throws Exception {
-        var initial = saved();
+    private void openTimeline() throws InterruptedException {
         press("timeline");
         long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
         while (room.screen != ResearchSession.Screen.REPORT && System.nanoTime() < end) {
@@ -188,6 +187,11 @@ final class StudioAutoStartTest {
             Thread.sleep(10);
         }
         assertEquals("研究历程", room.reportTitle, () -> room.message);
+    }
+
+    @Test void timelineOpensLocalSearchSectionsWithoutSendingTheDraft() throws Exception {
+        var initial = saved();
+        openTimeline();
         assertTrue(room.report.contains("开题与前作对照") && room.report.contains("选刊来源对照")
                 && room.report.contains("优化来源对照"), () -> room.report);
         assertFalse(room.report.contains(DRAFT));
@@ -424,14 +428,29 @@ final class StudioAutoStartTest {
     }
 
     @Test void aPauseCannotAuthorizeAnAnswerUnderChangedRules() throws Exception {
+        answer = BLOCKED.replace("核对原文", "核对原文 PRIVATE_GAP");
         start();
+        var sent = saved().pending();
         press("pause");
         Files.writeString(home.resolve("math_research_public/opening.md"), "Replaced opening rule");
-        var report = settle(Status.PAUSED).history().getLast().report();
-        assertEquals(StepReport.Meaning.UNCLEAR, report.meaning());
-        assertFalse(report.reply().contains("缺少原始资料。"));
-        assertTrue(report.quote().isEmpty());
-        assertTrue(report.receipts().isEmpty());
+        var paused = settle(Status.PAUSED);
+        assertEquals(Status.BLOCKED, paused.phase());
+        assertEquals(1, paused.used());
+        assertEquals(1, paused.total());
+        var interrupted = paused.history().getLast();
+        assertEquals(Action.INTERRUPT, interrupted.action());
+        assertEquals(sent, interrupted.attempt());
+        assertNull(interrupted.report());
+        assertEquals(List.of("本轮规范或核准范围已变化，请重新核对后继续。"), paused.gaps());
+
+        press("resume");
+        assertEquals(Status.BLOCKED, saved().status());
+        assertTrue(shown("manual_review"));
+        assertFalse(shown("auto_start"));
+        assertFalse(room.automating());
+        openTimeline();
+        assertTrue(room.report.contains("规范或核准范围已变化"));
+        assertFalse(room.report.contains("缺少原始资料") || room.report.contains("PRIVATE_GAP"));
         assertEquals(1, calls.size());
     }
 }

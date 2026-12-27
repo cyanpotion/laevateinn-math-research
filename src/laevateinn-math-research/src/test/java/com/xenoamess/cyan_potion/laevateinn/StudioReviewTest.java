@@ -219,6 +219,18 @@ class StudioReviewTest {
         }
     }
 
+    @Test void ruleChangeNoticeRequiresTheExactTransportReason() {
+        String reason = "本轮规范或核准范围已变化，请重新核对后继续。";
+        var pending = ResearchRun.start(SENSITIVE, 1).dispatch("v", SENSITIVE);
+        String id = pending.pending().id();
+        for (var run : List.of(pending.reject(id, reason), pending.interrupted(id, reason))) {
+            for (String view : both(run)) assertTrue(view.contains("规范或核准范围已变化"));
+        }
+        for (var run : List.of(pending.interrupted(id, reason + SENSITIVE), blocked(1, 2, 0, reason))) {
+            for (String view : both(run)) assertFalse(view.contains("规范或核准范围已变化"));
+        }
+    }
+
     @Test void reviewPreparationFailureExplainsHowToRecoverWithoutEchoingDiagnostics() {
         String failure = "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。";
         for (int step : List.of(5, 6)) {
