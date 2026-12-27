@@ -24,6 +24,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -41,6 +42,21 @@ public final class ResearchAgent implements AutoCloseable {
     /** A local turn ID alone cannot establish that the model service accepted a request. */
     public enum Delivery { REJECTED, ACCEPTED, UNKNOWN }
 
+    /** No payloads or identifiers. Delivery remains the only evidence of whether to charge a workflow attempt. */
+    public sealed interface FailureDiagnostic extends java.io.Serializable {
+        enum Local implements FailureDiagnostic { DEADLINE, CANCELLED, OTHER }
+
+        record Exchange(CodexExchangeException.Stage stage, CodexExchangeException.Reason reason)
+                implements FailureDiagnostic { }
+
+        record Turn(CodexAppServer.FailureKind kind, CodexAppServer.ConnectionFailure connection, int httpStatus)
+                implements FailureDiagnostic {
+            public Turn {
+                if (httpStatus < 100 || httpStatus > 599) httpStatus = 0;
+            }
+        }
+    }
+
     /** Usage for this proposal only. Missing token counts are -1. No account balance is implied. */
     public record MeteredRound(String text, long inputTokens, long outputTokens, List<String> searchSources) {
         public MeteredRound(String text, long inputTokens, long outputTokens) {
@@ -55,6 +71,7 @@ public final class ResearchAgent implements AutoCloseable {
         @java.io.Serial private static final long serialVersionUID = 1L;
         private final Delivery delivery;
         private final CodexAppServer.FailureKind failureKind;
+        private final FailureDiagnostic diagnostic;
         private final long inputTokens;
         private final long outputTokens;
 
@@ -62,11 +79,13 @@ public final class ResearchAgent implements AutoCloseable {
             super(message);
             delivery = round.delivery;
             failureKind = round.failureKind;
+            diagnostic = round.diagnostic;
             inputTokens = round.inputTokens;
             outputTokens = round.outputTokens;
         }
 
         public Delivery delivery() { return delivery; }
+        public FailureDiagnostic diagnostic() { return diagnostic; }
         public boolean usageLimited() { return failureKind == CodexAppServer.FailureKind.USAGE_LIMIT; }
         /** Verified per-turn counts from a successful completion, or -1 when unavailable. */
         public long inputTokens() { return inputTokens; }
@@ -93,7 +112,9 @@ public final class ResearchAgent implements AutoCloseable {
         Thread watchdog;
         volatile boolean interruptedByDeadline;
         Delivery delivery = Delivery.REJECTED;
+        BiConsumer<Delivery, FailureDiagnostic> failureObserver;
         CodexAppServer.FailureKind failureKind;
+        FailureDiagnostic diagnostic = FailureDiagnostic.Local.OTHER;
         long inputTokens = -1, outputTokens = -1;
         boolean pauseWriteFailed;
 
@@ -117,6 +138,9 @@ public final class ResearchAgent implements AutoCloseable {
 
         void terminal(CodexAppServer.Completion result) {
             failureKind = result.failureKind();
+            if (!result.successful()) {
+                diagnostic = new FailureDiagnostic.Turn(failureKind, result.connectionFailure(), result.httpStatus());
+            }
             // A sibling can revoke the grant during shutdown. Retain only the verified counts,
             // never the completion or its answer, when reporting a subsequent local failure.
             if (result.successful()) {
@@ -150,6 +174,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final ChatGptAccounts accounts;
     private CodexNetwork network = CodexNetwork.SYSTEM;
     private Consumer<UsageWindows> windowObserver;
+    private BiConsumer<Delivery, FailureDiagnostic> failureObserver;
     private Runnable approvalCheck;
     private final Consumer<ResearchAgent> release;
     private final RoundClock clock;
@@ -242,6 +267,12 @@ public final class ResearchAgent implements AutoCloseable {
         windowObserver = Objects.requireNonNull(observer);
     }
 
+    /** Optional nonblocking observer for this agent's automatic round. No diagnostic is persisted. */
+    public synchronized void observeFailures(BiConsumer<Delivery, FailureDiagnostic> observer) {
+        if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改失败观察器。");
+        failureObserver = Objects.requireNonNull(observer);
+    }
+
     /** Revalidate an explicit preview on the worker before both thread/start and turn/start. */
     public synchronized void verifyBeforeSend(Runnable check) {
         if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改授权检查。");
@@ -257,8 +288,10 @@ public final class ResearchAgent implements AutoCloseable {
         return clock.nanoTime() - deadline >= 0;
     }
 
-    private static IOException timeout() {
-        return new IOException("Codex 讨论超时，未采用迟到回复。请核对原请求，未自动重投。");
+    private static final class RoundTimeout extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        private static final String MESSAGE = "Codex 讨论超时，未采用迟到回复。请核对原请求，未自动重投。";
+        private RoundTimeout() { super(MESSAGE); }
     }
 
     /**
@@ -274,7 +307,7 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     /**
-     * Execute one already approved, role-specific message in a new read-only thread without search.
+     * Execute one already approved, role-specific message in a new read-only thread.
      * The caller binds its own rule revision and checks the unmodified final text. Streamed text is preview only.
      * The time limit includes authorization, server and thread startup, dispatch and completion.
      * Use a separate agent and request ID for each independent reviewer.
@@ -288,19 +321,42 @@ public final class ResearchAgent implements AutoCloseable {
     public MeteredRound executeMeteredRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
         var round = new RoundState(clock.nanoTime());
+        try {
+            return completeRound(message, timeout, delta, round);
+        } catch (RoundFailure failure) {
+            if (round.failureObserver != null) {
+                try {
+                    round.failureObserver.accept(failure.delivery(), failure.diagnostic());
+                } catch (RuntimeException ignored) {
+                    // A diagnostic sink cannot replace the original delivery decision.
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private MeteredRound completeRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta,
+                                       RoundState round) throws RoundFailure {
         if (message == null || message.instructions() == null || message.instructions().isBlank()
                 || !validInput(message.input(), timeout, delta)) {
             throw round.failure("请核对本轮研究指令、资料、时限和回复接收器。");
         }
         try {
             var result = submit(0, message.instructions(), message.input(), timeout, delta, round);
-            if (expired()) throw timeout();
+            if (expired()) throw new RoundTimeout();
             return result;
         } catch (InterruptedException stopped) {
-            if (round.interruptedByDeadline) throw round.failure(timeout().getMessage());
+            if (round.interruptedByDeadline) {
+                round.diagnostic = FailureDiagnostic.Local.DEADLINE;
+                throw round.failure(RoundTimeout.MESSAGE);
+            }
+            round.diagnostic = FailureDiagnostic.Local.CANCELLED;
             Thread.currentThread().interrupt();
             throw round.failure("本轮研究已停止。");
         } catch (IOException failure) {
+            if (failure instanceof RoundTimeout && !(round.diagnostic instanceof FailureDiagnostic.Exchange)) {
+                round.diagnostic = FailureDiagnostic.Local.DEADLINE;
+            }
             throw round.failure(failure.getMessage());
         } catch (RuntimeException failure) {
             throw round.failure("本轮研究未完成，请先核对本机记录。");
@@ -323,7 +379,7 @@ public final class ResearchAgent implements AutoCloseable {
 
     private void beforeRequest() throws InterruptedException, IOException {
         checkOpen();
-        if (automatic && expired()) throw timeout();
+        if (automatic && expired()) throw new RoundTimeout();
     }
 
     private void checkRequestGrant(ResearchSession target) throws InterruptedException, IOException {
@@ -359,6 +415,9 @@ public final class ResearchAgent implements AutoCloseable {
             }
             if (network == null) throw new IOException("请先修复本档案的网络设置。");
             invoked = true;
+            // Only the invocation claiming this agent may report its outcome.
+            round.failureObserver = failureObserver;
+            failureObserver = null;
             worker = Thread.currentThread();
             stage = Stage.STARTING;
         }
@@ -380,11 +439,11 @@ public final class ResearchAgent implements AutoCloseable {
                     + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n" + input;
             result = execute(claimDirectory(round), instructions, text, timeout, delta, round);
             checkOpen();
-            if (expired()) throw timeout();
+            if (expired()) throw new RoundTimeout();
             synchronized (controls) {
                 synchronized (this) {
                     checkOpen();
-                    if (expired()) throw timeout();
+                    if (expired()) throw new RoundTimeout();
                     completed = session;
                     stage = Stage.FINISHED;
                 }
@@ -478,7 +537,7 @@ public final class ResearchAgent implements AutoCloseable {
                 beforeRequest();
                 if (!automatic) deadline = clock.nanoTime() + timeout.toNanos();
                 remaining = automatic ? Duration.ofNanos(deadline - clock.nanoTime()) : timeout;
-                if (!remaining.isPositive()) throw timeout();
+                if (!remaining.isPositive()) throw new RoundTimeout();
                 stage = Stage.RUNNING;
             }
             var result = opened.awaitCompletion(remaining, preview(opened, delta, round));
@@ -495,13 +554,16 @@ public final class ResearchAgent implements AutoCloseable {
         } catch (InterruptedException stopped) {
             throw new InterruptedException("本轮研究已停止。");
         } catch (IOException | RuntimeException error) {
+            if (error instanceof CodexExchangeException failure) {
+                round.diagnostic = new FailureDiagnostic.Exchange(failure.stage(), failure.reason());
+            }
             boolean rejected = attempted && stage == Stage.STARTING && error instanceof CodexExchangeException reply
                     && reply.stage() == CodexExchangeException.Stage.REPLY
                     && reply.reason() == CodexExchangeException.Reason.REJECTED;
             if (rejected) round.delivery = Delivery.REJECTED;
             beforeRequest();
             if (stage == Stage.RUNNING && (expired() || error instanceof CodexExchangeException failure
-                    && failure.reason() == CodexExchangeException.Reason.DEADLINE)) throw timeout();
+                    && failure.reason() == CodexExchangeException.Reason.DEADLINE)) throw new RoundTimeout();
             if (rejected) {
                 throw new Notice("Codex 已明确拒绝启动本轮讨论，未自动重投。请核对模型和请求设置。");
             }

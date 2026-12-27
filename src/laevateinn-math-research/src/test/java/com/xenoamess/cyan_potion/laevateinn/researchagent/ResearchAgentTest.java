@@ -6,11 +6,13 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.ConnectionFailure;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.FailureDiagnostic;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
@@ -425,8 +427,9 @@ class ResearchAgentTest {
         for (Reason reason : List.of(Reason.REJECTED, Reason.DEADLINE, Reason.DISCONNECTED, Reason.MALFORMED)) {
             var stub = new Stub();
             stub.startError = constructor.newInstance(Stage.REPLY, reason);
-            assertEquals(reason == Reason.REJECTED ? Delivery.REJECTED : Delivery.UNKNOWN,
-                    automaticFailure(stub).delivery());
+            var failure = automaticFailure(stub);
+            assertEquals(reason == Reason.REJECTED ? Delivery.REJECTED : Delivery.UNKNOWN, failure.delivery());
+            assertEquals(new FailureDiagnostic.Exchange(Stage.REPLY, reason), failure.diagnostic());
             assertEquals(1, stub.opens);
         }
         for (boolean preview : List.of(false, true)) {
@@ -434,6 +437,34 @@ class ResearchAgentTest {
             stub.preview = preview;
             stub.fail = "stream";
             assertEquals(preview ? Delivery.ACCEPTED : Delivery.UNKNOWN, automaticFailure(stub).delivery());
+        }
+    }
+
+    @Test void failureObserverIsScopedToOneDispatchAndCannotChangeOrRepeatIt() throws Exception {
+        session.preview = false;
+        session.result = new Completion("failed", "SENSITIVE", FailureKind.FAILED, 0,
+                9, 7, false, List.of("https://private.invalid/"), ConnectionFailure.STREAM_DISCONNECTED);
+        var events = new ArrayList<FailureDiagnostic>();
+        try (var agent = bind(request, session)) {
+            agent.observeFailures((delivery, detail) -> {
+                assertEquals(Delivery.UNKNOWN, delivery);
+                events.add(detail);
+                throw new IllegalStateException("SENSITIVE observer failure");
+            });
+            var message = new ResearchInstructions.Message("SENSITIVE role", "SENSITIVE input");
+            var failure = assertThrows(RoundFailure.class, () -> agent.executeRound(message, LIMIT, IGNORE));
+            assertEquals(Delivery.UNKNOWN, failure.delivery());
+            assertEquals(-1, failure.inputTokens());
+            assertEquals(-1, failure.outputTokens());
+            assertNull(failure.getCause());
+            assertEquals(new FailureDiagnostic.Turn(FailureKind.FAILED, ConnectionFailure.STREAM_DISCONNECTED, 0),
+                    failure.diagnostic());
+            assertFalse(failure.diagnostic().toString().contains("SENSITIVE"));
+            assertFalse(failure.diagnostic().toString().contains("private"));
+            assertThrows(IllegalStateException.class, () -> agent.observeFailures((delivery, detail) -> fail()));
+            assertThrows(RoundFailure.class, () -> agent.executeRound(message, LIMIT, IGNORE));
+            assertEquals(List.of(failure.diagnostic()), events);
+            assertEquals(1, session.opens);
         }
     }
 
@@ -452,6 +483,7 @@ class ResearchAgentTest {
                     default -> Delivery.UNKNOWN;
                 };
                 assertEquals(preview ? Delivery.ACCEPTED : expected, error.delivery(), kind.name());
+                assertEquals(new FailureDiagnostic.Turn(kind, ConnectionFailure.NONE, 0), error.diagnostic());
                 assertEquals(kind == FailureKind.USAGE_LIMIT, error.usageLimited());
                 if (kind == FailureKind.AUTHORIZATION) assertTrue(error.getMessage().contains("授权"));
                 if (kind == FailureKind.USAGE_LIMIT) assertTrue(error.getMessage().contains("管理用量"));

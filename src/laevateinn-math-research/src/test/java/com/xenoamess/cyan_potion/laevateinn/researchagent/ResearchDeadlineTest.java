@@ -50,6 +50,7 @@ class ResearchDeadlineTest {
             };
             assertEquals(List.of(Block.values()).subList(0, block.ordinal() + 1), session.calls);
             assertEquals(expected, failure.delivery());
+            assertEquals(ResearchAgent.FailureDiagnostic.Local.DEADLINE, failure.diagnostic());
             assertFalse(failure.usageLimited());
             assertTrue(session.interrupted, "the deadline must wake the stalled operation");
             assertFalse(Thread.currentThread().isInterrupted(), "internal timeout interrupted the caller");
@@ -83,6 +84,7 @@ class ResearchDeadlineTest {
                     () -> agent.executeMeteredRound(MESSAGE, Duration.ofSeconds(10), ignored -> fail()));
             assertTrue(Thread.interrupted());
             assertEquals(Delivery.REJECTED, failure.delivery());
+            assertEquals(ResearchAgent.FailureDiagnostic.Local.CANCELLED, failure.diagnostic());
             assertFalse(failure.getMessage().contains("private details"));
             assertEquals(1, session.released.get());
         } finally {

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.ConnectionFailure;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import org.junit.jupiter.api.Test;
 
@@ -136,6 +137,46 @@ class CodexPhaseTest {
         Completion unavailable = run(FAILED.formatted("{\"httpConnectionFailed\":{\"httpStatusCode\":503}}"));
         assertEquals(FailureKind.TEMPORARY, unavailable.failureKind());
         assertEquals(503, unavailable.httpStatus());
+    }
+
+    @Test
+    void onlyKnownConnectionDetailsSurviveAnErrorWithOrWithoutHttpStatus() throws Exception {
+        var http = run(FAILED.formatted("{\"httpConnectionFailed\":{\"httpStatusCode\":503}}"));
+        assertEquals(ConnectionFailure.HTTP_CONNECTION, http.connectionFailure());
+        assertEquals(FailureKind.TEMPORARY, http.failureKind());
+        var connect = run(FAILED.formatted("{\"responseStreamConnectionFailed\":{}}"));
+        assertEquals(ConnectionFailure.STREAM_CONNECTION, connect.connectionFailure());
+        assertEquals(0, connect.httpStatus());
+        assertFalse(connect.acceptedBeforeFailure());
+        var dropped = run(PREVIEW + FAILED.formatted("""
+                {"responseStreamDisconnected":{"httpStatusCode":999,"message":"https://private.invalid/"}}"""));
+        assertEquals(ConnectionFailure.STREAM_DISCONNECTED, dropped.connectionFailure());
+        assertEquals(0, dropped.httpStatus());
+        assertTrue(dropped.acceptedBeforeFailure());
+        assertEquals(-1, dropped.inputTokens());
+        assertFalse(dropped.toString().contains("private"));
+        var exhausted = run(FAILED.formatted("{\"responseTooManyFailedAttempts\":{\"httpStatusCode\":429}}"));
+        assertEquals(ConnectionFailure.ATTEMPTS_EXHAUSTED, exhausted.connectionFailure());
+        assertEquals(FailureKind.RATE_LIMIT, exhausted.failureKind());
+        var unknown = run(FAILED.formatted("{\"private\":{\"httpStatusCode\":401}}"));
+        assertEquals(ConnectionFailure.NONE, unknown.connectionFailure());
+        assertEquals(0, unknown.httpStatus());
+        assertEquals(FailureKind.FAILED, unknown.failureKind());
+    }
+
+    @Test
+    void connectionNotificationCannotLeakAcrossRetriesOrTurns() throws Exception {
+        String notification = ERROR.replace("\"usageLimitExceeded\"", "{\"responseStreamDisconnected\":{}}");
+        var failure = run(notification.formatted(false) + FAILED.formatted("null"));
+        assertEquals(ConnectionFailure.STREAM_DISCONNECTED, failure.connectionFailure());
+        var terminal = FAILED.formatted("{\"responseStreamDisconnected\":{\"httpStatusCode\":null}}");
+        assertEquals(ConnectionFailure.STREAM_DISCONNECTED,
+                run(ERROR.formatted(false).replace("\"usageLimitExceeded\"", "null") + terminal).connectionFailure());
+        assertEquals(FailureKind.USAGE_LIMIT, run(ERROR.formatted(false) + terminal).failureKind());
+        String answer = message("final_answer", "答复") + COMPLETE;
+        assertEquals(ConnectionFailure.NONE, run(notification.formatted(true) + answer).connectionFailure());
+        assertEquals(ConnectionFailure.NONE, run(notification.formatted(false)
+                .replace("\"A\"", "\"other\"") + answer).connectionFailure());
     }
 
     @Test

@@ -278,12 +278,29 @@ public final class CodexAppServer implements AutoCloseable {
         NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, TEMPORARY, MODEL, INTERRUPTED, FAILED
     }
 
+    /** Whitelisted connection details from codexErrorInfo. These never determine admission. */
+    public enum ConnectionFailure {
+        NONE(""), HTTP_CONNECTION("httpConnectionFailed"), STREAM_CONNECTION("responseStreamConnectionFailed"),
+        STREAM_DISCONNECTED("responseStreamDisconnected"), ATTEMPTS_EXHAUSTED("responseTooManyFailedAttempts");
+
+        private final String field;
+
+        ConnectionFailure(String field) { this.field = field; }
+    }
+
     /**
      * Absent HTTP status is zero. Unverified per-turn token counts are both -1.
      * A failure may follow confirmed work even if no text delta reached the caller.
      */
     public record Completion(String status, String text, FailureKind failureKind, int httpStatus,
-                             long inputTokens, long outputTokens, boolean acceptedBeforeFailure, List<String> searchSources) {
+                             long inputTokens, long outputTokens, boolean acceptedBeforeFailure, List<String> searchSources,
+                             ConnectionFailure connectionFailure) {
+        public Completion(String status, String text, FailureKind failureKind, int httpStatus,
+                          long inputTokens, long outputTokens, boolean acceptedBeforeFailure, List<String> searchSources) {
+            this(status, text, failureKind, httpStatus, inputTokens, outputTokens, acceptedBeforeFailure, searchSources,
+                    ConnectionFailure.NONE);
+        }
+
         public Completion(String status, String text, FailureKind failureKind, int httpStatus,
                           long inputTokens, long outputTokens, boolean acceptedBeforeFailure) {
             this(status, text, failureKind, httpStatus, inputTokens, outputTokens, acceptedBeforeFailure, List.of());
@@ -324,7 +341,12 @@ public final class CodexAppServer implements AutoCloseable {
         }
 
         private Completion afterWork(boolean accepted) {
-            return accepted ? new Completion(status, "", failureKind, httpStatus, -1, -1, true) : this;
+            return accepted ? new Completion(status, "", failureKind, httpStatus, -1, -1, true, List.of(),
+                    connectionFailure) : this;
+        }
+
+        private boolean genericFailure() {
+            return failureKind == FailureKind.FAILED && httpStatus == 0;
         }
 
         /** True only for an acknowledged successful turn with a final answer. */
@@ -413,12 +435,16 @@ public final class CodexAppServer implements AutoCloseable {
 
     private static Completion failed(JsonNode info) {
         int httpStatus = 0;
+        var connection = ConnectionFailure.NONE;
         if (info.isObject()) {
-            for (String type : List.of("httpConnectionFailed", "responseStreamConnectionFailed",
-                    "responseStreamDisconnected", "responseTooManyFailedAttempts")) {
-                JsonNode code = info.path(type).path("httpStatusCode");
+            for (var type : ConnectionFailure.values()) {
+                if (type == ConnectionFailure.NONE || !info.path(type.field).isObject()) continue;
+                // Disconnections often carry no HTTP status. Keep only the known field's category.
+                if (connection == ConnectionFailure.NONE) connection = type;
+                JsonNode code = info.path(type.field).path("httpStatusCode");
                 if (code.isIntegralNumber() && code.canConvertToInt() && code.asInt() >= 100 && code.asInt() <= 599) {
                     httpStatus = code.asInt();
+                    connection = type;
                     break;
                 }
             }
@@ -438,7 +464,7 @@ public final class CodexAppServer implements AutoCloseable {
                 default -> httpStatus >= 500 ? FailureKind.TEMPORARY : FailureKind.FAILED;
             };
         };
-        return new Completion("failed", "", kind, httpStatus);
+        return new Completion("failed", "", kind, httpStatus, -1, -1, false, List.of(), connection);
     }
 
     // Check both the stream and the final snapshot. Neither is guaranteed to include all items.
@@ -569,8 +595,12 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 if ("failed".equals(status) || turn.hasNonNull("error")) {
                     Completion failure = failed(turn.path("error").path("codexErrorInfo"));
-                    if (notification != null && failure.failureKind() == FailureKind.FAILED
-                            && failure.httpStatus() == 0) failure = notification;
+                    // Preserve refusal and HTTP precedence. When both are generic, keep any
+                    // terminal connection detail even if the earlier notification omitted it.
+                    if (notification != null && failure.genericFailure()
+                            && (!notification.genericFailure() || failure.connectionFailure() == ConnectionFailure.NONE)) {
+                        failure = notification;
+                    }
                     return failure.afterWork(accepted);
                 }
                 if (notification != null) return notification.afterWork(accepted);
