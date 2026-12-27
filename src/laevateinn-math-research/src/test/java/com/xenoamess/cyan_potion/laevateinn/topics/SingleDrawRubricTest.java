@@ -48,6 +48,8 @@ class SingleDrawRubricTest {
     @Test void onePlaceReviewsEveryReportedCandidateWithoutPromotingAnUncertainOne() throws IOException {
         var pool = new TopicPool(profile, RULES);
         var request = pool.request(1, "图论", List.of());
+        assertTrue(request.contains("本次检索内用原题、别名和等价表述核对后续工作"));
+        assertTrue(request.contains("不能用已知重复题凑足 count"));
         assertTrue(request.contains("逐项列入 candidates"));
         assertTrue(request.contains("未能排除重合填 uncertain"));
         var response = new JsonMapper().readTree(CANDIDATE.formatted("未入选"));
