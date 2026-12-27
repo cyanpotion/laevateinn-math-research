@@ -253,6 +253,8 @@ public final class TopicDraw {
     /** Only locally defined categories may be displayed for a failed search. */
     public enum DrawProblem {
         INTERRUPTED_STREAM("检索回复传输中断"),
+        TRUNCATED_BODY("检索回复传输中断，数据提前结束"),
+        SOCKET_INTERRUPTED("检索回复传输中断，读取时连接异常"),
         MISSING_COMPLETION("检索连接已关闭，未收到完成信号"),
         INVALID_STREAM("检索回复的事件格式或顺序异常"),
         INCOMPLETE("检索回复未完整生成"),

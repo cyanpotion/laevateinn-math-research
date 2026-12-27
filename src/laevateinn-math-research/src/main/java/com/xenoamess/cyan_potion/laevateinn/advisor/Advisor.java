@@ -1155,7 +1155,14 @@ public final class Advisor implements AutoCloseable {
         String code = Objects.toString(failure.code(), "");
         return switch (failure.kind()) {
             case INTERRUPTED -> switch (code) {
-                case "body_interrupted", "client_closed" -> DrawProblem.INTERRUPTED_STREAM;
+                case "client_closed" -> DrawProblem.INTERRUPTED_STREAM;
+                case "body_interrupted" -> failure.status() != 200 ? DrawProblem.INTERRUPTED_STREAM
+                        : switch (failure.shape()) {
+                            case "stream_read_timeout" -> DrawProblem.TIMEOUT;
+                            case "stream_read_eof" -> DrawProblem.TRUNCATED_BODY;
+                            case "stream_read_socket" -> DrawProblem.SOCKET_INTERRUPTED;
+                            default -> DrawProblem.INTERRUPTED_STREAM;
+                        };
                 case "stream_stalled" -> DrawProblem.TIMEOUT;
                 case "missing_completion" -> DrawProblem.MISSING_COMPLETION;
                 case "malformed_json", "conflicting_event", "conflicting_response", "missing_event_data",

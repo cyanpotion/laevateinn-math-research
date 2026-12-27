@@ -98,7 +98,7 @@ class SingleDrawNoticeTest {
     private static Stream<Arguments> streams() {
         return Stream.of(
                 arguments(MISSING_COMPLETION, "", INTERRUPTED),
-                arguments(INTERRUPTED_STREAM, "", INTERRUPTED),
+                arguments(TRUNCATED_BODY, "", INTERRUPTED),
                 arguments(INVALID_STREAM, "{\"type\":\"private-malformed\"", INTERRUPTED),
                 arguments(INCOMPLETE, """
                         {"type":"response.incomplete","response":{"incomplete_details":{"reason":"private"}}}""",
@@ -127,9 +127,9 @@ class SingleDrawNoticeTest {
                 exchange.getRequestBody().readAllBytes();
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 exchange.getResponseHeaders().set("Connection", "close");
-                exchange.sendResponseHeaders(200, bytes.length + (expected == INTERRUPTED_STREAM ? 1 : 0));
+                exchange.sendResponseHeaders(200, bytes.length + (expected == TRUNCATED_BODY ? 1 : 0));
                 exchange.getResponseBody().write(bytes);
-                if (expected == INTERRUPTED_STREAM) {
+                if (expected == TRUNCATED_BODY) {
                     // Disconnect only after the two events reached the caller, never during the handshake.
                     exchange.getResponseBody().flush();
                     heartbeats.await(3, TimeUnit.SECONDS);
