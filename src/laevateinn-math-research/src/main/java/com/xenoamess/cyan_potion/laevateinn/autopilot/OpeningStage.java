@@ -45,8 +45,9 @@ public final class OpeningStage implements Stage {
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
                 发现核心已被覆盖时，报告 COLLISION 并指出文献位置和覆盖证据，立即停止写稿，等玩家选择 A 或 C。
                 否则完整写出 title（英文题名）和 body（英文正文）。body 从单行 # Abstract 开始，另起段落写摘要，
-                再以 # Introduction 开始引言，后文给出定义、完整定理与论证。Proof 单独起行。每条引用单列 [1] 或 [1][2]，
-                从 1 开始按 prior 索引，每条都要引用，编号范围须展开。不要再附书目，本机会追加 # References。
+                再以 # Introduction 开始引言，后文给出定义、完整定理与论证。Proof 单独起行。
+                引用标记须与所引主张同行同句，放在句末标点之前，不要另起一行。例如 Trees are connected [1].
+                从 1 开始按 prior 索引，每条都要引用，编号范围须展开如 [1][2]。不要再附书目，本机会追加 # References。
                 正文为普通段落，区间、下标等数学记号须放在公式内。
                 节标题用 # 至 ###，公式只用 $...$ 或 $$...$$，不用文档命令、宏、程序或署名。核心缺口如实报告。
                 """;

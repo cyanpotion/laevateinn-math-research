@@ -127,7 +127,13 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     }
 
     static void checkStructure(String body) throws IOException {
-        parse("", "", body, Map.of());
+        // Reject detached markers before saving a new draft. Keep older editions readable for repair.
+        var checked = new HashSet<String>();
+        for (var use : parse("", "", body, Map.of()).uses()) {
+            if (checked.add(use.text())) {
+                require(use.supportsClaim(use.text()), use.id() + " 缺少同句主张。请把引用标记放在主张同行、句末标点之前。");
+            }
+        }
     }
 
     static boolean https(String url) {
