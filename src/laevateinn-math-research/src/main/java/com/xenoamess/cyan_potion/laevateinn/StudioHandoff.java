@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -14,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/** A new delegation after a confirmed usage stop. No browser session or Codex state crosses logins. */
+/** A new delegation after a usage stop or a player-checked rate limit. No browser session or Codex state crosses logins. */
 final class StudioHandoff {
     private UUID bound;
     private final Map<String, Discussion> interruptedDiscussions = new HashMap<>();
@@ -22,7 +23,11 @@ final class StudioHandoff {
 
     // Only content visible to the player. Never serialize a conversation, the CLI database or tool output.
     record Discussion(UUID from, Notebook book, Paper paper, ResearchRun run, String question,
-                      String instructions, String partial, boolean accepted) {
+                      String instructions, String partial, boolean accepted, boolean rateLimited) {
+        Discussion(UUID from, Notebook book, Paper paper, ResearchRun run, String question,
+                   String instructions, String partial, boolean accepted) {
+            this(from, book, paper, run, question, instructions, partial, accepted, false);
+        }
         @Override public String toString() { return "Private discussion"; }
 
         String material() {
@@ -68,7 +73,7 @@ final class StudioHandoff {
 
     private Profile original(ResearchSession s) {
         if (bound == null) return null;
-        for (var row : s.advisor.profiles()) if (row.id().equals(bound) && row.usageLimited()) return row;
+        for (var row : s.advisor.profiles()) if (row.id().equals(bound)) return row;
         return null;
     }
 
@@ -78,10 +83,30 @@ final class StudioHandoff {
                 && stopped.paper().equals(s.paper) && stopped.run().equals(s.run);
     }
 
+    static final String CHECK_USAGE = "Codex 请求受限。请先等待或在「管理用量」核对。确认用量不足时，可禁用原账号后交接。";
+
+    boolean needsUsageCheck(ResearchSession s) {
+        if (!eligible(s)) return false;
+        Profile prior = original(s);
+        return prior != null && prior.enabled() && !prior.usageLimited() && ambiguousRateLimit(s);
+    }
+
+    private boolean ambiguousRateLimit(ResearchSession s) {
+        return discussion(s) ? interruptedDiscussions.get(s.paper.id()).rateLimited()
+                : ResearchPilot.rateLimited(s.run);
+    }
+
     boolean available(ResearchSession s) {
+        if (!eligible(s)) return false;
+        Profile prior = original(s);
+        // A generic 429 alone must never suspend a login or grant a different login access.
+        return prior != null && (prior.usageLimited() || !prior.enabled() && ambiguousRateLimit(s));
+    }
+
+    private boolean eligible(ResearchSession s) {
         if (s.paper == null || s.kind != Notebook.Kind.NOTES || s.run == null || s.run.step() < 1
                 || s.edition != s.paper.versions().size() || !s.run.id().equals(s.paper.id())
-                || s.run.pending() != null || s.automating() || !s.progress.isEmpty() || original(s) == null) return false;
+                || s.run.pending() != null || s.automating() || !s.progress.isEmpty()) return false;
         if (s.run.status() == ResearchRun.Status.READY) return discussion(s);
         return researchStop(s.run) != null;
     }
@@ -183,6 +208,9 @@ final class StudioHandoff {
                 s.delegate(s.run, goal, revision, channel);
             };
         }
+        if (!prior.usageLimited()) {
+            summary = "原账号已手动禁用。请确认已核对用量及接手账号权限。\n" + summary;
+        }
         preview = new Preview(prior, next, revision, rules, run, new StudioTransferPanel(
                 title, label(prior, rows), label(next, rows), summary, content, accepted), start);
     }
@@ -202,6 +230,7 @@ final class StudioHandoff {
                 approved.start());
         bound = approved.next().id();
         interruptedDiscussions.remove(id);
-        s.message = "已交接本篇。原账号仍暂停，其他任务保持原关联。";
+        s.message = approved.prior().usageLimited() ? "已交接本篇。原账号仍暂停，其他任务保持原关联。"
+                : "已交接本篇。原账号仍禁用，其他任务保持原关联。";
     }
 }

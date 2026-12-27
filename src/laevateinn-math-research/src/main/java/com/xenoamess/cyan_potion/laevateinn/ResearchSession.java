@@ -2008,8 +2008,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         case UNKNOWN, PENDING -> "请求状态不明，未自动重发，请核对。";
                         default -> "自动研究已停下，请查阅研究历程。";
                     };
-            if (state != null && StudioHandoff.researchStop(state) != null && channel.limited()) {
-                outcome = "原账号用量受限。本篇已停下，可到研究记录核对并交接。";
+            if (state != null && StudioHandoff.researchStop(state) != null) {
+                if (channel.limited()) outcome = "原账号用量受限。本篇已停下，可到研究记录核对并交接。";
+                else if (ResearchPilot.rateLimited(state)) outcome = StudioHandoff.CHECK_USAGE;
             }
             automationStatus.put(id, outcome);
             refreshAutomatic(id, true);
@@ -2115,16 +2116,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     result = agent.run(step, content, java.time.Duration.ofMinutes(30), delta);
                     ledger.resolve(owner, paperId, request);
                 } catch (ResearchAgent.RoundFailure failure) {
-                    if (!failure.usageLimited() || failure.delivery() == ResearchAgent.Delivery.UNKNOWN) throw failure;
-                    // Codex returned a terminal usage error. The truncated reply cannot be adopted.
+                    if ((!failure.usageLimited() && !failure.rateLimited())
+                            || failure.delivery() == ResearchAgent.Delivery.UNKNOWN) throw failure;
+                    // Codex returned a terminal limit error. The truncated reply cannot be adopted.
                     ledger.resolve(owner, paperId, request);
                     boolean accepted = failure.delivery() == ResearchAgent.Delivery.ACCEPTED;
                     return () -> {
                         if (notebook != sourceNotebook || !sourcePaper.equals(paper) || !sourceRun.equals(run)) return;
                         handoff.stopped(new StudioHandoff.Discussion(owner, sourceNotebook, sourcePaper, sourceRun,
-                                content, supplements.toString(), reply, accepted));
+                                content, supplements.toString(), reply, accepted, failure.rateLimited()));
                         reply = "";
-                        message = "原账号用量受限。可核对后交接讨论，未自动重发。";
+                        message = failure.rateLimited() ? StudioHandoff.CHECK_USAGE
+                                : "原账号用量受限。可核对后交接讨论，未自动重发。";
                     };
                 } finally {
                     running = null;

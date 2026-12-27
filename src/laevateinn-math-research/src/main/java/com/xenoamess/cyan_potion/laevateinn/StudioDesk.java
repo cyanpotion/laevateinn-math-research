@@ -103,13 +103,13 @@ final class StudioDesk {
         if (s.handoff.available(s)) {
             c.button("transfer_open", s.handoff.discussion(s) ? "交接讨论" : "交接研究", 1179, 643, 179, 45, true, true);
             if (status == ResearchRun.Status.BLOCKED) {
-                c.lines("原账号用量受限。可先核对用量，或预览交接。", 764, 671, 398, 17, 2, INK);
+                c.lines("研究已停下。核对用量后可预览交接。", 764, 671, 398, 17, 2, INK);
                 c.button("manual_review", "处理研究", 1236, 578, 122, 52, true, true);
                 return;
             }
             c.button("discuss", "问博士", 1240, 578, 118, 52, false, true);
             c.button("codex", "Codex 讨论", 764, 643, 179, 45, false, true);
-            c.text("原账号用量受限。可交接上次讨论，或点「Codex 讨论」另开。", 764, 720, 17, MUTED);
+            c.text("可交接上次讨论，或点「Codex 讨论」另开。", 764, 720, 17, MUTED);
             return;
         }
         if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
@@ -118,7 +118,8 @@ final class StudioDesk {
             if (StudioResearch.canStart(s, false)) {
                 c.button("auto_start", "自动研究", 764, 643, 170, 45, true, true);
                 c.button("target_rate", "优化目标", 945, 643, 151, 45, false, true);
-                c.text(s.formalArticle ? "自动研究需授权。正式稿改动会重新编译。Codex 讨论只读。"
+                c.text(s.handoff.needsUsageCheck(s) ? "先核对用量。确认用量不足时，可禁用原账号后交接讨论。"
+                        : s.formalArticle ? "自动研究需授权。正式稿改动会重新编译。Codex 讨论只读。"
                         : "自动研究需授权。快速笔记只作预览。Codex 讨论只读。", 764, 720, 17, MUTED);
                 return;
             }

@@ -225,6 +225,26 @@ final class StudioDiscussionTransferTest {
         assertEquals(pending, ledger.pending(owner, paper).orElseThrow());
     }
 
+    @Test void genericRateLimitNeedsManualVerificationBeforeSharing() throws Exception {
+        room.advisor.resumeRegistration(original);
+        var interruption = new StudioHandoff.Discussion(original, room.notebook, room.paper, room.run,
+                QUESTION, STEERING, PARTIAL, true, true);
+        room.accountUpdate(() -> room.handoff.stopped(interruption));
+        room.tick();
+        assertTrue(room.handoff.needsUsageCheck(room));
+        assertNull(control("transfer_open"));
+        room.advisor.enableAccount(original, false);
+        room.accountUpdate(() -> { });
+        room.tick();
+        click("transfer_open");
+        assertEquals(original, room.consent.binding(paper));
+        click("transfer_confirm");
+        awaitIdle();
+        assertEquals(backup, room.consent.binding(paper));
+        assertFalse(room.advisor.profiles().getFirst().enabled());
+        assertFalse(room.advisor.profiles().getFirst().usageLimited());
+    }
+
     @Test void anotherPaperCannotReplaceThisPapersInterruptedDiscussion() throws Exception {
         var first = stopped(STEERING, PARTIAL, true);
         var book = room.notebook;

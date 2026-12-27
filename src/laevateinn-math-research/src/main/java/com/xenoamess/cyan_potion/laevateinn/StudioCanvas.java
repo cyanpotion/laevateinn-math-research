@@ -332,7 +332,8 @@ final class StudioCanvas {
         if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);
         boolean transfer = !report && s.handoff.available(s) && s.handoff.discussion(s);
         if (transfer) button("transfer_open", "交接讨论", 477, 122, 189, 42, true, true);
-        String content = transfer ? "原账号用量受限。讨论已中止，未自动重发。\n\n点「交接讨论」核对原问题、补充说明和未完成的回复，选择是否让新账号继续。"
+        String content = transfer ? "讨论已中止，未自动重发。\n\n点「交接讨论」核对原问题、补充说明和未完成的回复，选择是否让新账号继续。"
+                : !report && s.handoff.discussion(s) && s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
                 : report ? s.report : s.reply;
         if (content.isBlank()) content = report ? "还没有检查结果。" : "稍等，我再想一想……";
         int fontSize = report ? 19 : 20;

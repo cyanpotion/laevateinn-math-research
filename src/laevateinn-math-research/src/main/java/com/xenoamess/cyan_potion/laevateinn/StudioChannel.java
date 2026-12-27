@@ -173,7 +173,9 @@ final class StudioChannel implements ResearchPilot.Channel {
                     Outcome.COMPLETED, metered.inputTokens(), metered.outputTokens()));
             return new ResearchPilot.Response(metered.text(), List.of());
         } catch (ResearchAgent.RoundFailure failure) {
-            throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.valueOf(failure.delivery().name()));
+            var delivery = ResearchPilot.Delivery.valueOf(failure.delivery().name());
+            if (failure.rateLimited()) throw ResearchPilot.Unavailable.rateLimited(delivery);
+            throw new ResearchPilot.Unavailable(delivery);
         } finally {
             live = null;
             running = null;

@@ -58,7 +58,7 @@ final class StudioResearch {
         if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
             progress = progress.isBlank() ? "自动研究中" : "自动研究中  ·  " + progress;
         } else if (transfer) {
-            progress = "原账号用量受限，等待你选择是否交接";
+            progress = "本轮已中止，等待你选择是否交接";
         } else if (canStart) {
             progress = "授权后，博士会从当前步骤开始自动研究。你可以随时暂停。";
         }
@@ -96,7 +96,8 @@ final class StudioResearch {
                 default -> { }
             }
         }
-        String hint = transfer ? "原账号用量受限。可先核对用量，或预览交接给首选账号的内容。确认前不发送。"
+        String hint = transfer ? "可先核对用量，或预览交接给首选账号的内容。确认前不发送。"
+                : s.handoff.needsUsageCheck(s) ? StudioHandoff.CHECK_USAGE
                 : reconcile ? "先确认其他窗口和后台都已停止处理本篇，再点「核对请求」。\n无法判断是否受理时，请保持未知。原编号仍保留，不会重发。"
                 : guidance(s.run, saved && !latest, editable);
         c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2,

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -45,7 +47,9 @@ class StudioQuotaTransferTest {
 
     private void open(Action outcome) throws Exception { open(outcome, 10); }
 
-    private void open(Action outcome, int limit) throws Exception {
+    private void open(Action outcome, int limit) throws Exception { open(outcome, limit, false); }
+
+    private void open(Action outcome, int limit, boolean ambiguous) throws Exception {
         profile = home.resolve("profile");
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
@@ -72,7 +76,7 @@ class StudioQuotaTransferTest {
                 .dispatch(Stage.revisionOf(book, paper), "initial-rules");
         String id = pending.pending().id();
         checkpoint = book.saveRun(paper, switch (outcome) {
-            case REJECT -> pending.reject(id, "本轮未受理，请核对账号、模型、订阅和可用额度。");
+            case REJECT -> pending.reject(id, ambiguous ? ResearchPilot.RATE_LIMIT_GAP : "本轮未受理，请核对账号、模型、订阅和可用额度。");
             case INTERRUPT -> pending.interrupted(id, "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。");
             case DISPATCH -> pending;
             case UNKNOWN -> pending.uncertain(id);
@@ -191,6 +195,27 @@ class StudioQuotaTransferTest {
         assertUnchanged();
         room.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
         assertNull(control("transfer_confirm"));
+        assertUnchanged();
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void disablingAnAccountOnlyUnlocksManualHandoffAfterAnActualRateLimit(boolean ambiguous) throws Exception {
+        open(Action.REJECT, 10, ambiguous);
+        room.advisor.resumeRegistration(original);
+        room.accountUpdate(() -> { });
+        room.tick();
+        assertFalse(room.advisor.profiles().getFirst().usageLimited());
+        assertNull(control("transfer_open"));
+        assertEquals(ambiguous, room.handoff.needsUsageCheck(room));
+        room.advisor.enableAccount(original, false);
+        room.accountUpdate(() -> { });
+        room.tick();
+        assertEquals(ambiguous, control("transfer_open") != null);
+        if (ambiguous) {
+            click("transfer_open");
+            click("transfer_cancel");
+            assertFalse(room.advisor.profiles().getFirst().enabled());
+        }
         assertUnchanged();
     }
 
