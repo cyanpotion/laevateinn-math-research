@@ -94,7 +94,7 @@ final class StudioAccountActions {
             case "login" -> {
                 // Advisor blocks dispatch during a browser login, even for another registration.
                 if (researchBusy(s)) return;
-                s.async("请在系统浏览器登录并授权", () -> {
+                s.async(profiles.size() > 1 ? StudioAccounts.LOGIN_REMINDER : "请在系统浏览器登录并授权", () -> {
                     s.advisor.login(owner);
                     return () -> {
                         boolean enabled = s.advisor.profiles().stream().filter(p -> p.id().equals(owner))
@@ -223,7 +223,9 @@ final class StudioAccountActions {
     private void move(ResearchSession s, UUID owner, int target) throws IOException {
         s.advisor.moveAccount(owner, target);
         page = target / StudioAccounts.PAGE_SIZE;
-        s.message = "优先级已保存。已选账号和进行中的任务保持不变。";
+        int chat = StudioAccounts.chatPosition(s.advisor.profiles());
+        s.message = chat == 0 ? "优先级已保存。已选账号和进行中的任务保持不变。"
+                : "优先级已保存。新对话仍用第 " + chat + " 位，论文绑定和授权不变。";
     }
 
     private static void clearReply(ResearchSession s) {

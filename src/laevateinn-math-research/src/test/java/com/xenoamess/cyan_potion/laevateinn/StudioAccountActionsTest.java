@@ -1,14 +1,20 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -172,6 +178,66 @@ final class StudioAccountActionsTest {
             actions.release(s, 160, 250);
             assertEquals(List.of("changed", "two"), aliases(s));
             assertTrue(s.message.contains("未更改"));
+        }
+    }
+
+    @Test @Timeout(30)
+    void reorderedAccountsKeepTheChatOwnerUntilExplicitSelection() throws Exception {
+        var received = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/", exchange -> {
+            try (exchange) {
+                boolean catalog = exchange.getRequestURI().getPath().equals("/v1/models");
+                if (!catalog) received.add(exchange.getRequestHeaders().getFirst("Authorization"));
+                byte[] payload = (catalog ? """
+                        {"models":[{"slug":"gpt-6-astra","visibility":"list","display_name":"Test",
+                         "supported_reasoning_levels":["xhigh"]}]}
+                        """ : """
+                        data: {"type":"response.completed","response":{"status":"completed","output":[
+                        data: {"type":"message","role":"assistant","status":"completed","content":[
+                        data: {"type":"output_text","text":"合成回答"}]}]}}
+
+                        """).getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, payload.length);
+                exchange.getResponseBody().write(payload);
+            }
+        });
+        server.start();
+        var profile = root.resolve("profile");
+        try {
+            var advisor = SyntheticAdvisor.open(root, profile, server.getAddress().getPort());
+            try (var s = new ResearchSession(root, profile, false, advisor)) {
+                var personal = advisor.addAccount("个人");
+                var team = advisor.addAccount("实验室");
+                advisor.login(personal);
+                advisor.login(team);
+                advisor.selectAccount(personal);
+                click(s, point(s, "more"));
+                click(s, point(s, "accounts"));
+                click(s, point(s, "account_drag_1"));
+                release(s, point(s, "account_drag_0"));
+                assertEquals(team, advisor.profiles().getFirst().id());
+                assertEquals(personal, advisor.selectedAccount().orElseThrow());
+                assertTrue(s.message.contains("新对话仍用第 2 位"));
+                assertEquals("合成回答", advisor.chat("第一次", ignored -> {}));
+                assertEquals(List.of("Bearer synthetic-" + personal), received);
+
+                click(s, point(s, "account_select_0"));
+                while (!s.progress.isEmpty()) {
+                    Thread.sleep(10);
+                    s.tick();
+                }
+                assertEquals(team, advisor.selectedAccount().orElseThrow());
+                assertTrue(StudioAccounts.priorityHint(advisor.profiles()).contains("第 1 位已选中"));
+                assertEquals("合成回答", advisor.chat("第二次", ignored -> {}));
+                assertEquals(List.of("Bearer synthetic-" + personal, "Bearer synthetic-" + team), received);
+            }
+            var restarted = SyntheticAccounts.open(profile).profiles();
+            assertEquals("实验室", restarted.getFirst().alias());
+            assertEquals(0, StudioAccounts.chatPosition(restarted));
+            assertTrue(restarted.stream().allMatch(row -> StudioAccounts.state(row).contains("重新登录")));
+        } finally {
+            server.stop(0);
         }
     }
 

@@ -227,6 +227,55 @@ class StudioAccountsTest {
     }
 
     @Test
+    void selectionHintIdentifiesTheChatOwnerAndTheFirstUsableAlternative() throws IOException {
+        var selected = profile("个人", AUTHORIZED, true, false);
+        var other = profile("实验室", AUTHORIZED, false, false);
+        var order = List.of(other, selected);
+        String before = StudioAccounts.priorityHint(order);
+        assertTrue(before.contains("第 2 位已选中") && before.contains("新对话仍用此账号"));
+        assertTrue(before.contains("首选第 1 位") && before.contains("该行「选用账号」"));
+
+        var canvas = new StudioCanvas();
+        var actions = paint(canvas, order, 0);
+        assertTrue(actions.contains("account_select_0"));
+        assertFalse(actions.contains("account_select_1"));
+        var manual = List.of(profile("实验室", AUTHORIZED, true, false), profile("个人", AUTHORIZED, false, false));
+        String after = StudioAccounts.priorityHint(manual);
+        assertTrue(after.contains("第 1 位已选中") && after.contains("新对话使用此账号"));
+        actions = paint(canvas, manual, 0);
+        assertFalse(actions.contains("account_select_0"));
+        assertTrue(actions.contains("account_select_1"));
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            for (String line : List.of(before, after)) assertTrue(canvas.width(line, 17) <= 844 - 81, line);
+        } finally {
+            canvas.g.dispose();
+        }
+        var paused = profile("实验室", AUTHORIZED, false, true);
+        assertFalse(StudioAccounts.priorityHint(List.of(paused, selected)).contains("首选第 1 位"));
+        assertEquals(0, StudioAccounts.chatPosition(List.of(other, profile("暂停", AUTHORIZED, true, true))));
+    }
+
+    @Test
+    void multipleRegistrationsShowTheBrowserCheckBeforeLoginWithoutCoveringPageButtons() throws IOException {
+        var canvas = new StudioCanvas();
+        var rows = new ArrayList<>(IntStream.range(0, 5)
+                .mapToObj(i -> profile("研究组 " + i, AUTHORIZED, i == 0, false)).toList());
+        paint(canvas, rows, 1);
+        int[] signedIn = canvas.frame.getRGB(81, 639, 463, 25, null, 0, 463);
+        rows.set(4, profile("待登录", null, false, false));
+        var controls = paint(canvas, rows, 1);
+        assertTrue(controls.contains("account_login_4") && controls.contains("account_previous"));
+        assertFalse(Arrays.equals(signedIn, canvas.frame.getRGB(81, 639, 463, 25, null, 0, 463)));
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            assertTrue(canvas.width(StudioAccounts.LOGIN_REMINDER, 16) < canvas.find("account_previous").x() - 81);
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
+    @Test
     void pausedApprovalsShowTheRightNextButtonInTheSingleDialogueLine() {
         var single = StudioAccounts.usagePauseHint(false);
         var batch = StudioAccounts.usagePauseHint(true);

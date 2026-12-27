@@ -19,6 +19,7 @@ import java.util.Map;
 /** Native account picker. Control suffixes are absolute zero-based indices in the displayed snapshot. */
 final class StudioAccounts {
     static final int PAGE_SIZE = 4;
+    static final String LOGIN_REMINDER = "别名只作标记，授权前请核对浏览器里的账号和工作区。";
     private static final int LEFT = 78, RIGHT = 844, TOP = 218, STEP = 97, HEIGHT = 89;
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x97601E),
             MUTED = new Color(0x51645B), RULE = new Color(0xCFB985), ALERT = new Color(0x963F2A);
@@ -78,13 +79,14 @@ final class StudioAccounts {
         }
 
         boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
-        c.text(paused ? "账号已因用量限制暂停。请在「管理用量」核对方案和本游戏的额度。"
+        boolean verifyLogin = count > 1 && accounts.stream().anyMatch(p -> p.identity().filter(Account::planEnabled).isEmpty());
+        c.text(paused ? "有账号因用量限制暂停。请查「管理用量」，确认可用后在原账号点「核对后恢复」。"
                 : "在「管理用量」查看 ChatGPT 方案和本游戏的额度。Codex 读数仅供参考。",
                 81, 634, 17, INK);
-        c.text(paused ? "确认可用后，选原账号点「核对后恢复」。"
-                : "到限后账号会暂停，手动恢复不会重发请求。", 81, 658, 16, MUTED);
+        c.text(verifyLogin ? LOGIN_REMINDER : "到限后账号会暂停，手动恢复不会重发请求。",
+                81, 658, 16, verifyLogin ? ALERT : MUTED);
         String signIn = "重启后需用浏览器重新登录。";
-        c.text(ambiguous ? "别名相同或隐藏，请先改名。" + signIn : signIn + (paused ? "恢复后不会重发请求。" : ""),
+        c.text(ambiguous ? "别名相同或隐藏，请先改名。" + signIn : signIn + (paused && verifyLogin ? "恢复后不会重发请求。" : ""),
                 81, 681, 16, ambiguous ? ALERT : MUTED);
         if (count > 0) {
             c.text("已开题请在「研究记录 → 自动研究」逐篇授权。已绑定的题卡请用原账号在队列中「批量授权」。",
@@ -111,6 +113,15 @@ final class StudioAccounts {
                 + (batch ? "原批次点「批量授权」。" : "点「自动研究」授权本篇。");
     }
 
+    /** A higher rank alone never changes the identity used for a new conversation. */
+    static int chatPosition(List<Profile> accounts) {
+        for (int i = 0; i < accounts.size(); i++) {
+            Profile profile = accounts.get(i);
+            if (profile.selected() && profile.availableForNewTask()) return i + 1;
+        }
+        return 0;
+    }
+
     static String priorityHint(List<Profile> accounts) {
         boolean stopped = accounts.stream().anyMatch(p -> p.selected() && p.usageLimited());
         for (int i = 0; i < accounts.size(); i++) {
@@ -118,9 +129,12 @@ final class StudioAccounts {
             if (stopped) return "当前账号已暂停。新任务可手动选用第 " + (i + 1) + " 位，须另行确认。原任务不会转发。";
             if (accounts.get(i).selected()) {
                 return accounts.size() == 1 ? "当前账号已选用。发送论文资料前仍需逐次核对授权。"
-                        : "第 " + (i + 1) + " 位已选中，也是新任务首选。拖动序号可调序，跨页点「上移」「下移」。";
+                        : "第 " + (i + 1) + " 位已选中，新对话使用此账号。拖动序号调序，跨页点「上移」「下移」。";
             }
             if (accounts.size() == 1) break;
+            int chat = chatPosition(accounts);
+            if (chat != 0) return "第 " + chat + " 位已选中，新对话仍用此账号。新任务首选第 "
+                    + (i + 1) + " 位，改用请点该行「选用账号」。";
             return "新任务首选第 " + (i + 1) + " 位，需手动选用。拖动序号调序，跨页点「上移」「下移」。";
         }
         if (stopped) return "当前账号已暂停。请先在「管理用量」核对。恢复后不会自动重发原请求。";
