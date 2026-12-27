@@ -79,6 +79,18 @@ Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认
 - [游戏内表单](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioFormJourneyTest.java)和[聊天阅读位置](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioChatReadingTest.java)在无窗口模式验证。[源码检查](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioInputBoundaryTest.java)阻止重新引入常用的 Swing 与 AWT 文本输入弹窗。
 - [测试方案连接](../src/test/java/com/xenoamess/cyan_potion/laevateinn/advisor/StudioCodexPlanProbeTest.java)使用原版 Codex 进程和本机回环服务。[研究路径](research-providers.md)另测模拟适配器。真实订阅、模型输出速度和第三方服务未由这些测试验证。
 
+## 补充验收记录
+
+以下 Windows 检查分属不同构建。涉及研究流程的样例使用合成题目，玩家真实账号和在线服务的验证另行记录。
+
+| 检查项 | 本机结果 | 覆盖范围 |
+| --- | --- | --- |
+| [发行包启动与重启](../packaging/verify-windows.mjs) | `9ceb35879` 的 Windows 包内置 Codex 0.180.0。真实引擎窗口和无窗口模式各收到首次启动 32 条、重启 6 条 MCP 事件 | 同期 Linux 包仅核对文件清单，未在 Linux 运行 |
+| [研究室互动](../../../scripts/laevateinn-companion-smoke.mjs) | `2ef1128e7` 在独立 Windows 桌面启动真实引擎窗口，5 项检查全部通过，记录 56 条事件和 20 张截图 | 全程静音，未验收声音播放 |
+| [导入 PDF](desktop.md#本地开始) | 用本轮源码在独立的 Windows 非输入桌面打开系统文件选择器。验证选取路径含中文和空格、扩展名为 `.PdF` 的文件，以及取消选择，2 项全部通过 | [只读副本导入](library.md#桌面开发版操作)另用合成回调验证，真实对话框只覆盖选取与取消 |
+| [第 0 至 7 步](workflow.md#当前可用功能与通过条件) | 用合成题目实际调用 MiKTeX、Lean 4.37.1 和本机 Comparator，3 项检查全部通过 | 测试早于新增单抽，未覆盖单抽入口或真实订阅下的整篇研究 |
+| [百篇纪念](companion.md#一百篇以内和以后的日子)与[主线终章](story.md) | 在较早的构建中首次完整通读终章，重播后用同一档案继续到第 101 篇 | 长测中明确选择了[跳过部分研究步骤](workflow.md#第-7-步梳理经验并上架)。片尾音乐在 `526a71b72` 另测 |
+
 ## Windows 验收清单
 
 首版游戏的规则测试、脚本测试、真实引擎窗口测试与人工验收都在 Windows 开展。按运行方式分别留证。打包阶段可以检查发行文件清单，不能据此填写 Linux 运行结果。下列清单包含上表尚未覆盖的人工验收场景。
