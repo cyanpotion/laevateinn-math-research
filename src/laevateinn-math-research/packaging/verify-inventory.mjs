@@ -12,7 +12,9 @@ const codexRoot = `runtime/codex/${codexVersion}`;
 const codexBinary = `${codexRoot}/bin/codex.exe`;
 export const REQUIRED_FILES = Object.freeze([
   ...top, 'app/launch.ps1', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
-  'math_research_public/rules.json', 'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
+  'math_research_public/rules.json', 'math_research_public/docs/research/JOURNAL_POOL.md',
+  'math_research_public/docs/research/TOPIC_SELECTION.md',
+  'settings/LaevateinnSettings.x8l', 'resources/text/text.x8l',
   'resources/www/icon/icon.png', 'engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc',
   'runtime/java/bin/java.exe', 'runtime/java/bin/server/jvm.dll', 'runtime/java/lib/modules',
   codexBinary, `${codexRoot}/codex-package.json`, `${codexRoot}/codex-path/rg.exe`,

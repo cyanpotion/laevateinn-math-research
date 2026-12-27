@@ -8,6 +8,8 @@ import test from 'node:test';
 import { copyVerifiedRelease, REQUIRED_FILES, verifiedCodex } from './verify-inventory.mjs';
 
 const extra = 'app/nested/sample.jar';
+const journalRules = ['math_research_public/docs/research/JOURNAL_POOL.md',
+  'math_research_public/docs/research/TOPIC_SELECTION.md'];
 const files = [...REQUIRED_FILES, extra];
 const playerFiles = ['researches/notes.txt', 'paper_lessons_learned/list.md', '.laevateinn/studio/room.txt'];
 const row = name => createHash('sha256').update(name).digest('hex') + '  ' + name;
@@ -48,11 +50,13 @@ test('accepts a final entry without a line terminator', async t => {
   assert.deepEqual(await copy(files.map(row).join('\n')), new Set(files));
 });
 
-test('rejects changed bytes even when size and filename match', async t => {
-  const { source, copy } = await fixture(t);
-  await writeFile(join(source, extra), extra.toUpperCase());
-  await assert.rejects(copy());
-});
+for (const name of [extra, ...journalRules]) {
+  test('rejects same-size changes to ' + name, async t => {
+    const { source, copy } = await fixture(t);
+    await writeFile(join(source, name), name.toUpperCase());
+    await assert.rejects(copy(), error => error.code === 'ERR_ASSERTION' && error.message.includes(name));
+  });
+}
 
 test('rejects a file missing from the inventory in a managed directory', async t => {
   const { copy } = await fixture(t);
@@ -64,7 +68,7 @@ test('rejects a listed file absent from disk', async t => {
   await assert.rejects(copy(files.map(row).join('\n')));
 });
 
-for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json',
+for (const missing of ['Laevateinn.cmd', 'README.txt', 'math_research_public/rules.json', ...journalRules,
   'runtime/codex/0.180.0/bin/codex.exe', 'runtime/codex/0.180.0/codex-path/rg.exe']) {
   test('requires ' + missing + ' even when missing from both disk and inventory', async t => {
     const { copy } = await fixture(t, files.filter(name => name !== missing));
