@@ -331,6 +331,7 @@ final class StudioCanvas {
     private void reply(ResearchSession s) {
         boolean report = s.screen == ResearchSession.Screen.REPORT;
         title(report ? s.reportTitle : "博士的回信", 78, 156, 32, INK);
+        if (s.zoteroControls()) button("zotero_search", "Zotero 检索", 325, 122, 178, 42, false, true);
         if (s.preprintControls()) {
             button("zenodo_credentials", "配置令牌", 284, 122, 130, 42, false, true);
             button("zenodo_publish", s.edition == s.paper.versions().size() ? "发布核对" : "只读核对", 425, 122, 130, 42, true, true);

@@ -108,6 +108,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         return paper == null ? "" : automationStatus.getOrDefault(paper.id(), "");
     }
 
+    boolean zoteroControls() {
+        return screen == Screen.REPORT && reportOrigin == Screen.ASSISTANTS && "bibdesk".equals(activeHelper)
+                && paper != null && worker == null && !automating() && edition > 0 && edition == paper.versions().size();
+    }
+
     boolean preprintControls() {
         return screen == Screen.REPORT && reportOrigin == Screen.ASSISTANTS && "preprints".equals(activeHelper)
                 && paper != null && worker == null && edition > 0 && edition <= paper.versions().size()
@@ -1019,6 +1024,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             });
             case "folder" -> Desktop.getDesktop().open(notebook.store().open(paper.id()).directory().toFile());
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
+            case "zotero_search" -> {
+                if (!zoteroControls()) throw new IllegalStateException();
+                StudioZotero.open(this, home, profile);
+            }
             case "proof_settings" -> {
                 if (researchInProgress()) throw new IllegalStateException();
                 StudioProofSettings.open(this, profile);

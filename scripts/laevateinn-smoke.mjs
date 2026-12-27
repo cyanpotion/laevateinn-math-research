@@ -346,6 +346,10 @@ async function exercise(client, state, tag) {
     await capture('04f-assistants-' + (page + 1));
     for (const id of helpers) {
       await click('helper_' + id, { screen: 'REPORT' });
+      if (id === 'bibdesk') {
+        await capture('04f-bibliography');
+        await rejectDesktopActions('zotero_search');
+      }
       if (id === 'preprints') {
         await capture('04f-preprints');
         await rejectDesktopActions('zenodo_credentials', 'zenodo_publish');
