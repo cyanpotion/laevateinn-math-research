@@ -12,6 +12,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -50,6 +51,80 @@ final class StudioConsent {
     @FunctionalInterface
     interface Dialog {
         void show(String title, String initial, ResearchSession.Edit accepted);
+    }
+
+    // The caller derives the stable paper IDs from unopened cards and rechecks those cards at handoff.
+    void requestBatch(Supplier<List<Profile>> accounts, Dialog dialog, Consumer<String> status,
+                      List<String> scopes, String payload, ResearchSession.Edit onApproved) throws IOException {
+        long preview = ticket.incrementAndGet();
+        if (scopes == null || scopes.isEmpty() || scopes.size() > 100 || payload == null || payload.isBlank()) {
+            throw new IOException("请核对 1 至 100 篇新论文及本次委托内容。");
+        }
+        var batch = new ArrayList<>(scopes);
+        if (batch.stream().anyMatch(id -> !paperId(id)) || batch.stream().distinct().count() != batch.size()) {
+            throw new IOException("批量委托的论文编号无效或重复。");
+        }
+        Profile selected = current(accounts);
+        if (selected == null) {
+            status.accept("请先选择已授权且未暂停的 ChatGPT 账号。本机关联不能代替授权。");
+            return;
+        }
+        String owner = selected.id().toString();
+        if (!compatible(read(), batch, owner, status)) return;
+        String title = "仅本次 · 批量自动研究 " + batch.size() + " 篇 · 账号「" + selected.alias() + "」";
+        dialog.show(title, payload, approved -> {
+            long confirmation = preview + 1;
+            if (!ticket.compareAndSet(preview, confirmation)) return;
+            if (!payload.equals(approved)) {
+                status.accept("批量委托内容已修改，请重新预览。未发送。");
+                return;
+            }
+            withIndex(index -> {
+                if (ticket.get() != confirmation || !compatible(index, batch, owner, status)
+                        || !sameLogin(accounts, selected, status)) return;
+                boolean changed = batch.stream().anyMatch(id -> !index.has(id));
+                if (changed) {
+                    var next = index.deepCopy();
+                    batch.forEach(id -> next.put(id, owner));
+                    save(next);
+                }
+                boolean accepted = false;
+                try {
+                    accepted = sameLogin(accounts, selected, status)
+                            && ticket.compareAndSet(confirmation, confirmation + 1);
+                } finally {
+                    if (changed && !accepted) restore(index);
+                }
+                if (accepted) onApproved.accept(payload);
+            });
+        });
+    }
+
+    private static boolean paperId(String id) {
+        if (id == null || id.length() != 36) return false;
+        try {
+            return UUID.fromString(id).toString().equals(id);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private static boolean compatible(ObjectNode index, List<String> batch, String owner, Consumer<String> status) {
+        for (String id : batch) {
+            if (index.has(id) && !owner.equals(index.get(id).textValue())) {
+                status.accept("部分论文已关联其他账号，请逐篇复核。未发送。");
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameLogin(Supplier<List<Profile>> accounts, Profile expected, Consumer<String> status) {
+        Profile active = current(accounts);
+        // A new login may have the same label and millisecond timestamp as the grant it superseded.
+        if (expected.equals(active) && expected.identity().orElseThrow() == active.identity().orElseThrow()) return true;
+        status.accept("当前账号或授权状态已变化，请重新预览。未发送。");
+        return false;
     }
 
     void request(Supplier<List<Profile>> accounts, Dialog dialog, Consumer<String> status, String scope,
@@ -134,35 +209,49 @@ final class StudioConsent {
         }
     }
 
-    private void submit(String scope, String expected, Profile selected, Supplier<List<Profile>> accounts,
-                        Consumer<String> status, String approved, ResearchSession.Edit onApproved) throws IOException {
+    @FunctionalInterface
+    private interface IndexAction {
+        void apply(ObjectNode index) throws IOException;
+    }
+
+    private void withIndex(IndexAction action) throws IOException {
         // The JSON file is replaced on commit. Lock a stable sibling across processes, and serialize
         // JVM-local writers to avoid overlapping FileLocks. Never hold either lock during a dialog.
         synchronized (WRITERS) {
             try (var channel = FileChannel.open(file.resolveSibling("send-accounts.lock"),
                     StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
                  var _ = channel.lock()) {
-                ObjectNode index = read();
-                if (!Objects.equals(index.path(scope).textValue(), expected)) {
-                    status.accept("此范围的账号关联已变化，请重新预览。未发送。");
-                    return;
-                }
-                if (!unchanged(accounts, selected, status)) return;
-                String owner = selected.id().toString();
-                if (!owner.equals(expected)) {
-                    save(index.deepCopy().put(scope, owner));
-                    // The grant may have been revoked while persisting. Restore the prior
-                    // association while we still own the writer lock, before any handoff.
-                    if (!unchanged(accounts, selected, status)) {
-                        if (index.isEmpty()) Files.delete(file);
-                        else save(index);
-                        return;
-                    }
-                }
-                // Serialize the local handoff with the binding, not the asynchronous network request.
-                onApproved.accept(approved);
+                action.apply(read());
             }
         }
+    }
+
+    private void submit(String scope, String expected, Profile selected, Supplier<List<Profile>> accounts,
+                        Consumer<String> status, String approved, ResearchSession.Edit onApproved) throws IOException {
+        withIndex(index -> {
+            if (!Objects.equals(index.path(scope).textValue(), expected)) {
+                status.accept("此范围的账号关联已变化，请重新预览。未发送。");
+                return;
+            }
+            if (!unchanged(accounts, selected, status)) return;
+            String owner = selected.id().toString();
+            if (!owner.equals(expected)) {
+                save(index.deepCopy().put(scope, owner));
+                // The grant may have been revoked while persisting. Restore the prior
+                // association while we still own the writer lock, before any handoff.
+                if (!unchanged(accounts, selected, status)) {
+                    restore(index);
+                    return;
+                }
+            }
+            // Serialize the local handoff with the binding, not the asynchronous network request.
+            onApproved.accept(approved);
+        });
+    }
+
+    private void restore(ObjectNode index) throws IOException {
+        if (index.isEmpty()) Files.delete(file);
+        else save(index);
     }
 
     private void save(ObjectNode index) throws IOException {
