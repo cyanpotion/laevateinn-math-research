@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
@@ -73,6 +74,9 @@ public final class Formalization {
                       List<String> command, String output, int exitCode, boolean timedOut, List<Target> targets) {}
 
     /** Runs are bound to the exact independent inventory bytes. Multiple distinct shards are allowed. */
+    // The optional native command journal is diagnostic evidence only. It never supplies a proof
+    // or replaces the checked per-target runs. Historical replays do not have this field.
+    @JsonIgnoreProperties("nativeAudit")
     public record Replay(String revision, String session, String inventorySha256, List<Run> runs) {}
 
     /** Execution provenance is retained independently of either mathematical check. */

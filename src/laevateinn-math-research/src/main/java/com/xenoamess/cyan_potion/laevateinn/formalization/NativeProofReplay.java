@@ -14,8 +14,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier.require;
+import static com.xenoamess.cyan_potion.laevateinn.formalization.NativeToolEvidence.MISSING;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
@@ -23,10 +25,30 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 final class NativeProofReplay {
     static final String ROOT = "laevateinn.proof.nativeRoot";
     private static final boolean WINDOWS = File.separatorChar == '\\';
-    private static final String MISSING = "未找到与本篇锁匹配的原生 Lean 工具链，请安装同版 Elan 工具链或指定可信的原生工具链根目录。";
     private static final String INVALID = "请检查本机原生工具链与临时目录，不能从论文中加载工具或构建配置。";
 
-    private NativeProofReplay() {}
+    // Kept per attempt so a failure partway through the plan still leaves a local accounting.
+    private final List<NativeLeanProcess.Step> commands = new ArrayList<>();
+    private Map<String, String> tools = Map.of();
+
+    record Audit(int reviewedDeclarations, Map<String, String> toolSha256, List<NativeLeanProcess.Step> commands,
+                 String failure) {
+        String summary() {
+            long completed = commands.stream().filter(step -> Integer.valueOf(0).equals(step.exitCode())
+                    && !step.timedOut()).count();
+            String status = "本版已核定 " + reviewedDeclarations + " 项声明。原生核验尝试 " + commands.size()
+                    + " 条命令，正常退出 " + completed + " 条。";
+            if (commands.isEmpty()) return status;
+            var last = commands.getLast();
+            if (last.timedOut()) return status + "最后一条超时。";
+            if (last.exitCode() == null) return status + "最后一条未取得退出码。";
+            return last.exitCode() == 0 ? status : status + "最后一条退出码 " + last.exitCode() + "。";
+        }
+    }
+
+    Audit audit(int reviewedDeclarations, String failure) {
+        return new Audit(reviewedDeclarations, tools, List.copyOf(commands), failure);
+    }
 
     /** Never silently change an explicitly selected execution mode after an error. */
     static boolean selected(Path profile, Path paper) throws IOException {
@@ -38,15 +60,16 @@ final class NativeProofReplay {
         return "Linux".equals(System.getProperty("os.name")) && !Files.isExecutable(Path.of("/usr/bin/bwrap"));
     }
 
-    static List<Run> replay(Path paper, ProofSource source, Inventory inventory)
+    List<Run> replay(Path paper, ProofSource source, Inventory inventory)
             throws IOException, InterruptedException {
         NativeProofInputs inputs = NativeProofInputs.freeze(source);
         String lock = source.inputs().toolchain();
         Path root = locate(paper, lock);
-        var before = toolKeys(root);
+        var before = NativeToolEvidence.capture(root);
+        tools = before.digests();
         var plan = NativeLeanCommands.plan(root, inputs.targets(), inputs.axioms());
-        var observations = NativeLeanProcess.run(root, inputs);
-        require(before.equals(toolKeys(root)), "重放期间工具链发生变化，请重新核对后运行。");
+        var observations = NativeLeanProcess.run(root, inputs, commands);
+        require(before.equals(NativeToolEvidence.capture(root)), "重放期间工具链发生变化，请重新核对后运行。");
         return evaluate(source, inventory, inputs, plan, observations);
     }
 
@@ -78,16 +101,6 @@ final class NativeProofReplay {
         } catch (IOException | IllegalArgumentException | SecurityException invalid) {
             throw new LocalProofVerifier.Diagnostic(MISSING);
         }
-    }
-
-    private static List<Object> toolKeys(Path root) throws IOException {
-        var keys = new ArrayList<>();
-        for (String command : List.of("lean", "lake", "leanchecker", "leanexport")) {
-            var tool = root.resolve("bin").resolve(command + (WINDOWS ? ".exe" : ""));
-            require(Files.isRegularFile(tool, NOFOLLOW_LINKS) && Files.isExecutable(tool), MISSING);
-            keys.add(RecoveryFiles.fileKey(tool));
-        }
-        return List.copyOf(keys);
     }
 
     private static List<String> localCommand(NativeLeanCommands.Invocation action) {

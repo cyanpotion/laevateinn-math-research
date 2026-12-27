@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Replay;
@@ -84,19 +85,23 @@ public final class LocalProofVerifier {
         return verify(root, inventory, fixture, null);
     }
 
+    private record NativeReceipt(@JsonUnwrapped Replay replay, NativeProofReplay.Audit nativeAudit) {}
+
     private static Outcome verify(Path root, Inventory inventory, Runner fixture, Path profile)
             throws IOException, InterruptedException {
         require(inventory != null, "请先完成独立的全文清点。");
         byte[] bytes = JSON.writeValueAsBytes(inventory);
         var runs = new ArrayList<Run>();
         var issues = new ArrayList<String>();
+        NativeProofReplay nativeReplay = null;
         var initial = Formalization.verify(root, inventory.revision(), inventory.session(), bytes, null);
         if (initial.inventoryVerified()) {
             try {
                 var frozen = JSON.readValue(bytes, Inventory.class);
                 var source = ProofSource.freeze(new ProofInputs(root), frozen);
                 if (fixture == null && NativeProofReplay.selected(profile, root)) {
-                    runs.addAll(NativeProofReplay.replay(root, source, frozen));
+                    nativeReplay = new NativeProofReplay();
+                    runs.addAll(nativeReplay.replay(root, source, frozen));
                 } else {
                     Runner runner = fixture == null
                             ? ProofSandbox.open(root, source.inputs().toolchain(), profile)::invoke : fixture;
@@ -108,7 +113,14 @@ public final class LocalProofVerifier {
             }
         }
         var replay = new Replay(inventory.revision(), inventory.session(), sha256(bytes), runs);
-        byte[] evidence = JSON.writeValueAsBytes(replay);
+        byte[] evidence;
+        if (nativeReplay != null) {
+            var audit = nativeReplay.audit(initial.known().size(), issues.isEmpty() ? "" : issues.getFirst());
+            if (!issues.isEmpty()) issues.add(audit.summary());
+            evidence = JSON.writeValueAsBytes(new NativeReceipt(replay, audit));
+        } else {
+            evidence = JSON.writeValueAsBytes(replay);
+        }
         var result = Formalization.verify(root, inventory.revision(), inventory.session(), bytes, evidence);
         if (!issues.isEmpty()) {
             issues.addAll(result.gaps());

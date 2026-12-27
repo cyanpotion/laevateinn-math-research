@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.Observation;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,8 +42,28 @@ final class NativeLeanProcess {
 
     private NativeLeanProcess() {}
 
+    record Step(String name, long elapsedMillis, Integer exitCode, boolean timedOut,
+                String oleanSha256, String stderrSha256) {}
+
+    private static final class Capture {
+        Integer exitCode;
+        boolean timedOut;
+        // Keep bounded chunks already received even if a timeout closes the pipe before EOF.
+        final ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+
+        String stderrSha256() {
+            byte[] bytes = stderr.toByteArray();
+            return bytes.length == 0 || bytes.length > LOG_LIMIT ? "" : ProofInputs.sha256(bytes);
+        }
+    }
+
     /** The caller validates the toolchain and temporary parent against the paper before replay. */
     static List<Observation> run(Path tools, NativeProofInputs inputs) throws IOException, InterruptedException {
+        return run(tools, inputs, new ArrayList<>());
+    }
+
+    static List<Observation> run(Path tools, NativeProofInputs inputs, List<Step> steps)
+            throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         String stage = "prepare";
         try {
@@ -62,13 +83,7 @@ final class NativeLeanProcess {
                 for (var action : plan) {
                     if (Thread.interrupted()) throw new InterruptedException();
                     stage = action.name();
-                    var builder = new ProcessBuilder(action.argv()).directory(work.toFile());
-                    builder.environment().clear();
-                    builder.environment().putAll(env);
-                    Path output = action.output().isEmpty() ? null : work.resolve(action.output());
-                    results.add(collect(builder.start(), output, TIMEOUT));
-                    if (stage.equals("challenge")) compiled(work.resolve("Challenge.olean"));
-                    if (stage.equals("solution")) compiled(work.resolve("Solution.olean"));
+                    results.add(runStep(action, work, env, TIMEOUT, steps));
                 }
                 stage = "cleanup";
             } catch (InterruptedException cancelled) {
@@ -86,9 +101,45 @@ final class NativeLeanProcess {
         }
     }
 
-    private static void compiled(Path module) throws IOException {
+    static Observation runStep(NativeLeanCommands.Invocation action, Path work, Map<String, String> env,
+                               Duration limit, List<Step> steps) throws IOException, InterruptedException {
+        var builder = new ProcessBuilder(action.argv()).directory(work.toFile());
+        builder.environment().clear();
+        builder.environment().putAll(env);
+        Path output = action.output().isEmpty() ? null : work.resolve(action.output());
+        var capture = new Capture();
+        String module = "";
+        long start = System.nanoTime();
+        try {
+            var result = collect(builder.start(), output, limit, capture);
+            if (action.name().equals("challenge")) module = compiled(work.resolve("Challenge.olean"));
+            if (action.name().equals("solution")) module = compiled(work.resolve("Solution.olean"));
+            return result;
+        } finally {
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            steps.add(new Step(action.name(), elapsed, capture.exitCode, capture.timedOut, module, capture.stderrSha256()));
+        }
+    }
+
+    private static String compiled(Path module) throws IOException, InterruptedException {
         var file = RecoveryFiles.attributes(module);
         if (!file.isRegularFile() || file.size() == 0 || file.size() > MODULE_LIMIT) throw new IOException();
+        var key = RecoveryFiles.fileKey(module);
+        try (var source = Files.newInputStream(module, NOFOLLOW_LINKS)) {
+            var hash = MessageDigest.getInstance("SHA-256");
+            var buffer = new byte[64 * 1024];
+            long size = 0;
+            for (int n; (n = source.read(buffer)) != -1;) {
+                if (Thread.interrupted()) throw new InterruptedException();
+                size += n;
+                if (size > file.size()) throw new IOException();
+                hash.update(buffer, 0, n);
+            }
+            if (size != file.size() || !key.equals(RecoveryFiles.fileKey(module))) throw new IOException();
+            return HexFormat.of().formatHex(hash.digest());
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
     }
 
     static Map<String, String> environment(Path tools, Path work) throws IOException {
@@ -127,6 +178,11 @@ final class NativeLeanProcess {
 
     // Read both pipes independently. Stderr is bounded and never folded into the JSON or version strings.
     static Observation collect(Process process, Path output, Duration limit) throws IOException, InterruptedException {
+        return collect(process, output, limit, new Capture());
+    }
+
+    private static Observation collect(Process process, Path output, Duration limit, Capture capture)
+            throws IOException, InterruptedException {
         var stdout = new FutureTask<>(() -> {
             try (var source = process.getInputStream()) {
                 if (output != null) return export(source, output);
@@ -134,7 +190,13 @@ final class NativeLeanProcess {
             }
         });
         var stderr = new FutureTask<>(() -> {
-            try (var source = process.getErrorStream()) { log(source); }
+            try (var source = process.getErrorStream()) {
+                var buffer = new byte[8192];
+                for (int n; (n = source.read(buffer)) != -1;) {
+                    capture.stderr.write(buffer, 0, n);
+                    if (capture.stderr.size() > LOG_LIMIT) throw new IOException();
+                }
+            }
             return null;
         });
         var children = new HashSet<ProcessHandle>();
@@ -145,17 +207,25 @@ final class NativeLeanProcess {
             long start = System.nanoTime();
             do {
                 process.descendants().forEach(children::add);
-                if (System.nanoTime() - start >= limit.toNanos() || stdout.state() == Future.State.FAILED
-                        || stderr.state() == Future.State.FAILED) throw new IOException();
+                if (System.nanoTime() - start >= limit.toNanos()) {
+                    capture.timedOut = true;
+                    throw new IOException();
+                }
+                if (stdout.state() == Future.State.FAILED || stderr.state() == Future.State.FAILED) throw new IOException();
             } while (!process.waitFor(50, TimeUnit.MILLISECONDS));
-            if (process.exitValue() != 0) throw new IOException();
-            String text = stdout.get(2, TimeUnit.SECONDS);
+            capture.exitCode = process.exitValue();
             stderr.get(2, TimeUnit.SECONDS);
-            return new Observation(process.exitValue(), false, text);
-        } catch (ExecutionException | TimeoutException failure) {
+            if (capture.exitCode != 0) throw new IOException();
+            return new Observation(capture.exitCode, false, stdout.get(2, TimeUnit.SECONDS));
+        } catch (TimeoutException failure) {
+            capture.timedOut = true;
+            throw new IOException();
+        } catch (ExecutionException failure) {
             throw new IOException();
         } finally {
             try {
+                // An OS termination code after forced cleanup is not the tool's exit code.
+                if (capture.exitCode == null && !process.isAlive()) capture.exitCode = process.exitValue();
                 terminate(process, children);
             } finally {
                 stdout.cancel(true);
