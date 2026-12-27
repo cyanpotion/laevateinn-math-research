@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Diagnostic;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
@@ -356,11 +357,20 @@ class AdvisorRoundTest {
         replies.add(new Reply(200, "data: {\"type\":\"response.output_text.unrecognized\"}\n\n"));
         replies.add(new Reply(200, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"a\"}}\n\n"));
         replies.add(new Reply(200, PREVIEW));
-        assertEquals(Delivery.UNKNOWN, failure(false).delivery());
-        assertEquals(Delivery.UNKNOWN, failure(false).delivery());
-        assertEquals(Delivery.UNKNOWN, failure(false).delivery());
-        assertEquals(Delivery.ACCEPTED, failure(false).delivery());
-        assertEquals(Delivery.ACCEPTED, failure(false).delivery());
+        var gateway = failure(false);
+        assertEquals(Delivery.UNKNOWN, gateway.delivery());
+        assertEquals(Diagnostic.SERVICE, gateway.diagnostic());
+        for (var expected : List.of(Delivery.UNKNOWN, Delivery.UNKNOWN, Delivery.ACCEPTED, Delivery.ACCEPTED)) {
+            var missing = failure(false);
+            assertEquals(expected, missing.delivery());
+            assertEquals(Diagnostic.MISSING_COMPLETION, missing.diagnostic());
+            assertTrue(missing.getMessage().contains("未收到成功完成事件"));
+            assertTrue(missing.getMessage().contains(expected == Delivery.UNKNOWN
+                    ? "受理状态不明，请先核对，不能直接重发" : "已受理，未采用结果，未自动重发"));
+            assertFalse(missing.getMessage().contains("预览"));
+            assertEquals(-1, missing.inputTokens());
+            assertEquals(-1, missing.outputTokens());
+        }
         assertEquals(List.of("预览"), previews);
         assertEquals(5, requests.size());
     }

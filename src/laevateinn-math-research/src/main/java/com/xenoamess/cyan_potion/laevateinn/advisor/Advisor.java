@@ -776,29 +776,74 @@ public final class Advisor implements AutoCloseable {
 
     /** No server-provided text, credentials, addresses or request identifiers leave the transport. */
     public enum Diagnostic {
-        UNKNOWN, DEADLINE, DISCONNECTED, PROTOCOL, SERVICE, CANCELLED, SEARCH_UNVERIFIED, NO_SOURCE, INCOMPLETE;
+        UNKNOWN, DEADLINE, DISCONNECTED("传输中断。"), PROTOCOL, SERVICE, CANCELLED,
+        SEARCH_UNVERIFIED, NO_SOURCE, INCOMPLETE,
+        HEADERS_TIMEOUT("等待响应头超时。"),
+        HEADERS_IO("收到响应头前通信失败。"),
+        STREAM_SILENCE_TIMEOUT("等待新数据超时。"),
+        STREAM_PROGRESS_TIMEOUT("等待有效进展超时。"),
+        STREAM_EOF_TIMEOUT("已收到结束标记，但等待传输结束超时。"),
+        STREAM_READ_TIMEOUT("读取回复超时。"),
+        MISSING_COMPLETION("回复流已结束，未收到成功完成事件。"),
+        TRUNCATED_EVENT("回复流在事件中途结束。"),
+        TRAILING_EVENT("结束标记后仍有残缺事件。"),
+        TRUNCATED_BODY("HTTP 响应正文提前结束。"),
+        SOCKET_INTERRUPTED("读取回复时连接异常。");
+
+        private final String interruption;
+
+        Diagnostic() { this(""); }
+        Diagnostic(String interruption) { this.interruption = interruption; }
 
         private static Diagnostic from(Failure failure) {
-            if (failure.kind() == ResponsesClient.Kind.INCOMPLETE && "web_search_no_source".equals(failure.code())) {
-                return NO_SOURCE;
-            }
-            return switch (classify(failure)) {
-                case SEARCH_UNVERIFIED -> SEARCH_UNVERIFIED;
-                case INCOMPLETE, NO_ANSWER -> INCOMPLETE;
-                case TIMEOUT -> DEADLINE;
-                case INVALID_STREAM -> PROTOCOL;
-                case MISSING_COMPLETION, TRUNCATED_BODY, SOCKET_INTERRUPTED, INTERRUPTED_STREAM -> DISCONNECTED;
-                default -> switch (failure.kind()) {
-                    // A search error envelope is processed before the ordinary event switch.
-                    // Keep an explicit service, quota or authorization error authoritative.
-                    case FAILED -> switch (failure.shape()) {
-                        case "response.web_search_call.failed", "response.web_search_call.incomplete",
-                                "response.web_search_call.cancelled", "response.web_search_call.canceled" -> SEARCH_UNVERIFIED;
-                        default -> SERVICE;
-                    };
-                    case TEMPORARY -> SERVICE;
+            return switch (failure.kind()) {
+                case INTERRUPTED -> interrupted(failure.status(), failure.code(), failure.shape());
+                case INCOMPLETE -> switch (classify(failure)) {
+                    case SEARCH_UNVERIFIED -> "web_search_no_source".equals(failure.code()) ? NO_SOURCE : SEARCH_UNVERIFIED;
+                    case INCOMPLETE, NO_ANSWER -> INCOMPLETE;
+                    case INVALID_STREAM -> PROTOCOL;
                     default -> UNKNOWN;
                 };
+                // An explicit service, quota or authorization error takes precedence over a search event.
+                case FAILED -> switch (failure.shape()) {
+                    case "response.web_search_call.failed", "response.web_search_call.incomplete",
+                            "response.web_search_call.cancelled", "response.web_search_call.canceled" -> SEARCH_UNVERIFIED;
+                    default -> SERVICE;
+                };
+                case TEMPORARY -> SERVICE;
+                default -> UNKNOWN;
+            };
+        }
+
+        // Decode only local INTERRUPTED failures. Service errors may reuse any code or event type.
+        static Diagnostic interrupted(int status, String code, String shape) {
+            return switch (code) {
+                case "client_closed" -> DISCONNECTED;
+                case "headers_interrupted" -> status != 0 ? UNKNOWN : switch (shape) {
+                    case "headers_timeout" -> HEADERS_TIMEOUT;
+                    case "headers_io" -> HEADERS_IO;
+                    default -> UNKNOWN;
+                };
+                case "body_interrupted" -> status != 200 ? DISCONNECTED : switch (shape) {
+                    case "stream_read_timeout" -> STREAM_READ_TIMEOUT;
+                    case "stream_read_eof" -> TRUNCATED_BODY;
+                    case "stream_read_socket" -> SOCKET_INTERRUPTED;
+                    default -> DISCONNECTED;
+                };
+                case "stream_stalled" -> switch (shape) {
+                    case "stream_silence_timeout" -> STREAM_SILENCE_TIMEOUT;
+                    case "stream_progress_timeout" -> STREAM_PROGRESS_TIMEOUT;
+                    case "stream_eof_timeout" -> STREAM_EOF_TIMEOUT;
+                    default -> DEADLINE;
+                };
+                case "missing_completion" -> switch (shape) {
+                    case "stream_truncated_event" -> TRUNCATED_EVENT;
+                    case "stream_trailing_event" -> TRAILING_EVENT;
+                    default -> MISSING_COMPLETION;
+                };
+                case "malformed_json", "conflicting_event", "conflicting_response", "missing_event_data",
+                        "sequence_gap" -> PROTOCOL;
+                default -> UNKNOWN;
             };
         }
     }
@@ -909,9 +954,11 @@ public final class Advisor implements AutoCloseable {
             throws IOException, InterruptedException {
         var round = new RoundState(remaining);
         if (remaining == null || !remaining.isPositive()) {
+            round.diagnostic = Diagnostic.DEADLINE;
             throw new RoundFailure(round, "本轮没有剩余研究时间，未发送请求。");
         }
         if (Thread.currentThread().isInterrupted()) {
+            round.diagnostic = Diagnostic.CANCELLED;
             throw new RoundFailure(round, "本轮主任务已中断。");
         }
         boolean cancelled = false;
@@ -962,8 +1009,14 @@ public final class Advisor implements AutoCloseable {
             if (round.nanosLeft() <= 0 && !round.limited) throw round.timeout();
             boolean limited = round.limited || profiles().stream().anyMatch(p -> owner.equals(p.id()) && p.usageLimited());
             String text = error instanceof Notice ? error.getMessage() : fallback;
-            if (round.delivery == Delivery.UNKNOWN) text = "本轮受理状态不明，请先核对，不能直接重发。";
-            else if (limited && !round.limited) text = "原账号已暂停请求，请在「管理用量」核对后恢复。";
+            String interruption = round.diagnostic.interruption;
+            if (round.delivery == Delivery.UNKNOWN) {
+                text = interruption + "本轮受理状态不明，请先核对，不能直接重发。";
+            } else if (limited && !round.limited) {
+                text = "原账号已暂停请求，请在「管理用量」核对后恢复。";
+            } else if (round.delivery == Delivery.ACCEPTED && !interruption.isEmpty()) {
+                text = interruption + "本轮已受理，未采用结果，未自动重发。";
+            }
             round.limited = limited;
             throw new RoundFailure(round, text);
         }
@@ -1212,19 +1265,15 @@ public final class Advisor implements AutoCloseable {
         if (!(error instanceof Failure failure)) return DrawProblem.UNKNOWN;
         String code = Objects.toString(failure.code(), "");
         return switch (failure.kind()) {
-            case INTERRUPTED -> switch (code) {
-                case "client_closed" -> DrawProblem.INTERRUPTED_STREAM;
-                case "body_interrupted" -> failure.status() != 200 ? DrawProblem.INTERRUPTED_STREAM
-                        : switch (failure.shape()) {
-                            case "stream_read_timeout" -> DrawProblem.TIMEOUT;
-                            case "stream_read_eof" -> DrawProblem.TRUNCATED_BODY;
-                            case "stream_read_socket" -> DrawProblem.SOCKET_INTERRUPTED;
-                            default -> DrawProblem.INTERRUPTED_STREAM;
-                        };
-                case "stream_stalled" -> DrawProblem.TIMEOUT;
-                case "missing_completion" -> DrawProblem.MISSING_COMPLETION;
-                case "malformed_json", "conflicting_event", "conflicting_response", "missing_event_data",
-                        "sequence_gap" -> DrawProblem.INVALID_STREAM;
+            case INTERRUPTED -> switch (Diagnostic.interrupted(failure.status(), code, failure.shape())) {
+                case DISCONNECTED -> DrawProblem.INTERRUPTED_STREAM;
+                case HEADERS_IO -> DrawProblem.CONNECTION;
+                case DEADLINE, HEADERS_TIMEOUT, STREAM_READ_TIMEOUT, STREAM_SILENCE_TIMEOUT,
+                        STREAM_PROGRESS_TIMEOUT, STREAM_EOF_TIMEOUT -> DrawProblem.TIMEOUT;
+                case TRUNCATED_BODY -> DrawProblem.TRUNCATED_BODY;
+                case SOCKET_INTERRUPTED -> DrawProblem.SOCKET_INTERRUPTED;
+                case MISSING_COMPLETION, TRUNCATED_EVENT, TRAILING_EVENT -> DrawProblem.MISSING_COMPLETION;
+                case PROTOCOL -> DrawProblem.INVALID_STREAM;
                 default -> DrawProblem.UNKNOWN;
             };
             case INCOMPLETE -> switch (code) {

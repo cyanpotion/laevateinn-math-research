@@ -29,6 +29,8 @@ final class StudioReview {
     private static final String BUDGET = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
     private static final String REFUSAL = "本轮未受理，请核对账号、模型、订阅和可用额度。";
     static final String HELD_REPLY = "本轮曾暂停或停止，回复仅供核对，未采纳提案。";
+    static final String REQUEST_ID_HINT = "原请求编号仅供核对，不能凭编号续接回复。";
+    private static final String CHECK_CONNECTION = "请核对网络连接和服务状态。" + REQUEST_ID_HINT;
     private static final String CHECK_ACCOUNT = "到「研究设置 → 账号管理」核对原账号。若显示用量暂停，请先查「管理用量」，"
             + "确认可用后选原账号点「核对后恢复」。";
     private static final String REAUTHORIZE = "恢复账号不会重发请求。新任务首选不会接手本篇。"
@@ -89,6 +91,7 @@ final class StudioReview {
         } else if (run.pending() != null) {
             text.append("# 第 ").append(run.pending().number()).append(" 次请求待核对，保留本次名额，不会重发。\n");
         }
+        if (run.step() > 0 && run.pending() != null) text.append("# ").append(REQUEST_ID_HINT).append('\n');
         if (skippedSteps.contains(run.step())) {
             text.append("# 本步已跳过，未验证。以下仅保留当时的核对记录。\n");
         } else if (!run.gaps().isEmpty() && run.phase() != ResearchRun.Status.COLLISION) {
@@ -243,7 +246,14 @@ final class StudioReview {
                             String check = switch (issue) {
                                 case SEARCH_UNVERIFIED -> "请核对本篇所用模型和通道能否完成联网检索。";
                                 case NO_SOURCE -> "请核对检索工具能否返回实际查阅的网页来源。";
-                                case CONNECTION, DISCONNECTED, DEADLINE -> "请核对网络连接和服务状态。";
+                                case DISCONNECTED -> "记录未说明断开的具体原因。" + CHECK_CONNECTION;
+                                case CONNECTION, DEADLINE, HEADERS_TIMEOUT, HEADERS_IO, STREAM_READ_TIMEOUT,
+                                        STREAM_PROGRESS_TIMEOUT, STREAM_SILENCE_TIMEOUT, SOCKET_INTERRUPTED ->
+                                        CHECK_CONNECTION;
+                                case MISSING_COMPLETION, TRUNCATED_EVENT, TRUNCATED_BODY ->
+                                        "回复片段不能作为完整结果。" + CHECK_CONNECTION;
+                                case STREAM_EOF_TIMEOUT, TRAILING_EVENT ->
+                                        "结束标记本身不能证明传输完整。" + CHECK_CONNECTION;
                                 default -> "请核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
                             };
                             return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + check);
@@ -580,11 +590,11 @@ final class StudioReview {
             String release = status.releaseBlock().isEmpty()
                     ? "# 「确认未受理」 仅当已核实本轮全部请求均未受理，才可释放预留，不计次。\n"
                     : "# " + status.releaseBlock() + "。不可选「确认未受理」。\n";
-            return "# 「保持未知」 无法判断是否有请求已受理，或结果可能找回。保留原编号和名额，不计次。\n"
+            return "# 「保持未知」 无法判断是否有请求已受理，或尚未确认本轮结果丢失。保留原编号和名额，不计次。\n"
                     + release
                     + "# 「确认结果丢失」 任一请求已受理且本轮结果无法恢复，按本轮中断计 1 次。即使后一次被拒也一样。\n";
         }
-        return "# 「保持未知」 无法判断是否受理或结果仍可找回。保留原编号和名额，不计次。\n"
+        return "# 「保持未知」 无法判断是否受理，或已受理但尚未确认结果丢失。保留原编号和名额，不计次。\n"
                 + "# 「确认未受理」 已核实请求未送出或在受理前被拒绝。释放预留，不计次。\n"
                 + "# 「确认结果丢失」 已核实请求已受理，且结果无法恢复。计 1 次。\n";
     }
@@ -602,7 +612,8 @@ final class StudioReview {
                 + (mayHaveTwoRequests(run) ? requestOrder(run) : "")
                 + status.summary()
                 + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"
-                + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不发送请求。\n"
+                + "# " + REQUEST_ID_HINT + "\n"
+                + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不会自动重发。\n"
                 + receiptChoices(run, status)
                 + (run.pending().number() == run.limit()
                         ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定" + limitOptions(run)

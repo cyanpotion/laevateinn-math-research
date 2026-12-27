@@ -191,11 +191,32 @@ class StudioTimelineTest {
     }
 
     @Test
+    void aLegacyDisconnectDoesNotIdentifyWhereTheStreamStoppedOrAllowResumption() throws Exception {
+        var sent = ResearchRun.start(PRIVATE, 2, 1).dispatch(PRIVATE, PRIVATE);
+        var interrupted = sent.interrupted(sent.pending().id(), "本轮已受理，连接中断，未采用结果。");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var reopened = mapper.readValue(mapper.writeValueAsBytes(interrupted), ResearchRun.class);
+        for (String text : List.of(StudioTimeline.report(reopened), StudioReview.template(reopened))) {
+            assertTrue(text.contains("连接中断") && text.contains("记录未说明断开的具体原因"));
+            assertTrue(text.contains("已计次，不会自动重发") && text.contains("不能凭编号续接回复"));
+            assertFalse(text.contains("结束标记") || text.contains("超时") || text.contains(PRIVATE));
+        }
+        assertEquals(1, reopened.used());
+        var next = reopened.recover().extend().dispatch(PRIVATE, PRIVATE);
+        String waiting = StudioTimeline.report(next);
+        assertTrue(waiting.contains("受理后中断，未取得结果 · 连接中断"));
+        assertFalse(waiting.contains("记录未说明断开的具体原因"));
+        assertTrue(waiting.contains("另预留 1 次") && waiting.contains("不能凭编号续接回复"));
+        assertEquals(1, next.total());
+    }
+
+    @Test
     void restoredPendingRequestMustBeReconciledBeforeAnyNewAttempt() {
         var pending = ResearchRun.start(PRIVATE, 4, 1).dispatch(PRIVATE, PRIVATE).stop().recover().resume();
         String waiting = StudioTimeline.report(pending);
         assertTrue(waiting.contains("保留原请求，未重发"));
         assertTrue(waiting.contains("尚未确认请求是否受理"));
+        assertTrue(waiting.contains("不能凭编号续接回复") && waiting.contains("不自动重发"));
         assertFalse(waiting.contains("解除阻碍后重新派发"));
         var retry = pending.reject(pending.pending().id(), PRIVATE).recover().pause().resume().dispatch(PRIVATE, PRIVATE);
         String resent = StudioTimeline.report(retry);

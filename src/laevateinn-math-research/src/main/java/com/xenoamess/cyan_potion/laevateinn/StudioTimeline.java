@@ -45,7 +45,9 @@ final class StudioTimeline {
         if (run.hold() != ResearchRun.Hold.NONE) {
             text.append("先在最新版「研究记录」点「恢复研究」，再处理待办。\n");
         }
-        text.append(status(run)).append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
+        text.append(status(run));
+        if (run.step() > 0 && run.pending() != null) text.append('\n').append(StudioReview.REQUEST_ID_HINT);
+        text.append("\n第 ").append(run.group()).append(" 组  ·  已用 ")
                 .append(run.used()).append(" / ").append(run.limit()).append(" 次");
         if (run.pending() != null) text.append("  ·  另预留 1 次");
         text.append("\n累计派发记录 ").append(dispatches).append(" 条  ·  已发且确认受理 ")

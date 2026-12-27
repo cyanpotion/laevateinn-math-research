@@ -283,6 +283,8 @@ class StudioReviewTest {
     }
 
     @Test void acceptedFailuresShowTheCauseOnBothViewsAndRemainCountedAfterRecovery() {
+        assertEquals(Issue.values().length, java.util.Arrays.stream(Issue.values())
+                .map(Issue::acceptedGap).distinct().count());
         var pending = ResearchRun.start(SENSITIVE, 2, 2).dispatch("v", SENSITIVE);
         for (var issue : Issue.values()) {
             if (issue == Issue.UNKNOWN) continue;
@@ -302,6 +304,31 @@ class StudioReviewTest {
             for (String view : both(recovered)) {
                 assertTrue(view.contains(" · " + issue.label()), issue.name());
                 assertFalse(view.contains(issue.acceptedGap()));
+            }
+        }
+    }
+
+    @Test void streamGuidanceDistinguishesMissingCompletionFromAnUnverifiedEnd() {
+        var pending = ResearchRun.start(SENSITIVE, 2, 1).dispatch("v", SENSITIVE);
+        String id = pending.pending().id();
+        for (var issue : List.of(Issue.HEADERS_TIMEOUT, Issue.HEADERS_IO, Issue.MISSING_COMPLETION,
+                Issue.TRUNCATED_EVENT, Issue.TRUNCATED_BODY,
+                Issue.STREAM_EOF_TIMEOUT, Issue.TRAILING_EVENT, Issue.STREAM_SILENCE_TIMEOUT,
+                Issue.STREAM_PROGRESS_TIMEOUT, Issue.STREAM_READ_TIMEOUT, Issue.SOCKET_INTERRUPTED)) {
+            var failed = pending.interrupted(id, issue.acceptedGap());
+            for (String view : both(failed)) {
+                assertTrue(view.contains("不能凭编号续接回复") && view.contains("已计次，不会自动重发"), issue.name());
+                assertFalse(view.contains("记录未说明断开的具体原因"));
+                assertEquals(issue == Issue.STREAM_EOF_TIMEOUT || issue == Issue.TRAILING_EVENT,
+                        view.contains("结束标记本身不能证明传输完整"), issue.name());
+                assertEquals(issue == Issue.MISSING_COMPLETION || issue == Issue.TRUNCATED_EVENT
+                        || issue == Issue.TRUNCATED_BODY, view.contains("回复片段不能作为完整结果"), issue.name());
+            }
+            for (var forged : List.of(blocked(2, 1, 0, issue.acceptedGap()), pending.reject(id, issue.acceptedGap()),
+                    pending.interrupted(id, issue.acceptedGap() + SENSITIVE))) {
+                for (String view : both(forged)) {
+                    assertFalse(view.contains(issue.label()) || view.contains("不能凭编号续接回复"), issue.name());
+                }
             }
         }
     }
@@ -565,6 +592,8 @@ class StudioReviewTest {
         for (var run : List.of(queued, unknown)) {
             String sheet = StudioReview.receiptTemplate(run);
             assertTrue(sheet.contains("其他窗口") && sheet.contains("不能证明未受理"));
+            assertTrue(sheet.contains("不能凭编号续接回复") && sheet.contains("不会自动重发"));
+            assertTrue(StudioReview.template(run).contains("不能凭编号续接回复"));
             assertFalse(sheet.contains("private"));
             assertEquals(unknown, StudioReview.reconcile(run, sheet.replace("选择=", "选择=保持未知")));
             var lost = StudioReview.reconcile(run, sheet.replace("选择=", "选择=确认结果丢失").replace("\n", "\r\n"));

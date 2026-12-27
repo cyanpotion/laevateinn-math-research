@@ -118,6 +118,7 @@ class AdvisorDeadlineTest {
         RoundFailure timeout = assertThrows(RoundFailure.class, () -> send(SHORT));
         assertTrue(System.nanoTime() - start < SHORT.plusSeconds(4).toNanos());
         assertEquals(expected, timeout.delivery());
+        assertEquals(Advisor.Diagnostic.DEADLINE, timeout.diagnostic());
         assertFalse(timeout.usageLimited());
         assertEquals(-1, timeout.inputTokens());
         assertEquals(-1, timeout.outputTokens());
@@ -138,6 +139,7 @@ class AdvisorDeadlineTest {
         for (var duration : new Duration[]{null, Duration.ZERO, Duration.ofSeconds(-1), Duration.ofNanos(1)}) {
             var error = assertThrows(RoundFailure.class, () -> send(duration));
             assertEquals(Delivery.REJECTED, error.delivery());
+            assertEquals(Advisor.Diagnostic.DEADLINE, error.diagnostic());
         }
         assertEquals(0, sent.get());
     }
@@ -147,6 +149,7 @@ class AdvisorDeadlineTest {
         try {
             var stopped = assertThrows(RoundFailure.class, () -> send(SHORT));
             assertEquals(Delivery.REJECTED, stopped.delivery());
+            assertEquals(Advisor.Diagnostic.CANCELLED, stopped.diagnostic());
         } finally {
             assertTrue(Thread.interrupted());
         }
