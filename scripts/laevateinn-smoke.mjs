@@ -108,7 +108,9 @@ async function exercise(client, state, tag) {
     assert.ok(state.revision > before, 'Unchanged revision after ' + action);
     expect({ shellEnabled: false, busy: false, ...expected });
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
-    transitions.push({ tag, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages });
+    const { chatTurns, chatContext, chatSessions, chatHistory } = state;
+    transitions.push({ tag, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
+      chatTurns, chatContext, chatSessions, chatHistory });
   }
   function click(id, expected) {
     const { x, y, nativeOnly } = control(id);
@@ -156,6 +158,11 @@ async function exercise(client, state, tag) {
     const command = catalog.find(item => item.name === name);
     assert.ok(command?.inputSchema, 'Missing command ' + name);
     for (const field of fields) assert.ok(command.inputSchema.properties[field], name + '.' + field);
+    if (name === 'press' || name === 'ui_key') {
+      assert.ok(command.description.includes('CHAT'), 'Missing offline chat guidance for ' + name);
+      assert.deepEqual(Object.keys(command.inputSchema.properties), fields);
+      assert.equal(command.inputSchema.additionalProperties, false);
+    }
   }
   const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
   if (tag === 'restart') {
@@ -174,6 +181,38 @@ async function exercise(client, state, tag) {
 
   expect({ cards: 0, papers: 0, status: 'NONE' });
   await capture('01-room');
+  const emptyRoom = { screen: 'ROOM', cards: 0, papers: 0, status: 'NONE', autoResearch: false, quitting: false };
+  const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false };
+  const initialChat = { ...chat, chatSessions: 1 };
+  const newChat = { ...chat, chatSessions: 2 };
+  assert.equal(control('chat').nativeOnly, false);
+  await press('chat', initialChat);
+  await capture('01-chat');
+  await click('chat_input', initialChat);
+  await key('DOWN', initialChat);
+  await key('UP', initialChat);
+  await rejectDesktopActions('chat_login');
+  for (const key of ['ENTER', 'CTRL+V']) {
+    await assert.rejects(client.command('ui_key', { key }), /Research room action unavailable/);
+  }
+  for (const id of ['chat_send', 'chat_copy_0']) {
+    if (visible(id)) assert.equal(control(id).nativeOnly, true, id);
+    await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
+  }
+  state = await client.state();
+  expect({ ...initialChat, busy: false, shellEnabled: false });
+  await press('chat_new', newChat);
+  await press('chat_history', { ...newChat, chatHistory: true });
+  assert.deepEqual(Object.keys(state).filter(name => name.startsWith('chat')).sort(),
+    ['chatContext', 'chatHistory', 'chatSessions', 'chatTurns']);
+  await capture('01-chat-history');
+  await rejectDesktopActions('chat_delete');
+  await key('ESCAPE', newChat);
+  await key('ESCAPE', emptyRoom);
+  await press('chat', newChat);
+  await press('chat_close', emptyRoom);
+  passed(runtime + ' offline chat, independent empty sessions, history navigation and desktop-only login');
+
   const season = state.season;
   const seasons = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
   const start = seasons.indexOf(season);
@@ -283,6 +322,7 @@ async function exercise(client, state, tag) {
   assert.equal(state.expression, 'PUZZLED');
   await capture('02-greeting');
   await click('pool', { screen: 'POOL', trash: false });
+  await rejectDesktopActions('chat');
   const { x, y, nativeOnly } = control('add');
   assert.equal(nativeOnly, true);
   for (const [command, args] of [['press', { id: 'add' }], ['ui_click', { x, y }], ['ui_key', { key: 'CTRL+V' }]]) {

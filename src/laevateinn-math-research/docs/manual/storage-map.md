@@ -12,6 +12,8 @@
 | 玩家档案 | Windows 通常为 `%USERPROFILE%\.laevateinn`，Linux 通常为 `~/.laevateinn`。启动参数为 `-ProfileDir` 或 `--profile` | 题卡、身份、账号注册、讨论、期刊计划、投稿记录与个人设置。`signed-copies/` 下的[署名版 PDF 和可编辑源码](../identity.md#在本机导出署名版)含个人信息，单独保护 |
 | 游戏目录 | 开发版默认为 `src/laevateinn-math-research/`。启动参数为 `-HomeDir` 或 `--home` | `paper_lessons_learned/` 中已经整理的经验，以及未另设路径时的默认论文集合 |
 
+玩家档案中的讨论记录包括研究桌发起的「Codex 讨论」。[「和博士聊聊」](desk-and-chat.md#让博士接着上一轮回答)的临时对话和未发送的文字只在内存里保留，退出后不能从备份找回。
+
 玩家档案里的 `collection.txt` 记录自选论文集合的绝对路径。它优先于游戏目录下的默认位置。复制档案后若旧路径仍可用，游戏可能继续往旧目录写。旧盘不可用时可能看到空书架或无法打开集合。先查路径，避免在两个位置分别续写同一篇。
 
 ## 整库复制的范围与限制

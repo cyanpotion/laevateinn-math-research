@@ -1,0 +1,257 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.GradientPaint;
+import java.awt.Graphics2D;
+import java.awt.Rectangle;
+import java.awt.font.FontRenderContext;
+import java.awt.font.LineBreakMeasurer;
+import java.awt.font.TextLayout;
+import java.awt.geom.Path2D;
+import java.text.BreakIterator;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** One scroll position and layout cache per open chat. Coordinates match the logical studio canvas. */
+final class StudioChatTranscript {
+    private static final Rectangle VIEW = new Rectangle(60, 145, 768, 493);
+    private static final Rectangle LATEST = new Rectangle(782, 594, 36, 36);
+    private static final int RIGHT = 773, TEXT_X = 112, REPLY_WIDTH = RIGHT - TEXT_X;
+    private static final Color INK = new Color(0x14443b), MUTED = new Color(0x526e63), GOLD = new Color(0xf3cd80);
+    private static final Color SHADE = new Color(0x251e3020, true);
+    private static final Font BODY = font();
+
+    private static Font font() {
+        for (var face : List.of("Microsoft YaHei", "Noto Sans CJK SC")) {
+            var font = new Font(face, Font.PLAIN, 21);
+            if (!font.getFamily().equals(Font.DIALOG) && font.canDisplay('数')) return font;
+        }
+        return new Font(Font.DIALOG, Font.PLAIN, 21);
+    }
+
+    private static final class Bubble {
+        final List<TextLayout> lines = new ArrayList<>();
+        final int width, height;
+
+        Bubble(String text, FontRenderContext context) {
+            int longest = 24;
+            for (String line : text.split("\\R", -1)) {
+                if (line.isEmpty()) {
+                    lines.add(null);
+                    continue;
+                }
+                var chars = StudioCard.styled(BODY, line).getIterator();
+                var measure = new LineBreakMeasurer(chars, BreakIterator.getLineInstance(Locale.CHINESE), context);
+                while (measure.getPosition() < chars.getEndIndex()) {
+                    var layout = measure.nextLayout(504);
+                    lines.add(layout);
+                    longest = Math.max(longest, (int) Math.ceil(layout.getVisibleAdvance()));
+                }
+            }
+            width = longest + 40;
+            height = 20 + 32 * lines.size();
+        }
+
+        void paint(Graphics2D g, int y) {
+            int x = RIGHT - width;
+            g.setColor(SHADE);
+            g.fillRoundRect(x, y + 2, width, height, 32, 32);
+            g.setPaint(new GradientPaint(x, y, new Color(0x226258), RIGHT, y + height, INK));
+            g.fillRoundRect(x, y, width, height, 32, 32);
+            g.setColor(Color.WHITE);
+            int first = Math.max(0, (VIEW.y - y - 10) / 32);
+            for (int i = first; i < lines.size(); i++) {
+                int baseline = y + 34 + i * 32;
+                if (baseline - 30 >= VIEW.y + VIEW.height) break;
+                var line = lines.get(i);
+                if (line != null) line.draw(g, x + 20, baseline);
+            }
+        }
+    }
+
+    private record Pair(Bubble bubble, StudioChatMarkdown answer) {
+        int answerY() { return bubble.height + 56; }
+        int footerY() { return answerY() + (answer == null ? 0 : answer.height() + 4); }
+        int height() { return footerY() + 50; }
+    }
+
+    private List<Turn> history = List.of();
+    private final List<Pair> pairs = new ArrayList<>();
+    private Pair pending;
+    private String prompt = "", preview = "";
+    private double position;
+    private int maximum;
+    private boolean follow = true;
+
+    void scroll(double offset) {
+        if (!Double.isFinite(offset) || offset == 0) return;
+        position = Math.clamp(position - offset * 84, 0, maximum);
+        follow = position == maximum;
+    }
+
+    void bottom() {
+        follow = true;
+        position = maximum;
+    }
+
+    void clear() {
+        history = List.of();
+        pairs.clear();
+        pending = null;
+        prompt = preview = "";
+        maximum = 0;
+        bottom();
+    }
+
+    private void layout(StudioCanvas c, List<Turn> turns, String question, String partial) {
+        if (history != turns) {
+            // If the oldest visible turns have aged out, anchor the reader to the same line.
+            if (!turns.isEmpty()) {
+                int removed = 0;
+                while (removed < history.size() && history.get(removed) != turns.getFirst()) removed++;
+                if (removed < history.size()) {
+                    for (int i = 0; i < removed; i++) position -= pairs.get(i).height();
+                    pairs.subList(0, removed).clear();
+                    history = history.subList(removed, history.size());
+                }
+            }
+            int keep = 0;
+            while (keep < Math.min(history.size(), turns.size()) && history.get(keep).equals(turns.get(keep))) keep++;
+            pairs.subList(keep, pairs.size()).clear();
+            for (int i = keep; i < turns.size(); i++) {
+                var turn = turns.get(i);
+                if (pending != null && prompt.equals(turn.question()) && preview.equals(turn.answer())) {
+                    pairs.add(pending);
+                } else {
+                    pairs.add(new Pair(new Bubble(turn.question(), c.g.getFontRenderContext()),
+                            StudioChatMarkdown.layout(c, turn.answer(), REPLY_WIDTH)));
+                }
+            }
+            history = List.copyOf(turns);
+        }
+        if (question.isEmpty()) {
+            prompt = preview = "";
+            pending = null;
+        } else if (!prompt.equals(question) || !preview.equals(partial)) {
+            Bubble bubble = prompt.equals(question) ? pending.bubble : new Bubble(question, c.g.getFontRenderContext());
+            pending = new Pair(bubble, partial.isBlank() ? null : StudioChatMarkdown.layout(c, partial, REPLY_WIDTH));
+            prompt = question;
+            preview = partial;
+        }
+        int height = 8 + (pending == null ? 0 : pending.height());
+        for (Pair pair : pairs) height += pair.height();
+        maximum = Math.max(0, height - VIEW.height);
+        position = follow ? maximum : Math.clamp(position, 0, maximum);
+    }
+
+    void paint(StudioCanvas c, List<Turn> turns, String pendingQuestion, String partial, boolean busy, String hovered) {
+        layout(c, turns, pendingQuestion, partial);
+        Graphics2D old = c.g;
+        c.g = (Graphics2D) old.create();
+        try {
+            c.g.clip(VIEW);
+            int top = VIEW.y + 8 - (int) Math.round(position);
+            for (int i = 0; i <= pairs.size() && top < VIEW.y + VIEW.height; i++) {
+                boolean done = i < pairs.size();
+                Pair pair = done ? pairs.get(i) : pending;
+                if (pair == null) break;
+                if (top + pair.height() > VIEW.y) {
+                    pair.bubble.paint(c.g, top);
+                    int y = top + pair.answerY();
+                    badge(c, y - 25);
+                    if (pair.answer != null) pair.answer.paint(c, TEXT_X, y);
+                    int footer = top + pair.footerY();
+                    if (done) {
+                        action(c, hovered, i, false, RIGHT - pair.bubble.width - 88, top + pair.bubble.height - 42);
+                        action(c, hovered, i, true, TEXT_X - 5, footer);
+                    } else if (busy) {
+                        c.text(pair.answer == null ? "正在思考…" : "正在回复…", TEXT_X, footer + 21, 18, MUTED);
+                    } else {
+                        c.text("回复中断，这一轮不会带入后续对话。", TEXT_X, footer + 21, 17, new Color(0x93512b));
+                    }
+                }
+                top += pair.height();
+            }
+            if (maximum > 0) {
+                int height = Math.max(32, VIEW.height * VIEW.height / (maximum + VIEW.height));
+                int y = VIEW.y + (int) Math.round(position * (VIEW.height - height) / maximum);
+                c.g.setColor(new Color(0x704c776b, true));
+                c.g.fillRoundRect(821, y, 5, height, 5, 5);
+                if (position < maximum) latest(c, hovered);
+            }
+        } finally {
+            c.g.dispose();
+            c.g = old;
+        }
+    }
+
+    private static void badge(StudioCanvas c, int y) {
+        var g = c.g;
+        int x = 84;
+        g.setColor(INK);
+        g.fillOval(x - 17, y - 17, 34, 34);
+        g.setColor(GOLD);
+        g.drawOval(x - 15, y - 15, 30, 30);
+        var star = new Path2D.Double();
+        star.moveTo(x + 11, y);
+        for (int i = 1; i < 16; i++) {
+            double angle = i * Math.PI / 8;
+            double radius = i % 4 == 0 ? 11 : i % 2 == 0 ? 7 : 3.5;
+            star.lineTo(x + Math.cos(angle) * radius, y + Math.sin(angle) * radius);
+        }
+        star.closePath();
+        g.fill(star);
+        g.setColor(INK);
+        g.fillOval(x - 2, y - 2, 4, 4);
+        c.title("莱雯婷", TEXT_X, y + 8, 22, INK);
+    }
+
+    private static void action(StudioCanvas c, String hovered, int index, boolean copy, int x, int y) {
+        if (!c.g.getClipBounds().contains(x, y, 76, 32)) return;
+        String id = (copy ? "chat_copy_" : "chat_edit_") + index;
+        c.area(id, x, y, 76, 32, true);
+        var g = c.g;
+        boolean hot = id.equals(hovered);
+        if (hot) {
+            g.setColor(new Color(0xd6e6d9));
+            g.fillRoundRect(x, y, 76, 32, 14, 14);
+        }
+        c.text(copy ? "复制" : "编辑", x + 32, y + 22, 17, hot ? INK : MUTED);
+        var previous = g.getStroke();
+        g.setStroke(new BasicStroke(1.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        if (copy) {
+            g.drawRoundRect(x + 9, y + 11, 12, 14, 3, 3);
+            g.drawPolyline(new int[]{x + 13, x + 13, x + 25, x + 25, x + 24},
+                    new int[]{y + 8, y + 7, y + 7, y + 21, y + 21}, 5);
+        } else {
+            g.drawPolygon(new int[]{x + 9, x + 10, x + 22, x + 26, x + 14},
+                    new int[]{y + 24, y + 19, y + 7, y + 11, y + 23}, 5);
+            g.drawLine(x + 19, y + 10, x + 23, y + 14);
+        }
+        g.setStroke(previous);
+    }
+
+    // A narrow gutter keeps the jump button clear of both the message and its actions.
+    private static void latest(StudioCanvas c, String hovered) {
+        var g = c.g;
+        if (!g.getClipBounds().contains(LATEST)) return;
+        int x = LATEST.x, y = LATEST.y;
+        c.area("chat_bottom", x, y, LATEST.width, LATEST.height, false);
+        g.setColor(SHADE);
+        g.fillOval(x, y + 2, 36, 36);
+        g.setColor("chat_bottom".equals(hovered) ? GOLD : new Color(0xfffbed));
+        g.fillOval(x, y, 36, 36);
+        g.setColor(new Color(0xc6a067));
+        g.drawOval(x, y, 35, 35);
+        g.setColor(INK);
+        g.setStroke(new BasicStroke(2, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        g.drawLine(x + 18, y + 10, x + 18, y + 25);
+        g.drawLine(x + 12, y + 19, x + 18, y + 25);
+        g.drawLine(x + 24, y + 19, x + 18, y + 25);
+    }
+}

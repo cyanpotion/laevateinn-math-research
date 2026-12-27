@@ -1,0 +1,224 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.mcp.AutomationBridge;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.*;
+
+/** Headless rendering with the desktop's click, text and key entry points and local HTTP/SSE. */
+@Timeout(60)
+class StudioChatInterruptTest {
+    private enum Ending { EOF, DISCONNECT, FAILED, STOP }
+
+    private static final String FIRST = "私下讨论一个例子";
+    private static final String QUESTION = "这次先问一个引理";
+    private static final String NEXT = "下一问从头考虑";
+    private static final String PARTIAL = "只在预览中 partial@example.test";
+    private static final String FINAL = "完整答复";
+    private static final String FAILURE = "private-service-diagnostic";
+    private static final String LATE = "迟到的答复";
+
+    @TempDir Path home;
+    private final List<JsonNode> calls = new CopyOnWriteArrayList<>();
+    private final CountDownLatch release = new CountDownLatch(1);
+    private HttpServer server;
+    private ResearchSession room;
+    private AutomationBridge bridge;
+
+    private void open(Ending ending) throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/", exchange -> {
+            try (exchange) {
+                if (exchange.getRequestURI().getPath().endsWith("/models")) {
+                    byte[] body = """
+                            {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list"}]}
+                            """.getBytes(UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                    return;
+                }
+                calls.add(JSON.readTree(exchange.getRequestBody()));
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                // A short fixed-length body breaks HTTP itself. EOF ends HTTP cleanly but omits
+                // response.completed. Both must leave the assistant's preview out of history.
+                exchange.sendResponseHeaders(200, calls.size() == 2 && ending == Ending.DISCONNECT ? 4096 : 0);
+                if (calls.size() == 2) interrupt(exchange, ending);
+                else complete(exchange, FINAL);
+            }
+        });
+        server.start();
+        var profile = home.resolve("profile");
+        var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        room = new ResearchSession(home, profile, true, advisor);
+        advisor.login();
+        bridge = new AutomationBridge(room, home.resolve("bridge.json"), 0);
+        assertEquals("ROOM", room.state().path("screen").asText());
+        click("chat");
+        assertTrue(room.chatOpen());
+    }
+
+    private void interrupt(HttpExchange exchange, Ending ending) throws IOException {
+        var body = exchange.getResponseBody();
+        body.write(("data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + PARTIAL + "\"}\n\n").getBytes(UTF_8));
+        body.flush();
+        try {
+            if (!release.await(20, TimeUnit.SECONDS)) throw new IOException("Missing test signal");
+        } catch (InterruptedException interrupted) {
+            throw new IOException(interrupted);
+        }
+        // The player can stop before the server attempts to deliver a late completion.
+        if (ending == Ending.STOP) complete(exchange, LATE);
+        if (ending == Ending.FAILED) body.write(("""
+                data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"%s"}}}
+
+                """).formatted(FAILURE).getBytes(UTF_8));
+    }
+
+    private static void complete(HttpExchange exchange, String answer) throws IOException {
+        exchange.getResponseBody().write(("""
+                data: {"type":"response.completed","response":{"status":"completed","output":[
+                data: {"type":"message","role":"assistant","status":"completed","content":[
+                data: {"type":"output_text","text":"%s"}]}]}}
+
+                """).formatted(answer).getBytes(UTF_8));
+    }
+
+    @AfterEach void close() {
+        release.countDown();
+        if (bridge != null) bridge.close();
+        if (room != null) room.close();
+        if (server != null) server.stop(0);
+    }
+
+    private void click(String id) {
+        var button = room.state().path("controls").valueStream()
+                .filter(c -> id.equals(c.path("id").asText())).findFirst().orElseThrow();
+        if (id.equals("chat_stop")) assertTrue(button.path("nativeOnly").asBoolean());
+        var point = JSON.createObjectNode().put("x", button.path("x").asInt()).put("y", button.path("y").asInt());
+        var result = room.input("ui_click", point);
+        bridge.record("ui_click", point, result);
+        assertTrue(result.path("ok").asBoolean(), id);
+    }
+
+    private void type(String text) {
+        text.codePoints().forEach(room::chatCodePoint);
+        assertEquals(text, room.chat.input.text());
+    }
+
+    private void await(BooleanSupplier done) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!done.getAsBoolean() && System.nanoTime() < deadline) {
+            room.tick();
+            bridge.drain();
+            Thread.sleep(5);
+        }
+        assertTrue(done.getAsBoolean());
+    }
+
+    private void assertPrivate(JsonNode data) {
+        String json = data.toString();
+        for (String hidden : List.of(FIRST, QUESTION, NEXT, PARTIAL, "partial@example.test", FINAL, FAILURE, LATE)) {
+            assertFalse(json.contains(hidden), "Chat content escaped to automation");
+        }
+    }
+
+    private void verifyEvents(int clicks) throws Exception {
+        var descriptor = JSON.readTree(home.resolve("bridge.json").toFile());
+        var request = HttpRequest.newBuilder(URI.create(descriptor.path("url").asText()))
+                .header("Authorization", "Bearer " + descriptor.path("token").asText())
+                .timeout(Duration.ofSeconds(10))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"operation\":\"events\"}")).build();
+        try (var http = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY).build()) {
+            var reply = http.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
+            await(reply::isDone);
+            assertEquals(200, reply.get().statusCode());
+            var events = JSON.readTree(reply.get().body());
+            assertEquals(clicks, events.size());
+            assertPrivate(events);
+        }
+    }
+
+    @Test void unfinishedStream() throws Exception { verifyInterruptedReply(Ending.EOF); }
+    @Test void truncatedResponse() throws Exception { verifyInterruptedReply(Ending.DISCONNECT); }
+    @Test void serverFailure() throws Exception { verifyInterruptedReply(Ending.FAILED); }
+    @Test void explicitStop() throws Exception { verifyInterruptedReply(Ending.STOP); }
+
+    private void verifyInterruptedReply(Ending ending) throws Exception {
+        open(ending);
+        type(FIRST);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> !room.chat.busy());
+        var prior = List.of(new Turn(FIRST, FINAL));
+        assertEquals(prior, room.chat.dialogue.context());
+
+        type(QUESTION);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> room.chat.partial.toString().equals(PARTIAL));
+        assertTrue(room.chat.busy());
+        assertEquals(2, calls.size());
+        if (ending == Ending.STOP) {
+            type(NEXT);
+            room.chatKey(GLFW_KEY_ENTER, 0);
+        }
+        assertPrivate(room.state());
+        if (ending == Ending.STOP) click("chat_stop");
+        else release.countDown();
+        await(() -> !room.chat.busy());
+        release.countDown();
+
+        assertTrue(room.progress.isEmpty());
+        assertFalse(room.chat.hint.contains(FAILURE));
+        assertEquals(prior, room.chat.dialogue.turns());
+        assertEquals(prior, room.chat.dialogue.context());
+        String draft = ending == Ending.STOP ? NEXT : QUESTION;
+        assertEquals(draft, room.chat.input.text());
+        assertEquals(draft, room.chat.dialogue.draft());
+        assertPrivate(room.state());
+        click("chat_close");
+        click("chat");
+        assertEquals(draft, room.chat.input.text());
+        verifyEvents(ending == Ending.STOP ? 4 : 3);
+        assertEquals(2, calls.size());
+
+        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+        type(NEXT);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> !room.chat.busy());
+        assertEquals(3, calls.size());
+        for (String omitted : List.of(QUESTION, PARTIAL, FAILURE, LATE)) {
+            assertFalse(calls.getLast().toString().contains(omitted));
+        }
+        var input = calls.getLast().path("input");
+        assertEquals(3, input.size());
+        assertEquals(FIRST, input.get(0).path("content").asText());
+        assertEquals(FINAL, input.get(1).path("content").asText());
+        assertEquals(NEXT, input.get(2).path("content").asText());
+        assertEquals(List.of(prior.getFirst(), new Turn(NEXT, FINAL)), room.chat.dialogue.context());
+        assertPrivate(room.state());
+    }
+}

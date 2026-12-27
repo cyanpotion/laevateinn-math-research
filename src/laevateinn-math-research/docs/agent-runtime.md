@@ -19,13 +19,16 @@
 
 | 入口 | 模型请求 | 能否改变论文 |
 | --- | --- | --- |
-| 博士聊天、问博士 | [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。聊天不检索。「问博士」只在第 1 步要求公开检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
+| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。随本次消息发送同一临时对话中最近可用的问答，不附论文，不调用工具 | 只在聊天页显示，不写稿、不改变研究指令 |
+| 问博士 | Responses，按预览发送本篇资料，只在第 1 步要求公开检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | Codex 讨论 | 每次确认新开一个只读 App Server 会话，不检索 | 可插话或取消，完整草稿可另行采纳，不计入自动轮次 |
 | 思维池抽题与补抽 | Responses，要求完成公开检索 | 游戏按规则审核并收卡，玩家选卡后才能开题 |
 | 自动研究第 1、2、3、6 步 | Responses，要求公开检索。第 6 步独立盲核和补审也走此通道 | 核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
 | 自动研究第 4、5、7 步 | 授权时发现游戏内已安装 Codex 就使用原版 App Server，否则用不带检索的 Responses | 同样由游戏验收。独立审稿人只能交报告 |
 
 [安装 Codex](getting-started.md)后可在「研究设置 → 检查 Codex」做本地探测。已选定 Codex 的请求若主程序摘要、版本或配置核验失败，就停下核对。不会调用系统 PATH 中的其他版本，也不会把该请求自动改发到另一个通道。
+
+**普通聊天由游戏在内存中续接。** [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离草稿、可回看的问答和下轮可用的历史。每次发送时，[ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java)把最近可用的完整问答按原顺序逐条列为用户和助手消息，最后加上这次提问。不会把先前组装过的整份请求嵌进下一轮。切换授权、模型或稿件后，迟到的回答不能进入新对话。普通聊天不会启动 Codex 进程，也不写入本机 `discussions/` 讨论目录。
 
 ## 研究请求如何使用代理
 

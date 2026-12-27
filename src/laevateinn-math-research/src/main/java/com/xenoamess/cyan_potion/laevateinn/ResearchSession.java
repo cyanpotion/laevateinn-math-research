@@ -34,7 +34,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, NETWORK, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
+    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
@@ -121,7 +121,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private final StudioConsent consent;
     final StudioQueue queue;
     final StudioModels models = new StudioModels();
-    private final StudioDialogue dialogue = new StudioDialogue();
+    final StudioChat chat = new StudioChat();
     private final StudioArticle articles = new StudioArticle();
     boolean formalArticle, legacyText, articleArchive;
     private ResearchPilot pilot;
@@ -538,7 +538,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case MORE, GUIDE -> "研究室的工具都在这里。";
             case ACCOUNTS -> "优先级可拖拽调整。切换账号前先核对正在进行的工作。";
             case RESOURCES -> "这里显示的是本机实际读数。";
-            case PROLOGUE, STORY, CARD_SKINS -> "";
+            case PROLOGUE, STORY, CHAT, CARD_SKINS -> "";
             case ROOM -> welcome();
             case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
@@ -561,7 +561,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
         if (!quit && queue.tick()) revision++;
-        dialogue.sync(this);
+        if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
         if (rest.expire()) {
             if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
             revision++;
@@ -629,6 +629,36 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
+    /** The game window routes committed text only while this page is visible. */
+    public boolean chatOpen() { return screen == Screen.CHAT; }
+
+    /** Identify the editor that owned a queued key, including changes inside the history panel. */
+    public int chatInputScope() { return chatOpen() && !chat.history ? chat.dialogue.current() : 0; }
+
+    /** Desktop text never passes through the automation event log. */
+    public void chatCodePoint(int codePoint) {
+        if (chatOpen()) {
+            chat.type(this, codePoint);
+            revision++;
+        }
+    }
+
+    /** Key actions arrive separately from committed Unicode text. */
+    public void chatKey(int key, int mods) {
+        if (chatOpen()) {
+            chat.key(this, key, mods);
+            revision++;
+        }
+    }
+
+    /** Scroll the conversation without moving the text caret or the underlying desk. */
+    public void chatWheel(double offset) {
+        if (chatOpen() && Double.isFinite(offset) && offset != 0) {
+            chat.scroll(offset);
+            revision++;
+        }
+    }
+
     /** Register the engine's framebuffer reader. */
     public void nativeCapture(Supplier<BufferedImage> capture) { this.capture = capture; }
 
@@ -662,6 +692,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             result.put("bookmarkCount", readTools.markCount()).put("bookmarked", readTools.marked(page))
                     .put("matchingPages", readTools.hitCount());
         }
+        if (chatOpen()) chat.state(result);
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
         if (screen == Screen.CARD_SKINS) {
             result.put("skinPreview", gallery.choice().key()).put("skinView", gallery.view());
@@ -683,7 +714,21 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @Override public byte[] screenshot() throws IOException {
         var out = new ByteArrayOutputStream();
-        ImageIO.write(capture == null ? render() : capture.get(), "png", out);
+        if (chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty())) {
+            // A player's actual conversation is visible only in the local window.
+            var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
+            var pen = masked.createGraphics();
+            try {
+                pen.setColor(new java.awt.Color(0x153f38));
+                pen.fillRect(0, 0, 1440, 900);
+                pen.setFont(new java.awt.Font("Dialog", java.awt.Font.PLAIN, 30));
+                pen.setColor(new java.awt.Color(0xfff9e9));
+                pen.drawString("对话仅在游戏窗口中显示", 555, 460);
+            } finally {
+                pen.dispose();
+            }
+            ImageIO.write(masked, "png", out);
+        } else ImageIO.write(capture == null ? render() : capture.get(), "png", out);
         return out.toByteArray();
     }
 
@@ -709,7 +754,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "ui_click" -> {
                     if (local) accounts.cancelDrag();
                     String id = canvas.hit(args.get("x").intValue(), args.get("y").intValue());
-                    if (!id.isEmpty()) press(id, local);
+                    if (chatOpen() && local && id.equals("chat_input")) {
+                        chat.click(args.get("x").intValue(), args.get("y").intValue());
+                    } else if (!id.isEmpty()) press(id, local);
                 }
                 case "ui_key" -> key(args.get("key").textValue(), local);
                 case "press" -> press(args.get("id").textValue(), local);
@@ -733,12 +780,22 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (!local) throw new IllegalArgumentException("Research room action unavailable");
             return JSON.createObjectNode().put("ok", false);
         } finally {
-            dialogue.sync(this);
+            chat.sync(this);
             revision++;
         }
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (chatOpen()) {
+            if (!local && advisor.signedIn()) throw new IllegalStateException();
+            switch (key) {
+                case "ESCAPE" -> chat.escape(this);
+                case "UP" -> chat.scroll(1);
+                case "DOWN" -> chat.scroll(-1);
+                default -> throw new IllegalStateException();
+            }
+            return;
+        }
         if (reveal != null && (key.equals("ESCAPE") || key.equals("SPACE"))) {
             skipReveal();
             return;
@@ -820,7 +877,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
+        return !chatOpen() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -843,6 +900,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (chatOpen()) {
+            if (!local && advisor.signedIn()) throw new IllegalStateException();
+            if (id.equals("chat_login") && advisor.usageLimited()) navigate(Screen.ACCOUNTS);
+            else if (id.equals("chat_login") || id.equals("chat_settings")) navigate(Screen.SETTINGS);
+            else if (id.equals("chat_stop")) {
+                chat.stop(this);
+                worker.interrupt();
+            } else chat.press(this, id);
+            return;
+        }
+        if (id.equals("chat") && (screen == Screen.ROOM || advisor.planEnabled() || chat.busy())) {
+            chat.open(this);
+            return;
+        }
         if (screen == Screen.CARD_SKINS) {
             if (id.equals("skin_apply")) {
                 try {
@@ -1408,7 +1479,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "login", "logout", "models" -> accounts.press(this, id);
             case "step_models", "paper_models" -> models.request(this, id.equals("paper_models"));
-            case "chat" -> dialogue.request(this, value -> ask(false, value, false));
             case "verify_codex" -> {
                 if (!codex.installed()) {
                     message = "尚未安装。请在游戏目录运行 python -I -B tools/install_codex.py。";
@@ -1450,7 +1520,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                                 return;
                             }
                             helperNote = "";
-                            ask(true, value, embedded);
+                            discuss(value, embedded);
                         });
             }
             default -> {
@@ -1757,19 +1827,30 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         message = "收录 " + batch.cards().size() + " 张，缺额 " + batch.deficit() + " 张。";
     }
 
-    private void ask(boolean paperTask, String content, boolean embedded) throws IOException {
-        int step = paperTask ? run.step() : -1;
+    void sendChat(Object ticket, java.util.List<com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn> history,
+                  String question) {
+        UUID owner = advisor.selectedAccount().orElseThrow();
+        async("莱雯婷正在思考…", () -> {
+            String answer = advisor.chat(owner, history, question, text -> updates.add(() -> {
+                if (chat.delta(ticket, text) && chatOpen()) revision++;
+            }));
+            return () -> chat.complete(this, ticket, answer);
+        });
+    }
+
+    private void discuss(String content, boolean embedded) throws IOException {
+        int step = run.step();
         Notebook sourceNotebook = notebook;
         Paper sourcePaper = paper;
         ResearchRun sourceRun = run;
-        boolean editable = paperTask && kind == Notebook.Kind.NOTES && edition == paper.versions().size();
+        boolean editable = kind == Notebook.Kind.NOTES && edition == paper.versions().size();
         StudioProposal base = editable ? StudioProposal.bind(sourceNotebook, sourcePaper, sourceRun, "") : null;
         reviewDraft = () -> null;
         reply = "";
         replyPage = 0;
         navigate(Screen.REPLY);
         UUID owner = advisor.selectedAccount().orElseThrow();
-        String paperId = paperTask ? paper.id() : "";
+        String paperId = paper.id();
         async(embedded ? "正在启动只读 Codex 讨论…" : "正在使用 ChatGPT 方案", () -> {
             int token = task;
             Consumer<String> delta = text -> updates.add(() -> {
@@ -1791,10 +1872,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 } finally {
                     running = null;
                 }
-            } else result = paperTask ? advisor.research(owner, step, content, delta) : advisor.chat(owner, content, delta);
+            } else result = advisor.research(owner, step, content, delta);
             return () -> {
                 reply = result;
-                if (!paperTask && !embedded) dialogue.completed(this, content, result);
                 if (base != null && !result.isBlank()) {
                     StudioProposal proposal = base.withReply(result);
                     reviewDraft = () -> notebook == sourceNotebook && sourcePaper.equals(paper)
@@ -1858,6 +1938,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 worker = null;
                 progress = "";
                 done.run();
+                if (chat.busy()) chat.failed(message);
                 if (screen == Screen.REPLY && reply.isEmpty()) reply = message;
                 revision++;
             });
@@ -1871,7 +1952,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (worker != null) worker.interrupt();
         if (pilot != null) pilot.close();
         music.close();
-        dialogue.clear();
+        chat.clear();
         zenodoCredentials.close();
         advisor.close();
     }

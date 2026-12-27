@@ -3,8 +3,10 @@ package com.xenoamess.cyan_potion.laevateinn.window;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.base.GamePerformanceProbe;
 import com.xenoamess.cyan_potion.base.GameWindow;
+import com.xenoamess.cyan_potion.base.game_window_components.AbstractGameWindowComponent;
 import com.xenoamess.cyan_potion.base.game_window_components.controllable_game_window_components.AbstractControllableGameWindowComponent;
 import com.xenoamess.cyan_potion.base.io.input.keyboard.KeyboardEvent;
+import com.xenoamess.cyan_potion.base.io.input.keyboard.TextEvent;
 import com.xenoamess.cyan_potion.base.io.input.mouse.MouseScrollEvent;
 import com.xenoamess.cyan_potion.base.render.Texture;
 import com.xenoamess.cyan_potion.base.visual.Picture;
@@ -16,6 +18,12 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.IntBuffer;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.glfw.GLFWWindowCloseCallbackI;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -75,22 +83,13 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             inputs.add(() -> session.nativeRelease(x, y));
             return null;
         });
+        var local = new LocalInput(session::chatOpen, session::chatInputScope, this::key, this::chatInput,
+                session::chatKey, session::chatCodePoint, session::chatWheel);
         registerOnMouseButtonRightDownCallback(event -> {
-            key("ESCAPE");
+            local.key(GLFW_KEY_ESCAPE, GLFW_PRESS, 0);
             return null;
         });
-        registerProcessor(KeyboardEvent.class, event -> {
-            if (event.getAction() == GLFW_PRESS) {
-                String name = shortcut(event.getKey(), event.getMods());
-                if (name != null) key(name);
-            }
-            return null;
-        });
-        registerProcessor(MouseScrollEvent.class, event -> {
-            String name = wheelKey(event.getYoffset());
-            if (name != null) key(name);
-            return null;
-        });
+        local.attach(this);
         session.nativeEditor(editor);
         session.nativeCapture(() -> {
             if (!window.isFramebufferDrawable()) throw new IllegalStateException("Window framebuffer unavailable");
@@ -98,6 +97,70 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         });
         bridge = game.sessionFile == null ? null : new AutomationBridge(session, game.sessionFile, 0);
         callbacks.setWindowCloseCallback(guardedClose);
+    }
+
+    record LocalInput(BooleanSupplier chatOpen, IntSupplier chatScope, Consumer<String> roomKey,
+                      Consumer<Runnable> enqueue, BiConsumer<Integer, Integer> edit, IntConsumer insert,
+                      DoubleConsumer scroll) {
+        void attach(AbstractGameWindowComponent component) {
+            component.registerProcessor(KeyboardEvent.class, event -> {
+                key(event.getKey(), event.getAction(), event.getMods());
+                return null;
+            });
+            // GameManager already assembles GLFW character callbacks into ordered TextEvents.
+            component.registerProcessor(TextEvent.class, event -> {
+                text(event);
+                return null;
+            });
+            component.registerProcessor(MouseScrollEvent.class, event -> {
+                wheel(event.getYoffset());
+                return null;
+            });
+        }
+
+        void key(int key, int action, int mods) {
+            if (!chatOpen.getAsBoolean()) {
+                String name = action == GLFW_PRESS ? shortcut(key, mods) : null;
+                if (name != null) roomKey.accept(name);
+                return;
+            }
+            // Printable keys, including space, arrive as committed text. Never synthesize them
+            // from key codes or repeat a send, clipboard command or dismissal.
+            if (action != GLFW_PRESS && action != GLFW_REPEAT) return;
+            boolean accepted = switch (key) {
+                case GLFW_KEY_LEFT, GLFW_KEY_RIGHT, GLFW_KEY_UP, GLFW_KEY_DOWN, GLFW_KEY_HOME, GLFW_KEY_END,
+                     GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN, GLFW_KEY_BACKSPACE, GLFW_KEY_DELETE -> true;
+                case GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER, GLFW_KEY_ESCAPE, GLFW_KEY_TAB, GLFW_KEY_INSERT ->
+                        action == GLFW_PRESS && (mods & GLFW_MOD_ALT) == 0;
+                case GLFW_KEY_A, GLFW_KEY_C, GLFW_KEY_V, GLFW_KEY_X, GLFW_KEY_Y, GLFW_KEY_Z ->
+                        action == GLFW_PRESS && (mods & (GLFW_MOD_CONTROL | GLFW_MOD_SUPER)) != 0
+                                && (mods & GLFW_MOD_ALT) == 0;
+                default -> false;
+            };
+            if (accepted) queue(key == GLFW_KEY_ESCAPE, () -> edit.accept(key, mods));
+        }
+
+        private void queue(boolean allowHistory, Runnable action) {
+            // A click or Escape ahead of us can expose a different draft in the same poll.
+            int scope = chatScope.getAsInt();
+            if (scope == 0 && !allowHistory) return;
+            enqueue.accept(() -> {
+                if (chatOpen.getAsBoolean() && scope == chatScope.getAsInt()) action.run();
+            });
+        }
+
+        void text(TextEvent event) {
+            if (!chatOpen.getAsBoolean()) return;
+            queue(false, () -> event.getContentString().codePoints().filter(TextEvent::isUnicodeScalarValue)
+                    .filter(point -> !Character.isISOControl(point)).forEachOrdered(insert));
+        }
+
+        void wheel(double offset) {
+            String name = wheelKey(offset);
+            if (name == null) return;
+            if (chatOpen.getAsBoolean()) queue(false, () -> scroll.accept(offset));
+            else roomKey.accept(name);
+        }
     }
 
     static String shortcut(int key, int mods) {
@@ -138,6 +201,16 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
 
     private boolean acceptsInput() {
         return acceptsInput(editor.editing(), getGameWindow().isFramebufferDrawable(), uploadedRevision, session.revision());
+    }
+
+    private void chatInput(Runnable edit) {
+        if (!acceptsInput()) return;
+        // One poll can commit multiple text and editing events. A prior edit advances the
+        // revision but the remaining events still belong to the same visible chat.
+        inputs.add(() -> {
+            if (editor.editing() || !getGameWindow().isFramebufferDrawable()) return;
+            edit.run();
+        });
     }
 
     private void input(String command, ObjectNode args) {

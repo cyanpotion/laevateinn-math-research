@@ -120,6 +120,95 @@ final class StudioCommandsTest {
         }
     }
 
+    @Test void chatDiscoveryOnlyDescribesNavigationAndAcceptsNoMessageParameters() {
+        var commands = StudioCommands.catalog().stream()
+                .collect(java.util.stream.Collectors.toMap(Command::name, Command::description));
+        for (String term : List.of("ROOM", "signed out", "state.screen=CHAT", "chat_input", "chat_new",
+                "chat_history", "chat_close", "state.chatSessions", "state.chatTurns", "state.chatContext",
+                "state.chatHistory", "desktop input")) {
+            assertTrue(commands.get("press").contains(term), term);
+        }
+        for (String term : List.of("CHAT", "ESCAPE", "history", "UP", "DOWN", "desktop-only")) {
+            assertTrue(commands.get("ui_key").contains(term), term);
+        }
+        reject("press", JSON.createObjectNode().put("id", "chat_input").put("text", "private"));
+        reject("ui_key", JSON.createObjectNode().put("key", "ENTER").put("text", "private"));
+        reject("ui_click", JSON.createObjectNode().put("x", 1200).put("y", 800).put("text", "private"));
+        for (String id : List.of("chat", "chat_input", "chat_new", "chat_history", "chat_close")) {
+            StudioCommands.check("press", JSON.createObjectNode().put("id", id));
+            assertFalse(commands.containsKey(id));
+        }
+    }
+
+    @Test void offlineChatUsesExistingControlsWithoutRevealingOrSendingMessages(@TempDir Path home)
+            throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            assertFalse(chatButton(room, "chat").get("nativeOnly").booleanValue());
+            room.execute("press", JSON.createObjectNode().put("id", "chat"));
+            assertOfflineChat(room, 1, false);
+            room.execute("press", JSON.createObjectNode().put("id", "chat_input"));
+            assertOfflineChat(room, 1, false);
+            var login = chatButton(room, "chat_login");
+            assertTrue(login.get("nativeOnly").booleanValue());
+            var point = JSON.createObjectNode().put("x", login.get("x").intValue()).put("y", login.get("y").intValue());
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", point));
+            for (String id : List.of("chat_login", "chat_send", "chat_copy_0")) {
+                assertThrows(IllegalArgumentException.class, () -> room.execute("press",
+                        JSON.createObjectNode().put("id", id)), id);
+            }
+            for (String key : List.of("ENTER", "CTRL+V", "ALT+3")) {
+                assertThrows(IllegalArgumentException.class, () -> room.execute("ui_key",
+                        JSON.createObjectNode().put("key", key)), key);
+            }
+            assertOfflineChat(room, 1, false);
+            room.execute("press", JSON.createObjectNode().put("id", "chat_new"));
+            assertOfflineChat(room, 2, false);
+            room.execute("press", JSON.createObjectNode().put("id", "chat_history"));
+            assertOfflineChat(room, 2, true);
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press",
+                    JSON.createObjectNode().put("id", "chat_delete")));
+            assertOfflineChat(room, 2, true);
+            var escape = JSON.createObjectNode().put("key", "ESCAPE");
+            room.execute("ui_key", escape);
+            assertOfflineChat(room, 2, false);
+            room.execute("ui_key", escape);
+            assertEquals("ROOM", room.state().get("screen").textValue());
+            room.execute("press", JSON.createObjectNode().put("id", "chat"));
+            assertOfflineChat(room, 2, false);
+            room.execute("press", JSON.createObjectNode().put("id", "chat_close"));
+            assertEquals("ROOM", room.state().get("screen").textValue());
+            room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            assertTrue(chatButton(room, "chat").get("nativeOnly").booleanValue());
+            assertThrows(IllegalArgumentException.class, () -> room.execute("press",
+                    JSON.createObjectNode().put("id", "chat")));
+            assertEquals("POOL", room.state().get("screen").textValue());
+            assertFalse(room.state().get("busy").booleanValue());
+        }
+    }
+
+    private static JsonNode chatButton(ResearchSession room, String id) {
+        return room.state().path("controls").valueStream()
+                .filter(button -> id.equals(button.path("id").asText())).findFirst().orElseThrow();
+    }
+
+    private static void assertOfflineChat(ResearchSession room, int sessions, boolean history) {
+        var state = room.state();
+        assertEquals("CHAT", state.get("screen").textValue());
+        assertTrue(state.get("shortcuts").isEmpty());
+        assertEquals(List.of("chatContext", "chatHistory", "chatSessions", "chatTurns"),
+                state.properties().stream().map(java.util.Map.Entry::getKey)
+                        .filter(key -> key.startsWith("chat")).sorted().toList());
+        assertEquals(0, state.get("chatTurns").intValue());
+        assertEquals(0, state.get("chatContext").intValue());
+        assertEquals(sessions, state.get("chatSessions").intValue());
+        assertEquals(history, state.get("chatHistory").booleanValue());
+        for (String flag : List.of("busy", "shellEnabled", "autoResearch", "quitting")) {
+            assertFalse(state.get(flag).booleanValue(), flag);
+        }
+        assertEquals(0, state.get("papers").intValue());
+        assertEquals(0, state.get("cards").intValue());
+    }
+
     @Test void clickRequiresIntegerCoordinatesOnTheLogicalCanvas() {
         var click = JSON.createObjectNode().put("x", 0).put("y", 0);
         StudioCommands.check("ui_click", click);

@@ -1,0 +1,191 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.GradientPaint;
+import java.awt.Graphics2D;
+import java.awt.Polygon;
+import java.awt.geom.Ellipse2D;
+import java.awt.geom.RoundRectangle2D;
+
+/** The notebook sits clear of the portrait. Message scrolling never moves the composer. */
+final class StudioChatPage {
+    private static final Color INK = new Color(0x153f38), LIGHT = new Color(0xfff9e9),
+            MUTE = new Color(0x546c61), GOLD = new Color(0xe4c183), RULE = new Color(0xd8c299),
+            WARM = new Color(0x94602a), MINT = new Color(0xdce9df);
+    private final StudioCanvas c;
+    private final Graphics2D g;
+    private final StudioChat chat;
+    private final String hover;
+    private final boolean online;
+
+    private StudioChatPage(StudioCanvas c, ResearchSession s, StudioChat chat, String hover) {
+        this.c = c;
+        g = c.g;
+        this.chat = chat;
+        this.hover = hover;
+        online = s.advisor.planEnabled() && !s.advisor.usageLimited();
+    }
+
+    static void paint(StudioCanvas c, ResearchSession s, StudioChat chat, String hover) {
+        var page = new StudioChatPage(c, s, chat, hover);
+        page.sheet();
+        if (chat.history) page.history();
+        else {
+            if (chat.dialogue.turns().isEmpty() && chat.question.isEmpty()) page.welcome();
+            else chat.transcript.paint(c, chat.dialogue.turns(), chat.question, chat.partial.toString(),
+                    chat.busy(), hover);
+            page.composer(s);
+        }
+        if (s.advisor.signedIn()) {
+            c.controls.replaceAll(button -> new StudioCanvas.Control(button.id(), button.x(), button.y(),
+                    button.w(), button.h(), true));
+        }
+    }
+
+    private void sheet() {
+        var shape = new RoundRectangle2D.Double(32, 28, 824, 844, 38, 38);
+        g.setColor(new Color(4, 22, 16, 110));
+        g.fillRoundRect(38, 38, 829, 843, 41, 41);
+        g.setPaint(new GradientPaint(45, 150, new Color(0xfffcf3), 840, 864, new Color(0xf5e9d1)));
+        g.fill(shape);
+        var clip = g.getClip();
+        g.clip(shape);
+        g.setPaint(new GradientPaint(64, 30, new Color(0x103631), 850, 138, new Color(0x27534a)));
+        g.fillRect(32, 28, 824, 99);
+        g.setColor(GOLD);
+        g.drawLine(32, 126, 855, 126);
+        g.setClip(clip);
+        g.draw(shape);
+        g.drawOval(59, 53, 48, 48);
+        star(83, 77, 16);
+        star(97, 63, 5);
+        c.title("莱雯婷", 123, 77, 29, LIGHT);
+        g.setColor(GOLD);
+        g.setFont(new Font("Serif", Font.ITALIC, 17));
+        g.drawString("Dr. Lævateinn", 124, 102);
+        if (!chat.busy()) {
+            chip("chat_history", chat.history ? "回到对话" : "历史对话", 446, 56, 132, 44, true, false);
+            chip("chat_new", "＋ 新对话", 590, 56, 131, 44, true, false);
+        }
+        chip("chat_close", "收起", 733, 56, 93, 44, true, false);
+    }
+
+    private void star(int x, int y, int r) {
+        int m = Math.max(1, r / 4);
+        g.fill(new Polygon(new int[]{x,x+m,x+r,x+m,x,x-m,x-r,x-m},
+                new int[]{y-r,y-m,y,y+m,y+r,y+m,y,y-m}, 8));
+    }
+
+    private void chip(String id, String label, int x, int y, int w, int h, boolean dark, boolean local) {
+        c.area(id, x, y, w, h, local);
+        boolean hot = id.equals(hover);
+        g.setColor(dark ? new Color(255, 255, 240, hot ? 50 : 13) : hot ? MINT : LIGHT);
+        g.fillRoundRect(x, y, w, h, 20, 20);
+        g.setColor(dark ? new Color(239, 221, 177, hot ? 245 : 135) : RULE);
+        g.drawRoundRect(x, y, w, h, 20, 20);
+        int size = h >= 42 ? 20 : 17;
+        c.text(label, x + (w - c.width(label, size)) / 2, y + h / 2 + size * 3 / 8,
+                size, dark ? LIGHT : INK);
+    }
+
+    private void welcome() {
+        var mark = (Graphics2D) g.create();
+        try {
+            mark.translate(444, 252);
+            mark.setColor(new Color(0xefe4c9));
+            mark.fillOval(-49, -49, 98, 98);
+            mark.setStroke(new BasicStroke(1.5f));
+            mark.setColor(new Color(0xb18546));
+            for (int i = 0; i < 3; i++) {
+                mark.rotate(Math.PI / 3);
+                mark.draw(new Ellipse2D.Double(-73, -26, 146, 52));
+            }
+        } finally {
+            mark.dispose();
+        }
+        g.setColor(INK);
+        star(444, 252, 23);
+        g.setColor(WARM);
+        star(520, 217, 9);
+        star(359, 268, 6);
+        String greeting = "今天，我们从哪里开始？";
+        c.title(greeting, 444 - greeting.length() * 17, 370, 34, INK);
+        String sub = "写下一个猜想，或是刚才没想通的那一步。";
+        c.text(sub, 444 - c.width(sub, 20) / 2, 413, 20, MUTE);
+        for (int i = 0; i < StudioChat.EXAMPLES.size(); i++) {
+            int y = 463 + i * 70;
+            String id = "chat_example_" + i;
+            c.area(id, 150, y, 588, 56, true);
+            g.setColor(hover.equals(id) ? MINT : LIGHT);
+            g.fillRoundRect(150, y, 588, 56, 23, 23);
+            g.setColor(RULE);
+            g.drawRoundRect(150, y, 588, 56, 23, 23);
+            g.setColor(WARM);
+            star(180, y + 28, 8);
+            c.text(StudioChat.EXAMPLES.get(i), 202, y + 36, 20, INK);
+            c.text("↗", 693, y + 35, 23, MUTE);
+        }
+    }
+
+    private void history() {
+        c.title("历史对话", 80, 194, 29, INK);
+        c.text("仅本次运行保留   ·   最多 8 段", 258, 192, 18, MUTE);
+        int i = 0;
+        for (var item : chat.dialogue.threads()) {
+            String id = "chat_pick_" + item.id();
+            int y = 226 + i * 61;
+            boolean selected = item.id() == chat.dialogue.current();
+            c.area(id, 73, y, 738, 54, false);
+            g.setColor(selected ? MINT : hover.equals(id) ? Color.WHITE : LIGHT);
+            g.fillRoundRect(73, y, 738, 54, 18, 18);
+            c.text("0" + (++i), 94, y + 34, 18, WARM);
+            c.lines(item.title(), 143, y + 35, 552, 20, 1, INK);
+            if (selected) c.text("当前", 734, y + 34, 18, MUTE);
+        }
+        c.lines(chat.confirm ? "再点一次确认删除，包括这段对话的草稿。" :
+                chat.dialogue.threads().size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
+                "更换登录、模型、论文或版本会清空对话。", 80, 757, 525, 19, 1, MUTE);
+        chip("chat_delete", chat.confirm ? "确认删除" : "删除当前对话", 613, 727, 193, 46, false, true);
+        c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 827, 18, WARM);
+    }
+
+    private void composer(ResearchSession s) {
+        int count = chat.dialogue.context().size();
+        String label = chat.dialogue.includeHistory() && count > 0 ? "带上最近 " + count + " 轮" : "仅发本条";
+        if (count > 0 && !chat.busy()) chip("chat_context", label, 63, 647, 165, 36, false, true);
+        else c.text(chat.busy() ? "可先写下一问" : label, 77, 672, 18, MUTE);
+        boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isEmpty();
+        if (!chat.hint.isEmpty()) c.lines(chat.hint, 244, 672, retry ? 450 : 586, 18, 1, WARM);
+        else c.text("对话仅暂存，发送不附论文", 246, 672, 17, MUTE);
+        if (retry) {
+            chip("chat_retry", "取回问题", 711, 647, 112, 36, false, true);
+        }
+        g.setColor(new Color(26, 41, 34, 22));
+        g.fillRoundRect(61, 703, 766, 118, 36, 36);
+        g.setColor(new Color(0xfffefa));
+        g.fillRoundRect(61, 698, 766, 118, 36, 36);
+        g.setColor(hover.equals("chat_input") ? INK : new Color(0x98ab96));
+        g.drawRoundRect(61, 698, 766, 118, 36, 36);
+        c.area("chat_input", 71, 706, 615, 96, false);
+        if (chat.input.text().isEmpty()) {
+            c.text(chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", 91, 737, 20, MUTE);
+        }
+        chat.input.paint(c, 87, 714, 598, 91, true, chat.caret);
+        if (chat.busy()) chip("chat_stop", "停止", 704, 735, 104, 46, false, true);
+        else if (!online) c.button("chat_login", s.advisor.usageLimited() ? "账号管理" : "去登录", 698, 735, 110, 46, true, true);
+        else {
+            boolean enabled = !chat.input.text().isBlank();
+            if (enabled) c.area("chat_send", 704, 735, 104, 46, true);
+            g.setColor(enabled ? hover.equals("chat_send") ? new Color(0x286458) : INK : MINT);
+            g.fillRoundRect(704, 735, 104, 46, 28, 28);
+            c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
+        }
+        String model = online ? s.advisor.model() + "   ·   " + s.advisor.effort()
+                : s.advisor.usageLimited() ? "用量受限，已暂停" : "登录后使用 ChatGPT 方案";
+        if (!chat.busy()) c.area("chat_settings", 69, 824, 319, 39, true);
+        c.lines(model, 75, 850, 305, 17, 1, hover.equals("chat_settings") ? WARM : MUTE);
+        c.text("Enter 发送    Shift + Enter 换行    Esc 收起", 438, 850, 17, MUTE);
+    }
+}

@@ -31,10 +31,24 @@ final class StudioCommands {
                     + "state.controls with nativeOnly=false. A click outside a control can have no effect.",
                     coordinate("x", 1439), coordinate("y", 899)),
             new Spec("ui_key", "Press a shortcut on the current screen. See state.shortcuts for assigned navigation keys. Check state.screen afterwards. "
-                    + "In CARD_SKINS arrows select, TAB or SPACE cycles samples, ENTER applies and ESCAPE cancels. CTRL+V cannot open desktop editors remotely. Use add_topic or save_draft to supply text.",
+                    + "In CARD_SKINS arrows select, TAB or SPACE cycles samples, ENTER applies and ESCAPE cancels. "
+                    + "In CHAT, ESCAPE closes the history panel first, then returns to the previous screen. UP and DOWN scroll the conversation. "
+                    + "Chat text entry, clipboard access and sending are desktop-only. CTRL+V cannot open desktop editors remotely. "
+                    + "Use add_topic or save_draft for local topics or drafts.",
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
-            new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. In STORY, state.story reports unlocked reading progress. In READER use reader_hit_next, reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked and matchingPages. In SETTINGS press network to inspect connection modes. Only desktop users may change routes or test a connection. In POOL press card_skins to preview. In CARD_SKINS use skin_pick_<key>, skin_view_<a|b|c|d|x|back>, skin_apply or skin_cancel. Check state.cardSkin, skinPreview and skinView.", text("id", 40, ID)),
+            new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. "
+                    + "Only in ROOM when signed out without plan authorization, press chat for an offline preview. "
+                    + "In state.screen=CHAT, chat_input focuses the editor, chat_new starts an empty session, "
+                    + "chat_history opens history and chat_close returns. Check state.chatSessions, state.chatTurns, "
+                    + "state.chatContext and state.chatHistory. No message text is exposed. Login, sending, copying "
+                    + "and deletion require desktop input. "
+                    + "In STORY, state.story reports unlocked reading progress. In READER use reader_hit_next, "
+                    + "reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked "
+                    + "and matchingPages. In SETTINGS press network to inspect connection modes. Only desktop users "
+                    + "may change routes or test a connection. In POOL press card_skins to preview. In CARD_SKINS "
+                    + "use skin_pick_<key>, skin_view_<a|b|c|d|x|back>, skin_apply or skin_cancel. "
+                    + "Check state.cardSkin, skinPreview and skinView.", text("id", 40, ID)),
             new Spec("add_topic", "Add a handwritten question with state.screen=POOL and state.trash=false. "
                     + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),

@@ -90,6 +90,10 @@ final class StudioCanvas {
         g.drawString(line.getIterator(), x, y);
     }
 
+    int width(String text, int size) {
+        return g.getFontMetrics(sans.deriveFont((float) size)).stringWidth(text);
+    }
+
     void title(String text, int x, int y, int size, Color color) {
         g.setFont(serif.deriveFont(Font.BOLD, (float) size));
         g.setColor(color);
@@ -159,7 +163,9 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
-            if (s.screen == ResearchSession.Screen.CARD_SKINS) {
+            if (s.chatOpen()) {
+                s.chat.paint(this, s, hover);
+            } else if (s.screen == ResearchSession.Screen.CARD_SKINS) {
                 s.gallery.paint(this, s.cardSkin, hover);
             } else if (s.screen == ResearchSession.Screen.PROLOGUE) {
                 s.prologue.paint(this);
@@ -381,7 +387,9 @@ final class StudioCanvas {
         lines(idle ? s.message : s.progress, 241, 827, s.canSteer() ? 794 : 860, 21, 1, PAPER);
         if (s.canSteer()) button("steer", "插话", 1068, 795, 118, 47, true, true);
         if (!idle) button("cancel", "取消", 1207, 795, 144, 47, false, true);
-        else button("chat", "和博士聊聊", 1194, 795, 158, 47, true, true);
+        else button("chat", "和博士聊聊", 1194, 795, 158, 47, true,
+                s.screen != ResearchSession.Screen.ROOM || s.advisor.signedIn());
+        if (!idle && s.chat.busy()) button("chat", "回到对话", 1044, 795, 146, 47, true, true);
         if (!s.reply.isEmpty() && s.screen != ResearchSession.Screen.REPLY)
             button("reply", "回信", 792, 28, 109, 45, false, false);
         if (s.screen != ResearchSession.Screen.ACCOUNTS

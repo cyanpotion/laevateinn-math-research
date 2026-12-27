@@ -1,6 +1,17 @@
 package com.xenoamess.cyan_potion.laevateinn.window;
 
+import com.xenoamess.cyan_potion.base.GameManager;
+import com.xenoamess.cyan_potion.base.GameWindow;
+import com.xenoamess.cyan_potion.base.game_window_components.AbstractGameWindowComponent;
+import com.xenoamess.cyan_potion.base.io.input.keyboard.TextEvent;
+import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.*;
 
@@ -30,6 +41,171 @@ final class ResearchSceneTest {
         for (double offset : new double[]{0, -0.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
             assertNull(ResearchScene.wheelKey(offset));
         }
+    }
+
+    @Test void aCommittedChinesePhraseAndSupplementaryCharactersReachChatOnceInKeyOrder() {
+        var pending = new ArrayList<Runnable>();
+        String phrase = "你好 博士𠀀🙂";
+        var draft = new StringBuilder();
+        var local = new ResearchScene.LocalInput(() -> true, () -> 1, name -> fail("Room shortcut " + name),
+                pending::add,
+                (key, mods) -> {
+                    if (key == GLFW_KEY_V) {
+                        assertEquals(GLFW_MOD_CONTROL, mods);
+                        draft.append("粘贴");
+                    } else {
+                        assertEquals(GLFW_KEY_ENTER, key);
+                        assertEquals(GLFW_MOD_SHIFT, mods);
+                        draft.append('\n');
+                    }
+                }, draft::appendCodePoint, offset -> {
+                    assertEquals(-0.25, offset);
+                    assertEquals(phrase + "\n粘贴", draft.toString());
+                });
+        // Run the engine's actual callback-to-TextEvent dispatch without creating a native window.
+        try (var game = new GameManager() {
+            final GameWindow window = new GameWindow(this) {
+                @Override public void pollEvents() {}
+            };
+            @Override public GameWindow getGameWindow() { return window; }
+        }) {
+            var tree = game.getGameWindowComponentTree();
+            tree.init();
+            var receiver = new AbstractGameWindowComponent(game.getGameWindow()) {
+                @Override protected void initProcessors() {}
+            };
+            tree.getRoot().newNode(receiver);
+            var callbacks = game.getCallbackManager();
+            var key = callbacks.getKeyCallback();
+            var character = callbacks.getCharCallback();
+            var scroll = callbacks.getScrollCallback();
+            local.attach(receiver);
+            assertSame(key, callbacks.getKeyCallback());
+            assertSame(character, callbacks.getCharCallback());
+            assertSame(scroll, callbacks.getScrollCallback());
+            key.invoke(0, GLFW_KEY_N, 0, GLFW_PRESS, 0);
+            key.invoke(0, GLFW_KEY_SPACE, 0, GLFW_PRESS, 0);
+            phrase.codePoints().forEach(point -> character.invoke(0, point));
+            key.invoke(0, GLFW_KEY_ENTER, 0, GLFW_PRESS, GLFW_MOD_SHIFT);
+            key.invoke(0, GLFW_KEY_ENTER, 0, GLFW_REPEAT, GLFW_MOD_SHIFT);
+            key.invoke(0, GLFW_KEY_V, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
+            key.invoke(0, GLFW_KEY_V, 0, GLFW_REPEAT, GLFW_MOD_CONTROL);
+            scroll.invoke(0, 0, -0.25);
+            game.eventListAdd(new TextEvent(0, "\r\n\u000b\u0016\ud800A\u0301\udcff"));
+            game.solveEvents();
+        }
+        assertEquals(5, pending.size());
+        assertTrue(draft.isEmpty());
+        pending.forEach(Runnable::run);
+        assertEquals(phrase + "\n粘贴A\u0301", draft.toString());
+    }
+
+    @Test void queuedInputCannotReachADraftRevealedByClickOrEscape(@TempDir Path home) throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            click(room, "chat");
+            int original = room.chatInputScope();
+            var typed = new StringBuilder();
+            var pending = new ArrayList<Runnable>();
+            var local = new ResearchScene.LocalInput(room::chatOpen, room::chatInputScope,
+                    name -> fail("Room shortcut " + name), pending::add, (key, mods) -> {
+                        assertEquals(GLFW_KEY_ESCAPE, key, "Unexpected send or paste");
+                        room.chatKey(key, mods);
+                    }, typed::appendCodePoint, offset -> fail("Wrong conversation"));
+            pending.add(() -> click(room, "chat_new"));
+            local.text(new TextEvent(0, "甲"));
+            local.key(GLFW_KEY_V, GLFW_PRESS, GLFW_MOD_CONTROL);
+            local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+            local.wheel(1);
+            pending.forEach(Runnable::run);
+            pending.clear();
+            assertNotEquals(original, room.chatInputScope());
+
+            click(room, "chat_history");
+            assertEquals(0, room.chatInputScope());
+            pending.add(() -> click(room, "chat_pick_" + original));
+            local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+            local.text(new TextEvent(0, "乙"));
+            pending.forEach(Runnable::run);
+            pending.clear();
+            assertEquals(original, room.chatInputScope());
+
+            click(room, "chat_history");
+            local.key(GLFW_KEY_ESCAPE, GLFW_PRESS, 0);
+            local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+            local.key(GLFW_KEY_SPACE, GLFW_PRESS, 0);
+            pending.forEach(Runnable::run);
+            assertTrue(room.chatOpen());
+            assertEquals(original, room.chatInputScope());
+            assertTrue(typed.isEmpty());
+
+            pending.clear();
+            pending.add(() -> click(room, "chat_input"));
+            local.text(new TextEvent(0, "同一草稿"));
+            pending.forEach(Runnable::run);
+            assertEquals("同一草稿", typed.toString());
+        }
+    }
+
+    private static void click(ResearchSession room, String id) {
+        for (var control : room.state().get("controls")) {
+            if (id.equals(control.get("id").textValue())) {
+                var position = JSON.createObjectNode().put("x", control.get("x").intValue())
+                        .put("y", control.get("y").intValue());
+                assertTrue(room.input("ui_click", position).path("ok").asBoolean(), id);
+                return;
+            }
+        }
+        fail("Missing control " + id);
+    }
+
+    @Test void repeatsMoveAndDeleteButCannotSendPasteOrDismissTwice() {
+        var edits = new ArrayList<Integer>();
+        var local = new ResearchScene.LocalInput(() -> true, () -> 1, name -> fail("Room shortcut " + name),
+                Runnable::run,
+                (key, mods) -> {
+                    if (key == GLFW_KEY_V) assertEquals(GLFW_MOD_CONTROL | GLFW_MOD_CAPS_LOCK, mods);
+                    edits.add(key);
+                }, point -> fail("Unexpected character"), offset -> fail("Unexpected wheel event"));
+        for (int key : List.of(GLFW_KEY_LEFT, GLFW_KEY_RIGHT, GLFW_KEY_UP, GLFW_KEY_DOWN, GLFW_KEY_DELETE,
+                GLFW_KEY_BACKSPACE, GLFW_KEY_HOME, GLFW_KEY_END, GLFW_KEY_PAGE_UP, GLFW_KEY_PAGE_DOWN)) {
+            edits.clear();
+            for (int action : List.of(GLFW_PRESS, GLFW_REPEAT, GLFW_RELEASE)) local.key(key, action, GLFW_MOD_SHIFT);
+            assertEquals(List.of(key, key), edits);
+        }
+        for (int key : List.of(GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER, GLFW_KEY_ESCAPE, GLFW_KEY_V)) {
+            edits.clear();
+            int mods = key == GLFW_KEY_V ? GLFW_MOD_CONTROL | GLFW_MOD_CAPS_LOCK : 0;
+            for (int action : List.of(GLFW_PRESS, GLFW_REPEAT, GLFW_RELEASE)) local.key(key, action, mods);
+            assertEquals(List.of(key), edits);
+        }
+        edits.clear();
+        local.key(GLFW_KEY_V, GLFW_PRESS, GLFW_MOD_ALT | GLFW_MOD_CONTROL);
+        local.key(GLFW_KEY_ENTER, GLFW_PRESS, GLFW_MOD_ALT);
+        local.key(GLFW_KEY_V, GLFW_PRESS, 0);
+        local.key(GLFW_KEY_SPACE, GLFW_PRESS, 0);
+        local.key(GLFW_KEY_F1, GLFW_PRESS, 0);
+        local.key(GLFW_KEY_2, GLFW_PRESS, GLFW_MOD_ALT);
+        assertTrue(edits.isEmpty());
+    }
+
+    @Test void wheelRetainsFractionalMotionOnlyInChatAndRoomShortcutsResumeAfterwards() {
+        var open = new AtomicBoolean(true);
+        var room = new ArrayList<String>();
+        var wheel = new ArrayList<Double>();
+        var local = new ResearchScene.LocalInput(open::get, () -> 1, room::add, Runnable::run,
+                (key, mods) -> fail("Unexpected edit"), point -> fail("Unexpected character"), wheel::add);
+        for (double amount : new double[]{0, 0.25, -3, Double.NaN, Double.NEGATIVE_INFINITY}) local.wheel(amount);
+        assertTrue(room.isEmpty());
+        open.set(false);
+        local.wheel(-0.25);
+        local.text(new TextEvent(1, "不应输入"));
+        local.key(GLFW_KEY_SPACE, GLFW_PRESS, 0);
+        local.key(GLFW_KEY_SPACE, GLFW_REPEAT, 0);
+        local.key(GLFW_KEY_V, GLFW_PRESS, GLFW_MOD_CONTROL);
+        local.key(GLFW_KEY_F1, GLFW_PRESS, 0);
+        local.key(GLFW_KEY_2, GLFW_PRESS, GLFW_MOD_ALT);
+        assertEquals(List.of(0.25, -3.0), wheel);
+        assertEquals(List.of("DOWN", "SPACE", "CTRL+V", "F1", "ALT+2"), room);
     }
 
     @Test void localInputRequiresTheCurrentRoomToBeVisibleAndNoOpenEditor() {
