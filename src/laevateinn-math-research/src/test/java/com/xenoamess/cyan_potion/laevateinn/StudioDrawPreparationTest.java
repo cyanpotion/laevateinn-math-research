@@ -39,6 +39,7 @@ class StudioDrawPreparationTest {
             }
         });
         catalog.start();
+        new StudioExecution(profile).save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         return new ResearchSession(home, profile, false,
                 SyntheticAdvisor.open(home, profile, catalog.getAddress().getPort()));
     }
@@ -75,6 +76,7 @@ class StudioDrawPreparationTest {
     @Test void aRunningPaperKeepsItsLoginButCannotLendItToANewDraw() throws Exception {
         var profile = home.resolve("player");
         try (var room = open(profile)) {
+            room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
             var owner = room.advisor.addAccount("原账号");
             var other = room.advisor.addAccount("新首选");
             room.advisor.login(owner);

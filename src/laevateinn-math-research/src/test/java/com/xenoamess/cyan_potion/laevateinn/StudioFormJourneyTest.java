@@ -79,6 +79,7 @@ final class StudioFormJourneyTest {
     }
 
     @Test void confirmingTheDrawFocusOpensASeparatePrivateApprovalWithoutStartingADraw() throws Exception {
+        room.execution.save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         var owner = room.advisor.addAccount("合成账号");
         room.advisor.login(owner);
         room.advisor.followPriority();

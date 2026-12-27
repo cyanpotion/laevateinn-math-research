@@ -28,6 +28,7 @@ final class StudioTopicApprovalTest {
         bindings = profile.resolve("send-accounts.json");
         var advisor = SyntheticAdvisor.open(home, profile, 0);
         room = new ResearchSession(home, profile, false, advisor);
+        room.execution.save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
         owner = advisor.addAccount("合成账号");
         advisor.login(owner);
         assertTrue(advisor.followPriority());
