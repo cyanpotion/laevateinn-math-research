@@ -40,7 +40,8 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile boolean receivedOpening;
     private volatile ResearchPilot.Unavailable.Issue issue = ResearchPilot.Unavailable.Issue.UNKNOWN;
     private volatile boolean closed;
-    private volatile ResearchRoutes.Opened active;
+    private record Live(UUID request, ResearchRoutes.Opened opened) { }
+    private volatile Live active;
 
     StudioChannel(ResearchSession room, String id, Path profile, int target, int firstStep) throws IOException {
         this(room, id, profile, target, firstStep, null);
@@ -190,7 +191,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         try (var opened = routes.open(request)) {
             synchronized (this) {
                 if (closed || active != null) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-                active = opened;
+                active = new Live(request.id(), opened);
             }
             try {
                 var result = opened.session().execute(control);
@@ -201,31 +202,39 @@ final class StudioChannel implements ResearchPilot.Channel {
                 ticket.finish(new Usage(Outcome.COMPLETED, result.inputTokens(), result.outputTokens()));
                 return new ResearchPilot.Response(result.text(), result.searchSources());
             } finally {
-                active = null;
+                synchronized (this) { active = null; }
             }
         }
     }
 
     @Override public void steer(String text) {
         var current = active;
-        if (current == null || !current.steerable()) return;
+        if (current != null) steer(current.request(), text, () -> { });
+    }
+
+    @Override public void steer(UUID request, String text, Runnable acknowledged) {
+        var current = active;
+        if (current == null || !current.request().equals(request) || !current.opened().steerable()) return;
         Thread.startVirtualThread(() -> {
             if (!valid() || current != active) return;
             try {
-                current.session().steer(text);
+                if (!current.opened().session().steerConfirmed(text)) return;
+                synchronized (this) {
+                    if (!closed && current == active) acknowledged.run();
+                }
             } catch (IOException | IllegalStateException ended) {
-                // The instruction is already durable and the next round will receive it.
+                // Keep the instruction, but never infer delivery from an unconfirmed send.
             }
         });
     }
 
     @Override public void close() {
-        ResearchRoutes.Opened current;
+        Live current;
         synchronized (this) {
             if (closed) return;
             closed = true;
             current = active;
         }
-        if (current != null) current.close();
+        if (current != null) current.opened().close();
     }
 }

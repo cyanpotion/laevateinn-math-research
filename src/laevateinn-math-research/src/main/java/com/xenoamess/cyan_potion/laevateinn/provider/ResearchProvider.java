@@ -55,6 +55,11 @@ public interface ResearchProvider {
     interface Session extends AutoCloseable {
         Result execute(Control control) throws IOException, InterruptedException;
         default void steer(String text) throws IOException { }
+        /** A transport without an explicit turn acknowledgement cannot attest to delivery. */
+        default boolean steerConfirmed(String text) throws IOException {
+            steer(text);
+            return false;
+        }
         @Override void close();
     }
 }

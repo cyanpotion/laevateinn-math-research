@@ -120,6 +120,10 @@ class SinglePaperSteeringJourneyTest {
                 reopened.tick();
                 assertFalse(reopened.automating());
                 assertEquals(saved, reopened.run);
+                String timeline = StudioTimeline.report(reopened.run);
+                assertTrue(timeline.contains("第 2 条  ·  同轮已送达  ·  尚无采纳依据"), timeline);
+                assertFalse(timeline.contains(NOTE) || timeline.contains(INITIAL));
+                assertEquals(binding.requestId(), saved.history().getLast().instructionReceipt().coordinator());
                 assertEquals(receipts, BudgetLog.load(profile).receipts());
                 assertNull(next.requestId());
             }
@@ -173,6 +177,7 @@ class SinglePaperSteeringJourneyTest {
             click(room, "form_confirm");
             var amended = room.notebook.run(room.paper.id()).orElseThrow();
             assertEquals(pending.pending(), amended.pending());
+            assertTrue(StudioTimeline.report(amended).contains("第 2 条  ·  同轮送达未知"));
             assertEquals(List.of(INITIAL, NOTE), amended.instructions().stream().map(ResearchRun.Instruction::text).toList());
 
             // Keep the first stream open. A future workflow round cannot satisfy this assertion.

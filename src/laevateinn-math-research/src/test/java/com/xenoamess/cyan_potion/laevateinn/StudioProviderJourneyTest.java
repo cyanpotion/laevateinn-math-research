@@ -156,6 +156,7 @@ class StudioProviderJourneyTest {
             assertNotEquals(blind.id(), writer.id());
             assertTrue(writer.message().input().contains(PRIVATE));
             assertTrue(writer.message().input().contains("\"by\":\"reader\""));
+            channel.steer(blind.id(), "Stale request", () -> fail("An old request cannot accept this instruction"));
             channel.steer("Check singleton trees.");
             assertEquals("Check singleton trees.", main.instructions.poll(5, TimeUnit.SECONDS));
             main.finish.countDown();
@@ -168,6 +169,10 @@ class StudioProviderJourneyTest {
             assertTrue(answers.getLast().searchSources().isEmpty());
             assertEquals(blind.id().toString(), answers.getFirst().requestId());
             assertEquals(writer.id().toString(), answers.getLast().requestId());
+            var receipt = stopped.history().getLast().instructionReceipt();
+            assertEquals(writer.id(), receipt.coordinator());
+            assertTrue(receipt.answered() && receipt.sameTurn().isEmpty());
+            assertTrue(StudioTimeline.report(stopped).contains("第 1 条  ·  已进入后续轮"));
 
             var log = BudgetLog.load(profile).receipts();
             assertEquals(2, log.size());

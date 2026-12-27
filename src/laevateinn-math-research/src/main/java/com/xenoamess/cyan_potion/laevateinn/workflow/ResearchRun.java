@@ -72,13 +72,41 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         }
     }
 
+    /** Local coordinator evidence only. Never copy an instruction or an answer into the receipt. */
+    public record InstructionReceipt(UUID coordinator, boolean answered, List<UUID> sameTurn) {
+        public InstructionReceipt {
+            Objects.requireNonNull(coordinator);
+            sameTurn = List.copyOf(sameTurn);
+        }
+
+        @Override public String toString() { return "InstructionReceipt[local]"; }
+    }
+
     /** Original step and group, plus the applicable request, instruction, response and gaps. */
     public record Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
-                        StepReport report, List<String> gaps) {
+                        StepReport report, List<String> gaps,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) InstructionReceipt instructionReceipt) {
+        public Event(Action action, int step, int group, Attempt attempt, Instruction instruction,
+                     StepReport report, List<String> gaps) {
+            this(action, step, group, attempt, instruction, report, gaps, null);
+        }
+
         public Event {
             Objects.requireNonNull(action);
             gaps = List.copyOf(gaps);
         }
+    }
+
+    /** Attach transport evidence to the new settlement before it is appended to the notebook. */
+    public ResearchRun withInstructionReceipt(Attempt attempt, InstructionReceipt receipt) {
+        var last = history.getLast();
+        if (!attempt.equals(last.attempt) || last.instructionReceipt != null
+                || last.report == null && last.action != Action.INTERRUPT && last.action != Action.UNKNOWN
+                || attempt.calls != null && !attempt.calls.coordinator.equals(receipt.coordinator)) return this;
+        var events = new ArrayList<>(history);
+        events.set(events.size() - 1, new Event(last.action, last.step, last.group, attempt, last.instruction,
+                last.report, last.gaps, receipt));
+        return new ResearchRun(id, limit, step, group, used, phase, hold, pending, gaps, events);
     }
 
     public ResearchRun {

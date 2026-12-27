@@ -1592,7 +1592,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (automating()) {
             com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial.check(text, false);
             run = pilot.instruct(paper.id(), text);
-            message = "指令已记入本篇，研究将按新要求继续。";
+            message = "指令已记入本篇。本轮结束后可到「研究历程」核对送达情况。";
             return;
         }
         checkpoint(run.instruct(UUID.randomUUID().toString(), text));

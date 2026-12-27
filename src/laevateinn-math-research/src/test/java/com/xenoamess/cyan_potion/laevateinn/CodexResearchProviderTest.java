@@ -277,11 +277,12 @@ class CodexResearchProviderTest {
             Thread.startVirtualThread(pending);
             assertTrue(running.await(10, TimeUnit.SECONDS));
             server.pipe.send("{\"id\":3,\"result\":{\"turnId\":\"A\"}}\n");
-            session.steer("extra");
+            assertEquals(!independent, session.steerConfirmed("extra"));
             if (independent) assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
             else assertEquals("extra", server.pipe.sent(2).at("/params/input/0/text").textValue());
         }
         session.close();
+        assertFalse(session.steerConfirmed("late"));
         var stopped = assertThrows(ExecutionException.class, () -> pending.get(10, TimeUnit.SECONDS));
         assertEquals(Delivery.ACCEPTED, assertInstanceOf(Unavailable.class, stopped.getCause()).delivery());
         assertFalse(server.pipe.isAlive());

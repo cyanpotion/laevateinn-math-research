@@ -886,6 +886,7 @@ public final class Notebook {
         legacyAttempt(tree.path("run").path("pending"));
         for (var event : tree.path("run").path("history")) {
             legacyAttempt(event.path("attempt"));
+            if (event instanceof ObjectNode entry && !entry.has("instructionReceipt")) entry.putNull("instructionReceipt");
             // Pre-attribution reports have no trusted local gaps.
             if (event.path("report") instanceof ObjectNode report
                     && !report.has("localGapCount")) {

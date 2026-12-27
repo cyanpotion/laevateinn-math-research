@@ -58,6 +58,7 @@ final class StudioTimeline {
         String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
         text.append("\n本地指令 ").append(instructions).append(" 条  ·  本目标人工跳过")
                 .append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，仍未核实");
+        StudioInstructions.append(text, run, instructions);
         for (String hint : StudioReview.guidance(run)) text.append("\n· ").append(hint);
         if (run.phase() == ResearchRun.Status.SHELVED) appendShelfChecks(text, run);
         var target = currentTarget(run.history());

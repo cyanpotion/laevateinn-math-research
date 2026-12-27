@@ -163,10 +163,17 @@ final class CodexResearchProvider implements ResearchProvider {
         }
 
         @Override public void steer(String text) throws IOException {
+            steerConfirmed(text);
+        }
+
+        @Override public boolean steerConfirmed(String text) throws IOException {
             var current = active;
-            if (request.independent() || current == null || !current.agent().running()) return;
+            if (request.independent() || current == null || !current.agent().running()) return false;
             check(current.control());
-            if (current == active && current.agent().running()) current.agent().steer(text);
+            if (current != active || !current.agent().running()) return false;
+            // ResearchAgent verifies the grant and the original turn's acknowledgement before returning.
+            current.agent().steer(text);
+            return !closed && current == active;
         }
 
         @Override public void close() {

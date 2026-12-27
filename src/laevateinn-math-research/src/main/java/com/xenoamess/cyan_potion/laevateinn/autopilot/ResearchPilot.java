@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -188,16 +189,36 @@ public final class ResearchPilot implements AutoCloseable {
         /** Recheck the history excerpt against the approved preview after the scheduler reloads the rules. */
         default boolean allowsOpeningSummary(String summary) { return true; }
         default void steer(String message) { }
+        default void steer(UUID request, String message, Runnable acknowledged) { steer(message); }
         @Override default void close() { }
     }
 
     public record Progress(String id, int step, int group, int attempt, String activity) { }
+
+    private static final class Coordinator {
+        final ResearchRun.Attempt attempt;
+        final UUID request;
+        final Set<UUID> confirmed = ConcurrentHashMap.newKeySet();
+        boolean answered;
+
+        Coordinator(ResearchRun.Attempt attempt) {
+            this.attempt = attempt;
+            request = attempt.calls() == null ? UUID.randomUUID() : attempt.calls().coordinator();
+        }
+
+        Result attach(Result result) {
+            if (confirmed.isEmpty() && (!answered || attempt.instructionCount() == 0)) return result;
+            return result.withInstructionReceipt(attempt,
+                    new ResearchRun.InstructionReceipt(request, answered, List.copyOf(confirmed)));
+        }
+    }
 
     private final class Grant {
         final int target;
         final Channel channel;
         final String selection;
         volatile String revision;
+        volatile Coordinator coordinator;
 
         Grant(int target, Channel channel, String revision) throws IOException {
             this.target = target;
@@ -267,10 +288,15 @@ public final class ResearchPilot implements AutoCloseable {
     }
 
     public ResearchRun instruct(String id, String text) throws IOException {
-        var next = change(id, run -> run.instruct(UUID.randomUUID().toString(), text));
+        var instruction = UUID.randomUUID();
+        var next = change(id, run -> run.instruct(instruction.toString(), text));
         Grant grant = grants.get(id);
-        if (grant != null && grant.active() && next.status() == ResearchRun.Status.PENDING) {
-            grant.channel.steer(text);
+        var current = grant == null ? null : grant.coordinator;
+        if (current != null && current.attempt.equals(next.pending()) && grant.active()
+                && next.status() == ResearchRun.Status.PENDING) {
+            grant.channel.steer(current.request, text, () -> {
+                if (grant.coordinator == current) current.confirmed.add(instruction);
+            });
         }
         return next;
     }
@@ -288,7 +314,13 @@ public final class ResearchPilot implements AutoCloseable {
                             .filter(summary -> !grant.channel.allowsOpeningSummary(summary)).isPresent()) {
                         return Result.rejected("上轮开题线索与授权预览不一致，请重新核对。");
                     }
-                    return execute(reserved, round, stage, grant, policies);
+                    var coordinator = new Coordinator(reserved.pending());
+                    try {
+                        return coordinator.attach(execute(reserved, round, stage, grant, policies, coordinator));
+                    } catch (InterruptedException cancelled) {
+                        Thread.currentThread().interrupt();
+                        return coordinator.attach(Result.unknown());
+                    }
                 }).prepare(ready);
     }
 
@@ -463,7 +495,8 @@ public final class ResearchPilot implements AutoCloseable {
         return new Message(source.instructions() + "\n" + StageReply.instruction(contract), input);
     }
 
-    private Result execute(ResearchRun run, Round round, Stage stage, Grant grant, Policies policies)
+    private Result execute(ResearchRun run, Round round, Stage stage, Grant grant, Policies policies,
+                           Coordinator coordinator)
             throws InterruptedException {
         boolean accepted = false;
         boolean sending = false;
@@ -508,11 +541,18 @@ public final class ResearchPilot implements AutoCloseable {
             var principal = format(ctx, round.coordinator(), stage, false, second);
             boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3 || run.step() == 6;
             update(ctx, search ? "研究与公开检索" : "正在研究");
-            var request = calls == null ? UUID.randomUUID() : calls.coordinator();
+            var request = coordinator.request;
             check(ctx, round, grant, policies);
             Instant started = Instant.now();
             sending = true;
-            Response raw = grant.channel.sendObserved(request, principal, search, false, run.step());
+            Response raw;
+            grant.coordinator = coordinator;
+            try {
+                raw = grant.channel.sendObserved(request, principal, search, false, run.step());
+                coordinator.answered = true;
+            } finally {
+                grant.coordinator = null;
+            }
             sending = false;
             accepted = true;
             if (second != null) reviewFailure = Unavailable.Issue.COORDINATOR_FORMAT;

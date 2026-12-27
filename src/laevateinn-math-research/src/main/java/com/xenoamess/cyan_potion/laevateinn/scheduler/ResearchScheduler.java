@@ -90,6 +90,14 @@ public final class ResearchScheduler implements AutoCloseable {
         public static Result unknown() {
             return new Result(ResearchRun::uncertain);
         }
+
+        /** Co-commit acknowledgements with their original result, without a second checkpoint write. */
+        public Result withInstructionReceipt(ResearchRun.Attempt attempt, ResearchRun.InstructionReceipt receipt) {
+            return new Result((run, id) -> {
+                var next = settle.apply(run, id);
+                return next == run ? run : next.withInstructionReceipt(attempt, receipt);
+            });
+        }
     }
 
     /** Apply under the same lock as other writers, persist first, then return the transition result. */
