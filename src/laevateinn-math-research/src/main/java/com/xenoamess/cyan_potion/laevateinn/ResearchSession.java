@@ -85,6 +85,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         void request(String title, String initial, Consumer<String> accept);
     }
     Prompt editor;
+    @FunctionalInterface interface FileManager { void open(Path directory) throws IOException; }
+    FileManager fileManager = path -> Desktop.getDesktop().open(path.toFile());
     private boolean quit;
     private long revision, rendered = -1;
     private Thread worker;
@@ -977,6 +979,20 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
     }
 
+    private void openPaperFolder() throws IOException {
+        var directory = notebook.store().open(paper.id()).directory();
+        if (!directory.equals(paper.directory()) || !Files.isDirectory(directory, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("本篇目录已更改，请从书架重新打开。");
+        }
+        try {
+            fileManager.open(directory);
+        } catch (IOException | UnsupportedOperationException | SecurityException unavailable) {
+            // Only a local dialog may show a path. Never copy it automatically or echo the desktop error.
+            edit("未能打开文件管理器  ·  Ctrl+A 全选，再按 Ctrl+C 复制论文目录",
+                    directory.toString(), ignored -> message = "可在本机文件管理器的地址栏粘贴论文目录。");
+        }
+    }
+
     private void external(String id) throws IOException {
         if (id.startsWith("edit_")) {
             editAssistant(id.substring(5));
@@ -1127,7 +1143,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 refresh();
                 open(imported, 0, 0);
             });
-            case "folder" -> Desktop.getDesktop().open(notebook.store().open(paper.id()).directory().toFile());
+            case "folder" -> openPaperFolder();
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
             case "zotero_search" -> {
                 if (!zoteroControls()) throw new IllegalStateException();
