@@ -239,9 +239,17 @@ public final class CodexAppServer implements AutoCloseable {
         NONE, NO_FINAL_ANSWER, USAGE_LIMIT, RATE_LIMIT, AUTHORIZATION, RESTRICTED, TEMPORARY, MODEL, INTERRUPTED, FAILED
     }
 
-    /** Terminal outcome. Absent HTTP status is zero. Unverified per-turn token counts are both -1. */
+    /**
+     * Absent HTTP status is zero. Unverified per-turn token counts are both -1.
+     * A failure may follow confirmed work even if no text delta reached the caller.
+     */
     public record Completion(String status, String text, FailureKind failureKind, int httpStatus,
-                             long inputTokens, long outputTokens) {
+                             long inputTokens, long outputTokens, boolean acceptedBeforeFailure) {
+        public Completion(String status, String text, FailureKind failureKind, int httpStatus,
+                          long inputTokens, long outputTokens) {
+            this(status, text, failureKind, httpStatus, inputTokens, outputTokens, false);
+        }
+
         public Completion(String status, String text, FailureKind failureKind, int httpStatus) {
             this(status, text, failureKind, httpStatus, -1, -1);
         }
@@ -268,6 +276,10 @@ public final class CodexAppServer implements AutoCloseable {
                     || Long.MAX_VALUE - inputTokens < outputTokens) {
                 inputTokens = outputTokens = -1;
             }
+        }
+
+        private Completion afterWork(boolean accepted) {
+            return accepted ? new Completion(status, "", failureKind, httpStatus, -1, -1, true) : this;
         }
 
         /** True only for an acknowledged successful turn with a final answer. */
@@ -341,6 +353,13 @@ public final class CodexAppServer implements AutoCloseable {
             }
         }
 
+        // A receipt from before a retry can prove acceptance without covering the entire turn.
+        boolean confirmedWork(long started) {
+            var observed = snapshot(started);
+            return baseline != null && observed != null
+                    && (observed.input > baseline.input || observed.output > baseline.output);
+        }
+
         Counts snapshot(long after) {
             // An earlier model request alone cannot account for a subsequent steer or retry.
             return invalid || lastUpdate <= after ? null : total;
@@ -386,6 +405,11 @@ public final class CodexAppServer implements AutoCloseable {
         };
     }
 
+    private static boolean modelMessage(JsonNode item) {
+        String text = item.path("text").textValue();
+        return "agentMessage".equals(item.path("type").textValue()) && text != null && !text.isEmpty();
+    }
+
     private Completion stopRestricted() {
         close();
         return new Completion("failed", "", FailureKind.RESTRICTED, 0);
@@ -415,6 +439,7 @@ public final class CodexAppServer implements AutoCloseable {
         long answerStarted = 0;
         long lastRetry = 0;
         boolean phased = false;
+        boolean accepted = false;
         Completion notification = null;
         while (true) {
             var frame = rpc.event(deadline - System.nanoTime());
@@ -443,11 +468,14 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 for (JsonNode item : turn.path("items")) {
                     if (!textOnly(item)) return stopRestricted();
+                    accepted |= modelMessage(item);
                 }
                 String status = turn.path("status").textValue();
                 if (!"completed".equals(status) && !"failed".equals(status) && !"interrupted".equals(status)) {
                     throw new CodexExchangeException(Stage.COMPLETION, Reason.MALFORMED);
                 }
+                // Wait for the complete series. A later contradictory snapshot invalidates the receipt.
+                accepted |= usage.confirmedWork(turnStarted);
                 Counts counts;
                 synchronized (this) {
                     long after = Math.max(steerBefore(active, frame.sequence()), lastRetry);
@@ -457,7 +485,7 @@ public final class CodexAppServer implements AutoCloseable {
                     turnId = null;
                     if ("completed".equals(status) && interruptRequested) {
                         // Preserve the native status without committing a locally cancelled proposal.
-                        return new Completion(status, "", FailureKind.INTERRUPTED, 0);
+                        return new Completion(status, "", FailureKind.INTERRUPTED, 0).afterWork(accepted);
                     }
                     if (answerStarted <= after) {
                         finalMessage = null;
@@ -469,14 +497,15 @@ public final class CodexAppServer implements AutoCloseable {
                     if (pending > answerStarted) finalMessage = null;
                 }
                 if ("interrupted".equals(status)) {
-                    return new Completion(status, "");
+                    return new Completion(status, "").afterWork(accepted);
                 }
                 if ("failed".equals(status) || turn.hasNonNull("error")) {
                     Completion failure = failed(turn.path("error").path("codexErrorInfo"));
-                    return notification != null && failure.failureKind() == FailureKind.FAILED
-                            && failure.httpStatus() == 0 ? notification : failure;
+                    if (notification != null && failure.failureKind() == FailureKind.FAILED
+                            && failure.httpStatus() == 0) failure = notification;
+                    return failure.afterWork(accepted);
                 }
-                if (notification != null) return notification;
+                if (notification != null) return notification.afterWork(accepted);
                 return counts == null ? new Completion(status, finalMessage)
                         : new Completion(status, finalMessage, FailureKind.NONE, 0, counts.input, counts.output);
             }
@@ -494,8 +523,10 @@ public final class CodexAppServer implements AutoCloseable {
             } else if ("item/agentMessage/delta".equals(method)) {
                 String id = params.path("itemId").textValue();
                 if (id != null) starts.putIfAbsent(id, frame.sequence());
-                if (!interruptRequested) {
-                    onDelta.accept(params.path("delta").asText());
+                String delta = params.path("delta").textValue();
+                if (delta != null && !delta.isEmpty()) {
+                    accepted = true;
+                    if (!interruptRequested) onDelta.accept(delta);
                 }
             } else if ("item/started".equals(method) || "item/completed".equals(method)) {
                 JsonNode item = params.path("item");
@@ -506,6 +537,7 @@ public final class CodexAppServer implements AutoCloseable {
                         if (id != null) starts.putIfAbsent(id, frame.sequence());
                         continue;
                     }
+                    accepted |= modelMessage(item);
                     Long started = starts.remove(id);
                     long firstFrame = started == null ? frame.sequence() : started;
                     if (!phased && item.hasNonNull("phase")) {

@@ -36,6 +36,7 @@ interface ResearchSession extends AutoCloseable {
     void startRoundThread(String model, String instructions) throws IOException;
     void startTurn(String text, String effort) throws IOException;
     CodexAppServer.Completion awaitCompletion(Duration timeout, Consumer<String> delta) throws IOException;
+    default void markUsageLimited() throws IOException {}
     void steer(String text) throws IOException;
     void interrupt() throws IOException;
     @Override void close();
@@ -105,11 +106,11 @@ interface ResearchSession extends AutoCloseable {
 
         @Override public CodexAppServer.Completion awaitCompletion(Duration timeout, Consumer<String> delta)
                 throws IOException {
-            var completion = server.awaitCompletion(timeout, delta);
-            if (completion.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT) {
-                usageStop.mark();
-            }
-            return completion;
+            return server.awaitCompletion(timeout, delta);
+        }
+
+        @Override public void markUsageLimited() throws IOException {
+            usageStop.mark();
         }
 
         @Override public void steer(String text) throws IOException {

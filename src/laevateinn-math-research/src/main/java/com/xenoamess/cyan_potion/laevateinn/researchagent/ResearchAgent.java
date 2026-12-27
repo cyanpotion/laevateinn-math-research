@@ -78,6 +78,7 @@ public final class ResearchAgent implements AutoCloseable {
         volatile boolean interruptedByDeadline;
         Delivery delivery = Delivery.REJECTED;
         boolean usageLimited;
+        boolean pauseWriteFailed;
 
         RoundState(long started) { this.started = started; }
 
@@ -99,6 +100,7 @@ public final class ResearchAgent implements AutoCloseable {
 
         void terminal(CodexAppServer.Completion result) {
             usageLimited = result.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT;
+            if (result.acceptedBeforeFailure()) delivery = Delivery.ACCEPTED;
             if (delivery == Delivery.ACCEPTED) return;
             delivery = switch (result.failureKind()) {
                 case NONE, NO_FINAL_ANSWER, RESTRICTED -> Delivery.ACCEPTED;
@@ -214,6 +216,7 @@ public final class ResearchAgent implements AutoCloseable {
     /**
      * Run once with only the approved question and draft. The timeout bounds the completion wait.
      * Deltas are previews. The return value is a proposal, never a verification or a workflow decision.
+     * An explicit service usage stop raises RoundFailure with this request's delivery evidence.
      */
     public String run(int step, String questionAndApprovedDraft, Duration timeout, Consumer<String> delta)
             throws IOException, InterruptedException {
@@ -326,7 +329,6 @@ public final class ResearchAgent implements AutoCloseable {
             String text = discussion == null ? input : discussion.prompt().instructions()
                     + "\n本轮仅作只读讨论，不能使用工具。以下是本篇获准的问题与资料。\n" + input;
             result = execute(claimDirectory(round), instructions, text, timeout, delta, round);
-            round.terminal(result);
             checkOpen();
             if (expired()) throw timeout();
             synchronized (controls) {
@@ -336,8 +338,10 @@ public final class ResearchAgent implements AutoCloseable {
                     completed = session;
                     stage = Stage.FINISHED;
                 }
-                if (result.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT) {
-                    throw new IOException("此账号已达 ChatGPT 用量上限，请在「管理用量」核对。");
+                if (round.usageLimited) {
+                    throw round.failure(round.pauseWriteFailed
+                            ? "此账号已达 ChatGPT 用量上限，暂停状态未写入本机档案，请在「管理用量」核对。"
+                            : "此账号已达 ChatGPT 用量上限，请在「管理用量」核对。");
                 }
                 if (result.failureKind() == CodexAppServer.FailureKind.AUTHORIZATION) {
                     throw new IOException("本次研究的 ChatGPT 授权已失效，未采用回复。");
@@ -423,13 +427,23 @@ public final class ResearchAgent implements AutoCloseable {
                 if (!remaining.isPositive()) throw timeout();
                 stage = Stage.RUNNING;
             }
-            return opened.awaitCompletion(remaining, part -> {
+            var result = opened.awaitCompletion(remaining, part -> {
                 if (part != null && !part.isEmpty()) round.delivery = Delivery.ACCEPTED;
                 if (running() && !Thread.currentThread().isInterrupted()) {
                     if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
                     if (running() && !Thread.currentThread().isInterrupted()) delta.accept(part);
                 }
             });
+            // A failed local pause write cannot undo the server's receipt or turn it into a disconnect.
+            round.terminal(result);
+            if (round.usageLimited) {
+                try {
+                    opened.markUsageLimited();
+                } catch (IOException | RuntimeException failed) {
+                    round.pauseWriteFailed = true;
+                }
+            }
+            return result;
         } catch (InterruptedException stopped) {
             throw new InterruptedException("本轮研究已停止。");
         } catch (IOException | RuntimeException error) {

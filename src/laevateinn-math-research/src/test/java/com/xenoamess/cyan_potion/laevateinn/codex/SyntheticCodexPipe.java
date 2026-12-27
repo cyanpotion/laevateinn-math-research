@@ -18,13 +18,18 @@ public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess imp
     public SyntheticCodexPipe() throws IOException { }
 
     public CodexAppServer open(Path directory) throws IOException {
+        return open(directory, """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"ready"}}
+                """);
+    }
+
+    public CodexAppServer open(Path directory, String events) throws IOException {
         send(new ObjectMapper().writeValueAsString(Map.of("id", 1, "result", Map.of(
                 "thread", Map.of("id", "T", "ephemeral", true), "model", "chosen",
                 "modelProvider", CodexProcess.PROVIDER, "cwd", directory.toString(),
                 "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n" + """
                 {"id":2,"result":{"turn":{"id":"A"}}}
-                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"ready"}}
-                """);
+                """ + events);
         return new CodexAppServer(new CodexStdio(this), directory);
     }
 
@@ -43,6 +48,7 @@ public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess imp
         return sent(2);
     }
 
+    @Override public JsonNode sent(int index) throws IOException { return super.sent(index); }
     @Override public void send(String frames) throws IOException { super.send(frames); }
     @Override public void close() { destroy(); }
 }

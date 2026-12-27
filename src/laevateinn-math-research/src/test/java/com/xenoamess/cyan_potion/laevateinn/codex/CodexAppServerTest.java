@@ -127,6 +127,35 @@ class CodexAppServerTest {
     }
 
     @Test
+    void failedTurnRequiresItsOwnEvidenceEvenIfTheThreadHasBilledWork(@TempDir Path root) throws IOException {
+        String first = usage(counts(11, 7), counts(11, 7));
+        String zero = counts(0, 0, 0, 0);
+        String unchanged = usage(counts(11, 7), zero);
+        String second = usage(counts(32, 14, 4, 6), counts(21, 7));
+        String retry = """
+                {"method":"error","params":{"threadId":"T","turnId":"B","willRetry":true}}
+                """;
+        String stop = """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"B","status":"failed","error":{"codexErrorInfo":"usageLimitExceeded"}}}}
+                """;
+        for (String events : List.of(unchanged, second, second + retry, second + unchanged)) {
+            var wire = new FakeProcess();
+            try (var server = wire.openTurn(root)) {
+                wire.send(first + FINAL + DONE);
+                checkUsage(server, 11, 7);
+                wire.send("{\"id\":4,\"result\":{\"turn\":{\"id\":\"B\"}}}\n");
+                server.startTurn("again", "high");
+                wire.send(first + events.replace("\"A\"", "\"B\"") + stop);
+                var failure = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+                assertEquals(CodexAppServer.FailureKind.USAGE_LIMIT, failure.failureKind());
+                assertEquals(events.equals(second) || events.equals(second + retry), failure.acceptedBeforeFailure());
+                assertEquals(-1, failure.inputTokens());
+                assertEquals(-1, failure.outputTokens());
+            }
+        }
+    }
+
+    @Test
     void earlierCountsAloneCannotCoverNewWorkAfterSteerOrRetry(@TempDir Path root) throws IOException {
         String first = usage(counts(11, 7), counts(11, 7));
         String next = usage(counts(32, 14, 4, 6), counts(21, 7));

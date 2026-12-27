@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.StageReply;
@@ -16,6 +18,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +30,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -53,31 +60,89 @@ class ResearchStreamFailureProbeTest {
                 """.formatted(new ObjectMapper().writeValueAsString(PROPOSAL));
     }
 
-    @Test void quotaErrorStillStopsTheRequestWhenTheReportedWindowHasCapacity(@TempDir Path home)
+    private static RuleLoader discussionRules(Path home) throws IOException {
+        Path rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"1":["paper.md"]}}
+                """);
+        Files.writeString(rules.resolve("common.md"), "Read only the provided synthetic material.");
+        Files.writeString(rules.resolve("paper.md"), "Draft a proposal.");
+        return new RuleLoader(rules);
+    }
+
+    private static void rejectForUsage(HttpExchange exchange) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.getResponseHeaders().set("x-codex-primary-used-percent", "37");
+        exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
+        byte[] body = """
+                {"error":{"type":"usage_limit_reached","message":"synthetic","resets_at":4102444800}}
+                """.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(429, body.length);
+        exchange.getResponseBody().write(body);
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void quotaErrorStillStopsTheRequestWhenTheReportedWindowHasCapacity(boolean discussion, @TempDir Path home)
             throws Exception {
         var notices = new ArrayList<String>();
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
         CodexRoundProbeTest.runLocal(home.resolve("native"), exchange -> {
             try (exchange) {
-                exchange.getRequestBody().readAllBytes();
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.getResponseHeaders().set("x-codex-primary-used-percent", "37");
-                exchange.getResponseHeaders().set("x-codex-primary-window-minutes", "300");
-                byte[] body = """
-                        {"error":{"type":"usage_limit_reached","message":"synthetic","resets_at":4102444800}}
-                        """.getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(429, body.length);
-                exchange.getResponseBody().write(body);
+                requests.add(new ObjectMapper().readTree(exchange.getRequestBody()));
+                rejectForUsage(exchange);
             }
         }, server -> {
-            try (var agent = new ResearchAgent(home.resolve("runs"), UUID.randomUUID(), new RuleLoader(home),
+            try (var agent = new ResearchAgent(home.resolve("runs"), UUID.randomUUID(), discussionRules(home),
                     "gpt-5.4", "high", ignored -> new ResearchSession.Native(server,
                     () -> notices.add("stop"), () -> true), ignored -> {})) {
                 agent.observeWindows(meter -> notices.add(meter.summary(meter.observedAt()).orElseThrow()));
-                var failure = assertThrows(ResearchAgent.RoundFailure.class, () -> agent.executeRound(
-                        new Message("Synthetic test.", "One request."), Duration.ofSeconds(20), ignored -> fail()));
+                var timeout = Duration.ofSeconds(20);
+                var failure = assertThrows(ResearchAgent.RoundFailure.class, () -> {
+                    if (discussion) agent.run(1, "One request.", timeout, ignored -> fail());
+                    else agent.executeMeteredRound(new Message("Synthetic test.", "One request."), timeout,
+                            ignored -> fail());
+                });
                 assertTrue(failure.usageLimited());
                 assertEquals(ResearchAgent.Delivery.REJECTED, failure.delivery());
                 assertEquals(List.of("Codex 5小时余约63%", "stop"), notices);
+            }
+        });
+        assertEquals(1, requests.size());
+        var request = requests.remove();
+        assertFalse(request.hasNonNull("previous_response_id"));
+        assertFalse(request.hasNonNull("conversation"));
+        assertFalse(request.toString().contains(home.getFileName().toString()));
+        assertTrue(request.path("input").toString().contains("One request."));
+    }
+
+    @Test void quotaAfterSteerCannotEraseAnAcceptedDiscussion(@TempDir Path home) throws Exception {
+        var requests = new LinkedBlockingQueue<HttpExchange>();
+        var previews = new LinkedBlockingQueue<String>();
+        var stops = new AtomicInteger();
+        CodexRoundProbeTest.runLocal(home.resolve("native"), requests::add, server -> {
+            try (var agent = new ResearchAgent(home.resolve("runs"), UUID.randomUUID(), discussionRules(home),
+                    "gpt-5.4", "high", ignored -> new ResearchSession.Native(server,
+                    stops::incrementAndGet, () -> true), ignored -> {})) {
+                var reply = new FutureTask<>(() -> assertThrows(ResearchAgent.RoundFailure.class,
+                        () -> agent.run(1, "Discuss a singleton.", Duration.ofSeconds(30), previews::add)));
+                Thread.startVirtualThread(reply);
+                try (var first = requests.poll(10, TimeUnit.SECONDS)) {
+                    assertNotNull(first);
+                    first.getRequestBody().readAllBytes();
+                    CodexRoundProbeTest.stream(first, streamWithoutCompletion());
+                    assertNotNull(previews.poll(10, TimeUnit.SECONDS));
+                    agent.steer("Check the boundary case.");
+                    try (var next = requests.poll(10, TimeUnit.SECONDS)) {
+                        assertNotNull(next);
+                        next.getRequestBody().readAllBytes();
+                        rejectForUsage(next);
+                    }
+                    var failure = reply.get(10, TimeUnit.SECONDS);
+                    assertTrue(failure.usageLimited());
+                    assertEquals(ResearchAgent.Delivery.ACCEPTED, failure.delivery());
+                    assertEquals(1, stops.get());
+                    assertTrue(requests.isEmpty());
+                }
             }
         });
     }
