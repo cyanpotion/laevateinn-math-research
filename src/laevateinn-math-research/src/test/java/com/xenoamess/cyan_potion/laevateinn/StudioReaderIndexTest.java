@@ -1,0 +1,148 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.junit.jupiter.api.Test;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.util.List;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class StudioReaderIndexTest {
+    private static byte[] save(PDDocument doc) throws IOException {
+        var bytes = new ByteArrayOutputStream();
+        doc.save(bytes);
+        return bytes.toByteArray();
+    }
+
+    private static byte[] pdf(String... contents) throws IOException {
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            doc.getDocumentInformation().setTitle("Metadata Only");
+            for (String content : contents) {
+                var page = new PDPage();
+                doc.addPage(page);
+                if (content == null) continue;
+                try (var writer = new PDPageContentStream(doc, page)) {
+                    if (content.isEmpty()) {
+                        var scan = new BufferedImage(12, 12, BufferedImage.TYPE_INT_RGB);
+                        writer.drawImage(LosslessFactory.createFromImage(doc, scan), 10, 10);
+                        continue;
+                    }
+                    writer.beginText();
+                    writer.setFont(font, 10);
+                    writer.setLeading(14);
+                    writer.newLineAtOffset(45, 750);
+                    for (String line : content.split("\n")) {
+                        writer.showText(line);
+                        writer.newLine();
+                    }
+                    writer.endText();
+                }
+            }
+            return save(doc);
+        }
+    }
+
+    @Test void orderedImmutablePagesOnlyIncludeVisibleLayerMatchesWithinEachPage() throws Exception {
+        byte[] bytes = pdf("Graph  theory   graph THEORY", "graph", "theory", "GRAPH\ntheory");
+        byte[] snapshot = bytes.clone();
+        var result = StudioReaderIndex.find(bytes, "  gRAPH\tTheory ");
+        assertEquals(List.of(0, 3), result.pages());
+        assertTrue(result.hasText());
+        assertFalse(result.partial());
+        assertThrows(UnsupportedOperationException.class, () -> result.pages().add(4));
+        assertArrayEquals(snapshot, bytes);
+        assertFalse(result.toString().contains("Graph"));
+        var miss = StudioReaderIndex.find(bytes, "Metadata Only");
+        assertTrue(miss.pages().isEmpty());
+        assertTrue(miss.hasText());
+        assertFalse(miss.partial());
+    }
+
+    @Test void literalNotationAndComposedAccentsWorkAcrossLineWraps() throws Exception {
+        byte[] bytes = pdf("co\nhomology: A[0]+B.*", "co homology: A0B", "Étude");
+        assertEquals(List.of(0), StudioReaderIndex.find(bytes, "COHOMOLOGY").pages());
+        assertEquals(List.of(0), StudioReaderIndex.find(bytes, "[0]+b.*").pages());
+        assertEquals(List.of(2), StudioReaderIndex.find(bytes, "e\u0301TUDE").pages());
+        assertTrue(StudioReaderIndex.find(bytes, "^.*$").pages().isEmpty());
+    }
+
+    @Test void blankAndImageOnlyPagesNeitherShiftNumbersNorCountAsSearchable() throws Exception {
+        var scans = StudioReaderIndex.find(pdf("", null), "Metadata");
+        assertFalse(scans.hasText());
+        assertTrue(scans.partial());
+        assertTrue(scans.pages().isEmpty());
+        var mixed = StudioReaderIndex.find(pdf(null, "Find me", "", "Find me"), "find me");
+        assertTrue(mixed.hasText());
+        assertTrue(mixed.partial());
+        assertEquals(List.of(1, 3), mixed.pages());
+    }
+
+    @Test void longPageIsBoundedWithoutDroppingLaterPages() throws Exception {
+        var result = StudioReaderIndex.find(pdf("needle", "x".repeat(51_000) + " needle", "needle"), "needle");
+        assertEquals(List.of(0, 2), result.pages());
+        assertTrue(result.hasText());
+        assertTrue(result.partial());
+    }
+
+    @Test void documentBudgetStopsBeforeAnotherPageWithoutReportingAnImageOnlyFile() throws Exception {
+        var result = StudioReaderIndex.find(pdf("x".repeat(1_100_001), "needle"), "needle");
+        assertTrue(result.pages().isEmpty());
+        assertTrue(result.hasText());
+        assertTrue(result.partial());
+    }
+
+    @Test void acceptsEightyCodePointsAndRejectsEmptyInvalidOrOverlongQueries() throws Exception {
+        byte[] bytes = pdf("Summary");
+        String astral = "\uD835\uDC9C".repeat(80);
+        assertTrue(StudioReaderIndex.find(bytes, astral).pages().isEmpty());
+        assertThrows(IOException.class, () -> StudioReaderIndex.find(bytes, null));
+        for (String bad : List.of("", " \n\t\u00A0", "\uD800", "A\u0000B", "abc\u202E", astral + "x", "a".repeat(81))) {
+            assertThrows(IOException.class, () -> StudioReaderIndex.find(bytes, bad));
+        }
+    }
+
+    @Test void invalidEncryptedAndOutOfBoundsDocumentsFailWithoutEchoingTheInput() throws Exception {
+        assertThrows(IOException.class, () -> StudioReaderIndex.find(null, "term"));
+        for (byte[] bytes : List.of(new byte[0], "%PDF-1.6 private-text".getBytes(UTF_8), new byte[(32 << 20) + 1])) {
+            var failure = assertThrows(IOException.class, () -> StudioReaderIndex.find(bytes, "private-query"));
+            assertFalse(failure.getMessage().contains("private"));
+        }
+        try (var doc = new PDDocument()) {
+            doc.addPage(new PDPage());
+            doc.protect(new StandardProtectionPolicy("owner", "reader", new AccessPermission()));
+            var encrypted = save(doc);
+            assertThrows(IOException.class, () -> StudioReaderIndex.find(encrypted, "term"));
+        }
+        try (var doc = new PDDocument()) {
+            for (int i = 0; i < 301; i++) doc.addPage(new PDPage());
+            var huge = save(doc);
+            assertThrows(IOException.class, () -> StudioReaderIndex.find(huge, "term"));
+        }
+    }
+
+    @Test void theBookshelfDraftIsSearchableAndCancellationKeepsTheInterruptFlag() throws Exception {
+        byte[] draft = PaperPdf.draft("A graph", "We count paths by their length.");
+        assertEquals(List.of(0), StudioReaderIndex.find(draft, "count paths").pages());
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(InterruptedIOException.class, () -> StudioReaderIndex.find(draft, "paths"));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+}
