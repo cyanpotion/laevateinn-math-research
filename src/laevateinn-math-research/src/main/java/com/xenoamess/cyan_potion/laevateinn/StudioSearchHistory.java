@@ -21,6 +21,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
@@ -249,12 +250,14 @@ final class StudioSearchHistory {
         boolean hasPages = pages.find();
         require(hasPages || summary.startsWith("本轮未回传检索来源网址。")
                 || summary.startsWith("本轮回传的网址均不可用于公开页面比对。"));
-        var out = new StringBuilder("检索日期 ").append(date).append('\n')
+        var out = new StringBuilder("以下为当时的选刊调查。改刊或调整顺序后，当前首投请查看选刊表。\n检索日期 ")
+                .append(date).append('\n')
                 .append(hasPages ? pages.group() : "无可用回传");
         var routes = archive.path("data").path("routes");
         require(routes.isArray() && routes.size() >= 3 && routes.size() <= 12);
         int matched = 0;
         int selected = 0;
+        var pageStates = new HashMap<String, String>();
         var rows = new StringBuilder();
         String heading = lines.next();
         while (!heading.startsWith("## 第 ")) heading = lines.next();
@@ -268,8 +271,14 @@ final class StudioSearchHistory {
                     && name.equals(archive.at("/selected/route").textValue());
             if (chosen) selected++;
             require(heading.equals("## " + label + (chosen ? "（本轮首投）" : "")));
-            rows.append("\n\n第 ").append(i + 1).append(" 条 · ").append(text(journal))
-                    .append(" · ").append(text(name)).append(chosen ? "（本轮首投）" : "");
+            // Both names can contain parentheses. Keep the decision outside quoted, untrusted labels.
+            String tier = route.path("级别").asText().strip();
+            require(List.of("主投", "冲刺", "备选").contains(tier));
+            rows.append("\n\n第 ").append(i + 1).append(" 条").append(chosen ? "【当时首投】" : "【其他候选】")
+                    .append(tier).append(" · 期刊「").append(text(journal)).append("」 · 路线「").append(text(name)).append("」");
+            for (String code : route.path("ISSN").asText().split("\\|")) {
+                if (code.strip().matches("[0-9]{4}-?[0-9]{3}[0-9Xx]")) rows.append(" · ISSN ").append(code.strip());
+            }
             require(lines.next().equals("| 核查项 | 选刊表登记页 | 本轮检索元数据 |"));
             require(lines.next().equals("| --- | --- | --- |"));
             for (String field : SOURCES) {
@@ -281,6 +290,8 @@ final class StudioSearchHistory {
                 else if (!hasPages) require(state.equals("无可用页面清单 |"));
                 else if (state.equals("列出此页 |")) matched++;
                 else require(state.equals("未列出此页 |"));
+                // All routes were compared against one set of pages. Swapped rows can preserve the totals.
+                if (page.isPresent()) require(pageStates.computeIfAbsent(page.get(), unused -> state).equals(state));
                 rows.append('\n').append(field).append(" · ").append(state, 0, state.length() - 2)
                         .append("  ").append(page.map(StudioSearchHistory::safe).orElse("未显示"));
             }
@@ -288,6 +299,8 @@ final class StudioSearchHistory {
         int total = routes.size() * SOURCES.size();
         String counts = "共 " + total + " 栏，其中 " + matched + " 栏的网址在清单中，另有 " + (total - matched) + " 栏需补核。";
         require(selected == 1 && !lines.hasNext() && summary.contains(counts));
+        if (hasPages) require(pageStates.values().stream().filter("列出此页 |"::equals).count()
+                <= Integer.parseInt(pages.group(1)));
         return out.append('\n').append(counts).append(rows).toString();
     }
 

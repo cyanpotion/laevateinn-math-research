@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueDesk;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
@@ -180,6 +181,10 @@ class StudioSearchHistoryTest {
     }
 
     private ResearchRun journal(List<String> pages) throws IOException {
+        return journal(pages, sample());
+    }
+
+    private ResearchRun journal(List<String> pages, ObjectNode data) throws IOException {
         book.store().saveDraft(id, "A path in a tree.", null);
         String revision = Stage.revisionOf(book, id);
         var run = book.run(id).orElseThrow().dispatch(revision, "opening");
@@ -188,7 +193,7 @@ class StudioSearchHistoryTest {
                 .snapshot(2, RuleLoader.Role.COORDINATOR).digest();
         var pending = book.saveRun(id, skipped.dispatch(revision, rules));
         var context = new Stage.Context(book, HOME, profile, pending, 1, 70, revision);
-        var answer = new Stage.Answer(sample(), "journal-request", true, Instant.now(), Instant.now(),
+        var answer = new Stage.Answer(data, "journal-request", true, Instant.now(), Instant.now(),
                 false, Meaning.COMPLETE, pages);
         var evidence = new JournalStage().apply(context, answer, null);
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
@@ -222,7 +227,7 @@ class StudioSearchHistoryTest {
         var saved = journal(List.of("https://synthetic.invalid/cost?campaign=ignored"));
         book.store().saveDraft(id, "An extended argument.", null);
         String view = StudioSearchHistory.report(book, saved);
-        for (String text : List.of("第 1 版（旧版，当前第 2 版）", "Example 1 · regular（本轮首投）",
+        for (String text : List.of("第 1 版（旧版，当前第 2 版）", "【当时首投】主投 · 期刊「Example 1」 · 路线「regular」",
                 "费用来源 · 列出此页", "AI研究来源 · 未列出此页", "另有 30 栏需补核", "https://synthetic.invalid/cost"))
             assertTrue(view.contains(text), view);
         for (String text : List.of("合成检索依据", "campaign", "first-choice.json", "viewer@", "journal-request"))
@@ -240,5 +245,51 @@ class StudioSearchHistoryTest {
         assertTrue(view.contains("无可用回传"), view);
         assertTrue(view.contains("无可用页面清单"), view);
         assertTrue(view.contains("另有 33 栏需补核"));
+    }
+
+    @Test void aSameNameRouteCannotImpersonateTheFirstChoiceWithItsLabel() throws Exception {
+        var data = sample();
+        var first = (ObjectNode) data.at("/routes/0");
+        first.put("ISSN", "1234-5679");
+        data.withArray("routes").add(first.deepCopy().put("路线", "regular（本轮首投）")
+                .put("级别", "备选").put("ISSN", "2434-561X"));
+        String view = StudioSearchHistory.report(book, journal(List.of(), data));
+        assertEquals(1, view.lines().filter(line -> line.contains("【当时首投】")).count());
+        assertTrue(view.contains("第 1 条【当时首投】主投 · 期刊「Example 1」 · 路线「regular」 · ISSN 1234-5679"));
+        assertTrue(view.contains("第 4 条【其他候选】备选 · 期刊「Example 1」 · 路线「regular（本轮首投）」 · ISSN 2434-561X"));
+    }
+
+    @Test void historicalChoiceSurvivesAReorderedTableAndManualSwitch() throws Exception {
+        var saved = journal(List.of());
+        var context = new Stage.Context(book, HOME, profile, saved, 1, 70, Stage.revisionOf(book, id));
+        String history = StudioSearchHistory.report(book, saved);
+        assertTrue(history.contains("第 1 条【当时首投】主投"));
+        assertTrue(history.contains("第 2 条【其他候选】冲刺"));
+        assertTrue(history.contains("当前首投请查看选刊表"));
+        String form = VenueDesk.template(book, id, 1, HOME, profile);
+        int first = form.indexOf("[期刊]");
+        int second = form.indexOf("[期刊]", first + 1);
+        int third = form.indexOf("[期刊]", second + 1);
+        String reordered = form.substring(0, first) + form.substring(second, third)
+                + form.substring(first, second) + form.substring(third);
+        assertTrue(VenueDesk.save(book, id, 1, HOME, profile, reordered).contains("已保存"));
+        assertEquals("Example 2", JournalStage.firstChoice(context).journal());
+        assertEquals(history, StudioSearchHistory.report(book, saved));
+        var manual = VenueDesk.template(book, id, 1, HOME, profile).replace("首投=自动", "首投=Example 3 | regular");
+        assertTrue(VenueDesk.save(book, id, 1, HOME, profile, manual).contains("玩家指定"));
+        assertEquals("Example 3", JournalStage.firstChoice(context).journal());
+        assertEquals(history, StudioSearchHistory.report(book, saved));
+    }
+
+    @Test void switchingPageStatesAcrossRoutesCannotBeHiddenByKeepingTheTotals() throws Exception {
+        var saved = journal(List.of("https://synthetic.invalid/cost"));
+        String original = new String(book.store().readCommittedEvidence(id, SURVEY, 1 << 20).orElseThrow(), UTF_8);
+        String altered = original.replaceFirst("cost` \\| 列出此页", "cost` | 未列出此页")
+                .replaceFirst("evidence` \\| 未列出此页", "evidence` | 列出此页");
+        assertNotEquals(original, altered);
+        book.store().saveEvidence(id, SURVEY, altered.getBytes(UTF_8));
+        var view = StudioSearchHistory.report(book, saved);
+        assertTrue(view.contains("存档摘要或对照表无法核对"));
+        assertFalse(view.contains("synthetic.invalid"));
     }
 }
