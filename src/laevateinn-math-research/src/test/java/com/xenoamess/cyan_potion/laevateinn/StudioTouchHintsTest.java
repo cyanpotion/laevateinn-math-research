@@ -93,6 +93,54 @@ final class StudioTouchHintsTest {
         }
     }
 
+    @Test void aBreakRemovesOnlyItsOwnHitBoxAndStaleHintUntilTheFrameClockRestoresThem(@TempDir Path home)
+            throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            for (var spot : SPOTS.subList(0, 2)) {
+                var point = JSON.createObjectNode().put("x", spot.x).put("y", spot.y);
+                var press = JSON.createObjectNode().put("id", spot.id);
+                session.hover(spot.x, spot.y);
+                session.input("ui_click", point);
+                session.execute("press", press);
+                session.execute("ui_click", point);
+                session.input("ui_click", point);
+                String request = session.message;
+                assertTrue(request.contains("星星"));
+                assertTrue(session.state().path("controls").valueStream()
+                        .noneMatch(control -> spot.id.equals(control.path("id").textValue())));
+                canvas.paint(session, DAY);
+                assertEquals("", canvas.hit(spot.x, spot.y));
+                assertNotEquals(0xffffdd95, canvas.frame.getRGB(spot.x, spot.y));
+                for (var other : SPOTS) {
+                    if (other != spot) assertEquals(other.id, canvas.hit(other.x, other.y));
+                }
+                assertEquals("notebook", canvas.hit(952, 742));
+                var paused = caption(canvas, spot);
+                session.hover(0, 0);
+                canvas.paint(session, DAY);
+                assertArrayEquals(paused, caption(canvas, spot));
+                session.input("ui_click", point);
+                assertEquals(request, session.message);
+                assertThrows(IllegalArgumentException.class, () -> session.execute("press", press));
+                session.execute("press", JSON.createObjectNode().put("id", "greenbook"));
+                String otherLine = session.message;
+                session.settleExpression(System.nanoTime() + 9_000_000_000L);
+                assertEquals(otherLine, session.message);
+                assertTrue(session.state().path("controls").valueStream()
+                        .anyMatch(control -> spot.id.equals(control.path("id").textValue())));
+                canvas.paint(session, DAY);
+                assertEquals(spot.id, canvas.hit(spot.x, spot.y));
+                assertEquals(0xffffdd95, canvas.frame.getRGB(spot.x, spot.y));
+                session.input("ui_click", point);
+                assertEquals(StudioTouch.line(spot.id, 0, 3), session.message);
+            }
+            assertEquals(0, session.career.affection());
+            assertEquals(0, session.career.completed());
+            assertEquals(ResearchSession.Screen.ROOM, session.screen);
+        }
+    }
+
     @Test void staleHoverCannotRevealDisabledOrRestingTouchTargets(@TempDir Path home) throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();

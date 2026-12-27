@@ -201,7 +201,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 && paper != null && edition == paper.versions().size() && reviewDraft.get() != null;
     }
 
-    private final java.util.Map<String, Integer> touches = new java.util.HashMap<>();
+    final StudioTouches touches = new StudioTouches();
     final StudioRest rest = new StudioRest();
     StudioRoomOptions options = new StudioRoomOptions();
     int postPage, moment, lectureIndex;
@@ -215,6 +215,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void settleExpression(long now) {
+        if (touches.expire(now)) revision++;
         if (reaction != StudioTouch.Expression.LISTENING && now - reactionStarted >= 3_500_000_000L) {
             reaction = StudioTouch.Expression.LISTENING;
             revision++;
@@ -943,11 +944,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "tower" -> message = tour.advance(options.seasonFor(java.time.LocalDate.now()));
             case "face", "clip", "greenbook", "bookmark" -> {
                 if (options.touch() && !rest.resting()) {
-                    int count = touches.getOrDefault(id, 0);
-                    message = StudioTouch.line(id, affection, count);
-                    reaction = StudioTouch.reaction(id, affection, count);
-                    reactionStarted = System.nanoTime();
-                    touches.put(id, count + 1);
+                    long now = System.nanoTime();
+                    touches.press(id, affection, now).ifPresent(reply -> {
+                        message = reply.line();
+                        reaction = reply.expression();
+                        reactionStarted = now;
+                    });
                 }
             }
             case "clear_topic_filter" -> filterTopics("");

@@ -46,6 +46,7 @@ enum StudioTouchHints {
         var g = (Graphics2D) c.g.create();
         try {
             for (var hint : ALL) {
+                if (c.find(hint.id) == null) continue;
                 boolean hot = hint.id.equals(hover);
                 if (hot) hint.caption(c, g);
                 g.setStroke(hot ? EDGE : LINE);

@@ -200,8 +200,8 @@ final class StudioCanvas {
         area("books", 120, 699, 211, 60, false);
         area("notebook", 825, 713, 382, 47, false);
         if (s.options.touch() && !s.rest.resting()) {
-            area("face", 886, 228, 237, 184, false);
-            area("clip", 1045, 130, 97, 62, false);
+            if (s.touches.available("face")) area("face", 886, 228, 237, 184, false);
+            if (s.touches.available("clip")) area("clip", 1045, 130, 97, 62, false);
             area("greenbook", 164, 612, 182, 79, false);
             area("bookmark", 1214, 728, 73, 33, false);
             // The folded paper wraps the edge of the open notebook, above the dialogue strip.
