@@ -1,0 +1,213 @@
+package com.xenoamess.cyan_potion.laevateinn.tracking;
+
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Kind;
+import com.xenoamess.cyan_potion.laevateinn.tracking.LiteratureWatch.Query;
+import com.xenoamess.cyan_potion.laevateinn.tracking.PublicLiteratureService.Sender;
+import com.xenoamess.cyan_potion.laevateinn.tracking.PublicLiteratureService.Transport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import javax.net.ssl.SSLSession;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.SocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class PublicLiteratureServiceTest {
+    private static final RuleLoader.Snapshot RULES = new RuleLoader.Snapshot("private notes", "local", Map.of());
+    private static final Query CITATIONS = new Query(Kind.PUBLISHED, "10.1234/work", "opencitations",
+            Instant.EPOCH, 50, false, RULES);
+    private static final String SEARCH = """
+            {"status":"ok","message-type":"work-list","message":{"total-results":1,
+             "items":[{"DOI":"10.1234/work","title":["A public title"]}]}}
+            """;
+
+    private record Reply(HttpRequest request, int statusCode, byte[] body)
+            implements HttpResponse<byte[]>, HttpResponse.ResponseInfo {
+        public HttpHeaders headers() { return HttpHeaders.of(Map.of(), (k, v) -> true); }
+        public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
+        public URI uri() { return request.uri(); }
+        public Optional<SSLSession> sslSession() { return Optional.empty(); }
+        public Optional<HttpResponse<byte[]>> previousResponse() { return Optional.empty(); }
+    }
+
+    // Feed synthetic bytes through the actual bounded subscriber. No sockets or external addresses are opened.
+    private static Sender response(int status, String text) {
+        return (client, request, handler) -> {
+            var subscriber = handler.apply(new Reply(request, status, null));
+            subscriber.onSubscribe(new Flow.Subscription() {
+                public void request(long n) { }
+                public void cancel() { }
+            });
+            subscriber.onNext(List.of(ByteBuffer.wrap(text.getBytes(UTF_8))));
+            subscriber.onComplete();
+            return subscriber.getBody().toCompletableFuture().thenApply(bytes -> new Reply(request, status, bytes));
+        };
+    }
+
+    private static PublicLiteratureService service(ProxySelector proxy, Sender sender) {
+        return new PublicLiteratureService(proxy, new Transport(sender, Duration.ofSeconds(3)));
+    }
+
+    private static PublicLiteratureService service(Sender sender) {
+        return service(HttpClient.Builder.NO_PROXY, sender);
+    }
+
+    @Test void anonymousGetsUseOnlyApprovedTermsOnTheSelectedRoute() throws Exception {
+        var address = InetSocketAddress.createUnresolved("test.invalid", 8888);
+        var sent = new ArrayList<URI>();
+        var service = service(ProxySelector.of(address), (client, request, handler) -> {
+            sent.add(request.uri());
+            assertEquals(address, client.proxy().orElseThrow().select(request.uri()).getFirst().address());
+            assertEquals(HttpClient.Redirect.NEVER, client.followRedirects());
+            assertTrue(client.cookieHandler().isEmpty());
+            assertTrue(client.authenticator().isEmpty());
+            assertTrue(client.connectTimeout().isPresent());
+            assertTrue(request.timeout().isPresent());
+            assertEquals("GET", request.method());
+            assertTrue(request.bodyPublisher().isEmpty());
+            String accept = sent.size() == 1 ? "application/json" : "application/vnd.crossref-api-message+json, application/json";
+            assertEquals(Map.of("Accept", List.of(accept), "User-Agent", List.of("LaevateinnMathResearch/1.0")),
+                    request.headers().map());
+            return response(200, sent.size() == 1 ? "[]" : SEARCH).send(client, request, handler);
+        });
+        assertTrue(service.check(CITATIONS, () -> true).findings().isEmpty());
+        var active = new Query(Kind.ACTIVE, "trees & stars", "crossref", Instant.EPOCH, 3, false, RULES);
+        assertEquals("A public title", service.check(active, () -> true).findings().getFirst().title());
+        assertEquals(List.of(URI.create("https://api.opencitations.net/index/v2/citations/doi:10.1234/work"),
+                URI.create("https://api.crossref.org/v1/works?query.bibliographic=trees+%26+stars"
+                        + "&rows=3&sort=published&order=desc&select=DOI,title")), sent);
+    }
+
+    @Test void refusesUnsafeTermsUnknownSourcesAndWithdrawnPermissionBeforeDispatch() {
+        var denied = service((client, request, handler) -> fail("must not send"));
+        assertThrows(IOException.class, () -> denied.check(CITATIONS, () -> false));
+        for (var invalid : List.of(
+                new Query(Kind.ACTIVE, "file:///private", "crossref", null, 50, false, RULES),
+                new Query(Kind.ACTIVE, "a@example.invalid", "crossref", null, 50, false, RULES),
+                new Query(Kind.PUBLISHED, "10.1234/a?secret", "crossref", null, 50, false, RULES),
+                new Query(Kind.PUBLISHED, "10.1234/../b", "opencitations", null, 50, false, RULES),
+                new Query(Kind.ACTIVE, "x", "opencitations", null, 50, false, RULES),
+                new Query(Kind.ACTIVE, "x", "https://invalid.example", null, 50, false, RULES),
+                new Query(Kind.ACTIVE, "x", "crossref", null, 51, false, RULES),
+                new Query(Kind.ACTIVE, "x", "crossref", null, 1, true, RULES))) {
+            assertThrows(IOException.class, () -> denied.check(invalid, () -> true));
+        }
+        var allowed = new AtomicBoolean(true);
+        var route = new ProxySelector() {
+            public List<Proxy> select(URI uri) {
+                allowed.set(false);
+                return List.of(Proxy.NO_PROXY);
+            }
+            public void connectFailed(URI uri, SocketAddress address, IOException error) { fail(); }
+        };
+        var cancelled = service(route, (client, request, handler) -> fail("permission withdrawn while routing"));
+        assertThrows(IOException.class, () -> cancelled.check(CITATIONS, allowed::get));
+        assertFalse(allowed.get());
+    }
+
+    @Test void aBrokenRouteNeverFallsBackToDirectOrLeaksTheProxy() {
+        var blocked = new ProxySelector() {
+            public List<Proxy> select(URI uri) { throw new IllegalStateException("private proxy"); }
+            public void connectFailed(URI uri, SocketAddress address, IOException error) { fail(); }
+        };
+        var service = service(blocked, (client, request, handler) -> fail("must not bypass proxy"));
+        var error = assertThrows(IOException.class, () -> service.check(CITATIONS, () -> true));
+        assertFalse(error.getMessage().contains("private"));
+        assertNull(error.getCause());
+    }
+
+    @Test void unsupportedProxySelectionCannotBecomeADirectConnection() {
+        var socks = new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("test.invalid", 1080));
+        var unsupported = new ProxySelector() {
+            public List<Proxy> select(URI uri) { return List.of(socks, Proxy.NO_PROXY); }
+            public void connectFailed(URI uri, SocketAddress address, IOException error) { fail(); }
+        };
+        var service = service(unsupported, (client, request, handler) -> fail("must not bypass proxy"));
+        assertThrows(IOException.class, () -> service.check(CITATIONS, () -> true));
+    }
+
+    @Test void refusesRedirectsTruncationDuplicateKeysTrailingJsonAndOversizedBodies() {
+        for (var sender : List.of(response(307, "[]"), response(206, "[]"), response(200, "[]{}"),
+                response(200, "[{\"cited\":\"private\",\"cited\":\"doi:10.1234/work\",\"citing\":\"omid:br/1\"}]"),
+                response(200, "[]" + " ".repeat(1024 * 1024)), response(200, "private"))) {
+            var error = assertThrows(IOException.class, () -> service(sender).check(CITATIONS, () -> true));
+            assertFalse(error.getMessage().contains("private"));
+            assertNull(error.getCause());
+        }
+    }
+
+    @Test void timesOutAndCancelsAStalledBody() {
+        var pending = new CompletableFuture<HttpResponse<byte[]>>();
+        var service = new PublicLiteratureService(HttpClient.Builder.NO_PROXY, new Transport(
+                (client, request, handler) -> pending, Duration.ofMillis(20)));
+        assertThrows(IOException.class, () -> service.check(CITATIONS, () -> true));
+        assertTrue(pending.isCancelled());
+    }
+
+    @Test void interruptionPropagatesAndCancelsTheSingleInFlightRequest() {
+        var pending = new CompletableFuture<HttpResponse<byte[]>>();
+        var service = service((client, request, handler) -> {
+            Thread.currentThread().interrupt();
+            return pending;
+        });
+        try {
+            assertThrows(InterruptedException.class, () -> service.check(CITATIONS, () -> true));
+            assertTrue(pending.isCancelled());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test void stopsOnProviderRateLimitWithoutRetryingOrChangingSource() {
+        var sent = new AtomicInteger();
+        var service = service((client, request, handler) -> {
+            sent.incrementAndGet();
+            return response(429, "[]").send(client, request, handler);
+        });
+        assertThrows(IOException.class, () -> service.check(CITATIONS, () -> true));
+        assertThrows(IOException.class, () -> service.check(CITATIONS, () -> true));
+        assertEquals(1, sent.get());
+    }
+
+    @Test void watchKeepsTheBaselineAndRecordsAGapWhenTheNextIndexResponseIsIncomplete(@TempDir Path profile)
+            throws Exception {
+        var watch = new LiteratureWatch(profile, Path.of("."), Clock.fixed(Instant.ofEpochMilli(1000), ZoneOffset.UTC));
+        var target = WatchTarget.active("local_article", "trees");
+        watch.save(watch.settings(), new WatchSettings(WatchSettings.Scope.OFF, Set.of(), Set.of(),
+                Map.of(target.paperId(), target.term()), WatchSettings.Cadence.WEEKLY, 7, Set.of("crossref"), 1, 0, 0));
+        var active = List.of(target);
+        assertEquals(new LiteratureWatch.Round(1, 1, 0, 0), watch.run(active, true, service(response(200, SEARCH))));
+        assertEquals(new LiteratureWatch.Round(1, 0, 1, 0), watch.run(active, true, service(response(200, "{}"))));
+        var state = watch.status().getFirst();
+        assertEquals(1000, state.lastSuccess());
+        assertEquals("doi:10.1234/work", state.history().getFirst().work());
+        assertFalse(state.gap().isEmpty());
+        assertTrue(state.pending().isEmpty());
+    }
+}
