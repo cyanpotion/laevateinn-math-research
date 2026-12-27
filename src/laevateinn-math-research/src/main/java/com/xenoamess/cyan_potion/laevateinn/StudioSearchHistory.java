@@ -169,7 +169,7 @@ final class StudioSearchHistory {
         return edition;
     }
 
-    private static String opening(byte[] bytes, boolean overlap, boolean passed) throws IOException {
+    static String opening(byte[] bytes, boolean overlap, boolean passed) throws IOException {
         var lines = lines(bytes);
         require(lines.next().equals("# 检索与前作对照"));
         var out = new StringBuilder("检索日期 ").append(LocalDate.parse(value(lines, "检索日期 ")));

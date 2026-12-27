@@ -1378,6 +1378,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "prologue_pool" -> { trash = false; navigate(Screen.POOL); }
             case "prologue_skip" -> navigate(Screen.ROOM);
             case "career_refresh" -> { updateCareer(); navigate(Screen.CAREER); }
+            case "career_review", "career_review_prev", "career_review_next", "career_review_back", "career_review_done" -> {
+                if (career.review(notebook, id)) updateCareer();
+            }
             case "story" -> {
                 updateCareer();
                 story.open(affection, career.completed(), options.greetings() && !rest.resting());

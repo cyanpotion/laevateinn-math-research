@@ -24,7 +24,7 @@ import static java.nio.file.StandardOpenOption.WRITE;
 /** A separate profile ledger keeps first completions even when papers go offline. */
 final class ShelfLedger {
     private static final Object WRITER = new Object();
-    private static final JsonMapper JSON = JsonMapper.builder()
+    static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             // A partial restore must not reinterpret a newer schema, edition, skip or identifier.
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)

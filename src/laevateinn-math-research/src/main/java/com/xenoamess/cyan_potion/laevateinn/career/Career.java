@@ -29,12 +29,14 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 /** First finishes belong to a profile. Other achievements are projections of current evidence. */
 public final class Career {
     private final ShelfLedger ledger;
+    private final FailureReviews failureReviews;
     private final SubmissionLedger submissions;
     private final Path topics;
 
     /** A new profile has no awards. Reading a profile never creates example papers or events. */
     public Career(Path profile) {
         ledger = new ShelfLedger(profile);
+        failureReviews = new FailureReviews(profile);
         submissions = new SubmissionLedger(profile);
         topics = profile.toAbsolutePath().normalize().resolve("topics");
     }
@@ -136,10 +138,25 @@ public final class Career {
     }
 
     /** The studio derives its redacted display from one read of the private journal archive. */
-    public record Snapshot(Summary summary, List<Timeline> submitted) {
+    public record Snapshot(Summary summary, List<Timeline> submitted, List<FailureReviews.Pending> pendingReviews) {
+        public Snapshot(Summary summary, List<Timeline> submitted) {
+            this(summary, submitted, List.of());
+        }
+
         public Snapshot {
             submitted = List.copyOf(submitted);
+            pendingReviews = List.copyOf(pendingReviews);
         }
+    }
+
+    /** Read local review confirmations along with the current career records. */
+    public Snapshot snapshot(Notebook notebook, InstantSource journalClock) throws IOException {
+        return snapshot(notebook, Evidence.empty(), journalClock);
+    }
+
+    /** Called only after the player has seen the comparison and confirmed the joint review. */
+    public void confirmReview(Notebook notebook, FailureReviews.Pending selected) throws IOException {
+        failureReviews.confirm(notebook, selected);
     }
 
     /** Only actual submissions effective at this instant count towards awards or decision statistics. */
@@ -155,6 +172,11 @@ public final class Career {
         var unreadable = new HashSet<String>();
         var proofs = new HashSet<String>();
         var currentRechecks = new HashMap<String, Evidence.Replay>();
+        var reviews = new ArrayList<>(failureReviews.read());
+        reviews.addAll(evidence.reviews());
+        var reviewed = new HashSet<String>();
+        reviews.forEach(entry -> reviewed.add(entry.targetId()));
+        var pending = new ArrayList<FailureReviews.Pending>();
         var completed = new HashSet<String>();
         ledger.read().forEach(entry -> completed.add(entry.paperId()));
         // A collection can be shared. Only a paper linked to this player's original card earns credit.
@@ -172,9 +194,14 @@ public final class Career {
                 var proof = Evidence.provedRevision(run);
                 var recheck = evidence.rechecks().get(id);
                 boolean firstFinish = !completed.contains(id) && finished(run);
-                if (!firstFinish && proof.isEmpty() && recheck == null) continue;
+                boolean failed = run.status() == ResearchRun.Status.FAILED && !completed.contains(id);
+                if (!firstFinish && !failed && proof.isEmpty() && recheck == null) continue;
                 var origin = notebook.origin(id).orElseThrow(IOException::new);
                 if (!id.equals(links.get(origin.id()))) continue;
+                if (failed) {
+                    var candidate = FailureReviews.pending(run, origin.id());
+                    if (candidate != null && !reviewed.contains(candidate.targetId())) pending.add(candidate);
+                }
                 if (firstFinish) {
                     observed.add(new Completion(id, targetId(origin.id(), run), paper.versions().size(),
                             LocalDate.now().toString(), run.skipped()));
@@ -189,11 +216,11 @@ public final class Career {
                 unreadable.add(id);
             }
         }
-        var current = new Evidence(evidence.reviews(), currentRechecks);
+        var current = new Evidence(reviews, currentRechecks);
         var completions = ledger.merge(observed);
         var gold = firstGold(notebook.topics().batches());
         var submitted = submittedAsOf(submissions.timelines(), journalClock.instant());
-        return new Snapshot(current.summary(completions, gold, proofs, unreadable, submitted), submitted);
+        return new Snapshot(current.summary(completions, gold, proofs, unreadable, submitted), submitted, pending);
     }
 
     /** A derived goal starts a new failure-review ledger while preserving the original permanent paper ID. */
