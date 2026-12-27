@@ -253,6 +253,11 @@ class ResearchAgentTest {
             var pending = pool.submit(() -> first.executeMeteredRound(message, LIMIT, IGNORE));
             try {
                 assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+                // Another invocation's deadline must never interrupt the first one.
+                var duplicate = assertThrows(RoundFailure.class,
+                        () -> first.executeMeteredRound(message, Duration.ofNanos(1), IGNORE));
+                assertEquals(Delivery.UNKNOWN, duplicate.delivery());
+                assertTrue(first.running());
                 var answer = second.executeMeteredRound(message, LIMIT, IGNORE);
                 assertEquals(new ResearchAgent.MeteredRound("other proposal", 124, 15), answer);
                 assertNotEquals(session.directory, other.directory);
@@ -294,8 +299,10 @@ class ResearchAgentTest {
         var late = new Stub();
         late.fail = "late";
         try (var agent = bind(UUID.randomUUID(), late)) {
-            assertEquals(Delivery.ACCEPTED, assertThrows(RoundFailure.class,
+            assertEquals(Delivery.REJECTED, assertThrows(RoundFailure.class,
                     () -> agent.executeRound(message, Duration.ofNanos(1), part -> fail())).delivery());
+            assertEquals(0, late.opens);
+            assertEquals(1, late.released);
         }
         var revoked = new Stub();
         try (var agent = bind(UUID.randomUUID(), revoked)) {
@@ -625,7 +632,8 @@ class ResearchAgentTest {
         }
 
         @Override public Completion awaitCompletion(Duration timeout, Consumer<String> delta) throws IOException {
-            assertEquals(fail.equals("late") ? Duration.ofNanos(1) : LIMIT, timeout);
+            if (instructions == null) assertEquals(fail.equals("late") ? Duration.ofNanos(1) : LIMIT, timeout);
+            else assertTrue(timeout.isPositive() && timeout.compareTo(LIMIT) < 0);
             events.add("await");
             if (fail.equals("late")) {
                 long start = System.nanoTime();

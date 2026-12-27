@@ -15,6 +15,12 @@ import java.util.function.Supplier;
 
 /** A fresh server and thread for exactly one authorized proposal. No resume or retry path. */
 interface ResearchSession extends AutoCloseable {
+    /** Separating token refresh from process creation permits a deadline check between them. */
+    @FunctionalInterface
+    interface Provider {
+        Launcher authorize() throws IOException, InterruptedException;
+    }
+
     @FunctionalInterface
     interface Launcher {
         ResearchSession open(Path directory) throws IOException, InterruptedException;
@@ -30,21 +36,21 @@ interface ResearchSession extends AutoCloseable {
     void interrupt() throws IOException;
     @Override void close();
 
-    static Launcher authorized(ChatGptAuth auth, Path executable) {
-        return directory -> {
+    static Provider authorized(ChatGptAuth auth, Path executable) {
+        return () -> {
             String token = auth.accessToken();
             var grant = grant(auth::account);
-            return new Native(CodexAppServer.open(executable, directory, token), () -> {}, grant);
+            return directory -> new Native(CodexAppServer.open(executable, directory, token), () -> {}, grant);
         };
     }
 
-    static Launcher authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
-        return directory -> {
+    static Provider authorized(ChatGptAccounts accounts, UUID owner, Path executable) {
+        return () -> {
             String token = accounts.accessToken(owner);
             var grant = grant(() -> accounts.profiles().stream()
                     .filter(p -> p.id().equals(owner) && p.selected() && !p.usageLimited())
                     .findFirst().flatMap(ChatGptAccounts.Profile::identity));
-            return new Native(CodexAppServer.open(executable, directory, token),
+            return directory -> new Native(CodexAppServer.open(executable, directory, token),
                     () -> accounts.markUsageLimited(owner), grant);
         };
     }

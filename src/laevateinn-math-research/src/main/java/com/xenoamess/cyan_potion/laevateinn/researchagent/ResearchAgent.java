@@ -16,6 +16,8 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -55,8 +57,28 @@ public final class ResearchAgent implements AutoCloseable {
 
     // Per invocation, so an attempted second submission cannot overwrite an active turn's evidence.
     private static final class RoundState {
+        final long started = System.nanoTime();
+        final CountDownLatch finished = new CountDownLatch(1);
+        Thread watchdog;
+        volatile boolean interruptedByDeadline;
         Delivery delivery = Delivery.REJECTED;
         boolean usageLimited;
+
+        // Join even on cancellation. A late timer must never interrupt the caller's next job.
+        void stopWatchdog() {
+            if (watchdog == null) return;
+            finished.countDown();
+            boolean restore = false;
+            while (watchdog.isAlive()) {
+                try {
+                    watchdog.join();
+                } catch (InterruptedException stopped) {
+                    restore = true;
+                }
+            }
+            if (interruptedByDeadline) Thread.interrupted();
+            else if (restore) Thread.currentThread().interrupt();
+        }
 
         void terminal(CodexAppServer.Completion result) {
             usageLimited = result.failureKind() == CodexAppServer.FailureKind.USAGE_LIMIT;
@@ -81,7 +103,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final UUID requestId;
     private final String model;
     private final String effort;
-    private final ResearchSession.Launcher launcher;
+    private final ResearchSession.Provider provider;
     private final Consumer<ResearchAgent> release;
     private final Object controls = new Object();
     private volatile Stage stage = Stage.NEW;
@@ -89,6 +111,7 @@ public final class ResearchAgent implements AutoCloseable {
     private boolean invoked;
     // Published with RUNNING. A queued terminal frame may arrive after the local wait expires.
     private long deadline;
+    private boolean automatic;
     private boolean sendingInstruction;
     private ResearchSession session;
     private Thread worker;
@@ -110,12 +133,17 @@ public final class ResearchAgent implements AutoCloseable {
 
     ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
                   ResearchSession.Launcher launcher, Consumer<ResearchAgent> release) {
+        this(stateRoot, requestId, rules, model, effort, () -> launcher, release);
+    }
+
+    ResearchAgent(Path stateRoot, UUID requestId, RuleLoader rules, String model, String effort,
+                  ResearchSession.Provider provider, Consumer<ResearchAgent> release) {
         this.stateRoot = stateRoot.toAbsolutePath().normalize();
         this.requestId = Objects.requireNonNull(requestId);
         this.rules = Objects.requireNonNull(rules);
         this.model = Objects.requireNonNull(model);
         this.effort = Objects.requireNonNull(effort);
-        this.launcher = Objects.requireNonNull(launcher);
+        this.provider = Objects.requireNonNull(provider);
         this.release = Objects.requireNonNull(release);
     }
 
@@ -145,6 +173,7 @@ public final class ResearchAgent implements AutoCloseable {
     /**
      * Execute one already approved, role-specific message in a new read-only thread without search.
      * The caller binds its own rule revision and checks the unmodified final text. Streamed text is preview only.
+     * The time limit includes authorization, server and thread startup, dispatch and completion.
      * Use a separate agent and request ID for each independent reviewer.
      */
     public String executeRound(ResearchInstructions.Message message, Duration timeout, Consumer<String> delta)
@@ -161,15 +190,43 @@ public final class ResearchAgent implements AutoCloseable {
             throw round.failure("请核对本轮研究指令、资料、时限和回复接收器。");
         }
         try {
-            return submit(0, message.instructions(), message.input(), timeout, delta, round);
+            var result = submit(0, message.instructions(), message.input(), timeout, delta, round);
+            if (expired()) throw timeout();
+            return result;
         } catch (InterruptedException stopped) {
+            if (round.interruptedByDeadline) throw round.failure(timeout().getMessage());
             Thread.currentThread().interrupt();
             throw round.failure("本轮研究已停止。");
         } catch (IOException failure) {
             throw round.failure(failure.getMessage());
         } catch (RuntimeException failure) {
             throw round.failure("本轮研究未完成，请先核对本机记录。");
+        } finally {
+            round.stopWatchdog();
         }
+    }
+
+    private void watchDeadline(RoundState round) {
+        try {
+            long left = deadline - System.nanoTime();
+            if (left > 0 && round.finished.await(left, TimeUnit.NANOSECONDS)) return;
+            shutdown(round);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (IOException ignored) {
+            // The worker is already stopped. Its response is discarded even if cleanup failed.
+        }
+    }
+
+    private void beforeRequest() throws InterruptedException, IOException {
+        checkOpen();
+        if (automatic && expired()) throw timeout();
+    }
+
+    private void checkRequestGrant(ResearchSession target) throws InterruptedException, IOException {
+        beforeRequest();
+        requireGrant(target);
+        beforeRequest(); // Even a local grant lookup may have waited on a concurrent token refresh.
     }
 
     private static boolean validInput(String input, Duration timeout, Consumer<String> delta) {
@@ -196,7 +253,13 @@ public final class ResearchAgent implements AutoCloseable {
         CodexAppServer.Completion result;
         ResearchSession completed;
         try {
-            checkOpen();
+            automatic = instructions != null;
+            if (automatic) {
+                deadline = round.started + timeout.toNanos();
+                beforeRequest();
+                round.watchdog = Thread.ofVirtual().name("research-round-deadline").start(() -> watchDeadline(round));
+            }
+            beforeRequest();
             // Only interactive discussions need the local prompt. Automatic rounds already include their
             // own approved rules, and adding coordinator material here would contaminate a blind review.
             var discussion = instructions == null ? ResearchPrompt.prepareRound(rules, discussionStep, false) : null;
@@ -268,7 +331,9 @@ public final class ResearchAgent implements AutoCloseable {
             throws IOException, InterruptedException {
         boolean attempted = false;
         try {
-            checkOpen();
+            beforeRequest();
+            var launcher = provider.authorize();
+            beforeRequest();
             ResearchSession opened = launcher.open(directory);
             synchronized (this) {
                 if (stage == Stage.CLOSED) {
@@ -277,25 +342,26 @@ public final class ResearchAgent implements AutoCloseable {
                 }
                 session = opened;
             }
-            checkOpen();
-            requireGrant(opened);
+            checkRequestGrant(opened);
             if (instructions == null) opened.startThread(model);
             else opened.startRoundThread(model, instructions);
-            checkOpen();
-            requireGrant(opened);
+            checkRequestGrant(opened);
             attempted = true;
             round.delivery = Delivery.UNKNOWN;
             opened.startTurn(text, effort);
+            Duration remaining;
             synchronized (this) {
-                checkOpen();
-                deadline = System.nanoTime() + timeout.toNanos();
+                beforeRequest();
+                if (!automatic) deadline = System.nanoTime() + timeout.toNanos();
+                remaining = automatic ? Duration.ofNanos(deadline - System.nanoTime()) : timeout;
+                if (!remaining.isPositive()) throw timeout();
                 stage = Stage.RUNNING;
             }
-            return opened.awaitCompletion(timeout, part -> {
+            return opened.awaitCompletion(remaining, part -> {
                 if (part != null && !part.isEmpty()) round.delivery = Delivery.ACCEPTED;
                 if (running() && !Thread.currentThread().isInterrupted()) {
                     if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
-                    delta.accept(part);
+                    if (running() && !Thread.currentThread().isInterrupted()) delta.accept(part);
                 }
             });
         } catch (InterruptedException stopped) {
@@ -305,7 +371,7 @@ public final class ResearchAgent implements AutoCloseable {
                     && reply.stage() == CodexExchangeException.Stage.REPLY
                     && reply.reason() == CodexExchangeException.Reason.REJECTED;
             if (rejected) round.delivery = Delivery.REJECTED;
-            checkOpen();
+            beforeRequest();
             if (stage == Stage.RUNNING && (expired() || error instanceof CodexExchangeException failure
                     && failure.reason() == CodexExchangeException.Reason.DEADLINE)) throw timeout();
             if (rejected) {
@@ -375,7 +441,7 @@ public final class ResearchAgent implements AutoCloseable {
                 stage = Stage.CANCELLING;
             }
             try {
-                if (target != null) {
+                if (target != null && (!automatic || !expired())) {
                     target.interrupt();
                 }
             } catch (IOException | RuntimeException error) {
@@ -409,6 +475,10 @@ public final class ResearchAgent implements AutoCloseable {
     }
 
     private void shutdown() throws IOException {
+        shutdown(null);
+    }
+
+    private void shutdown(RoundState timedOut) throws IOException {
         ResearchSession target;
         synchronized (this) {
             if (stage == Stage.CLOSED) {
@@ -416,6 +486,9 @@ public final class ResearchAgent implements AutoCloseable {
             }
             stage = Stage.CLOSED;
             if (worker != null && worker != Thread.currentThread()) {
+                if (timedOut != null && !cancelRequested && !worker.isInterrupted()) {
+                    timedOut.interruptedByDeadline = true;
+                }
                 worker.interrupt();
             }
             worker = null;
