@@ -93,7 +93,9 @@ final class StudioManualRouteTest {
         assertTrue(StudioDesk.paperChannel(room.activePaperMode).contains("Codex"));
         click(id);
         assertEquals(ResearchSession.Screen.SETTINGS, room.screen);
-        assertTrue(room.message.contains("Codex") && room.message.contains("补装"));
+        assertTrue(room.message.contains("本篇固定使用 Codex"), () -> room.message);
+        assertTrue(room.message.contains("检查发行目录") && room.message.contains("检查 Codex"), () -> room.message);
+        assertEquals(CODEX, room.activePaperMode);
         assertTrue(previews.isEmpty());
     }
 

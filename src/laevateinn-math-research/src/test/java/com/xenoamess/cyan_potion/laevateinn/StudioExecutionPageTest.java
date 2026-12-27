@@ -65,6 +65,7 @@ final class StudioExecutionPageTest {
                 assertEquals(feature == Feature.DRAW ? Mode.CODEX : Mode.DIRECT, s.execution.mode(feature));
             click(s, "settings", "execution_settings", "execution_all_codex");
             assertTrue(s.message.contains("未安装 Codex"), () -> s.message);
+            assertTrue(s.message.contains("核对发行包是否完整"), () -> s.message);
             var saved = new StudioExecution(s.profile);
             for (var feature : Feature.values()) assertEquals(Mode.CODEX, saved.mode(feature));
             assertTrue(s.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE")).path("ok").asBoolean());

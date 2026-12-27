@@ -13,7 +13,7 @@ final class StudioExecutionPage {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), FOIL = new Color(0xFFDD95);
     private static final int LEFT = 78, RIGHT = 844, WIDTH = 181, HEIGHT = 46;
-    private static final String INSTALL = "未安装 Codex，请按发行包说明补装，再点「检查 Codex」。";
+    private static final String INSTALL = "未安装 Codex。请核对发行包是否完整，再点「检查 Codex」。";
     private static final String DAMAGED = "无法读取推理通道设置，已保留原文件。请检查本机档案后重新打开游戏。";
     private record Row(Feature feature, String title, String hint) { }
     private static final List<Row> ROWS = List.of(
@@ -30,7 +30,7 @@ final class StudioExecutionPage {
         c.title("推理通道", LEFT, 225, 36, INK);
         if (!damaged) c.text("默认使用 Codex  ·  金色为当前选择", LEFT + 175, 222, 17, GOLD);
         c.button("execution_back", "返回设置", RIGHT - WIDTH, 191, WIDTH, 42, false, true);
-        c.text("直连时由游戏发送请求。Codex 需单独安装。通道不可用时不会自动切换。", LEFT, 263, 18, MUTED);
+        c.text("发行包自带原版 Codex。直连由游戏发送请求。通道不可用时不会自动切换。", LEFT, 263, 18, MUTED);
         for (int i = 0; i < ROWS.size(); i++) {
             Row row = ROWS.get(i);
             int y = 296 + i * 70;
