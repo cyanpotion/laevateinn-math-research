@@ -1,0 +1,69 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
+
+import java.io.IOException;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+/** Each session owns one metered Responses call on the approved registration. */
+final class ResponsesResearchProvider implements ResearchProvider {
+    private final Advisor advisor;
+    private final UUID owner;
+
+    ResponsesResearchProvider(Advisor advisor, UUID owner) {
+        this.advisor = Objects.requireNonNull(advisor);
+        this.owner = Objects.requireNonNull(owner);
+    }
+
+    @Override public String id() { return "openai.responses"; }
+    @Override public String label() { return "Responses"; }
+    @Override public Set<Capability> capabilities() { return Set.of(Capability.WEB_SEARCH); }
+
+    @Override public Session open(Request request) {
+        return new Round(Objects.requireNonNull(request));
+    }
+
+    private final class Round implements Session {
+        private final Request request;
+        private Thread worker;
+        private boolean closed;
+
+        Round(Request request) { this.request = request; }
+
+        @Override public Result execute(Control control) throws IOException, InterruptedException {
+            synchronized (this) {
+                if (closed || worker != null) throw new Unavailable(Delivery.REJECTED);
+                worker = Thread.currentThread();
+            }
+            try {
+                var choice = new Advisor.Choice(request.model(), request.effort());
+                var remaining = control.check();
+                synchronized (this) {
+                    if (closed) throw new Unavailable(Delivery.REJECTED);
+                }
+                var round = advisor.executeMeteredRound(owner, request.message(), request.search(),
+                        ignored -> { }, choice, remaining);
+                return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
+            } catch (Advisor.RoundFailure failure) {
+                throw new Unavailable(Delivery.valueOf(failure.delivery().name()));
+            } finally {
+                synchronized (this) {
+                    worker = null;
+                    closed = true;
+                }
+            }
+        }
+
+        @Override public synchronized void close() {
+            if (closed) return;
+            closed = true;
+            // Detaching the worker and interrupting it share a lock so a late close cannot cancel its next turn.
+            if (worker != null && worker != Thread.currentThread()) worker.interrupt();
+        }
+    }
+}

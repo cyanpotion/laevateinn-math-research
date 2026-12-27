@@ -1,0 +1,144 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(20)
+class ResponsesResearchProviderTest {
+    private static final Control READY = new Control(() -> true, () -> Duration.ofSeconds(10));
+    private static final String COMPLETE = """
+            data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3000000000,"output_tokens":7},"output":[
+            {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[{"type":"url","url":"https://math.example.test/tree"}]}},
+            {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Answer"}]}]}}
+            """.replace("\n", "") + "\n\n";
+    private final AtomicInteger calls = new AtomicInteger();
+    private HttpServer server;
+    private Advisor advisor;
+    private ResponsesResearchProvider provider;
+    private volatile int status = 200;
+    private volatile String answer = COMPLETE;
+
+    @BeforeEach void start(@TempDir Path home) throws Exception {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> reply(exchange, 200, """
+                {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list","supported_reasoning_levels":["high"]}]}
+                """));
+        server.createContext("/v1/responses", exchange -> {
+            calls.incrementAndGet();
+            reply(exchange, status, answer);
+        });
+        server.start();
+        advisor = SyntheticAdvisor.open(home, home.resolve("profile"), server.getAddress().getPort());
+        var owner = advisor.addAccount("合成测试");
+        advisor.login(owner);
+        advisor.selectAccount(owner);
+        provider = new ResponsesResearchProvider(advisor, owner);
+    }
+
+    private static void reply(HttpExchange exchange, int code, String body) throws IOException {
+        try (exchange) {
+            exchange.getRequestBody().readAllBytes();
+            byte[] bytes = body.getBytes(UTF_8);
+            exchange.sendResponseHeaders(code, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        }
+    }
+
+    @AfterEach void stop() {
+        if (advisor != null) advisor.close();
+        server.stop(0);
+    }
+
+    private Session open() {
+        return provider.open(new Request(UUID.randomUUID(), new Message("Search", "Trees"), "gpt-6-astra",
+                "high", true, false));
+    }
+
+    @Test void aSingleDispatchRetainsTheSearchPagesAndUsage() throws Exception {
+        assertEquals("openai.responses", provider.id());
+        assertEquals("Responses", provider.label());
+        assertEquals(Set.of(Capability.WEB_SEARCH), provider.capabilities());
+        try (var round = open()) {
+            assertEquals(0, calls.get());
+            assertEquals(new Result("Answer", List.of("https://math.example.test/tree"), 3_000_000_000L, 7),
+                    round.execute(READY));
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> round.execute(READY)).delivery());
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test void preservesTheAdvisorsDeliveryDecisionWithoutRetrying() {
+        answer = COMPLETE.replace("web_search_call", "unverified_tool");
+        assertEquals(Delivery.ACCEPTED, assertThrows(Unavailable.class, () -> open().execute(READY)).delivery());
+        answer = "{}";
+        status = 500;
+        assertEquals(Delivery.UNKNOWN, assertThrows(Unavailable.class, () -> open().execute(READY)).delivery());
+        status = 400;
+        assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> open().execute(READY)).delivery());
+        assertEquals(3, calls.get());
+    }
+
+    @Test void closingDuringAuthorizationCancelsOnlyThatSessionEvenIfTheCheckConsumesTheInterrupt() throws Exception {
+        var reached = new CountDownLatch(1);
+        var blocked = new Control(() -> {
+            reached.countDown();
+            try {
+                new CountDownLatch(1).await(5, TimeUnit.SECONDS);
+                return fail("close did not interrupt the worker");
+            } catch (InterruptedException cancelled) {
+                return true;
+            }
+        }, READY.remaining());
+        var first = open();
+        try (var workers = Executors.newSingleThreadExecutor()) {
+            var attempt = workers.submit(() -> assertThrows(Unavailable.class, () -> first.execute(blocked)));
+            assertTrue(reached.await(5, TimeUnit.SECONDS));
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> first.execute(READY)).delivery());
+            first.close();
+            assertEquals(Delivery.REJECTED, attempt.get().delivery());
+            assertEquals(0, calls.get());
+            first.close();
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> first.execute(READY)).delivery());
+        }
+    }
+
+    @Test void aLateCloseAfterSuccessCannotInterruptTheWorkersNextRound() throws Exception {
+        var previous = open();
+        previous.execute(READY);
+        try (var next = open()) {
+            var control = new Control(() -> {
+                CompletableFuture.runAsync(previous::close).join();
+                return !Thread.currentThread().isInterrupted();
+            }, READY.remaining());
+            assertEquals("Answer", next.execute(control).text());
+        }
+        assertEquals(2, calls.get());
+    }
+}

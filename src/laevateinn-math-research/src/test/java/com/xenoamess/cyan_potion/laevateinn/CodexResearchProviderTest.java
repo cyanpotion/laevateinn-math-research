@@ -1,0 +1,174 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Capability;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Control;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Result;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(30)
+class CodexResearchProviderTest {
+    @TempDir Path home;
+    private final SyntheticCodexCheck server = new SyntheticCodexCheck();
+    private final CountDownLatch running = new CountDownLatch(1);
+    private final Control control = new Control(() -> true, () -> Duration.ofMinutes(1));
+    private CodexResearchProvider provider;
+    private ChatGptAccounts accounts;
+    private int bindings;
+
+    @BeforeEach void open() throws Exception {
+        accounts = SyntheticAccounts.open(home);
+        var owner = accounts.add("甲");
+        accounts.login(owner);
+        accounts.select(owner);
+        provider = new CodexResearchProvider(request -> {
+            bindings++;
+            var agent = server.bind(accounts, owner, home.resolve("unused"), home.resolve("state"), request.id(),
+                    new RuleLoader(home), request.model(), request.effort(), ignored -> {});
+            agent.observeWindows(windows -> running.countDown());
+            return agent;
+        }, new NetworkProxy(home));
+    }
+
+    private static Request request(boolean search, boolean independent) {
+        return new Request(UUID.randomUUID(), new Message("role", "approved"), "chosen", "high", search, independent);
+    }
+
+    @Test void noBindingOnOpenSearchOrRevokedApproval() throws Exception {
+        assertEquals("openai.codex", provider.id());
+        assertEquals("原版 Codex " + CodexAppServer.REQUIRED_VERSION, provider.label());
+        assertEquals(Set.of(Capability.LIVE_STEER), provider.capabilities());
+        assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> provider.open(request(true, false))).delivery());
+        var unused = provider.open(request(false, false));
+        unused.close();
+        assertThrows(Unavailable.class, () -> unused.execute(control));
+        try (var session = provider.open(request(false, false))) {
+            assertThrows(Unavailable.class, () -> session.execute(new Control(() -> false, () -> fail())));
+        }
+        assertEquals(0, bindings);
+    }
+
+    @Test void convertsOneCappedTurnToAMeteredResultWithoutSearchSources() throws Exception {
+        String counts = """
+                {"inputTokens":4,"outputTokens":2,"cachedInputTokens":0,"reasoningOutputTokens":1,"totalTokens":6}""";
+        server.events = """
+                {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":%s,"last":%s}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":"proposal"}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                """.formatted(counts, counts);
+        try (var session = provider.open(request(false, true))) {
+            // An uncapped allowance would overflow the agent's nanosecond clock.
+            var large = new Control(() -> true, () -> Duration.ofDays(1_000_000));
+            assertEquals(new Result("proposal", List.of(), 4, 2), session.execute(large));
+            assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(1, bindings);
+        }
+    }
+
+    @Test void losingApprovalDuringStartupPreventsTurnStart() throws Exception {
+        server.events = "";
+        var valid = new AtomicBoolean(true);
+        server.beforeTurn = () -> valid.set(false);
+        try (var session = provider.open(request(false, false))) {
+            var revoked = new Control(valid::get, control.remaining());
+            assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> session.execute(revoked)).delivery());
+            assertEquals("thread/start", server.pipe.sent(0).path("method").textValue());
+            assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(1));
+            assertFalse(server.pipe.isAlive());
+        }
+    }
+
+    @Test void closingDuringLocalSetupDiscardsALateGrantAndReleasesTheUnstartedAgent() throws Exception {
+        var checking = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        server.released = released::countDown;
+        var delayed = new Control(() -> {
+            if (bindings > 0) {
+                checking.countDown();
+                try {
+                    new CountDownLatch(1).await(10, TimeUnit.SECONDS);
+                    fail("Session close did not interrupt the pending local check");
+                } catch (InterruptedException ignored) {
+                    // Simulate a local check that consumed the interrupt and returned normally.
+                }
+            }
+            return true;
+        }, control.remaining());
+        var session = provider.open(request(false, false));
+        var pending = new FutureTask<>(() -> session.execute(delayed));
+        try (session) {
+            Thread.startVirtualThread(pending);
+            assertTrue(checking.await(10, TimeUnit.SECONDS));
+        }
+        var stopped = assertThrows(ExecutionException.class, () -> pending.get(10, TimeUnit.SECONDS));
+        assertEquals(Delivery.REJECTED, assertInstanceOf(Unavailable.class, stopped.getCause()).delivery());
+        assertEquals(0, released.getCount());
+        assertNull(server.pipe);
+    }
+
+    @ParameterizedTest @CsvSource({"rateLimitExceeded,REJECTED,false", "usageLimitExceeded,REJECTED,true",
+            "internalServerError,UNKNOWN,false"})
+    void mapsDeliveryWithoutTreatingThrottlingAsQuotaExhaustion(String reason, Delivery delivery, boolean paused)
+            throws Exception {
+        server.events = """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","items":[],"error":{"message":"private","codexErrorInfo":"%s"}}}}
+                """.formatted(reason);
+        try (var session = provider.open(request(false, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(delivery, failure.delivery());
+            assertEquals(paused, accounts.profiles().getFirst().usageLimited());
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("private"));
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void onlyTheCoordinatorCanBeSteeredAndClosingEitherRetainsAcceptance(boolean independent) throws Exception {
+        server.events = """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"preview"}}
+                {"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":20,"windowDurationMins":300}}}}
+                """;
+        var session = provider.open(request(false, independent));
+        var pending = new FutureTask<>(() -> session.execute(control));
+        try (session) {
+            Thread.startVirtualThread(pending);
+            assertTrue(running.await(10, TimeUnit.SECONDS));
+            server.pipe.send("{\"id\":3,\"result\":{\"turnId\":\"A\"}}\n");
+            session.steer("extra");
+            if (independent) assertThrows(IndexOutOfBoundsException.class, () -> server.pipe.sent(2));
+            else assertEquals("extra", server.pipe.sent(2).at("/params/input/0/text").textValue());
+        }
+        session.close();
+        var stopped = assertThrows(ExecutionException.class, () -> pending.get(10, TimeUnit.SECONDS));
+        assertEquals(Delivery.ACCEPTED, assertInstanceOf(Unavailable.class, stopped.getCause()).delivery());
+        assertFalse(server.pipe.isAlive());
+    }
+}
