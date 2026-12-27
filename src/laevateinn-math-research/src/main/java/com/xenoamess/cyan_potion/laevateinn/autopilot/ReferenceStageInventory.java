@@ -35,13 +35,23 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** The editor uses one numbered reference per line and one bracketed marker per occurrence. */
 record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> works, List<String> origins,
                                List<Occurrence> uses, Map<String, Site> sites) {
-    private static final Pattern ENTRY = Pattern.compile("^\\[([1-9][0-9]{0,3})]\\h+(.+)\\h+(https://\\S+)$");
-    private static final Pattern MARKER = Pattern.compile("\\[([1-9][0-9]{0,3})]");
-    private static final Pattern UNKNOWN = Pattern.compile("\\[\\h*[0-9?]|\\\\(?:cite|bibitem)|\\?\\?");
+    private static final String NUMBER = "[1-9][0-9]{0,3}";
+    private static final Pattern MARKER = Pattern.compile("\\[(" + NUMBER + ")]");
+    private static final Pattern ENTRY = Pattern.compile("^" + MARKER + "\\h++(.+)\\h(https://\\S+)$");
+    private static final Pattern LINK = Pattern.compile("(?i)https?://");
+    private static final Pattern UNKNOWN = Pattern.compile("(?U)(?!" + MARKER + ")[\\[［]\\s*+[-+−]?\\s*+[\\p{Nd}?？]"
+            + "|\\[\\h*+" + MARKER + "\\h*+]|\\\\(?i:[a-z]*cite|bibitem)|\\?\\?");
+    private static final Pattern RANGE = Pattern.compile("(?U)" + MARKER + "\\s*+(?:[\\p{Pd}−]++|\\.{2,3}|…)\\s*+" + MARKER);
+    private static final Pattern SENTENCE_END = Pattern.compile("(?<!\\b\\p{L})[.!?]\\h++(?=[A-Z·\\[])|;\\h++");
     private static final Pattern DOI = Pattern.compile("(?i)\\b10\\.[0-9]{4,9}/[^\\s]+");
     private static final Pattern YEAR = Pattern.compile("\\b[12][0-9]{3}\\b");
 
-    record Occurrence(String id, int number, int line, int column, String text) {}
+    record Occurrence(String id, int number, int line, int column, String text) {
+        boolean supportsClaim(String anchor) {
+            return anchor.length() >= 5 && text.contains(anchor)
+                    && MARKER.matcher(anchor).replaceAll("").codePoints().anyMatch(Character::isLetterOrDigit);
+        }
+    }
 
     /** One-based manuscript coordinates. PDF pages refer to the paper, never an outside source. */
     record Site(int line, int column, int page) {
@@ -52,21 +62,28 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     // bibliography entries and prose citations subsequently receive audit IDs.
     private static final class Pages {
         private static final String MISMATCH = "正文与 PDF 的引用数量或编号顺序不一致，须重建并复核。";
+        // The optional degree of \sqrt[3]{x} is printed as a superscript, without brackets.
+        private static final Pattern SOURCE = Pattern.compile("\\\\sqrt\\s*+\\[" + NUMBER + "]|" + MARKER);
         private final Matcher raw;
         private final Map<Integer, Integer> byOffset = new HashMap<>();
 
-        Pages(String body) { raw = MARKER.matcher(body); }
+        Pages(String body) { raw = SOURCE.matcher(body); }
+
+        private boolean nextPrinted() {
+            while (raw.find()) if (raw.group(1) != null) return true;
+            return false;
+        }
 
         void collect(CharSequence page, int number) throws IOException {
             var printed = MARKER.matcher(page);
             while (printed.find()) {
-                require(raw.find() && raw.group().equals(printed.group()), MISMATCH);
+                require(nextPrinted() && raw.group().equals(printed.group()), MISMATCH);
                 byOffset.put(raw.start(), number);
             }
         }
 
         Map<Integer, Integer> finish() throws IOException {
-            require(!raw.find(), MISMATCH);
+            require(!nextPrinted(), MISMATCH);
             return byOffset;
         }
     }
@@ -136,8 +153,9 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             int close = body.indexOf(end, i + end.length());
             require(close >= 0, "公式未闭合，无法区分数学下标与引文。");
             int stop = close + end.length();
+            // Keep each formula distinct from whitespace, including between citation ranges.
             for (; i < stop; i++) {
-                if (body.charAt(i) != '\r' && body.charAt(i) != '\n') result.setCharAt(i, ' ');
+                if ("\r\n\u000b\f\u0085\u2028\u2029".indexOf(body.charAt(i)) < 0) result.setCharAt(i, '·');
             }
             i--;
         }
@@ -147,7 +165,10 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     private static ReferenceStageInventory parse(String manifest, String pdfHash, String body,
                                                  Map<Integer, Integer> pages) throws IOException {
         String[] lines = body.split("\\R");
-        String[] masked = prose(body).split("\\R", -1);
+        String visible = prose(body);
+        require(!UNKNOWN.matcher(visible).find(), "含无法清点的引用，请逐条用 [1][2] 标示，将数学区间和下标放入公式。");
+        require(!RANGE.matcher(visible).find(), "请将引文编号范围逐条展开，如 [1][2][3]。");
+        String[] masked = visible.split("\\R", -1);
         boolean bibliography = false;
         var works = new ArrayList<Reference>();
         var origins = new ArrayList<String>();
@@ -168,24 +189,39 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 var row = ENTRY.matcher(line);
                 require(row.matches() && Integer.parseInt(row.group(1)) == works.size() + 1
                         && YEAR.matcher(row.group(2)).find(), "书目须连续编号，每行一条，含作者、题名、年份及末尾的 HTTPS 来源。");
+                int start = lines[index].indexOf('[');
+                String description = masked[index].substring(start + row.start(2), start + row.end(2));
+                require(!MARKER.matcher(description).find() && !LINK.matcher(description).find(),
+                        "同一书目行含额外编号或链接，请每行只列一条书目和一个末尾来源。");
                 String origin = row.group(3);
                 require(seen.add(origin) && https(origin), "书目来源重复或含私人标识，请逐条核对。");
                 var dois = DOI.matcher(line).results().map(m -> m.group().replaceFirst("[.,;]+$", "")).toList();
                 require(dois.size() <= 1, "同一条目提供多个 DOI，请逐个核验并整理后复查。");
                 String id = "R" + row.group(1);
-                int start = lines[index].indexOf('[');
                 sites.put(id, new Site(index + 1, start + 1, pages.getOrDefault(offset + start, 0)));
                 works.add(new Reference(id, true, dois, ""));
                 origins.add(origin);
             } else {
+                // A paragraph can cite different results, even from the same source. Do not let a
+                // quotation from an earlier sentence stand in for every occurrence on the line.
                 var marker = MARKER.matcher(masked[index]);
+                var breaks = SENTENCE_END.matcher(masked[index]);
+                int from = 0;
+                int end = breaks.find() ? breaks.end() : lines[index].length();
+                String sentence = null;
                 while (marker.find()) {
+                    require(uses.size() < 1000, "单次核验清单过长，请人工复核。");
+                    while (marker.start() >= end) {
+                        from = end;
+                        end = breaks.find() ? breaks.end() : lines[index].length();
+                        sentence = null;
+                    }
+                    if (sentence == null) sentence = lines[index].substring(from, end).strip();
                     String id = "C" + (uses.size() + 1);
                     var site = new Site(index + 1, marker.start() + 1, pages.getOrDefault(offset + marker.start(), 0));
                     sites.put(id, site);
-                    uses.add(new Occurrence(id, Integer.parseInt(marker.group(1)), site.line(), site.column(), line));
+                    uses.add(new Occurrence(id, Integer.parseInt(marker.group(1)), site.line(), site.column(), sentence));
                 }
-                require(!UNKNOWN.matcher(marker.replaceAll("")).find(), "正文含无法清点的引用，请逐条用 [1][2] 形式标示。");
             }
             require(works.size() + uses.size() <= 1000, "单次核验清单过长，请人工复核。");
         }

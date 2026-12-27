@@ -91,7 +91,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             var row = rows.get(site.id());
             require(row != null && field(row, "ref").equals("R" + site.number()), site.id() + " 引用来源不符。");
             String anchor = field(row, "claim");
-            require(anchor.length() >= 5 && site.text().contains(anchor), site.id() + " 缺少本行主张的原文定位。");
+            require(site.supportsClaim(anchor), site.id() + " 请摘录该次引文所在句的原文主张，不能只填编号。");
             Use use = member(Use.class, field(row, "use"));
             uses.put(site.id(), use);
             String location = source(c, index.origins().get(site.number() - 1), row, site.id());

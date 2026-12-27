@@ -17,7 +17,6 @@ import java.text.Normalizer;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -27,7 +26,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step 1. Archive the prior-work comparison before building an editable English article. */
 public final class OpeningStage implements Stage {
-    private static final Pattern CITATION = Pattern.compile("\\[([0-9]+)]");
     private static final Pattern PROOF = Pattern.compile("(?im)^(?:#{1,3}\\h+)?(?:\\*\\*)?proof\\b");
     private static final Pattern RESULT = Pattern.compile(
             "(?i)\\b(?:theorem|proposition|lemma|corollary|counterexample|main result)\\b");
@@ -42,13 +40,14 @@ public final class OpeningStage implements Stage {
                 先实际联网检索论文、预印本、同义问题、引用链和近期进展，再对照最强前作。勿以同名或摘要相似认定撞题。
                 data 提供 channels（已查渠道）、terms（检索词及别名）、limits（未查渠道、检索局限和疑问）。
                 prior 是按书目顺序排列的数组，列出最强前作和其余引用。每项提供以下单行字符串
-                reference（书目原文，含作者、题名及四位年份）、url（该文具体 HTTPS 永久链接，不带查询参数）、
+                reference（书目原文，含作者、题名及四位年份，不带编号或链接）、url（该文具体 HTTPS 永久链接，不带查询参数）、
                 locator（原文定理号或页码）、assumptions（假设）、result（原结论）、comparison（与本题的条件、结论及剩余差异）、
                 relation（covered 已解决核心问题，partial 部分重合，different 不同）。说明和对照用中文，不得伪造文献。
                 发现核心已被覆盖时，报告 COLLISION 并指出文献位置和覆盖证据，立即停止写稿，等玩家选择 A 或 C。
                 否则完整写出 title（英文题名）和 body（英文正文）。body 从单行 # Abstract 开始，另起段落写摘要，
                 再以 # Introduction 开始引言，后文给出定义、完整定理与论证。Proof 单独起行。每条引用单列 [1] 或 [1][2]，
-                从 1 开始按 prior 索引，每条都要引用。不要再附书目，本机会追加 # References。正文为普通段落，
+                从 1 开始按 prior 索引，每条都要引用，编号范围须展开。不要再附书目，本机会追加 # References。
+                正文为普通段落，区间、下标等数学记号须放在公式内。
                 节标题用 # 至 ###，公式只用 $...$ 或 $$...$$，不用文档命令、宏、程序或署名。核心缺口如实报告。
                 """;
     }
@@ -197,18 +196,9 @@ public final class OpeningStage implements Stage {
                 || !english(body.substring(proof.end()))) {
             throw new IOException("请在引言之后给出明确的数学结果及完整证明，Proof 单独起行。");
         }
-        var citations = CITATION.matcher(body);
-        var used = new HashSet<Integer>();
-        while (citations.find()) {
-            String key = citations.group(1);
-            if (key.length() > 3 || key.startsWith("0") || Integer.parseInt(key) > search.count()) {
-                throw new IOException("正文中的引用编号与前作书目不符。");
-            }
-            used.add(Integer.parseInt(key));
-        }
-        if (used.size() != search.count()) throw new IOException("请逐条核对书目与文内引用，补齐缺失的引用位置。");
-        // Use the same restricted renderer as the real build, without executing anything in the model's reply.
+        // Check the exact assembled draft before saving anything, using the same grammar as step 6.
         ArticleSource.write(draft.title(), draft.body());
+        ReferenceStageInventory.checkStructure(draft.body());
         return draft;
     }
 

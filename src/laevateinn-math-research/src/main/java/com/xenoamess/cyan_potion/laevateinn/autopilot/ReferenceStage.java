@@ -36,7 +36,8 @@ public final class ReferenceStage implements Stage {
             # References 下每行 [1] 作者、题名、年、末尾 HTTPS 来源，依次为 R1、R2。R 行另含 origin 原样来源链接、
             corrections 实查勘误渠道 HTTPS 地址。指标 AUTHENTICITY、METADATA、CORRESPONDENCE、CORRECTIONS，
             书目有 DOI 时另加 DOI。依据写清查阅版本与日期、核实范围，勘误渠道与影响，缺原文不得报通过。
-            正文每次出现的 [1] 等按出现顺序独立编号 C1、C2。C 行另含 ref（如 R1）、claim（本行原文主张）、
+            正文引用范围须逐条展开为 [1][2][3]，数学区间和下标放入公式。每次引用按出现顺序独立编号 C1、C2。
+            C 行另含 ref（如 R1）、claim（该标记所在行、同一句内的连续原文主张，至少 5 字符，不可只填编号）、
             use（NAVIGATION 导读、SUBSTANTIVE 实质、MATHEMATICAL 数学）。均核对 CORRESPONDENCE，
             实质和数学另核对 ORIGINAL_TEXT，数学还须核对 MATHEMATICS，逐项交代前提、边界、结论与本稿推导。
             faults 对象须分别列出 UNDISCLOSED_SECONDARY、FABRICATION_OR_ATTRIBUTION、SUBSTANTIVE_ERROR

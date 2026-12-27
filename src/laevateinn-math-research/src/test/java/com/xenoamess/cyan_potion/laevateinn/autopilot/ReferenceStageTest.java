@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Evidence;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -151,6 +152,59 @@ class ReferenceStageTest {
                 BODY.replace("[1].", "[1,2]."), BODY + "\n[2] A. Year 2023. " + ORIGIN)) {
             assertThrows(IOException.class, () -> ReferenceStageInventory.scan("test", "test", bad, bad));
         }
+    }
+
+    @Test void rangesAndUnparsedNumbersCannotHideBehindOtherValidUses() throws IOException {
+        String refs = BODY.substring(BODY.indexOf("\n# References"))
+                + "\n[2] B. Example. Graphs. 2023. https://example.org/graphs"
+                + "\n[3] C. Example. Paths. 2024. https://example.org/paths";
+        for (String range : List.of("[1]-[3]", "[1] -- [3]", "[1]–[3]", "[1]\n— [3]", "[1]…[3]",
+                "[1]\u00a0–\u00a0[3]", "[-2]", "[+3]",
+                "[1,2]", "[1-3]", "[01]", "[２]", "［2］", "[\n2]", "[[1]]", "\\parencite{key}")) {
+            String body = "See also [1][2][3]. Related results " + range + "." + refs;
+            assertThrows(IOException.class, () -> ReferenceStageInventory.checkStructure(body), range);
+            assertThrows(IOException.class, () -> ReferenceStageInventory.scan("", "", body, body), range);
+        }
+    }
+
+    @Test void multipleWorksCannotBeSmuggledIntoOneBibliographyRow() throws IOException {
+        for (String addition : List.of(" [2] B. Example. Paths. 2024. https://example.org/paths",
+                " https://example.org/paths")) {
+            String body = BODY + addition;
+            assertThrows(IOException.class, () -> ReferenceStageInventory.checkStructure(body));
+        }
+        String second = BODY.replace("Tree properties.", "Tree properties. [2] Paths.");
+        assertThrows(IOException.class, () -> ReferenceStageInventory.scan("", "", second, second));
+    }
+
+    @Test void optionalRootDegreeDoesNotConsumeAPrintedMarkerOrHideAnIndex() throws IOException {
+        String body = BODY.replace("Every tree", "For $\\sqrt[3]{x}$, $\\sqrt [4]{a[2]}$ and $a[1]-[3]$. Every tree")
+                .replace("Tree properties.", "Trees on $[0,1]$ and $a[3]$.");
+        var index = ReferenceStageInventory.scan("", "", body, "[2][1][3]\f[1]\f[1][3]");
+        assertEquals(1, index.uses().size());
+        assertEquals(2, index.sites().get("C1").page());
+        assertEquals(3, index.sites().get("R1").page());
+        assertThrows(IOException.class, () -> ReferenceStageInventory.scan("", "", body, "[1][3]\f[1]\f[1][3]"));
+    }
+
+    @Test void auditClaimsMustQuoteTheStatementAtThatOccurrence() throws Exception {
+        String body = BODY.replace("[1].", "[1][1]. Each path is finite [1].");
+        var c = ready(false, body);
+        register(c);
+        var index = ReferenceStageInventory.scan("manifest", "pdf", body, body);
+        var freeze = new Freeze(c.id(), c.revision(), "round", index.manifest());
+        var data = table();
+        var rows = data.withArray("rows");
+        rows.add(((ObjectNode) rows.get(1)).deepCopy().put("id", "C2"));
+        var last = ((ObjectNode) rows.get(1)).deepCopy().put("id", "C3");
+        rows.add(last);
+        var answer = answer(data, "test", 1, false);
+        assertThrows(IOException.class, () -> ReferenceStageTable.read(c, index, freeze, answer, "test"));
+        last.put("claim", "Each path is finite");
+        var audit = ReferenceStageTable.read(c, index, freeze, answer, "test");
+        assertEquals(3, audit.uses().size());
+        ((ObjectNode) rows.get(1)).put("claim", "[1][1]");
+        assertThrows(IOException.class, () -> ReferenceStageTable.read(c, index, freeze, answer, "test"));
     }
 
     @Test void locationsRespectPageBreaksFormulaeCrLfAndRepeatedMarkers() throws Exception {

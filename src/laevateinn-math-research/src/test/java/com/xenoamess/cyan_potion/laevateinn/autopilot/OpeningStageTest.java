@@ -209,6 +209,9 @@ final class OpeningStageTest {
         ((ObjectNode) signed.at("/prior/0")).put("url", "https://example.org/a#signature=private");
         for (var data : List.of(incomplete, covered, credential, signed, proposal().put("derivative", "Other question"),
                 proposal().put("body", BODY.replace("[1]", "[2]")), proposal().put("body", BODY.replace("[1]", "")),
+                proposal().put("body", BODY.replace("[1]", "$a[1]$")),
+                proposal().put("body", BODY.replace("[1]", "[1]-[1]")),
+                proposal().put("body", BODY.replace("[1]", "[1] and [1,2]")),
                 proposal().put("title", "只有中文"), proposal().put("body", BODY.replace("Proof.", "Proof omitted.")),
                 proposal().put("body", BODY + "\n\\input{not-allowed}"), proposal().put("body", "# Abstract\nTBD"))) {
             var result = stage.apply(context, answer(data, Meaning.COMPLETE), null);
@@ -267,6 +270,21 @@ final class OpeningStageTest {
         assertThrows(IOException.class, () -> stage.question(later, QUESTION));
         assertFalse(shelf.localExclusions().contains(target));
         assertFalse(shelf.localExclusions().contains("Edited target"));
+    }
+
+    @Test void openingAndAuditAgreeOnPrintedIndicesIntervalsAndUnprintedRootDegrees() throws Exception {
+        assumeTrue(TexCompiler.available(), "A supported local TeX installation is required.");
+        var context = pending(false);
+        String math = "We use $a[2]$, the interval $[0,1]$ and the root $\\sqrt[3]{8}$. ";
+        var data = proposal().put("body", BODY.replace("The edge count", math + "The edge count"));
+        var evidence = stage.apply(context, answer(data, Meaning.COMPLETE), null);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals(2, settled(context, evidence, Meaning.COMPLETE).step());
+        var index = ReferenceStageInventory.read(context.notebook(), context.id(), 1, evidence.revision());
+        assertEquals(1, index.works().size());
+        assertEquals(1, index.uses().size());
+        assertEquals(1, index.uses().getFirst().number());
+        assertEquals(1, index.sites().get("C1").page());
     }
 
     @Test void firstEditionBuildsFromAParsedAnswerAndKeepsAllNumberedReferences() throws Exception {
