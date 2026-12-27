@@ -47,7 +47,7 @@ final class StudioMenuTest {
             for (int x = 0; x < canvas.frame.getWidth(); x++) {
                 if (canvas.frame.getRGB(x, y) >>> 24 == 0) continue;
                 assertTrue(PANEL.contains(x, y), "Guide exceeds the paper panel");
-                if ((y >= 207 && y <= 307 || y >= 347 && y <= 521) && x >= 284 && x < 293) {
+                if ((y >= 206 && y < 300 || y >= 334 && y < 498) && x >= 284 && x < 293) {
                     fail("Shortcut labels must stay clear of their descriptions");
                 }
                 ink = true;
@@ -55,8 +55,21 @@ final class StudioMenuTest {
             if (ink && !previous) bands++;
             previous = ink;
         }
-        // Title, four headings, four routes, seven shortcuts, two archive and two account lines.
-        assertTrue(bands >= 1 + 4 + 4 + 7 + 2 + 2, "Guide lines must remain separate");
+        // Title, four headings, four routes, seven shortcuts, three storage/exit and three account lines.
+        assertTrue(bands >= 1 + 4 + 4 + 7 + 3 + 3, "Guide lines must remain separate");
+    }
+
+    @Test void guideLeadsToAccountSetupBeforeAnyPlanCheck(@TempDir Path home) throws IOException {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            press(session, "more", "MORE");
+            press(session, "guide", "GUIDE");
+            press(session, "settings", "SETTINGS");
+            assertFalse(session.state().path("controls").valueStream()
+                    .anyMatch(c -> "account_test".equals(c.path("id").asText())));
+            press(session, "accounts", "ACCOUNTS");
+            assertTrue(session.state().path("controls").valueStream()
+                    .anyMatch(c -> "account_add".equals(c.path("id").asText()) && c.path("nativeOnly").asBoolean()));
+        }
     }
 
     @Test void guideRoutesAndEscapeMatchDailyActivityDestinations(@TempDir Path home) throws IOException {
