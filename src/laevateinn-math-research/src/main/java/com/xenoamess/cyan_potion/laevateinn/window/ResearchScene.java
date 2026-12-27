@@ -102,10 +102,10 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
 
     static String shortcut(int key, int mods) {
         int chord = mods & (GLFW_MOD_CONTROL | GLFW_MOD_ALT | GLFW_MOD_SHIFT | GLFW_MOD_SUPER);
-        if (chord == GLFW_MOD_ALT && key >= GLFW_KEY_1 && key <= GLFW_KEY_4) return "ALT+" + (key - GLFW_KEY_0);
+        if (chord == GLFW_MOD_ALT && key >= GLFW_KEY_1 && key <= GLFW_KEY_9) return "ALT+" + (key - GLFW_KEY_0);
         if (chord == GLFW_MOD_CONTROL && key == GLFW_KEY_V) return "CTRL+V";
         if (chord != 0) return null;
-        if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F4) return "ALT+" + (key - GLFW_KEY_F1 + 1);
+        if (key >= GLFW_KEY_F1 && key <= GLFW_KEY_F12) return "F" + (key - GLFW_KEY_F1 + 1);
         return switch (key) {
             case GLFW_KEY_TAB -> "TAB";
             case GLFW_KEY_ESCAPE -> "ESCAPE";

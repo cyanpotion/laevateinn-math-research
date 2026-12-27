@@ -96,6 +96,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioAccountActions accounts = new StudioAccountActions();
     final StudioPrologue prologue = new StudioPrologue();
     StudioReveal reveal;
+    private StudioKeymap keymap = StudioKeymap.defaults();
     StudioDiff diff;
     int detailPage, reportPage;
     int helperPage;
@@ -255,6 +256,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         refresh();
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile) : supplied;
         boolean settingsOk = true;
+        try {
+            keymap = StudioKeymap.load(this.profile);
+        } catch (IOException invalid) {
+            settingsOk = false;
+        }
         try {
             schedule = StudioSchedule.load(this.profile);
         } catch (IOException invalid) {
@@ -528,6 +534,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
         if (!cards.isEmpty()) result.put("badge", cards.get(selected).badge());
         if (paper != null) result.put("kind", kind.name()).put("versions", paper.versions().size());
+        var shortcuts = result.putObject("shortcuts");
+        if (acceptsNavigation()) {
+            for (String key : StudioKeymap.choices()) {
+                String action = keymap.action(key);
+                if (!action.isEmpty()) shortcuts.put(key, action);
+            }
+        }
         var controls = result.putArray("controls");
         canvas.controls.forEach(c -> controls.addObject().put("id", c.id())
                 .put("x", c.x() + c.w() / 2).put("y", c.y() + c.h() / 2).put("nativeOnly", c.nativeOnly()));
@@ -623,11 +636,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (canvas.find("prologue_next") != null) press("prologue_next", local);
             return;
         }
+        if (acceptsNavigation() && navigation(keymap.action(key))) return;
         String id = switch (key) {
-            case "ALT+1" -> "room";
-            case "ALT+2" -> "pool";
-            case "ALT+3" -> "library";
-            case "ALT+4" -> "settings";
             case "ESCAPE" -> screen == Screen.READER ? "reader_close" : screen == Screen.REPLY ? "back" : screen == Screen.DESK ? "library" : "room";
             case "LEFT" -> "previous";
             case "RIGHT" -> "next";
@@ -652,6 +662,27 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (canvas.find(id) != null) press(id, local);
     }
 
+    private boolean acceptsNavigation() {
+        return reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY;
+    }
+
+    /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
+    private boolean navigation(String id) throws IOException {
+        switch (id) {
+            case "room" -> navigate(Screen.ROOM);
+            case "pool" -> navigate(Screen.POOL);
+            case "library" -> navigate(Screen.LIBRARY);
+            case "settings" -> navigate(Screen.SETTINGS);
+            case "more" -> navigate(Screen.MORE);
+            case "guide" -> navigate(Screen.GUIDE);
+            case "resources" -> navigate(Screen.RESOURCES);
+            case "career" -> { updateCareer(); navigate(Screen.CAREER); }
+            case "daily" -> navigate(Screen.DAILY);
+            default -> { return false; }
+        }
+        return true;
+    }
+
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
@@ -664,17 +695,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             external(id);
             return;
         }
+        if (navigation(id)) return;
         switch (id) {
-            case "more" -> navigate(Screen.MORE);
-            case "guide" -> navigate(Screen.GUIDE);
-            case "resources", "resource_refresh" -> navigate(Screen.RESOURCES);
+            case "resource_refresh" -> navigate(Screen.RESOURCES);
             case "accounts" -> navigate(Screen.ACCOUNTS);
             case "prologue" -> { prologue.restart(); navigate(Screen.PROLOGUE); }
             case "prologue_next" -> prologue.next();
             case "prologue_explain" -> prologue.explain();
             case "prologue_pool" -> { trash = false; navigate(Screen.POOL); }
             case "prologue_skip" -> navigate(Screen.ROOM);
-            case "career", "career_refresh" -> { updateCareer(); navigate(Screen.CAREER); }
+            case "career_refresh" -> { updateCareer(); navigate(Screen.CAREER); }
             case "story" -> {
                 updateCareer();
                 story.open(affection, career.completed(), options.greetings() && !rest.resting());
@@ -686,7 +716,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 selected = 0;
                 navigate(Screen.POOL);
             }
-            case "daily" -> navigate(Screen.DAILY);
             case "post" -> {
                 letters = StudioPost.letters(profile, java.time.LocalDate.now(), affection);
                 postPage = 0;
@@ -734,10 +763,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "report_next" -> reportPage++;
             case "report_prev" -> reportPage--;
             case "preflight", "citations", "check_library", "excerpt_index", "timeline", "step_rules", "proof_status", "submissions" -> inspect(id);
-            case "room" -> navigate(Screen.ROOM);
-            case "pool", "notebook" -> navigate(Screen.POOL);
-            case "library", "books" -> navigate(Screen.LIBRARY);
-            case "settings" -> navigate(Screen.SETTINGS);
+            case "notebook" -> navigate(Screen.POOL);
+            case "books" -> navigate(Screen.LIBRARY);
             case "desk", "reader_close" -> navigate(Screen.DESK);
             case "reader_page", "reader" -> navigate(Screen.READER);
             case "scroll_down" -> readOffset = Math.min(StudioReader.maxOffset(pdf), readOffset + StudioReader.STRIDE);
@@ -945,6 +972,17 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         switch (id) {
+            case "keymap" -> {
+                var original = StudioKeymap.load(profile);
+                edit("快捷键  ·  F1 至 F12 或 Alt+1 至 9  ·  整框填「恢复默认」可重置", original.template(), form -> {
+                    try {
+                        keymap = original.save(profile, form);
+                        message = "快捷键已保存。当前思维池按键为「" + keymap.keys("pool") + "」。";
+                    } catch (IOException invalid) {
+                        message = invalid.getMessage();
+                    }
+                });
+            }
             case "cancel" -> {
                 ResearchAgent agent = running;
                 if (agent == null) worker.interrupt();

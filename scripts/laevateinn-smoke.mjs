@@ -197,6 +197,11 @@ async function exercise(client, state, tag) {
   await capture('01a-more');
   await click('guide', { screen: 'GUIDE' });
   await capture('01b-guide');
+  await rejectDesktopActions('keymap');
+  assert.equal(state.shortcuts.F2, 'pool');
+  assert.equal(state.shortcuts['ALT+2'], 'pool');
+  await key('F2', { screen: 'POOL' });
+  await key('F1', { screen: 'ROOM' });
   await click('more', { screen: 'MORE' });
   await click('resources', { screen: 'RESOURCES' });
   await click('resource_refresh', { screen: 'RESOURCES' });

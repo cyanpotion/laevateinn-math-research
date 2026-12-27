@@ -5,14 +5,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.*;
 
 final class ResearchSceneTest {
-    @Test void functionKeysAliasTheExistingRoomShortcutsWithoutStealingAltF4() {
-        for (int i = 0; i < 4; i++) {
+    @Test void functionKeysAreIndependentFromTheDigitsWithoutStealingAltF4() {
+        for (int i = 0; i < 9; i++) {
             String command = ResearchScene.shortcut(GLFW_KEY_1 + i, GLFW_MOD_ALT);
             assertEquals("ALT+" + (i + 1), command);
+        }
+        for (int i = 0; i < 12; i++) {
+            String command = "F" + (i + 1);
             assertEquals(command, ResearchScene.shortcut(GLFW_KEY_F1 + i, 0));
             assertEquals(command, ResearchScene.shortcut(GLFW_KEY_F1 + i, GLFW_MOD_CAPS_LOCK));
         }
-        assertNull(ResearchScene.shortcut(GLFW_KEY_F5, 0));
+        assertNull(ResearchScene.shortcut(GLFW_KEY_F13, 0));
+        assertNull(ResearchScene.shortcut(GLFW_KEY_0, GLFW_MOD_ALT));
         assertNull(ResearchScene.shortcut(GLFW_KEY_F4, GLFW_MOD_ALT));
         assertNull(ResearchScene.shortcut(GLFW_KEY_F1, GLFW_MOD_CONTROL));
         assertNull(ResearchScene.shortcut(GLFW_KEY_F2, GLFW_MOD_SHIFT));

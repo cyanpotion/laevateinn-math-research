@@ -20,8 +20,9 @@ final class StudioCommands {
             + "(?![\\s\\S]*[\\ud800-\\udbff](?![\\udc00-\\udfff]))"
             + "(?!(?:[\\s\\S]*[^\\ud800-\\udbff])?[\\udc00-\\udfff])"
             + "[^\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f-\\u009f]+" + END);
-    private static final List<String> KEYS = List.of("TAB", "ESCAPE", "SPACE", "ENTER", "UP", "DOWN", "LEFT",
-            "RIGHT", "ALT+1", "ALT+2", "ALT+3", "ALT+4", "CTRL+V");
+    private static final List<String> KEYS = java.util.stream.Stream.concat(
+            java.util.stream.Stream.of("TAB", "ESCAPE", "SPACE", "ENTER", "UP", "DOWN", "LEFT", "RIGHT", "CTRL+V"),
+            StudioKeymap.choices().stream()).toList();
     private static final String EDITABLE = " Requires state.screen=DESK, state.kind=NOTES and "
             + "state.edition=state.versions (both zero before the first save) and state.autoResearch=false.";
     private static final String TEST_DATA = " Use synthetic text. Successful automation events retain arguments.";
@@ -29,7 +30,7 @@ final class StudioCommands {
             new Spec("ui_click", "Click a logical position in the 1440×900 room. Use x and y from "
                     + "state.controls with nativeOnly=false. A click outside a control can have no effect.",
                     coordinate("x", 1439), coordinate("y", 899)),
-            new Spec("ui_key", "Press a shortcut on the current screen. Check state.screen afterwards. "
+            new Spec("ui_key", "Press a shortcut on the current screen. See state.shortcuts for assigned navigation keys. Check state.screen afterwards. "
                     + "CTRL+V cannot open desktop editors remotely. Use add_topic or save_draft to supply text.",
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),

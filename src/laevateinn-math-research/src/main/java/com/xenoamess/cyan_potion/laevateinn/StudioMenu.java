@@ -30,6 +30,7 @@ final class StudioMenu {
 
     static void guide(StudioCanvas c) {
         c.title("操作手册", 78, 159, 36, INK);
+        c.button("keymap", "修改快捷键", 352, 122, 151, 45, true, true);
         c.button("daily", "窗边日常", 516, 122, 151, 45, false, false);
         c.button("more", "Esc 返回菜单", 680, 122, 160, 45, false, false);
 
@@ -40,7 +41,7 @@ final class StudioMenu {
         row(c, "选刊与审稿", "保存后从「研究记录」进「研究助手」，左右翻页找工具。", 300);
 
         section(c, "02", "常用快捷键", 336);
-        row(c, "F1–F4 或 Alt + 1–4", "依次打开研究室、思维池、论文书架和研究设置。", 364);
+        row(c, "默认 F1–F4 / Alt+1–4", "依次打开研究室、思维池、书架和研究设置。可改绑。", 364);
         row(c, "Tab", "研究室按 Tab 进思维池，池内再按可切换垃圾桶。", 389);
         row(c, "Ctrl + V", "在思维池手录题卡，在研究桌编辑最新草稿。再按可粘贴。", 414);
         row(c, "回车或空格", "思维池选卡后可开题。揭牌时按空格或 Esc 跳过。", 439);

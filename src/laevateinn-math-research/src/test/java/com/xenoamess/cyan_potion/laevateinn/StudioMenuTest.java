@@ -38,7 +38,7 @@ final class StudioMenuTest {
         } finally {
             canvas.g.dispose();
         }
-        assertControls(canvas, "daily", "more");
+        assertControls(canvas, "keymap", "daily", "more");
         // Draw on a transparent frame so a misplaced row or a lost line gap is visible.
         int bands = 0;
         boolean previous = false;
@@ -99,7 +99,7 @@ final class StudioMenuTest {
         assertEquals(List.of(expected), canvas.controls.stream().map(StudioCanvas.Control::id).toList());
         var drawn = new ArrayList<Rectangle>();
         for (var control : canvas.controls) {
-            assertFalse(control.nativeOnly());
+            assertEquals(control.id().equals("keymap"), control.nativeOnly());
             var rect = new Rectangle(control.x(), control.y(), control.w(), control.h());
             assertTrue(PANEL.contains(rect));
             assertFalse(drawn.stream().anyMatch(rect::intersects));
