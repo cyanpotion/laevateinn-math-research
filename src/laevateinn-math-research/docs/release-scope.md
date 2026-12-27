@@ -163,6 +163,13 @@ Codex 这批只有一份审核记录。`topic-review.md` 记录 10 题的评级�
 
 Windows x64 发行包 `0fec6bbff` 在无窗口模式下通过 MCP 打开[旧版十连](#十连实收与直连中断)的隔离副本。原批入池 2 张，未入池 8 题。捞回 1 张后重启，池内有 3 张，废牌列表余 7 张，捞回的卡仍为 F。重播原批次时，截图核对到 2 张 B 和 8 张 F，共 10 张。原档和审核记录未改动。
 
+## 2026 年 12 月 28 日期刊表与通道验收
+
+- **整表发送。** `c8be7de05` 的[期刊与证据](../math_research_public/docs/research/JOURNAL_POOL.md)有 136 个刊号和 136 行同序依据。用[单抽](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioJournalDrawPayloadTest.java)、[原版 Codex 回环](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)、[直连回环](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClientTest.java)及两组规范测试核对，73 项通过。请求中包含整张公共表和网页搜索工具。该测试只能验证发出的内容，不能证明模型逐行阅读或打开了每个链接。
+- **打包。** 对照 `9f78e4cc8`，两包均仅更新 `JOURNAL_POOL.md` 和相应文件清单。Windows x64 的 614 项及 Linux x64 的 488 项 SHA-256 逐一通过。Windows 用独立档案在无窗口和真实窗口下分别运行，均核对原版 Codex 0.180.0，首次 35 个 MCP 事件，重启 6 个。Linux 未运行验收。
+- **研究与证明。** 上一份 `cc220b2cf` 135 刊版在 Windows 无窗口下从单抽运行至上架，原版 Codex 协议替身耗时 124.9 秒，Responses 本机回环耗时 116.4 秒。两次都用合成稿走完 0 至 7 步，重开仍为第 2 版。本机实际执行 MiKTeX、Lean 4.37.1 与 Comparator，各核对两个目标。真实订阅结果另见[同题开题和选刊续组](harness-comparison.md)。
+- **断流。** 用原版程序接本机回环，分别检查[研究断流](../src/test/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchStreamFailureProbeTest.java)和[插话后断流](../src/test/java/com/xenoamess/cyan_potion/laevateinn/SinglePaperSteeringJourneyTest.java)。同一轮内五次重连均会清空旧预览，缺少终帧时不生成通过凭据。重开未重发。一次本机授权不能用来推定[远端计费次数](access-inventory.md)。
+
 ## Windows 验收清单
 
 首版游戏的规则测试、脚本测试、真实引擎窗口测试与人工验收都在 Windows 开展。按运行方式分别留证。打包阶段可以检查发行文件清单，不能据此填写 Linux 运行结果。下列清单包含上表尚未覆盖的人工验收场景。
