@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Entry
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Issue;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Link;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 
 import java.io.IOException;
 import java.util.List;
@@ -30,6 +31,10 @@ final class SourceScanner {
             "catcode", "csname", "includeonly", "import", "subimport", "scantokens", "directlua");
     private static final Pattern KEY = Pattern.compile("[\\p{L}\\p{M}\\p{N}_:.+/@!?-]+");
     private static final Pattern LITERAL_VALUE = Pattern.compile("\\{([^{}\\\\]*)}|\"([^\"{}\\\\]*)\"");
+    private static final Pattern REFERENCES = Pattern.compile("(?im)^\\h*# References\\h*$");
+    private static final Pattern NUMBER = Pattern.compile("\\[([1-9][0-9]{0,3})]");
+    private static final Pattern NUMBERED_ROW = Pattern.compile(NUMBER.pattern() + "\\h+\\S");
+    private static final Pattern UNCLEAR = Pattern.compile("\\[\\h*[0-9?]|\\?\\?");
     private final String file;
     private final String text;
     private final Set<String> files;
@@ -53,7 +58,7 @@ final class SourceScanner {
     void scan(int maximum) throws IOException {
         this.maximum = maximum;
         if (file.toLowerCase(Locale.ROOT).endsWith(".bib")) bib();
-        else tex();
+        else if (!numberedArticle()) tex();
     }
 
     private Location here() {
@@ -100,6 +105,90 @@ final class SourceScanner {
     private void issue(Location at, String reason) throws IOException {
         reserve();
         issues.add(new Issue(at, reason));
+    }
+
+    // ReferenceDesk supplies the original English body. StudioChecks supplies the compiled edition's
+    // main.tex. Count the same markers, but retain positions in the actual text each caller displays.
+    private boolean numberedArticle() throws IOException {
+        var article = ArticleSource.read(text);
+        String body = article.isPresent() ? article.get().body().replace("\r\n", "\n").replace('\r', '\n') : text;
+        var heading = REFERENCES.matcher(body);
+        if (!heading.find()) return false;
+        int end = text.length();
+        if (article.isPresent()) {
+            // Rendering keeps physical body lines, but escaping and formula notation can shift columns.
+            String title = "\\maketitle\n";
+            int start = text.indexOf(title);
+            end = text.lastIndexOf("\n\\end{document}");
+            if (start < 0 || end <= start) return false;
+            while (pos < start + title.length()) advance();
+        } else {
+            // An example inside an arbitrary TeX document must never switch off the TeX scanner.
+            try {
+                ArticleSource.write("Index", text);
+            } catch (IOException unsupported) {
+                return false;
+            }
+        }
+        int headingLine = line + (int) body.substring(0, heading.start()).lines().count();
+        numberedCitations(headingLine, end);
+        numberedEntries(headingLine, end);
+        return true;
+    }
+
+    private void numberedCitations(int headingLine, int end) throws IOException {
+        var number = NUMBER.matcher(text);
+        var unclear = UNCLEAR.matcher(text);
+        while (line < headingLine && pos < end) {
+            if (text.startsWith("\\$", pos)) {
+                advance();
+                advance();
+                continue;
+            }
+            // ArticleSource accepts exactly these four delimiters. Numeric indices are not citations.
+            String close = text.startsWith("$$", pos) ? "$$" : current() == '$' ? "$"
+                    : text.startsWith("\\(", pos) ? "\\)" : text.startsWith("\\[", pos) ? "\\]" : null;
+            if (close != null) {
+                int stop = text.indexOf(close, pos + close.length());
+                if (stop < 0 || stop >= end) {
+                    issue(here(), "无法区分公式下标与引文");
+                    return;
+                }
+                while (pos < stop + close.length()) advance();
+            } else if (current() == '[' && number.region(pos, end).lookingAt()) {
+                reserve();
+                citations.add(new Citation(number.group(1), "numbered", here(), here()));
+                while (pos < number.end()) advance();
+            } else {
+                if ((current() == '[' || current() == '?') && unclear.region(pos, end).lookingAt()) {
+                    issue(here(), "无法识别引文编号，请逐条使用 [1][2] 形式");
+                }
+                advance();
+            }
+        }
+    }
+
+    private void numberedEntries(int headingLine, int end) throws IOException {
+        var row = NUMBERED_ROW.matcher(text);
+        int rows = 0;
+        while (pos < end) {
+            if (line > headingLine && Character.isWhitespace(current())) {
+                advance();
+                continue;
+            }
+            if (line > headingLine) {
+                if (row.region(pos, end).lookingAt()) {
+                    reserve();
+                    entries.add(new Entry(row.group(1), "numbered", here()));
+                    if (Integer.parseInt(row.group(1)) != ++rows) issue(here(), "书目编号不连续或重复");
+                } else {
+                    issue(here(), "书目应每行一条，以 [1] 等编号开头");
+                }
+            }
+            while (pos < end && current() != '\n') advance();
+            take('\n');
+        }
+        if (rows == 0) issue(here(), "未见编号书目条目");
     }
 
     private void tex() throws IOException {

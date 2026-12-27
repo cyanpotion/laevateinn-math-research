@@ -40,10 +40,10 @@ public final class BibliographyIndex {
     public record Location(String file, int line, int column) {}
 
     /**
-     * An entry in a BibTeX database or an inline bibitem, at its literal key.
+     * An entry in a BibTeX database, an inline bibitem or a numbered article bibliography.
      *
      * @param key exact literal identifier
-     * @param type lowercase entry type or bibitem
+     * @param type lowercase entry type, bibitem or numbered
      * @param location first character of the key
      */
     public record Entry(String key, String type, Location location) {}
@@ -52,9 +52,9 @@ public final class BibliographyIndex {
      * One key occurrence, preserving repeats and both the command and key location.
      *
      * @param key literal identifier or a nocite wildcard
-     * @param command control word without the backslash or star
+     * @param command control word without the backslash or star, or numbered for article markers
      * @param commandAt start of the control sequence
-     * @param keyAt first character of this particular key
+     * @param keyAt first character of this particular key, or the opening bracket of a numbered marker
      */
     public record Citation(String key, String command, Location commandAt, Location keyAt) {
         /** {@return whether this only asks for inclusion in the bibliography} */

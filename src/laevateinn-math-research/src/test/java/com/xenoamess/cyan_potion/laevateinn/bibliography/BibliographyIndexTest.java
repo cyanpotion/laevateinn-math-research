@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Citat
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Entry;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Location;
 import com.xenoamess.cyan_potion.laevateinn.bibliography.BibliographyIndex.Report;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -21,6 +22,69 @@ class BibliographyIndexTest {
         Files.writeString(root.resolve("main.tex"), tex);
         Files.writeString(root.resolve("refs.bib"), bib);
         return BibliographyIndex.scan(root, List.of("main.tex", "refs.bib"));
+    }
+
+    @Test void numberedDraftAndCompiledSourceRetainEveryProseMarkerAtTheirOwnCoordinates() throws IOException {
+        String body = """
+                # Bounds
+                At 50% we use [1][2]. The price is \\$7 and $a[2]$ is an index.
+                $$[1] = [2]$$
+                \\(v[1]\\) by [1]. See also \\[ [2] \\] and [2].
+                # References
+                [1] Author. Book. 2024. https://example.invalid/a
+                [2] Author. Notes [1]. 2025. https://example.invalid/b
+                """;
+        String archive = ArticleSource.write("An example [9]", body);
+        for (String source : List.of(body, archive)) {
+            var index = BibliographyIndex.scanText(source.replace("\n", "\r\n"));
+            assertFalse(index.incomplete(), index.issues().toString());
+            assertEquals(List.of("1", "2", "1", "2"), index.citations().stream().map(Citation::key).toList());
+            assertEquals(List.of("1", "2"), index.entries().stream().map(Entry::key).toList());
+            assertTrue(index.unresolved().isEmpty());
+            assertTrue(index.unused().isEmpty());
+            List<String> lines = source.lines().toList();
+            int start = lines.indexOf(source.equals(body) ? "# Bounds" : "\\section*{Bounds}");
+            assertEquals(new Location("main.tex", start + 2, lines.get(start + 1).indexOf("[1]") + 1),
+                    index.citations().getFirst().keyAt());
+            assertEquals(new Location("main.tex", start + 4, lines.get(start + 3).lastIndexOf("[2]") + 1),
+                    index.citations().getLast().keyAt());
+            assertEquals(new Location("main.tex", start + 6, 1), index.entries().getFirst().location());
+        }
+    }
+
+    @Test void numberedManuscriptWarnsOfUnparsedRowsAndKeepsMissingAndDuplicateKeys() throws IOException {
+        var index = BibliographyIndex.scanText("""
+                See [1, 2], [4], [1] and [?].
+                # REFERENCES
+                [1] First. 2023. https://example.invalid/a
+                A broken row
+                [1] Repeated. 2024. https://example.invalid/b
+                [3] Unused. 2025. https://example.invalid/c
+                """);
+        assertTrue(index.incomplete());
+        assertEquals(List.of("4"), index.unresolved().stream().map(Citation::key).toList());
+        assertEquals(List.of("1", "1"), index.duplicates().stream().map(Entry::key).toList());
+        assertEquals(List.of("3"), index.uncited().stream().map(Entry::key).toList());
+        assertTrue(index.issues().stream().anyMatch(issue -> issue.location().line() == 1));
+        assertTrue(index.issues().stream().anyMatch(issue -> issue.location().line() == 4));
+        assertTrue(index.issues().stream().anyMatch(issue -> issue.location().line() == 5));
+    }
+
+    @Test void plainBracketsAndVerbatimExamplesDoNotSwitchOffRegularTexScanning() throws IOException {
+        assertTrue(BibliographyIndex.scanText("For example [3].").citations().isEmpty());
+        assertTrue(BibliographyIndex.scanText("See [1].\n# References\n[1]  \n").incomplete());
+        var index = BibliographyIndex.scanText("""
+                \\begin{verbatim}
+                Example [1].
+                # References
+                [1] Example. 2025. https://example.invalid
+                \\end{verbatim}
+                \\cite{active}
+                \\bibitem{active} Genuine item.
+                """);
+        assertFalse(index.incomplete());
+        assertEquals(List.of("active"), index.citations().stream().map(Citation::key).toList());
+        assertEquals(List.of("active"), index.entries().stream().map(Entry::key).toList());
     }
 
     @Test void retainsEachKeyAndPhysicalLocationAcrossLinesAndComments() throws IOException {
