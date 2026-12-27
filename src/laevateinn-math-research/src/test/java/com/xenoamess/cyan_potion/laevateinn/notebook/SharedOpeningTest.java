@@ -14,6 +14,41 @@ import static org.junit.jupiter.api.Assertions.*;
 class SharedOpeningTest {
     @TempDir Path root;
 
+    @Test void openingChecksEveryVerifiedTitleIncludingRenamesAfterTheCardWasAdded() throws Exception {
+        var writer = new Notebook(root, root.resolve("writer"));
+        var guest = new Notebook(root, root.resolve("guest"));
+        var origin = writer.topics().add("Initial question", "Count the paths.");
+        var first = writer.start(origin.id(), "stable");
+        var earlier = guest.topics().add("Unique proposal", "A FIRST manuscript title？");
+        writer.saveDraft(first.id(), "A first manuscript title", "Unpublished text.");
+        writer.saveDraft(first.id(), "A second manuscript title", "Updated text.");
+        var current = writer.topics().add("Ａ second-manuscript title", "Is the bound sharp?");
+        assertThrows(IOException.class, () -> guest.start(earlier.id(), "stable"));
+        assertThrows(IOException.class, () -> writer.start(current.id(), "stable"));
+        assertEquals(first.id(), writer.start(origin.id(), "stable").id());
+        assertEquals(1, writer.store().list().size());
+        assertFalse(guest.topics().cards().getFirst().started());
+        assertFalse(writer.topicShelf().localExclusions().contains("Unpublished text."));
+        assertEquals(java.util.List.of(origin.title()), writer.topicShelf().titles());
+        var archived = writer.store().topicArchives().getFirst();
+        assertThrows(IOException.class, () -> archived.goal("research/workflow/state.json"));
+        assertThrows(IOException.class, () -> archived.source(0));
+    }
+
+    @Test void aChangedArchiveCannotAddAnUnverifiedTitleOrHideOtherEditions() throws Exception {
+        var book = new Notebook(root, root.resolve("player"));
+        var first = book.start(book.topics().add("Card title", "A question").id(), "stable");
+        book.saveDraft(first.id(), "Original title", "One.");
+        var second = book.saveDraft(first.id(), "Updated title", "Two.");
+        Files.writeString(second.versions().getFirst().source(),
+                DraftSource.write(new Notebook.Draft("External edit", "Modified source.")));
+        var reopened = new Notebook(root, root.resolve("player"));
+        var excluded = reopened.topicShelf().localExclusions();
+        assertFalse(excluded.contains("External edit"));
+        assertTrue(excluded.contains("A question"));
+        assertTrue(excluded.contains("Updated title"));
+    }
+
     @Test void rechecksTheChosenCollectionBeforeCreatingARepository() throws IOException {
         var owner = new Notebook(root, root.resolve("owner"));
         Path guest = root.resolve("guest");

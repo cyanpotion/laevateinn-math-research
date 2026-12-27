@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.topics;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -57,6 +58,40 @@ class TopicDrawTest {
         var reply = JSON.createObjectNode().put("cutoff", "2025-01-01");
         reply.putArray("candidates").addAll(candidates);
         return reply.toString();
+    }
+
+    @Test void privateArchiveHistoryIsRecheckedAtAdmissionWithoutChangingAnyApprovedRequest() throws Exception {
+        var shelf = profile.resolve("shelf");
+        var writer = new Notebook(Path.of("."), profile.resolve("other"), shelf);
+        var book = new Notebook(Path.of("."), profile, shelf);
+        var origin = writer.topics().add("Visible tree project", "Private root problem");
+        var id = writer.start(origin.id(), "stable").id();
+        writer.saveDraft(id, "Private initial title", "Private body.");
+        writer.saveDraft(id, "Private revised title", "Private body, second draft.");
+        var requests = new ArrayList<String>();
+        var draw = new TopicDraw(book.topics(), owner, shelf, 10, "graphs", Map.of(),
+                book.topicShelf(), () -> true, request -> {
+            requests.add(request);
+            if (requests.size() > 1) return response(rows(9, "Paths"));
+            writer.saveDraft(id, "Private new title", "Another version saved during the search.");
+            return response(List.of(row("ＰＲＩＶＡＴＥ-initial title", "Trees"),
+                    row("Other", "Trees").put("question", "Private revised title"),
+                    row("Private new title", "Trees"), row("Private root problem", "Trees"),
+                    row("Fresh topic", "Trees")));
+        }, 2);
+        var result = draw.run(draw.preview(), _ -> {});
+        assertEquals(2, requests.size(), result.message());
+        assertEquals(draw.preview(), requests.getFirst());
+        for (String request : requests) {
+            assertTrue(request.contains("Visible tree project"));
+            assertFalse(request.contains("Private"));
+            assertFalse(request.contains("Another version"));
+        }
+        assertEquals(10, result.batch().cards().size());
+        assertEquals(4, result.batch().issues().size());
+        assertEquals("Fresh topic", result.batch().cards().getFirst().title());
+        assertTrue(book.topics().cards().stream().noneMatch(c -> c.title().contains("Private")));
+        assertEquals(1, book.store().list().size());
     }
 
     @Test void weightedFollowupsUseOnlyRemainingPlacesAndApprovedInputs() throws Exception {

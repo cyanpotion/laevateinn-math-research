@@ -247,6 +247,43 @@ public final class PaperStore {
         return scan(null, Integer.MAX_VALUE, PaperStore::describe);
     }
 
+    /** One local topic comparison pass. Enumerating the entries does not touch manuscripts, PDFs or Git. */
+    public List<TopicArchive> topicArchives() throws IOException {
+        return scan(null, Integer.MAX_VALUE, TopicArchive::new);
+    }
+
+    /** Fixed, bounded inputs from one registered archive. Callers cannot supply their own root or file names. */
+    public static final class TopicArchive {
+        private final Path root;
+        private final Manifest manifest;
+
+        private TopicArchive(Path root, Manifest manifest) {
+            this.root = root;
+            this.manifest = manifest;
+        }
+
+        public String id() { return manifest.id; }
+        public String title() { return manifest.title; }
+        public int versions() { return manifest.versions.size(); }
+        public String sourceDigest(int edition) throws IOException {
+            return registered(manifest, edition).sourceSha256;
+        }
+
+        public String source(int edition) throws IOException {
+            var current = registered(manifest, edition);
+            return decode(verified(readBounded(current.source(root), MAX_TOPIC_INPUT), current.sourceSha256));
+        }
+
+        public Optional<byte[]> workflow() throws IOException {
+            return readEvidence(root, WORKFLOW, MAX_TOPIC_INPUT);
+        }
+
+        public Optional<byte[]> goal(String location) throws IOException {
+            if (!location.matches("research/opening/goal-[a-f0-9]{64}\\.txt")) throw new IOException("衍生目标路径无效");
+            return readEvidence(root, location, 8192);
+        }
+    }
+
     @FunctionalInterface
     private interface ShelfReader<T> {
         T read(Path root, Manifest manifest) throws IOException;
@@ -636,7 +673,10 @@ public final class PaperStore {
     /** Read an optional research file, checking its size before allocating the result. */
     public Optional<byte[]> readEvidence(String id, String relativePath, int maxBytes) throws IOException {
         if (maxBytes < 0) throw new IOException("证据读取上限不能为负数");
-        Path root = open(id).directory;
+        return readEvidence(open(id).directory, relativePath, maxBytes);
+    }
+
+    private static Optional<byte[]> readEvidence(Path root, String relativePath, int maxBytes) throws IOException {
         Path file = evidence(root, relativePath);
         Path marker = inside(root, PENDING_EVIDENCE);
         for (int attempt = 0; attempt < 2; attempt++) {

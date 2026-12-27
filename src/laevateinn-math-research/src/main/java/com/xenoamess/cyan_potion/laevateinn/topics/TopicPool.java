@@ -367,7 +367,7 @@ public final class TopicPool {
 
     Batch acceptPart(int count, String focus, Collection<String> paperTitles, Map<String, Integer> weightSnapshot,
                      Map<String, Integer> targets, String json, TopicDraw.Reservation reservation) throws IOException {
-        var paperSnapshot = List.copyOf(paperTitles);
+        var paperSnapshot = new ArrayList<>(paperTitles);
         var remaining = new LinkedHashMap<>(targets);
         JsonNode result = JSON.readTree(json);
         String cutoff = TopicReview.text(result, "cutoff");
@@ -412,7 +412,8 @@ public final class TopicPool {
             throw new IOException("本轮规范已更新，请重新预览选题。");
         }
 
-        // A paper may have started while the search or the local review was running.
+        // Refresh after scoring, outside the pool lock. These private matches never enter a draw request.
+        if (reservation != null) paperSnapshot.addAll(reservation.shelf().localExclusions());
         return change(state -> {
             List<Card> accepted = new ArrayList<>();
             if (reservation != null) reservation.requireCurrent(state.draws);

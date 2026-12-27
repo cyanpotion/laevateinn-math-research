@@ -11,7 +11,9 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.TopicArchive;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -25,9 +27,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.text.Normalizer;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -51,6 +56,7 @@ public final class Notebook {
     private final Path collection;
     private final PaperStore store;
     private final TopicPool topics;
+    private final LinkedHashMap<String, String> verifiedTitles = new LinkedHashMap<>();
 
     /** Notes remain on the desk until the actual workflow shelves the paper. */
     public enum Kind { NOTES, IMPORTED, COMPLETED }
@@ -139,6 +145,19 @@ public final class Notebook {
     /** Profile-local cards and draw batches. */
     public TopicPool topics() {
         return topics;
+    }
+
+    /** Keep the player's original disclosure scope. Archived titles and derived questions never enter a request. */
+    public TopicDraw.Shelf topicShelf() {
+        return new TopicDraw.Shelf() {
+            @Override public List<String> titles() throws IOException {
+                return store.list().stream().map(Paper::title).toList();
+            }
+
+            @Override public Set<String> localExclusions() throws IOException {
+                return localTopicsForDeduplication(store.topicArchives());
+            }
+        };
     }
 
     /** Scan up to 1,000 papers in directory order, using only the latest verified archive of each paper. */
@@ -234,27 +253,69 @@ public final class Notebook {
     }
 
     private void checkDuplicate(String id, Card card) throws IOException {
-        var papers = store.list();
+        var papers = store.topicArchives();
         // The original profile link may have failed after the workspace was initialized.
         if (papers.stream().anyMatch(paper -> paper.id().equals(id))) return;
         var keys = List.of(topicKey(card.title()), topicKey(card.question()));
-        for (Paper paper : papers) {
-            // Read only the opening record from this one scan. Never load another player's draft or PDF.
+        if (localTopicsForDeduplication(papers).stream().map(Notebook::topicKey).anyMatch(keys::contains))
+            throw new IOException("当前论文集合中已有重复题名或问题，请先在书架核对原稿。");
+    }
+
+    /** One pass over the current collection for both draw admission and the final opening lock. */
+    private Set<String> localTopicsForDeduplication(List<TopicArchive> papers) throws IOException {
+        var exclusions = new HashSet<String>();
+        for (var paper : papers) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("已取消本机选题核对。");
+            exclusions.add(paper.title());
             State existing;
             try {
-                byte[] bytes = RecoveryFiles.read(paper.directory().resolve(STATE), 4 * 1024 * 1024);
-                existing = decode(paper.id(), Optional.of(bytes)).orElseThrow();
+                existing = decode(paper.id(), paper.workflow()).orElse(null);
             } catch (IOException unreadable) {
-                // A missing or damaged workflow does not establish a matching research question.
-                continue;
+                existing = null;
             }
-            if (existing.imported()) continue;
-            Card origin = existing.origin();
-            if (keys.contains(topicKey(paper.title())) || keys.contains(topicKey(origin.title()))
-                    || keys.contains(topicKey(origin.question()))) {
-                throw new IOException("当前论文集合中已有重复题名或问题，请先在书架核对原稿。");
+            if (existing != null) {
+                if (existing.imported()) continue;
+                exclusions.add(existing.origin().title());
+                exclusions.add(existing.origin().question());
+                boolean derived = false;
+                for (var event : existing.run().history()) {
+                    if (event.action() == ResearchRun.Action.DERIVE) derived = true;
+                    if (!derived || event.step() != 1 || event.action() != ResearchRun.Action.PASS) continue;
+                    try {
+                        OpeningGoal.read(paper, event).ifPresent(exclusions::add);
+                    } catch (IOException unavailable) {
+                        // Never treat a stray, replaced or missing goal as an accepted question.
+                    }
+                }
+            }
+            for (int version = 1; version <= paper.versions(); version++) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("已取消本机选题核对。");
+                try {
+                    var title = archivedTitle(paper, version);
+                    if (!title.isBlank()) exclusions.add(title);
+                } catch (IOException unreadable) {
+                    // A damaged edition must not hide other registered titles or the original card.
+                }
             }
         }
+        return exclusions;
+    }
+
+    // Only verified archival bytes can populate this per-collection cache. Never retain bodies or read PDFs.
+    private String archivedTitle(TopicArchive paper, int version) throws IOException {
+        String digest = paper.sourceDigest(version);
+        synchronized (verifiedTitles) {
+            String cached = verifiedTitles.get(digest);
+            if (cached != null) return cached;
+        }
+        String title = DraftSource.read(paper.source(version)).map(Draft::title).orElse("");
+        if (title.length() <= 8192) {
+            synchronized (verifiedTitles) {
+                verifiedTitles.put(digest, title);
+                if (verifiedTitles.size() > 4096) verifiedTitles.pollFirstEntry();
+            }
+        }
+        return title;
     }
 
     // Same NFKC, case, punctuation and spacing rules as the thought pool's exact match.

@@ -4,7 +4,6 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences;
-import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 
 import java.io.IOException;
@@ -34,7 +33,7 @@ final class StudioDraw {
         var owner = selected.id();
         var weights = new TopicPreferences(profile).weights();
         return new StudioDraw(new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
-                () -> notebook.store().list().stream().map(Paper::title).toList(),
+                notebook.topicShelf(),
                 () -> models.valid(room) && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                         && owner.equals(account.id()) && account.identity().orElse(null) == identity),
                 request -> advisor.draw(owner, request, ignored -> { }, choice), attempts), choice);

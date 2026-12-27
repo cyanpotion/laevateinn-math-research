@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.OpeningGoal;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -26,7 +27,6 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step 1. Archive the prior-work comparison before building an editable English article. */
 public final class OpeningStage implements Stage {
-    private static final String GOAL_HEADER = "经玩家选择 A 的衍生目标\n";
     private static final Pattern CITATION = Pattern.compile("\\[([0-9]+)]");
     private static final Pattern PROOF = Pattern.compile("(?im)^(?:#{1,3}\\h+)?(?:\\*\\*)?proof\\b");
     private static final Pattern RESULT = Pattern.compile(
@@ -70,31 +70,13 @@ public final class OpeningStage implements Stage {
         for (var event : context.run().history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
             if (event.step() != 1 || event.action() != ResearchRun.Action.PASS || event.report() == null) continue;
-            var report = event.report();
-            var goals = report.receipts().stream().filter(r -> r.check() == Check.DERIVATIVE).toList();
-            if (goals.size() != 1) break;
-            var goal = goals.getFirst();
-            if (!goal.revision().equals(report.revision())
-                    || !goal.location().matches("research/opening/goal-[a-f0-9]{64}\\.txt")) break;
-            byte[] stored = context.notebook().store().readEvidence(context.id(), goal.location(), 8192)
-                    .orElseThrow(() -> new IOException("未找到本篇已通过的衍生目标。"));
-            String text = new String(stored, UTF_8);
-            if (text.length() <= GOAL_HEADER.length() + 1
-                    || !goal.location().equals(goalPath(context.id(), goal.source(), text))
-                    || !text.startsWith(GOAL_HEADER) || !text.endsWith("\n")) break;
-            String value = text.substring(GOAL_HEADER.length(), text.length() - 1);
-            if (value.isBlank() || value.contains("\n")) break;
-            OutboundMaterial.check(value, true);
-            return value;
+            var goal = OpeningGoal.read(context.notebook().store(), context.id(), event);
+            if (goal.isPresent()) return goal.get();
+            break;
         }
         if (context.run().step() == 1) return original;
         if (context.run().skipped().contains(1)) return "原题已被覆盖，开题已跳过。请核对当前稿件中的新问题。";
         throw new IOException("本篇衍生问题与存档不符，请先核对第 1 步的目标记录。");
-    }
-
-    private static String goalPath(String paper, String request, String text) {
-        byte[] binding = (paper + "\0" + request + "\0" + text).getBytes(UTF_8);
-        return "research/opening/goal-" + ReferenceStageInventory.sha(binding) + ".txt";
     }
 
     @Override public boolean needsIndependent(Context context) { return false; }
@@ -148,8 +130,8 @@ public final class OpeningStage implements Stage {
         }
         String base = "research/opening/attempt-" + run.history().size();
         String prior = base + "-prior.txt";
-        String target = GOAL_HEADER + derivative + "\n";
-        String goal = goalPath(context.id(), coordinator.requestId(), target);
+        String target = OpeningGoal.text(derivative);
+        String goal = OpeningGoal.path(context.id(), coordinator.requestId(), target);
         if (!derivative.isEmpty()) archive(context, goal, target);
         archive(context, prior, search.report());
         context.ensureCurrent();

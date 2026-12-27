@@ -41,9 +41,11 @@ public final class TopicDraw {
         String draw(String request) throws IOException, InterruptedException;
     }
 
-    /** Current local exclusions. Changes after preview are never added to the outgoing payload. */
+    /** Only the original titles snapshot can enter the preview. Additional exclusions are local to admission. */
     @FunctionalInterface public interface Shelf {
         List<String> titles() throws IOException;
+
+        default Collection<String> localExclusions() throws IOException { return titles(); }
     }
 
     /** Aggregate of the persisted reviews, including partial progress on cancellation or failure. */
@@ -98,7 +100,7 @@ public final class TopicDraw {
     }
 
     record Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
-                       BooleanSupplier authorized) {
+                       BooleanSupplier authorized, Shelf shelf) {
         String rules() { return reserved.turns.getLast().rules; }
 
         void requireCurrent(Map<String, Checkpoint> draws) throws IOException {
@@ -236,14 +238,13 @@ public final class TopicDraw {
                 String input = current == initial ? preview : request(current, summary, left);
                 var reservation = new Reservation(key, current.reserve(pool.drawRules()), approved,
                         summary.cards().stream().map(Card::id).collect(java.util.stream.Collectors.toUnmodifiableSet()),
-                        authorized);
+                        authorized, shelf);
                 checkGrant();
                 pool.reserve(key, prior, reservation.reserved);
                 checkGrant();
                 String reply = search.draw(input);
                 checkGrant();
                 var exclusions = new HashSet<>(titles);
-                exclusions.addAll(shelf.titles());
                 for (Card card : summary.cards()) {
                     exclusions.add(card.title());
                     exclusions.add(card.question());

@@ -175,8 +175,19 @@ final class OpeningStageTest {
         var later = new Stage.Context(reopened, home, context.profile(), reopened.run(context.id()).orElseThrow(),
                 2, 70, evidence.revision());
         assertEquals(target, stage.question(later, QUESTION));
+        var shelf = reopened.topicShelf();
+        assertEquals(List.of("Paths"), shelf.titles());
+        assertTrue(shelf.localExclusions().contains(target));
+        assertTrue(shelf.localExclusions().contains("Incidences on Paths"));
+        var byQuestion = reopened.topics().add("New words", target);
+        var byTitle = reopened.topics().add("Incidences on Paths", "A different question.");
+        assertThrows(IOException.class, () -> reopened.start(byQuestion.id(), "stable"));
+        assertThrows(IOException.class, () -> reopened.start(byTitle.id(), "stable"));
+        assertEquals(1, reopened.store().list().size());
         reopened.store().saveEvidence(later.id(), goal.location(), "Edited target".getBytes(UTF_8));
         assertThrows(IOException.class, () -> stage.question(later, QUESTION));
+        assertFalse(shelf.localExclusions().contains(target));
+        assertFalse(shelf.localExclusions().contains("Edited target"));
     }
 
     @Test void firstEditionBuildsFromAParsedAnswerAndKeepsAllNumberedReferences() throws Exception {
