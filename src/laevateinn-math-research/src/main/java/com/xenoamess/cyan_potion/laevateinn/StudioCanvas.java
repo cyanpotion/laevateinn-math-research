@@ -267,7 +267,7 @@ final class StudioCanvas {
             case LECTURE -> StudioClockwork.lecture(this);
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
-            case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page());
+            case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page(), s.advisor::remembered);
             case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage, s.cardSkin);
             case DIFF -> s.diff.paint(this, s.detailPage);
             case NETWORK -> s.connections.paint(this, s);

@@ -210,10 +210,13 @@ final class StudioAccountActionsTest {
                 var personal = advisor.addAccount("个人");
                 var team = advisor.addAccount("实验室");
                 advisor.login(personal);
-                advisor.login(team);
                 advisor.selectAccount(personal);
                 click(s, point(s, "more"));
                 click(s, point(s, "accounts"));
+                click(s, point(s, "account_login_1"));
+                waitForAccount(s);
+                assertFalse(advisor.remembered(team));
+                assertTrue(s.message.contains("仅本次登录") && s.message.contains("选用账号"));
                 click(s, point(s, "account_drag_1"));
                 release(s, point(s, "account_drag_0"));
                 assertEquals(team, advisor.profiles().getFirst().id());
@@ -223,10 +226,7 @@ final class StudioAccountActionsTest {
                 assertEquals(List.of("Bearer synthetic-" + personal), received);
 
                 click(s, point(s, "account_select_0"));
-                while (!s.progress.isEmpty()) {
-                    Thread.sleep(10);
-                    s.tick();
-                }
+                waitForAccount(s);
                 assertEquals(team, advisor.selectedAccount().orElseThrow());
                 assertTrue(StudioAccounts.priorityHint(advisor.profiles()).contains("第 1 位已选中"));
                 assertEquals("合成回答", advisor.chat("第二次", ignored -> {}));
@@ -236,8 +236,16 @@ final class StudioAccountActionsTest {
             assertEquals("实验室", restarted.getFirst().alias());
             assertEquals(0, StudioAccounts.chatPosition(restarted));
             assertTrue(restarted.stream().allMatch(row -> StudioAccounts.state(row).contains("重新登录")));
+            assertTrue(restarted.stream().allMatch(row -> StudioAccounts.loginNote(row, false).contains("当前未登录")));
         } finally {
             server.stop(0);
+        }
+    }
+
+    private static void waitForAccount(ResearchSession s) throws InterruptedException {
+        while (!s.progress.isEmpty()) {
+            Thread.sleep(10);
+            s.tick();
         }
     }
 

@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -125,13 +126,60 @@ class StudioAccountsTest {
     }
 
     @Test
-    void locallyRememberedRegistrationStillRequiresBrowserSignIn() {
+    void previousVerificationAloneCannotRestoreALogin() {
         var row = new Profile(UUID.randomUUID(), "实验室", Optional.empty(), Optional.of(Instant.EPOCH),
                 false, false);
         assertTrue(StudioAccounts.state(row).contains("浏览器重新登录"));
+        assertTrue(StudioAccounts.loginNote(row, true).contains("当前未登录"));
+        assertFalse(StudioAccounts.loginNote(row, true).contains("已记住"));
         var paused = new Profile(row.id(), row.alias(), row.identity(), row.lastVerifiedAt(), false, true);
         assertTrue(StudioAccounts.state(paused).contains("重新登录"));
         assertTrue(StudioAccounts.state(paused).contains("暂停"));
+    }
+
+    @Test
+    void rememberedSignInDoesNotPromiseUsageOrHideARequiredAuthorization() {
+        var active = profile("个人", AUTHORIZED, true, false);
+        assertTrue(StudioAccounts.loginNote(active, true).contains("下次可直接选用"));
+        assertTrue(StudioAccounts.loginNote(active, false).contains("仅本次登录"));
+        var restored = profile("恢复", AUTHORIZED, false, false);
+        assertTrue(StudioAccounts.priorityHint(List.of(restored)).startsWith("已登录并授权，请点「选用账号」"));
+        var paused = profile("个人", AUTHORIZED, true, true);
+        assertTrue(StudioAccounts.loginNote(paused, true).contains("核对用量"));
+        var denied = profile("未授权", new Account("synthetic@example.test", false), false, false);
+        assertTrue(StudioAccounts.loginNote(denied, true).contains("仍需授权"));
+        assertFalse(StudioAccounts.loginNote(denied, true).contains("直接选用"));
+        assertTrue(StudioAccounts.loginNote(profile("新账号", null, false, false), false).isEmpty());
+    }
+
+    @Test
+    void savingALoginChangesOnlyTheNoteAboveItsOwnButtons() throws IOException {
+        var canvas = new StudioCanvas();
+        var active = metered(Instant.now(), false);
+        var paused = profile("暂停账号", AUTHORIZED, false, true);
+        var previous = new Profile(UUID.randomUUID(), "以前", Optional.empty(), Optional.of(Instant.EPOCH), false, false);
+        var rows = List.of(active, paused, previous);
+        var before = paint(canvas, rows, 0);
+        var original = canvas.frame.getRGB(0, 0, 900, 716, null, 0, 900);
+        Set<UUID> checked = new HashSet<>();
+        var after = paint(canvas, rows, 0, id -> {
+            checked.add(id);
+            return id.equals(active.id());
+        });
+        assertEquals(Set.of(active.id(), paused.id()), checked);
+        assertEquals(before, after);
+        var updated = canvas.frame.getRGB(0, 0, 900, 716, null, 0, 900);
+        assertFalse(Arrays.equals(original, updated));
+        Rectangle note = new Rectangle(389, 219, 447, 25);
+        for (int i = 0; i < updated.length; i++) {
+            if (original[i] != updated[i]) assertTrue(note.contains(i % 900, i / 900));
+        }
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            assertTrue(canvas.width(StudioAccounts.LOGIN_POLICY, 15) < 547 - 81);
+        } finally {
+            canvas.g.dispose();
+        }
     }
 
     @Test
@@ -346,12 +394,16 @@ class StudioAccountsTest {
     }
 
     private static Set<String> paint(StudioCanvas canvas, List<Profile> rows, int page) {
+        return paint(canvas, rows, page, ignored -> false);
+    }
+
+    private static Set<String> paint(StudioCanvas canvas, List<Profile> rows, int page, Predicate<UUID> remembered) {
         canvas.controls.clear();
         canvas.g = canvas.frame.createGraphics();
         try {
             canvas.g.setColor(new Color(0xFFFBEC));
             canvas.g.fill(PANEL);
-            StudioAccounts.paint(canvas, rows, page);
+            StudioAccounts.paint(canvas, rows, page, remembered);
         } finally {
             canvas.g.dispose();
         }

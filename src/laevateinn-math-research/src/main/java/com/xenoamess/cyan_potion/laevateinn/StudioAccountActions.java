@@ -49,8 +49,12 @@ final class StudioAccountActions {
             if (id.equals("login")) {
                 s.async("请在浏览器内完成登录和授权", () -> {
                     s.advisor.login();
-                    return () -> s.message = s.advisor.planEnabled() ? "已获授权。符合条件的请求会使用 ChatGPT 方案或额度。"
-                            : "已登录，尚未启用 ChatGPT 方案。";
+                    return () -> {
+                        boolean saved = s.advisor.selectedAccount().filter(s.advisor::remembered).isPresent();
+                        s.message = s.advisor.planEnabled()
+                                ? (saved ? "已授权并记住登录。" : "已授权，仅本次登录。") + "符合条件的请求会使用 ChatGPT 方案或额度。"
+                                : "已登录，尚未启用 ChatGPT 方案。";
+                    };
                 });
             } else {
                 s.async("正在断开连接", () -> {
@@ -99,8 +103,8 @@ final class StudioAccountActions {
                     return () -> {
                         boolean enabled = s.advisor.profiles().stream().filter(p -> p.id().equals(owner))
                                 .anyMatch(p -> p.identity().isPresent() && p.identity().get().planEnabled());
-                        s.message = enabled ? "已登录并授权。点击「选用账号」启用本次登录。"
-                                : "已登录，尚未授权使用 ChatGPT 方案。";
+                        String login = s.advisor.remembered(owner) ? "已记住登录。" : "仅本次登录有效，重开后需重新登录。";
+                        s.message = login + (enabled ? "已授权，请点「选用账号」。" : "请授权使用 ChatGPT 方案。");
                     };
                 });
             }
@@ -123,7 +127,7 @@ final class StudioAccountActions {
                 if (row.identity().isEmpty()) throw new IllegalStateException();
                 if (row.selected() && researchBusy(s)) return;
                 String label = row.selected() ? "当前选中的" : "";
-                s.edit("退出" + label + "第 " + (index + 1) + " 位账号  ·  输入「退出」确认，保留本机别名", "", value -> {
+                s.edit("退出" + label + "第 " + (index + 1) + " 位账号  ·  输入「退出」清除登录，保留本机别名", "", value -> {
                     if (!stillCurrent(s, index, row)) return;
                     if (!"退出".equals(value.strip())) {
                         s.message = "未确认退出，登录状态不变。";
