@@ -178,7 +178,7 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
-            if (s.drawWait != null) {
+            if (s.drawVisible()) {
                 s.drawWait.paint(this, s, System.nanoTime());
             } else if (s.zenodoCredentials.showing()) {
                 s.zenodoCredentials.paint(this);
@@ -314,7 +314,7 @@ final class StudioCanvas {
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
             case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page(),
-                    s.advisor::remembered, s.accounts.refresh::status);
+                    s.advisor::remembered, s.accounts.refresh::status, s.drawing());
             case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage, s.cardSkin);
             case DIFF -> s.diff.paint(this, s.detailPage);
             case NETWORK -> s.connections.paint(this, s);

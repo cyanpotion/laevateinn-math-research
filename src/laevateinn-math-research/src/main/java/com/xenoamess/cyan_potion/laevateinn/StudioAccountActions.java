@@ -93,6 +93,7 @@ final class StudioAccountActions {
         }
         if (!id.startsWith("account_toggle_") && busy(s)) return;
         if (id.equals("models")) {
+            if (drawBlocked(s)) return;
             if (!s.models.allowRefresh(s)) return;
             refreshModels(s);
             return;
@@ -114,10 +115,12 @@ final class StudioAccountActions {
         UUID owner = row.id();
         switch (parts[1]) {
             case "drag" -> {
+                if (drawBlocked(s)) return;
                 drag = new StudioAccountDrag(owner, profiles, page, index);
                 s.message = "把手柄拖到目标位置，松开即可调整优先级。";
             }
             case "up", "down" -> {
+                if (drawBlocked(s)) return;
                 int target = index + (parts[1].equals("up") ? -1 : 1);
                 if (target >= 0 && target < profiles.size()) move(s, owner, target);
             }
@@ -204,7 +207,7 @@ final class StudioAccountActions {
     void release(ResearchSession s, int x, int y) throws IOException {
         StudioAccountDrag pending = drag;
         cancelDrag();
-        if (pending == null || busy(s)) return;
+        if (pending == null || busy(s) || drawBlocked(s)) return;
         pending.pointerMove(x, y);
         int to = pending.target();
         if (to < 0 || page != pending.page() || pending.rows().get(to).id().equals(pending.id())
@@ -221,8 +224,16 @@ final class StudioAccountActions {
         return true;
     }
 
+    // A hidden draw keeps the same account and model through all retries and cancellation.
+    private static boolean drawBlocked(ResearchSession s) {
+        if (!s.drawing()) return false;
+        s.message = "正在后台抽卡。抽卡结束后可调整顺序、登录、退出本轮账号或刷新模型。";
+        return true;
+    }
+
     // Queued grants and background turns can outlive the foreground worker and its progress line.
     private static boolean researchBusy(ResearchSession s) {
+        if (drawBlocked(s)) return true;
         if (!s.researchInProgress()) return false;
         s.message = pauseHint(s.queue.active(), "操作当前账号");
         return true;

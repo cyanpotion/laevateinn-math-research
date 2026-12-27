@@ -27,11 +27,18 @@ final class StudioPool {
             StudioQueueView.paint(c, queue);
             return;
         }
+        boolean drawing = s.drawing();
+        boolean result = s.hasDrawResult();
         c.title("思维池", 87, 143, 34, INK);
         if (!s.trash) {
             c.button("card_skins", "卡牌外观", 208, 110, 110, 40, false, false);
-            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 326, 110, 110, 40, false, false);
-            c.button("weights", "领域配比", 444, 110, 110, 40, false, true);
+            if (drawing) {
+                c.disabledButton("重播揭牌", 326, 110, 110, 40);
+                c.disabledButton("领域配比", 444, 110, 110, 40);
+            } else {
+                if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 326, 110, 110, 40, false, false);
+                c.button("weights", "领域配比", 444, 110, 110, 40, false, true);
+            }
             c.button("add", MANUAL_TOPIC, 562, 110, 149, 40, true, true);
         }
         c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 719, 110, 116, 40, false, false);
@@ -60,13 +67,18 @@ final class StudioPool {
         if (s.trash) {
             c.title("暂存的题目", 108, 244, 21, INK);
             c.text("恢复后，原有题目和审核记录会一同回到思维池。", 289, 243, 17, MUTED);
+        } else if (drawing || result) {
+            c.title("联网抽卡", 108, 244, 22, INK);
+            c.lines(s.drawStatus(), 223, 242, 454, 17, 1, INK);
+            c.button("draw_view", result ? "查看结果" : "查看抽卡", 698, 214, 121, 43, true, true);
         } else {
             c.title("联网抽卡", 108, 244, 22, INK);
             c.text("数学大类二区至四区", 223, 242, 17, MUTED);
             if (s.progress.isEmpty()) {
-                c.button("draw_10", "十连", 452, 214, 111, 43, true, true);
-                c.button("draw_30", "三十连", 575, 214, 111, 43, true, true);
-                c.button("draw_100", "一百连", 698, 214, 121, 43, true, true);
+                c.button("draw_1", "单抽", 399, 214, 96, 43, true, true);
+                c.button("draw_10", "十连", 507, 214, 96, 43, true, true);
+                c.button("draw_30", "三十连", 615, 214, 96, 43, true, true);
+                c.button("draw_100", "一百连", 723, 214, 96, 43, true, true);
             } else {
                 c.lines(s.progress, 453, 242, 362, 17, 1, INK);
             }
@@ -87,8 +99,12 @@ final class StudioPool {
                 c.title("从你的第一个问题开始", 346, 376, 30, INK);
                 c.lines("不用登录也能开题。点「" + MANUAL_TOPIC + "」，首行写题名，换行写下研究问题。",
                         347, 427, 454, 20, 3, MUTED);
-                c.lines("想找灵感时，登录并授权后选上方的十连、三十连或一百连。确认资料后才会联网检索。",
-                        347, 534, 454, 18, 3, GOLD);
+                String tip;
+                if (result) tip = "点上方「查看结果」，核对本次抽卡的收录情况。";
+                else if (drawing) tip = "抽卡正在后台进行。点上方「查看抽卡」，可以回到等待画面或阅读灵感实录。";
+                else if (!s.progress.isEmpty()) tip = "当前任务结束后，可以在上方选择抽卡次数。";
+                else tip = "想找灵感时，登录并授权后选上方的单抽、十连、三十连或一百连。确认资料后才会联网检索。";
+                c.lines(tip, 347, 534, 454, 18, 3, GOLD);
             }
             c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   " + MANUAL_TOPIC + "        Tab   查看垃圾桶", 89, 670, 17, MUTED);
             return;

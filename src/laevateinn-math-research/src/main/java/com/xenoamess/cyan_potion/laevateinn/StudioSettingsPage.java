@@ -19,6 +19,7 @@ final class StudioSettingsPage {
     static void draw(StudioCanvas c, ResearchSession s) {
         boolean ready = s.progress.isEmpty() && !s.accounts.saving();
         boolean idle = ready && !s.researchInProgress();
+        boolean drawSettings = ready && !s.drawing();
         c.title("研究设置", LEFT, 155, 36, INK);
         navigation(c, 1, 120, "rule_library", "研究规范", false);
         navigation(c, 2, 120, "literature_watch", "文献跟踪", false);
@@ -26,7 +27,7 @@ final class StudioSettingsPage {
 
         section(c, "01", "本机档案", 195);
         action(c, 0, 209, "identity", "我的身份卡", true, ready);
-        action(c, 1, 209, "collection", "切换论文目录", false, ready);
+        action(c, 1, 209, "collection", "切换论文目录", false, drawSettings);
         action(c, 2, 209, "legacy_preview", "旧项目预检", false, ready);
         action(c, 3, 209, "copy_collection", "复制论文库", false, idle);
         c.text(fit(c.metrics(17), s.collection.toString(), FULL, true), LEFT, 278, 17, INK);
@@ -34,7 +35,7 @@ final class StudioSettingsPage {
         section(c, "02", "研究环境", 319);
         action(c, 0, 333, "lean", "选择版本", false, ready);
         action(c, 1, 333, "releases", "联网核对", false, ready);
-        action(c, 2, 333, "schedule", "研究调度", false, ready);
+        action(c, 2, 333, "schedule", "研究调度", false, drawSettings);
         action(c, 3, 333, "proof_settings", "证明环境", false, idle);
         String version = s.lean.version().equals("stable")
                 ? "最新正式版 · " + s.releases.latestStable().orElse("待联网核对")
@@ -43,8 +44,9 @@ final class StudioSettingsPage {
 
         section(c, "03", "ChatGPT 方案", 443);
         var models = s.accounts.modelDisplay(s);
-        account(c, s, models, ready);
-        c.lines("确认后才发送选中的资料。符合条件的请求会使用 ChatGPT 方案或额度。",
+        account(c, s, models, drawSettings);
+        c.lines(s.drawing() ? "正在后台抽卡。抽卡结束后可调整模型、推理强度和调度，或切换论文目录。"
+                        : "确认后才发送选中的资料。符合条件的请求会使用 ChatGPT 方案或额度。",
                 LEFT, 639, FULL, 17, 1, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);

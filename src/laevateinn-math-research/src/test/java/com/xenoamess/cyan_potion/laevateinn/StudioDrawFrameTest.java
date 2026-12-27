@@ -28,11 +28,10 @@ final class StudioDrawFrameTest {
         room = new ResearchSession(home, profile, desktop);
         room.audioVisible(true, true);
         room.execute("press", JSON.createObjectNode().put("id", "pool"));
-        room.async("合成抽卡请求", () -> {
+        room.startDraw(10, new StudioDraw.Output(), progress -> {
             new CountDownLatch(1).await(); // Interruptible stand-in for a pending response.
             throw new AssertionError();
         });
-        room.drawWait = new StudioDrawWait(10, System.nanoTime());
     }
 
     @AfterEach void close() {

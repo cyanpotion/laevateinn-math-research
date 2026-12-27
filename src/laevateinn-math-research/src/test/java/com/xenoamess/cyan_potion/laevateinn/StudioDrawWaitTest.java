@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,7 +22,7 @@ final class StudioDrawWaitTest {
 
     @BeforeEach void open(@TempDir Path home) throws Exception {
         room = new ResearchSession(home, home.resolve("player"), false);
-        room.progress = "已收录 30 / 100 张，检索缺额 70 张 · 本组第 2 / 5 次";
+        wait.progress("已收录 30 / 100 张，检索缺额 70 张 · 本组第 2 / 5 次");
         canvas = new StudioCanvas();
         canvas.g = canvas.frame.createGraphics();
         canvas.g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
@@ -37,10 +38,12 @@ final class StudioDrawWaitTest {
         panel.paint(canvas, room, START + elapsed);
         assertNull(canvas.find("underlying"));
         assertNotNull(canvas.find("cancel"));
+        assertNotNull(canvas.find("draw_background"));
         assertNotNull(canvas.find(panel.observing() ? "draw_animation" : "draw_live"));
         assertNull(canvas.find(panel.observing() ? "draw_live" : "draw_animation"));
         var reserved = new ArrayList<Rectangle>();
         reserved.add(new Rectangle(452, 214, 367, 43)); // Pool draw controls.
+        reserved.add(new Rectangle(87, 282, 748, 330)); // Card details.
         reserved.add(new Rectangle(704, 500, 140, 310)); // Variable-height focus form.
         reserved.add(new Rectangle(236, 659, 200, 50));
         reserved.add(new Rectangle(644, 659, 200, 50));
@@ -48,6 +51,13 @@ final class StudioDrawWaitTest {
             assertTrue(control.nativeOnly(), control.id());
             var area = new Rectangle(control.x(), control.y(), control.w(), control.h());
             assertTrue(reserved.stream().noneMatch(area::intersects), control.id());
+            if (control.id().equals("draw_background") || control.id().equals("cancel")) {
+                // A repeated click may reach the pool after the waiting panel closes.
+                assertFalse(area.intersects(87, 642, 103, 44)); // Previous
+                assertFalse(area.intersects(315, 642, 103, 44)); // Next
+                assertFalse(area.intersects(526, 642, 144, 44)); // Trash
+                assertFalse(area.intersects(682, 642, 153, 44)); // Start
+            }
             reserved.add(area);
             assertEquals(control.id(), canvas.hit((int) area.getCenterX(), (int) area.getCenterY()));
         }
@@ -79,7 +89,10 @@ final class StudioDrawWaitTest {
         paint(wait, 0);
         assertArrayEquals(animation, pixels(74, 211, 770, 349));
         assertFalse(canvas.controls.toString().contains("模型公开文字"));
-        room.progress = "正在取消…";
+        room.progress = "聊天正在发送";
+        paint(wait, 0);
+        assertArrayEquals(progress, pixels(74, 161, 770, 40));
+        wait.progress("已收录 60 / 100 张，检索缺额 40 张 · 本组第 3 / 5 次");
         paint(wait, 999_999_999L);
         assertFalse(Arrays.equals(progress, pixels(74, 161, 770, 40)));
         assertArrayEquals(clock, pixels(510, 112, 334, 44));
@@ -92,6 +105,58 @@ final class StudioDrawWaitTest {
         assertArrayEquals(animation, pixels(74, 211, 770, 349));
         wait.press("draw_live");
         assertArrayEquals(expected("模型公开文字"), body(wait));
+    }
+
+    @Test void onlyStreamEventsRefreshTheAgeAndHeartbeatsPreserveTheStageAcrossViews() {
+        wait.activity(Phase.CONNECTING, START);
+        wait.activity(Phase.CONNECTED, START + 1);
+        assertEquals("尚未收到服务事件", wait.eventAge(START + 15_000_000_000L));
+        wait.activity(Phase.ACCEPTED, START + 2);
+        assertTrue(wait.eventAge(START + 1_000_000_001L).endsWith(" 0 秒前"));
+        wait.activity(Phase.SEARCHING, START + 3_000_000_000L);
+        paint(wait, 10_000_000_000L);
+        var search = pixels(74, 570, 770, 32);
+        assertTrue(wait.eventAge(START + 10_000_000_000L).endsWith(" 7 秒前"));
+        wait.press("draw_live");
+        paint(wait, 10_000_000_000L);
+        assertArrayEquals(search, pixels(74, 570, 770, 32));
+        var empty = pixels(98, 261, 708, 286);
+        wait.activity(Phase.HEARTBEAT, START + 10_000_000_000L);
+        wait.activity(Phase.HEARTBEAT, START + 12_000_000_000L);
+        paint(wait, 19_000_000_000L);
+        assertArrayEquals(search, pixels(74, 570, 770, 32));
+        assertArrayEquals(empty, pixels(98, 261, 708, 286));
+        paint(wait, 200_000_000_000L);
+        assertArrayEquals(empty, pixels(98, 261, 708, 286));
+        wait.activity(Phase.STALLED, START + 200_000_000_000L);
+        paint(wait, 200_000_000_000L);
+        assertTrue(wait.eventAge(START + 200_000_000_000L).endsWith(" 188 秒前"));
+        assertFalse(Arrays.equals(empty, pixels(98, 261, 708, 286)));
+        wait.progress("本组第 3 / 5 次");
+        assertEquals("尚未收到服务事件", wait.eventAge(START + 201_000_000_000L));
+    }
+
+    @Test void phaseChangesLeaveTheTranscriptAloneAndCancellingDisablesBothExitButtons() {
+        wait.press("draw_live");
+        wait.append(lines(0, 20));
+        var text = body(wait);
+        var stage = pixels(74, 570, 360, 32);
+        for (var phase : new Phase[]{Phase.CONNECTING, Phase.CONNECTED, Phase.HEARTBEAT, Phase.ACCEPTED,
+                Phase.SEARCHING, Phase.SEARCHED, Phase.GENERATING, Phase.COMPLETED}) {
+            wait.activity(phase, START);
+            assertArrayEquals(text, body(wait));
+            var displayed = pixels(74, 570, 360, 32);
+            assertFalse(Arrays.equals(stage, displayed), phase.name());
+            stage = displayed;
+        }
+        assertTrue(wait.requestCancel());
+        assertFalse(wait.requestCancel());
+        wait.progress("正在取消…");
+        assertTrue(wait.eventAge(START + 5_000_000_000L).endsWith(" 5 秒前"));
+        wait.paint(canvas, room, START);
+        assertNull(canvas.find("draw_background"));
+        assertNull(canvas.find("cancel"));
+        assertNotNull(canvas.find("draw_animation"));
     }
 
     @Test void onlyRealTextChangesTheEmptyViewAndSplitCharactersMatchUnsplitOutput() {

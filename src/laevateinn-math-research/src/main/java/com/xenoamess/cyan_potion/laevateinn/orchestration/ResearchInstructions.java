@@ -38,7 +38,8 @@ public final class ResearchInstructions {
     public record Batch(String id, String revision, int target, int verified, String request) implements Material {
         public Batch {
             if (id.isBlank() || revision.isBlank() || request.isBlank()
-                    || target != 10 && target != 30 && target != 100 || verified < 0 || verified >= target) {
+                    || target != 1 && target != 10 && target != 30 && target != 100
+                    || verified < 0 || verified >= target) {
                 throw new IllegalArgumentException("请提供有效的抽取批次、待补数量和本批选题要求");
             }
         }
@@ -218,11 +219,15 @@ public final class ResearchInstructions {
         return switch (run.step()) {
             case 0 -> {
                 var batch = (Batch) material;
+                String single = batch.target() == 1 ? """
+                        单抽仅有一个收录名额，按实际检索结果登记全部候选。只返回一个 JSON 对象，含实际检索截止日 cutoff 和 candidates 数组。
+                        targets 非空时，仅向有名额的主领域补题，field 沿用该领域原名。不得跨领域递补，权重不影响评分。
+                        """ : "";
                 yield """
                         按项目选题规范广泛检索中科院数学大类二区、三区、四区的研究方向。原批目标 %d 张，已核实 %d 张，只补 %d 张。
                         排除已写、在写及重复问题，尽量避免撞题。以前找过但未写的可复评。按领域核对缺额，依据原工具审核分为 A、B、C、D 档。
                         保留来源、最强前作对照、查重和评分依据。遵循本批要求的 JSON 格式，证据不足不凑数。到思维池为止，不自动开题。
-                        """.formatted(batch.target(), batch.verified(), batch.target() - batch.verified());
+                        """.formatted(batch.target(), batch.verified(), batch.target() - batch.verified()) + single;
             }
             case 1 -> {
                 String goal = derivative(run) ? """

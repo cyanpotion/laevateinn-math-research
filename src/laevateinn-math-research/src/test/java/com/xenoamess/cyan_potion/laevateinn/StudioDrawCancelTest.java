@@ -21,7 +21,7 @@ final class StudioDrawCancelTest {
         var interrupts = new AtomicInteger();
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
-            room.async("合成抽卡请求", () -> {
+            room.startDraw(10, new StudioDraw.Output(), progress -> {
                 try {
                     new CountDownLatch(1).await();
                     throw new AssertionError();
@@ -36,7 +36,6 @@ final class StudioDrawCancelTest {
                     throw cancelled;
                 }
             });
-            room.drawWait = new StudioDrawWait(10, System.nanoTime());
             click(room, point(room, "draw_live"));
             var cancel = point(room, "cancel");
             click(room, cancel);

@@ -143,7 +143,8 @@ final class StudioResources {
         var sample = Vitals.sample();
         c.title("研究状态", 80, 160, 36, INK);
         c.text("本机采样    " + TIME.format(LocalTime.now()), 273, 155, 18, MUTED);
-        if (s.progress.isEmpty()) c.button("schedule", "研究调度", 514, 122, 147, 46, false, true);
+        if (s.drawing()) c.disabledButton("研究调度", 514, 122, 147, 46);
+        else if (s.progress.isEmpty()) c.button("schedule", "研究调度", 514, 122, 147, 46, false, true);
         c.button("resource_refresh", "刷新本机读数", 682, 122, 147, 46, true, false);
 
         c.g.setColor(new Color(0xeee3cb));
@@ -168,7 +169,8 @@ final class StudioResources {
         }
         c.lines(runtime(s.codex.installed(), java.io.File.separatorChar == '\\'), 83, 397, 740, 17, 1, MUTED);
         row(c, 430, "模型偏好", ai.model() + "    ·    推理强度 " + ai.effort());
-        row(c, 464, s.canSteer() ? "可插话" : "当前操作", s.progress.isBlank() ? "暂无前台操作" : s.progress);
+        row(c, 464, s.canSteer() ? "可插话" : "当前操作", !s.progress.isBlank() ? s.progress
+                : s.drawing() ? "正在后台抽卡，结束后可调整研究调度。" : "暂无前台操作");
         row(c, 498, "自动研究", queue(s.delegatedPapers(), s.runningPapers()));
         row(c, 532, "调度设置", limits(s.schedule));
 

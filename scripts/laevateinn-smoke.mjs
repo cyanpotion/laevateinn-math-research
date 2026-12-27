@@ -301,10 +301,10 @@ async function exercise(client, state, tag) {
   assert.equal(state.shortcuts.F2, 'pool');
   assert.equal(state.shortcuts['ALT+2'], 'pool');
   await key('F2', { screen: 'POOL' });
-  const draws = ['draw_10', 'draw_30', 'draw_100'];
+  const draws = ['draw_1', 'draw_10', 'draw_30', 'draw_100'];
   await rejectDesktopActions(...draws);
   await click('reveal_replay', { screen: 'POOL', cards: 0, revealing: false });
-  passed(runtime + ' 10, 30 and 100 draws require desktop consent and leave no offline reveal');
+  passed(runtime + ' 1, 10, 30 and 100 draws require desktop consent and leave no offline reveal');
   const skins = ['campus', 'orbit', 'paper', 'print', 'ink', 'glass', 'folded', 'plan', 'crystal', 'chalk'];
   const views = ['a', 'b', 'c', 'd', 'x', 'back'];
   const gallery = { screen: 'CARD_SKINS', cardSkin: 'campus', cards: 0, papers: 0, status: 'NONE' };

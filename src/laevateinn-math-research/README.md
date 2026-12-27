@@ -49,7 +49,7 @@
 | 查看 CPU、GPU、逐篇用量、实验和智能体进度，限制占用并熄屏研究 | [研究资源面板](docs/resources.md) |
 | 订阅、多账号优先级和启停、用量刷新与恢复、分阶段模型与推理强度、并行研究和托盘 | [订阅接入与智能体](docs/client.md) |
 | Codex 与 Responses 的分工、Paseo 架构参考、后续第三方 API 的接入条件 | [执行架构与多供应商任务清单](docs/research-providers.md) |
-| 按领域加权十连、三十连、一百连，手动指定选题、旧题复用与批量开题队列 | [选题抽卡与思维池](docs/thought-pool.md) |
+| 单抽、十连、三十连和一百连的领域配比，手动指定选题、旧题复用与批量开题队列 | [选题抽卡与思维池](docs/thought-pool.md) |
 | 每步做什么、何时继续、何时由玩家决定 | [从抽到题目到论文上架](docs/workflow.md) |
 | 怎样随本机 `math_research` 更新规则、量表和工具 | [动态读取研究规范](docs/rules.md) |
 | 逐条记录猜想、有限实验、证明、反例和前作，沿新线索重访旧问题 | [猜想簿](docs/conjectures.md) |

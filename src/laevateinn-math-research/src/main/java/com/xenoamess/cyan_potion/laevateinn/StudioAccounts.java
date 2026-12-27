@@ -69,6 +69,11 @@ final class StudioAccounts {
 
     static void paint(StudioCanvas c, List<Profile> accounts, int page, Predicate<UUID> remembered,
                       Function<UUID, String> refreshStatus) {
+        paint(c, accounts, page, remembered, refreshStatus, false);
+    }
+
+    static void paint(StudioCanvas c, List<Profile> accounts, int page, Predicate<UUID> remembered,
+                      Function<UUID, String> refreshStatus, boolean drawing) {
         int count = accounts.size();
         int pages = pageCount(count);
         page = Math.clamp(page, 0, pages - 1);
@@ -80,7 +85,7 @@ final class StudioAccounts {
         }
         panelButton(c, "account_usage", "管理用量", 1, 125, false);
         panelButton(c, "account_add", "添加账号", 2, 125, true);
-        c.text(priorityHint(accounts), 81, 195, 17, MUTED);
+        c.text(drawing ? drawHint(accounts) : priorityHint(accounts), 81, 195, 17, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 207, RIGHT, 207);
         c.g.drawLine(LEFT, 612, RIGHT, 612);
@@ -101,7 +106,7 @@ final class StudioAccounts {
             ambiguous |= duplicate || name.isEmpty();
             Profile profile = accounts.get(index);
             entry(c, profile, index, TOP + row * STEP, count, name, duplicate, index + 1 == preferred, now,
-                    profile.identity().isPresent() && remembered.test(profile.id()), refreshStatus);
+                    profile.identity().isPresent() && remembered.test(profile.id()), refreshStatus, drawing);
         }
 
         boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
@@ -109,9 +114,10 @@ final class StudioAccounts {
         c.text(paused ? "有账号已暂停。请在「管理用量」核对原账号，再点「核对后恢复」。恢复不会重发请求。"
                 : "可用账号会定期刷新模型，服务可能返回 Codex 用量读数。重置时间按本机时区显示。",
                 81, 634, 17, INK);
-        c.text(verifyLogin ? LOGIN_REMINDER : count > 1 ? "拖动序号调整优先级，跨页可点「上移」「下移」。"
+        c.text(drawing ? "启用和禁用只影响新任务，本次抽卡沿用原账号。"
+                        : verifyLogin ? LOGIN_REMINDER : count > 1 ? "拖动序号调整优先级，跨页可点「上移」「下移」。"
                         : "账号到限后会暂停，手动恢复不会重发请求。",
-                81, 658, 16, verifyLogin ? ALERT : MUTED);
+                81, 658, 16, !drawing && verifyLogin ? ALERT : MUTED);
         c.text(LOGIN_POLICY, 81, 681, pages > 1 ? 15 : 16, MUTED);
         if (count > 0) {
             c.text((ambiguous ? "别名重复或隐藏，请改名。" : "") +
@@ -164,6 +170,15 @@ final class StudioAccounts {
         if (accounts.isEmpty()) return "登录并授权 ChatGPT 方案后，新任务按顺序使用已启用账号。";
         if (preferred == 0) return "暂无可用账号。请核对登录、授权、启用状态和用量。调整顺序不影响正在进行的任务。";
         return "新任务按顺序使用已启用账号，首选第 " + preferred + " 位。调整顺序不影响正在进行的任务。";
+    }
+
+    private static String drawHint(List<Profile> accounts) {
+        for (int i = 0; i < accounts.size(); i++) {
+            if (accounts.get(i).selected()) {
+                return "第 " + (i + 1) + " 位账号正在后台抽卡。抽卡结束后可调整顺序、登录或退出该账号。";
+            }
+        }
+        return "正在后台抽卡。抽卡结束后可调整账号顺序或登录。";
     }
 
     /** Only the local alias is displayed here. */
@@ -333,7 +348,7 @@ final class StudioAccounts {
 
     private static void entry(StudioCanvas c, Profile profile, int index, int y, int count, String alias,
                               boolean duplicate, boolean preferred, Instant now, boolean remembered,
-                              Function<UUID, String> refreshStatus) {
+                              Function<UUID, String> refreshStatus, boolean drawing) {
         Graphics2D g = c.g;
         boolean signedIn = profile.identity().isPresent();
         boolean plan = profile.identity().map(Account::planEnabled).orElse(false);
@@ -342,7 +357,7 @@ final class StudioAccounts {
         g.fillRoundRect(LEFT, y, RIGHT - LEFT, HEIGHT, 13, 13);
         g.setColor(preferred ? INK : RULE);
         g.drawRoundRect(LEFT, y, RIGHT - LEFT, HEIGHT, 13, 13);
-        if (count > 1 && !(index == count - 1 && index % PAGE_SIZE == 0)) {
+        if (!drawing && count > 1 && !(index == count - 1 && index % PAGE_SIZE == 0)) {
             c.area("account_drag_" + index, LEFT + 2, y + 4, 60, HEIGHT - 8, true);
             g.setColor(preferred ? INK : GOLD);
             for (int dx : new int[]{90, 96}) {
@@ -371,20 +386,23 @@ final class StudioAccounts {
 
         int top = y + 34;
         if (!signedIn) {
-            c.button("account_login_" + index, "Continue with ChatGPT", ACTION_LEFT, top,
-                    RENAME_LEFT - GAP - ACTION_LEFT, BUTTON_HEIGHT, false, true);
+            int width = RENAME_LEFT - GAP - ACTION_LEFT;
+            if (drawing) c.disabledButton("Continue with ChatGPT", ACTION_LEFT, top, width, BUTTON_HEIGHT);
+            else c.button("account_login_" + index, "Continue with ChatGPT", ACTION_LEFT, top, width, BUTTON_HEIGHT, false, true);
         } else {
             if (!plan) {
-                c.button("account_login_" + index, "授权方案", ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT, true, true);
+                if (drawing) c.disabledButton("授权方案", ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT);
+                else c.button("account_login_" + index, "授权方案", ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT, true, true);
             } else if (limited) {
                 c.button("account_resume_" + index, "核对后恢复", ACTION_LEFT, top, AUTH_WIDTH, BUTTON_HEIGHT, true, true);
             }
             action(c, "account_toggle_" + index, profile.enabled() ? "禁用" : "启用", TOGGLE_LEFT, top, !profile.enabled());
-            c.button("account_logout_" + index, "退出登录", LOGOUT_LEFT, top, LOGOUT_WIDTH, BUTTON_HEIGHT, false, true);
+            if (drawing && profile.selected()) c.disabledButton("退出登录", LOGOUT_LEFT, top, LOGOUT_WIDTH, BUTTON_HEIGHT);
+            else c.button("account_logout_" + index, "退出登录", LOGOUT_LEFT, top, LOGOUT_WIDTH, BUTTON_HEIGHT, false, true);
         }
         action(c, "account_rename_" + index, "改名", RENAME_LEFT, top, duplicate || alias.isEmpty());
-        if (index > 0) action(c, "account_up_" + index, "上移", RENAME_LEFT + ACTION_WIDTH + GAP, top, false);
-        if (index + 1 < count) action(c, "account_down_" + index, "下移", RIGHT - ACTION_WIDTH - GAP, top, false);
+        if (!drawing && index > 0) action(c, "account_up_" + index, "上移", RENAME_LEFT + ACTION_WIDTH + GAP, top, false);
+        if (!drawing && index + 1 < count) action(c, "account_down_" + index, "下移", RIGHT - ACTION_WIDTH - GAP, top, false);
     }
 
     private static void rowText(StudioCanvas c, String text, int y, Color color) {

@@ -1,5 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
+
 import java.awt.Color;
 import java.awt.FontMetrics;
 import java.awt.GradientPaint;
@@ -17,6 +19,10 @@ final class StudioDrawWait {
     private final long start;
     private long second = -1;
     private String timing;
+    String progress = "正在准备抽卡请求";
+    private Phase phase;
+    private long lastEvent;
+    private boolean received;
     private boolean observing, cancelling;
     private final StringBuilder pending = new StringBuilder();
     private final String[] rows = new String[1024];
@@ -31,6 +37,48 @@ final class StudioDrawWait {
     }
 
     boolean observing() { return observing; }
+
+    void progress(String text) {
+        progress = text;
+        if (cancelling) return;
+        // A deficit search starts a fresh stream. Keep the earlier transcript for review.
+        phase = null;
+        received = false;
+    }
+
+    void activity(Phase next, long nowNanos) {
+        // HTTP response headers and the local timeout are not events from the stream.
+        if (next == Phase.CONNECTING || next == Phase.CONNECTED) {
+            received = false;
+        } else if (next != Phase.STALLED) {
+            lastEvent = nowNanos;
+            received = true;
+        }
+        if (next != Phase.HEARTBEAT || phase == null || phase == Phase.CONNECTING || phase == Phase.CONNECTED) {
+            phase = next;
+        }
+    }
+
+    private String stage() {
+        if (cancelling) return "正在结束本轮请求";
+        return switch (phase) {
+            case null -> "准备本轮检索";
+            case CONNECTING -> "正在连接服务";
+            case CONNECTED -> "已连接，等待首个事件";
+            case ACCEPTED -> "服务已受理本轮请求";
+            case SEARCHING -> "正在检索相关资料";
+            case SEARCHED -> "本次检索已完成";
+            case GENERATING -> "模型正在生成回复";
+            case COMPLETED -> "本轮响应已结束";
+            case HEARTBEAT -> "正在等待模型回复";
+            case STALLED -> "等待服务进展超时";
+        };
+    }
+
+    String eventAge(long now) {
+        if (!received) return "尚未收到服务事件";
+        return "最近一次服务事件 · " + Math.max(0, now - lastEvent) / 1_000_000_000L + " 秒前";
+    }
 
     /** The worker can spend several frames closing the stream and recording its checkpoint. */
     boolean requestCancel() {
@@ -124,15 +172,22 @@ final class StudioDrawWait {
         g.fillRoundRect(35, 91, 852, 652, 25, 25);
         g.setColor(RULE);
         g.drawRoundRect(42, 98, 838, 638, 20, 20);
-        c.title(cancelling ? "正在取消抽卡" : "正在抽卡，请稍候", 74, 150, 36, INK);
+        boolean stalled = phase == Phase.STALLED && !cancelling;
+        c.title(cancelling ? "正在取消抽卡" : stalled ? "本轮接收超时" : "正在抽卡，请稍候", 74, 150, 36, INK);
         if (elapsed / 1_000_000_000L != second) {
             second = elapsed / 1_000_000_000L;
             timing = target + "    ·    已用时 " + clock(second);
         }
         c.text(timing, 844 - c.width(timing, 20), 148, 20, GOLD);
-        c.lines(s.progress, 76, 187, 768, 19, 1, MUTED);
+        c.lines(progress, 76, 187, 768, 19, 1, MUTED);
         if (observing) transcript(c);
         else StudioDrawAnimation.paint(c, s.cardSkin, elapsed, s.options.reduceRevealMotion());
+        Color status = stalled ? new Color(0x923E29) : INK;
+        g.setColor(status);
+        g.fillOval(77, 581, 10, 10);
+        c.text(stage(), 98, 593, 19, status);
+        String age = eventAge(now);
+        c.text(age, 842 - c.width(age, 17), 592, 17, MUTED);
         footer(c);
     }
 
@@ -154,7 +209,17 @@ final class StudioDrawWait {
         c.text(scope, 821 - c.width(scope, 17), 242, 17, MUTED);
         int count = size + (tail.isEmpty() ? 0 : 1);
         if (count == 0) {
-            centered(c, "正在等待模型返回文字…", 404, 20, MUTED);
+            centered(c, "暂未收到公开文字", 383, 23, INK);
+            String hint = cancelling ? "正在取消抽卡，请稍候。" : switch (phase) {
+                case null -> "正在准备本轮请求，稍后可在这里查看模型回复。";
+                case CONNECTING -> "连接后，模型返回的文字会显示在这里。";
+                case CONNECTED, ACCEPTED, HEARTBEAT -> "正在等待模型返回第一段文字。";
+                case SEARCHING, SEARCHED -> "检索进度显示在下方，模型返回文字后会在这里展开。";
+                case GENERATING -> "模型正在生成回复，等待第一段文字。";
+                case COMPLETED -> "本轮响应已结束，题卡以审核结果为准。";
+                case STALLED -> "服务未在时限内返回新数据，正在关闭连接。";
+            };
+            centered(c, hint, 426, 18, MUTED);
             return;
         }
         if (reading >= 0) c.button("draw_latest", "回到底部", 210, 218, 139, 32, false, true);
@@ -181,17 +246,22 @@ final class StudioDrawWait {
     }
 
     private void footer(StudioCanvas c) {
-        // Repeating either authorization click must miss all waiting controls.
+        // Both actions that can return to the pool must miss its card and button hitboxes.
         c.g.setColor(RULE);
-        c.g.drawLine(74, 609, 220, 609);
-        c.g.drawLine(698, 609, 844, 609);
+        c.g.drawLine(74, 636, 178, 636);
+        c.g.drawLine(722, 636, 844, 636);
+        if (cancelling) {
+            c.disabledButton("后台抽卡", 200, 615, 110, 42);
+            c.disabledButton("取消中…", 420, 615, 104, 42);
+        } else {
+            c.button("draw_background", "后台抽卡", 200, 615, 110, 42, false, true);
+            c.button("cancel", "取消抽卡", 420, 615, 104, 42, false, true);
+        }
         c.button(observing ? "draw_animation" : "draw_live", observing ? "返回动画" : "灵感实录",
-                244, 584, 200, 50, true, true);
-        if (cancelling) c.disabledButton("取消中…", 474, 584, 200, 50);
-        else c.button("cancel", "取消抽卡", 474, 584, 200, 50, false, true);
+                590, 615, 110, 42, true, true);
         centered(c, observing ? "用滚轮回看，滚到底部恢复跟随。按 Esc 返回动画。"
-                : "打开「灵感实录」可查看模型正在输出的文字，题卡以审核结果为准。", 673, 18, MUTED);
-        centered(c, "取消无法撤回已发出的请求。", 706, 17, GOLD);
+                : "打开「灵感实录」可查看模型正在输出的文字，题卡以审核结果为准。", 687, 18, MUTED);
+        centered(c, (cancelling ? "" : "切到后台后，可以继续聊天或读论文。") + "取消无法撤回已发出的请求。", 716, 17, GOLD);
     }
 
     private static void centered(StudioCanvas c, String text, int y, int size, Color color) {

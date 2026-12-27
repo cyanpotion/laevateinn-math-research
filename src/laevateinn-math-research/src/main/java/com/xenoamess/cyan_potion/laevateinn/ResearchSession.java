@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -150,7 +151,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     volatile Object zenodoSettingsVisit;
 
     public boolean researchInProgress() {
-        return pilot != null && pilot.busy() || worker != null || queue.active();
+        return drawing() || pilot != null && pilot.busy() || worker != null || queue.active();
     }
 
     int delegatedPapers() { return pilot == null ? 0 : pilot.delegated(); }
@@ -627,6 +628,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     StudioDrawWait drawWait;
+    boolean drawBackground;
+    TopicDraw.Result drawResult;
+    private Thread drawWorker;
+
+    boolean drawing() { return drawWait != null; }
+    boolean drawVisible() { return drawing() && !drawBackground; }
+    boolean hasDrawResult() { return drawResult != null; }
+    String drawStatus() { return drawing() ? drawWait.progress : hasDrawResult() ? drawResult.message() : ""; }
+
     private StudioDraw.Output drawOutput;
     private long drawFrame = Long.MIN_VALUE;
     private long usageSecond = -1;
@@ -637,9 +647,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
         String text = output == null ? "" : output.drain();
+        if (output != null) output.drainActivity(drawWait);
         if (!text.isEmpty()) drawWait.append(text);
         // Retain deltas in the tray without painting a hidden transcript on each token.
-        if (nativeMode && !attentive) {
+        if (drawBackground || nativeMode && !attentive) {
             drawFrame = Long.MIN_VALUE;
             return;
         }
@@ -780,7 +791,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public boolean formOpen() { return form.showing() || zenodoCredentials.showing(); }
 
     private boolean modal() {
-        return drawWait != null || approval.showing() || handoff.showing() || picker.showing() || formOpen();
+        return drawVisible() || approval.showing() || handoff.showing() || picker.showing() || formOpen();
     }
 
     public boolean textOpen() {
@@ -829,7 +840,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Scroll the conversation without moving the text caret or the underlying desk. */
     public void chatWheel(double offset) {
         if (!Double.isFinite(offset) || offset == 0) return;
-        if (drawWait != null) drawWait.scroll(offset);
+        if (drawVisible()) drawWait.scroll(offset);
         else if (picker.showing()) picker.scroll(offset);
         else if (form.showing()) form.scroll(offset);
         else if (chatOpen() && !modal()) chat.scroll(offset);
@@ -863,7 +874,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 .put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
                 .put("step", run == null ? 0 : run.step()).put("status", run == null ? "NONE" : run.status().name())
                 .put("formalArticle", formalArticle).put("autoResearch", automating())
-                .put("busy", worker != null).put("shellEnabled", false).put("quitting", quit);
+                .put("busy", worker != null || drawVisible()).put("drawing", drawing())
+                .put("drawBackground", drawing() && drawBackground).put("drawResultReady", hasDrawResult())
+                .put("shellEnabled", false).put("quitting", quit);
         if (screen == Screen.ROOM) {
             var current = options.seasonFor(java.time.LocalDate.now());
             result.put("expression", expression().name()).put("season", tour.view(current).name())
@@ -983,7 +996,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
-        if (drawWait != null) {
+        if (drawVisible()) {
             if (!local) throw new IllegalStateException();
             switch (key) {
                 case "ESCAPE" -> drawWait.press("draw_animation");
@@ -1152,12 +1165,35 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
-        if (drawWait != null) {
+        if (drawVisible()) {
             if (!local) throw new IllegalStateException();
-            if (id.equals("cancel")) external(id);
-            else drawWait.press(id);
+            switch (id) {
+                case "draw_background" -> {
+                    drawBackground = true;
+                    message = "抽卡在后台继续。回到思维池可查看进度和实录。";
+                }
+                case "cancel" -> {
+                    if (drawWait.requestCancel()) {
+                        drawWait.progress("正在取消…");
+                        drawOutput = null;
+                        drawWorker.interrupt();
+                    }
+                }
+                default -> drawWait.press(id);
+            }
             return;
         }
+        if (id.equals("draw_view")) {
+            if (!local || screen != Screen.POOL) throw new IllegalStateException();
+            if (drawing()) drawBackground = false;
+            else showDrawResult();
+            return;
+        }
+        if (drawing() && switch (id) {
+            case "draw_1", "draw_10", "draw_30", "draw_100", "weights", "schedule", "step_models", "model", "effort",
+                    "models", "collection" -> true;
+            default -> false;
+        }) throw new IllegalStateException();
         if (picker.showing()) { picker.press(id); return; }
         if (zenodoCredentials.showing()) { zenodoCredentials.press(id); return; }
         if (form.showing()) {
@@ -1353,7 +1389,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "start" -> {
                 String version = LeanToolchains.resolve(lean, releases).orElse("stable");
-                var book = notebook.start(cards.get(selected).id(), version, schedule.attempts());
+                Paper book;
+                try {
+                    book = notebook.startReviewed(cards.get(selected), version, schedule.attempts());
+                } catch (Notebook.TopicChanged changed) {
+                    refreshTopics(topicFilter, true);
+                    message = "选题内容已更新，请核对后再开题。";
+                    return;
+                }
                 refresh();
                 open(book, 0, 0);
             }
@@ -1594,14 +1637,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     chat.stop(this, worker);
                     return;
                 }
-                if (drawWait != null && !drawWait.requestCancel()) return;
                 ResearchAgent agent = running;
                 if (agent == null) worker.interrupt();
                 else Thread.startVirtualThread(() -> {
                     try { agent.cancel(); }
                     catch (IOException error) { agent.close(); }
                 });
-                drawOutput = null;
                 progress = "正在取消…";
             }
             case "review_draft" -> {
@@ -2123,6 +2164,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void confirmDraw(int n, String focus) throws IOException {
+        if (drawing() || hasDrawResult()) throw new IllegalStateException();
         int attempts = schedule.attempts();
         var output = new StudioDraw.Output();
         StudioDraw draw;
@@ -2135,25 +2177,71 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         consent.request(this, review("抽取选题", false), "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与所选规范并检索", draw.preview(),
                 approved -> {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();
-                    async("正在检索前作并审核候选题", () -> {
-                        int ticket = task;
-                        var result = draw.run(approved, text -> {
-                            output.next(text);
-                            updates.add(() -> {
-                                if (ticket == task && worker != null && drawOutput == output) {
-                                    progress = text;
-                                    revision++;
-                                }
-                            });
-                        });
-                        return () -> {
-                            if (!result.batch().cards().isEmpty()) showBatch(result.batch());
-                            message = result.message();
-                        };
-                    });
-                    drawOutput = output;
-                    drawWait = new StudioDrawWait(n, System.nanoTime());
+                    startDraw(n, output, progress -> draw.run(approved, progress));
                 });
+    }
+
+    @FunctionalInterface
+    interface DrawJob {
+        TopicDraw.Result run(Consumer<String> progress) throws IOException, InterruptedException;
+    }
+
+    // A draw owns its stream and cancellation independently of chat, readers and paper tasks.
+    void startDraw(int n, StudioDraw.Output output, DrawJob job) {
+        if (drawing() || hasDrawResult() || screen != Screen.POOL || quit) throw new IllegalStateException();
+        var panel = new StudioDrawWait(n, System.nanoTime());
+        drawWait = panel;
+        drawOutput = output;
+        drawBackground = false;
+        drawFrame = Long.MIN_VALUE;
+        revision++;
+        drawWorker = Thread.ofVirtual().name("Topic draw").start(() -> {
+            TopicDraw.Result result;
+            try {
+                result = job.run(text -> {
+                    output.next(text);
+                    updates.add(() -> {
+                        if (drawWait != panel || drawOutput != output) return;
+                        panel.progress(text);
+                        if (!drawBackground || screen == Screen.POOL) revision++;
+                    });
+                });
+                if (output.stalled()) {
+                    result = new TopicDraw.Result(result.batch(),
+                            "等待服务进展超时，已停止本次请求，未自动重发。已审核的题卡保留，请核对用量后再续抽。");
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                result = new TopicDraw.Result(null, "抽卡已取消，已审核的题卡保留。");
+            } catch (IOException | RuntimeException failure) {
+                result = new TopicDraw.Result(null, "抽卡未完成，请核对网络、授权与审核记录。");
+            }
+            TopicDraw.Result ready = result;
+            updates.add(() -> {
+                if (drawWait != panel) return;
+                drawResult = ready;
+                boolean present = drawVisible();
+                drawWorker = null;
+                drawOutput = null;
+                drawWait = null;
+                drawBackground = false;
+                if (present) showDrawResult();
+                else if (screen != Screen.CARD && !queue.showing()) {
+                    // Keep other pages, drafts, research status, and the selected card intact.
+                    try { refreshTopics(topicFilter, true); }
+                    catch (IOException ignored) { /* Re-read when the player asks to see the result. */ }
+                }
+                revision++;
+            });
+        });
+    }
+
+    private void showDrawResult() {
+        if (drawResult == null || screen != Screen.POOL) throw new IllegalStateException();
+        var result = drawResult;
+        drawResult = null;
+        if (result.batch() != null && !result.batch().cards().isEmpty()) showBatch(result.batch());
+        message = result.message();
     }
 
     private void playReveal(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
@@ -2315,8 +2403,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             updates.add(() -> {
                 if (ticket != task) return;
                 worker = null;
-                drawWait = null;
-                drawOutput = null;
                 progress = "";
                 done.run();
                 if (chat.busy()) chat.failed(message);
@@ -2329,6 +2415,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public void close() {
         zenodoSettingsVisit = null;
         task++;
+        if (drawWorker != null && drawOutput != null) drawWorker.interrupt();
+        drawWorker = null;
+        drawResult = null;
         drawOutput = null;
         drawWait = null;
         accounts.alias.cancel();
