@@ -32,6 +32,13 @@ import java.util.function.Consumer;
 /** A single consent covers the visible inputs and one group of step-zero searches for the missing places. */
 public final class TopicDraw {
     private static final int DEFAULT_LIMIT = 10;
+    // This is a filling guide. Only the pinned review tool assigns the grade.
+    private static final String DECISION_GUIDE = """
+            decision 只表达推荐意见。填“未入选”的候选也要登记，仍可经本机审核收录。
+            先查冻结和缺项。八项原分齐全时，按 points 顺序，前四项用权重 3、4、4、3 加权求和得 V，后四项用 2、2、1、1 得 E。
+            “条件预研”至少要求 V≥50 且 V+E≥70，“优先审议”要求 V≥56 且 V+E≥85。达线后仍须逐项满足相应档位的全部条件。
+            例如 V=53、E=16 时总分只有 69，decision 必填“未入选”。有限预研的建议写入 reason，复评所需证据写入 condition。
+            """;
 
     private static void validateLimit(int limit) {
         if (limit < 1 || limit > 999) throw new IllegalArgumentException("每组检索上限须为 1 至 999 次。");
@@ -249,6 +256,7 @@ public final class TopicDraw {
                 + bounds + "第 " + (used / limit + 1) + " 组，第 " + (used % limit + 1) + " 次。含本次最多再检索 "
                 + left + " 次，补齐即停。只沿用下列资料及本次选定的第 0 步规范，后续按缺额调整本轮建议候选数，更新剩余轮次和本批已收录题名。"
                 + "taken 中的题目已占本批名额，不再复评或重复提交。\n" + fields
+                + DECISION_GUIDE
                 + TopicPool.requestFor(progress.deficit(), progress.focus(), titles, history, progress.remaining(),
                 progress.cards().stream().map(Card::title).toList());
     }
