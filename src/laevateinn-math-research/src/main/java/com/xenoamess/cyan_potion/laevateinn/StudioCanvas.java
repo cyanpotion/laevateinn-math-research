@@ -212,16 +212,16 @@ final class StudioCanvas {
         g.setColor(GOLD);
         g.drawLine(89, 312, 535, 312);
         g.fillPolygon(new int[]{548, 554, 560, 554}, new int[]{312, 306, 312, 318}, 4);
-        button("pool", "选题   ·   思维池", 86, 356, 236, 58, true, false);
-        button("library", "翻开论文书架", 342, 356, 209, 58, false, false);
+        button("pool", "选题   ·   思维池", 86, 356, 224, 50, true, false);
+        button("library", "翻开论文书架", 328, 356, 224, 50, false, false);
         button("settings", "研究设置", 1256, 28, 144, 46, false, false);
         button("career", "研究成就", 1256, 88, 144, 46, false, false);
-        button("daily", "窗边日常", 86, 430, 236, 48, false, false);
-        button("last_page", "接着上次读", 342, 430, 209, 48, false, false);
-        if (s.paper != null) button("desk", "回到研究桌", 86, 494, 236, 48, false, false);
-        button("more", "更多功能", s.paper == null ? 86 : 342, 494, s.paper == null ? 465 : 209, 48, false, false);
-        button("story", "博士的笔记", 86, 555, 236, 46, false, false);
-        button("exit_game", "退出游戏", 342, 555, 209, 46, false, true);
+        button("daily", "窗边日常", 86, 420, 224, 50, false, false);
+        button("last_page", "接着上次读", 328, 420, 224, 50, false, false);
+        if (s.paper != null) button("desk", "回到研究桌", 86, 484, 224, 50, false, false);
+        button("more", "更多功能", s.paper == null ? 86 : 328, 484, s.paper == null ? 466 : 224, 50, false, false);
+        button("story", "博士的笔记", 86, 548, 224, 50, false, false);
+        button("exit_game", "退出游戏", 328, 548, 224, 50, false, true);
         area("books", 120, 699, 211, 60, false);
         area("notebook", 825, 713, 382, 47, false);
         if (s.options.touch() && !s.rest.resting()) {

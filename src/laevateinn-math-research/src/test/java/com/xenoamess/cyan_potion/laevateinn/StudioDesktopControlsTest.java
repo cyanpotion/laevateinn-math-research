@@ -34,8 +34,15 @@ final class StudioDesktopControlsTest {
             click(room, "exit_game");
             assertEquals(1, exits.get());
             assertFalse(room.quitting(), "A deferred or declined native exit must keep the room open");
-            click(room, "settings");
             var canvas = new StudioCanvas();
+            canvas.paint(room);
+            var first = canvas.find("pool");
+            for (String id : new String[]{"library", "daily", "last_page", "story", "exit_game"}) {
+                var other = canvas.find(id);
+                assertEquals(first.w(), other.w());
+                assertEquals(first.h(), other.h());
+            }
+            click(room, "settings");
             canvas.paint(room);
             var anchor = canvas.find("more");
             for (String id : new String[]{"room", "pool", "library", "settings", "usage"}) {
