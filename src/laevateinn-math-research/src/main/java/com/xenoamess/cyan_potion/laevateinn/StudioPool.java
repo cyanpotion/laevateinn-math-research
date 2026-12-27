@@ -21,6 +21,24 @@ final class StudioPool {
 
     private StudioPool() { }
 
+    enum Recheck {
+        READY(""), DRAWING("抽卡中，回选题簿看进度"), UNREAD("请先回选题簿查看结果");
+
+        final String hint;
+
+        Recheck(String hint) { this.hint = hint; }
+
+        static Recheck state(ResearchSession s) {
+            if (s.drawing()) return DRAWING;
+            return s.hasDrawResult() ? UNREAD : READY;
+        }
+
+        void button(StudioCanvas c, int x, int y, int w, int h) {
+            if (this == READY) c.button("topic_recheck", "继续核查", x, y, w, h, true, true);
+            else c.disabledButton("继续核查", x, y, w, h);
+        }
+    }
+
     static void paint(StudioCanvas c, ResearchSession s) {
         var queue = s.queue.view();
         if (queue != null) {
@@ -41,8 +59,8 @@ final class StudioPool {
             c.title("未入池", 108, 244, 22, GOLD);
             String tip = s.discardCount == 0 ? "抽卡时未自动收录的题目会保留在这里。"
                     : pending == 0 ? "捞回后可手动开题，原审核意见和风险提示会保留。"
-                    : rejected == 0 ? "核查尚未完成，暂不评级。可逐题选择「继续核查」。"
-                    : "待核题目可继续核查。F 废牌可捞回，原审核意见会保留。";
+                    : rejected == 0 ? "核查尚未完成，暂不评级。点卡片查看核查要求。"
+                    : "待核题目暂不评级。F 废牌可捞回，原审核意见会保留。";
             c.text(tip, 223, 243, 17, INK);
         } else {
             toolbar(c, s);
@@ -129,8 +147,11 @@ final class StudioPool {
         if (s.selected + 1 < s.cards.size()) c.button("next", "下一张", 315, 642, 103, 44, false, false);
         if (s.discards) {
             if (card.pendingReview()) {
-                c.button("topic_recheck", "继续核查", 682, 642, 153, 44, true, true);
-                c.text("点卡片查看待核原因。确认授权后才会提交本题，历史揭牌保持原样。", 89, 718, 17, MUTED);
+                var recheck = Recheck.state(s);
+                recheck.button(c, 682, 642, 153, 44);
+                c.text(recheck == Recheck.READY
+                        ? "点卡片查看待核原因。确认授权后才会提交本题，历史揭牌保持原样。"
+                        : recheck.hint + "。仍可翻看题卡和核查依据。", 89, 718, 17, MUTED);
                 return;
             }
             c.button("discard_rescue", "捞回思维池", 682, 642, 153, 44, true, false);

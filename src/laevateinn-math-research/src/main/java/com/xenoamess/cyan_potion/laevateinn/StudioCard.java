@@ -29,6 +29,11 @@ final class StudioCard {
     }
 
     static int paint(StudioCanvas c, Card card, int page, StudioCardSkin skin, boolean discards) {
+        return paint(c, card, page, skin, discards, StudioPool.Recheck.READY);
+    }
+
+    static int paint(StudioCanvas c, Card card, int page, StudioCardSkin skin, boolean discards,
+                     StudioPool.Recheck recheck) {
         Graphics2D g = c.g;
         g.setColor(RULE);
         g.drawLine(339, 129, 339, 707);
@@ -46,7 +51,9 @@ final class StudioCard {
                 pending ? StudioCardArt.PENDING_INK : GOLD);
         Font body = g.getFont();
         boolean canStart = !discards && !pending && !card.trashed() && !card.grade().equals("冻结");
-        c.lines(discards && !pending ? "捞回后仍保留 F 档风险" : guidance(card), 103, 618, 218, 17, 1, INK);
+        String hint = discards && !pending ? "捞回后仍保留 F 档风险" : guidance(card);
+        if (pending && recheck != StudioPool.Recheck.READY) hint = recheck.hint;
+        c.lines(hint, 103, 618, 218, 17, 1, INK);
         c.button("card_close", discards ? "返回未入池列表" : "收起详情", 102, 655, 182, 48, !canStart && !pending, false);
 
         var lines = layout(g, body, card);
@@ -74,7 +81,7 @@ final class StudioCard {
         if (page > 0) c.button("card_prev", "上一页", 374, 665, 143, 43, false, false);
         c.text((page + 1) + "   /   " + pages, 826, 694, 19, INK);
         if (discards && !card.started() && !card.trashed()) {
-            if (pending) c.button("topic_recheck", "继续核查", 987, 665, 176, 43, true, true);
+            if (pending) recheck.button(c, 987, 665, 176, 43);
             else if ("F".equals(card.grade())) c.button("discard_rescue", "捞回思维池", 987, 665, 176, 43, false, false);
         } else if (canStart) {
             c.button("start", card.started() ? "回到论文" : rescued ? "手动开题" : "写论文", 987, 665, 176, 43, true, false);

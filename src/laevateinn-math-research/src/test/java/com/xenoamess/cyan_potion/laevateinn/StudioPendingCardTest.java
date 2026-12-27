@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +48,50 @@ final class StudioPendingCardTest {
                 }
             }
         }
+    }
+
+    @Test void backgroundDrawAndUnreadResultBlockOnlyRecheckingInBothViews(@TempDir Path home) throws Exception {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            session.discards = true;
+            session.cards = List.of(card("待核", "树"), card("F", "路径"));
+            session.poolTotal = session.discardCount = 2;
+            session.pendingReviewCount = 1;
+            for (var screen : List.of(ResearchSession.Screen.POOL, ResearchSession.Screen.CARD)) {
+                session.screen = screen;
+                session.selected = 0;
+                canvas.paint(session);
+                var active = canvas.find("topic_recheck");
+                assertNotNull(active);
+                session.drawWait = new StudioDrawWait(10, System.nanoTime());
+                session.drawBackground = true;
+                var waiting = blockedHint(canvas, session, active);
+                session.drawWait = null;
+                session.drawBackground = false;
+                session.drawResult = new TopicDraw.Result(null, "本次未收录题卡。");
+                var unread = blockedHint(canvas, session, active);
+                assertFalse(Arrays.equals(waiting, unread), "The hint must explain what to do next");
+                session.drawResult = null;
+                canvas.paint(session);
+                assertEquals(active, canvas.find("topic_recheck"));
+            }
+        }
+    }
+
+    private static int[] blockedHint(StudioCanvas canvas, ResearchSession session, StudioCanvas.Control active) {
+        canvas.paint(session);
+        assertNull(canvas.find("topic_recheck"));
+        assertTrue(canvas.hit(active.x() + active.w() / 2, active.y() + active.h() / 2).isEmpty());
+        boolean list = session.screen == ResearchSession.Screen.POOL;
+        assertNotNull(canvas.find(list ? "card_detail" : "card_close"));
+        if (list) assertNotNull(canvas.find("next"));
+        var hint = list ? canvas.frame.getRGB(89, 697, 736, 27, null, 0, 736)
+                : canvas.frame.getRGB(103, 597, 218, 27, null, 0, 218);
+        session.selected = 1;
+        canvas.paint(session);
+        assertNotNull(canvas.find("discard_rescue"));
+        session.selected = 0;
+        return hint;
     }
 
     @Test void fullReaderLeadsWithTheMissingChecksBeforeTheQuestion() throws IOException {

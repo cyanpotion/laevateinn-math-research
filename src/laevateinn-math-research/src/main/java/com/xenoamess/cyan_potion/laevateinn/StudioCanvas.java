@@ -320,7 +320,8 @@ final class StudioCanvas {
             case RESOURCES -> StudioResources.paint(this, s);
             case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page(),
                     s.advisor::remembered, s.accounts.refresh::status, s.drawing());
-            case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage, s.cardSkin, s.discards);
+            case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage, s.cardSkin, s.discards,
+                    StudioPool.Recheck.state(s));
             case DIFF -> s.diff.paint(this, s.detailPage);
             case NETWORK -> s.connections.paint(this, s);
             case SETTINGS -> StudioSettingsPage.draw(this, s);

@@ -11,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -134,9 +136,23 @@ final class StudioSingleDrawJourneyTest {
         return room.render().getRGB(98, 261, 708, height, null, 0, 708);
     }
 
-    @Test void anUnresolvedCandidateKeepsItsReasonAndCanRequestASeparateReview() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anUnresolvedCandidateKeepsItsReasonAndCanRequestASeparateReview(boolean background) throws Exception {
         answer = ANSWER.replace("\"clear\"", "\"uncertain\"");
-        byte[] mask = drawOnce();
+        byte[] mask = drawOnce(background);
+        if (background) {
+            assertTrue(room.hasDrawResult());
+            press("discard_view");
+            assertFalse(hasRecheck());
+            press("card_detail");
+            assertFalse(hasRecheck());
+            press("card_close");
+            press("discard_view");
+            click("draw_view");
+            assertFalse(room.hasDrawResult());
+            assertEquals(1, calls.size());
+        }
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         assertTrue(room.notebook.topics().cards().isEmpty());
         var batch = room.notebook.topics().batches().getFirst();
@@ -162,6 +178,8 @@ final class StudioSingleDrawJourneyTest {
         assertFalse(room.state().toString().contains(TITLE));
         press("report_close");
         press("discard_view");
+        assertTrue(hasRecheck());
+        if (background) press("card_detail");
         click("topic_recheck");
         assertTrue(room.approval.showing(), () -> room.message);
         assertEquals(1, calls.size());
@@ -180,7 +198,11 @@ final class StudioSingleDrawJourneyTest {
         assertEquals(1, calls.size());
     }
 
-    private byte[] drawOnce() throws Exception {
+    private boolean hasRecheck() {
+        return room.state().path("controls").valueStream().anyMatch(c -> c.path("id").asText().equals("topic_recheck"));
+    }
+
+    private byte[] drawOnce(boolean background) throws Exception {
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.createDirectory(rules.resolve("analysis"));
         var scorer = "analysis/review_topics.py";
@@ -242,6 +264,7 @@ final class StudioSingleDrawJourneyTest {
         assertArrayEquals(mask, room.screenshot());
         for (String hidden : List.of(FOCUS, TITLE, SOURCE)) assertFalse(room.state().toString().contains(hidden));
 
+        if (background) click("draw_background");
         finish.complete(true);
         await(() -> !room.drawing());
         assertEquals(1, calls.size());
@@ -255,7 +278,7 @@ final class StudioSingleDrawJourneyTest {
     }
 
     @Test void oneConsentStreamsAndRevealsOneCardThatCanBeReplayedAfterRestart() throws Exception {
-        byte[] mask = drawOnce();
+        byte[] mask = drawOnce(false);
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         press("reveal_skip");
         var batch = room.notebook.topics().latestReveal().orElseThrow();
