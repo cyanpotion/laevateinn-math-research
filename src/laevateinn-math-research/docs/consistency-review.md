@@ -77,7 +77,7 @@
 | --- | --- |
 | [整体交互](design.md)、[研究室](studio.md)、[讲堂](lecture.md)、[猜想簿](conjectures.md) | 从旧稿选句到反例、加条件形成新问题、送交指定论文，前后能对上。只读讲解不改稿。四叶树的共点和共边例子成立。后续实验黑板与首版的预设互动范围清楚 |
 | [博士](companion.md)、[主线](story.md)、[音乐](music.md)、[彩蛋](little-moments.md) | 标准图与造型说明相符。好感、完成篇数和真实发表分别驱动不同事件。未接博士的题仍可进入终章。首篇完整主题、百篇与终章连播、托盘静音的时序兼容。用并行完稿、跳过演出、离线重播检查不重发奖励、不泄露未开放对白 |
-| [引擎 Live2D 模块](../../../engine/cyan_potion/src/engine-live2d/README.md)与发行包 | 标准 PNG 尚无动作绑定。开工早期用原创测试模型核对可渲染的模型版本、Core 加载、主窗和悬浮窗切换。分发前逐项核实模型、语音、字体、原生库的许可，尤其是 [Cubism SDK 的发布条件](https://www.live2d.com/en/sdk/license/)。尚未核准发行材料 |
+| [角色表情和互动](companion.md)与发行包 | 首版采用静态图差分。核对三张表情图的切换和复位、四处轻触回应、暂停触碰与关闭互动。另核对主窗和悬浮窗切换。分发前逐项核实随包图像、音频、字体和原生库的许可。后续若接入 Live2D，再核验模型版本、动作绑定、Core 加载和 [Cubism SDK 的发布条件](https://www.live2d.com/en/sdk/license/) |
 | [第一次启动](getting-started.md)、[生涯档案](career.md)与[资源面板](resources.md) | 批量导入和完整迁移语义分开。[Zotero 本机写入](https://www.zotero.org/support/dev/web_api/v3/local_api)和 [OpenAlex 的用量](https://help.openalex.org/api/authentication/)独立于研究账号。离线、缺件、拒权和托盘等待应保留可读内容和上次有效记录。请求次数、工作时长、周期余额不可互相换算 |
 | [投稿与返修](submission.md)、[Zenodo](zenodo.md)和[复现](reproduction.md) | 上架、可复现、预印本、实际投稿、录用与正式发表分开成立。模型自动写完不代表满足 [Zenodo 的人类研究基础与披露要求](https://support.zenodo.org/help/en-gb/13-policies/227-what-is-your-usage-policy-for-generative-ai-for-depositors)。仅有提示生成的成品不得放行。用[独立沙盒](https://sandbox.zenodo.org/)测发布超时、回查已公开记录和新版本误带旧附件，实际投稿仍由玩家完成 |
 

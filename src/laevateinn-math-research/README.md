@@ -45,7 +45,7 @@
 | 选刊费用限制、累计发表支出、引用与 h-index、可选的发表后追踪、年度报告和回忆录 | [学术生涯档案](docs/career.md) |
 | 预先填写自己的 Zenodo API Key，选好论文版本后一键公开预印本 | [Zenodo 发布](docs/zenodo.md) |
 | 玩家自己的英文署名、Title、机构、通信地址、ORCID 与匿名稿 | [身份卡与署名](docs/identity.md) |
-| 莱雯婷的读音、喜好、3 月 14 日生日、Live2D 互动、作息、私人信箱、本地语音、长期记忆、百篇纪念和研究室装修 | [博士和研究室](docs/companion.md) |
+| 莱雯婷的读音、喜好、3 月 14 日生日、首版静态图差分与轻触互动、作息、私人信箱、本地语音、长期记忆、百篇纪念和研究室装修 | [博士和研究室](docs/companion.md) |
 | 查看 CPU、GPU、逐篇用量、实验和智能体进度，限制占用并熄屏研究 | [研究资源面板](docs/resources.md) |
 | 订阅、多账号优先级和启停、用量刷新与恢复、分阶段模型与推理强度、并行研究和托盘 | [订阅接入与智能体](docs/client.md) |
 | Codex 与 Responses 的分工、Paseo 架构参考、后续第三方 API 的接入条件 | [执行架构与多供应商任务清单](docs/research-providers.md) |
