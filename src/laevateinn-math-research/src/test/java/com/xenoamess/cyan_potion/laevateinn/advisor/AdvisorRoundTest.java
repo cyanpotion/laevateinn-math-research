@@ -390,6 +390,28 @@ class AdvisorRoundTest {
         assertEquals(1, requests.size());
     }
 
+    @Test void protocolNoticesUseOnlyLocalEvidenceAndRetainEachTurnsAdmission() {
+        replies.add(new Reply(200, "data: {\"PRIVATE\":\n\n"));
+        replies.add(new Reply(200, """
+                data: {"type":"response.created","sequence_number":7,"response":{"id":"PRIVATE_ID"}}
+
+                data: {"type":"response.output_text.delta","sequence_number":7,"delta":"PRIVATE_TEXT"}
+
+                """));
+        var malformed = failure(false);
+        assertEquals(Delivery.UNKNOWN, malformed.delivery());
+        assertEquals(Diagnostic.MALFORMED_JSON, malformed.diagnostic());
+        assertTrue(malformed.getMessage().contains("事件数据无法按 JSON 解析"));
+        assertTrue(malformed.getMessage().contains("受理状态不明，请先核对，不能直接重发"));
+        var repeated = failure(false);
+        assertEquals(Delivery.ACCEPTED, repeated.delivery());
+        assertEquals(Diagnostic.SEQUENCE_REPEATED, repeated.diagnostic());
+        assertTrue(repeated.getMessage().contains("事件序号重复"));
+        assertTrue(repeated.getMessage().contains("已受理，未采用结果，未自动重发"));
+        assertTrue(previews.isEmpty());
+        assertEquals(2, requests.size());
+    }
+
     @Test void explicitRejectionBlocksTheChoiceAndACrossAccountRetryNeverSends() throws Exception {
         replies.add(new Reply(400, "{\"error\":{\"code\":\"model_not_found\",\"message\":\"PRIVATE\"}}"));
         assertEquals(Delivery.REJECTED, failure(false).delivery());

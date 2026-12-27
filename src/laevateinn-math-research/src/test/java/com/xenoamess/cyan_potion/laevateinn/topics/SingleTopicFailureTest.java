@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
@@ -21,6 +22,7 @@ class SingleTopicFailureTest {
     private static final Path RULES = Path.of("math_research_public");
     private static final String TOOL = "analysis/review_topics.py";
     private static final String PRIVATE = "PRIVATE-SYNTHETIC";
+    private static final String RAW_EVENT = "RAW-EVENT-SYNTHETIC";
     @TempDir Path profile;
     private final UUID owner = UUID.randomUUID();
     private final AtomicBoolean denyNextCheck = new AtomicBoolean();
@@ -34,7 +36,7 @@ class SingleTopicFailureTest {
                 }, 2);
     }
 
-    private void assertStopped(Path rules, TopicDraw.Search search, String diagnostic) throws IOException {
+    private TopicDraw.Result assertStopped(Path rules, TopicDraw.Search search, String diagnostic) throws IOException {
         var draw = plan(rules, search);
         var result = draw.run(draw.preview(), ignored -> {});
         assertEquals(draw.requestId().toString(), result.batch().id());
@@ -47,6 +49,7 @@ class SingleTopicFailureTest {
         assertFalse(result.message().contains(profile.toString()));
         assertFalse(result.message().contains(owner.toString()));
         assertUnconfirmed(rules, draw);
+        return result;
     }
 
     private void assertUnconfirmed(Path rules, TopicDraw draw) throws IOException {
@@ -64,7 +67,12 @@ class SingleTopicFailureTest {
         assertTrue(reopened.batches().isEmpty());
         assertTrue(reopened.cards().isEmpty());
         var next = plan(rules, request -> fail("Only a fresh confirmation may send"));
+        assertEquals(draw.requestId(), next.unfinishedRequest().orElseThrow());
         assertNotEquals(draw.requestId(), next.requestId());
+        assertFalse(next.preview().contains(draw.requestId().toString()));
+        assertFalse(next.preview().contains(RAW_EVENT));
+        assertFalse(next.preview().contains(owner.toString()));
+        assertFalse(next.preview().contains(profile.toString()));
         assertTrue(next.preview().startsWith("请求编号 " + next.requestId() + "\n"));
         assertTrue(next.preview().contains("\"requestId\":\"" + next.requestId() + "\""));
         assertTrue(next.preview().contains("上次请求可能已送达，未取得完整审核记录"));
@@ -74,12 +82,24 @@ class SingleTopicFailureTest {
         assertEquals(1, sent.get());
     }
 
-    @Test void typedErrorsShowTheSafeReasonAndNeverTheExceptionText() throws IOException {
-        class MissingEnd extends IOException implements TopicDraw.SearchNotice {
-            MissingEnd() { super(PRIVATE + owner + profile); }
-            @Override public TopicDraw.DrawProblem drawProblem() { return TopicDraw.DrawProblem.MISSING_COMPLETION; }
+    @ParameterizedTest
+    @CsvSource({
+            "MISSING_COMPLETION, 未收到完成信号",
+            "MALFORMED_JSON, 事件数据不是有效的 JSON",
+            "CONFLICTING_RESPONSE, 响应编号无效或前后不一致",
+            "SEQUENCE_GAP, 事件序号不连续",
+            "INVALID_TOOL_CALL, 工具调用记录异常"
+    })
+    void typedErrorsShowTheSafeReasonAndNeverTheExceptionText(TopicDraw.DrawProblem problem, String diagnostic)
+            throws IOException {
+        class ProtocolFailure extends IOException implements TopicDraw.SearchNotice {
+            ProtocolFailure() { super(TopicDraw.DrawProblem.TIMEOUT.description() + RAW_EVENT + PRIVATE + owner + profile); }
+            @Override public TopicDraw.DrawProblem drawProblem() { return problem; }
         }
-        assertStopped(RULES, request -> { throw new MissingEnd(); }, "未收到完成信号。本轮未确认");
+        var result = assertStopped(RULES, request -> { throw new ProtocolFailure(); }, diagnostic + "。本轮未确认");
+        assertEquals(new TopicDraw.Stop(TopicDraw.Stage.SEARCH, problem), result.stop());
+        assertFalse(result.message().contains(TopicDraw.DrawProblem.TIMEOUT.description()));
+        assertFalse(result.message().contains(RAW_EVENT));
     }
 
     @Test void searchErrorsCannotInjectUntrustedReasonsOrExposeRequestDetails() throws IOException {

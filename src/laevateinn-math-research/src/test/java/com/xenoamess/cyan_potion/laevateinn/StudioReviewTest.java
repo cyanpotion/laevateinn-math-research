@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -324,11 +325,41 @@ class StudioReviewTest {
                 assertEquals(issue == Issue.MISSING_COMPLETION || issue == Issue.TRUNCATED_EVENT
                         || issue == Issue.TRUNCATED_BODY, view.contains("回复片段不能作为完整结果"), issue.name());
             }
-            for (var forged : List.of(blocked(2, 1, 0, issue.acceptedGap()), pending.reject(id, issue.acceptedGap()),
-                    pending.interrupted(id, issue.acceptedGap() + SENSITIVE))) {
-                for (String view : both(forged)) {
-                    assertFalse(view.contains(issue.label()) || view.contains("不能凭编号续接回复"), issue.name());
+            assertIgnoresForgedIssue(pending, issue);
+        }
+    }
+
+    @Test void protocolAdviceUsesTheRecordedFailureWithoutReplayingOrQuotingTheResponse() {
+        var pending = ResearchRun.start(SENSITIVE, 2, 1).dispatch("v", SENSITIVE);
+        var groups = Map.of(
+                "记录未说明格式异常的具体原因", List.of(Issue.PROTOCOL),
+                "无法核对完整的回复事件", List.of(Issue.MALFORMED_JSON, Issue.CONFLICTING_EVENT, Issue.MISSING_EVENT_DATA),
+                "无法确认片段属于同一条回复", List.of(Issue.CONFLICTING_RESPONSE),
+                "无法核实回复事件的顺序", List.of(Issue.SEQUENCE_MISSING, Issue.SEQUENCE_INVALID,
+                        Issue.SEQUENCE_REPEATED, Issue.SEQUENCE_REVERSED, Issue.SEQUENCE_GAP),
+                "回复片段不能作为完整结果", List.of(Issue.INVALID_DELTA, Issue.INVALID_MESSAGE, Issue.INVALID_TEXT_PART),
+                "无法确认本轮已正常完成", List.of(Issue.INVALID_COMPLETION),
+                "确认当前通道支持所需工具", List.of(Issue.INVALID_TOOL_CALL));
+        groups.forEach((hint, issues) -> {
+            for (var issue : issues) {
+                var failed = pending.interrupted(pending.pending().id(), issue.acceptedGap());
+                for (String view : both(failed)) {
+                    assertTrue(view.contains(hint) && view.contains(issue.acceptedGap()), issue.name());
+                    assertTrue(view.contains("已计次，不会自动重发") && view.contains("原请求编号仅供核对"), issue.name());
+                    assertTrue(view.contains("服务状态") && view.contains("不能凭编号续接回复"), issue.name());
                 }
+                assertIgnoresForgedIssue(pending, issue);
+            }
+        });
+    }
+
+    private static void assertIgnoresForgedIssue(ResearchRun pending, Issue issue) {
+        String id = pending.pending().id();
+        for (var forged : List.of(blocked(2, 1, 0, issue.acceptedGap()), pending.reject(id, issue.acceptedGap()),
+                pending.interrupted(id, issue.acceptedGap() + SENSITIVE),
+                pending.interrupted(id, issue.acceptedGap() + "（记录 2）"))) {
+            for (String view : both(forged)) {
+                assertFalse(view.contains(issue.label()) || view.contains("不能凭编号续接回复"), issue.name());
             }
         }
     }

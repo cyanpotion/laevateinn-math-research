@@ -83,6 +83,13 @@ public final class ResponsesClient implements AutoCloseable {
         INCOMPLETE, INTERRUPTED, BUDGET, TOOL, FAILED
     }
 
+    /** Only a local check can identify a protocol violation. Service-provided codes are untrusted. */
+    public enum ProtocolIssue {
+        UNKNOWN, MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA, CONFLICTING_RESPONSE,
+        SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP,
+        INVALID_DELTA, INVALID_MESSAGE, INVALID_TEXT_PART, INVALID_COMPLETION, INVALID_TOOL_CALL
+    }
+
     /** Safe diagnostics. Deliberately excludes raw server messages, request data and tokens. */
     public static final class Failure extends IOException {
         private static final long serialVersionUID = 1L;
@@ -93,12 +100,22 @@ public final class ResponsesClient implements AutoCloseable {
         private final String requestId;
         private final String shape;
         private final String retryAfter;
+        private final ProtocolIssue protocolIssue;
 
         Failure(Kind kind, String code) {
             this(kind, code, "", 0, "", "local", "");
         }
 
+        Failure(Kind kind, String code, ProtocolIssue issue) {
+            this(kind, code, "", 0, "", "local", "", issue);
+        }
+
         Failure(Kind kind, String code, String param, int status, String requestId, String shape, String retryAfter) {
+            this(kind, code, param, status, requestId, shape, retryAfter, ProtocolIssue.UNKNOWN);
+        }
+
+        Failure(Kind kind, String code, String param, int status, String requestId, String shape, String retryAfter,
+                ProtocolIssue issue) {
             super(kind.name() + (status > 0 ? " (HTTP " + status + ")" : ""));
             this.kind = kind;
             this.code = code;
@@ -107,10 +124,14 @@ public final class ResponsesClient implements AutoCloseable {
             this.requestId = requestId;
             this.shape = shape;
             this.retryAfter = retryAfter;
+            this.protocolIssue = Objects.requireNonNull(issue);
         }
 
         /** Suggested recovery category. */
         public Kind kind() { return kind; }
+
+        /** A fixed diagnostic for locally detected stream errors, independent of the response payload. */
+        public ProtocolIssue protocolIssue() { return protocolIssue; }
 
         /** Structured service or local failure code, empty when absent. */
         public String code() { return code; }
@@ -382,7 +403,7 @@ public final class ResponsesClient implements AutoCloseable {
                         if (!"completed".equals(item.path("status").textValue()) || item.hasNonNull("error")
                                 || !"assistant".equals(item.path("role").textValue())
                                 || !item.path("content").isArray()) {
-                            throw new Failure(Kind.INCOMPLETE, "invalid_message");
+                            throw new Failure(Kind.INCOMPLETE, "invalid_message", ProtocolIssue.INVALID_MESSAGE);
                         }
                         for (JsonNode part : item.path("content")) {
                             if ("refusal".equals(part.path("type").asText())) {
@@ -390,7 +411,7 @@ public final class ResponsesClient implements AutoCloseable {
                             }
                             if (!"output_text".equals(part.path("type").asText()) || !part.path("text").isTextual()
                                     || ResponseTransport.invalidItem(part)) {
-                                throw new Failure(Kind.INCOMPLETE, "invalid_text_part");
+                                throw new Failure(Kind.INCOMPLETE, "invalid_text_part", ProtocolIssue.INVALID_TEXT_PART);
                             }
                             // Non-final phases can be replayed during a read, so validate those too.
                             if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;

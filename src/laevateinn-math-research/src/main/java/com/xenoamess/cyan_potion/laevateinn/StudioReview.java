@@ -222,6 +222,27 @@ final class StudioReview {
     private static final Pattern JOURNAL_LABEL = Pattern.compile(
             "第 (?:[1-9]|1[0-2]) 条的(?:期刊|路线|分区)标签需先在本机核对。");
 
+    private static String acceptedCheck(Issue issue) {
+        return switch (issue) {
+            case SEARCH_UNVERIFIED -> "请核对本篇所用模型和通道能否完成联网检索。";
+            case NO_SOURCE -> "请核对检索工具能否返回实际查阅的网页来源。";
+            case DISCONNECTED -> "记录未说明断开的具体原因。" + CHECK_CONNECTION;
+            case CONNECTION, DEADLINE, HEADERS_TIMEOUT, HEADERS_IO, STREAM_READ_TIMEOUT,
+                    STREAM_PROGRESS_TIMEOUT, STREAM_SILENCE_TIMEOUT, SOCKET_INTERRUPTED -> CHECK_CONNECTION;
+            case MISSING_COMPLETION, TRUNCATED_EVENT, TRUNCATED_BODY, INVALID_DELTA, INVALID_MESSAGE,
+                    INVALID_TEXT_PART -> "回复片段不能作为完整结果。" + CHECK_CONNECTION;
+            case STREAM_EOF_TIMEOUT, TRAILING_EVENT -> "结束标记本身不能证明传输完整。" + CHECK_CONNECTION;
+            case PROTOCOL -> "记录未说明格式异常的具体原因。" + CHECK_CONNECTION;
+            case MALFORMED_JSON, CONFLICTING_EVENT, MISSING_EVENT_DATA -> "无法核对完整的回复事件。" + CHECK_CONNECTION;
+            case CONFLICTING_RESPONSE -> "无法确认片段属于同一条回复。" + CHECK_CONNECTION;
+            case SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED, SEQUENCE_GAP ->
+                    "无法核实回复事件的顺序。" + CHECK_CONNECTION;
+            case INVALID_COMPLETION -> "无法确认本轮已正常完成。" + CHECK_CONNECTION;
+            case INVALID_TOOL_CALL -> "请核对服务状态，并确认当前通道支持所需工具。" + REQUEST_ID_HINT;
+            default -> "请核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
+        };
+    }
+
     static List<String> guidance(ResearchRun run) {
         if (run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT) return List.of();
         var history = run.history();
@@ -243,20 +264,7 @@ final class StudioReview {
                     if (event.action() == ResearchRun.Action.INTERRUPT) {
                         var issue = acceptedIssue(history, i, reason);
                         if (issue != null && issue != Issue.UNKNOWN) {
-                            String check = switch (issue) {
-                                case SEARCH_UNVERIFIED -> "请核对本篇所用模型和通道能否完成联网检索。";
-                                case NO_SOURCE -> "请核对检索工具能否返回实际查阅的网页来源。";
-                                case DISCONNECTED -> "记录未说明断开的具体原因。" + CHECK_CONNECTION;
-                                case CONNECTION, DEADLINE, HEADERS_TIMEOUT, HEADERS_IO, STREAM_READ_TIMEOUT,
-                                        STREAM_PROGRESS_TIMEOUT, STREAM_SILENCE_TIMEOUT, SOCKET_INTERRUPTED ->
-                                        CHECK_CONNECTION;
-                                case MISSING_COMPLETION, TRUNCATED_EVENT, TRUNCATED_BODY ->
-                                        "回复片段不能作为完整结果。" + CHECK_CONNECTION;
-                                case STREAM_EOF_TIMEOUT, TRAILING_EVENT ->
-                                        "结束标记本身不能证明传输完整。" + CHECK_CONNECTION;
-                                default -> "请核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
-                            };
-                            return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + check);
+                            return List.of(issue.acceptedGap(), "本轮已计次，不会自动重发。" + acceptedCheck(issue));
                         }
                         String review = "本轮已受理但结果不完整。先核对「研究记录 → 研究历程」及「打开目录」中的最新稿件。";
                         return run.step() > 0 && issue == Issue.UNKNOWN

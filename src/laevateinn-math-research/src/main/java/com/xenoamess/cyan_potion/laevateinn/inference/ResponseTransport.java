@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
@@ -31,6 +32,7 @@ import java.time.Instant;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -319,7 +321,7 @@ final class ResponseTransport implements AutoCloseable {
                 throw receipt.interrupted("stream_stalled", stall);
             }
             if (ex instanceof Failure failure) throw failure;
-            if (ex instanceof JsonProcessingException) throw receipt.failure(Kind.INTERRUPTED, "malformed_json");
+            if (ex instanceof JsonProcessingException) throw receipt.protocol(ProtocolIssue.MALFORMED_JSON);
             if (Thread.interrupted()) {
                 throw new InterruptedException();
             }
@@ -530,7 +532,7 @@ final class ResponseTransport implements AutoCloseable {
             } else if (line.startsWith("event:")) {
                 String next = line.substring(6).strip();
                 if (!eventType.isEmpty() && !next.equals(eventType)) {
-                    throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
+                    throw receipt.protocol(ProtocolIssue.CONFLICTING_EVENT);
                 }
                 eventType = next;
             } else if (line.startsWith("data:")) {
@@ -541,9 +543,17 @@ final class ResponseTransport implements AutoCloseable {
             } else if (line.isEmpty()) {
                 String declared = eventType;
                 eventType = "";
+                // Only an explicitly empty transport heartbeat is a no-op. Never
+                // discard data or a named business event with a missing payload.
+                if (!done && completed == null && ("ping".equals(declared) || "keepalive".equals(declared))
+                        && (data.isEmpty() || "\n".contentEquals(data) || " \n".contentEquals(data))) {
+                    data.setLength(0);
+                    stream.signal(Phase.HEARTBEAT);
+                    continue;
+                }
                 if (data.isEmpty()) {
                     if (!declared.isEmpty()) {
-                        throw receipt.failure(Kind.INTERRUPTED, "missing_event_data");
+                        throw receipt.protocol(ProtocolIssue.MISSING_EVENT_DATA);
                     }
                     continue;
                 }
@@ -552,43 +562,40 @@ final class ResponseTransport implements AutoCloseable {
                 if ("[DONE]".equals(payload.strip())) {
                     // A missing frame separator must not turn a named failure into a clean end.
                     if (done || !declared.isEmpty() && !"done".equals(declared) && !"message".equals(declared)) {
-                        throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
+                        throw receipt.protocol(ProtocolIssue.CONFLICTING_EVENT);
                     }
                     done = true;
                     if (completed == null && body instanceof IdleBody watched) watched.progress(true);
                     continue;
                 }
                 JsonNode event = JSON.readTree(payload);
-                String type = event.path("type").asText(declared);
+                // "message" is SSE's default envelope. It neither supplies a JSON
+                // event type nor conflicts with the specific type inside the envelope.
+                if ("message".equals(declared)) declared = "";
+                String type = event.has("type") ? event.path("type").textValue() : declared;
                 JsonNode response = event.path("response");
                 if (response.hasNonNull("error") || event.hasNonNull("error")) {
-                    throw receipt.serviceFailure(response.hasNonNull("error") ? response : event, type);
+                    throw receipt.serviceFailure(response.hasNonNull("error") ? response : event,
+                            type == null ? "error" : type);
                 }
                 if ("error".equals(type) || "response.error".equals(type) || "response.failed".equals(type)) {
                     throw receipt.serviceFailure(event, type);
                 }
-                if (done || completed != null || !event.isObject() || type.isBlank()
+                if (done || completed != null || !event.isObject() || type == null || type.isBlank()
                         || !declared.isEmpty() && !declared.equals(type)) {
-                    throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
+                    throw receipt.protocol(ProtocolIssue.CONFLICTING_EVENT);
                 }
                 // A completed turn can authorize a document read or a manuscript draft. Reject
                 // contradictory response IDs before displaying a delta or accepting any output.
                 String bound = receipt.bind(responseId, event.path("response_id"));
                 bound = receipt.bind(bound, response.path("id"));
                 // A keepalive's sequence counts connection traffic, not response events.
-                if ("keepalive".equals(type)) {
+                if ("keepalive".equals(type) || "ping".equals(type) && event.size() == 1 && event.has("type")) {
                     stream.signal(Phase.HEARTBEAT);
                     continue;
                 }
                 responseId = bound;
-                JsonNode number = event.path("sequence_number");
-                if (sequence >= 0 || !number.isMissingNode()) {
-                    if (!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue() < 0
-                            || sequence >= 0 && number.longValue() != sequence + 1) {
-                        throw receipt.failure(Kind.INTERRUPTED, "sequence_gap");
-                    }
-                    sequence = number.longValue();
-                }
+                sequence = receipt.nextSequence(sequence, event.path("sequence_number"));
                 // Only a recognized response event establishes admission. Keep empty streams,
                 // proxy errors and unrecognized events unresolved until explicitly reconciled.
                 boolean recognized = acknowledged(type, event);
@@ -600,7 +607,7 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 switch (type) {
                     case "response.output_text.delta" -> {
-                        if (!event.path("delta").isTextual()) throw receipt.failure(Kind.INCOMPLETE, "invalid_delta");
+                        if (!event.path("delta").isTextual()) throw receipt.protocol(ProtocolIssue.INVALID_DELTA);
                         String delta = event.path("delta").textValue();
                         stream.deltas.accept(delta);
                         stream.part(event, event.path("content_index").asInt(0), delta, false);
@@ -658,8 +665,9 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.completed" -> {
                         if (!"completed".equals(response.path("status").textValue())
                                 || response.hasNonNull("incomplete_details") || !response.path("output").isArray()) {
-                            throw receipt.failure(Kind.INCOMPLETE, response.path("incomplete_details")
-                                    .path("reason").asText("invalid_completion"));
+                            String reason = response.path("incomplete_details").path("reason").asText(null);
+                            if (reason != null) throw receipt.failure(Kind.INCOMPLETE, reason);
+                            throw receipt.protocol(ProtocolIssue.INVALID_COMPLETION);
                         }
                         calls.verify(response.path("output"), receipt);
                         completed = response;
@@ -820,13 +828,13 @@ final class ResponseTransport implements AutoCloseable {
             String id = event.path("item_id").textValue();
             String value = event.path(finished ? "arguments" : "delta").textValue();
             if (id == null || id.isBlank() || value == null || finishedArguments.contains(id)) {
-                throw receipt.failure(Kind.INCOMPLETE, "invalid_streamed_arguments");
+                throw receipt.invalidCall("invalid_streamed_arguments");
             }
             if (finished) {
                 finishedArguments.add(id);
                 StringBuilder fragments = arguments.get(id);
                 if (fragments != null) {
-                    if (!value.contentEquals(fragments)) throw receipt.failure(Kind.INCOMPLETE, "truncated_arguments");
+                    if (!value.contentEquals(fragments)) throw receipt.invalidCall("truncated_arguments");
                     return;
                 }
             }
@@ -842,7 +850,7 @@ final class ResponseTransport implements AutoCloseable {
             Call previous = calls.put(id, call);
             if (id == null || id.isBlank() || finished && call.arguments() == null
                     || previous != null && (!finished || !previous.equals(new Call(item, false)))) {
-                throw receipt.failure(Kind.INCOMPLETE, "invalid_streamed_call");
+                throw receipt.invalidCall("invalid_streamed_call");
             }
         }
 
@@ -855,11 +863,11 @@ final class ResponseTransport implements AutoCloseable {
                 String actual = item.path("arguments").textValue();
                 if (announced != null && !announced.equals(new Call(item, announced.arguments() != null))
                         || expected != null && (actual == null || !actual.contentEquals(expected))) {
-                    throw receipt.failure(Kind.INCOMPLETE, "conflicting_streamed_call");
+                    throw receipt.invalidCall("conflicting_streamed_call");
                 }
             }
             if (!calls.isEmpty() || !arguments.isEmpty()) {
-                throw receipt.failure(Kind.INCOMPLETE, "missing_streamed_call");
+                throw receipt.invalidCall("missing_streamed_call");
             }
         }
     }
@@ -869,16 +877,52 @@ final class ResponseTransport implements AutoCloseable {
 
         void checkPart(JsonNode part, boolean finished) throws Failure {
             if ("refusal".equals(part.path("type").textValue())) throw failure(Kind.RESTRICTED, "refusal");
-            if (finished && invalidItem(part)) throw failure(Kind.INCOMPLETE, "invalid_text_part");
+            if (finished && invalidItem(part)) throw protocol(ProtocolIssue.INVALID_TEXT_PART);
         }
 
         String bind(String expected, JsonNode id) throws Failure {
             if (id.isMissingNode() || id.isNull()) return expected;
             String actual = id.textValue();
             if (actual == null || actual.isBlank() || expected != null && !expected.equals(actual)) {
-                throw failure(Kind.INTERRUPTED, "conflicting_response");
+                throw protocol(ProtocolIssue.CONFLICTING_RESPONSE);
             }
             return actual;
+        }
+
+        long nextSequence(long previous, JsonNode number) throws Failure {
+            if (number.isMissingNode()) {
+                if (previous < 0) return previous;
+                throw protocol(ProtocolIssue.SEQUENCE_MISSING);
+            }
+            if (!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue() < 0) {
+                throw protocol(ProtocolIssue.SEQUENCE_INVALID);
+            }
+            long next = number.longValue();
+            if (previous < 0) return next;
+            if (next == previous) throw protocol(ProtocolIssue.SEQUENCE_REPEATED);
+            if (next < previous) throw protocol(ProtocolIssue.SEQUENCE_REVERSED);
+            if (next - previous != 1) throw protocol(ProtocolIssue.SEQUENCE_GAP);
+            return next;
+        }
+
+        // Preserve the existing recovery codes. Never infer a local check from
+        // error.code or incomplete_details.reason supplied by the service.
+        Failure protocol(ProtocolIssue issue) {
+            Kind kind = switch (issue) {
+                case INVALID_DELTA, INVALID_TEXT_PART, INVALID_COMPLETION -> Kind.INCOMPLETE;
+                default -> Kind.INTERRUPTED;
+            };
+            String code = switch (issue) {
+                case SEQUENCE_MISSING, SEQUENCE_INVALID, SEQUENCE_REPEATED, SEQUENCE_REVERSED,
+                        SEQUENCE_GAP -> "sequence_gap";
+                default -> issue.name().toLowerCase(Locale.ROOT);
+            };
+            return new Failure(kind, code, "", status, requestId, "stream", retryAfter, issue);
+        }
+
+        Failure invalidCall(String code) {
+            return new Failure(Kind.INCOMPLETE, code, "", status, requestId, "stream", retryAfter,
+                    ProtocolIssue.INVALID_TOOL_CALL);
         }
 
         Failure failure(Kind kind, String code) {

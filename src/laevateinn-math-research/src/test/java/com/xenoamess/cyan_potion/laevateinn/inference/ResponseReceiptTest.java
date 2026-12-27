@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -37,6 +38,20 @@ class ResponseReceiptTest {
             """;
     private static final String DELTA = """
             data: {"type":"response.output_text.delta","sequence_number":1,"delta":"preview"}
+
+            """;
+    private static final String ADMITTED = START + """
+            data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_draw"}}
+
+            """;
+    private static final String SEARCHED = """
+            data: {"type":"response.web_search_call.completed","sequence_number":2,"item_id":"ws_1"}
+
+            """;
+    private static final String COMPLETED = """
+            data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_draw","status":"completed",
+            data: "output":[{"type":"web_search_call","id":"ws_1","status":"completed"},
+            data: {"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}
 
             """;
     private final List<String> requests = new CopyOnWriteArrayList<>();
@@ -78,6 +93,77 @@ class ResponseReceiptTest {
 
     private void draw(ResponsesClient client) throws IOException, InterruptedException {
         client.respondWithSearch("fixture", "model", "high", "rules", "question", listener);
+    }
+
+    private ResponsesClient stream(String events) throws IOException {
+        return open(exchange -> {
+            byte[] bytes = events.getBytes(UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        });
+    }
+
+    private static Stream<String> heartbeats() {
+        return Stream.of("event: ping\n\n", "event: keepalive\n\n",
+                "event: ping\ndata:\n\n", "event: keepalive\ndata:\n\n",
+                "data: {\"type\":\"ping\"}\n\n",
+                "event: message\ndata: {\"type\":\"keepalive\",\"sequence_number\":98}\n\n");
+    }
+
+    private static Stream<String> beforeSearch() {
+        return Stream.concat(heartbeats(), Stream.of("event: message\n"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("beforeSearch")
+    void onlyResponseEventsAdvanceTheNumberedStream(String prefix) throws Exception {
+        try (var client = stream(ADMITTED + prefix + SEARCHED + COMPLETED)) {
+            draw(client);
+        }
+        assertEquals(List.of(-1L, -1L, 0L, 1L, 2L, 3L), receipts.stream().map(Receipt::sequenceNumber).toList());
+        assertEquals(new Receipt(UUID.fromString(header), "req_draw", "resp_draw", 3), receipts.getLast());
+        assertEquals(List.of("POST /v1/responses"), requests);
+    }
+
+    @Test void heartbeatsAloneCannotAcknowledgeTheRequestOrSupplyAReceipt() throws Exception {
+        var progress = new ArrayList<ResponsesClient.Progress>();
+        try (var client = stream(String.join("", heartbeats().toList()))) {
+            var error = assertThrows(Failure.class, () -> client.respondRound("fixture", "model", "high",
+                    "rules", "question", true, listener, progress::add));
+            assertEquals("missing_completion", error.code());
+        }
+        assertEquals(List.of(ResponsesClient.Progress.SENDING), progress);
+        UUID id = UUID.fromString(header);
+        assertEquals(List.of(new Receipt(id, "", "", -1), new Receipt(id, "req_draw", "", -1)), receipts);
+        assertEquals(List.of("POST /v1/responses"), requests);
+    }
+
+    private static Stream<Arguments> invalidFrames() {
+        return Stream.of(
+                Arguments.of("event: response.failed\n\n" + SEARCHED, ProtocolIssue.MISSING_EVENT_DATA),
+                Arguments.of("event: response.failed\n" + SEARCHED, ProtocolIssue.CONFLICTING_EVENT),
+                Arguments.of("event: response.failed\nevent: message\n" + SEARCHED, ProtocolIssue.CONFLICTING_EVENT),
+                Arguments.of("event: message\ndata: {\"sequence_number\":2,\"item_id\":\"ws_1\"}\n\n",
+                        ProtocolIssue.CONFLICTING_EVENT),
+                Arguments.of("event: message\n" + SEARCHED.replace("\"sequence_number\":2", "\"sequence_number\":3"),
+                        ProtocolIssue.SEQUENCE_GAP),
+                Arguments.of("event: ping\n" + SEARCHED, ProtocolIssue.CONFLICTING_EVENT),
+                Arguments.of("data: {\"type\":\"ping\",\"delta\":\"ignored\"}\n\n" + SEARCHED, ProtocolIssue.SEQUENCE_MISSING),
+                Arguments.of("event: message\ndata: {\"type\":\"keepalive\",\"response_id\":\"resp_other\"}\n\n" + SEARCHED,
+                        ProtocolIssue.CONFLICTING_RESPONSE));
+    }
+
+    @ParameterizedTest(name = "{index} {1}")
+    @MethodSource("invalidFrames")
+    void neitherHeartbeatNorMessageCanHideAConflictingFrame(String frame, ProtocolIssue issue) throws Exception {
+        try (var client = stream(ADMITTED + frame + COMPLETED)) {
+            Failure error = assertThrows(Failure.class, () -> draw(client));
+            assertEquals(ResponsesClient.Kind.INTERRUPTED, error.kind());
+            assertEquals(issue, error.protocolIssue());
+        }
+        assertEquals(new Receipt(UUID.fromString(header), "req_draw", "resp_draw", 1), receipts.getLast());
+        assertEquals(List.of("POST /v1/responses"), requests);
     }
 
     @Test void interruptedResponseRetainsTheLastWholeEventWithoutReplayingThePost() throws Exception {

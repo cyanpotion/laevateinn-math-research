@@ -3,10 +3,13 @@ package com.xenoamess.cyan_potion.laevateinn.inference;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -141,7 +144,42 @@ class StreamIntegrityTest {
     @Test
     void aGapInNumberedEventsCannotProduceAnAnswer() {
         stream = numbered(PREVIEW, 0) + numbered(COMPLETED, 2);
-        assertThrows(Failure.class, () -> send(ignored -> { }));
+        assertEquals(ProtocolIssue.SEQUENCE_GAP, assertThrows(Failure.class, () -> send(ignored -> { })).protocolIssue());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"-1, SEQUENCE_INVALID", "1.5, SEQUENCE_INVALID", "null, SEQUENCE_INVALID",
+            "9223372036854775808, SEQUENCE_INVALID", "1, SEQUENCE_REPEATED", "0, SEQUENCE_REVERSED",
+            "3, SEQUENCE_GAP"})
+    void keepaliveCounterNeverBridgesAnInvalidResponseSequence(String next, ProtocolIssue expected) {
+        stream = """
+                data: {"type":"response.created","sequence_number":0,"response":{"id":"r1"}}
+
+                data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"r1"}}
+
+                data: {"type":"keepalive","sequence_number":2}
+
+                """ + numbered(PREVIEW, 2).replace("\"sequence_number\":2", "\"sequence_number\":" + next)
+                + numbered(COMPLETED, 3);
+        var failure = assertThrows(Failure.class, () -> send(ignored -> fail("unverified preview")));
+        assertEquals(Kind.INTERRUPTED, failure.kind());
+        assertEquals("sequence_gap", failure.code());
+        assertEquals(expected, failure.protocolIssue());
+    }
+
+    @Test void serviceFailureCodesAndReasonsCannotImpersonateLocalChecks() {
+        for (String frame : new String[]{
+                "{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"sequence_gap\"}}}",
+                "{\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"invalid_delta\"}}}",
+                "{\"type\":\"response.completed\",\"response\":{\"incomplete_details\":{\"reason\":\"invalid_completion\"}}}"
+        }) {
+            stream = "data: " + frame + "\n\n";
+            var failure = assertThrows(Failure.class, () -> send(ignored -> { }));
+            assertEquals(ProtocolIssue.UNKNOWN, failure.protocolIssue());
+        }
+        stream = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+        var failure = assertThrows(Failure.class, () -> send(ignored -> { }));
+        assertEquals(ProtocolIssue.INVALID_COMPLETION, failure.protocolIssue());
     }
 
     @Test

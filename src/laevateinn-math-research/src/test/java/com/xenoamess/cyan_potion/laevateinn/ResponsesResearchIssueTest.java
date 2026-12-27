@@ -9,12 +9,18 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Control;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Request;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -22,9 +28,11 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.params.provider.Arguments.arguments;
 
 @Timeout(20)
 class ResponsesResearchIssueTest {
@@ -39,6 +47,58 @@ class ResponsesResearchIssueTest {
         for (var diagnostic : Advisor.Diagnostic.values()) {
             assertDoesNotThrow(() -> Issue.valueOf(diagnostic.name()), diagnostic.name());
         }
+    }
+
+    @Test void everyLocalProtocolIssueHasAnAdvisorDiagnosticAndAPlayerLabel() {
+        for (var issue : ProtocolIssue.values()) {
+            if (issue == ProtocolIssue.UNKNOWN) continue;
+            var diagnostic = Advisor.Diagnostic.valueOf(issue.name());
+            assertFalse(Issue.valueOf(diagnostic.name()).label().isBlank(), issue.name());
+        }
+    }
+
+    private static String numberedPreview(int sequence) {
+        return """
+                data: {"type":"response.output_text.delta","sequence_number":%d,"delta":"PRIVATE_PREVIEW"}
+
+                """.formatted(sequence);
+    }
+
+    private static Stream<Arguments> brokenStreams() {
+        String first = numberedPreview(5);
+        String created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_PRIVATE_1\"}}\n\n";
+        return Stream.of(
+                arguments(Issue.SEQUENCE_MISSING, Delivery.ACCEPTED, first + completed(29, 8, ANSWER)),
+                arguments(Issue.SEQUENCE_REPEATED, Delivery.ACCEPTED, first + numberedPreview(5)),
+                arguments(Issue.SEQUENCE_REVERSED, Delivery.ACCEPTED, first + numberedPreview(4)),
+                arguments(Issue.SEQUENCE_GAP, Delivery.ACCEPTED, first + numberedPreview(7)),
+                arguments(Issue.SEQUENCE_INVALID, Delivery.ACCEPTED, first + numberedPreview(-1)),
+                arguments(Issue.SEQUENCE_INVALID, Delivery.UNKNOWN, numberedPreview(-1)),
+                arguments(Issue.MALFORMED_JSON, Delivery.UNKNOWN, "data: {\"PRIVATE_BODY\":\n\n"),
+                arguments(Issue.MISSING_EVENT_DATA, Delivery.UNKNOWN, "event: response.created\n\n"),
+                arguments(Issue.CONFLICTING_EVENT, Delivery.UNKNOWN, "event: response.in_progress\n" + created),
+                arguments(Issue.CONFLICTING_RESPONSE, Delivery.ACCEPTED, created + created.replace("_1", "_2")),
+                arguments(Issue.INVALID_DELTA, Delivery.UNKNOWN,
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":{}}\n\n"),
+                arguments(Issue.INVALID_COMPLETION, Delivery.ACCEPTED,
+                        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"),
+                arguments(Issue.INVALID_TOOL_CALL, Delivery.ACCEPTED,
+                        created + "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"PRIVATE_TOOL\"}\n\n"));
+    }
+
+    @ParameterizedTest(name = "{0}, delivery {1}")
+    @MethodSource("brokenStreams")
+    void protocolFailuresPreserveAdmissionButCannotSupplyUsage(Issue issue, Delivery delivery, String events)
+            throws Exception {
+        verify(exchange -> reply(exchange, "text/event-stream", events), delivery, issue, -1, -1);
+    }
+
+    @Test void invalidAssistantRoleWithholdsTheMessageButKeepsVerifiedUsage() throws Exception {
+        verify(completed(29, 8, ANSWER.replace("assistant", "user")), Issue.INVALID_MESSAGE, 29, 8);
+    }
+
+    @Test void invalidTextPartWithholdsTheMessageButKeepsVerifiedUsage() throws Exception {
+        verify(completed(29, 8, ANSWER.replace("output_text", "PRIVATE_PART")), Issue.INVALID_TEXT_PART, 29, 8);
     }
 
     @Test void droppedHeadersLeaveTheOnlyPostUnconfirmed() throws Exception {
@@ -81,13 +141,25 @@ class ResponsesResearchIssueTest {
         verify(completed(29, 8, ANSWER) + "data: PRIVATE_TAIL", Issue.TRAILING_EVENT, -1, -1);
     }
 
-    @Test void serviceErrorsCannotMasqueradeAsLocalTransportFailures() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"missing_completion", "sequence_gap", "invalid_delta", "malformed_json"})
+    void serviceErrorsCannotMasqueradeAsLocalTransportFailures(String code) throws Exception {
         verify("""
                 data: {"type":"response.created","response":{"status":"in_progress"}}
 
-                data: {"type":"response.failed","error":{"code":"missing_completion","message":"PRIVATE_ERROR"}}
+                data: {"type":"response.failed","error":{"code":"%s","message":"PRIVATE_ERROR"}}
 
-                """, Issue.SERVICE, -1, -1);
+                """.formatted(code), Issue.SERVICE, -1, -1);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"incomplete,invalid_delta", "completed,invalid_completion"})
+    void aServiceSuppliedReasonCannotIdentifyALocalProtocolCheck(String type, String reason) throws Exception {
+        verify("""
+                data: {"type":"response.%s","response":{"status":"%s","output":[],
+                data: "incomplete_details":{"reason":"%s","message":"PRIVATE_ERROR"}}}
+
+                """.formatted(type, type, reason), Issue.PROTOCOL, -1, -1);
     }
 
     @Test void anAnswerAloneCannotEstablishSearch() throws Exception {

@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.ProtocolIssue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
@@ -45,6 +46,7 @@ class SingleDrawNoticeTest {
 
             """;
     private static final String INTERRUPTED = "传输中断，本次结果未采用。";
+    private static final String PARTIAL = "回复不完整，本次结果未采用。";
     private static final String FALLBACK = "请求未完成，请检查网络和方案授权后重试。";
     @TempDir Path home;
     private final List<Phase> phases = new ArrayList<>();
@@ -91,7 +93,15 @@ class SingleDrawNoticeTest {
             assertEquals(expected, notice.drawProblem(), phases::toString);
             assertEquals(text, notice.getMessage());
             assertNull(notice.getCause());
+            assertEquals(0, notice.getSuppressed().length);
             assertFalse(phases.contains(Phase.COMPLETED));
+        }
+    }
+
+    @Test void everyLocalProtocolIssueHasADrawCategory() {
+        for (var issue : ProtocolIssue.values()) {
+            if (issue == ProtocolIssue.UNKNOWN) continue;
+            assertFalse(DrawProblem.valueOf(issue.name()).description().isBlank(), issue.name());
         }
     }
 
@@ -99,16 +109,27 @@ class SingleDrawNoticeTest {
         return Stream.of(
                 arguments(MISSING_COMPLETION, "", INTERRUPTED),
                 arguments(TRUNCATED_BODY, "", INTERRUPTED),
-                arguments(INVALID_STREAM, "{\"type\":\"private-malformed\"", INTERRUPTED),
+                arguments(MALFORMED_JSON, "{\"type\":\"private-malformed\"", INTERRUPTED),
+                arguments(CONFLICTING_RESPONSE, """
+                        {"type":"response.in_progress","response_id":"private-conflict"}""", INTERRUPTED),
+                arguments(SEQUENCE_INVALID, """
+                        {"type":"response.in_progress","sequence_number":-1}""", INTERRUPTED),
+                arguments(INVALID_DELTA, """
+                        {"type":"response.output_text.delta","delta":{"private":"text"}}""", PARTIAL),
+                arguments(INVALID_TOOL_CALL, """
+                        {"type":"response.function_call_arguments.delta","delta":"private-tool"}""", PARTIAL),
+                arguments(INVALID_COMPLETION, """
+                        {"type":"response.completed","response":{"status":"completed"}}""", PARTIAL),
+                arguments(INVALID_STREAM, """
+                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"invalid_delta"}}}""", PARTIAL),
                 arguments(INCOMPLETE, """
-                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"private"}}}""",
-                        "回复不完整，本次结果未采用。"),
+                        {"type":"response.incomplete","response":{"incomplete_details":{"reason":"private"}}}""", PARTIAL),
                 arguments(SEARCH_UNVERIFIED, """
                         {"type":"response.completed","response":{"status":"completed","output":[]}}""",
                         "未确认联网检索完成，本次结果未采用。"),
                 arguments(NO_ANSWER, """
                         {"type":"response.completed","response":{"status":"completed","output":[{"type":"web_search_call","status":"completed"}]}}""",
-                        "回复不完整，本次结果未采用。"),
+                        PARTIAL),
                 arguments(UNKNOWN, """
                         {"type":"response.failed","response":{"error":{"code":"missing_completion","message":"private"}}}""",
                         "服务未完成请求，请核对设置后重试。"));

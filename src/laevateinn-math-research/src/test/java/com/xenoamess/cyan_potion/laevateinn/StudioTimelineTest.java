@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -208,6 +209,28 @@ class StudioTimelineTest {
         assertFalse(waiting.contains("记录未说明断开的具体原因"));
         assertTrue(waiting.contains("另预留 1 次") && waiting.contains("不能凭编号续接回复"));
         assertEquals(1, next.total());
+    }
+
+    @Test
+    void reopenedGenericAndSpecificProtocolErrorsStayWithTheirOwnAttempts() throws Exception {
+        String generic = "本轮已受理，回执格式异常，未采用结果。";
+        String specific = Issue.SEQUENCE_REPEATED.acceptedGap();
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (boolean genericLast : List.of(true, false)) {
+            var first = ResearchRun.start(PRIVATE, 2, 2).dispatch(PRIVATE, PRIVATE);
+            var failed = first.interrupted(first.pending().id(), genericLast ? specific : generic);
+            var second = failed.recover().dispatch(PRIVATE, PRIVATE);
+            var settled = second.interrupted(second.pending().id(), genericLast ? generic : specific);
+            var reopened = mapper.readValue(mapper.writeValueAsBytes(settled), ResearchRun.class);
+            assertEquals(2, reopened.used());
+            for (String text : List.of(StudioTimeline.report(reopened), StudioReview.template(reopened))) {
+                assertEquals(genericLast, text.contains("记录未说明格式异常的具体原因"));
+                assertEquals(!genericLast, text.contains("无法核实回复事件的顺序"));
+                assertEquals(1, text.lines().filter(line -> line.endsWith(" · 回执格式异常")).count());
+                assertEquals(1, text.lines().filter(line -> line.endsWith(" · " + Issue.SEQUENCE_REPEATED.label())).count());
+                assertFalse(text.contains(PRIVATE) || text.contains("JSON"));
+            }
+        }
     }
 
     @Test

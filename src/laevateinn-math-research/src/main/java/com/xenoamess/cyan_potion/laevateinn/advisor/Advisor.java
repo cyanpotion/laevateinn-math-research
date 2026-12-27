@@ -788,7 +788,21 @@ public final class Advisor implements AutoCloseable {
         TRUNCATED_EVENT("回复流在事件中途结束。"),
         TRAILING_EVENT("结束标记后仍有残缺事件。"),
         TRUNCATED_BODY("HTTP 响应正文提前结束。"),
-        SOCKET_INTERRUPTED("读取回复时连接异常。");
+        SOCKET_INTERRUPTED("读取回复时连接异常。"),
+        MALFORMED_JSON("事件数据无法按 JSON 解析。"),
+        CONFLICTING_EVENT("事件类型或出现顺序异常。"),
+        MISSING_EVENT_DATA("事件缺少数据。"),
+        CONFLICTING_RESPONSE("响应编号无效或不一致。"),
+        SEQUENCE_MISSING("缺少事件序号。"),
+        SEQUENCE_INVALID("事件序号无效。"),
+        SEQUENCE_REPEATED("事件序号重复。"),
+        SEQUENCE_REVERSED("事件序号倒退。"),
+        SEQUENCE_GAP("事件序号不连续。"),
+        INVALID_DELTA("增量片段格式异常。"),
+        INVALID_MESSAGE("回复消息格式异常。"),
+        INVALID_TEXT_PART("正文片段格式异常。"),
+        INVALID_COMPLETION("完成事件格式异常。"),
+        INVALID_TOOL_CALL("工具调用记录异常。");
 
         private final String interruption;
 
@@ -796,6 +810,10 @@ public final class Advisor implements AutoCloseable {
         Diagnostic(String interruption) { this.interruption = interruption; }
 
         private static Diagnostic from(Failure failure) {
+            // The parser alone sets this enum. A matching server error code cannot refine a diagnosis.
+            if (failure.protocolIssue() != ResponsesClient.ProtocolIssue.UNKNOWN) {
+                return valueOf(failure.protocolIssue().name());
+            }
             return switch (failure.kind()) {
                 case INTERRUPTED -> interrupted(failure.status(), failure.code(), failure.shape());
                 case INCOMPLETE -> switch (classify(failure)) {
@@ -1263,6 +1281,9 @@ public final class Advisor implements AutoCloseable {
         if (error instanceof SocketException || error instanceof UnknownHostException
                 || error instanceof javax.net.ssl.SSLException) return DrawProblem.CONNECTION;
         if (!(error instanceof Failure failure)) return DrawProblem.UNKNOWN;
+        if (failure.protocolIssue() != ResponsesClient.ProtocolIssue.UNKNOWN) {
+            return DrawProblem.valueOf(failure.protocolIssue().name());
+        }
         String code = Objects.toString(failure.code(), "");
         return switch (failure.kind()) {
             case INTERRUPTED -> switch (Diagnostic.interrupted(failure.status(), code, failure.shape())) {
