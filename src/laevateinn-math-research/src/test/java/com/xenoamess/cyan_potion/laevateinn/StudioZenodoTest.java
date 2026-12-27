@@ -1,11 +1,17 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
+import com.xenoamess.cyan_potion.laevateinn.knowledge.KnowledgeIndex;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -19,11 +25,18 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.SANDBOX;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioZenodoTest {
@@ -93,6 +106,110 @@ final class StudioZenodoTest {
         return preview.form().replace("本版原句=", "本版原句=" + STATEMENT)
                 .replace("本人核查过程=", "本人核查过程=private-check: A single pair of distinct vertices must be adjacent.")
                 + "授权公开到沙盒 " + sha.substring(0, 12);
+    }
+
+    private void recordStepFourPass() throws Exception {
+        String revision = LessonBook.revision(book.store(), id);
+        var step = ResearchRun.start(id, 4).dispatch(revision, "rules");
+        var receipts = StepReport.required(4).stream()
+                .map(check -> new StepReport.Receipt(check, revision, "synthetic", "missing-" + check)).toList();
+        book.saveRun(id, step.finish(step.pending().id(), new StepReport(revision, "本机检查通过。",
+                StepReport.Meaning.COMPLETE, "本机检查通过", List.of(), receipts)));
+        assertEquals(5, book.run(id).orElseThrow().step());
+    }
+
+    @Test void aStepFourPassAloneCannotCertifyTheCurrentFilesOrPreventRelease() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            recordStepFourPass();
+            book.saveRun(id, pass(sha));
+            var preview = selection.preview();
+            assertFalse(preview.form().contains("同版有全文结论清单和全量本机通过回执"));
+            assertTrue(preview.form().contains("暂无可核实的本版全量通过回执"));
+            assertTrue(preview.execute(confirm(preview)).contains("10.5072/zenodo.123"));
+        }
+    }
+
+    @Test void laterProofsUpdateCoverageAndChangedReceiptsRevokeConsent() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            setup(credentials);
+            signIn(credentials);
+            recordStepFourPass();
+            book.store().saveDraft(id, "\\section{Edge count}\n" + STATEMENT, PaperPdf.draft("Trees", STATEMENT));
+            var selection = prepareEdition(credentials, 2);
+            var passed = book.saveRun(id, pass(sha));
+            var before = selection.preview();
+            assertTrue(before.form().contains("早期稿件的通过记录，未确认覆盖本版"));
+            String replay = saveSyntheticProofs(2);
+            var checked = selection.preview();
+            assertTrue(checked.form().contains("已跳过步骤 [5]") && checked.form().contains("两项同时通过 1/1"));
+            assertTrue(checked.form().contains("未隔离") && checked.form().contains("官方核验未执行"));
+            assertFalse(checked.form().contains("早期稿件") || checked.form().contains("private-output"));
+            assertTrue(assertThrows(IOException.class, () -> before.execute(confirm(before)))
+                    .getMessage().contains("请重新核对发布预览"));
+            book.store().saveEvidence(id, replay, "{}".getBytes(UTF_8));
+            assertTrue(assertThrows(IOException.class, () -> checked.execute(confirm(checked)))
+                    .getMessage().contains("请重新核对发布预览"));
+            assertTrue(server.requests.isEmpty());
+            assertFalse(Files.exists(home.resolve("player/zenodo-contributions")));
+            var damaged = selection.preview();
+            assertTrue(damaged.form().contains("早期稿件的通过记录，未确认覆盖本版"));
+            assertFalse(damaged.form().contains("两项同时通过"));
+            assertEquals(passed, book.run(id).orElseThrow());
+        }
+    }
+
+    private static String digest(byte[] bytes) throws NoSuchAlgorithmException {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    // Simulate a later local replay without starting tools or adding a step-four workflow event.
+    private String saveSyntheticProofs(int edition) throws Exception {
+        var profile = home.resolve("player");
+        var store = book.store();
+        String lock = LeanToolchains.pinPending(store, id, LeanToolchains.choose("4.10.0"), LeanToolchains.offline());
+        var files = ProofDraft.assemble(List.of("Tree.edges"), JSON.readTree("""
+                [{"target":"Tree.edges","statement":": (2 : Nat) - 1 = 1","proof":"rfl"}]
+                """)).files();
+        for (var file : files.entrySet()) store.saveEvidence(id, file.getKey(), file.getValue());
+        String form = ClaimDesk.template(book, id, edition, HOME, profile).lines().filter(line -> line.startsWith("#"))
+                .collect(Collectors.joining("\n")).replace("全文核定=否", "全文核定=是")
+                + "\nC1｜2｜" + STATEMENT + "｜无｜｜line 2｜Tree.edges\n";
+        ClaimDesk.save(book, id, edition, HOME, profile, form);
+        var review = ClaimDesk.reviewed(book, id, edition, profile).orElseThrow();
+        String revision = LessonBook.revision(store, id);
+        String source = digest(store.readVersion(id, edition).getBytes(UTF_8));
+        var evidence = new KnowledgeIndex.Evidence("lean/Challenge.lean", "本版声明人工核对", review.challengeSha256());
+        var item = new KnowledgeIndex.Claim("C1", "Tree.edges", "", STATEMENT, List.of(),
+                KnowledgeIndex.Status.UNCHECKED, "", List.of(), List.of("L2"), evidence, List.of());
+        byte[] claims = JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript(id, edition, source, List.of(item)));
+        store.saveEvidence(id, "research/claims.json", claims);
+        String header = digest("theorem Tree.edges : (2 : Nat) - 1 = 1".getBytes(UTF_8));
+        var claim = new Formalization.Claim("C1", "Tree.edges", header, true);
+        byte[] inventory = JSON.writeValueAsBytes(new Formalization.Inventory(revision, "synthetic", digest(claims),
+                Map.of("main.tex", source), true, List.of(), List.of(claim)));
+        var target = new Formalization.Target("C1", "Tree.edges", header, true, true, true, true, false,
+                List.of(), List.of());
+        var runs = new ArrayList<Formalization.Run>();
+        for (var tool : Formalization.Tool.values()) {
+            boolean lean = tool == Formalization.Tool.LEAN;
+            var inputs = new Formalization.Inputs(lock, digest(files.get("lean/lake-manifest.json")),
+                    "Challenge", review.challengeSha256(), "Solution", digest(files.get("lean/Solution.lean")),
+                    lean ? "" : digest(files.get("lean/comparator.json")));
+            runs.add(new Formalization.Run(tool, inputs, lean ? "4.10.0" : "synthetic", "5.0", "Windows", "Windows",
+                    true, false, true, lean ? List.of("lean", "Solution.lean") : List.of("comparator", "--json"),
+                    "private-output", 0, false, List.of(target)));
+        }
+        byte[] replay = JSON.writeValueAsBytes(new Formalization.Replay(revision, "synthetic", digest(inventory), runs));
+        String path = "research/proofs/" + digest(replay) + ".json";
+        store.saveEvidence(id, "research/proofs/" + digest(inventory) + ".json", inventory);
+        store.saveEvidence(id, path, replay);
+        String policy = RuleLoader.selected(HOME, profile).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+        ProfileFiles.write(profile, "proof-checks", digest((id + "\n" + revision).getBytes(UTF_8)) + ".json",
+                JSON.writeValueAsBytes(Map.of("session", "synthetic", "policy", policy, "review",
+                        digest(JSON.writeValueAsBytes(review)), "inventory", digest(inventory), "replay", digest(replay))));
+        return path;
     }
 
     @Test void releaseAndAuditBothRequireCurrentApprovalsBeforeSendingAnything() throws Exception {
@@ -345,11 +462,21 @@ final class StudioZenodoTest {
         try (var credentials = new ZenodoCredentials(server)) {
             var selection = setup(credentials);
             signIn(credentials);
-            book.saveRun(id, pass(sha));
+            recordStepFourPass();
+            var passed = book.saveRun(id, pass(sha));
+            saveSyntheticProofs(1);
             var old = selection.preview();
-            book.store().saveDraft(id, "Later", PaperPdf.draft("Trees", "Later"));
+            assertTrue(old.form().contains("两项同时通过 1/1"));
+            // Even identical source and PDF bytes do not transfer a local proof receipt across editions.
+            book.store().saveDraft(id, book.store().readVersion(id, 1), book.store().readPdf(id, 1, 1024 * 1024));
             assertThrows(IOException.class, () -> old.execute(confirm(old)));
             assertTrue(assertThrows(IOException.class, selection::preview).getMessage().contains("历史稿件仅可核对"));
+            var next = prepareEdition(credentials, 2);
+            book.saveRun(id, passed.reaudit());
+            book.saveRun(id, pass(sha));
+            var current = next.preview();
+            assertFalse(current.form().contains("两项同时通过"));
+            assertTrue(current.form().contains("早期稿件的通过记录，未确认覆盖本版"));
             assertTrue(server.requests.isEmpty());
         }
     }

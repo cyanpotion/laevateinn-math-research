@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage.Context;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
@@ -27,6 +29,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -310,25 +313,42 @@ final class StudioZenodo {
             } catch (IOException stale) {
                 throw new Notice("第 6 步封存记录、构建或 PDF 无法回读，请核对本篇存档并重新核验。");
             }
-            return new Evidence(run, revision, release, pass.attempt().id(), selection);
+            return new Evidence(run, revision, release, pass.attempt().id(), selection, proofSummary(run, revision));
+        }
+
+        // Local proof coverage is advisory. Snapshot it for the same consent recheck as the PDF and audit.
+        private Optional<String> proofSummary(ResearchRun run, String revision) {
+            if (run.skipped().contains(4)) return Optional.empty();
+            try {
+                return ProofStage.currentSummary(new Context(book, home, profile, run, edition,
+                        StudioGoal.target(profile, id), revision));
+            } catch (IOException | IllegalArgumentException unavailable) {
+                return Optional.empty();
+            }
         }
     }
 
-    private record Evidence(ResearchRun run, String revision, String rules, String audit, String selectionRevision) {
+    private record Evidence(ResearchRun run, String revision, String rules, String audit, String selectionRevision,
+                            Optional<String> proofSummary) {
         @Override public String toString() { return "Private release checks"; }
 
         String localChecks() {
+            if (proofSummary.isPresent()) return "本版回执  " + proofSummary.get();
+            return missingProofs() + "，未做 Palomar 官方核验";
+        }
+
+        private String missingProofs() {
             for (var event : run.history().reversed()) {
                 if (event.action() == ResearchRun.Action.DERIVE) break;
                 if (event.step() != 4) continue;
                 if (event.action() == ResearchRun.Action.SKIP) return "已人工跳过，未核实本版覆盖范围";
                 if (event.action() == ResearchRun.Action.PASS && event.report() != null
                         && event.report().gaps(4).isEmpty()) {
-                    return revision.equals(event.report().revision()) ? "同版有全文结论清单和全量本机通过回执"
-                            : "仅早期稿件有通过回执，未确认覆盖本版";
+                    if (!revision.equals(event.report().revision())) return "第 4 步仅有早期稿件的通过记录，未确认覆盖本版";
+                    break;
                 }
             }
-            return "未找到本版全量通过回执";
+            return "暂无可核实的本版全量通过回执";
         }
     }
 
@@ -423,7 +443,7 @@ final class StudioZenodo {
                     .append("\n\n本机核对  ·  第 6 步回执与本版相符，已跳过步骤 ")
                     .append(evidence.run.skipped().stream().sorted().toList())
                     .append("。\n本机 Lean 和 Comparator 记录  ").append(evidence.localChecks())
-                    .append("。本次不执行形式化检查，未做 Palomar 官方核验。")
+                    .append("。本次不执行形式化检查。")
                     .append("\n请逐项核对授权，修改上文须回到预印本表单。")
                     .append("\n").append(RIGHTS)
                     .append("\n下方依据和核查过程只留在本机。请从本版正文复制本人研究所对应的完整原句，另写可复核的独立推导。")
