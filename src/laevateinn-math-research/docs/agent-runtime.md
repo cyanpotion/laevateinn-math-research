@@ -19,7 +19,7 @@
 
 | 入口 | 模型请求 | 能否改变论文 |
 | --- | --- | --- |
-| 博士聊天、请博士提建议 | [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。聊天不检索。「请博士提建议」只在第 1 步要求公开检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
+| 博士聊天、问博士 | [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。聊天不检索。「问博士」只在第 1 步要求公开检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | Codex 讨论 | 每次确认新开一个只读 App Server 会话，不检索 | 可插话或取消，完整草稿可另行采纳，不计入自动轮次 |
 | 思维池抽题与补抽 | Responses，要求完成公开检索 | 游戏按规则审核并收卡，玩家选卡后才能开题 |
 | 自动研究第 1、2、3、6 步 | Responses，要求公开检索。第 6 步独立盲核和补审也走此通道 | 核对本轮结果和本机材料，可写稿、编译、归档或进入下一步 |
