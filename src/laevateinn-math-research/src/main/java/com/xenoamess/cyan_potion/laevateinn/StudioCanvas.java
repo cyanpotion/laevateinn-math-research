@@ -36,6 +36,7 @@ final class StudioCanvas {
     boolean hovered(String id) { return id.equals(hover); }
 
     private String hover = "";
+    private StudioOpeningPages openingPages;
     private final Font serif = family("SimSun", "Noto Serif CJK SC", "Serif");
     private final Font sans = family("Microsoft YaHei", "Noto Sans CJK SC", "Dialog");
 
@@ -170,6 +171,9 @@ final class StudioCanvas {
     }
 
     void paint(ResearchSession s, LocalDateTime now) {
+        if (openingPages != null && (s.screen != ResearchSession.Screen.REPORT
+                || !StudioOpeningDraft.TITLE.equals(s.reportTitle) || !openingPages.matches(s.report)))
+            openingPages = null;
         g = frame.createGraphics();
         try {
             hover = s.hovered;
@@ -348,18 +352,30 @@ final class StudioCanvas {
                 : report ? s.report : s.reply;
         if (content.isBlank()) content = report ? "还没有检查结果。" : "稍等，我再想一想……";
         int fontSize = report ? 19 : 20;
-        var rows = wrap(content, report ? 752 : 727, fontSize, 20000);
-        int pages = Math.ceilDiv(rows.size(), 16);
-        int page = Math.clamp(report ? s.reportPage : s.replyPage, 0, pages - 1);
+        int page, pages;
+        List<String> rows;
+        if (report && StudioOpeningDraft.TITLE.equals(s.reportTitle)) {
+            // The report font and logical width are fixed for the lifetime of this canvas.
+            var fm = metrics(fontSize);
+            if (openingPages == null) openingPages = new StudioOpeningPages(content, 752 - 6, fm);
+            pages = openingPages.count();
+            page = Math.clamp(s.reportPage, 0, pages - 1);
+            rows = openingPages.rows(content, page, fm);
+        } else {
+            var all = wrap(content, report ? 752 : 727, fontSize, 20000);
+            pages = Math.ceilDiv(all.size(), StudioOpeningPages.ROWS);
+            page = Math.clamp(report ? s.reportPage : s.replyPage, 0, pages - 1);
+            int start = page * StudioOpeningPages.ROWS;
+            rows = all.subList(start, Math.min(start + StudioOpeningPages.ROWS, all.size()));
+        }
         if (report) {
             s.reportPage = page;
         } else {
             s.replyPages = pages;
             s.replyPage = page;
         }
-        int start = page * 16;
-        for (int i = start; i < Math.min(start + 16, rows.size()); i++)
-            text(rows.get(i), 80, 201 + (i - start) * 28, fontSize, INK);
+        for (int i = 0; i < rows.size(); i++)
+            text(rows.get(i), 80, 201 + i * 28, fontSize, INK);
         text((page + 1) + "  /  " + pages, 415, 691, 18, HONEY);
         if (page > 0) button(report ? "report_prev" : "previous", "上一页", 80, 659, 155, 45, false, false);
         if (page + 1 < pages) button(report ? "report_next" : "next", "下一页", 661, 659, 155, 45, false, false);

@@ -127,6 +127,8 @@ final class StudioOpeningDraftTest {
         press("report_prev");
         press("report_close");
         assertEquals(ResearchSession.Screen.RESEARCH, room.screen);
+        assertTrue(room.report.isEmpty());
+        assertFalse(StudioOpeningDraft.TITLE.equals(room.reportTitle));
         assertEquals(prior, book.run(id).orElseThrow());
         assertTrue(book.store().open(id).versions().isEmpty());
         assertTrue(book.draft(id).isEmpty());

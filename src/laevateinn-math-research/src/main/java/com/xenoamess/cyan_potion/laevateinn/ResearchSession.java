@@ -545,6 +545,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (next == Screen.DESK || next == Screen.RESEARCH) handoff.opened(this);
         if (next == Screen.REPLY && screen != next) returnTo = screen;
+        if (screen == Screen.REPORT && next != screen && StudioOpeningDraft.TITLE.equals(reportTitle)) {
+            report = "";
+            reportPage = 0;
+            reportTitle = "本机检查";
+        }
         accounts.cancelDrag();
         reaction = StudioTouch.Expression.LISTENING;
         tour.reset();
