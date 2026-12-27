@@ -1,6 +1,6 @@
 // Verify the packaged launcher rather than starting the checkout's Java command.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
@@ -47,6 +47,18 @@ const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, LAEVATEINN_START
   JAVA_TOOL_OPTIONS: ['java.io.tmpdir=' + tmp, 'user.home=' + user, 'pdfbox.fontcache=' + fonts]
     .map(setting => '"-D' + setting + '"').join(' ') };
 for (const name of ['JAVA_HOME', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH']) delete env[name];
+if (inventory.includes('  runtime/codex/0.180.0/bin/codex.exe\n')) {
+  const binary = join(game, 'runtime', 'codex', '0.180.0', 'bin', 'codex.exe');
+  const line = execFileSync(binary, ['--version'], {
+    env: { SystemRoot: env.SystemRoot, PATH: join(env.SystemRoot, 'System32'),
+      TEMP: tmp, TMP: tmp, TMPDIR: tmp, CODEX_HOME: user, USERPROFILE: user, HOME: user },
+    // A cold start from a fresh copy can be much slower than a second launch.
+    cwd: run, encoding: 'utf8', timeout: 90000, windowsHide: true,
+  }).trim();
+  assert.match(line, /\b0\.180\.0$/);
+  console.log('Bundled', line);
+}
+
 const engine = spawn(process.env.ComSpec, ['/d', '/v:off', '/s', '/c',
   '""%LAEVATEINN_START%" ' + args.join(' ') + '"'], {
   cwd: run, env, windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -63,6 +75,11 @@ try {
   assert.equal(state.screen, 'ROOM');
   assert.equal(state.cards + state.papers, 0);
   await client.screenshot(join(run, 'room.png'));
+  for (const id of ['more', 'resources', 'resource_refresh']) {
+    assert.equal((await client.command('press', { id })).ok, true, id);
+  }
+  assert.equal((await client.state()).screen, 'RESOURCES');
+  await client.screenshot(join(run, 'resources.png'));
   for (const [name, values] of [
     ['press', { id: 'pool' }],
     ['add_topic', { title: '棋盘上的三行', question: '每行四格，共有几格？' }],
@@ -85,7 +102,7 @@ try {
   await client.screenshot(join(run, 'desk.png'));
   const events = (await client.tool('engine_events')).structuredContent.data;
   assert.deepEqual(events.map(item => item.command),
-    ['press', 'add_topic', 'press', 'save_draft', 'press', 'press']);
+    ['press', 'press', 'press', 'press', 'add_topic', 'press', 'save_draft', 'press', 'press']);
   const shelf = join(game, 'researches');
   const books = (await readdir(shelf)).filter(name => name.startsWith('paper-'));
   assert.equal(books.length, 1);
