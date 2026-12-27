@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
@@ -78,7 +79,13 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     JsonNode models(String token, Consumer<UsageWindows> windows) throws IOException, InterruptedException {
-        HttpRequest request = request(token, "models").header("Accept", "application/json").GET().build();
+        return models(token, windows, Duration.ofSeconds(15));
+    }
+
+    JsonNode models(String token, Consumer<UsageWindows> windows, Duration timeout)
+            throws IOException, InterruptedException {
+        HttpRequest request = request(token, "models").timeout(timeout)
+                .header("Accept", "application/json").GET().build();
         return exchange(request, ignored -> { }, windows, (body, receipt) -> {
             JsonNode catalog = JSON.readTree(body);
             if (catalog.hasNonNull("error")) throw receipt.serviceFailure(catalog, "error");
@@ -93,7 +100,8 @@ final class ResponseTransport implements AutoCloseable {
 
     JsonNode respond(String token, JsonNode body, ResponseBounds delta, Consumer<Progress> progress,
                      Consumer<UsageWindows> windows) throws IOException, InterruptedException {
-        HttpRequest request = request(token, "responses").header("Accept", "text/event-stream")
+        HttpRequest request = request(token, "responses").timeout(Duration.ofMinutes(10))
+                .header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(ResponseBounds.encode(body))).build();
         return exchange(request, progress, windows, (stream, receipt) -> readStream(stream, receipt, delta, progress));
@@ -103,8 +111,7 @@ final class ResponseTransport implements AutoCloseable {
         if (token == null || token.isEmpty() || !token.chars().allMatch(c -> c > 32 && c < 127)) {
             throw new Failure(Kind.AUTHORIZATION, "invalid_token");
         }
-        return HttpRequest.newBuilder(base.resolve(resource)).timeout(Duration.ofMinutes(10))
-                .header("Authorization", "Bearer " + token);
+        return HttpRequest.newBuilder(base.resolve(resource)).header("Authorization", "Bearer " + token);
     }
 
     @FunctionalInterface
@@ -136,14 +143,30 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
+    // ofInputStream returns at the headers. Keep the original GET deadline while reading
+    // either a catalog or an error body, without interrupting the caller or other requests.
+    private static Thread closeAtDeadline(InputStream body, long deadline) {
+        return Thread.startVirtualThread(() -> {
+            try {
+                TimeUnit.NANOSECONDS.sleep(deadline - System.nanoTime());
+                body.close();
+            } catch (InterruptedException | IOException ignored) {
+                // The caller finished or closed the stream.
+            }
+        });
+    }
+
     private JsonNode exchange(HttpClient client, HttpRequest request, Consumer<Progress> progress,
                               Consumer<UsageWindows> windows, Decoder decoder)
             throws IOException, InterruptedException {
         var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), 64L << 20);
         progress.accept(Progress.SENDING);
+        long start = System.nanoTime();
         HttpResponse<InputStream> response = client.send(request, handler);
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
                 response.headers().firstValue("retry-after").orElse(""));
+        Thread timer = "GET".equals(request.method())
+                ? closeAtDeadline(response.body(), start + request.timeout().orElseThrow().toNanos()) : null;
         try (InputStream body = response.body()) {
             if (windows != null && (receipt.status == 200 || receipt.status == 429)) {
                 try {
@@ -174,6 +197,8 @@ final class ResponseTransport implements AutoCloseable {
                 throw new InterruptedException();
             }
             throw receipt.failure(Kind.INTERRUPTED, "body_interrupted");
+        } finally {
+            if (timer != null) timer.interrupt();
         }
     }
 
