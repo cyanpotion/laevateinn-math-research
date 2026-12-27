@@ -144,6 +144,28 @@ final class StudioDiscussionTransferTest {
         assertTrue(room.advisor.profiles().getFirst().usageLimited());
     }
 
+    @Test void cancellingDiscussionTransferKeepsResearchAndTransferReachableOnBothPages() throws Exception {
+        stopped(STEERING, PARTIAL, true);
+        click("transfer_open");
+        click("transfer_cancel");
+        press("back");
+        room.editor = room.approval;
+        for (var page : List.of(ResearchSession.Screen.DESK, ResearchSession.Screen.RESEARCH)) {
+            if (page == ResearchSession.Screen.RESEARCH) press("research_record");
+            assertEquals(page, room.screen);
+            assertNotNull(control("target_rate"));
+            click("auto_start");
+            click("approval_confirm");
+            assertTrue(room.approval.showing(), "Switching accounts requires separate approval");
+            click("approval_cancel");
+            assertIdle(original);
+            click("transfer_open");
+            assertTrue(room.handoff.showing());
+            click("transfer_cancel");
+        }
+        assertTrue(ledger.pending(backup, paper).isEmpty());
+    }
+
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void previewAndCancelThenConfirmFromTheDesk(boolean accepted) throws Exception {
         var interrupted = stopped(accepted ? STEERING : "", accepted ? PARTIAL : "", accepted);

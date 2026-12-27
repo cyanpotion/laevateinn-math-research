@@ -59,9 +59,12 @@ final class StudioResearch {
         boolean canStart = canStart(s, automating);
         boolean reconcile = idle && StudioReview.awaitingReceipt(s.run);
         boolean transfer = idle && s.handoff.available(s);
+        boolean discussionTransfer = transfer && s.handoff.discussion(s);
         String progress = current && (automating || reconcile) ? automationLine : "";
         if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
             progress = progress.isBlank() ? "自动研究中" : "自动研究中  ·  " + progress;
+        } else if (discussionTransfer) {
+            progress = "上次论文讨论已中止。可交接讨论，或单独委托自动研究。";
         } else if (transfer) {
             progress = "本轮已中止，等待你选择是否交接";
         } else if (canStart) {
@@ -90,13 +93,14 @@ final class StudioResearch {
                     83, 305, 19, MUTED);
         }
 
-        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run), canStart || reconcile || transfer ? 625 : 833);
+        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run),
+                transfer && canStart ? 478 : canStart || reconcile || transfer ? 625 : 833);
         if (idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
             c.button("paper_models", "本篇模型", 479, 123, 158, 48, false, true);
         }
-        if (transfer) c.button("transfer_open", s.handoff.discussion(s) ? "交接讨论" : "交接研究",
+        if (transfer) c.button("transfer_open", discussionTransfer ? "交接讨论" : "交接研究",
                 652, 375, 180, 48, true, true);
-        else if (canStart) c.button("auto_start", "自动研究", 652, 375, 180, 48, true, true);
+        if (canStart) c.button("auto_start", "自动研究", transfer ? 500 : 652, 375, transfer ? 138 : 180, 48, true, true);
         if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
         if (editable) {
             c.button("target_rate", "优化目标", 82, 438, 228, 48, false, true);

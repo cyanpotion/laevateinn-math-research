@@ -102,6 +102,16 @@ final class StudioDirectHandoffTest {
             click(room, "transfer_cancel");
             assertEquals(first, consent.binding(paper));
             assertTrue(requests.isEmpty());
+            for (String page : List.of("research_record", "desk")) {
+                assertTrue(room.execute("press", JSON.createObjectNode().put("id", page)).path("ok").asBoolean());
+                click(room, "auto_start");
+                click(room, "approval_confirm");
+                click(room, "approval_cancel");
+                assertEquals(first, consent.binding(paper));
+                assertEquals(interrupted.run(), room.notebook.run(paper).orElseThrow());
+                assertFalse(room.researchInProgress());
+                assertTrue(requests.isEmpty());
+            }
             click(room, "transfer_open");
             assertTrue(requests.isEmpty());
             click(room, "transfer_confirm");
