@@ -13,8 +13,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 record StudioSchedule(int parallel, int attempts) {
     static final StudioSchedule INITIAL = new StudioSchedule(2, 10);
     private static final String CATEGORY = "studio", FILE = "schedule.txt";
+    private static final Pattern LINE_BREAK = Pattern.compile("\\R");
     private static final Pattern FIELDS = Pattern.compile(
-            "并行论文\\h*=\\h*([0-9０-９]{1,2})\\h*\\R每步轮次\\h*=\\h*([0-9０-９]{1,3})");
+            "并行论文\\h*=\\h*([0-9０-９]{1,2})\\h*\n每步轮次\\h*=\\h*([0-9０-９]{1,3})");
 
     StudioSchedule {
         if (parallel < 1 || parallel > 64 || attempts < 1 || attempts > 999) {
@@ -61,7 +62,8 @@ record StudioSchedule(int parallel, int attempts) {
 
     StudioSchedule save(Path profile, String form) throws IOException {
         if (form == null || form.length() > 4096) throw new IOException("请保留两行设置。");
-        var next = parse(form.lines().filter(row -> !row.strip().startsWith("#"))
+        // Split every supported line break before dropping comments so they cannot hide a second setting.
+        var next = parse(LINE_BREAK.splitAsStream(form).filter(row -> !row.strip().startsWith("#"))
                 .collect(java.util.stream.Collectors.joining("\n")));
         ProfileFiles.update(profile, CATEGORY, FILE, old -> {
             if (!equals(decode(old))) throw new IOException("调度设置已变化，请重新打开。");
