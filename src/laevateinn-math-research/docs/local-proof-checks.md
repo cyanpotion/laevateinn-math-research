@@ -22,6 +22,12 @@
 
 着色路径可以用 `List (Option Bool)` 表示，单步用 `Option.none`，双步用 `Option.some true` 或 `Option.some false` 区分颜色。可核对反转是否保持步数、长度及交替着色等性质。`List.filterMap id` 只保留有颜色的步，`List.replicate 2 b` 表示两个同色步。[反转样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftReversalTest.java)还核对了一个容易漏掉的边界。若标记两侧反转后仍相同，且至少有一个双步，则离标记最近的两个双步必定同色，和交替条件冲突。没有双步时不能用这个结论。七项引理均已通过本机 Lean 和 Comparator，整篇稿件仍须逐项核定。
 
+要验证标记之前的双步着色，可将颜色依次写成 `w : List Bool`，用 `List.map Bool.not w` 逐位取反。受限格式接受 `List.nil` 和对显式布尔列表的一次归纳。写 `induction w with` 后分别给出 `| nil =>` 和 `| cons b t ih =>` 两支，表头、表尾和归纳假设只在第二支可用。反色模板只接受固定函数和一个列表变量。
+
+[两项标记权样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/NativePointingProofTest.java)使用独立合成稿。反转红双步、标记、蓝双步时，权从 2 变为 1。对任意长度为 $j$ 的双步颜色前缀，每个位置在两种互补着色中恰好一次为红，故合权为 $2+j$，无需颜色交替。Windows 无窗口实测使用 Lean 4.37.1，核定样例后两项都通过了 Lean 和 Comparator，记录为未隔离。[整条路径的独立数学证明](../tools/marked_paths/README.md)另行复算。
+
+候选声明未通过语法检查时，先按 `declarations` 项号查看目标、声明或证明提示。行号按展开后的证明计算，写在 `=>` 后的第一条策略单独占一行。提示不会回显模型提交的策略。通过这一步后仍需核定全文和实际重放。
+
 「研究记录 → 形式化准备」列出工具和配置。有可核实的同版结果时，页首显示稿次、Lean 和 Comparator 的覆盖数量、两项交集与实际隔离状态。切换下次运行的环境不会改写上次结果。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
 
 ### 开发者复测固定样例

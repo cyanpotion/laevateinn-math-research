@@ -44,7 +44,8 @@ public final class ProofStage implements Stage {
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
     private static final List<String> CONTINUE = List.of(FORMAT, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
     private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 ([1-9][0-9]{0,2}|" + MAX_DRAFT_TARGETS + ") 项");
-    private static final String DECLARATION = "未通过检查。请逐项核对 target、statement 和 proof 的语法与策略。";
+    private static final String REJECTED = "未通过检查。";
+    private static final String LEGACY_ADVICE = "请逐项核对 target、statement 和 proof 的语法与策略。";
     private static final int MAX = 8 * 1024 * 1024;
     private static final Pattern INVALID_FIELD = Pattern.compile("[｜\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern CANDIDATE_NUMBER = Pattern.compile("候选清单第 ([1-9][0-9]{0,3}) 项");
@@ -222,11 +223,10 @@ public final class ProofStage implements Stage {
         ProofDraft draft;
         try {
             draft = ProofDraft.assemble(rows.stream().map(ClaimDesk.Row::target).toList(), declarations);
+        } catch (ProofDraft.InvalidDeclaration invalid) {
+            return pending(c, rows, "declarations " + invalid.getMessage());
         } catch (IOException invalid) {
-            String problem = declarations.size() != rows.size() ? COUNT : INVALID;
-            var index = DECLARATION_NUMBER.matcher(String.valueOf(invalid.getMessage()));
-            if (index.lookingAt()) problem = "declarations " + index.group() + DECLARATION;
-            return pending(c, rows, problem);
+            return pending(c, rows, declarations.size() != rows.size() ? COUNT : INVALID);
         }
         // A saved candidate is immutable until the player enables it. Do not freeze a partial reply.
         if (!complete) return pending(c, rows, UNFINISHED);
@@ -397,8 +397,11 @@ public final class ProofStage implements Stage {
         if (gap == null) return "";
         if (gap.equals(DRAFT_LIMIT)) return DRAFT_LIMIT;
         if (gap.startsWith("declarations ")) {
-            var index = DECLARATION_NUMBER.matcher(gap.substring("declarations ".length()));
-            return index.lookingAt() && gap.equals("declarations " + index.group() + DECLARATION) ? gap : "";
+            String message = gap.substring("declarations ".length());
+            var index = DECLARATION_NUMBER.matcher(message);
+            if (!index.lookingAt() || !message.startsWith(REJECTED, index.end())) return "";
+            String detail = message.substring(index.end() + REJECTED.length());
+            return LEGACY_ADVICE.equals(detail) || ProofDraft.InvalidDeclaration.knownDetail(detail) ? gap : "";
         }
         var candidate = CANDIDATE_NUMBER.matcher(gap);
         if (candidate.lookingAt()) {

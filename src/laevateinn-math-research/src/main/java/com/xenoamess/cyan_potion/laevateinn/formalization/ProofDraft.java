@@ -25,6 +25,39 @@ public final class ProofDraft {
         @Override public String toString() { return "Unverified declaration"; }
     }
 
+    private enum Issue {
+        FIELDS("只接受 target、statement、proof 三个字符串。"),
+        TARGET("target 重复或与清单不符。"),
+        SIZE("statement 限 4096 字，proof 限 8192 字。"),
+        STATEMENT("statement 的参数或命题超出支持的语法。请核对变量名、类型和运算。"),
+        LINES("proof 展开分支后最多 32 行。"),
+        INDUCTION("proof 归纳须指定显式 Nat 或 List Bool 参数，按类型分别写出两支并使用新变量名。"),
+        TACTIC(" 行的策略或局部名称无效。请核对允许的策略和当前分支可用的名称。");
+
+        private final String message;
+        Issue(String message) { this.message = message; }
+        String detail(int line) { return (this == TACTIC ? "proof 展开后第 " + line : "") + message; }
+    }
+
+    /** Only a bounded row, an optional normalized tactic line and fixed guidance may enter a later prompt. */
+    public static final class InvalidDeclaration extends IOException {
+        private InvalidDeclaration(int row, Issue issue, int line) {
+            super("第 " + row + " 项未通过检查。" + issue.detail(line));
+        }
+
+        public static boolean knownDetail(String detail) {
+            for (var issue : Issue.values()) {
+                if (issue != Issue.TACTIC && detail.equals(issue.message)) return true;
+            }
+            for (int i = 1; i <= 32; i++) if (detail.equals(Issue.TACTIC.detail(i))) return true;
+            return false;
+        }
+    }
+
+    private static void check(boolean condition, int row, Issue issue) throws InvalidDeclaration {
+        if (!condition) throw new InvalidDeclaration(row, issue, 0);
+    }
+
     // This is the Lake manifest format, independent of the player's existing lean-toolchain lock.
     private static final String MANIFEST = """
             {"version":"1.2.0","name":"LocalReplay","lakeDir":".lake","packagesDir":".lake/packages","packages":[],"fixedToolchain":false}
@@ -39,6 +72,7 @@ public final class ProofDraft {
     private static final Pattern LOCAL = Pattern.compile("(?:[a-z]|h[a-z]{1,2})[0-9]{0,2}");
     private static final Pattern INDUCTION = Pattern.compile("induction (" + LOCAL + ") with");
     private static final Pattern SUCCESSOR = Pattern.compile("\\| succ (" + LOCAL + ") (ih[0-9]{0,2}) =>");
+    private static final Pattern CONS = Pattern.compile("\\| cons (" + LOCAL + ") (" + LOCAL + ") (ih[0-9]{0,2}) =>");
     private static final Pattern NUMBER = Pattern.compile("[0-9]{1,18}");
     private static final Pattern TOKEN = Pattern.compile(
             "[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)?|[0-9]{1,18}(?![0-9])|=>|[():+*/^%=<>≤≥≠∣→↔∧∨¬-]");
@@ -47,7 +81,7 @@ public final class ProofDraft {
             "≤", "≥", "≠", "∣", "→", "↔", "∧", "∨");
     private static final List<String> CONSTANTS = List.of("Nat", "Int", "Bool", "Prop", "True", "False",
             "true", "false", "Nat.succ", "Nat.pred", "Nat.gcd", "min", "max", "List.sum", "List.range",
-            "List", "Option", "Option.some", "Option.none", "List.cons", "List.append", "List.reverse",
+            "List", "Option", "Option.some", "Option.none", "List.nil", "List.cons", "List.append", "List.reverse",
             "List.count", "List.length", "List.IsInfix");
     private static final List<String> LEMMAS = List.of("rfl", "True.intro", "False.elim", "Eq.refl",
             "Eq.symm", "Eq.trans", "And.intro", "And.left", "And.right", "Or.inl", "Or.inr", "Iff.rfl",
@@ -91,6 +125,7 @@ public final class ProofDraft {
                 变量名用单个小写字母或 h 后接一两个小写字母，可加一两位数字。支持圆括号、整数、
                 算术、= ≠ < ≤ > ≥ ∣ → ↔ ∧ ∨ ¬，常量限 %s。
                 另准许 List.replicate 2 后接变量或布尔值，次数只能写 2。List.filterMap 只接受 id 后接列表变量或括号内的列表。
+                对布尔列表 w 逐项取反可写 List.map Bool.not w，只接受这个固定函数后接一个变量。
                 例如 (w : List (Option Bool)) : List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)
                 可用 rw [List.filterMap_reverse, List.length_reverse] 证明。
                 对 0 ≤ i < n 求和可用 List.sum (List.range n) 或 List.sum (List.map (fun i : Nat => 2 * i + 1) (List.range n))。
@@ -99,8 +134,9 @@ public final class ProofDraft {
                 递归写法中，含加减的求和项须整体加括号。
                 proof 是逐行策略字符串，不含 by、占位、注释、导入、代码围栏或额外命令。最多 32 行。
                 可用 %s，或 intro h、exact h、apply h、rw [h, ← h2, Nat.succ_mul k k]、simp [h]、simp only [Nat.add_assoc]。
-                可对显式 Nat 参数单次归纳。第一行 induction n with，按 | zero => 和 | succ k ih => 分两支，
-                每支至少一行策略。仅后继支可用 k 和 ih。上面奇数和的递归写法等于 n * n 的示例
+                可对显式 Nat 或 List Bool 参数单次归纳。自然数用 induction n with，按 | zero => 和 | succ k ih => 分两支。
+                布尔列表用 induction w with，按 | nil => 和 | cons b t ih => 分两支，b 为表头，t 为表尾。
+                每支至少一行策略。仅第二支可用该支引入的变量和 ih。上面奇数和的递归写法等于 n * n 的示例
                 "induction n with\\n| zero => rfl\\n| succ k ih =>\\n  rw [Nat.mul_succ, Nat.succ_mul k k, ← ih, Nat.add_assoc]\\n  rw [← Nat.add_assoc k k 1, ← Nat.two_mul k]"
                 引用仅限已绑定变量及 %s。无法忠实表达或证明时报告缺口，禁止弱化命题、增添假设或声称通过。
                 """.formatted(String.join(" ", CONSTANTS), String.join(" ", SIMPLE), String.join(" ", LEMMAS));
@@ -122,22 +158,22 @@ public final class ProofDraft {
         int index = 0;
         int characters = 0;
         for (JsonNode item : declarations) {
-            String at = "第 " + (++index) + " 项";
-            require(item != null && item.isObject() && item.size() == 3 && item.path("target").isTextual()
+            index++;
+            check(item != null && item.isObject() && item.size() == 3 && item.path("target").isTextual()
                     && item.path("statement").isTextual() && item.path("proof").isTextual(),
-                    at + "只接受 target、statement、proof 三个字符串。");
+                    index, Issue.FIELDS);
             String target = item.get("target").textValue();
-            require(remaining.remove(target), at + "目标重复或与清单不符。");
+            check(remaining.remove(target), index, Issue.TARGET);
             String statement = item.get("statement").textValue();
             String proof = item.get("proof").textValue();
-            require(statement.length() <= 4096 && proof.length() <= 8192, at + "候选内容过长。");
+            check(statement.length() <= 4096 && proof.length() <= 8192, index, Issue.SIZE);
             characters += statement.length() + proof.length();
             require(characters <= 2 * 1024 * 1024, "候选声明与策略总长度超出本版预览上限。");
             var locals = new HashSet<String>();
-            var naturals = new HashSet<String>();
+            var induction = new HashMap<String, Pattern>();
             statement = normalize(statement);
-            require(statement(statement, locals, naturals), at + "声明超出支持的参数或命题语法。");
-            parsed.put(target, new Declaration(target, statement, proof(proof, locals, naturals, at)));
+            check(statement(statement, locals, induction), index, Issue.STATEMENT);
+            parsed.put(target, new Declaration(target, statement, proof(proof, locals, induction, index)));
         }
         return render(expectedTargets.stream().map(parsed::get).toList());
     }
@@ -170,7 +206,7 @@ public final class ProofDraft {
         return result;
     }
 
-    private static boolean statement(String line, Set<String> locals, Set<String> naturals) {
+    private static boolean statement(String line, Set<String> locals, Map<String, Pattern> induction) {
         var items = tokens(line);
         int i = 0;
         while (i < items.size() && items.get(i).equals("(")) {
@@ -193,7 +229,9 @@ public final class ProofDraft {
                 i++;
             }
             if (i == items.size() || !expression(items.subList(first, i), locals, false)) return false;
-            if (i == first + 1 && items.get(first).equals("Nat")) naturals.addAll(names);
+            var type = items.subList(first, i);
+            if (type.equals(List.of("Nat"))) names.forEach(name -> induction.put(name, SUCCESSOR));
+            if (type.equals(List.of("List", "Bool"))) names.forEach(name -> induction.put(name, CONS));
             locals.addAll(names);
             i++;
         }
@@ -230,6 +268,10 @@ public final class ProofDraft {
                     return false;
                 }
                 operand = true;
+            } else if (item.equals("List.map") && i + 2 < items.size() && items.get(i + 1).equals("Bool.not")) {
+                if (!locals.contains(items.get(i + 2))) return false;
+                i += 2;
+                operand = false;
             } else if (item.equals("List.map") || item.equals("Nat.rec")) {
                 i = finiteSum(items, i, locals, depth);
                 if (i < 0) return false;
@@ -289,7 +331,7 @@ public final class ProofDraft {
     }
 
     // Rebuild branch layout deterministically. The two cases have disjoint local names.
-    private static String proof(String input, Set<String> locals, Set<String> naturals, String at) throws IOException {
+    private static String proof(String input, Set<String> locals, Map<String, Pattern> induction, int row) throws IOException {
         var lines = new ArrayList<String>();
         for (String raw : input.replace("\r\n", "\n").split("\n", -1)) {
             String line = normalize(raw);
@@ -299,31 +341,34 @@ public final class ProofDraft {
                 line = line.substring(cut + 4);
             }
             lines.add(line);
-            require(lines.size() <= 32, at + "证明策略超过 32 行。");
+            check(lines.size() <= 32, row, Issue.LINES);
         }
         var start = INDUCTION.matcher(lines.getFirst());
         if (start.matches()) {
-            String invalid = at + "归纳须指定一个显式 Nat 参数并分别给出零和后继两支。";
-            require(naturals.contains(start.group(1)) && lines.size() >= 5 && lines.get(1).equals("| zero =>"), invalid);
+            var pattern = induction.get(start.group(1));
+            check(pattern != null && lines.size() >= 5 && lines.get(1).equals(pattern == CONS ? "| nil =>" : "| zero =>"),
+                    row, Issue.INDUCTION);
             int branch = 2;
             while (branch < lines.size() && !lines.get(branch).startsWith("|")) branch++;
-            require(branch > 2 && branch + 1 < lines.size(), invalid);
-            var step = SUCCESSOR.matcher(lines.get(branch));
+            check(branch > 2 && branch + 1 < lines.size(), row, Issue.INDUCTION);
+            var step = pattern.matcher(lines.get(branch));
             locals.remove(start.group(1));
             var successor = new HashSet<>(locals);
-            require(step.matches() && successor.add(step.group(1)) && successor.add(step.group(2)), invalid);
+            check(step.matches(), row, Issue.INDUCTION);
+            for (int i = 1; i <= step.groupCount(); i++) check(successor.add(step.group(i)), row, Issue.INDUCTION);
             for (int i = 2; i < lines.size(); i++) {
                 if (i == branch) continue;
-                require(tactic(lines.get(i), i < branch ? locals : successor), at + "归纳分支的策略或局部名称无效。");
+                if (!tactic(lines.get(i), i < branch ? locals : successor))
+                    throw new InvalidDeclaration(row, Issue.TACTIC, i + 1);
                 lines.set(i, "  " + lines.get(i));
             }
         } else {
             for (int i = 0; i < lines.size(); i++) {
-                require(tactic(lines.get(i), locals), at + "证明第 " + (i + 1) + " 行不符合策略语法。");
+                if (!tactic(lines.get(i), locals)) throw new InvalidDeclaration(row, Issue.TACTIC, i + 1);
             }
         }
         String canonical = String.join("\n", lines);
-        require(canonical.length() <= 8192, at + "规范化证明过长。");
+        check(canonical.length() <= 8192, row, Issue.SIZE);
         return canonical;
     }
 
