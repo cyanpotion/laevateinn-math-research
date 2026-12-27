@@ -356,7 +356,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private String welcome() {
         var now = java.time.LocalDateTime.now();
-        String greeting = StudioHour.greeting(now, affection);
+        String greeting = StudioHour.greeting(now, affection, options);
         if (!options.greetingsAt(now.toLocalTime()) || rest.resting()
                 || now.toLocalDate().equals(lastWelcome) && greeting.equals(lastGreeting)) {
             return "研究室已就绪。";

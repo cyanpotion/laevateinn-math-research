@@ -1,14 +1,45 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.HashSet;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioHour.greeting;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class StudioHourTest {
+    @Test void openingTheRoomUsesTheSavedSeasonUnlessItIsHerBirthday(@TempDir Path home) throws IOException {
+        for (String season : List.of("夏", "冬")) {
+            Path profile = home.resolve(season);
+            StudioRoomOptions.save(profile, new StudioRoomOptions().template().replace("季节窗景=自动", "季节窗景=" + season));
+            try (var room = new ResearchSession(home, profile, false)) {
+                assertTrue(room.message.contains("生日") || room.message.contains(season.equals("夏") ? "薄荷" : "杯子"),
+                        room.message);
+            }
+        }
+    }
+
+    @Test void southernOrHiddenSceneryNeverShiftsTheTimeOrBirthday(@TempDir Path profile) throws IOException {
+        var options = new StudioRoomOptions().template();
+        var south = StudioRoomOptions.save(profile, options.replace("季节窗景=自动", "季节窗景=南半球"));
+        var hidden = StudioRoomOptions.save(profile, options.replace("季节窗景=自动", "季节窗景=关"));
+        for (int level : List.of(0, 3, 10, 30, 50)) {
+            for (int month = 1; month <= 12; month++) {
+                var day = LocalDateTime.of(2028, month, 1, 9, 0);
+                assertEquals(greeting(day.plusMonths(6), level), greeting(day, level, south));
+                assertEquals("早上好。", greeting(day, level, hidden));
+            }
+            var birthday = LocalDateTime.of(2028, 3, 14, 23, 59);
+            assertEquals(greeting(birthday, level), greeting(birthday, level, south));
+            assertEquals(greeting(birthday, level), greeting(birthday, level, hidden));
+            assertEquals(greeting(birthday.minusDays(1), level), greeting(birthday.plusMonths(6), level, south));
+        }
+    }
+
     @Test void birthdayIsHerLocalCalendarDayEvenWithoutAPaper() {
         for (int year : List.of(2028, 2029)) {
             var start = LocalDateTime.of(year, 3, 14, 0, 0);
