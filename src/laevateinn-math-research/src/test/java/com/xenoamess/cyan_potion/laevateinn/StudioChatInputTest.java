@@ -1,0 +1,190 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import org.junit.jupiter.api.Test;
+
+import java.awt.datatransfer.Clipboard;
+import java.awt.datatransfer.ClipboardOwner;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.StringSelection;
+import java.awt.datatransfer.Transferable;
+import java.io.IOException;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.*;
+
+final class StudioChatInputTest {
+    private static final int CTRL = GLFW_MOD_CONTROL, SHIFT = GLFW_MOD_SHIFT;
+    private static final int X = 192, Y = 640;
+    private final Clipboard clipboard = new Clipboard("isolated");
+    private final StudioChatInput input = new StudioChatInput(clipboard);
+
+    @Test void charactersAndNativeSubmitShortcutsAreSeparate() {
+        assertFalse(input.key(GLFW_KEY_ESCAPE, 0));
+        assertFalse(input.key(GLFW_KEY_ENTER, 0));
+        assertFalse(input.key(GLFW_KEY_KP_ENTER, 0));
+        assertFalse(input.key(GLFW_KEY_A, 0));
+        assertFalse(input.key(GLFW_KEY_V, CTRL | GLFW_MOD_ALT));
+        assertFalse(input.key(GLFW_KEY_TAB, 0));
+        for (int invalid : new int[]{-1, 0x110000, 0xd800, 0xdc00, '\n', '\r', '\t', 0}) input.type(invalid);
+        input.type('博');
+        assertTrue(input.key(GLFW_KEY_ENTER, SHIFT));
+        input.type(0x1d6c2);
+        assertTrue(input.key(GLFW_KEY_KP_ENTER, SHIFT));
+        assertEquals("博\n𝛂\n", input.text());
+        input.key(GLFW_KEY_LEFT, 0);
+        input.key(GLFW_KEY_BACKSPACE, 0);
+        assertEquals("博\n\n", input.text());
+        input.key(GLFW_KEY_Z, CTRL);
+        input.key(GLFW_KEY_LEFT, 0);
+        input.key(GLFW_KEY_DELETE, 0);
+        assertEquals("博\n\n", input.text());
+    }
+
+    @Test void localClipboardAndHistoryRespectSelectionIncludingReversedRanges() throws Exception {
+        input.replace("a😀b");
+        input.key(GLFW_KEY_LEFT, 0);
+        input.key(GLFW_KEY_LEFT, SHIFT);
+        assertTrue(input.key(GLFW_KEY_C, CTRL));
+        assertEquals("😀", clipboard.getData(DataFlavor.stringFlavor));
+        assertTrue(input.key(GLFW_KEY_X, CTRL));
+        assertEquals("ab", input.text());
+        assertTrue(input.key(GLFW_KEY_V, CTRL));
+        assertEquals("a😀b", input.text());
+        input.key(GLFW_KEY_Z, CTRL);
+        assertEquals("ab", input.text());
+        input.key(GLFW_KEY_Y, CTRL);
+        assertEquals("a😀b", input.text());
+        input.key(GLFW_KEY_A, CTRL);
+        clipboard.setContents(new StringSelection("数\r\n学\rA\tB\0\uD800x\uDC00"), null);
+        input.key(GLFW_KEY_V, CTRL);
+        assertEquals("数\n学\nA Bx", input.text());
+        input.key(GLFW_KEY_Z, CTRL);
+        input.type('新');
+        assertEquals("新", input.text(), "Undo restores the selection too");
+        input.key(GLFW_KEY_Y, CTRL);
+        assertEquals("新", input.text());
+        input.replace("");
+        input.key(GLFW_KEY_Z, CTRL);
+        assertEquals("", input.text());
+    }
+
+    @Test void failedCutDoesNotLoseDraft() {
+        var unavailable = new StudioChatInput(new Clipboard("busy") {
+            @Override public void setContents(Transferable contents, ClipboardOwner owner) {
+                throw new IllegalStateException("busy");
+            }
+        });
+        unavailable.replace("draft");
+        unavailable.key(GLFW_KEY_A, CTRL);
+        unavailable.key(GLFW_KEY_X, CTRL);
+        unavailable.key(GLFW_KEY_V, CTRL);
+        assertEquals("draft", unavailable.text());
+        unavailable.type('a');
+        assertEquals("a", unavailable.text());
+    }
+
+    @Test void pasteAndReplaceCountCodePointsInsteadOfUtf16Units() {
+        String full = "😀".repeat(4096);
+        input.replace(full + "extra");
+        assertEquals(full, input.text());
+        input.type('x');
+        assertEquals(full, input.text());
+        input.key(GLFW_KEY_LEFT, SHIFT);
+        input.key(GLFW_KEY_LEFT, SHIFT);
+        clipboard.setContents(new StringSelection("博𝛂" + "x".repeat(100_000)), null);
+        input.key(GLFW_KEY_V, CTRL);
+        assertEquals("😀".repeat(4094) + "博𝛂", input.text());
+        input.key(GLFW_KEY_A, CTRL);
+        input.type('稿');
+        assertEquals("稿", input.text());
+    }
+
+    @Test void verticalNavigationKeepsHorizontalPositionAcrossBlankAndShortLines() {
+        input.replace("ABC\n\nABC");
+        input.key(GLFW_KEY_LEFT, 0);
+        input.key(GLFW_KEY_UP, SHIFT);
+        input.key(GLFW_KEY_UP, SHIFT);
+        input.type('!');
+        assertEquals("AB!C", input.text());
+        input.replace("first\r\nsecond\n");
+        input.key(GLFW_KEY_UP, 0);
+        input.key(GLFW_KEY_END, SHIFT);
+        input.type('2');
+        assertEquals("first\n2\n", input.text());
+        input.key(GLFW_KEY_HOME, CTRL | SHIFT);
+        input.key(GLFW_KEY_DELETE, 0);
+        assertEquals("\n", input.text());
+    }
+
+    private void paint(StudioCanvas canvas, int width, boolean focused, boolean blink) {
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            input.paint(canvas, X, Y, width, 70, focused, blink);
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
+    @Test void absoluteClicksUseVisibleRowsAfterScrollingAndResizing() throws IOException {
+        var c = new StudioCanvas();
+        input.replace("one\ntwo\nthree\nfour");
+        paint(c, 675, true, true);
+        input.click(X, Y + 10);
+        input.type('!');
+        assertEquals("one\ntwo\n!three\nfour", input.text());
+        input.key(GLFW_KEY_HOME, CTRL);
+        paint(c, 675, true, true);
+        input.click(X + 674, Y + 41);
+        input.click(X - 1, Y + 9);
+        input.type('?');
+        assertEquals("one\ntwo?\n!three\nfour", input.text());
+        input.replace("😀😀😀😀");
+        input.key(GLFW_KEY_HOME, CTRL);
+        paint(c, 4, true, true);
+        input.click(X, Y + 40);
+        input.type('A');
+        assertEquals("😀A😀😀😀", input.text());
+        paint(c, 675, true, true);
+        input.click(X, Y + 12);
+        input.type('B');
+        assertEquals("B😀A😀😀😀", input.text());
+    }
+
+    @Test void visualEndAndHomeStayOnTheSelectedWrappedLine() throws IOException {
+        var c = new StudioCanvas();
+        input.replace("0123456789".repeat(6));
+        input.key(GLFW_KEY_HOME, CTRL);
+        paint(c, 80, true, true);
+        input.key(GLFW_KEY_END, 0);
+        input.key(GLFW_KEY_HOME, SHIFT);
+        input.type('x');
+        assertTrue(input.text().startsWith("x"));
+        assertTrue(input.text().length() < 60 && input.text().length() > 45);
+        input.replace("😀".repeat(4096));
+        paint(c, 675, true, true);
+        input.key(GLFW_KEY_UP, SHIFT);
+        input.key(GLFW_KEY_DELETE, 0);
+        assertTrue(input.text().length() < 8192);
+        assertTrue(input.text().codePoints().allMatch(cp -> cp == 0x1f600));
+    }
+
+    @Test void textCaretAndSelectionRespectCanvasClipAndFocus() throws IOException {
+        var c = new StudioCanvas();
+        paint(c, 64, false, true);
+        assertEquals(0, c.frame.getRGB(X, Y + 10));
+        paint(c, 64, true, false);
+        assertEquals(0, c.frame.getRGB(X, Y + 10));
+        paint(c, 64, true, true);
+        assertNotEquals(0, c.frame.getRGB(X, Y + 10));
+        input.replace("a\n\nABCDEFGHIJK");
+        input.key(GLFW_KEY_A, CTRL);
+        paint(c, 64, true, false);
+        assertNotEquals(0, c.frame.getRGB(X + 5, Y + 14));
+        assertEquals(0, c.frame.getRGB(X - 1, Y + 10));
+        assertEquals(0, c.frame.getRGB(X + 64, Y + 10));
+        assertEquals(0, c.frame.getRGB(X + 5, Y + 70));
+        input.replace("\n".repeat(4096));
+        input.key(GLFW_KEY_A, CTRL);
+        paint(c, 64, true, true);
+    }
+}
