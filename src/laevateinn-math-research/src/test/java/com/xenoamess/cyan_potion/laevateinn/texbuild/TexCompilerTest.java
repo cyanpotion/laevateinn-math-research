@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.texbuild;
 
+import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 import org.apache.pdfbox.Loader;
@@ -9,15 +10,22 @@ import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationText;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
@@ -31,6 +39,141 @@ class TexCompilerTest {
             $$ (1+x)^2=1+2x+x^2. $$
             A consistency check at 50% gives $\\frac{1}{2}$.
             """;
+
+    private static IdentityBook.Snapshot selection(Path profile) throws IOException {
+        var authors = new IdentityBook(profile);
+        authors.save("""
+                别名=甲
+                英文署名=Élodie Synthetic
+                机构=Fictional Lab_A & Co.
+                邮箱=example_author@example.invalid
+                ORCID=0000-0000-0000-001X
+                地址=Undisclosed
+                """);
+        authors.save("别名=乙\n英文署名=José Example");
+        return authors.preview("作者=甲|机构,邮箱,ORCID\n作者=乙\n致谢=50% #1 {trial} $5 ^ ~");
+    }
+
+    @Test void signingSubstitutesOnlyTheVerifiedSelectionAndCannotBypassTheAnonymousCompiler(@TempDir Path profile)
+            throws Exception {
+        String source = ArticleSource.write(TITLE, BODY);
+        var selected = selection(profile);
+        String signed = TexCompiler.signedSource(source, selected);
+        assertEquals(source.replace("\\author{}", "\\makeatletter\\let\\@fnsymbol\\@arabic\\makeatother\n"
+                + "\\DeclareTextSymbol{\\textdollar}{OT1}{36}\n" + selected.latex()), signed);
+        var plain = new IdentityBook(profile).preview("作者=甲");
+        assertEquals(source.replace("\\author{}", plain.latex()), TexCompiler.signedSource(source, plain));
+        assertTrue(signed.contains("Élodie Synthetic"));
+        assertTrue(signed.contains("Fictional Lab\\_A \\& Co."));
+        assertTrue(signed.contains("\\and José Example"));
+        assertTrue(signed.contains("https://orcid.org/0000-0000-0000-001X"));
+        assertTrue(signed.contains("50\\% \\#1 \\{trial\\} \\$5 \\textasciicircum{} \\textasciitilde{}"));
+        assertFalse(signed.contains("Undisclosed"));
+        assertTrue(ArticleSource.read(signed).isEmpty());
+        assertThrows(IOException.class, () -> TexCompiler.compile(TITLE, BODY, signed));
+        for (String bad : List.of(source + "% edited", signed, "\\input{dummy}", source.replace("%!", "%!!"),
+                source.replace("\\author{}", "\\author{Synthetic}"),
+                source.replace("Proof", "\\write18{dummy}"), ArticleSource.write(TITLE, "See /home/Private/path"),
+                ArticleSource.write(TITLE, "Unbalanced $\\left( x$"))) {
+            var error = assertThrows(IOException.class, () -> TexCompiler.signedSource(bad, selected));
+            assertFalse(error.getMessage().contains("Synthetic"));
+            assertNull(error.getCause());
+            assertThrows(IOException.class, () -> TexCompiler.compileSigned(bad, selected));
+        }
+        assertThrows(IOException.class, () -> TexCompiler.signedSource(null, selected));
+        assertThrows(IOException.class, () -> TexCompiler.signedSource(source, null));
+        var anonymous = new IdentityBook(profile).preview("");
+        assertThrows(IOException.class, () -> TexCompiler.compileSigned(source, anonymous));
+        assertThrows(IOException.class, () -> TexCompiler.signedSource(source, anonymous));
+    }
+
+    @Test void authorAndDeclarationFieldsCannotInjectCommandsPathsOrInvisibleText() throws Exception {
+        String source = ArticleSource.write(TITLE, BODY);
+        for (String value : List.of("Private \\input{notes}", "Private ^^5cwrite", "D:/Private/record",
+                "\\\\Private\\share", "Private/record.tex", "/tmp/Private", "Private\u200D",
+                "Private 😊", "Private \\thanks{extra}")) {
+            for (var invalid : List.of(
+                    new IdentityBook.Snapshot(List.of(Map.of("英文署名", value)), Map.of()),
+                    new IdentityBook.Snapshot(List.of(Map.of("英文署名", "Example")), Map.of("贡献", value)))) {
+                var error = assertThrows(IOException.class, () -> TexCompiler.compileSigned(source, invalid));
+                assertFalse(error.getMessage().contains("Private"));
+                assertNull(error.getCause());
+            }
+        }
+        assertFalse(new TexCompiler.Result(new byte[0], "Private diagnostics").toString().contains("Private"));
+    }
+
+    @Test void compilesSignedCopyWithAccentsEscapedSymbolsAndASeparateReceipt(@TempDir Path profile)
+            throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
+        var selected = selection(profile);
+        String source = ArticleSource.write(TITLE, BODY);
+        String signed = TexCompiler.signedSource(source, selected);
+        var result = TexCompiler.compileSigned(source, selected);
+        var digest = MessageDigest.getInstance("SHA-256");
+        assertTrue(result.log().contains("sourceSha256=" + HexFormat.of().formatHex(digest.digest(signed.getBytes(UTF_8)))));
+        assertFalse(result.log().contains(HexFormat.of().formatHex(digest.digest(source.getBytes(UTF_8)))));
+        assertTrue(result.log().contains("pdfSha256=" + HexFormat.of().formatHex(digest.digest(result.pdf()))));
+        assertTrue(result.log().contains("shellEscape=disabled"));
+        for (String secret : List.of("Synthetic", "Example", "Fictional", "Élodie", "example.invalid", "0000-0000")) {
+            assertFalse(result.log().contains(secret));
+            assertFalse(result.toString().contains(secret));
+        }
+        try (var document = Loader.loadPDF(result.pdf())) {
+            assertFalse(document.getDocument().getTrailer().containsKey(COSName.INFO));
+            var text = new PDFTextStripper().getText(document);
+            assertTrue(text.contains(TITLE));
+            assertTrue(text.contains("Synthetic"));
+            assertTrue(text.contains("Example"));
+            assertTrue(text.contains("Fictional"));
+            assertTrue(text.contains("&"));
+            assertTrue(text.contains("Acknowledgments"));
+            assertTrue(text.contains("50%"));
+            assertTrue(text.contains("$5"));
+            assertFalse(text.contains("Undisclosed"));
+        }
+    }
+
+    @Test void failedSignedTypesettingNeverIncludesBylineInDiagnostics(@TempDir Path profile) throws Exception {
+        assumeTrue(TexCompiler.available(), "Requires locally provisioned pdfLaTeX");
+        String source = ArticleSource.write(TITLE, "Hidden text before an invalid double exponent $x^2^3$.");
+        var selected = selection(profile);
+        var error = assertThrows(IOException.class, () -> TexCompiler.compileSigned(source, selected));
+        assertTrue(error.getMessage().contains("本机排版"));
+        for (String secret : List.of("Synthetic", "Example", "Fictional", "Élodie", "example.invalid",
+                "0000-0000", "Hidden text", System.getProperty("java.io.tmpdir"))) {
+            assertFalse(error.getMessage().contains(secret));
+        }
+        assertNull(error.getCause());
+        assertEquals(0, error.getSuppressed().length);
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void retriesLockedTemporaryFilesWithoutLeavingAnAuthorCopy(@TempDir Path dir) throws Exception {
+        var work = Files.createDirectory(dir.resolve("sandbox"));
+        var artifact = Files.writeString(work.resolve("main.tex"), "Synthetic byline");
+        var log = Files.writeString(work.resolve("main.log"), "Synthetic diagnostics");
+        var cleanup = TexCompiler.class.getDeclaredMethod("remove", Path.class);
+        assertTrue(cleanup.trySetAccessible());
+        try (var tasks = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Boolean> result;
+            try (var handle = new FileInputStream(log.toFile())) {
+                assertTrue(handle.getChannel().isOpen());
+                result = tasks.submit(() -> {
+                    Thread.currentThread().interrupt();
+                    cleanup.invoke(null, work);
+                    return Thread.interrupted();
+                });
+                long start = System.nanoTime();
+                while (Files.exists(artifact) && !result.isDone()
+                        && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(3)) Thread.sleep(10);
+                assertTrue(Files.notExists(artifact));
+                assertFalse(result.isDone());
+            }
+            assertTrue(result.get(3, TimeUnit.SECONDS));
+            assertTrue(Files.notExists(work));
+        }
+    }
 
     @Test void requiresExactGeneratedSourceEvenInComments() throws Exception {
         String source = ArticleSource.write(TITLE, BODY);

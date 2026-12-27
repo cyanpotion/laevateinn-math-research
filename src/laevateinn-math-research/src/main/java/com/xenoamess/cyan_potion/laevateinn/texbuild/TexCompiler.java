@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.texbuild;
 
+import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
@@ -27,6 +28,14 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 public final class TexCompiler {
     private static final Pattern LOCAL_PATH = Pattern.compile(
             "(?i)(?:file:/|(?:^|[\\s(\"'={])(?:[a-z]:/|\\.\\./|~/|/[a-z0-9_.-]+/))");
+    private static final String BYLINE = "\\author{}";
+    // article resets \thefootnote inside \maketitle. Use built-in decimal numbers for
+    // \thanks, avoiding TS1 symbol fonts and on-demand bitmap font generation.
+    private static final String NUMBERED_NOTES = "\\makeatletter\\let\\@fnsymbol\\@arabic\\makeatother\n";
+    // Modern LaTeX routes \$ through TS1 as well. The template uses OT1 Computer Modern Roman.
+    private static final String ROMAN_DOLLAR = "\\DeclareTextSymbol{\\textdollar}{OT1}{36}\n";
+    private static final String INVALID_SIGNED =
+            "请使用本程序生成的匿名原稿和已选择的英文署名，检查特殊字符、命令、路径和篇幅。";
     private static final String FAILED = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
 
     private TexCompiler() { }
@@ -43,6 +52,8 @@ public final class TexCompiler {
         }
 
         @Override public byte[] pdf() { return pdf.clone(); }
+
+        @Override public String toString() { return "TexCompiler.Result[local PDF]"; }
     }
 
     /**
@@ -70,11 +81,82 @@ public final class TexCompiler {
     public static Result compile(String title, String body, String source) throws IOException, InterruptedException {
         if (Thread.interrupted()) throw new InterruptedException();
         String canonical = ArticleSource.write(title, body);
-        if (!canonical.equals(source) || canonical.contains("^^")
-                || LOCAL_PATH.matcher(title).find() || LOCAL_PATH.matcher(body).find()
-                || !TexPreflight.inspect(canonical).issues().isEmpty()) {
+        if (!canonical.equals(source) || !safeArticle(title, body, canonical)) {
             throw new IOException("仅可编译本程序生成且通过预检的独立英文稿，请移除外部路径和自定义命令。");
         }
+        return compileValidated(canonical);
+    }
+
+    private static boolean safeArticle(String title, String body, String source) {
+        return !source.contains("^^") && !LOCAL_PATH.matcher(title).find() && !LOCAL_PATH.matcher(body).find()
+                && TexPreflight.inspect(source).issues().isEmpty();
+    }
+
+    /**
+     * Create a separate, private source. Never send its contents to an agent or store it as an
+     * anonymous manuscript. No file or process is opened by this method.
+     * @param canonicalArticle unchanged anonymous output of {@link ArticleSource#write}
+     * @param selected immutable author selection for this edition
+     * @return the article with its author block and numbered declaration footnotes
+     * @throws IOException if the article or selection cannot be typeset safely
+     */
+    public static String signedSource(String canonicalArticle, IdentityBook.Snapshot selected) throws IOException {
+        if (canonicalArticle == null || selected == null || selected.anonymous()) throw new IOException(INVALID_SIGNED);
+        try {
+            // ArticleSource.read reconstructs from the trailer and compares every character, including
+            // comments. Never accept a supplied author command, even one that looks like our output.
+            var draft = ArticleSource.read(canonicalArticle).orElseThrow();
+            int slot = canonicalArticle.indexOf(BYLINE);
+            if (slot < 0 || slot != canonicalArticle.lastIndexOf(BYLINE)
+                    || !safeArticle(draft.title(), draft.body(), canonicalArticle)) throw new IOException(INVALID_SIGNED);
+            for (var author : selected.authors()) {
+                for (var field : author.entrySet()) {
+                    // The snapshot constructor validates and normalizes the full ORCID URL.
+                    if (!field.getKey().equals("ORCID")) checkByline(field.getValue());
+                }
+            }
+            for (String value : selected.declarations().values()) checkByline(value);
+            String numbering = selected.declarations().isEmpty() ? "" : NUMBERED_NOTES;
+            String byline = selected.latex();
+            String dollar = byline.indexOf('$') < 0 ? "" : ROMAN_DOLLAR;
+            String signed = canonicalArticle.substring(0, slot) + numbering + dollar + byline
+                    + canonicalArticle.substring(slot + BYLINE.length());
+            if (signed.length() > 4 * 1024 * 1024 || signed.getBytes(UTF_8).length > 4 * 1024 * 1024
+                    || signed.contains("^^") || !TexPreflight.inspect(signed).issues().isEmpty()) {
+                throw new IOException(INVALID_SIGNED);
+            }
+            return signed;
+        } catch (RuntimeException failure) {
+            throw new IOException(INVALID_SIGNED);
+        }
+    }
+
+    // The fixed pdfLaTeX template has no international font packages. Accept ordinary printable
+    // English text and Latin names, including accents. All TeX punctuation is escaped by Snapshot.
+    private static void checkByline(String value) throws IOException {
+        if (value.indexOf('\\') >= 0 || value.indexOf('/') >= 0 || value.contains("^^")
+                || value.codePoints().anyMatch(c -> !(c >= 32 && c <= 126
+                || c >= 0x00c0 && c <= 0x017f && Character.isLetter(c)
+                || c == '’' || c == '‘' || c == '–' || c == '—'))) {
+            throw new IOException(INVALID_SIGNED);
+        }
+    }
+
+    /**
+     * Compile a private signed copy through the same isolated build and artifact checks.
+     * @param canonicalArticle unchanged anonymous output of {@link ArticleSource#write}
+     * @param selected immutable author selection for this edition
+     * @return a private PDF and a content-free build receipt
+     * @throws IOException if validation or local compilation fails
+     * @throws InterruptedException on cancellation
+     */
+    public static Result compileSigned(String canonicalArticle, IdentityBook.Snapshot selected)
+            throws IOException, InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException();
+        return compileValidated(signedSource(canonicalArticle, selected));
+    }
+
+    private static Result compileValidated(String canonical) throws IOException, InterruptedException {
         try {
             TexInstallation installation = TexInstallation.find();
             Path temp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
@@ -85,7 +167,7 @@ public final class TexCompiler {
             } finally {
                 remove(work);
             }
-        } catch (IOException | IllegalArgumentException | SecurityException failure) {
+        } catch (IOException | RuntimeException failure) {
             // Native diagnostics may contain local identity, absolute paths or manuscript content.
             throw new IOException(FAILED);
         }
@@ -175,18 +257,51 @@ public final class TexCompiler {
         }
     }
 
+    // Windows may briefly retain handles after a cancelled font helper exits. Remove each
+    // accessible artifact even if another file is locked, then retry only the remaining tree.
     private static void remove(Path dir) throws IOException {
-        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
-            @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                Files.delete(file);
-                return FileVisitResult.CONTINUE;
+        boolean interrupted = Thread.interrupted();
+        try {
+            for (int retry = 0; ; retry++) {
+                try {
+                    if (Files.notExists(dir, NOFOLLOW_LINKS)) return;
+                    Files.walkFileTree(dir, new Cleanup());
+                    if (Files.notExists(dir, NOFOLLOW_LINKS)) return;
+                    throw new IOException(FAILED);
+                } catch (IOException locked) {
+                    if (retry == 12) throw locked;
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException cancelled) {
+                        interrupted = true;
+                    }
+                }
             }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
 
-            @Override public FileVisitResult postVisitDirectory(Path directory, IOException failure) throws IOException {
-                if (failure != null) throw failure;
-                Files.delete(directory);
-                return FileVisitResult.CONTINUE;
+    private static final class Cleanup extends SimpleFileVisitor<Path> {
+        private FileVisitResult delete(Path path) {
+            try {
+                Files.deleteIfExists(path);
+            } catch (IOException locked) {
+                // The outer loop verifies the entire directory has disappeared.
             }
-        });
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+            return delete(file);
+        }
+
+        @Override public FileVisitResult visitFileFailed(Path file, IOException failure) {
+            return FileVisitResult.CONTINUE;
+        }
+
+        @Override public FileVisitResult postVisitDirectory(Path directory, IOException failure) {
+            return delete(directory);
+        }
     }
 }
