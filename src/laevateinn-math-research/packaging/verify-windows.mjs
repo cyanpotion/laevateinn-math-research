@@ -131,6 +131,13 @@ async function press(client, id) {
   assert.equal((await client.command('press', { id })).ok, true, id);
 }
 
+async function click(client, id) {
+  const targets = (await client.state()).controls.filter(c => c.id === id);
+  assert.deepEqual(targets.map(c => c.nativeOnly), [false], id);
+  const { x, y } = targets[0];
+  assert.equal((await client.command('ui_click', { x, y })).ok, true, id);
+}
+
 async function rejectDesktopAction(client, state, id) {
   const button = state.controls.find(c => c.id === id);
   assert.equal(button?.nativeOnly, true, id);
@@ -207,7 +214,7 @@ async function checkSkinGallery(client, cards, preview, view = 'a', capture) {
   assert.equal(state.skinPreview, preview);
   assert.equal(state.cards, cards);
   assert.equal(state.badge, cards ? 'X' : undefined);
-  const samples = ['a', 'b', 'c', 'd', 'x', 'back'];
+  const samples = ['a', 'b', 'c', 'd', 'f', 'x', 'back'];
   assert.equal(state.skinView, view);
   const picks = state.controls.filter(c => c.id.startsWith('skin_pick_'));
   assert.deepEqual(picks.map(c => c.id.slice('skin_pick_'.length)).sort(),
@@ -217,7 +224,10 @@ async function checkSkinGallery(client, cards, preview, view = 'a', capture) {
     assert.equal(c.nativeOnly, false, c.id);
     assert.ok(c.x >= 0 && c.x < 1440 && c.y >= 0 && c.y < 900, c.id);
   }
-  for (const id of ['skin_apply', 'skin_cancel', ...samples.map(key => 'skin_view_' + key)]) {
+  const views = state.controls.filter(c => c.id.startsWith('skin_view_'));
+  assert.deepEqual(views.map(c => c.id).sort(), samples.map(key => 'skin_view_' + key).sort());
+  assert.equal(new Set(views.map(c => c.x + ',' + c.y)).size, samples.length, 'Overlapping preview targets');
+  for (const id of ['skin_apply', 'skin_cancel', ...views.map(c => c.id)]) {
     assert.equal(state.controls.find(c => c.id === id)?.nativeOnly, false, id);
   }
   if (!capture) return;
@@ -235,7 +245,7 @@ async function checkSkinGallery(client, cards, preview, view = 'a', capture) {
     return tile.join(',');
   });
   assert.equal(new Set(tiles).size, 10, 'Repeated card artwork in ' + capture);
-  return tiles[picks.findIndex(c => c.id === 'skin_pick_' + preview)];
+  return tiles;
 }
 
 async function checkSkinCancellation(client) {
@@ -248,6 +258,7 @@ async function checkSkinCancellation(client) {
   assert.equal(pool.screen, 'POOL');
   assert.equal(pool.cardSkin, 'campus');
   assert.equal(pool.cards, 0);
+  assert.equal(pool.controls.find(c => c.id === 'discard_view')?.nativeOnly, false);
   assert.equal(pool.skinPreview, undefined);
   assert.equal(pool.skinView, undefined);
   await assert.rejects(readFile(join(profile, 'studio', 'card-skin.txt')), { code: 'ENOENT' });
@@ -260,17 +271,39 @@ async function applyFoldedSkin(client) {
   await checkSkinGallery(client, 1, 'folded');
   await press(client, 'skin_view_x');
   const face = await checkSkinGallery(client, 1, 'folded', 'x', 'folded-x');
+  await click(client, 'skin_view_f');
+  const discard = await checkSkinGallery(client, 1, 'folded', 'f', 'folded-f');
   await press(client, 'skin_view_back');
   const back = await checkSkinGallery(client, 1, 'folded', 'back', 'folded-back');
-  assert.notEqual(face, back, 'Viewing the card back retained the X preview');
+  assert.equal(new Set([...face, ...discard, ...back]).size, 30, 'Repeated artwork across X, F and back previews');
   await press(client, 'skin_apply');
   assert.equal(await readFile(join(profile, 'studio', 'card-skin.txt'), 'utf8'), 'folded');
+}
+
+async function checkEmptyDiscards(client) {
+  await click(client, 'discard_view');
+  const empty = await client.state();
+  assert.equal(empty.screen, 'POOL');
+  assert.equal(empty.discards, true);
+  assert.equal(empty.trash, false);
+  assert.equal(empty.cardSkin, 'folded');
+  assert.equal(empty.poolTotal, 0);
+  assert.equal(empty.cards, 0);
+  assert.equal(empty.badge, undefined);
+  for (const id of ['discard_rescue', 'start', 'card_detail']) {
+    assert.ok(!empty.controls.some(c => c.id === id), id + ' available for an empty discard list');
+  }
+  await client.screenshot(join(run, 'discard-empty.png'));
+  await click(client, 'discard_view');
+  // checkManualCard verifies the original card and skin immediately after returning.
 }
 
 async function checkManualCard(client, tag, papers) {
   async function check(screen) {
     const state = await client.state();
     assert.equal(state.screen, screen);
+    assert.equal(state.discards, false);
+    assert.equal(state.trash, false);
     assert.equal(state.badge, 'X');
     assert.equal(state.cardSkin, 'folded');
     assert.equal(state.skinPreview, undefined);
@@ -359,6 +392,7 @@ async function firstVisit(client, state) {
   await checkSkinCancellation(client);
   assert.equal((await client.command('add_topic', { title: '棋盘上的三行', question: '每行四格，共有几格？' })).ok, true);
   await applyFoldedSkin(client);
+  await checkEmptyDiscards(client);
   await checkManualCard(client, 'first', 0);
   await verifyPaperCommand(client, 'press', { id: 'start' });
   await verifyPaperCommand(client, 'save_draft', {
@@ -375,7 +409,8 @@ async function firstVisit(client, state) {
     'press rule_library', 'press rule_back', 'press accounts', 'press settings',
     'press more', 'press resources', 'press resource_refresh', 'press pool',
     'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic',
-    'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'press skin_view_back', 'press skin_apply',
+    'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'ui_click', // F preview
+    'press skin_view_back', 'press skin_apply', 'ui_click', 'ui_click', // enter and leave the empty F list
     'press card_detail', 'press card_close', 'press start', 'save_draft', 'press step_rules',
     'press report_close', 'press research_record', 'press timeline',
     ...Array(pages - 1).fill('press report_next'), 'press report_close', 'press desk',
