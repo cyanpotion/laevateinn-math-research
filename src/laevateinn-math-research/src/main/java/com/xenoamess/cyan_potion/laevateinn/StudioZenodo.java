@@ -506,7 +506,7 @@ final class StudioZenodo {
                                 + (prior == null ? "" : "先核对原版和系列，系列不一致时请停止。")
                                 + "核对题名、作者与附件。候选编号和预留 DOI 均不能证明本版已公开。";
                     }
-                    var status = journal.verifyPublic(client, plan);
+                    var status = journal.verifyPublic(client, plan, confirmedHistory);
                     if (status.stage() == Stage.DRAFT || status.stage() == Stage.UPLOADED) {
                         return outcome(status) + "\n" + client.inspectDraft(plan, status.depositId());
                     }

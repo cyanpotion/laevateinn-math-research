@@ -13,6 +13,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Site.SANDBOX;
 import static org.junit.jupiter.api.Assertions.*;
@@ -81,6 +82,35 @@ class StudioZenodoRecoveryTest {
             String message = preview.failure(failure);
             assertTrue(message.contains("勿重复"), message);
             assertFalse(message.contains("拒绝创建") || message.contains("重新授权"), message);
+        }
+    }
+
+    @Test void restoringAnotherDepositWhileOpeningTheClientCannotRedirectTheConfirmedQuery() throws IOException {
+        server.lost = true;
+        assertThrows(IOException.class, this::publish);
+        assertEquals(PublicationJournal.Recovery.CHECK_PUBLICATION, journal.recovery());
+        server.requests.clear();
+        Path file = log();
+        String backup = Files.readString(file);
+        Files.writeString(file, backup.replace("\"depositId\":123", "\"depositId\":124"));
+        try (var credentials = new ZenodoCredentials((site, token) -> {
+            // Restore the original log after consent, before the journal selects the ID for its lookup.
+            assertDoesNotThrow(() -> Files.writeString(file, backup));
+            return server.apply(site, token);
+        })) {
+            credentials.apply(SANDBOX, "local", 0, ZenodoCredentialDialog.Choice.SAVE, "offline".toCharArray());
+            var selection = new StudioZenodo.Selection(book, id, 1, home, profile, credentials);
+            var preview = selection.preview();
+            assertTrue(preview.form().contains("编号 124"));
+            String consent = "仅查询沙盒 " + pub.sha256().substring(0, 12);
+            assertThrows(IOException.class, () -> preview.execute(preview.form() + consent));
+            assertTrue(server.requests.isEmpty(), server.requests.toString());
+            assertEquals(backup, Files.readString(file));
+
+            var current = selection.preview();
+            assertTrue(current.form().contains("编号 123"));
+            assertTrue(current.execute(current.form() + consent).contains("本版 DOI 10.5072/zenodo.123"));
+            assertEquals(List.of("GET /api/records/123", "GET /api/records/123/files/main.pdf/content"), server.requests);
         }
     }
 

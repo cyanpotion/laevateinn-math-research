@@ -283,8 +283,22 @@ public final class PublicationJournal {
      * @throws IOException if the ID is unknown, the binding differs or verification fails
      */
     public Receipt verifyPublic(ZenodoClient client, Plan plan) throws IOException {
+        return verifyPublic(client, plan, history());
+    }
+
+    /**
+     * Reads only the deposit shown in the recovery preview.
+     * @param client session used for anonymous reads
+     * @param plan preview reconstructed from the saved edition
+     * @param confirmedHistory checkpoints shown when the player confirmed the query
+     * @return the latest durable state for that deposit
+     * @throws IOException if the history changed or the record cannot be checked
+     */
+    public Receipt verifyPublic(ZenodoClient client, Plan plan, List<Checkpoint> confirmedHistory) throws IOException {
         client.checkPreview(plan, site, paperId, version);
-        Receipt receipt = verifyPublic(plan.sha256(), id -> client.verifyPublic(plan, id));
+        var confirmed = List.copyOf(confirmedHistory);
+        if (!confirmed.equals(history())) throw new IOException("发布记录已有变化，请重新核对。");
+        Receipt receipt = verifyPublic(plan.sha256(), id -> client.verifyPublic(plan, id), confirmed);
         // A cached VERIFIED receipt bypasses the client's public lookup after a restart.
         client.rememberDeposit(plan, receipt.depositId());
         return receipt;
@@ -296,7 +310,10 @@ public final class PublicationJournal {
     }
 
     Receipt verifyPublic(String planDigest, PublicLookup lookup) throws IOException {
-        List<Checkpoint> records = history();
+        return verifyPublic(planDigest, lookup, history());
+    }
+
+    private Receipt verifyPublic(String planDigest, PublicLookup lookup, List<Checkpoint> records) throws IOException {
         if (!sha256.equals(planDigest) || records.isEmpty() || records.getLast().receipt.depositId() == 0) {
             throw new IOException("请先确认稿件版本和原 Zenodo 记录编号。");
         }
