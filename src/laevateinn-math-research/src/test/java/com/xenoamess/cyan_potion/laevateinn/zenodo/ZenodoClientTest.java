@@ -97,8 +97,8 @@ class ZenodoClientTest {
     }
 
     @Test void routeBeforeEveryExchangeAndOnlyReserveActionsWhichCouldHaveBeenSent() throws IOException {
-        var steps = List.of("/api/deposit/depositions", "/api/files/abc/main.pdf", "/api/files/abc/main.pdf",
-                "/api/deposit/depositions/123", "/api/deposit/depositions/123/actions/publish",
+        var steps = List.of("/api/deposit/depositions", "/api/files/abc/main.pdf",
+                "/api/deposit/depositions/123/actions/publish", "/api/files/abc/main.pdf", "/api/deposit/depositions/123",
                 "/api/records/123", "/api/records/123/files/main.pdf/content");
         for (int deny = 1; deny <= steps.size(); deny++) {
             var routes = new Routes();
@@ -115,7 +115,9 @@ class ZenodoClientTest {
                 assertFalse(blocked.getMessage().contains("private"));
                 assertNull(blocked.getCause());
                 assertEquals(steps.subList(0, deny), routes.paths);
-                assertEquals(deny - 1, server.requests.size());
+                // The publish route is selected first, but its POST waits for both final reads.
+                int sent = deny == 4 || deny == 5 ? deny - 2 : deny - 1;
+                assertEquals(sent, server.requests.size());
                 if (deny == 1) {
                     assertTrue(journal.history().isEmpty());
                     assertEquals(Stage.VERIFIED, journal.publish(client, plan, review(plan), PUBLIC_RELEASE).stage());
@@ -125,7 +127,7 @@ class ZenodoClientTest {
                             journal.history().getLast().receipt().stage());
                     assertEquals(deny > 5 ? 1 : 0, server.publications);
                     assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
-                    assertEquals(deny - 1, server.requests.size());
+                    assertEquals(sent, server.requests.size());
                 }
             }
         }

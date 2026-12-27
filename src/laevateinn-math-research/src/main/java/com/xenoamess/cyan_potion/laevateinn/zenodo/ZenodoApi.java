@@ -151,7 +151,11 @@ final class ZenodoApi implements AutoCloseable {
     }
 
     byte[] download(String path, int length) throws IOException {
-        Reply reply = request("GET", path, null, length, NO_RESERVATION);
+        return download(path, length, NO_RESERVATION);
+    }
+
+    byte[] download(String path, int length, ZenodoClient.Recheck beforeSend) throws IOException {
+        Reply reply = request("GET", path, null, length, beforeSend);
         check(reply, 200);
         return reply.body;
     }
