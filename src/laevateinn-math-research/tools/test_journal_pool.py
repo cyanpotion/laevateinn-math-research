@@ -31,6 +31,24 @@ def public_https(url):
 
 
 class JournalPoolTest(unittest.TestCase):
+    def check_evidence(self, label, cell):
+        link, _, note = cell.partition(" ")
+        match = LINK.fullmatch(link)
+        self.assertIsNotNone(match)
+        self.assertEqual(label, match[1])
+        self.assertTrue(public_https(match[2]), "Unsafe evidence reference")
+
+        # Some findings compare a journal rule with a publisher policy or an archive.
+        # Validate each supplemental source. Link labels cannot supply the finding.
+        for source in LINK.finditer(note):
+            self.assertTrue(public_https(source[2]), "Unsafe supplemental reference")
+            self.assertTrue(source[1].strip())
+            self.assertNotRegex(source[1], r"://|[<>]")
+        self.assertNotIn("![", note)
+        plain = LINK.sub("", note)
+        self.assertNotRegex(plain, r"[\[\]<>]|://")
+        self.assertGreaterEqual(len({c for c in plain if c.isalpha()}), 10)
+
     def table(self, lines, headings):
         rows = []
         for number, line in lines:
@@ -69,14 +87,20 @@ class JournalPoolTest(unittest.TestCase):
                 self.assertEqual(title, name)
                 for label, cell in zip(("指南", "费用", "AI"), notes):
                     with self.subTest(column=label):
-                        link, _, note = cell.partition(" ")
-                        match = LINK.fullmatch(link)
-                        self.assertIsNotNone(match)
-                        self.assertEqual(label, match[1])
-                        self.assertTrue(public_https(match[2]), "Unsafe evidence reference")
-                        # Ignore punctuation and repeated filler. A documented policy gap is valid.
-                        self.assertNotRegex(note, r"\]\(|://|[<>]")
-                        self.assertGreaterEqual(len({c for c in note if c.isalpha()}), 10)
+                        self.check_evidence(label, cell)
+
+    def test_supplemental_references_do_not_bypass_validation(self):
+        source = "[费用](https://publisher.org/fees) "
+        note = "普通研究论文的超页费尚未核实。"
+        archive = "[存档](https://publisher.org/fees.pdf#page=3)"
+        self.check_evidence("费用", source + note + archive)
+        for extra in ("[价格](https://127.0.0.1/)", "[费用](https://publisher.org/?token=value)",
+                      "[补充](file:///path)", "[未闭合](https://publisher.org",
+                      "https://publisher.org", "!" + archive):
+            with self.subTest(extra=extra), self.assertRaises(AssertionError):
+                self.check_evidence("费用", source + note + archive + extra)
+        with self.assertRaises(AssertionError):
+            self.check_evidence("费用", source + "[仅在链接中提供说明文字](https://publisher.org)")
 
     def test_rejects_unsafe_references(self):
         for url in ("http://publisher.org", "file:///policy", "https://user:pass@publisher.org",
