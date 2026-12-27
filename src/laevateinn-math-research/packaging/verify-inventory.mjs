@@ -22,6 +22,8 @@ const voiceRoot = `${codexRoot}/codex-resources/voice`;
 const voiceLicenses = ['LGPL-2.1.txt', 'libffi.txt', 'Opus.txt', 'PCRE2.md', 'proxy-libintl.txt', 'sljit.txt', 'zlib.txt'];
 export const REQUIRED_FILES = Object.freeze([
   ...top, 'app/launch.ps1', 'app/classpath.args', 'app/laevateinn.jar', 'licenses/dependencies.tsv',
+  'licenses/cyan_potion/LICENSE', 'licenses/font/source-han-sans/LICENSE',
+  'runtime/java/NOTICE', 'runtime/java/legal/java.base/LICENSE',
   ...codexNotices.map(name => `licenses/codex/${name}`),
   ...voiceLicenses.map(name => `${voiceRoot}/licenses/${name}`),
   `${voiceRoot}/NOTICE.md`, `${voiceRoot}/manifest.json`, `${voiceRoot}/runtime.json`,
