@@ -29,9 +29,10 @@ final class DraftSource {
     private static final Pattern ABSTRACT = Pattern.compile(
             "(?i)^(?:#{1,6}\\h++)?(?:\\*\\*)?abstract(?:\\*\\*)?(?:\\h*+[:.：—–](?:\\*\\*)?\\h*+|$)");
     private static final Pattern END_ABSTRACT = Pattern.compile(
-            "(?i)^(?:#{1,6}\\h|\\\\(?:section|subsection|begin)\\b|\\d+\\.?\\h+[A-Z]"
+            "(?i)^(?:#{1,6}\\h|\\\\(?:section|subsection|begin)\\b|\\d+(?:\\.\\h+[A-Z]|\\h+(?-i:[A-Z]))"
                     + "|(?:\\*\\*)?(?:introduction|key\\h*words|MSC|mathematics subject classification|references"
-                    + "|preliminaries|main results|proof|theorem|lemma|acknowledg(?:e)?ments)\\b)");
+                    + "|preliminaries|main results|acknowledg(?:e)?ments)\\b)");
+    private static final Pattern RESULT_HEADING = Pattern.compile("(?i)^(?:\\*\\*)?(?:proof|theorem|lemma)\\b");
     private static final int ABSTRACT_LIMIT = 1024;
 
     // A closed list of standard LaTeX math symbols. No user text becomes a command.
@@ -70,11 +71,14 @@ final class DraftSource {
         }
         var excerpt = new StringBuilder();
         int remaining = ABSTRACT_LIMIT;
+        boolean openingLine = true;
         while (true) {
             int end = tex ? line.indexOf("\\end{abstract}") : -1;
             if (end >= 0) line = line.substring(0, end).strip();
             if (line.startsWith("~~~") || line.startsWith("```") || ABSTRACT.matcher(line).find()) return "";
-            if (END_ABSTRACT.matcher(line).find()) break;
+            // "Abstract: Proof techniques ..." is prose, not a new heading on a separate line.
+            if (END_ABSTRACT.matcher(line).find() || !openingLine && RESULT_HEADING.matcher(line).find()) break;
+            openingLine = false;
             if (line.isEmpty() && !tex && !excerpt.isEmpty()) break;
             if (!line.isEmpty() && remaining > 0) {
                 if (!excerpt.isEmpty()) {

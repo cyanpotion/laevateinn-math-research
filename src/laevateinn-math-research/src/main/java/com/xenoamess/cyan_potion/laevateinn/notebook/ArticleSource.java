@@ -138,6 +138,11 @@ public final class ArticleSource {
                 boolean display = closing.equals("$$") || closing.equals("\\]");
                 int start = i + closing.length();
                 int end = text.indexOf(closing, start);
+                // A literal dollar in a formula (for example \text{\$5}) is not a delimiter.
+                // Advance one character so the two dollars following an escaped one can close $$.
+                while (c == '$' && end > start && text.charAt(end - 1) == '\\') {
+                    end = text.indexOf(closing, end + 1);
+                }
                 if (end < 0 || text.substring(start, end).isBlank() || display && (!sections || heading)
                         || (heading || !display) && text.indexOf('\n', start, end) >= 0) {
                     throw new IOException("请检查数学公式起止符。标题和行内公式不能跨行或放置独立公式。");
@@ -163,7 +168,7 @@ public final class ArticleSource {
         for (int i = start; i < end;) {
             char c = text.charAt(i++);
             if (c == '\\') {
-                if (i < end && "{}|,;:! %&#_".indexOf(text.charAt(i)) >= 0) {
+                if (i < end && "{}|,;:! %&#_$".indexOf(text.charAt(i)) >= 0) {
                     out.append(c).append(text.charAt(i++));
                     continue;
                 }
