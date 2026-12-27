@@ -49,6 +49,39 @@ class RuleIsolationTest {
         assertFalse(edit.text().contains("blind-only"));
     }
 
+    @Test void inlineRoleSelectorsCannotEraseSharedRulesOrHideBrokenDependencies() throws IOException {
+        Path library = audit("自动修订并复核至通过", "仅核验");
+        var policy = library.resolve("REFERENCE_AUDIT.md");
+        Files.writeString(policy, "先核对页码。[修订专用](REFERENCE_AUDIT_PROMPT.md#自动修订并复核至通过)"
+                + "另读[原文定位](extra_REFERENCE_AUDIT_PROMPT.md#定位)。"
+                + "[只读专用](./REFERENCE_AUDIT_PROMPT.md#仅核验)必须填定理号。");
+        var detail = Files.writeString(library.resolve("extra_REFERENCE_AUDIT_PROMPT.md"),
+                "## 定位\n无编号时提供段落。\n## 其他\n未选内容");
+        var loader = new RuleLoader(library);
+        var edit = loader.snapshot(6, COORDINATOR);
+        var blind = loader.snapshot(6, INDEPENDENT);
+        assertEquals(edit.digest(), blind.digest());
+        for (var view : List.of(edit, blind)) {
+            assertTrue(view.text().contains("先核对页码。"));
+            assertTrue(view.text().contains("必须填定理号。"));
+            assertTrue(view.text().contains("无编号时提供段落。"));
+            assertTrue(view.paths().contains("extra_REFERENCE_AUDIT_PROMPT.md"));
+            assertFalse(view.text().contains("未选内容"));
+            assertFalse(view.text().contains("专用"));
+            assertFalse(view.text().contains("REFERENCE_AUDIT_PROMPT.md#仅核验"));
+            assertFalse(view.text().contains("REFERENCE_AUDIT_PROMPT.md#自动修订"));
+        }
+        assertFalse(edit.text().contains("blind-only"));
+        assertFalse(blind.text().contains("coordinator-only"));
+        var pinned = loader.requiringDigest(edit.digest());
+        assertEquals(blind, pinned.snapshot(6, INDEPENDENT));
+        Files.writeString(detail, "## 定位\n修改定位规则。");
+        assertThrows(IOException.class, () -> pinned.snapshot(6, COORDINATOR));
+        assertTrue(loader.snapshot(6, COORDINATOR).text().contains("修改定位规则。"));
+        Files.delete(detail);
+        assertThrows(IOException.class, () -> loader.snapshot(6, INDEPENDENT));
+    }
+
     @Test void roleSpecificDependenciesShareOneRevisionWithoutSharingTheirText() throws IOException {
         Path library = audit("自动修订并复核至通过", "仅核验");
         Files.writeString(library.resolve("REFERENCE_AUDIT_PROMPT.md"), """

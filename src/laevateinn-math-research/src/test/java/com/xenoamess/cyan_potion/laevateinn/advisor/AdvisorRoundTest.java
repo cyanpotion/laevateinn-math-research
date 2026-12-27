@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.RoundFailure;
 import com.xenoamess.cyan_potion.laevateinn.inference.LoopbackResponses;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -202,6 +203,36 @@ class AdvisorRoundTest {
         assertNextChoice(ASTRA);
         assertThrows(Advisor.Notice.class, () -> advisor.draw(owner, "合成抽题", previews::add));
         assertNextChoice(PIN);
+    }
+
+    @Test void drawRejectsAChangedRuleBeforeSendingEvenIfTheOriginalIsRestoredBeforeAdmission() throws Exception {
+        Path root = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(root.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md"]}}
+                """);
+        var step = Files.writeString(root.resolve("draw.md"), "APPROVED_RULE");
+        var loader = new RuleLoader(root);
+        var original = loader.snapshot(0, RuleLoader.Role.COORDINATOR);
+        replies.add(completed(SEARCH + "," + MESSAGE));
+        Files.writeString(step, "OTHER_RULE");
+        try {
+            assertThrows(Advisor.Notice.class,
+                    () -> advisor.draw(owner, "合成抽题", previews::add, REVIEW, original.digest()));
+        } finally {
+            Files.writeString(step, "APPROVED_RULE");
+        }
+        assertEquals(original, loader.snapshot(0, RuleLoader.Role.COORDINATOR));
+        assertThrows(Advisor.Notice.class, () -> advisor.draw(owner, "合成抽题", previews::add, REVIEW, null));
+        assertTrue(requests.isEmpty());
+        assertTrue(previews.isEmpty());
+        assertEquals("{\"result\":1}", advisor.draw(owner, "合成抽题", previews::add, REVIEW, original.digest()));
+        var body = requests.element().body();
+        assertEquals("合成抽题", body.at("/input/0/content").textValue());
+        assertTrue(body.path("instructions").textValue().contains(original.digest()));
+        assertTrue(body.path("instructions").textValue().contains(original.text()));
+        assertEquals("required", body.path("tool_choice").textValue());
+        assertNextChoice(REVIEW);
+        assertTrue(requests.isEmpty());
     }
 
     @Test void rejectedOverrideBlocksOnlyThatChoiceAcrossBackendsUntilCatalogRefresh() throws Exception {

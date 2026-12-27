@@ -451,6 +451,13 @@ public final class Advisor implements AutoCloseable {
         return turn(owner, 0, topicPoolRequest, delta, override);
     }
 
+    /** Send only if the exact step-zero instructions match the reservation's public rule version. */
+    public String draw(UUID owner, String topicPoolRequest, Consumer<String> delta, Choice override, String digest)
+            throws IOException, InterruptedException {
+        if (digest == null || digest.isBlank()) throw new Notice("缺少本轮选题规范摘要，请重新核对。");
+        return turn(owner, 0, topicPoolRequest, delta, override, rules.requiringDigest(digest));
+    }
+
     /** One coordinator proposal for steps 1–7, with a local provenance header. Only step 1 searches. */
     public String research(int step, String questionAndApprovedDraft, Consumer<String> delta)
             throws IOException, InterruptedException {
@@ -632,6 +639,11 @@ public final class Advisor implements AutoCloseable {
 
     private String turn(UUID owner, int step, String input, Consumer<String> delta, Choice override)
             throws IOException, InterruptedException {
+        return turn(owner, step, input, delta, override, rules);
+    }
+
+    private String turn(UUID owner, int step, String input, Consumer<String> delta, Choice override, RuleLoader source)
+            throws IOException, InterruptedException {
         if (input == null || input.isBlank() || delta == null) {
             throw new IllegalArgumentException("请提供本次内容与回复接收器。");
         }
@@ -641,7 +653,7 @@ public final class Advisor implements AutoCloseable {
             boolean search = step == 0 || step == 1;
             if (step >= 0) {
                 try {
-                    var prompt = ResearchPrompt.prepare(rules, step, search);
+                    var prompt = ResearchPrompt.prepare(source, step, search);
                     instructions = prompt.instructions();
                     header = prompt.header();
                 } catch (IOException error) {

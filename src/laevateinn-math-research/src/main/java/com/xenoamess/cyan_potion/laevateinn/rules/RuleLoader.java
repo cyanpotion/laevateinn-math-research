@@ -52,19 +52,29 @@ public final class RuleLoader {
 
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final Pattern PART = Pattern.compile("[\\p{L}\\p{N}_-][\\p{L}\\p{N}_. -]*");
+    private static final Pattern ROLE_LINK = Pattern.compile(
+            "(?i)!?\\[[^\\[\\]\\r\\n]*+\\]\\(\\h*+<?(?:[\\p{L}\\p{N}_./ -]*/)?"
+                    + "REFERENCE_AUDIT_PROMPT\\.md#[^\\r\\n)]*+\\)");
     private static final Set<String> TOOLS = Set.of("analysis/review_topics.py", "analysis/render_review_zh.py");
     private static final String MANIFEST = "rules.json";
     private final Path root;
     private final Map<String, List<String>> approvals;
+    private final String expectedDigest;
 
     /** For the trusted bundled math_research_public directory only. */
     public RuleLoader(Path publicRoot) {
-        this(publicRoot, null);
+        this(publicRoot, null, null);
     }
 
-    private RuleLoader(Path root, Map<String, List<String>> approvals) {
+    private RuleLoader(Path root, Map<String, List<String>> approvals, String expectedDigest) {
         this.root = root.toAbsolutePath().normalize();
         this.approvals = approvals;
+        this.expectedDigest = expectedDigest;
+    }
+
+    /** Enforce a reservation against the very snapshot used to build a request, without changing other readers. */
+    public RuleLoader requiringDigest(String digest) {
+        return new RuleLoader(root, approvals, Objects.requireNonNull(digest));
     }
 
     /**
@@ -76,7 +86,7 @@ public final class RuleLoader {
     public static RuleLoader privateLibrary(Path root, Map<String, List<String>> approvedExcerpts) {
         var copy = new LinkedHashMap<String, List<String>>();
         approvedExcerpts.forEach((name, excerpts) -> copy.put(name, List.copyOf(excerpts)));
-        return new RuleLoader(root, Map.copyOf(copy));
+        return new RuleLoader(root, Map.copyOf(copy), null);
     }
 
     /** Reads fresh bytes for a research step from 0 through 7. */
@@ -93,7 +103,9 @@ public final class RuleLoader {
 
     private Snapshot load(String task, Role role) throws IOException {
         Objects.requireNonNull(role);
-        return stable(() -> new Read().snapshot(task, role));
+        Snapshot result = stable(() -> new Read().snapshot(task, role));
+        require(expectedDigest == null || expectedDigest.equals(result.digest()), "本轮规范已变化，请重新核对。");
+        return result;
     }
 
     @FunctionalInterface
@@ -283,7 +295,8 @@ public final class RuleLoader {
         private void add(String reference, String path, String body) throws IOException {
             // Discovered AGENTS files enter here too. Keep each role's prompt section intact.
             if (path.endsWith(".md") && !isPrompt(path)) {
-                body = body.replaceAll("(?im)^.*\\]\\([^\\n)]*REFERENCE_AUDIT_PROMPT\\.md#.*$", "");
+                // Remove the role selector only. Shared requirements and other dependencies can share its line.
+                body = ROLE_LINK.matcher(body).replaceAll("");
             }
             require(!body.isBlank(), path + " 缺少有效内容");
             if (approvals == null) RuleMarkdown.checkPublic(body);

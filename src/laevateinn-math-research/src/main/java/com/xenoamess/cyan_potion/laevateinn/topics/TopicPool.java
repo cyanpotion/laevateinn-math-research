@@ -421,7 +421,7 @@ public final class TopicPool {
                 : new TopicReview(publicRules, directory).review(rows, issues);
         String report = grades.isEmpty() ? "" : directory.resolve("topic-review.md").toString();
 
-        if (reservation != null && !reservation.rules().equals(drawRules())) {
+        if (reservation != null && !reservation.rules().equals(drawRules().digest())) {
             throw new IOException("本轮规范已更新，请重新预览选题。");
         }
 
@@ -672,8 +672,20 @@ public final class TopicPool {
         return state;
     }
 
-    String drawRules() throws IOException {
-        return new RuleLoader(publicRules).snapshot(0, RuleLoader.Role.COORDINATOR).digest();
+    private RuleLoader.Snapshot drawRules() throws IOException {
+        return new RuleLoader(publicRules).snapshot(0, RuleLoader.Role.COORDINATOR);
+    }
+
+    /** Validate the exact local scorer before reserving or sending a paid search. Diagnostics are player-safe. */
+    String prepareDraw() throws IOException {
+        RuleLoader.Snapshot snapshot;
+        try {
+            snapshot = drawRules();
+        } catch (IOException invalid) {
+            throw new IOException("第 0 步公共规范无法读取或校验，请核对选题规范包。");
+        }
+        TopicReview.preflight(publicRules, snapshot.hashes().get("analysis/review_topics.py"));
+        return snapshot.digest();
     }
 
     TopicDraw.Snapshot drawSnapshot(String key) throws IOException {

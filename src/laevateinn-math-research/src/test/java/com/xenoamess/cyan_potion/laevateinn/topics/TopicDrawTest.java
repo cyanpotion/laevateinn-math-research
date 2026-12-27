@@ -3,8 +3,11 @@ package com.xenoamess.cyan_potion.laevateinn.topics;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -320,13 +323,23 @@ class TopicDrawTest {
         }
     }
 
-    @Test void aChangedRuleSnapshotDoesNotMixTheOldSearchWithTheNewReview() throws Exception {
+    private Path testRules() throws IOException {
         var root = Files.createDirectory(profile.resolve("math_research_public"));
+        Files.createDirectory(root.resolve("analysis"));
+        var tool = "analysis/review_topics.py";
+        Files.copy(RULES.resolve(tool), root.resolve(tool));
         Files.writeString(root.resolve("rules.json"), """
-                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"0":["step.md"]}}
+                {"format":1,"name":"math_research_public","common":["common.md"],
+                 "steps":{"0":["step.md","analysis/review_topics.py"]}}
                 """);
         Files.writeString(root.resolve("common.md"), "SYNTHETIC");
-        var step = Files.writeString(root.resolve("step.md"), "FIRST");
+        Files.writeString(root.resolve("step.md"), "FIRST");
+        return root;
+    }
+
+    @Test void aChangedRuleSnapshotDoesNotMixTheOldSearchWithTheNewReview() throws Exception {
+        var root = testRules();
+        var step = root.resolve("step.md");
         var pool = new TopicPool(profile, root);
         var called = new AtomicInteger();
         var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true, request -> {
@@ -338,6 +351,82 @@ class TopicDrawTest {
         assertEquals(1, called.get());
         assertTrue(pool.batches().isEmpty());
         assertTrue(result.message().contains("已停止"));
+    }
+
+    @Test void eachSearchReceivesItsOwnPersistedDigestWithoutChangingTheApprovedText() throws Exception {
+        var root = testRules();
+        var pool = new TopicPool(profile, root);
+        var digests = new ArrayList<String>();
+        var requests = new ArrayList<String>();
+        var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true,
+                (request, digest) -> {
+                    requests.add(request);
+                    digests.add(digest);
+                    assertEquals(new RuleLoader(root).snapshot(0, RuleLoader.Role.COORDINATOR).digest(), digest);
+                    var saved = JSON.readTree(Files.readString(profile.resolve("topics/pool.json")));
+                    var turns = saved.path("draws").properties().iterator().next().getValue().path("turns");
+                    assertEquals(digest, turns.get(turns.size() - 1).path("rules").textValue());
+                    assertFalse(request.contains(digest));
+                    return EMPTY;
+                }, 2);
+        draw.run(draw.preview(), ignored -> {
+            if (requests.size() == 1) assertDoesNotThrow(() -> Files.writeString(root.resolve("step.md"), "SECOND"));
+        });
+        assertEquals(2, digests.size());
+        assertNotEquals(digests.getFirst(), digests.getLast());
+        assertEquals(draw.preview(), requests.getFirst());
+        assertEquals(2, pool.batches().size());
+    }
+
+    @Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
+    void unavailablePythonStopsBeforeReservationAndHidesTheLocalPath() throws Exception {
+        String key = "laevateinn.python";
+        String previous = System.setProperty(key, profile.resolve("PRIVATE-MISSING.exe").toString());
+        try {
+            var draw = plan(request -> fail("unavailable scorer must not consume a search"));
+            var result = draw.run(draw.preview(), ignored -> { });
+            assertTrue(result.message().contains("Python"), result.message());
+            assertFalse(result.message().contains("PRIVATE-MISSING"));
+            assertFalse(Files.exists(profile.resolve("topics/pool.json")));
+            assertTrue(plan(request -> EMPTY).preview().contains("新批次"));
+        } finally {
+            if (previous == null) System.clearProperty(key);
+            else System.setProperty(key, previous);
+        }
+    }
+
+    @Test void changedScorerBlocksTheNextSearchBeforeReservingAnotherSlot() throws Exception {
+        var root = testRules();
+        var pool = new TopicPool(profile, root);
+        var sent = new AtomicInteger();
+        var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true,
+                (request, digest) -> {
+                    sent.incrementAndGet();
+                    return EMPTY;
+                }, 2);
+        var result = draw.run(draw.preview(), ignored -> {
+            if (sent.get() == 1) assertDoesNotThrow(() ->
+                    Files.writeString(root.resolve("analysis/review_topics.py"), "# Changed tool"));
+        });
+        assertEquals(1, sent.get());
+        assertTrue(result.message().contains("未发起检索"));
+        var saved = JSON.readTree(Files.readString(profile.resolve("topics/pool.json")));
+        var turns = saved.path("draws").properties().iterator().next().getValue().path("turns");
+        assertEquals(1, turns.size());
+        assertFalse(turns.get(0).path("batch").asText().isEmpty());
+    }
+
+    @Test void aPresentScorerOutsideTheReservedDependenciesCannotEnableSearch() throws Exception {
+        var root = testRules();
+        Files.writeString(root.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":["common.md"],"steps":{"0":["step.md"]}}
+                """);
+        var pool = new TopicPool(profile, root);
+        var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true,
+                (request, digest) -> fail("untracked tool"), 1);
+        var result = draw.run(draw.preview(), ignored -> { });
+        assertTrue(result.message().contains("未发起检索"), result.message());
+        assertFalse(Files.exists(profile.resolve("topics/pool.json")));
     }
 
     @Test void aCorruptPendingCheckpointCannotBeMistakenForAFreshBatch() throws Exception {

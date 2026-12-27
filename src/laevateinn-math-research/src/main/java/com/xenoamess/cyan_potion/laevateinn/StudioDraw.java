@@ -36,7 +36,7 @@ final class StudioDraw {
                 notebook.topicShelf(),
                 () -> models.valid(room) && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                         && owner.equals(account.id()) && account.identity().orElse(null) == identity),
-                request -> advisor.draw(owner, request, ignored -> { }, choice), attempts), choice);
+                (request, digest) -> advisor.draw(owner, request, ignored -> { }, choice, digest), attempts), choice);
     }
 
     String description() { return model.slug() + " · " + model.effort(); }

@@ -41,6 +41,16 @@ public final class TopicDraw {
         String draw(String request) throws IOException, InterruptedException;
     }
 
+    /** The desktop must verify the reserved digest against the instructions sent to the service. */
+    @FunctionalInterface public interface PinnedSearch {
+        String draw(String request, String rulesDigest) throws IOException, InterruptedException;
+    }
+
+    private static PinnedSearch adapt(Search search) {
+        Objects.requireNonNull(search);
+        return (request, ignored) -> search.draw(request);
+    }
+
     /** Only the original titles snapshot can enter the preview. Additional exclusions are local to admission. */
     @FunctionalInterface public interface Shelf {
         List<String> titles() throws IOException;
@@ -118,7 +128,7 @@ public final class TopicDraw {
 
     private final TopicPool pool;
     private final String key;
-    private final Search search;
+    private final PinnedSearch search;
     private final Shelf shelf;
     private final BooleanSupplier authorized;
     private final List<String> titles;
@@ -140,6 +150,12 @@ public final class TopicDraw {
     /** New batches use the selected group size. Resumption cannot expand an existing group or this consent. */
     public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
                      Shelf shelf, BooleanSupplier authorized, Search search, int limit) throws IOException {
+        this(pool, owner, collection, target, focus, weights, shelf, authorized, adapt(search), limit);
+    }
+
+    /** Pin each attempt separately. Later deficit searches use a freshly reserved rule version. */
+    public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
+                     Shelf shelf, BooleanSupplier authorized, PinnedSearch search, int limit) throws IOException {
         validateLimit(limit);
         configuredLimit = limit;
         this.pool = Objects.requireNonNull(pool);
@@ -236,13 +252,20 @@ public final class TopicDraw {
                         + " 张，检索缺额 " + summary.deficit() + " 张 · 本组第 "
                         + (current.turns.size() % current.limit + 1) + " / " + current.limit + " 次");
                 String input = current == initial ? preview : request(current, summary, left);
-                var reservation = new Reservation(key, current.reserve(pool.drawRules()), approved,
+                String digest;
+                try {
+                    digest = pool.prepareDraw();
+                } catch (IOException unavailable) {
+                    checkGrant();
+                    return result(summary, "已停止。本次未发起检索。" + unavailable.getMessage());
+                }
+                var reservation = new Reservation(key, current.reserve(digest), approved,
                         summary.cards().stream().map(Card::id).collect(java.util.stream.Collectors.toUnmodifiableSet()),
                         authorized, shelf);
                 checkGrant();
                 pool.reserve(key, prior, reservation.reserved);
                 checkGrant();
-                String reply = search.draw(input);
+                String reply = search.draw(input, reservation.rules());
                 checkGrant();
                 var exclusions = new HashSet<>(titles);
                 for (Card card : summary.cards()) {
