@@ -146,11 +146,11 @@ final class LeanScan {
                         i++;
                         continue;
                     }
-                    if (!Character.isUnicodeIdentifierPart(c) && c != '\'' && c != '?' && c != '!') break;
+                    if (!identifierPart(c)) break;
                     i += Character.charCount(c);
                 }
                 if (start == i) i++;
-                else token(text.substring(start, i));
+                else token(text.substring(start, i), text.startsWith("«", i));
             }
         }
         line++;
@@ -172,7 +172,12 @@ final class LeanScan {
         }
     }
 
-    private void token(String token) {
+    private static boolean identifierPart(int c) {
+        // Lean indices such as the digit in h₁ are outside Java's Unicode identifier class.
+        return Character.isUnicodeIdentifierPart(c) || c >= '₀' && c <= '₉' || c == '\'' || c == '?' || c == '!';
+    }
+
+    private void token(String token, boolean quotedNameFollows) {
         if (next != Next.NONE) {
             recordName(token);
             next = Next.NONE;
@@ -198,8 +203,8 @@ final class LeanScan {
             case "sorry", "admit", "sorryAx", "?_" -> holes++;
             case "axiom", "axioms", "native_decide", "ofReduceBool" -> audit++;
             default -> {
-                if (token.startsWith("?") && token.length() > 1 &&
-                        (Character.isUnicodeIdentifierStart(token.codePointAt(1)) || token.charAt(1) == '_')) {
+                if (token.equals("?") && quotedNameFollows || token.startsWith("?") && token.length() > 1
+                        && (Character.isUnicodeIdentifierStart(token.codePointAt(1)) || token.charAt(1) == '_')) {
                     token = "命名占位";
                 } else if (!placeholder) return;
                 holes++;
