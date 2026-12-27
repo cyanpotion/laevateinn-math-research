@@ -184,6 +184,25 @@ class StudioAccountsTest {
     }
 
     @Test
+    void pausedRowShowsWhenTheStopWasReceivedInsteadOfTheLastLogin() throws IOException {
+        var canvas = new StudioCanvas();
+        var known = new Profile(UUID.randomUUID(), "实验室", Optional.of(AUTHORIZED),
+                Optional.of(Instant.parse("2026-07-08T00:00:00Z")), true, true,
+                Optional.of(Instant.parse("2025-05-07T08:10:00Z")));
+        assertTrue(StudioAccounts.timestamp(known).startsWith("本机暂停  2025-05-"));
+        assertTrue(StudioAccounts.state(known).contains("暂停"));
+        assertFalse(StudioAccounts.state(known).contains("已到限"));
+        assertTrue(paint(canvas, List.of(known), 0).contains("account_resume_0"));
+
+        var legacy = new Profile(known.id(), known.alias(), known.identity(), known.lastVerifiedAt(), true, true);
+        assertEquals("本机暂停时间未知", StudioAccounts.timestamp(legacy));
+        assertFalse(Arrays.equals(pixels(canvas, known), pixels(canvas, legacy)));
+        var available = new Profile(known.id(), known.alias(), known.identity(), known.lastVerifiedAt(), true, false);
+        assertTrue(StudioAccounts.timestamp(available).startsWith("上次验证  2026-07-"));
+        assertFalse(paint(canvas, List.of(available), 0).contains("account_resume_0"));
+    }
+
+    @Test
     void unknownUsageAndExplicitLimitHaveDifferentNextActions() {
         var enabled = profile("实验室", AUTHORIZED, false, false);
         assertTrue(StudioAccounts.state(enabled).contains("剩余比例未知"));

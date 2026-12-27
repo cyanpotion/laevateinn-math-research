@@ -46,8 +46,10 @@ class AccountRosterConcurrencyTest {
         settings.move(b, 0);
 
         assertTrue(running.markUsageLimited(a));
+        var received = running.profiles().getFirst().usageStoppedAt().orElseThrow();
         assertThrows(IOException.class, () -> settings.accessToken(a));
         assertTrue(settings.profiles().getLast().usageLimited());
+        assertEquals(received, settings.profiles().getLast().usageStoppedAt().orElseThrow());
         assertTrue(settings.preferredForNewTask().isEmpty());
         var onDisk = SyntheticAccounts.open(home).profiles();
         assertEquals(List.of("新注册", "已改名"), onDisk.stream().map(ChatGptAccounts.Profile::alias).toList());

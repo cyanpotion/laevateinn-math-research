@@ -426,6 +426,55 @@ class ChatGptAccountsTest {
     }
 
     @Test
+    void usageStopKeepsItsOwnLocalReceiptTimeThroughRestartAndReauthorization() throws Exception {
+        var accounts = open();
+        var owner = accounts.add("个人");
+        accounts.add("另一注册");
+        accounts.login(owner);
+        accounts.select(owner);
+        long start = System.currentTimeMillis();
+        accounts.markUsageLimited(owner);
+        var received = accounts.profiles().getFirst().usageStoppedAt().orElseThrow();
+        assertTrue(received.toEpochMilli() >= start && received.toEpochMilli() <= System.currentTimeMillis());
+        assertTrue(accounts.profiles().getLast().usageStoppedAt().isEmpty());
+
+        var reopened = open();
+        reopened.rename(owner, "本机");
+        reopened.login(owner);
+        reopened.select(owner);
+        var stopped = reopened.profiles().getFirst();
+        assertEquals(received, stopped.usageStoppedAt().orElseThrow());
+        assertTrue(stopped.usageHint().contains("重置时间未知"));
+        assertThrows(IOException.class, () -> reopened.accessToken(owner));
+        reopened.resumeAfterUsageCheck(owner);
+        assertTrue(reopened.profiles().getFirst().usageStoppedAt().isEmpty());
+        assertTrue(open().profiles().getFirst().usageStoppedAt().isEmpty());
+    }
+
+    @Test
+    void aLegacyPauseWithoutAReceiptTimeCannotBorrowTheLoginTimeOrResumeOnItsOwn() throws Exception {
+        var accounts = open();
+        var owner = accounts.add("旧注册");
+        accounts.login(owner);
+        accounts.markUsageLimited(owner);
+        var path = directory.resolve("accounts/roster.json").toFile();
+        var roster = JSON.readTree(path);
+        ((ObjectNode) roster.path("entries").get(0)).remove("stoppedAt");
+        JSON.writeValue(path, roster);
+
+        var reopened = open();
+        reopened.login(owner);
+        reopened.select(owner);
+        var stopped = reopened.profiles().getFirst();
+        assertTrue(stopped.lastVerifiedAt().isPresent());
+        assertTrue(stopped.usageLimited());
+        assertTrue(stopped.usageStoppedAt().isEmpty());
+        assertThrows(IOException.class, () -> reopened.accessToken(owner));
+        reopened.resumeAfterUsageCheck(owner);
+        assertFalse(reopened.profiles().getFirst().usageLimited());
+    }
+
+    @Test
     void aRosterFromAnEarlierVersionAcquiresItsBindingAfterSignIn() throws Exception {
         var accounts = open();
         UUID id = accounts.add("personal");

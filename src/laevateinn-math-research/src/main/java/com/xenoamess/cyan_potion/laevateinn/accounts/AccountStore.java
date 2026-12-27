@@ -34,10 +34,11 @@ final class AccountStore {
     private record Roster(String host, List<Entry> entries) {}
     // Older rosters have a null lastStop. Keep the marker across resume so an in-flight
     // token refresh in a different window can detect a pause followed by a resume.
+    // stoppedAt is the local receipt time only. Older rosters deserialize it as zero (unknown).
     record Entry(UUID id, String alias, String client, String subjectHash, long verifiedAt, boolean limited,
-                 UUID lastStop) {
-        Entry withLimit(boolean value, UUID stop) {
-            return new Entry(id, alias, client, subjectHash, verifiedAt, value, stop);
+                 UUID lastStop, long stoppedAt) {
+        Entry withLimit(boolean value, UUID stop, long receivedAt) {
+            return new Entry(id, alias, client, subjectHash, verifiedAt, value, stop, receivedAt);
         }
     }
 
@@ -58,7 +59,8 @@ final class AccountStore {
                 if (first.client() != null) {
                     var id = UUID.randomUUID();
                     register(id, first);
-                    initial = List.of(new Entry(id, "已有 ChatGPT 账号", first.client(), first.subjectHash(), 0, false, null));
+                    initial = List.of(new Entry(id, "已有 ChatGPT 账号", first.client(), first.subjectHash(),
+                            0, false, null, 0));
                 }
                 return JSON.writeValueAsBytes(new Roster(first.host(), initial));
             });
@@ -103,7 +105,7 @@ final class AccountStore {
     }
 
     UUID add(String alias) throws IOException {
-        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false, null);
+        var entry = new Entry(UUID.randomUUID(), checkedAlias(alias, null), null, null, 0, false, null, 0);
         var updated = new ArrayList<>(entries);
         updated.add(entry);
         ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
@@ -122,7 +124,8 @@ final class AccountStore {
 
     void rename(UUID id, String alias) throws IOException {
         Entry e = entry(id);
-        replace(new Entry(id, checkedAlias(alias, id), e.client(), e.subjectHash(), e.verifiedAt(), e.limited(), e.lastStop()));
+        replace(new Entry(id, checkedAlias(alias, id), e.client(), e.subjectHash(), e.verifiedAt(),
+                e.limited(), e.lastStop(), e.stoppedAt()));
     }
 
     private String checkedAlias(String value, UUID except) {
@@ -154,25 +157,26 @@ final class AccountStore {
             throw new IOException("请使用独立的 ChatGPT 注册。");
         }
         replace(new Entry(id, e.alias(), binding.client(), binding.subjectHash(), System.currentTimeMillis(),
-                e.limited(), e.lastStop()));
+                e.limited(), e.lastStop(), e.stoppedAt()));
     }
 
     void limit(UUID id, boolean value) throws IOException {
         Entry e = entry(id);
         if (!value) {
-            replace(e.withLimit(false, e.lastStop()));
+            replace(e.withLimit(false, e.lastStop(), 0));
             return;
         }
         // A late usage stop must survive another window's edits, without reverting those edits.
         UUID stop = UUID.randomUUID();
+        long receivedAt = System.currentTimeMillis();
         ProfileFiles.update(profile, DIRECTORY, INDEX, current -> {
             Roster roster = decode(current);
             Entry owner = matching(roster, e);
             var updated = new ArrayList<>(roster.entries());
-            updated.set(updated.indexOf(owner), owner.withLimit(true, stop));
+            updated.set(updated.indexOf(owner), owner.withLimit(true, stop, receivedAt));
             return JSON.writeValueAsBytes(new Roster(host, updated));
         });
-        observeStop(e, stop);
+        observeStop(e, stop, receivedAt);
     }
 
     boolean pausedOnDisk(UUID id) throws IOException {
@@ -182,13 +186,13 @@ final class AccountStore {
             if (!Objects.equals(current.lastStop(), e.lastStop())) throw changed();
             return false;
         }
-        observeStop(e, current.lastStop());
+        observeStop(e, current.lastStop(), current.stoppedAt());
         return true;
     }
 
-    private void observeStop(Entry entry, UUID stop) {
+    private void observeStop(Entry entry, UUID stop, long receivedAt) {
         var updated = new ArrayList<>(entries);
-        updated.set(entries.indexOf(entry), entry.withLimit(true, stop));
+        updated.set(entries.indexOf(entry), entry.withLimit(true, stop, receivedAt));
         entries = List.copyOf(updated);
     }
 

@@ -74,7 +74,9 @@ final class StudioAccounts {
             entry(c, accounts.get(index), index, TOP + row * STEP, count, name, duplicate);
         }
 
-        c.text("获准的请求会使用 ChatGPT 方案或额度。", 81, 642, 17, INK);
+        boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
+        c.text(paused ? "上限可能只针对本应用。剩余比例和重置时间未知。"
+                : "获准的请求会使用 ChatGPT 方案或额度。", 81, 642, 17, INK);
         c.text("到限后暂停此账号，请在「管理用量」核对后手动恢复。", 81, 671, 16, MUTED);
         String signIn = "登录仅本次有效，重启后请用浏览器重新登录。";
         c.text(ambiguous ? "别名相同或已隐藏，请先「改名」。" + signIn : signIn,
@@ -136,7 +138,15 @@ final class StudioAccounts {
         }
         if (!profile.identity().get().planEnabled()) return limited ? "待授权 · 用量暂停" : "已登录 · 请授权方案";
         if (!limited) return "方案已授权 · 剩余比例未知";
-        return profile.selected() ? "已到限 · 核对用量后恢复" : "已到限 · 选用后仍需核对";
+        return profile.selected() ? "用量暂停 · 核对用量后恢复" : "用量暂停 · 选用后仍需核对";
+    }
+
+    static String timestamp(Profile profile) {
+        if (profile.usageLimited()) {
+            return profile.usageStoppedAt().map(t -> "本机暂停  " + STAMP.format(t)).orElse("本机暂停时间未知");
+        }
+        return profile.lastVerifiedAt().map(t -> "上次验证  " + STAMP.format(t))
+                .orElse(profile.identity().isPresent() ? "验证时间未知" : "尚未验证");
     }
 
     private static void entry(StudioCanvas c, Profile profile, int index, int y, int count, String alias,
@@ -162,9 +172,7 @@ final class StudioAccounts {
         if (duplicate) c.text(active ? "选中·同名" : "同名", 312, y + 26, 15, ALERT);
         else if (active) c.text("已选中", 319, y + 26, 15, INK);
         c.text(state(profile), 147, y + 52, 15, limited ? ALERT : INK);
-        String last = profile.lastVerifiedAt().map(t -> "上次验证  " + STAMP.format(t))
-                .orElse(signedIn ? "验证时间未知" : "尚未验证");
-        c.text(last, 147, y + 75, 14, MUTED);
+        c.text(timestamp(profile), 147, y + 75, 14, MUTED);
 
         int top = y + 26;
         if (!signedIn) {

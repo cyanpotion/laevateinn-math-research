@@ -18,9 +18,18 @@ import java.util.function.Function;
  * Login, token retrieval and logout may use the network and must run off the UI thread.
  */
 public final class ChatGptAccounts {
-    /** Local UI data. The identity can contain an email address and must stay out of telemetry and MCP. */
+    /**
+     * Local UI data. The identity can contain an email address and must stay out of telemetry and MCP.
+     * usageStoppedAt records when a usage stop was received locally. It has no effect on resumption.
+     */
     public record Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
-                          boolean selected, boolean usageLimited) {
+                          boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt) {
+        /** A profile without a known local usage stop time. */
+        public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
+                       boolean selected, boolean usageLimited) {
+            this(id, alias, identity, lastVerifiedAt, selected, usageLimited, Optional.empty());
+        }
+
         @Override
         public String toString() {
             return "Profile[" + id + "]";
@@ -28,7 +37,7 @@ public final class ChatGptAccounts {
 
         /** Direct inference provides no remaining percentage. */
         public String usageHint() {
-            return usageLimited ? "已达用量上限，已暂停此账号。请在「管理用量」核对后恢复。" : "剩余比例未知";
+            return usageLimited ? "收到用量限制，已暂停。重置时间未知，请在「管理用量」核对后恢复。" : "剩余比例未知";
         }
     }
 
@@ -122,8 +131,10 @@ public final class ChatGptAccounts {
             Slot slot = slots.get(entry.id());
             Optional<Instant> verified = entry.verifiedAt() == 0
                     ? Optional.empty() : Optional.of(Instant.ofEpochMilli(entry.verifiedAt()));
+            Optional<Instant> stopped = slot.limited && entry.stoppedAt() > 0
+                    ? Optional.of(Instant.ofEpochMilli(entry.stoppedAt())) : Optional.empty();
             return new Profile(entry.id(), entry.alias(), slot.identity(), verified,
-                    entry.id().equals(selected), slot.limited);
+                    entry.id().equals(selected), slot.limited, stopped);
         }).toList();
     }
 
@@ -237,7 +248,7 @@ public final class ChatGptAccounts {
         }
     }
 
-    /** Call for the requesting registration on subscription_sharing_usage_limit_exceeded. True once per stop. */
+    /** Only for explicit Responses or Codex usage stops on the requesting registration. True once per stop. */
     public synchronized boolean markUsageLimited(UUID id) throws IOException {
         Slot slot = slot(id);
         boolean first = !slot.limited;
