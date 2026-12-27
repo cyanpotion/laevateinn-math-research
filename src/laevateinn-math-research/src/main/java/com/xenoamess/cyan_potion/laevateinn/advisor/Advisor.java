@@ -46,6 +46,8 @@ public final class Advisor implements AutoCloseable {
             你只能看到这次提供的对话，不能联网、读文件或操作游戏。别编造记忆、关系或研究进度，也别替玩家做决定。
             """;
 
+    public static final String CHECK_INPUT = "只回答一个整数。三行四列共有多少格？";
+
     /** An empty slug with xhigh follows the latest Astra in the current catalog. */
     public record Choice(String slug, String effort) { }
     private static final Choice LATEST = new Choice("", "xhigh");
@@ -550,6 +552,43 @@ public final class Advisor implements AutoCloseable {
         agents.remove(agent);
     }
 
+    /** One explicitly approved, isolated example. Only the final answer is compared, never returned. */
+    public boolean checkPlan(Profile expected, Choice choice) throws IOException, InterruptedException {
+        if (expected == null || expected.id() == null || expected.identity() == null || !expected.selected()
+                || !expected.availableForNewTask() || choice == null) {
+            throw new Notice("请重新核对首选账号和模型后再测试。");
+        }
+        UUID owner = expected.id();
+        var list = roster();
+        Runnable verify = () -> verifyPlanCheck(expected, choice);
+        try {
+            return run(owner, true, "方案测试未完成，请核对首选账号、模型和网络。", () -> {
+                list.refreshUsagePause();
+                verify.run();
+                var reply = send(owner, "", List.of(), CHECK_INPUT, false, ignored -> {}, null, choice, verify);
+                list.refreshUsagePause();
+                verify.run();
+                return "12".equals(reply.text().strip());
+            });
+        } catch (InterruptedException stopped) {
+            throw new InterruptedException();
+        }
+    }
+
+    // Token renewal may change the grant. Check again at SENDING, immediately before the HTTP request.
+    private synchronized void verifyPlanCheck(Profile expected, Choice choice) {
+        var first = profiles().stream().filter(Profile::availableForNewTask).findFirst().orElse(null);
+        try {
+            if (currentRequest() != null && first != null && first.selected() && first.id().equals(expected.id())
+                    && first.alias().equals(expected.alias())
+                    && first.identity().orElseThrow() == expected.identity().orElseThrow()
+                    && resolveChoice(expected.id(), null).equals(choice)) return;
+        } catch (Notice changed) {
+            // A stale model or a withdrawn plan invalidates the same approval.
+        }
+        throw new CancellationException();
+    }
+
     /** One isolated conversation turn, with no tools, rules, history or local document access. */
     public String chat(String playerText, Consumer<String> delta) throws IOException, InterruptedException {
         return chat(selectedId, playerText, delta);
@@ -813,6 +852,12 @@ public final class Advisor implements AutoCloseable {
     private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, boolean search,
                               Consumer<String> delta, RoundState round, Choice override)
             throws IOException, InterruptedException {
+        return send(owner, instructions, history, input, search, delta, round, override, null);
+    }
+
+    private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, boolean search,
+                              Consumer<String> delta, RoundState round, Choice override, Runnable beforeSending)
+            throws IOException, InterruptedException {
         Choice selected;
         Catalog snapshot;
         Request request;
@@ -830,13 +875,17 @@ public final class Advisor implements AutoCloseable {
         AdvisorService connection = service.apply(owner);
         try {
             MeteredRound answer;
-            if (round == null) {
+            if (round == null && (beforeSending == null || !(connection instanceof AdvisorService.Registered))) {
+                if (beforeSending != null) beforeSending.run();
                 String text = connection.reply(selected.slug(), selected.effort(), instructions, history,
                         input, search, preview);
                 answer = new MeteredRound(text, -1, -1);
             } else if (connection instanceof AdvisorService.Registered registered && owner.equals(registered.owner())) {
                 var result = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
-                        round::progress);
+                        event -> {
+                            if (beforeSending != null && event == ResponsesClient.Progress.SENDING) beforeSending.run();
+                            if (round != null) round.progress(event);
+                        });
                 answer = new MeteredRound(result.text(), result.inputTokens(), result.outputTokens(), result.searchSources());
             } else {
                 throw new Notice("请将本轮绑定的账号启用并移到首位。");
