@@ -113,6 +113,15 @@ public record NativeLeanInventory(boolean lean, boolean lake, boolean leanexport
             Path root = elan.resolve("toolchains").resolve(ELAN_PREFIX + tag);
             if (separate(root, collection)) {
                 var selected = inspect(root, tag);
+                // Elan installations without the optional v are also accepted by LeanToolchains.installed.
+                if (tag.startsWith("v4.") && !selected.lean && selected.version != Version.UNREADABLE
+                        && Files.notExists(root.resolve("bin/lean.exe"), NOFOLLOW_LINKS)) {
+                    Path alias = root.resolveSibling(ELAN_PREFIX + tag.substring(1));
+                    if (separate(alias, collection)) {
+                        var alternative = inspect(alias, tag);
+                        if (alternative.lean || selected.version == Version.NOT_FOUND) selected = alternative;
+                    }
+                }
                 if (selected.version != Version.NOT_FOUND) return selected;
             }
         }

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.BooleanNode;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
@@ -378,7 +379,8 @@ public final class LeanToolchains {
     static List<Selection> installed(Path elanHome) {
         String prefix = "leanprover--lean4---";
         try (var entries = Files.list(elanHome.resolve("toolchains"))) {
-            return entries.filter(path -> path.getFileName().toString().startsWith(prefix))
+            return entries.filter(path -> path.getFileName().toString().regionMatches(File.separatorChar == '\\',
+                            0, prefix, 0, prefix.length()))
                     .filter(path -> Files.isDirectory(path, NOFOLLOW_LINKS))
                     .filter(path -> LeanEnvironment.binary(path, "lean").isPresent())
                     .map(path -> {
@@ -389,6 +391,8 @@ public final class LeanToolchains {
                         }
                     }).flatMap(Optional::stream)
                     .sorted(Comparator.comparing(Selection::version, LeanToolchains::compareInstalled)
+                            // Replay takes the first matching tag. Prefer the same canonical folder as inventory.
+                            .thenComparing(choice -> !Path.of(choice.localRoot()).endsWith(prefix + choice.version()))
                             .thenComparing(Selection::localRoot))
                     .toList();
         } catch (IOException | java.io.UncheckedIOException ignored) {
