@@ -188,6 +188,10 @@ public final class ResearchPilot implements AutoCloseable {
 
     private void check(Stage.Context context, Round round, Grant grant, String reviewRules) throws IOException {
         context.ensureCurrent();
+        checkGrantAndRules(round, grant, reviewRules);
+    }
+
+    private void checkGrantAndRules(Round round, Grant grant, String reviewRules) throws IOException {
         if (!grant.active()) throw new IOException("委托失效。");
         RuleLoader.Snapshot pinned = null;
         if (reviewRules != null) {
@@ -294,10 +298,13 @@ public final class ResearchPilot implements AutoCloseable {
                 // The workflow already persists the rules digest. An optional local file list
                 // must not turn a paid answer into a retry, or authorize any evidence.
             }
-            check(ctx, round, grant, reviewRules);
-            update(ctx, "核对结果并保存本篇证据");
+            boolean held = ctx.heldReplyOnly();
+            checkGrantAndRules(round, grant, reviewRules);
+            if (!held) update(ctx, "核对结果并保存本篇证据");
             var parsed = response.parsed();
-            Stage.Evidence evidence = stage.apply(ctx, response.answer(), second);
+            Stage.Evidence evidence = held
+                    ? Stage.Evidence.awaiting(ctx, "本轮曾暂停或停止，回复仅供核对，未采纳提案。")
+                    : stage.apply(ctx, response.answer(), second);
             String revision = ctx.currentRevision();
             if (revision.equals(evidence.revision())) grant.revision = revision;
             var gaps = new ArrayList<>(parsed.gaps());

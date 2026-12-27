@@ -6,9 +6,11 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,6 +54,7 @@ final class StudioAutoStartTest {
     private final List<Request> calls = new CopyOnWriteArrayList<>();
     private final CountDownLatch received = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
+    private String answer = BLOCKED;
     private HttpServer server;
     private ResearchSession room;
     private UUID owner;
@@ -115,7 +118,7 @@ final class StudioAutoStartTest {
                 .putObject("action").put("type", "search").putArray("sources")
                 .addObject().put("type", "url").put("url", "https://math.example.test/tree");
         output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
-                .putArray("content").addObject().put("type", "output_text").put("text", BLOCKED);
+                .putArray("content").addObject().put("type", "output_text").put("text", answer);
         reply(exchange, "data: " + event + "\n\n");
     }
 
@@ -365,15 +368,70 @@ final class StudioAutoStartTest {
         assertEquals(Action.BLOCK, result.history().getLast().action());
     }
 
+    private StepReport assertHeld(ResearchRun result) {
+        assertEquals(1, calls.size());
+        assertEquals(1, result.step());
+        assertEquals(1, result.used());
+        assertEquals(Status.BLOCKED, result.phase());
+        var last = result.history().getLast();
+        assertEquals(Action.BLOCK, last.action());
+        assertEquals(StepReport.Meaning.BLOCKED, last.report().meaning());
+        assertTrue(last.report().receipts().isEmpty());
+        assertTrue(last.report().localGaps().stream().anyMatch(gap -> gap.contains("未采纳提案")));
+        assertEquals(1, room.state().path("versions").intValue());
+        return last.report();
+    }
+
     @Test void pauseLetsTheInFlightRequestSettleButResumingDoesNotGrantAnotherTurn() throws Exception {
         start();
         assertTrue(room.input("ui_click", coordinates("pause", false)).path("ok").asBoolean());
         assertEquals(Status.PAUSED, saved().status());
-        var result = settle(Status.PAUSED);
-        assertEquals(1, result.used());
+        var report = assertHeld(settle(Status.PAUSED));
+        assertEquals("缺少原始资料。", report.reply());
+        assertEquals("缺少原始资料。", report.quote());
+        assertTrue(report.unresolved().contains("核对原文"));
         press("resume");
         assertFalse(room.automating());
-        assertTrue(shown("auto_start"));
+        assertEquals(Status.BLOCKED, saved().status());
+        assertFalse(shown("auto_start"));
+        assertTrue(shown("manual_review"));
+        assertEquals(1, calls.size());
+    }
+
+    @Test void resumingBeforeTheReplyDoesNotAuthorizeACompleteProposal() throws Exception {
+        answer = """
+                {"status":"COMPLETE","summary":"本步工作已完成。","quote":"本步工作已完成。","gaps":[],"data":{}}
+                """;
+        start();
+        press("pause");
+        press("resume");
+        assertEquals(Status.PENDING, saved().status());
+        var report = assertHeld(settle(Status.BLOCKED));
+        assertEquals("本步工作已完成。", report.quote());
+        assertFalse(report.positiveConclusion(1));
+        assertFalse(shown("auto_start"));
+    }
+
+    @Test void stoppingFromAnotherSchedulerKeepsTheStopAndTheOriginalConclusion() throws Exception {
+        start();
+        try (var other = new ResearchScheduler(room.notebook, 1, ready -> fail("Unexpected dispatch"))) {
+            other.change(room.paper.id(), ResearchRun::stop);
+        }
+        var result = settle(Status.STOPPED);
+        assertEquals("缺少原始资料。", assertHeld(result).reply());
+        assertEquals(Status.BLOCKED, result.resume().status());
+        assertFalse(shown("auto_start"));
+    }
+
+    @Test void aPauseCannotAuthorizeAnAnswerUnderChangedRules() throws Exception {
+        start();
+        press("pause");
+        Files.writeString(home.resolve("math_research_public/opening.md"), "Replaced opening rule");
+        var report = settle(Status.PAUSED).history().getLast().report();
+        assertEquals(StepReport.Meaning.UNCLEAR, report.meaning());
+        assertFalse(report.reply().contains("缺少原始资料。"));
+        assertTrue(report.quote().isEmpty());
+        assertTrue(report.receipts().isEmpty());
         assertEquals(1, calls.size());
     }
 }

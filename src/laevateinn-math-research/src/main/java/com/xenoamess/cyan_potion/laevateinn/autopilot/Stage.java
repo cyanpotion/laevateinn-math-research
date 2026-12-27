@@ -21,11 +21,42 @@ public interface Stage {
             return revisionOf(notebook, id());
         }
 
-        public void ensureCurrent() throws IOException {
-            if (!notebook.run(id()).filter(run::equals).isPresent()
-                    || !revision.equals(currentRevision()) || notebook.store().open(id()).versions().size() != edition) {
-                throw new IOException("稿件或研究记录已变更，请重新核对。");
+        private static IOException changed() {
+            return new IOException("稿件或研究记录已变更，请重新核对。");
+        }
+
+        private ResearchRun checkedRun() throws IOException {
+            var saved = notebook.run(id()).orElseThrow(Context::changed);
+            if (!revision.equals(currentRevision()) || notebook.store().open(id()).versions().size() != edition) {
+                throw changed();
             }
+            return saved;
+        }
+
+        public void ensureCurrent() throws IOException {
+            if (!run.equals(checkedRun())) throw changed();
+        }
+
+        /** Only for recording a received conclusion. Sending and applying still require ensureCurrent. */
+        boolean heldReplyOnly() throws IOException {
+            var saved = checkedRun();
+            if (run.equals(saved)) return false;
+            int start = run.history().size();
+            if (run.pending() == null || !run.pending().equals(saved.pending()) || saved.history().size() <= start) {
+                throw changed();
+            }
+            // A rapid pause/resume withdraws permission even if the current hold is already clear.
+            var replay = run;
+            for (var event : saved.history().subList(start, saved.history().size())) {
+                replay = switch (event.action()) {
+                    case PAUSE -> replay.pause();
+                    case STOP -> replay.stop();
+                    case RESUME -> replay.resume();
+                    default -> throw changed();
+                };
+            }
+            if (!replay.equals(saved)) throw changed();
+            return true;
         }
 
         @Override public String toString() { return "Stage.Context[step=" + run.step() + "]"; }
