@@ -41,6 +41,9 @@
 | 开发版无窗口 [研究室互动](../../../scripts/laevateinn-companion-smoke.mjs)与[抽卡](../../../scripts/laevateinn-smoke.mjs) | 核对休息时暂停触摸、十则书签故事轮换、季节预览复位、重播后重启续读。`7d234b72a` 补测手录卡丢弃、恢复和重开后保留所选卡面。十连、三十连和一百连均须桌面确认，自动化请求未抽出卡牌 | 未用真实账号抽取题目或核对订阅用量 |
 | [迁库与匿名复编](../src/test/java/com/xenoamess/cyan_potion/laevateinn/PaperDeliveryJourneyTest.java) | 断开原库后从新书架回读稿件、工作流、编译回执和本地 Git 历史。另存第二版后导出匿名第一版，再断开新库，在空目录独立复编，96 DPI 下渲染一致 | 样例在同一台 Windows 机器上完成。跨系统迁移和复编仍待验证 |
 | 双实例无窗口 | 两个档案各操作七篇论文，另外用两进程访问同一篇，核对并发写入、版本和重新打开 | 真实账号下长期运行多篇的吞吐与服务端限额 |
+| [账号交接](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioCodexTransferProbeTest.java) | 在 Windows 用两份合成登录、两个原版 Codex 0.180.0 进程和本机回环服务运行只读讨论。首个进程收到片段、插话后触限。确认交接后，第二个进程以新的会话和登录取得完整答复。接手请求包含核准的材料、插话、可见片段和重新读取的规范 | 测试了交接授权和实际进程的请求边界。未登录真实订阅，未从玩家的 Codex 档案导出会话 |
+| [交接确认与重启](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioTransferRecoveryTest.java) | 无窗口下核对本机确认、取消、双方未结请求、过期预览以及新进程重开第 2 版和第 2 步。保留插话和已用轮次，接手后由本机零预算拦截。用量状态与模型刷新另做离屏测试 | 使用合成材料。不能据此推断玩家订阅余量或承诺某个账号可以接手 |
+| [Codex 限流回执](../src/test/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchStreamFailureProbeTest.java) | 明确报告用量限制时暂停原账号。合成的 `subscription_sharing_usage_limit_exceeded` 经该版本转为普通 429 时，仅提示先核对。玩家手动禁用原账号后可预览交接。未结请求仍需核对 | 用的是合成错误响应。实际服务可能返回不同结构。玩家授权、应用限制和方案用量以官方记录为准 |
 | [批量委托](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioQueueJourneyTest.java) | 合成账号和本机回环服务。并行上限设为 1，首篇到限后第二篇才建库。另测授权后切账号、规则变化、建库途中暂停与重启不续发 | 真实订阅下并行运行的吞吐和用量 |
 | [同篇研究流程](../src/test/java/com/xenoamess/cyan_potion/laevateinn/autopilot/FullJourneyTest.java) | `a954b86b9` 在 Windows 无窗口联测中用合成输入跑通第 1 至 7 步，全程无跳步。实际调用 Git、MiKTeX、Lean 4.37.1、本机 Comparator 和 Python 评分器。两版均编译通过，完成两轮审稿、引用初核与盲核、经验归档。上架后重开第二版，回读各步回执和书架记录 | 模型答复、检索结果和论文材料为合成数据。未验证真实订阅下的完整流程、检索完整性、论文质量或录用率 |
 | [原版 Codex 0.180.0](agent-runtime.md) | `a5c3d7b6f` 的[回环测试](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)启动真实本机进程，在流式回复期间连续插话两次。最后一次请求包含两条补充指令，最终答复未混入旧预览，用量与回环服务的报告一致。另用模拟会话验证超时和进程清理 | 回环服务提供合成回复，未调用真实模型或使用 ChatGPT 订阅额度。没有赋予任意 Shell 权限 |
@@ -62,6 +65,8 @@ Lean 4.37.1 是本次测试版本。玩家可自行选择 Lean，新论文默认
 `dea9cc498` 从独立检出目录生成两份压缩包，逐项回读 Windows 的 602 个文件和 Linux 的 476 个文件。Windows 成包通过[启动与重启检查](../packaging/verify-windows.mjs)，真实引擎窗口和无窗口模式各收到 25 条首次运行事件、6 条重启事件。两种模式都核对了默认「晨昏学院」、十套同屏预览、取消不改变设置、手录卡的正反面、应用后重启恢复，以及研究历程末页。成包内的 Codex 版本为 0.180.0。Linux 只检查了包内容。
 
 [两篇论文同时插话](../src/test/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchPaperIsolationProbeTest.java)另用原版 Codex 进程和本机回环服务验证。两个会话收到各自的补充指令，取消一篇后另一篇完成，用量与合成响应一致。该测试未连接真实订阅。
+
+`5b84dfbe7` 的 Windows 联测通过 596 项。补充普通 429 的人工核对和交接分支后，`e9735a93a` 的专项回归通过 150 项。两轮有重叠。Windows 真实引擎窗口和无窗口分别启动最终包，每种模式各收到首次运行 32 条、重启 6 条 MCP 事件，内置 Codex 版本均为 0.180.0。回读并校验 Windows 压缩包 602 项和 Linux 压缩包 476 项。Linux 未做运行验收。上述交接测试使用合成账号和材料，仍需玩家在真实订阅中核对使用体验。
 
 ## Windows 验收清单
 
