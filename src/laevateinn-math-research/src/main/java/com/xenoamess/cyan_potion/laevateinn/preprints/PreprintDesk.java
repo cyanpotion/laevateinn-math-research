@@ -63,7 +63,8 @@ public final class PreprintDesk {
         static Draft load(Notebook notebook, String id, int edition, Path profile) throws IOException {
             if (edition < 1) throw new IOException(BLOCKED);
             Path local = profile.toAbsolutePath().normalize();
-            if (local.startsWith(notebook.store().open(id).directory().getParent().toRealPath())) {
+            var paper = notebook.store().open(id);
+            if (local.startsWith(paper.directory().getParent().toRealPath())) {
                 throw new IOException(BLOCKED);
             }
             String hash = PreprintPdf.digest(notebook, id, edition);
@@ -73,7 +74,9 @@ public final class PreprintDesk {
             String source = digest(notebook.store().readVersion(id, edition));
             String byline = new IdentityBook(local).snapshot(id, edition).preview();
             String stamp = STAMP + digest(source + "\0" + byline) + "\n";
-            String binding = digest(local + "\0" + id + "\0" + edition + "\0" + hash + "\0" + stamp + saved);
+            // Appending an edition expires an open editor without invalidating the saved historical draft.
+            String binding = digest(local + "\0" + id + "\0" + edition + "\0" + paper.versions().size()
+                    + "\0" + hash + "\0" + stamp + saved);
             String warning = saved.isEmpty() || saved.startsWith(stamp) ? "" : REVIEW;
             return new Draft(hash, saved, stamp, "# 第 " + edition + " 版 · 本地草稿。" + warning
                     + "站点填沙盒或正式站。本机账号填本地标识，准备资料时可留空。请勿填写令牌。\n"
@@ -149,16 +152,24 @@ public final class PreprintDesk {
         for (int i = 0; i < metadata.authors().size(); i++) {
             var archived = byline.authors().get(i);
             var author = metadata.authors().get(i);
-            var name = archived.get("英文署名");
-            String[] parts = author.name().split(",", 2);
-            String family = parts[0].strip(), given = parts[1].strip();
-            if (!name.equals(given + " " + family) && !name.equals(family + " " + given)
-                    && !name.replaceFirst(",\\s*", ", ").equals(family + ", " + given)
+            if (!sameName(archived.get("英文署名"), author.name())
                     || archived.containsKey("机构") && !archived.get("机构").equals(author.affiliation())
                     || archived.containsKey("ORCID") && !archived.get("ORCID").equals("https://orcid.org/" + author.orcid())) {
                 throw new IOException(BYLINE);
             }
         }
+    }
+
+    // Ignore spacing around the separator only. Neither name is rewritten for publication.
+    private static boolean sameName(String archived, String entered) {
+        String[] parts = entered.split(",", 2);
+        String family = ReleaseMetadata.strip(parts[0]), given = ReleaseMetadata.strip(parts[1]);
+        String[] original = archived.split(",", 2);
+        if (original.length == 2) {
+            return family.equals(ReleaseMetadata.strip(original[0])) && given.equals(ReleaseMetadata.strip(original[1]));
+        }
+        String name = ReleaseMetadata.strip(archived);
+        return name.equals(given + " " + family) || name.equals(family + " " + given);
     }
 
     /** Summarize local checks without returning the author's fields, local path or account. */

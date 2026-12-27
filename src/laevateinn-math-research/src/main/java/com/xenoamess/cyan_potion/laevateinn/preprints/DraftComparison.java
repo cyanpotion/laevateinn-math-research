@@ -10,7 +10,7 @@ final class DraftComparison {
             "(?im)^(?:(?:#{1,6}\\h+)?abstract(?:\\h*:\\h*|\\h*$)|(\\\\begin\\{abstract})\\h*$)");
     private static final Pattern END = Pattern.compile(
             "(?im)^(?:(\\\\end\\{abstract})\\h*$|#{1,6}\\h+|key\\h*words\\h*:|(?:1\\.?\\h+)?introduction\\h*$)");
-    private static final Pattern SPACE = Pattern.compile("\\s+");
+    private static final Pattern SPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
 
     private DraftComparison() { }
 
@@ -23,8 +23,9 @@ final class DraftComparison {
 
     private static String compare(String field, String archived) {
         if (field.isEmpty()) return "待填写";
-        if (archived.isBlank()) return "需人工定位";
-        return compact(field).equals(compact(archived)) ? "相符" : "有差异";
+        String source = compact(archived);
+        if (source.isEmpty()) return "需人工定位";
+        return compact(field).equals(source) ? "相符" : "有差异";
     }
 
     private static String compact(String text) {

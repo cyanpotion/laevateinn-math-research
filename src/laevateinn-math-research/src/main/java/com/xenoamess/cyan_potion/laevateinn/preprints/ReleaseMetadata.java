@@ -43,11 +43,23 @@ final class ReleaseMetadata {
             throw new IllegalArgumentException("请核对 Zenodo 许可标识。");
         }
         keywords = Arrays.stream(values.get("关键词").split("[;；]"))
-                .map(String::strip).filter(k -> !k.isEmpty()).toList();
+                .map(ReleaseMetadata::strip).filter(k -> !k.isEmpty()).toList();
         metadata = missing().isEmpty()
                 ? Optional.of(new Metadata(title(), abstractText(), values.get("AI 披露"),
                         this.authors, keywords, parsed, values.get("许可")))
                 : Optional.empty();
+    }
+
+    // Rich text pasted into the editor may contain non-breaking spaces. Preserve interior spacing.
+    static String strip(String text) {
+        int start = 0, end = text.length();
+        while (start < end && space(text.charAt(start))) start++;
+        while (end > start && space(text.charAt(end - 1))) end--;
+        return text.substring(start, end);
+    }
+
+    private static boolean space(char c) {
+        return Character.isWhitespace(c) || Character.isSpaceChar(c);
     }
 
     static String blank() {
@@ -71,7 +83,7 @@ final class ReleaseMetadata {
                     || Character.getType(c) == Character.FORMAT || c == 0x2028 || c == 0x2029)) {
                 throw new IllegalArgumentException("公开元数据含有控制字符，请检查粘贴内容。");
             }
-            String line = row.strip();
+            String line = strip(row);
             if (line.isEmpty() || line.startsWith("#")) continue;
             if (PRIVATE.matcher(Normalizer.normalize(line, Normalizer.Form.NFKC)).find()) {
                 throw new IllegalArgumentException("请移除邮箱、私有路径、密钥或疑似令牌。");
@@ -83,8 +95,8 @@ final class ReleaseMetadata {
             continuation = null;
             int equal = line.indexOf('=');
             if (equal <= 0) throw new IllegalArgumentException("字段后请加等号，摘要与 AI 披露续行以 | 开头。");
-            String key = line.substring(0, equal).strip();
-            String value = line.substring(equal + 1).strip();
+            String key = strip(line.substring(0, equal));
+            String value = strip(line.substring(equal + 1));
             if (key.equals("作者")) {
                 if (value.isEmpty()) continue;
                 int number = authors.size() + 1;
@@ -106,7 +118,7 @@ final class ReleaseMetadata {
         }
         var values = new HashMap<String, String>();
         for (String key : KEYS) {
-            String value = fields.containsKey(key) ? fields.get(key).toString().strip() : "";
+            String value = fields.containsKey(key) ? strip(fields.get(key).toString()) : "";
             if (value.length() > 32_768) throw new IllegalArgumentException("请缩短公开字段内容。");
             values.put(key, value);
         }
@@ -119,9 +131,9 @@ final class ReleaseMetadata {
         if (parts.length > 3 || ASSISTANT.matcher(parts[0]).find()) {
             throw new IllegalArgumentException(location + "请按格式填写人类作者，AI 工具只在披露中说明。");
         }
-        String units = parts.length > 1 ? parts[1].strip() : "";
+        String units = parts.length > 1 ? strip(parts[1]) : "";
         if (!units.isEmpty()) {
-            var names = Arrays.stream(units.split("[;；]", -1)).map(String::strip).toList();
+            var names = Arrays.stream(units.split("[;；]", -1)).map(ReleaseMetadata::strip).toList();
             if (names.stream().anyMatch(String::isEmpty)) {
                 throw new IllegalArgumentException(location + "的单位列表含空项，请用分号分隔多个单位。");
             }
@@ -131,7 +143,7 @@ final class ReleaseMetadata {
             units = String.join("; ", names);
         }
         try {
-            return new Author(parts[0], units, parts.length > 2 ? parts[2] : "");
+            return new Author(strip(parts[0]), units, parts.length > 2 ? strip(parts[2]) : "");
         } catch (IllegalArgumentException invalid) {
             throw new IllegalArgumentException(location + "的资料无效。" + invalid.getMessage());
         }
