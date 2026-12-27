@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
@@ -21,6 +22,8 @@ final class StudioDraw {
         private long lastEvent, lastPhase;
         private boolean stalled;
         private String requestId = "";
+
+        void bind(UUID id) { requestId = id.toString(); }
 
         String requestNote() { return requestId.isEmpty() ? "" : " 请求编号 " + requestId; }
 
@@ -97,21 +100,33 @@ final class StudioDraw {
             return read(drained, false);
         }
 
+        private static String remainingIssues(int count) {
+            return "\n另有 " + count + " 项未收录，完整记录见本批 selection.txt。";
+        }
+
         String finishTranscript(TopicDraw.Result result) {
             String text = finishTranscript();
             if (text.isEmpty()) return "";
             var batch = result.batch();
             var review = new StringBuilder("本机审核  ·  ");
             if (batch == null || batch.cutoff().isBlank()) {
-                review.append("本次没有完整审核记录。");
+                review.append("本次没有完整审核记录。").append(requestNote());
             } else {
                 review.append("本批登记 ").append(batch.registered()).append(" 题，实际收录 ")
                         .append(batch.cards().size()).append(" 张。");
+                review.append("\n请求编号 ").append(batch.id()).append("  ·  目标 ").append(batch.target()).append(" 张");
+                // A ten-card result can have ten different reasons. Keep the audit readable
+                // even if the public stream buffer has already dropped the earliest text.
                 var issues = batch.issues();
-                for (int i = 0; i < Math.min(5, issues.size()); i++) {
+                for (int i = 0; i < issues.size(); i++) {
+                    int remaining = issues.size() - i - 1;
+                    int reserve = remaining > 0 ? remainingIssues(remaining).length() : 0;
+                    if (review.length() + 1L + issues.get(i).length() + reserve > 16_384) {
+                        review.append(remainingIssues(remaining + 1));
+                        break;
+                    }
                     review.append("\n").append(issues.get(i));
                 }
-                if (issues.size() > 5) review.append("\n另有 ").append(issues.size() - 5).append(" 项未收录。");
             }
             return review.append("\n\n模型公开输出").append(text.startsWith("\n") ? "" : "\n").append(text).toString();
         }
@@ -201,7 +216,7 @@ final class StudioDraw {
         var plan = new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
                 notebook.topicShelf(), authorized, search, attempts);
         trace.bind(plan.requestId());
-        if (output instanceof Output panel) panel.requestId = plan.requestId().toString();
+        if (output instanceof Output panel) panel.bind(plan.requestId());
         return new StudioDraw(plan, choice, codex, trace);
     }
 

@@ -2349,8 +2349,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (drawResult == null || screen != Screen.POOL) throw new IllegalStateException();
         var result = drawResult;
         drawResult = null;
-        if (result.batch() != null && !result.batch().cards().isEmpty()) showBatch(result.batch());
+        var batch = result.batch();
+        if (batch != null && !batch.cards().isEmpty()) showBatch(batch);
         message = result.message();
+        if (batch != null && !batch.cutoff().isBlank() && batch.cards().isEmpty() && canReadDrawTranscript()) {
+            message += batch.registered() == 0 ? "本次没有返回候选题。" :
+                    "登记 " + batch.registered() + " 题，点「回看实录」查看未收录原因。";
+        }
     }
 
     private void playReveal(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch, boolean replay) {

@@ -143,7 +143,9 @@ final class StudioSingleDrawJourneyTest {
         assertEquals(1, batch.target());
         assertEquals(1, batch.registered());
         assertTrue(batch.cards().isEmpty());
+        assertTrue(room.message.contains("登记 1 题，点「回看实录」查看未收录原因。"));
         click("draw_transcript");
+        assertTrue(room.report.contains("请求编号 " + batch.id() + "  ·  目标 1 张"));
         assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，实际收录 0 张。"));
         assertTrue(room.report.contains("T1 与前作的重合情况待核\n\n模型公开输出"));
         assertTrue(room.report.contains(answer));

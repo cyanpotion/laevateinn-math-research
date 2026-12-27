@@ -128,7 +128,7 @@ class StudioDrawPreparationTest {
             var progress = new ArrayList<String>();
             var stopped = draw.run(preview, progress::add);
             assertTrue(progress.isEmpty(), progress.toString());
-            assertTrue(stopped.message().startsWith("实际收录 0 张。"));
+            assertTrue(stopped.message().startsWith("本次没有完整审核记录。"));
             assertTrue(stopped.message().contains("授权"));
             assertTrue(room.advisor.usageLimited());
             room.advisor.resumeAfterUsageCheck(owner);

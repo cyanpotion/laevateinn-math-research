@@ -252,6 +252,8 @@ final class StudioOneRoundJourneyTest {
         assertEquals(1, requests.size());
         String id = checkReceipt(1, 1);
         assertTrue(room.message.contains(id), () -> room.message);
+        assertFalse(room.message.contains("实际收录 0 张"));
+        assertTrue(room.lastDrawTranscript.contains("本次没有完整审核记录。 请求编号 " + id));
         room.close();
         openPool();
         preview(1);

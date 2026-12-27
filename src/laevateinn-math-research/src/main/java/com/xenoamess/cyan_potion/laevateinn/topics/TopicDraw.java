@@ -343,6 +343,7 @@ public final class TopicDraw {
     }
 
     private static Result result(Batch batch, String status) {
+        if (batch.cutoff().isBlank()) return new Result(batch, "本次没有完整审核记录。" + status);
         return new Result(batch, "实际收录 " + batch.cards().size() + " 张。" + status);
     }
 

@@ -40,7 +40,7 @@ class SingleTopicFailureTest {
         assertEquals(draw.requestId().toString(), result.batch().id());
         assertEquals(1, result.batch().deficit());
         assertEquals(1, sent.get(), result::message);
-        assertTrue(result.message().startsWith("实际收录 0 张。"), result::message);
+        assertTrue(result.message().startsWith("本次没有完整审核记录。"), result::message);
         assertTrue(result.message().contains(diagnostic), result::message);
         assertTrue(result.message().contains("已停止"));
         assertFalse(result.message().contains(PRIVATE));
@@ -119,7 +119,7 @@ class SingleTopicFailureTest {
             var result = draw.run(draw.preview(), ignored -> {});
             assertTrue(Thread.currentThread().isInterrupted());
             assertEquals(draw.requestId().toString(), result.batch().id());
-            assertEquals("实际收录 0 张。已取消。", result.message());
+            assertEquals("本次没有完整审核记录。已取消。", result.message());
             assertFalse(result.message().contains(PRIVATE));
         } finally {
             Thread.interrupted();

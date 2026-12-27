@@ -130,7 +130,7 @@ class StudioCodexDrawTest {
         if (!info.isEmpty()) error.set("codexErrorInfo", json.readTree(info));
         server.events = frame + "\n";
         var result = draw.run(draw.preview(), output::next);
-        assertEquals("实际收录 0 张。" + reason + "。本轮未确认，已停止。请先核对请求是否送达。", result.message());
+        assertEquals("本次没有完整审核记录。" + reason + "。本轮未确认，已停止。请先核对请求是否送达。", result.message());
         assertTrue(output.finishTranscript().isEmpty());
         assertEquals(0, result.batch().registered());
         assertEquals(1, result.batch().deficit());
