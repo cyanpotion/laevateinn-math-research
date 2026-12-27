@@ -51,7 +51,7 @@ final class StudioCommands {
                     + "are private to the desktop. While pending only quit is available through automation. "
                     + "In SETTINGS or PAPER_TOOLS use literature_watch to "
                     + "inspect LITERATURE_WATCH and watch_back to return. Settings, queries and history are desktop only. "
-                    + "In POOL, press reveal_skip while state.revealing=true. "
+                    + "The active draw animation and live model output are desktop only. In POOL, press reveal_skip while state.revealing=true. "
                     + "The badge and filtered match count are hidden until the reveal ends. "
                     + "Press card_skins to preview. In CARD_SKINS "
                     + "use skin_pick_<key>, skin_view_<a|b|c|d|x|back>, skin_apply or skin_cancel. "

@@ -12,6 +12,39 @@ import java.util.function.Consumer;
 
 /** Native consent binds one draw group to the exact selected registration and live authorization. */
 final class StudioDraw {
+    /** Merge public text deltas between game ticks, even while the window is minimized. */
+    static final class Output implements Consumer<String> {
+        private static final int LIMIT = 65_536;
+        private final StringBuilder buffer = new StringBuilder();
+        private String header;
+        private boolean clipped;
+
+        synchronized void next(String progress) { header = progress; }
+
+        @Override public synchronized void accept(String text) {
+            if (text.isEmpty()) return;
+            if (header != null) {
+                buffer.append("\n── ").append(header).append(" ──\n");
+                header = null;
+            }
+            buffer.append(text, Math.max(0, text.length() - LIMIT), text.length());
+            if (buffer.length() > LIMIT || text.length() > LIMIT) {
+                clipped = true;
+                int start = buffer.length() - LIMIT;
+                if (Character.isLowSurrogate(buffer.charAt(start))) start++;
+                buffer.delete(0, start);
+            }
+        }
+
+        synchronized String drain() {
+            if (buffer.isEmpty()) return "";
+            String result = clipped ? "\n… 已省略较早的输出 …\n" + buffer : buffer.toString();
+            buffer.setLength(0);
+            clipped = false;
+            return result;
+        }
+    }
+
     private final TopicDraw draw;
     private final Advisor.Choice model;
 
@@ -21,6 +54,11 @@ final class StudioDraw {
     }
 
     static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts) throws IOException {
+        return prepare(room, profile, n, focus, attempts, ignored -> {});
+    }
+
+    static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts,
+                              Consumer<String> output) throws IOException {
         Notebook notebook = room.notebook;
         Advisor advisor = room.advisor;
         Path collection = room.collection;
@@ -36,7 +74,7 @@ final class StudioDraw {
                 () -> models.valid(room) && usageAvailable(advisor)
                         && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                         && owner.equals(account.id()) && account.identity().orElse(null) == identity),
-                (request, digest) -> advisor.draw(owner, request, ignored -> { }, choice, digest), attempts), choice);
+                (request, digest) -> advisor.draw(owner, request, output, choice, digest), attempts), choice);
     }
 
     // Another window can pause this account after the preview or between deficit searches.

@@ -178,7 +178,9 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
-            if (s.zenodoCredentials.showing()) {
+            if (s.drawWait != null) {
+                s.drawWait.paint(this, s, System.nanoTime());
+            } else if (s.zenodoCredentials.showing()) {
                 s.zenodoCredentials.paint(this);
             } else if (s.form.showing()) {
                 s.form.paint(this);

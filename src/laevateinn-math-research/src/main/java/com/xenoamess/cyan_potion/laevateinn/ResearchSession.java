@@ -561,7 +561,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
             case LECTURE -> "同一个问题，试着换一种讲法吧。";
-            case POOL -> trash ? "丢弃的题目仍可放回思维池。" : "自己写的题目会收进琉璃卡。开题前，先读一读问题。";
+            case POOL -> trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
             case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请从论文工具检查论文库。"
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
@@ -626,13 +626,32 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         watchWorker.start();
     }
 
+    StudioDrawWait drawWait;
+    private StudioDraw.Output drawOutput;
+    private long drawFrame = Long.MIN_VALUE;
     private long usageSecond = -1;
 
     private String usageReport() {
         return StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now(), accounts.refresh::status);
     }
 
-    /** Called on the game thread after Swing events or async requests. */
+    void tickDraw(long clockNanos, StudioDraw.Output output) {
+        String text = output == null ? "" : output.drain();
+        if (!text.isEmpty()) drawWait.append(text);
+        // Retain deltas in the tray without painting a hidden transcript on each token.
+        if (nativeMode && !attentive) {
+            drawFrame = Long.MIN_VALUE;
+            return;
+        }
+        long frame = clockNanos / (drawWait.observing() || options.reduceRevealMotion()
+                ? 1_000_000_000L : 33_333_333L);
+        if ((attentive && frame != drawFrame) || (drawWait.observing() && !text.isEmpty())) {
+            drawFrame = frame;
+            revision++;
+        }
+    }
+
+    /** Called on the game thread after input events or async requests. */
     public void tick() {
         refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
         Runnable action;
@@ -666,6 +685,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         long clockNanos = System.nanoTime();
         settleExpression(clockNanos);
+        if (drawWait != null) tickDraw(clockNanos, drawOutput);
         long nextFrame = attentive && screen == Screen.ROOM && options.motion()
                 && options.season() != StudioRoomOptions.Season.OFF ? StudioSeasons.tick(clockNanos) : -1;
         if (windowFrame != nextFrame) {
@@ -760,7 +780,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public boolean formOpen() { return form.showing() || zenodoCredentials.showing(); }
 
     private boolean modal() {
-        return approval.showing() || handoff.showing() || picker.showing() || formOpen();
+        return drawWait != null || approval.showing() || handoff.showing() || picker.showing() || formOpen();
     }
 
     public boolean textOpen() {
@@ -809,7 +829,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Scroll the conversation without moving the text caret or the underlying desk. */
     public void chatWheel(double offset) {
         if (!Double.isFinite(offset) || offset == 0) return;
-        if (picker.showing()) picker.scroll(offset);
+        if (drawWait != null) drawWait.scroll(offset);
+        else if (picker.showing()) picker.scroll(offset);
         else if (form.showing()) form.scroll(offset);
         else if (chatOpen() && !modal()) chat.scroll(offset);
         else return;
@@ -962,6 +983,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (drawWait != null) {
+            if (!local) throw new IllegalStateException();
+            switch (key) {
+                case "ESCAPE" -> drawWait.press("draw_animation");
+                case "UP" -> drawWait.scroll(1);
+                case "DOWN" -> drawWait.scroll(-1);
+                default -> { }
+            }
+            return;
+        }
         if (picker.showing()) {
             if (local) picker.key(key);
             return;
@@ -1121,6 +1152,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (drawWait != null) {
+            if (!local) throw new IllegalStateException();
+            if (id.equals("cancel")) external(id);
+            else drawWait.press(id);
+            return;
+        }
         if (picker.showing()) { picker.press(id); return; }
         if (zenodoCredentials.showing()) { zenodoCredentials.press(id); return; }
         if (form.showing()) {
@@ -1357,7 +1394,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (screen != Screen.POOL || trash || queue.showing() || reveal != null) throw new IllegalStateException();
         notebook.topics().add(title.strip(), text.strip());
         refreshTopics(StudioTopicFilter.ALL, false);
-        message = "收好了。琉璃卡代表手录，暂未参加学术评级。";
+        message = "选题已存入思维池。X 表示手动指定，暂未评级。";
     }
 
     private void save(String title, String text) throws IOException {
@@ -1563,6 +1600,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     try { agent.cancel(); }
                     catch (IOException error) { agent.close(); }
                 });
+                drawOutput = null;
                 progress = "正在取消…";
             }
             case "review_draft" -> {
@@ -1648,7 +1686,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     message = "已保存，下一批选题会使用新的配比。";
                 });
             }
-            case "add" -> edit("手录选题  ·  首行题名，换行写下研究问题", "", value -> {
+            case "add" -> edit("手动指定选题  ·  首行题名，换行写下研究问题", "", value -> {
                 String[] parts = value.strip().split("\\R", 2);
                 add(parts[0], parts.length > 1 ? parts[1] : parts[0]);
             });
@@ -1674,7 +1712,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "legacy_topic" -> {
                 if (kind != Notebook.Kind.IMPORTED || screen != Screen.DESK) throw new IllegalStateException();
-                edit("另写一个后续问题  ·  首行题名，换行写问题。只用你填写的文字创建琉璃卡，旧稿与回执留在原处。",
+                edit("另写一个后续问题  ·  首行题名，换行写问题。只用你填写的文字创建新选题，旧稿与回执留在原处。",
                         "", value -> {
                             String[] parts = value.split("\\R", 2);
                             if (parts.length != 2) throw new IllegalArgumentException();
@@ -2085,9 +2123,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void confirmDraw(int n, String focus) throws IOException {
         int attempts = schedule.attempts();
+        var output = new StudioDraw.Output();
         StudioDraw draw;
         try {
-            draw = StudioDraw.prepare(this, profile, n, focus, attempts);
+            draw = StudioDraw.prepare(this, profile, n, focus, attempts, output);
         } catch (StudioConsent.Unavailable blocked) {
             message = blocked.getMessage();
             return;
@@ -2097,17 +2136,22 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();
                     async("正在检索前作并审核候选题", () -> {
                         int ticket = task;
-                        var result = draw.run(approved, text -> updates.add(() -> {
-                            if (ticket == task && worker != null) {
-                                progress = text;
-                                revision++;
-                            }
-                        }));
+                        var result = draw.run(approved, text -> {
+                            output.next(text);
+                            updates.add(() -> {
+                                if (ticket == task && worker != null && drawOutput == output) {
+                                    progress = text;
+                                    revision++;
+                                }
+                            });
+                        });
                         return () -> {
                             if (!result.batch().cards().isEmpty()) showBatch(result.batch());
                             message = result.message();
                         };
                     });
+                    drawOutput = output;
+                    drawWait = new StudioDrawWait(n, System.nanoTime());
                 });
     }
 
@@ -2270,6 +2314,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             updates.add(() -> {
                 if (ticket != task) return;
                 worker = null;
+                drawWait = null;
+                drawOutput = null;
                 progress = "";
                 done.run();
                 if (chat.busy()) chat.failed(message);
@@ -2282,6 +2328,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public void close() {
         zenodoSettingsVisit = null;
         task++;
+        drawOutput = null;
+        drawWait = null;
         accounts.alias.cancel();
         picker.clear();
         form.clear();
