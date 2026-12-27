@@ -249,24 +249,29 @@ public final class PublicationJournal {
         try {
             Receipt result = release.send(receipt -> {
                 try {
-                    observedHistory.add(checkpoint(receipt, observedHistory));
+                    Checkpoint saved = checkpoint(receipt, observedHistory);
+                    if (observedHistory.isEmpty() || !saved.equals(observedHistory.getLast())) {
+                        observedHistory.add(saved);
+                    }
                 } catch (IOException failed) {
                     throw new UncheckedIOException(failed);
                 }
             });
             validate(result);
-            List<Checkpoint> saved = history();
-            if (saved.isEmpty()) throw new IOException(CHECK_ORIGINAL);
-            Receipt latest = saved.getLast().receipt;
+            Receipt latest = latestSince(observedHistory, history());
             // Another reader may finish verification while the publisher waits for DOI indexing.
-            if (result.equals(latest) || result.stage() == Stage.PENDING && latest.stage() == Stage.VERIFIED
-                    && result.depositId() == latest.depositId()) {
+            if (result.equals(latest) || alreadyVerified(result, latest)) {
                 return latest;
             }
             throw new IOException(CHECK_ORIGINAL);
         } catch (UncheckedIOException failed) {
             throw failed.getCause();
         }
+    }
+
+    private static boolean alreadyVerified(Receipt response, Receipt latest) {
+        return response.stage() == Stage.PENDING && latest.stage() == Stage.VERIFIED
+                && response.depositId() == latest.depositId();
     }
 
     /**
@@ -347,7 +352,10 @@ public final class PublicationJournal {
                 if ((receipt.stage() == Stage.CREATING || receipt.stage() == Stage.CREATE_REJECTED)
                         && !saved.equals(prior)) throw new IOException(CHECK_ORIGINAL);
                 Receipt last = latestSince(prior, saved);
-                if (receipt.stage() == Stage.VERIFIED && receipt.equals(last)) {
+                // The public record can be visible to a reader before the POST acknowledgement arrives.
+                if (receipt.stage() == Stage.VERIFIED && receipt.equals(last)
+                        || !prior.isEmpty() && prior.getLast().receipt.stage() == Stage.PUBLISHING
+                        && alreadyVerified(receipt, last)) {
                     return saved.getLast();
                 }
                 transition(last, receipt);
@@ -419,25 +427,11 @@ public final class PublicationJournal {
         boolean noDraft = receipt.stage() == Stage.CREATING || receipt.stage() == Stage.CREATE_REJECTED;
         boolean validId = noDraft ? receipt.depositId() == 0 : receipt.depositId() > 0;
         boolean validDoi = receipt.stage() == Stage.VERIFIED
-                ? verifiedIdentifiers(receipt)
+                ? receipt.hasValidIdentifiers()
                 : receipt.doi().isEmpty() && receipt.conceptDoi().isEmpty();
         if (!validId || !validDoi) {
             throw new IOException("记录编号或 DOI 与发布阶段不符。");
         }
-    }
-
-    // Only accept the supported site-specific Zenodo identifiers. A series DOI is optional
-    // but must never be substituted for the DOI of this exact edition.
-    private boolean verifiedIdentifiers(Receipt receipt) {
-        String prefix = switch (site) {
-            case PRODUCTION -> "10.5281/zenodo.";
-            case SANDBOX -> "10.5072/zenodo.";
-        };
-        if (!receipt.doi().equals(prefix + receipt.depositId())) return false;
-        String series = receipt.conceptDoi();
-        if (series.isEmpty()) return true;
-        return series.startsWith(prefix) && !series.equals(receipt.doi())
-                && series.substring(prefix.length()).matches("[1-9][0-9]{0,18}");
     }
 
     private static void transition(Receipt prior, Receipt next) throws IOException {

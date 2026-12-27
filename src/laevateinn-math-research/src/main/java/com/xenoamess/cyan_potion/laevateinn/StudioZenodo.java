@@ -154,7 +154,15 @@ final class StudioZenodo {
                         return;
                     }
                     if (preview.verified()) {
-                        s.message = preview.openRecord(form);
+                        s.async("正在核对本机稿件与发布记录…", () -> {
+                            try {
+                                String result = preview.openRecord(form);
+                                return () -> s.message = result;
+                            } catch (IOException | RuntimeException failure) {
+                                String notice = safe(failure, "无法打开或复制本版记录，请重新核对。");
+                                return () -> s.message = notice;
+                            }
+                        });
                         return;
                     }
                     s.async(preview.fresh() ? "正在核对本次公开授权，请勿重复操作…"
@@ -444,21 +452,24 @@ final class StudioZenodo {
         }
 
         private void recheck() throws IOException {
-            if (Thread.currentThread().isInterrupted() || token != selection.token(pub)
-                    || !pub.equals(selection.publication(!fresh())) || !Objects.equals(prior, selection.previous(pub))
+            if (Thread.currentThread().isInterrupted() || !verified() && token != selection.token(pub)
+                    || !pub.equals(selection.publication(!fresh()))
+                    || !verified() && !Objects.equals(prior, selection.previous(pub))
                     || fresh() && !evidence.equals(selection.evidence(pub))) {
                 throw new Notice(CHANGED);
             }
-            if (!fresh()) {
-                var history = journal.history();
-                if (history.isEmpty() || !current.equals(history.getLast().receipt())) throw new Notice(CHANGED);
-            }
+            if (!fresh() && !confirmedHistory.equals(journal.history())) throw new Notice(CHANGED);
         }
 
         String failure(Exception cause) {
             String note = safe(cause, INTERRUPTED);
             try {
                 var history = journal.history();
+                // Restoring a backup can bring back a denial from before an uncertain publication.
+                if (history.size() < confirmedHistory.size()
+                        || !history.subList(0, confirmedHistory.size()).equals(confirmedHistory)) {
+                    return note + "\n本机发布记录与预览不符，请在原站点核对，勿重复提交。";
+                }
                 if (!history.isEmpty() && history.getLast().receipt().stage() == Stage.CREATE_REJECTED) {
                     note = safe(cause, "");
                 }
@@ -504,6 +515,9 @@ final class StudioZenodo {
 
         String openRecord(String answer) throws IOException {
             if (!verified() || answer == null || !used.compareAndSet(false, true)) throw new Notice(CHANGED);
+            // A local restore or site change can invalidate even a previously verified DOI.
+            recheck();
+            if (Thread.currentThread().isInterrupted()) throw new Notice(CHANGED);
             answer = answer.replace("\r\n", "\n");
             if (answer.equals(form() + "打开记录")) {
                 Desktop.getDesktop().browse(current.publicUrl());
