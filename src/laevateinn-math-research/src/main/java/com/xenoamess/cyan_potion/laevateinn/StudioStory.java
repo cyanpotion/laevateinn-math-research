@@ -12,6 +12,7 @@ import java.awt.Graphics2D;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.Map;
 
 /** The notebook is completely local. Only a separate explicit action can copy a question to the pool. */
@@ -22,19 +23,26 @@ final class StudioStory {
     private static final Color MUTED = new Color(0x516658);
     private static final Color HONEY = new Color(0x895213);
     private enum View { INDEX, PAGE, SLIPS, QUESTION, END }
+    private final Path profile;
     private final StoryJournal journal;
+    private boolean birthdayAvailable;
     private View view = View.INDEX;
     private int pair;
     private boolean replace;
     private String error = "";
 
     StudioStory(Path profile) {
+        this.profile = profile;
         journal = new StoryJournal(profile);
     }
 
     void open(double affection, int completed, boolean spontaneous) throws IOException {
         try {
             journal.open(affection, completed, spontaneous);
+            birthdayAvailable = StudioPost.birthdayAvailable(profile, LocalDate.now());
+        } catch (IOException failure) {
+            birthdayAvailable = false;
+            throw failure;
         } finally {
             // A failed read closes the scene. Rejected arguments leave it open.
             if (journal.scene() == null) {
@@ -101,6 +109,8 @@ final class StudioStory {
     private void select(String id) {
         if (id.startsWith("story_chapter_")) {
             journal.begin(number(id));
+        } else if (id.equals("story_birthday") && birthdayAvailable) {
+            journal.beginBirthday(StudioBirthday.PAGE);
         } else if (id.equals("story_moment") && journal.invitation() != null) {
             journal.beginMoment(journal.invitation());
         } else if (id.startsWith("story_saved_")) {
@@ -229,6 +239,9 @@ final class StudioStory {
         if (journal.invitation() != null) {
             c.button("story_moment", "翻开夹页", 780, 612, 177, 50, true, false);
         }
+        if (birthdayAvailable) {
+            c.button("story_birthday", "生日夹页 · " + StudioBirthday.PAGE.title(), 976, 612, 306, 50, false, false);
+        }
         var moments = StoryBook.moments();
         for (int i = 0; i < moments.size(); i++) {
             var moment = moments.get(i);
@@ -242,6 +255,8 @@ final class StudioStory {
     private void page(StudioCanvas c) {
         var chapter = journal.scene();
         boolean ending = chapter.id().equals("ending");
+        boolean birthday = chapter == StudioBirthday.PAGE;
+        boolean insert = birthday || journal.moment();
         if (ending && journal.page() < 2) {
             c.g.setColor(new Color(3, 14, 13, journal.page() == 0 ? 237 : 110));
             c.g.fillRect(0, 0, 1440, 900);
@@ -249,11 +264,13 @@ final class StudioStory {
         if (ending && journal.page() > 0 || chapter.id().equals("bookmarks") && journal.line().choices().isEmpty()) {
             bookshelf(c);
         }
-        c.text(journal.moment() ? "夹　页" : ending ? "终　章" : "绿色笔记本", 87, 105, 23, GOLD);
+        c.text(birthday ? "生日夹页" : insert ? "夹　页" : ending ? "终　章" : "绿色笔记本", 87, 105, 23, GOLD);
         c.g.drawLine(249, 96, 566, 96);
         c.title(chapter.title(), 84, 173, 41, PAPER);
-        c.button("story_menu", journal.moment() ? "合上夹页" : "以后再听", 1235, 40, 149, 48, false, false);
-        if (!journal.last() && !journal.moment()) c.button("story_skip", "跳过本章", 1235, 102, 149, 48, false, false);
+        c.button("story_menu", insert ? "合上夹页" : "以后再听", 1235, 40, 149, 48, false, false);
+        if (!journal.last() && !journal.moment()) {
+            c.button("story_skip", birthday ? "跳过夹页" : "跳过本章", 1235, 102, 149, 48, false, false);
+        }
         if (showSlips()) {
             c.button("story_experiment", "试抽纸条", 86, 237, 183, 51, true, false);
             c.button("story_question", "看看研究提案", 286, 237, 215, 51, false, false);
@@ -270,7 +287,7 @@ final class StudioStory {
         c.text("%02d  /  %02d".formatted(journal.page() + 1, chapter.pages().size()), 1212, 714, 20, GOLD);
         c.lines(line.text(), 85, 773, 1050, 27, 3, PAPER);
         if (choices.isEmpty()) {
-            String label = !journal.last() ? "下一句" : ending ? "放下铅笔" : journal.moment() ? "合上夹页" : "读完本章";
+            String label = !journal.last() ? "下一句" : ending ? "放下铅笔" : insert ? "合上夹页" : "读完本章";
             c.button("story_next", label, 1187, 744, 167, 53, true, false);
             if (journal.last() && journal.moment() && !journal.kept(chapter)) {
                 c.button("story_keep", "夹进本子", 1187, 813, 167, 50, false, false);

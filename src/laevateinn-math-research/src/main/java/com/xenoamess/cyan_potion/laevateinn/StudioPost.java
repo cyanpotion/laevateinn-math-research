@@ -105,6 +105,18 @@ final class StudioPost {
         return deliver(List.of(), date, affection).stream().map(Envelope::original).toList();
     }
 
+    /** The notebook may replay a birthday card without collecting mail on the player's behalf. */
+    static boolean birthdayAvailable(Path profile, LocalDate today) {
+        if (BIRTHDAY.equals(MonthDay.from(today))) return true;
+        try {
+            return read(ProfileFiles.read(profile, CATEGORY, INBOX, MAX_BYTES)).stream()
+                    .anyMatch(letter -> letter.event().startsWith("birthday-"));
+        } catch (IOException unavailable) {
+            // A damaged inbox must not block unrelated chapters or unlock an unverified insert.
+            return false;
+        }
+    }
+
     static List<String> letters(Path profile, LocalDate date, double affection) throws IOException {
         var stored = read(ProfileFiles.read(profile, CATEGORY, INBOX, MAX_BYTES));
         // Reopening the same mailbox does not touch its contents or require a write lock.

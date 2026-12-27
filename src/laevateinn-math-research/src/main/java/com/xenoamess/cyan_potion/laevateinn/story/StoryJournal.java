@@ -130,6 +130,13 @@ public final class StoryJournal {
         cursor = Cursor.START;
     }
 
+    /** The room checks birthday eligibility. This insert never consumes a random invitation or bookmark. */
+    public void beginBirthday(Chapter chapter) {
+        if (scene != null || !"birthday".equals(chapter.id())) throw new IllegalStateException();
+        scene = chapter;
+        cursor = Cursor.START;
+    }
+
     public Page line() {
         var page = scene.pages().get(cursor.page);
         return replying() ? new Page("莱雯婷", page.choices().get(cursor.choice).reply(), List.of()) : page;
