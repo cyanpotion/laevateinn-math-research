@@ -72,8 +72,14 @@ final class StudioPool {
             c.lines(s.drawStatus(), 223, 242, 454, 17, 1, INK);
             c.button("draw_view", result ? "查看结果" : "查看抽卡", 698, 214, 121, 43, true, true);
         } else {
-            c.title("联网抽卡", 108, 244, 22, INK);
-            c.text("数学大类二区至四区", 223, 242, 17, MUTED);
+            if (s.progress.isEmpty() && s.canReadDrawTranscript()) {
+                c.title("联网抽卡", 108, 229, 21, INK);
+                c.text("数学大类二区至四区", 108, 253, 15, MUTED);
+                c.button("draw_transcript", "回看实录", 260, 214, 124, 43, false, true);
+            } else {
+                c.title("联网抽卡", 108, 244, 22, INK);
+                c.text("数学大类二区至四区", 223, 242, 17, MUTED);
+            }
             if (s.progress.isEmpty()) {
                 c.button("draw_1", "单抽", 399, 214, 96, 43, true, true);
                 c.button("draw_10", "十连", 507, 214, 96, 43, true, true);

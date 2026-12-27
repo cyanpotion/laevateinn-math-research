@@ -14,13 +14,14 @@ import java.util.function.Consumer;
 
 /** Native consent binds one draw group to the exact selected registration and live authorization. */
 final class StudioDraw {
-    /** Merge public text deltas between game ticks, even while the window is minimized. */
+    /** Live ticks and the one-time transcript share a bounded suffix of the public stream. */
     static final class Output implements ResponseActivity {
         private Phase phase;
         private long lastEvent, lastPhase;
         private boolean stalled;
 
         @Override public synchronized void activity(Phase event) {
+            if (finished) return;
             long now = System.nanoTime();
             if (event != Phase.STALLED) lastEvent = now;
             if (event != Phase.HEARTBEAT) {
@@ -40,37 +41,74 @@ final class StudioDraw {
         }
 
         private static final int LIMIT = 65_536;
-        private final StringBuilder buffer = new StringBuilder();
+        private static final String OMITTED = "\n… 已省略较早的输出 …\n";
+        private char[] buffer;
+        private long written, drained;
         private String header;
-        private boolean clipped;
+        private boolean visible, finished;
 
         synchronized void next(String progress) {
+            if (finished) return;
             header = progress;
             phase = null;
             lastPhase = lastEvent = 0;
         }
 
         @Override public synchronized void accept(String text) {
-            if (text.isEmpty()) return;
+            if (finished || text.isEmpty()) return;
+            if (buffer == null) buffer = new char[LIMIT];
+            if (!visible && !text.isBlank()) visible = true;
             if (header != null) {
-                buffer.append("\n── ").append(header).append(" ──\n");
+                append("\n── ");
+                append(header);
+                append(" ──\n");
                 header = null;
             }
-            buffer.append(text, Math.max(0, text.length() - LIMIT), text.length());
-            if (buffer.length() > LIMIT || text.length() > LIMIT) {
-                clipped = true;
-                int start = buffer.length() - LIMIT;
-                if (Character.isLowSurrogate(buffer.charAt(start))) start++;
-                buffer.delete(0, start);
-            }
+            append(text);
+        }
+
+        private void append(String text) {
+            int skip = Math.max(0, text.length() - LIMIT);
+            int start = (int) ((written + skip) % LIMIT);
+            int split = skip + Math.min(text.length() - skip, LIMIT - start);
+            text.getChars(skip, split, buffer, start);
+            if (split < text.length()) text.getChars(split, text.length(), buffer, 0);
+            written += text.length();
         }
 
         synchronized String drain() {
-            if (buffer.isEmpty()) return "";
-            String result = clipped ? "\n… 已省略较早的输出 …\n" + buffer : buffer.toString();
-            buffer.setLength(0);
-            clipped = false;
+            return read(drained, false);
+        }
+
+        synchronized String finishTranscript() {
+            String result = visible ? read(0, true) : "";
+            finished = true;
+            buffer = null;
+            header = null;
+            phase = null;
+            visible = false;
+            written = drained = lastPhase = lastEvent = 0;
             return result;
+        }
+
+        private String read(long from, boolean replay) {
+            if (from == written) return "";
+            boolean clipped = written - from > LIMIT;
+            // The live view keeps its full suffix. The replay includes the notice in its character limit.
+            if (clipped) from = written - LIMIT + (replay ? OMITTED.length() : 0);
+            long end = written;
+            // A high surrogate at the end may be completed by the next delta.
+            if (Character.isHighSurrogate(buffer[(int) ((end - 1) % LIMIT)])) end--;
+            if (!replay) drained = end;
+            if (Character.isLowSurrogate(buffer[(int) (from % LIMIT)])) from++;
+            if (from >= end) return "";
+            int start = (int) (from % LIMIT);
+            int length = (int) (end - from);
+            int first = Math.min(length, LIMIT - start);
+            if (!clipped && first == length) return new String(buffer, start, length);
+            var result = new StringBuilder(length + OMITTED.length());
+            if (clipped) result.append(OMITTED);
+            return result.append(buffer, start, first).append(buffer, 0, length - first).toString();
         }
     }
 

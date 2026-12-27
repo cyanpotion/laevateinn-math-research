@@ -640,6 +640,17 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     String drawStatus() { return drawing() ? drawWait.progress : hasDrawResult() ? drawResult.message() : ""; }
 
     private StudioDraw.Output drawOutput;
+    private static final String DRAW_REPORT = "灵感实录";
+    String lastDrawTranscript = "";
+
+    boolean canReadDrawTranscript() {
+        return !drawing() && !hasDrawResult() && !lastDrawTranscript.isEmpty();
+    }
+
+    private void clearTranscript() {
+        lastDrawTranscript = "";
+        if (DRAW_REPORT.equals(reportTitle)) report = "";
+    }
     private long drawFrame = Long.MIN_VALUE;
     private long usageSecond = -1;
 
@@ -913,7 +924,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public byte[] screenshot() throws IOException {
         var out = new ByteArrayOutputStream();
         boolean privateAccountPage = (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS)
-                && !advisor.profiles().isEmpty() || screen == Screen.REPORT && "用量详情".equals(reportTitle);
+                && !advisor.profiles().isEmpty() || screen == Screen.REPORT
+                && ("用量详情".equals(reportTitle) || DRAW_REPORT.equals(reportTitle));
         if (privateAccountPage || modal() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || chat.dialogue.hasPrivateContent() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
@@ -1183,6 +1195,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
                 default -> drawWait.press(id);
             }
+            return;
+        }
+        if (id.equals("draw_transcript")) {
+            if (!local || screen != Screen.POOL || !canReadDrawTranscript()) throw new IllegalStateException();
+            reportFromHere(lastDrawTranscript);
+            reportTitle = DRAW_REPORT;
+            message = "上次抽卡的公开输出，仅供核对。收录结果以题卡审核为准。";
             return;
         }
         if (id.equals("draw_view")) {
@@ -1532,6 +1551,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         Preference.COLLECTION.save(profile, path.toString());
         zenodoSettingsVisit = null;
         collection = path;
+        clearTranscript();
         helperNote = "";
         if (pilot != null) pilot.close();
         pilot = null;
@@ -2198,6 +2218,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (drawing() || hasDrawResult() || screen != Screen.POOL || quit) throw new IllegalStateException();
         var panel = new StudioDrawWait(n, System.nanoTime());
         drawWait = panel;
+        clearTranscript();
         drawOutput = output;
         drawBackground = false;
         drawFrame = Long.MIN_VALUE;
@@ -2229,6 +2250,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 drawResult = ready;
                 boolean present = drawVisible();
                 drawWorker = null;
+                if (drawOutput == output) lastDrawTranscript = output.finishTranscript();
                 drawOutput = null;
                 drawWait = null;
                 drawBackground = false;
@@ -2425,6 +2447,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (drawWorker != null && drawOutput != null) drawWorker.interrupt();
         drawWorker = null;
         drawResult = null;
+        clearTranscript();
         drawOutput = null;
         drawWait = null;
         accounts.alias.cancel();

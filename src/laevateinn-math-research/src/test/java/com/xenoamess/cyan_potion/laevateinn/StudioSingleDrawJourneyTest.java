@@ -192,11 +192,21 @@ final class StudioSingleDrawJourneyTest {
         assertEquals(batch.cards(), room.notebook.topics().cards());
         assertEquals(1, room.state().path("cards").asInt());
         assertEquals(1, calls.size());
+        assertTrue(room.canReadDrawTranscript());
+        click("draw_transcript");
+        assertEquals(ResearchSession.Screen.REPORT, room.screen);
+        assertTrue(room.report.contains(ANSWER));
+        assertArrayEquals(mask, room.screenshot());
+        assertFalse(room.state().toString().contains(TITLE));
+        press("report_close");
+        assertEquals(ResearchSession.Screen.POOL, room.screen);
+        assertEquals(1, calls.size());
         var file = room.profile.resolve("topics/pool.json");
         byte[] saved = Files.readAllBytes(file);
         room.close();
 
         openPool();
+        assertFalse(room.canReadDrawTranscript());
         assertFalse(room.drawing());
         assertFalse(room.state().path("revealing").asBoolean());
         assertEquals(batch, room.notebook.topics().latestReveal().orElseThrow());
