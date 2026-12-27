@@ -94,16 +94,18 @@ public final class MeetingDesk {
             }
         }
 
-        Roundtable table(Path home, Revision revision, int number) throws IOException {
+        Roundtable table(RuleLoader loader, String selection, Revision revision, int number) throws IOException {
             var source = new Excerpt(revision, location, claim);
             var question = new Question(revision, step, "Q" + number, claim, conditions, "人工记录");
-            return new Roundtable(new RuleLoader(home.resolve("math_research_public")), question,
+            var table = new Roundtable(loader, question,
                     Set.copyOf(seats), List.of(new Grant(source, Set.copyOf(seats))), Integer.MAX_VALUE);
+            if (!selection.equals(loader.selectionRevision())) throw new IOException("规范选择已变化。");
+            return table;
         }
 
         // Bind the form to the same rule snapshots used for replay, including the seats' supplements.
         // No packet leaves this process and neither rule text nor local paths enter the form.
-        String rules(Roundtable table, Revision revision) {
+        String rules(Roundtable table, Revision revision, String selection) {
             var stamps = new LinkedHashMap<Integer, String>();
             for (Role seat : seats) {
                 var packet = table.claim(seat, revision);
@@ -111,7 +113,7 @@ public final class MeetingDesk {
                 table.abandon(packet, revision);
             }
             return stamps.entrySet().stream().map(e -> e.getKey() + "/" + e.getValue())
-                    .collect(Collectors.joining(" "));
+                    .collect(Collectors.joining(" ")) + (selection.isEmpty() ? "" : " 选择/" + selection);
         }
 
         // Replay the existing dispute rules. Individual sessions and model verdicts are never
@@ -213,10 +215,13 @@ public final class MeetingDesk {
         if (topic.aligned()) return header + "# 同意不代表已证明。请填写下一步复核计划。\n操作=归档\n复核=\n";
         var available = topic.pending().isEmpty() ? topic.seats : topic.pending();
         try {
-            var rules = topic.rules(topic.table(gameHome, file.revision(), topics.size()), file.revision());
-            header += "# 公共规范按步骤号和摘要列出。保存批注时会重新核对，请保留版本行。\n规范版本=" + rules + "\n";
+            var loader = RuleLoader.selected(gameHome, profile);
+            String selection = loader.selectionRevision();
+            var table = topic.table(loader, selection, file.revision(), topics.size());
+            var rules = topic.rules(table, file.revision(), selection);
+            header += "# 所选规范按步骤号和摘要列出。保存批注时会重新核对，请保留版本行。\n规范版本=" + rules + "\n";
         } catch (IOException | RuntimeException unavailable) {
-            header += "# 暂时无法核对公共规范。可以回看或归档，补齐规范后请重新打开表单录入批注。\n";
+            header += "# 暂时无法核对所选规范。可以回看或归档，请核对规范及摘录授权后重新打开表单录入批注。\n";
         }
         return header + """
                 # 第 %d 轮，可填席位为%s。收齐本轮批注后才展示。
@@ -280,13 +285,15 @@ public final class MeetingDesk {
         changed.validate();
         if (!changed.closed()) {
             try {
-                var table = changed.table(gameHome, file.revision(), topics.size());
-                if (!changed.notes.isEmpty() && !changed.rules(table, file.revision()).equals(expectedRules)) {
+                var loader = RuleLoader.selected(gameHome, profile);
+                String selection = loader.selectionRevision();
+                var table = changed.table(loader, selection, file.revision(), topics.size());
+                if (!changed.notes.isEmpty() && !changed.rules(table, file.revision(), selection).equals(expectedRules)) {
                     throw new IOException("规范版本不符");
                 }
                 changed.replay(table, file.revision());
             } catch (RuntimeException | IOException invalid) {
-                throw new IOException("席位或公共研究规范无法核对，请重新打开表单，确认最新规范后再填写。");
+                throw new IOException("席位或所选研究规范无法核对，请重新打开表单，确认最新规范后再填写。");
             }
         }
         requireCurrent(notebook, paperId, edition);

@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.meetings;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import org.junit.jupiter.api.BeforeEach;
@@ -363,6 +365,44 @@ class MeetingDeskTest {
             assertThrows(IOException.class, this::edit);
             assertEquals("NOT JSON", Files.readString(file));
         }
+    }
+
+    @Test void onlyApprovedSeatRulesCanAuthorizeNewNotesAndRevocationKeepsHistoryReadable() throws IOException {
+        save(open());
+        var bundled = note("支持", "原表发言");
+        var library = Files.createDirectory(root.resolve("private-rules"));
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"3":["MEMORY.md"],"5":["README.md"]}}
+                """);
+        Files.writeString(library.resolve("README.md"), "Unapproved note\nReview evidence");
+        Files.writeString(library.resolve("MEMORY.md"), "Local notes\nCompare methods\nCheck assumptions");
+        var selection = new RuleSelection(HOME, profile);
+        selection.choosePrivate(library);
+        selection.approve(selection.preview("README.md", "2"));
+        assertTrue(edit().contains("暂时无法核对"));
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        assertThrows(IOException.class, () -> save(bundled));
+
+        notebook = new Notebook(HOME, profile, root.resolve("shelf"));
+        var rules = RuleLoader.selected(HOME, profile);
+        String current = note("支持", "重新核对过假设");
+        for (int step : new int[]{5, 3})
+            assertTrue(current.contains(step + "/" + rules.snapshot(step, RuleLoader.Role.INDEPENDENT).digest()));
+        for (String hidden : new String[]{"Unapproved note", "Review evidence", "Compare methods", library.toString()})
+            assertFalse(current.contains(hidden));
+        selection.approve(selection.preview("MEMORY.md", "3"));
+        assertThrows(IOException.class, () -> save(current));
+        selection.revoke("MEMORY.md");
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        assertThrows(IOException.class, () -> save(current));
+        assertTrue(save(note("支持", "新批注")).contains("缺少怀疑者"));
+        var pending = note("反对", "核对单点树");
+        selection.revoke("MEMORY.md");
+        assertThrows(IOException.class, () -> save(pending));
+        assertTrue(save(edit().replace("回看=", "回看=1")).contains("两条最长路径总有公共边"));
+        assertFalse(report().contains("新批注"));
+        assertTrue(save(edit().replace("操作=批注", "操作=归档").replace("复核=", "复核=仍需核对单点树"))
+                .contains("已归档"));
     }
 
     @Test void rereadsSupplementBeforeTakingANoteWhileAllowingReadOnlyRecall() throws IOException {

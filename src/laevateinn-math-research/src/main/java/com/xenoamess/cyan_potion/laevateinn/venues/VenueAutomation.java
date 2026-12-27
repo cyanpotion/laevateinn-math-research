@@ -16,6 +16,7 @@ import static com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.*;
 public final class VenueAutomation {
     private static final Set<Use> ACTUAL = Set.of(Use.RESEARCH, Use.WRITING);
     private final Notebook notebook;
+    private final VenueDesk.Rules rules;
     private final JournalPlanner planner;
     private final VenueStore store;
     private final VenueStore.Snapshot snapshot;
@@ -28,7 +29,6 @@ public final class VenueAutomation {
         this.notebook = notebook;
         this.id = id;
         revision = VenueDesk.revision(notebook, id, edition);
-        planner = VenueDesk.planner(home, profile);
         store = new VenueStore(profile, id, revision);
         snapshot = store.read();
         try {
@@ -36,6 +36,8 @@ public final class VenueAutomation {
         } catch (IllegalArgumentException invalid) {
             throw new IOException("请先在选刊表中核对本版记录。");
         }
+        rules = VenueDesk.Rules.read(home, profile);
+        planner = VenueDesk.planner(rules.pinned(), profile);
         local = planner.compare(new Request(id, revision, List.of(), ACTUAL, budget()));
     }
 
@@ -133,15 +135,23 @@ public final class VenueAutomation {
     }
 
     private Plan compare(String survey) throws IOException {
+        VenueForm form;
         try {
-            var form = VenueForm.parseForSave(survey, id, revision);
+            form = VenueForm.parseForSave(survey, id, revision);
             if (form.release() || !form.request().actualAssistance().containsAll(ACTUAL)
                     || !local.playerChoice().equals(Optional.ofNullable(form.choice()))) {
                 throw new IOException("选刊表中的首投指令或 AI 辅助记录需要核对。");
             }
-            return new Plan(form.request(), planner.compare(form.request()), survey);
         } catch (IllegalArgumentException invalid) {
             throw new IOException("请逐刊核对指定路线、分区、费用、估计、日期与各条政策来源。");
+        }
+        // A failed comparison can become a research gap. Do not include private rule filenames.
+        try {
+            var decision = planner.compare(form.request());
+            rules.requireSelection();
+            return new Plan(form.request(), decision, survey);
+        } catch (IOException unavailable) {
+            throw new IOException("无法核对本轮选刊规范或名额，请检查所选规范、摘录授权和投稿记录。");
         }
     }
 
@@ -167,7 +177,7 @@ public final class VenueAutomation {
         if (!id.equals(proposal.request().paperId()) || !revision.equals(proposal.request().revision()))
             throw new IOException("首投计划与本篇稿件或版本不符，请重新核对。");
         proposal.selected();
-        if (!proposal.decision().rulesDigest().equals(rulesDigest)
+        if (!local.rulesDigest().equals(rulesDigest) || !proposal.decision().rulesDigest().equals(rulesDigest)
                 || !proposal.decision().playerChoice().equals(local.playerChoice())) {
             throw new IOException("选刊规范或人工首投指令已更新，请重新核对。");
         }
@@ -180,7 +190,10 @@ public final class VenueAutomation {
         requireCurrentRevision();
         // Another window may have reserved a newer edition while we waited for the writer lock.
         // Its form has an independent token, but the slot is shared across editions.
-        return store.save(snapshot.token(), preserved, this::requireCurrentRevision, () -> {
+        return store.save(snapshot.token(), preserved, () -> {
+            requireCurrentRevision();
+            rules.recheck();
+        }, () -> {
             var decision = planner.select(proposal.request());
             var read = compare(proposal.survey());
             var verified = store.read();

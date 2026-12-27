@@ -1,12 +1,14 @@
 package com.xenoamess.cyan_potion.laevateinn.venues;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
@@ -57,6 +59,64 @@ class VenueAutomationBindingTest {
         assertEquals(old.generation(), desk(id, 1).generation());
         assertEquals(reservation.plan().checkedSlot(), desk(id, 2).registered().orElseThrow());
         assertEquals(reservation.generation(), desk(id, 2).generation());
+    }
+
+    @Test void switchingLibrariesInvalidatesBothAnOpenEditorAndALateReservation(@TempDir Path library)
+            throws IOException {
+        var book = notebook();
+        book.store().create("p", "Synthetic");
+        book.store().saveDraft("p", "A sample lemma", null);
+        var initial = desk("p", 1);
+        var first = survey(initial, "First Journal");
+        String bundled = first.decision().rulesDigest();
+        var slot = initial.reserve(first, bundled, true).plan().checkedSlot();
+        var pending = desk("p", 1);
+        var late = survey(pending, "Late Journal");
+        String editor = VenueDesk.template(book, "p", 1, HOME, profile);
+
+        Files.writeString(library.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"2":["MEMORY.md"]}}
+                """);
+        Files.writeString(library.resolve("MEMORY.md"), """
+                Unapproved note. 项目内同刊在投与已明确的投稿计划合计最多9篇，优先空刊。
+                项目内同刊在投与已明确的投稿计划合计最多1篇，优先空刊。
+                """);
+        var selection = new RuleSelection(HOME, profile);
+        selection.choosePrivate(library);
+        assertThrows(IOException.class, () -> desk("p", 1));
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        assertThrows(IOException.class, () -> pending.reserve(late, bundled, true));
+        assertTrue(VenueDesk.save(book, "p", 1, HOME, profile, editor).startsWith("未保存"));
+
+        var reopened = desk("p", 1);
+        assertEquals(pending.generation(), reopened.generation());
+        assertEquals(slot, reopened.registered().orElseThrow());
+        var current = reopened.deskPlan();
+        assertEquals(1, current.decision().projectLimit());
+        assertThrows(IOException.class, current::checkedSlot);
+        assertTrue(VenueDesk.report(book, "p", 1, HOME, profile).contains("第 2 步规范已变化"));
+        String fresh = VenueDesk.template(book, "p", 1, HOME, profile);
+        assertNotEquals(editor, fresh);
+        assertEquals(editor.split("\n", 2)[1], fresh.split("\n", 2)[1]);
+        selection.revoke("MEMORY.md");
+        var gap = assertThrows(IOException.class, () -> survey(reopened, "Late Journal"));
+        assertFalse(gap.getMessage().contains("MEMORY.md"));
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        assertThrows(IOException.class, () -> reopened.reserve(current, current.decision().rulesDigest(), true));
+        assertTrue(VenueDesk.save(book, "p", 1, HOME, profile, fresh).startsWith("未保存"));
+        String reviewed = VenueDesk.template(book, "p", 1, HOME, profile);
+        assertTrue(VenueDesk.save(book, "p", 1, HOME, profile, reviewed).startsWith("已保存"));
+        var confirmed = desk("p", 1).deskPlan().checkedSlot();
+        assertTrue(confirmed.evidence().startsWith(current.decision().rulesDigest() + "#"));
+
+        selection.revoke("MEMORY.md");
+        assertThrows(IOException.class, () -> VenueDesk.report(book, "p", 1, HOME, profile));
+        String readOnly = VenueDesk.template(book, "p", 1, HOME, profile);
+        assertTrue(readOnly.contains("仅供查阅") && readOnly.contains("First Journal"));
+        assertFalse(readOnly.contains("Unapproved note"));
+        selection.useBundled();
+        assertEquals(confirmed, desk("p", 1).registered().orElseThrow());
+        assertTrue(VenueDesk.save(book, "p", 1, HOME, profile, readOnly).startsWith("未保存"));
     }
 
     @Test void reusingAnEarlierSurveyInTheNewDeskDoesNotWriteItsFormOrOccupyASlot() throws IOException {

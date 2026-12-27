@@ -53,12 +53,42 @@ public final class VenueDesk {
         return title + status + VenueReport.render(form.request(), decision);
     }
 
-    /** Supply a local editor with the full evidence and an optimistic concurrency token. */
+    // Reapproving identical excerpts restores their digest but does not revive an open editor or request.
+    record Rules(RuleLoader pinned, String selection, String digest) {
+        static Rules read(Path home, Path profile) throws IOException {
+            var loader = RuleLoader.selected(home, profile);
+            String selection = loader.selectionRevision();
+            String digest = loader.snapshot(2, RuleLoader.Role.COORDINATOR).digest();
+            var rules = new Rules(loader.requiringDigest(digest), selection, digest);
+            rules.requireSelection();
+            return rules;
+        }
+
+        String binding(String token) {
+            return "绑定=" + VenueDesk.digest(token + "\0" + selection + "\0" + digest);
+        }
+
+        void requireSelection() throws IOException {
+            if (!selection.equals(pinned.selectionRevision()))
+                throw new IOException("选刊规范或摘录授权已变动，请重新打开核对。");
+        }
+
+        void recheck() throws IOException {
+            pinned.snapshot(2, RuleLoader.Role.COORDINATOR);
+            requireSelection();
+        }
+    }
+
+    /** Bind the editor to both the stored form and the selected step-two rules. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         var snapshot = new VenueStore(profile, paperId, revision(notebook, paperId, edition)).read();
-        return "绑定=" + snapshot.token() + "\n"
-                + (snapshot.form().isBlank() ? VenueForm.template() : snapshot.form());
+        String body = snapshot.form().isBlank() ? VenueForm.template() : snapshot.form();
+        try {
+            return Rules.read(gameHome, profile).binding(snapshot.token()) + "\n" + body;
+        } catch (IOException unavailable) {
+            return "# 所选第 2 步规范暂时无法核对，仅供查阅。请核对规范及摘录授权后重新打开。\n" + body;
+        }
     }
 
     /** Validate and retain the manual policy record. Only this call may update the local plan. */
@@ -71,8 +101,10 @@ public final class VenueDesk {
             return "未保存。请保留选刊表首行绑定。";
         String revision = revision(notebook, paperId, edition);
         var store = new VenueStore(profile, paperId, revision);
-        String token = parts[0].substring("绑定=".length());
-        if (!store.read().token().equals(token)) return "未保存。稿件或选刊表已变动，请重新打开。";
+        String token = store.read().token();
+        var rules = Rules.read(gameHome, profile);
+        if (!parts[0].equals(rules.binding(token)))
+            return "未保存。稿件、选刊表或第 2 步规范已变动，请重新打开核对。";
         if (edition != notebook.store().open(paperId).versions().size()) return "未保存。请从最新稿打开选刊表。";
         VenueForm input;
         try {
@@ -80,13 +112,13 @@ public final class VenueDesk {
         } catch (IllegalArgumentException invalid) {
             return "未保存。" + invalid.getMessage() + "。";
         }
-        var planner = planner(gameHome, profile);
+        var planner = planner(rules.pinned(), profile);
         var before = planner.compare(input.request());
         if (input.release() && (before.registered().isEmpty()
                 || !before.registered().get().revision().matches("v[1-9][0-9]*-[0-9a-f]{64}")
                 || before.registered().get().submitted()))
             return "未保存。本篇没有可释放的选刊计划。已登记投稿请在投稿记录中处理。";
-        return store.save(token, parts[1], () -> {
+        return store.save(token, parts[1], rules::recheck, () -> {
             try {
                 if (edition != notebook.store().open(paperId).versions().size())
                     return "已保存历史版选刊表。稿件已更新，未更改计划。";
@@ -105,15 +137,21 @@ public final class VenueDesk {
     }
 
     static JournalPlanner planner(Path gameHome, Path profile) throws IOException {
-        return new JournalPlanner(profile, new RuleLoader(gameHome.resolve("math_research_public")),
-                Clock.systemDefaultZone());
+        return planner(RuleLoader.selected(gameHome, profile), profile);
+    }
+
+    static JournalPlanner planner(RuleLoader rules, Path profile) throws IOException {
+        return new JournalPlanner(profile, rules, Clock.systemDefaultZone());
     }
 
     static String revision(Notebook notebook, String id, int edition) throws IOException {
-        String source = notebook.store().readVersion(id, edition);
+        return "v" + edition + "-" + digest(notebook.store().readVersion(id, edition));
+    }
+
+    private static String digest(String source) {
         try {
             var hash = MessageDigest.getInstance("SHA-256").digest(source.getBytes(UTF_8));
-            return "v" + edition + "-" + HexFormat.of().formatHex(hash);
+            return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException impossible) {
             throw new AssertionError(impossible);
         }
