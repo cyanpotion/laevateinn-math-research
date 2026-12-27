@@ -78,7 +78,7 @@ public final class SubmissionLedger {
                     && !journalDoi.startsWith("10.5281/zenodo."));
         }
 
-        // Keep older records containing resolver links readable so players can correct them.
+        // Keep older sandbox DOIs and resolver links readable so players can correct them.
         boolean conflictingReference() {
             if (preprintDoi(journalDoi)) return true;
             if (articlePage.isEmpty()) return false;
@@ -93,7 +93,8 @@ public final class SubmissionLedger {
         }
 
         private static boolean preprintDoi(String doi) {
-            return doi.startsWith("10.5281/zenodo.") || doi.startsWith("10.48550/arxiv.");
+            return doi.startsWith("10.5281/zenodo.") || doi.startsWith("10.5072/zenodo.")
+                    || doi.startsWith("10.48550/arxiv.");
         }
     }
 

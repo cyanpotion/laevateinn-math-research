@@ -73,7 +73,8 @@ final class SubmissionFile {
                 int index = 0;
                 while (index < logs.size() && !logs.get(index).registration().id().equals(id)) index++;
                 if (index == logs.size()) {
-                    require(opening != null);
+                    // Legacy placeholders can still be read and closed, but cannot reserve new slots.
+                    require(opening != null && !SubmissionLedger.journalKey(opening.journal()).isEmpty());
                     logs.add(new Log(opening, List.of(change)));
                 } else {
                     Log old = logs.get(index);
@@ -82,12 +83,11 @@ final class SubmissionFile {
                         return previous.timelines().get(index);
                     }
                     if (old.changes().contains(change)) return previous.timelines().get(index);
-                    var article = change.event().article();
-                    require(article == null || !article.conflictingReference());
                     var changes = new ArrayList<>(old.changes());
                     changes.add(change);
                     logs.set(index, new Log(old.registration(), changes));
                 }
+                validateNewChange(change);
                 var archive = new Archive(1, logs);
                 Snapshot updated = validate(archive);
                 // Old conflicts can be repaired one at a time. Edits must never create a new one.
@@ -96,6 +96,27 @@ final class SubmissionFile {
                 return updated.timelines().get(index);
             }
         }
+    }
+
+    // Check only new entries so old ones remain available for correction.
+    private static void validateNewChange(Change change) {
+        if (change.corrects() != null) requireVisible(change.reason());
+        var evidence = change.event().evidence();
+        if (evidence != null) requireVisible(evidence.reference());
+        var article = change.event().article();
+        if (article == null) return;
+        require(!article.conflictingReference());
+        var rank = article.ranking();
+        if (rank != null) {
+            requireVisible(rank.system());
+            requireVisible(rank.subject());
+            requireVisible(rank.source().reference());
+        }
+    }
+
+    private static void requireVisible(String text) {
+        require(text.codePoints().anyMatch(cp -> !Character.isWhitespace(cp)
+                && !Character.isSpaceChar(cp) && Character.getType(cp) != Character.FORMAT));
     }
 
     private void checkFolder() throws IOException {

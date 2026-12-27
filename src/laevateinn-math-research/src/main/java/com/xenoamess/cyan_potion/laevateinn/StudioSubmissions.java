@@ -89,8 +89,13 @@ final class StudioSubmissions {
         // The archive keeps the original event numbers for corrections, including future entries.
         for (int attempt = history.size(); attempt > 0; attempt--) {
             var t = history.get(attempt - 1);
-            out.append("\n第 ").append(attempt).append(" 次  ·  ").append(t.registration().journal())
-                    .append("  ·  ").append(label(t.status())).append("  ·  已修回 ").append(t.resubmissions()).append(" 次\n");
+            out.append("\n第 ").append(attempt).append(" 次  ·  ").append(t.registration().journal()).append("  ·  ");
+            if (attempt > attempts.size()) {
+                out.append("暂未生效\n");
+            } else {
+                var current = attempts.get(attempt - 1).current();
+                out.append(label(current.status())).append("  ·  已修回 ").append(current.resubmissions()).append(" 次\n");
+            }
             int index = 0;
             for (var event : t.events()) {
                 out.append(attempt).append('.').append(++index).append("  ").append(label(event.type()))
@@ -145,12 +150,24 @@ final class StudioSubmissions {
     }
 
     static String template(Path profile, String paperId) throws IOException {
+        return template(profile, paperId, Clock.systemUTC());
+    }
+
+    static String template(Path profile, String paperId, Clock clock) throws IOException {
         var history = history(new SubmissionLedger(profile), paperId);
         var latest = history.isEmpty() ? null : history.getLast();
         var current = latest == null || switch (latest.status()) {
             case REJECTED, WITHDRAWN, CANCELLED -> true;
             default -> false;
         } ? null : latest.registration();
+        String hint = current == null ? "请先登记计划或投稿。" : "最近登记为" + label(latest.status()) + "。";
+        var attempts = SubmissionLedger.asOf(history, clock.instant());
+        if (!attempts.isEmpty() && !attempts.getLast().deferred().isEmpty()) {
+            var active = attempts.getLast().current();
+            hint = "第 " + attempts.size() + " 次投稿当前为" + label(active.status()) + "。自事件 "
+                    + attempts.size() + "." + (active.events().size() + 1)
+                    + " 起暂未生效。追加记录会排在全部事件之后，请核对时间和更正序号。";
+        }
         return """
                 # 只登记一项本机事实，不向期刊发送。%s
                 # 事件可填  计划、取消计划、投稿、编辑审核、外审、期刊回复、小修、大修、延期、修回、申请撤回、撤回未获准、确认撤回、拒稿、录用、发表
@@ -180,7 +197,7 @@ final class StudioSubmissions {
                 原因=
                 # 保留下方绑定行
                 绑定=%s
-                """.formatted(current == null ? "请先登记计划或投稿。" : "最近登记为" + label(latest.status()) + "。",
+                """.formatted(hint,
                 current == null ? "" : current.journal(), current == null ? "Article" : current.articleType(),
                 binding(profile, paperId, history));
     }
