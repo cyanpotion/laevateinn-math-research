@@ -4,6 +4,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 final class StudioChatMath {
     private static final String SUPER = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", SUB = "₀₁₂₃₄₅₆₇₈₉₊₋";
     private static final String BLACKBOARD = "ℂℍℕℙℚℝℤ";
+    private static final String SIGNS = "+-−±∓";
 
     private StudioChatMath() { }
 
@@ -68,7 +69,7 @@ final class StudioChatMath {
             } else if (letter(c) || c >= 'Α' && c <= 'ω' && Character.isLetter(c)
                     || "∞∅ϵϕϑ".indexOf(c) >= 0 || BLACKBOARD.indexOf(c) >= 0) {
                 value = true;
-            } else if ("+-±∓".indexOf(c) >= 0) {
+            } else if (SIGNS.indexOf(c) >= 0) {
                 if (sign) return null;
                 value = false;
             } else if (value && "=<>*/,:×÷⋅≠≈≡≤≥∈∉∪∩⊂⊃⊆⊇→↔⇒⇔↦∧∨".indexOf(c) >= 0) {
@@ -76,7 +77,7 @@ final class StudioChatMath {
             } else {
                 return null;
             }
-            sign = "+-±∓".indexOf(c) >= 0;
+            sign = SIGNS.indexOf(c) >= 0;
             out.append(c);
         }
         return value && closes.isEmpty() ? out.toString() : null;
@@ -94,7 +95,7 @@ final class StudioChatMath {
             return i + 1;
         }
         i++;
-        if (i < source.length() && "+-".indexOf(source.charAt(i)) >= 0) {
+        if (i < source.length() && "+-−".indexOf(source.charAt(i)) >= 0) {
             out.append(alphabet.charAt(source.charAt(i++) == '+' ? 10 : 11));
         }
         int first = i;

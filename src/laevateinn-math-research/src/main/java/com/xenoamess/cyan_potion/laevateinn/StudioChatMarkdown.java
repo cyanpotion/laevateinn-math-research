@@ -68,7 +68,8 @@ final class StudioChatMarkdown {
                 continue;
             }
             var open = FENCE.matcher(line);
-            if (open.find()) {
+            // Backticks in the rest of the line rule out a backtick fence (e.g. ```x```).
+            if (open.find() && (line.charAt(0) == '~' || line.indexOf('`', open.end()) < 0)) {
                 fence = open.group();
                 if (!rows.isEmpty()) height += Math.max(7, gap);
                 gap = 0;
@@ -81,7 +82,8 @@ final class StudioChatMarkdown {
                 while (lines.hasNext()) {
                     String part = lines.next().replace("\t", "    ");
                     block.add(part);
-                    if (part.strip().endsWith(end)) break;
+                    String trimmed = part.stripTrailing();
+                    if (trimmed.endsWith(end) && !escaped(trimmed, trimmed.length() - end.length())) break;
                 }
                 if (!rows.isEmpty()) height += gap;
                 gap = 0;
@@ -219,11 +221,25 @@ final class StudioChatMarkdown {
         return display.codePoints().allMatch(cp -> BODY.canDisplay(cp) || FALLBACK_BOLD.canDisplay(cp)) ? display : null;
     }
 
+    private static boolean escaped(String line, int index) {
+        int before = index;
+        while (before > 0 && line.charAt(before - 1) == '\\') before--;
+        return (index - before) % 2 != 0;
+    }
+
     private static int closing(String line, int start, String delimiter) {
         for (int i = line.indexOf(delimiter, start); i >= 0; i = line.indexOf(delimiter, i + 1)) {
-            int before = i;
-            while (before > start && line.charAt(before - 1) == '\\') before--;
-            if ((i - before) % 2 == 0) return i;
+            if (!escaped(line, i)) return i;
+        }
+        return -1;
+    }
+
+    // Inline code closes on a whole run of the same length, even when it contains longer runs.
+    private static int closingCode(String line, int start, int length) {
+        for (int i = line.indexOf('`', start); i >= 0; i = line.indexOf('`', i)) {
+            int first = i++;
+            while (i < line.length() && line.charAt(i) == '`') i++;
+            if (i - first == length) return first;
         }
         return -1;
     }
@@ -240,8 +256,8 @@ final class StudioChatMarkdown {
             if (ch == '`') {
                 int start = i;
                 while (i < line.length() && line.charAt(i) == '`') i++;
-                String marker = line.substring(start, i);
-                int end = line.indexOf(marker, i);
+                int length = i - start;
+                int end = closingCode(line, i, length);
                 int stop = end < 0 ? line.length() : end;
                 if (i < stop) {
                     int offset = out.length();
@@ -250,7 +266,13 @@ final class StudioChatMarkdown {
                     spans.add(new Span(offset, out.length(), true));
                     from = out.length();
                 }
-                i = end < 0 ? stop : stop + marker.length();
+                i = end < 0 ? stop : stop + length;
+                continue;
+            }
+            // A pair is literal. Only an unpaired backslash can open math or escape a marker.
+            if (line.startsWith("\\\\", i)) {
+                out.append("\\\\");
+                i += 2;
                 continue;
             }
             if (ch == '$' || line.startsWith("\\(", i) || line.startsWith("\\[", i)) {
@@ -259,7 +281,7 @@ final class StudioChatMarkdown {
                 int start = i + close.length();
                 int end = closing(line, start, close);
                 int stop = end < 0 ? line.length() : end + close.length();
-                boolean joined = ch == '$' && (i > 0 && line.charAt(i - 1) == '$'
+                boolean joined = ch == '$' && (i > 0 && line.charAt(i - 1) == '$' && !escaped(line, i - 1)
                         || stop < line.length() && line.charAt(stop) == '$');
                 // A currency range like "$20 to $30" is not an equation.
                 boolean price = close.equals("$") && stop < line.length() && Character.isDigit(line.charAt(stop));
