@@ -1,0 +1,273 @@
+package com.xenoamess.cyan_potion.laevateinn.autopilot;
+
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk;
+import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
+import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/** Offline integration. The channel supplies synthetic answers, never a score report or a receipt. */
+@Timeout(240)
+final class AuditJourneyTest {
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String TITLE = "Small finite trees";
+    private static final String QUOTE = "Every tree is connected";
+    private static final String FIRST = QUOTE + " by definition [1].";
+    private static final String SECOND = "A singleton tree has no edges.";
+    private static final String ORIGIN = "https://example.invalid/trees";
+    private static final String BODY = "# Introduction\n" + FIRST + "\n\n# Boundary case\n" + SECOND
+            + "\nIt has no pair of distinct vertices.\n\n# References\n[1] A. Example. Trees. 2025. " + ORIGIN;
+    private static final String INITIAL = "初核独有的检索笔记";
+    private static final String BLIND = "盲核独有的检索笔记";
+    @TempDir Path home;
+    private Notebook book;
+    private Path profile;
+    private String id;
+
+    private void rules() throws IOException {
+        Path from = Path.of("math_research_public");
+        Path to = home.resolve("math_research_public");
+        var loader = new RuleLoader(from);
+        var files = new HashSet<String>();
+        for (int step : List.of(5, 6, 7)) {
+            files.addAll(loader.snapshot(step, RuleLoader.Role.COORDINATOR).paths());
+            if (step != 7) files.addAll(loader.snapshot(step, RuleLoader.Role.INDEPENDENT).paths());
+        }
+        for (String path : files) {
+            Files.createDirectories(to.resolve(path).getParent());
+            Files.copy(from.resolve(path), to.resolve(path));
+        }
+    }
+
+    private ResearchRun prepare() throws Exception {
+        rules();
+        profile = home.resolve("profile");
+        book = new Notebook(home, profile);
+        id = book.start(book.topics().add(TITLE, "What happens on one vertex?").id(), "").id();
+        book.saveArticle(id, 0, TITLE, BODY);
+        assertTrue(book.articleBuildVerified(id, 1));
+        String revision = Stage.revisionOf(book, id);
+        ResearchRun run = ResearchRun.start(id, 4);
+        while (run.status() == Status.READY) {
+            var pending = run.dispatch(revision, "no-proof-environment");
+            run = pending.finish(pending.pending().id(), StepReport.unverified(revision, "未做形式化验证。"));
+        }
+        assertEquals(Status.LIMIT, run.status());
+        run = run.skip();
+        book.saveRun(id, run);
+        assertEquals(Set.of(4), run.skipped());
+
+        var pdf = Files.write(home.resolve("local-source.pdf"), PaperPdf.draft("Trees", QUOTE));
+        var form = SourceDesk.template(book, id, 1, home, profile)
+                .replace("\n编号=\n", "\n编号=S1\n").replace("\n题名=\n", "\n题名=Trees\n")
+                .replace("\n版本=\n", "\n版本=2025\n").replace("\n来源=\n", "\n来源=" + ORIGIN + "\n")
+                .replace("\n用途=\n", "\n用途=Definition\n").replace("\n页码=\n", "\n页码=1\n")
+                .replace("\nPDF=\n", "\nPDF=" + pdf + "\n");
+        assertTrue(SourceDesk.save(book, id, 1, home, profile, form).contains("已登记"));
+        assertTrue(SourceDesk.matchQuote(book, id, 1, profile, ORIGIN, QUOTE).isPresent());
+        return run;
+    }
+
+    private ObjectNode review(String excerpt) throws IOException {
+        var review = JSON.createObjectNode().put("basis", "R1").put("excerpt", excerpt)
+                .put("review", "核对树的连通性定义和单顶点情形，未进行本机形式化。")
+                .put("noAdvice", true).put("exhausted", true);
+        review.putArray("issues");
+        var scores = review.putObject("scores");
+        for (String line : ReviewDesk.template(book, id, 1, home, profile).lines().toList()) {
+            if (line.startsWith("基础·") || line.startsWith("已验证贡献·")) {
+                scores.putObject(line.substring(0, line.length() - 1)).put("score", 4.5)
+                        .put("at", "首段及边界情形").put("reason", "已对读连通性定义及单顶点论证")
+                        .put("gap", "无").put("confidence", "高");
+            }
+        }
+        assertFalse(scores.isEmpty());
+        return review;
+    }
+
+    private static ObjectNode respond(String excerpt) {
+        var response = JSON.createObjectNode().put("clear", true).put("excerpt", excerpt)
+                .put("impact", "复核了定义及单顶点情形，结论范围一致").putNull("replacement");
+        response.putArray("resolutions");
+        return response;
+    }
+
+    private static ObjectNode audit(String note) {
+        var data = JSON.createObjectNode().put("mode", "audit");
+        var rows = data.putArray("rows");
+        var reference = rows.addObject().put("id", "R1").put("origin", ORIGIN).put("corrections", ORIGIN + "/history")
+                .put("locator", "Definition, p. 1").put("quote", QUOTE).putObject("checks");
+        for (var metric : List.of("AUTHENTICITY", "METADATA", "CORRECTIONS", "CORRESPONDENCE")) {
+            reference.putObject(metric).put("result", "PASS").put("basis", note + "，按样例的版本记录核对。");
+        }
+        var cite = rows.addObject().put("id", "C1").put("ref", "R1").put("claim", QUOTE)
+                .put("locator", "Definition, p. 1").put("quote", QUOTE).put("use", "MATHEMATICAL").putObject("checks");
+        for (var metric : List.of("CORRESPONDENCE", "ORIGINAL_TEXT", "MATHEMATICS")) {
+            cite.putObject(metric).put("result", "PASS").put("basis", "树的定义包含连通性，有限情形满足条件。");
+        }
+        var faults = data.putObject("faults");
+        for (String key : List.of("UNDISCLOSED_SECONDARY", "FABRICATION_OR_ATTRIBUTION", "SUBSTANTIVE_ERROR")) {
+            faults.putArray(key);
+        }
+        data.putArray("pending");
+        return data;
+    }
+
+    private static ObjectNode compare() {
+        var data = JSON.createObjectNode().put("mode", "compare");
+        data.putArray("compared").add("R1").add("C1");
+        data.putArray("rulings");
+        data.putArray("rechecks");
+        data.putArray("pending");
+        return data;
+    }
+
+    private static ObjectNode lesson(String input) {
+        var binding = Pattern.compile("经验绑定码 ([a-f0-9-]{36})").matcher(input);
+        assertTrue(binding.find());
+        return JSON.createObjectNode().put("binding", binding.group(1)).put("anchor", SECOND)
+                .put("judgment", "起初以为所有树都含至少一条边。")
+                .put("discovery", "单顶点树没有边，必须区分顶点数量。")
+                .put("scope", "适用于允许单顶点的有限树。").put("nextCheck", "先核对单顶点的边界情形。");
+    }
+
+    private final class Script implements ResearchPilot.Channel {
+        final List<String> calls = new ArrayList<>();
+        final Set<UUID> ids = new HashSet<>();
+        boolean closed;
+
+        @Override public boolean valid() { return !closed; }
+        @Override public void close() { closed = true; }
+
+        @Override public String send(UUID request, Message message, boolean search, boolean independent) throws IOException {
+            var run = book.run(id).orElseThrow();
+            assertEquals(Status.PENDING, run.status());
+            assertEquals(run.step() == 6, search);
+            assertTrue(ids.add(request));
+            String role = run.step() + "." + run.pending().number() + (independent ? ".independent" : ".main");
+            calls.add(role);
+            String material = message.input();
+            assertFalse(material.contains(home.toString()));
+            assertFalse(material.contains("local-source.pdf"));
+            if (independent) assertTrue(material.contains(SECOND));
+            String summary = "本轮审稿已完成。";
+            ObjectNode data;
+            switch (role) {
+                case "5.1.independent", "5.2.independent" -> {
+                    assertTrue(message.instructions().contains("跳过本机形式化"));
+                    data = review(run.used() == 0 ? FIRST : SECOND);
+                }
+                case "5.1.main", "5.2.main" -> {
+                    assertTrue(material.contains("核对树的连通性定义"));
+                    data = respond(run.used() == 0 ? SECOND : FIRST);
+                }
+                case "6.1.main" -> {
+                    assertFalse(material.contains(BLIND));
+                    data = audit(INITIAL);
+                    summary = "本轮初核已完成。";
+                }
+                case "6.2.independent" -> {
+                    assertFalse(material.contains(INITIAL));
+                    assertFalse(message.instructions().contains(INITIAL));
+                    data = audit(BLIND);
+                    summary = "本轮独立全量盲核已完成。";
+                }
+                case "6.2.main" -> {
+                    assertTrue(material.contains(INITIAL) && material.contains(BLIND));
+                    data = compare();
+                    summary = "已完成逐项对照和引用复核。";
+                }
+                case "7.1.main" -> {
+                    assertTrue(material.contains("已跳过的步骤 [4]"));
+                    data = lesson(material);
+                    summary = "本轮经验整理已完成。";
+                }
+                default -> throw new AssertionError(role + "  " + run.gaps());
+            }
+            var response = JSON.createObjectNode().put("status", "COMPLETE").put("summary", summary).put("quote", "已完成");
+            response.putArray("gaps");
+            response.set("data", data);
+            return response.toString();
+        }
+    }
+
+    @Test void realStagesFromTwoIndependentReviewsToReopenedShelfAfterExplicitProofSkip() throws Exception {
+        assumeTrue(TexCompiler.available(), "Integration requires a local TeX engine");
+        var ready = prepare();
+        var script = new Script();
+        var stages = Map.<Integer, Stage>of(5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
+        String revision = Stage.revisionOf(book, id);
+        Path head = book.store().open(id).directory().resolve(".git/refs/heads/master");
+        String before = Files.readString(head);
+        ResearchRun finished;
+        try (var pilot = new ResearchPilot(book, home, profile, 1, stages, ignored -> {})) {
+            finished = pilot.start(ready, 70, revision, script).toCompletableFuture().get(210, TimeUnit.SECONDS);
+            assertFalse(pilot.active(id));
+        }
+        assertTrue(script.closed);
+        assertEquals(Status.SHELVED, finished.status(), script.calls + "  " + finished.gaps());
+        assertEquals(List.of("5.1.independent", "5.1.main", "5.2.independent", "5.2.main",
+                "6.1.main", "6.2.independent", "6.2.main", "7.1.main"), script.calls);
+
+        var reopened = new Notebook(home, profile);
+        var saved = reopened.run(id).orElseThrow();
+        assertEquals(finished, saved);
+        assertNotEquals(before, Files.readString(head));
+        assertTrue(ReviewStage.current(new Stage.Context(reopened, home, profile, saved, 1, 70, revision)));
+        assertEquals(Notebook.Kind.COMPLETED, reopened.kind(id));
+        assertEquals(Set.of(4), saved.skipped());
+        assertEquals(List.of(id), reopened.store().readShelf(10).stream().map(row -> row.id()).toList());
+        assertEquals(BODY, reopened.draft(id, 1).orElseThrow().body());
+        assertEquals(revision, Stage.revisionOf(reopened, id));
+        var decisions = saved.history().stream().filter(e -> e.step() > 4 && e.report() != null).toList();
+        assertEquals(List.of(Action.RETRY, Action.PASS, Action.RETRY, Action.PASS, Action.PASS),
+                decisions.stream().map(ResearchRun.Event::action).toList());
+        assertEquals(List.of(5, 5, 6, 6, 7), decisions.stream().map(ResearchRun.Event::step).toList());
+        for (var event : decisions) {
+            assertEquals(revision, event.report().revision());
+            var checks = event.report().receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet());
+            assertFalse(checks.contains(Check.LOCAL_PROOFS));
+            if (event.action() == Action.PASS) {
+                assertEquals(StepReport.required(event.step()), checks);
+                assertTrue(event.gaps().isEmpty());
+            }
+        }
+        var initial = decisions.get(2).report().receipts();
+        assertTrue(initial.stream().anyMatch(r -> r.check() == Check.INITIAL));
+        assertTrue(initial.stream().noneMatch(r -> r.check() == Check.BLIND));
+        ReferenceStage.verifyPublication(reopened, id, decisions.get(3));
+        var archived = new LessonBook(home).inspect(reopened.store(), id, 1);
+        assertTrue(archived.indexed() && archived.checklistReady());
+        assertEquals(1, archived.lessons().size());
+        assertTrue(archived.lessons().getFirst().discovery().contains("单顶点树没有边"));
+    }
+}
