@@ -300,7 +300,9 @@ public final class ResearchPilot implements AutoCloseable {
         var origin = notebook.origin(id).orElseThrow(() -> new IOException("缺少本篇题卡。"));
         var draft = notebook.draft(id);
         if (draft.isEmpty() && context.edition() > 0) throw new IOException("无法核对现稿。");
-        String frozen = draft.map(d -> d.title() + "\n" + d.body()).orElse("");
+        String frozen = context.run().step() == 4 && draft.isPresent()
+                ? numberedProofManuscript(draft.get())
+                : draft.map(d -> d.title() + "\n" + d.body()).orElse("");
         String notes = "当前稿件版本号 " + context.edition() + "\n" + stage.context(context);
         if (context.run().step() != 5 && context.run().step() != 6) {
             notes += "\n当前可编辑稿件\n" + frozen;
@@ -309,6 +311,16 @@ public final class ResearchPilot implements AutoCloseable {
         String goal = stages.getOrDefault(1, stage).question(context, origin.question());
         return new ResearchInstructions.Paper(id, grant.revision, origin.title(), goal,
                 notes, frozen, grant.target);
+    }
+
+    static String numberedProofManuscript(Notebook.Draft draft) throws IOException {
+        // Check the original before adding prefixes. Some privacy checks are anchored to line starts.
+        OutboundMaterial.check(draft.title() + "\n" + draft.body(), false);
+        var text = new StringBuilder(draft.title());
+        var lines = draft.body().lines().iterator();
+        int number = 0;
+        while (lines.hasNext()) text.append("\nL").append(++number).append('\t').append(lines.next());
+        return text.toString();
     }
 
     private void update(Stage.Context context, String activity) {

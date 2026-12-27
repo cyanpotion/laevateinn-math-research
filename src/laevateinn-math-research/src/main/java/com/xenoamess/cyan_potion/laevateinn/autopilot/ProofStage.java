@@ -59,8 +59,10 @@ public final class ProofStage implements Stage {
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
-        if (c.edition() < 1 || review(c).isEmpty()) return format(independent);
-        return """
+        String positions = "当前可编辑稿件首行是题名。正文每行以 L 和行号及制表符开头，空行也计数。"
+                + "行号字段只取整数，statement 仅摘录该行原文，不复制行号和制表符。\n";
+        if (c.edition() < 1 || review(c).isEmpty()) return positions + format(independent);
+        return positions + """
                 data 仅含 claims 数组。清点正文、附录、补编中的全部数学结论，含未编号结果、反例与构造。
                 每项只填 line（正文从 1 起的行号）、statement（该行原样摘录的英文结论，单行）、
                 target（拟用的 Lean 声明名，未知填空字符串）。保留假设、量词和边界。存在漏项或不确定性请在 gaps 说明。
