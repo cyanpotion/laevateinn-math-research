@@ -51,5 +51,5 @@ if [[ ! -s $manifest || ! -f $main_class ]]; then
     echo '启动文件不完整。请去掉 --skip-build 重新运行。' >&2
     exit 1
 fi
-exec java "-Djava.io.tmpdir=$TMPDIR" -cp "$module/target/classes:$(<"$manifest")" \
+exec java -Djava.net.useSystemProxies=true "-Djava.io.tmpdir=$TMPDIR" -cp "$module/target/classes:$(<"$manifest")" \
     com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays --home "$home_dir" "${profile[@]}"

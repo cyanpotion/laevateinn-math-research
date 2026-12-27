@@ -67,7 +67,7 @@ $java = Get-RuntimeJavaCommand
 if (-not (Get-Command -Name $java -CommandType Application -ErrorAction SilentlyContinue)) {
     throw '找不到 Java。请把 Temurin 25 安装到仓库的 .jdk/temurin-25，或将 JAVA_HOME 指向有效的 JDK 目录。'
 }
-$javaArgs = @()
+$javaArgs = @('-Djava.net.useSystemProxies=true')
 $paths = $ExecutionContext.SessionState.Path
 if ($HomeDir) { $HomeDir = $paths.GetUnresolvedProviderPathFromPSPath($HomeDir) }
 if ($ProfileDir) { $ProfileDir = $paths.GetUnresolvedProviderPathFromPSPath($ProfileDir) }

@@ -301,7 +301,7 @@ def build(stage, args):
         (stage / launcher).chmod(0o755)
     classpath = (";" if windows else ":").join([game, *dependencies_cp])
     (stage / "app/classpath.args").write_text(
-        f"--enable-native-access=ALL-UNNAMED\n-cp\n{classpath}\n{MAIN}\n", encoding="ascii", newline="\n")
+        f"--enable-native-access=ALL-UNNAMED\n-Djava.net.useSystemProxies=true\n-cp\n{classpath}\n{MAIN}\n", encoding="ascii", newline="\n")
     readme = codex.checked_path(HERE / "README-runtime.txt", directory=False).read_text("utf-8").format(
         launcher=launcher if windows else "bash Laevateinn.sh", version=version, platform=args.platform,
         java=java_version, codex=codex.VERSION if args.codex_archive else "未随包提供")
