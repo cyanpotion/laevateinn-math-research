@@ -50,9 +50,12 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
 
     private static String source(Context c, String origin, JsonNode item, String id) throws IOException {
         String quote = field(item, "quote");
+        int requested = ReferenceStageSources.physicalPage(item.path("locator").textValue());
         try {
-            var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(), origin, quote);
+            var page = SourceDesk.matchQuote(c.notebook(), c.id(), c.edition(), c.profile(), origin, quote, requested);
             if (page.isPresent()) return page.orElseThrow();
+        } catch (SourceDesk.UnregisteredPage outside) {
+            throw new ReferenceStageSources.OutsideRegistration(id, requested);
         } catch (java.io.InterruptedIOException cancelled) {
             throw cancelled;
         } catch (IOException | SecurityException unreadable) {

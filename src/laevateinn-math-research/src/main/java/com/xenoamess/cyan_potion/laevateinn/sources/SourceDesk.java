@@ -144,7 +144,7 @@ public final class SourceDesk {
     public static Availability probe(Notebook notebook, String paperId, int edition, Path profile, String origin)
             throws IOException {
         try {
-            return lookup(notebook, paperId, edition, profile, origin, null).availability();
+            return lookup(notebook, paperId, edition, profile, origin, null, 0).availability();
         } catch (InterruptedIOException cancelled) {
             throw cancelled;
         } catch (AccessDeniedException | SecurityException denied) {
@@ -171,8 +171,26 @@ public final class SourceDesk {
      */
     public static Optional<String> matchQuote(Notebook notebook, String paperId, int edition, Path profile,
                                               String origin, String shortQuote) throws IOException {
+        return matchQuote(notebook, paperId, edition, profile, origin, shortQuote, 0);
+    }
+
+    /** A real physical page in the verified file lies outside the union of authorized page ranges. */
+    public static final class UnregisteredPage extends IOException {
+        private static final long serialVersionUID = 1L;
+        private UnregisteredPage() { super("指定的 PDF 页未登记。"); }
+    }
+
+    /**
+     * As above, but constrain the unique match to an explicitly stated one-based physical PDF
+     * page. A zero means no such claim. The supplied number never extends the registered ranges.
+     *
+     * @throws UnregisteredPage if the verified PDF contains that page but the registration does not
+     * @throws IOException if the manuscript or registry cannot be verified or the search is cancelled
+     */
+    public static Optional<String> matchQuote(Notebook notebook, String paperId, int edition, Path profile,
+                                              String origin, String shortQuote, int physicalPage) throws IOException {
         checkCancelled();
-        if (shortQuote == null || shortQuote.length() > 400
+        if (physicalPage < 0 || shortQuote == null || shortQuote.length() > 400
                 || shortQuote.codePointCount(0, shortQuote.length()) > 200 || edition < 1) return Optional.empty();
         String quote = SourcePages.normalize(shortQuote);
         int length = quote.codePointCount(0, quote.length());
@@ -181,11 +199,11 @@ public final class SourceDesk {
                     || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE)) {
             return Optional.empty();
         }
-        return lookup(notebook, paperId, edition, profile, origin, quote).locator();
+        return lookup(notebook, paperId, edition, profile, origin, quote, physicalPage).locator();
     }
 
     private static Lookup lookup(Notebook notebook, String paperId, int edition, Path profile, String origin,
-                                 String quote) throws IOException {
+                                 String quote, int physicalPage) throws IOException {
         checkCancelled();
         String key = originKey(origin);
         if (key == null || profile == null) return new Lookup(Availability.UNAUTHORIZED);
@@ -230,7 +248,12 @@ public final class SourceDesk {
         }
         checkCancelled();
         if (!search.searchable()) return new Lookup(Availability.NO_TEXT);
-        if (search.matchedPage() <= 0) return new Lookup(Availability.READY);
+        if (physicalPage > 0 && physicalPage <= selected.count && !pages.get(physicalPage)) {
+            throw new UnregisteredPage();
+        }
+        if (search.matchedPage() <= 0 || physicalPage > 0 && physicalPage != search.matchedPage()) {
+            return new Lookup(Availability.READY);
+        }
         return new Lookup(Availability.READY, Optional.of("sha256:" + selected.sha256 + "#page=" + search.matchedPage()));
     }
 

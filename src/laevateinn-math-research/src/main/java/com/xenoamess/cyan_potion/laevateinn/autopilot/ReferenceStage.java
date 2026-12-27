@@ -32,7 +32,9 @@ public final class ReferenceStage implements Stage {
             登记的来源 PDF 仅在本机核对，不随请求发送。请依法查阅同版公开原文及上下文，不能以检索摘要替代。
             短引须能在登记范围内定位到唯一一页。遇到“缺原文”请核对版本、页码和逐字短引，不得编造。
             data.mode="audit"，rows 数组每行含 id、quote（对应来源 PDF 一页内的 10 至 200 字符连续短引）、
-            locator（页码、章节及版本）、checks（键为适用的指标名，值为 {"result":"PASS|FAIL|PENDING","basis":"逐项依据"}）。
+            locator（原文位置）、checks（键为适用的指标名，值为 {"result":"PASS|FAIL|PENDING","basis":"逐项依据"}）。
+            确认所引原件的 PDF 实际页序时，locator 单独写作 PDF p.2（从 1 起），章节和版本写在依据中。
+            若只知道印刷页码或章节，按实际所见记录，不得将其当作 PDF 页序。
             # References 下每行 [1] 作者、题名、年、末尾 HTTPS 来源，依次为 R1、R2。R 行另含 origin 原样来源链接、
             corrections 实查勘误渠道 HTTPS 地址。指标 AUTHENTICITY、METADATA、CORRESPONDENCE、CORRECTIONS，
             书目有 DOI 时另加 DOI。依据写清查阅版本与日期、核实范围，勘误渠道与影响，缺原文不得报通过。
@@ -172,10 +174,10 @@ public final class ReferenceStage implements Stage {
                 return seal(c, coordinator, previous.issues(), packet, index);
             }
             return compare(c, coordinator, independent, previous, packet, index);
-        } catch (ReferenceStageInventory.Missing | UnavailableBuild failure) {
+        } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration failure) {
             // Let the coordinator repair the manuscript first. A failed audit can also reflect a
             // missing local prerequisite, even when the model omitted the corresponding row.
-            var blocked = index == null ? List.<String>of() : ReferenceStageSources.gaps(c, index);
+            var blocked = index == null ? List.<String>of() : ReferenceStageSources.gaps(c, index, failure);
             var gaps = blocked.isEmpty() ? List.of(failure.getMessage()) : blocked;
             packet.put("gap", gaps.getFirst());
             if (!blocked.isEmpty()) blocked.forEach(packet.putArray("sourceGaps")::add);
