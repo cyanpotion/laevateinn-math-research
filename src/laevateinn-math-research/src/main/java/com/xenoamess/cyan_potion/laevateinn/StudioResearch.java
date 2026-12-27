@@ -18,6 +18,14 @@ final class StudioResearch {
         paint(c, s, hasRun && s.automating(), hasRun ? s.automationLine() : "");
     }
 
+    static boolean canStart(ResearchSession s, boolean automating) {
+        if (automating || !s.progress.isEmpty() || s.paper == null || s.kind != Notebook.Kind.NOTES
+                || s.run == null || !s.run.id().equals(s.paper.id()) || s.run.step() < 1
+                || s.run.status() != ResearchRun.Status.READY) return false;
+        var editions = s.paper.versions();
+        return s.edition == editions.size() && (editions.isEmpty() || editions.getLast().number() == s.edition);
+    }
+
     static void paint(StudioCanvas c, ResearchSession s, boolean automating, String automationLine) {
         c.title("研究记录", 78, 159, 36, INK);
         if (s.paper == null) {
@@ -43,7 +51,7 @@ final class StudioResearch {
         boolean current = editable && s.run.id().equals(s.paper.id()) && s.run.step() > 0;
         boolean ready = current && s.run.status() == ResearchRun.Status.READY;
         boolean idle = current && !automating && s.progress.isEmpty();
-        boolean canStart = ready && idle;
+        boolean canStart = canStart(s, automating);
         boolean reconcile = idle && StudioReview.awaitingReceipt(s.run);
         String progress = current && (automating || reconcile) ? automationLine : "";
         if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {

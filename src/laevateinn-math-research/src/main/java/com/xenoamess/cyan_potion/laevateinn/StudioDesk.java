@@ -71,7 +71,7 @@ final class StudioDesk {
         }
         c.text("第 " + run.step() + " 步   " + STEPS[run.step()] + "   ·   " + label(status), 764, 501, 21, INK);
         c.text("第 " + run.group() + " 组     " + run.used() + " / " + run.limit()
-                + " 次请求      本地指令 " + run.instructions().size() + " 条", 764, 537, 17, MUTED);
+                + " 轮      本地指令 " + run.instructions().size() + " 条", 764, 537, 17, MUTED);
         if (!editable) {
             if (latest && status == ResearchRun.Status.SHELVED) {
                 c.lines(StudioResearch.guidance(run, false, false), 764, 595, 594, 19, 2, INK);
@@ -103,6 +103,13 @@ final class StudioDesk {
         if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
             c.button("discuss", "问博士", 1240, 578, 118, 52, false, true);
             c.button("codex", "Codex 讨论", 1179, 643, 179, 45, false, true);
+            if (StudioResearch.canStart(s, false)) {
+                c.button("auto_start", "自动研究", 764, 643, 170, 45, true, true);
+                c.button("target_rate", "优化目标", 945, 643, 151, 45, false, true);
+                c.text(s.formalArticle ? "自动研究需授权。正式稿改动会重新编译。Codex 讨论只读。"
+                        : "自动研究需授权。快速笔记只作预览。Codex 讨论只读。", 764, 720, 17, MUTED);
+                return;
+            }
         } else if (s.progress.isEmpty()) {
             switch (status) {
                 case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 1236, 578, 122, 52, true, true);

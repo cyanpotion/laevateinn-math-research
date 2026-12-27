@@ -255,6 +255,28 @@ final class StudioAutoStartTest {
         assertEquals("xhigh", room.advisor.effort());
     }
 
+    @Test void deskOffersTheSameConsentAndGoalWithoutDispatchingOnOpen() throws Exception {
+        press("desk");
+        assertThrows(IllegalArgumentException.class, () -> press("auto_start"));
+        assertThrows(IllegalArgumentException.class, () -> press("target_rate"));
+        assertEquals("70%", preview("target_rate").text());
+        preview("target_rate").accept().accept("65%");
+        var consent = preview("auto_start");
+        assertTrue(consent.text().contains("目标 65%"));
+        assertTrue(calls.isEmpty());
+        press("research_record");
+        consent.confirm();
+        assertTrue(calls.isEmpty());
+        assertEquals(consent.text(), preview("auto_start").text());
+        press("desk");
+        start();
+        assertFalse(shown("target_rate"));
+        assertTrue(shown("note"));
+        assertEquals(Status.BLOCKED, settle(Status.BLOCKED).status());
+        assertFalse(shown("auto_start"));
+        assertTrue(shown("manual_review"));
+    }
+
     @Test void approvedRoundDisplaysProgressThenStopsOnThePersistedBlocker() throws Exception {
         start();
         var result = settle(Status.BLOCKED);

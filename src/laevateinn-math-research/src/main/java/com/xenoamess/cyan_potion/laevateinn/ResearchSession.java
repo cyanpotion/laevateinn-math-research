@@ -1391,8 +1391,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void authorizeResearch() throws IOException {
-        if (screen != Screen.RESEARCH || automating() || kind != Notebook.Kind.NOTES
-                || edition != paper.versions().size() || run.status() != ResearchRun.Status.READY) {
+        if ((screen != Screen.RESEARCH && screen != Screen.DESK) || !StudioResearch.canStart(this, automating())) {
             throw new IllegalStateException();
         }
         var source = notebook;

@@ -311,7 +311,7 @@ async function exercise(client, state, tag) {
   expect({ versions: 2, edition: 1 });
   await click('newer', { edition: 2, page: 1, pages });
   await capture('04-draft');
-  await rejectDesktopActions('codex', 'discuss', 'edit', 'compile_article', 'folder');
+  await rejectDesktopActions('codex', 'discuss', 'edit', 'compile_article', 'folder', 'auto_start', 'target_rate');
   await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await capture('04b-tools');
   await rejectDesktopActions('tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
