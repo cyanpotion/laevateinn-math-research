@@ -71,6 +71,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             music.scene(screen == Screen.PROLOGUE ? "question" : "study", options.volume());
             if (!audible) music.tower(false, false);
         }
+        if (music.story(screen == Screen.STORY ? story.music() : null)) revision++;
         if (bells.crossing(now, audible)) {
             Thread.startVirtualThread(() -> {
                 if (!StudioBells.claim(profile, now.toLocalDate())) return;

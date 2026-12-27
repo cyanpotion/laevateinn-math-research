@@ -72,6 +72,71 @@ final class StudioMusicTest {
         sink.awaitClose();
     }
 
+    @Test void centenaryFadesAtTheFinalDialogueAndOneFullThemeResumesTheSameStudyTrack() throws Exception {
+        var sink = new Probe();
+        try (var music = sink.player()) {
+            music.scene("study", 50);
+            assertEquals(2000, sink.blocks(8));
+            var centenary = StudioMusic.StoryCue.theme();
+            assertFalse(music.story(centenary));
+            assertEquals(15_000, sink.blocks(14));
+
+            music.story(StudioMusic.STORY_QUIET);
+            sink.finishFade();
+            assertTrue(centenary.finished());
+            assertEquals(ROOT + "theme.wav", sink.closedTracks.poll());
+            assertEquals(1, sink.streams.get());
+            music.scene("off", 0);
+            music.story(StudioMusic.STORY_QUIET);
+            music.scene("study", 40);
+            music.story(StudioMusic.STORY_QUIET);
+
+            var ending = StudioMusic.StoryCue.theme();
+            assertFalse(music.story(ending));
+            assertEquals(12_000, sink.blocks(6));
+            for (int i = 0; i < 100; i++) {
+                music.scene("study", 40);
+                assertFalse(music.story(ending));
+            }
+            assertEquals(0, sink.blocks(34));
+            assertEquals(1600, sink.blocks(8));
+            assertTrue(music.story(ending));
+            assertTrue(ending.finished());
+            assertFalse(music.story(ending));
+            assertEquals(List.of(ROOT + "study.wav", ROOT + "theme.wav", ROOT + "theme.wav"), sink.opened);
+        }
+        sink.awaitClose();
+    }
+
+    @Test void mutedAndSkippedStoryCuesStayConsumedUntilAnExplicitReplay() throws Exception {
+        var sink = new Probe();
+        try (var music = sink.player()) {
+            var muted = StudioMusic.StoryCue.theme();
+            assertTrue(music.story(muted));
+            music.scene("study", 50);
+            assertFalse(music.story(muted));
+            assertEquals(2000, sink.blocks(8));
+            var first = StudioMusic.StoryCue.theme();
+            music.story(first);
+            assertEquals(15_000, sink.blocks(14));
+            music.story(null);
+            assertTrue(first.finished());
+            assertEquals(2000, sink.blocks(14));
+
+            var replay = StudioMusic.StoryCue.theme();
+            music.story(replay);
+            assertEquals(15_000, sink.blocks(14));
+            music.scene("off", 0);
+            assertTrue(music.story(replay));
+            sink.finishFade();
+            music.scene("study", 50);
+            assertFalse(music.story(replay));
+            assertEquals(2000, sink.blocks(8));
+            assertEquals(List.of(ROOT + "study.wav", ROOT + "theme.wav", ROOT + "theme.wav"), sink.opened);
+        }
+        sink.awaitClose();
+    }
+
     @Test void goldCanReplaceDrawAndReturnToTheLatestSceneWithoutMixingBothVoices() throws Exception {
         var sink = new Probe();
         try (var music = sink.player()) {
@@ -313,6 +378,13 @@ final class StudioMusicTest {
 
         void awaitClose() throws InterruptedException {
             assertEquals(Boolean.TRUE, closures.poll(3, TimeUnit.SECONDS));
+        }
+
+        void finishFade() throws InterruptedException {
+            permits.release(14);
+            awaitClose();
+            permits.drainPermits();
+            packets.clear();
         }
     }
 }

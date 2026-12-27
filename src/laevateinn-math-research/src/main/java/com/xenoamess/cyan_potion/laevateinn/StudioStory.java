@@ -27,6 +27,7 @@ final class StudioStory {
     private final StoryJournal journal;
     private boolean birthdayAvailable;
     private View view = View.INDEX;
+    private StudioMusic.StoryCue theme;
     private int pair;
     private boolean replace;
     private String error = "";
@@ -47,9 +48,16 @@ final class StudioStory {
             // A failed read closes the scene. Rejected arguments leave it open.
             if (journal.scene() == null) {
                 view = View.INDEX;
+                theme = null;
                 error = "";
             }
         }
+    }
+
+    StudioMusic.StoryCue music() {
+        // Turning straight from the centenary to the ending cuts the first theme to its opening.
+        if (view == View.PAGE && "ending".equals(journal.scene().id())) return StudioMusic.STORY_QUIET;
+        return theme;
     }
 
     Map<String, Object> state() {
@@ -77,6 +85,10 @@ final class StudioStory {
 
     void press(String id) throws IOException {
         error = "";
+        if ("story_music_skip".equals(id) && theme != null && !theme.finished()) {
+            theme = null;
+            return;
+        }
         try {
             switch (view) {
                 case INDEX -> select(id);
@@ -97,6 +109,7 @@ final class StudioStory {
                 }
                 case END -> {
                     if (!"story_menu".equals(id)) throw new IllegalStateException();
+                    theme = null;
                     view = View.INDEX;
                 }
             }
@@ -116,6 +129,7 @@ final class StudioStory {
         } else if (id.startsWith("story_saved_")) {
             journal.beginMoment(StoryBook.moments().get(number(id)));
         } else throw new IllegalStateException();
+        theme = null;
         view = View.PAGE;
     }
 
@@ -135,9 +149,11 @@ final class StudioStory {
         } else if ("story_next".equals(id) || "story_skip".equals(id)) {
             boolean skip = id.equals("story_skip");
             if (journal.last() || skip) {
-                boolean end = journal.scene().id().equals("ending");
+                String chapter = journal.scene().id();
+                boolean end = chapter.equals("ending");
                 journal.finish(skip);
                 view = end ? View.END : View.INDEX;
+                if (!skip && (end || chapter.equals("bookmarks"))) theme = StudioMusic.StoryCue.theme();
             } else journal.next();
         } else if (showSlips() && "story_experiment".equals(id)) {
             replace = false;
@@ -174,6 +190,9 @@ final class StudioStory {
             case SLIPS -> slips(c);
             case QUESTION -> question(c);
             case END -> end(c, hasDesk);
+        }
+        if (theme != null && !theme.finished()) {
+            c.button("story_music_skip", "跳过音乐", 985, 168, 173, 48, false, false);
         }
         if (!error.isEmpty()) {
             g.setColor(INK);

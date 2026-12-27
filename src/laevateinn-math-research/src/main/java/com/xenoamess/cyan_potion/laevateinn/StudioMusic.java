@@ -19,6 +19,18 @@ final class StudioMusic implements AutoCloseable {
     private record Cue(String id) {}
     private record Request(String scene, int volume, Cue cue) {}
     private static final Request OFF = new Request("off", 0, null);
+
+    /** One reading owns one performance. The game thread retires its skip button. */
+    static final class StoryCue {
+        private final Cue cue;
+        private boolean finished;
+
+        private StoryCue(Cue cue) { this.cue = cue; }
+        static StoryCue theme() { return new StoryCue(new Cue("theme")); }
+        boolean finished() { return finished; }
+    }
+
+    static final StoryCue STORY_QUIET = new StoryCue(new Cue("quiet"));
     private static final int FRAME = 4; // signed, little-endian, 16-bit stereo
     private final Assets files;
     private final Device device;
@@ -26,6 +38,7 @@ final class StudioMusic implements AutoCloseable {
     private volatile Request requested = OFF;
     private volatile boolean closed;
     private boolean started;
+    private StoryCue story;
 
     StudioMusic() {
         this(StudioMusic.class::getResourceAsStream, AudioSystem::getSourceDataLine, 45_000);
@@ -60,6 +73,26 @@ final class StudioMusic implements AutoCloseable {
         if (closed || requested == OFF || !("theme".equals(id) || "draw".equals(id) || "gold".equals(id))) return;
         requested = new Request(requested.scene, requested.volume, new Cue(id));
         notifyAll();
+    }
+
+    /** Called even while muted. A missed or completed performance never starts on a later frame. */
+    synchronized boolean story(StoryCue next) {
+        Cue cue = requested.cue;
+        if (story != next) {
+            if (story != null && cue == story.cue) cue = null;
+            if (story != null && story != STORY_QUIET) story.finished = true;
+            story = next;
+            if (next != null && !next.finished) cue = next.cue;
+        }
+        // Returning from the tray during the final dialogue should still hold the backing track.
+        if (next == STORY_QUIET && cue == null) cue = next.cue;
+        if (requested != OFF && cue != requested.cue) {
+            requested = new Request(requested.scene, requested.volume, cue);
+            notifyAll();
+        }
+        if (next == null || next == STORY_QUIET || next.finished || requested.cue == next.cue) return false;
+        next.finished = true;
+        return true;
     }
 
     /** A scene transition can silence the tower without cancelling an unrelated cue. */
@@ -125,7 +158,7 @@ final class StudioMusic implements AutoCloseable {
                 return;
             }
             if (event != null && event.cue != state.cue) event = discard(event);
-            if (state == OFF) {
+            if (state == OFF || state.cue == STORY_QUIET.cue) {
                 release(true);
                 idle(state, 0);
                 return;
