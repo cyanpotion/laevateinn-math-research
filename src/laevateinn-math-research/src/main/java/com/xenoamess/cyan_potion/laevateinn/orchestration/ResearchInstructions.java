@@ -164,10 +164,16 @@ public final class ResearchInstructions {
         if ((step == 5 || step == 6) && reviewer.isEmpty()) {
             instructions += "尚缺可供独立复核的冻结材料。保留待核状态，说明需补齐的材料。\n";
         }
-        String input = coordinatorInput(run, material, snapshot.digest());
+        var notes = currentTargetNotes(run);
+        String input = coordinatorInput(run, material, snapshot.digest(), notes);
         String mandate = instructions + "\n本轮规范原文\n" + snapshot.text();
         if (step == 1) mandate += OPENING_SCOPE;
         if (step == 2) mandate += JOURNAL_SCOPE;
+        if (step > 0 && !notes.text().isEmpty()) {
+            mandate += "\n「玩家补充指令原始步骤号」与「玩家补充指令」按顺序逐条对应。"
+                    + "跨步骤的长期要求在授权范围内仍有效。已完成的阶段性任务不重做，也不列为本步缺口。\n";
+            if (step == 3) mandate += "例如，若第 2 步已完成整表选刊，第 3 步优化时无需重新选刊，不要把这项任务列入 gaps。\n";
+        }
         return new Round(step, material.revision(), snapshot, digest(input), new Message(mandate, input), reviewer);
     }
 
@@ -324,10 +330,20 @@ public final class ResearchInstructions {
 
     /** The approval preview and coordinator share the instructions since the last change of research target. */
     public static List<String> currentTargetInstructions(ResearchRun run) {
-        return run.history().reversed().stream()
+        return currentTargetNotes(run).text();
+    }
+
+    private record Notes(List<String> text, List<Integer> steps) {
+        @Override public String toString() { return "Notes[count=" + text.size() + "]"; }
+    }
+
+    private static Notes currentTargetNotes(ResearchRun run) {
+        var events = run.history().reversed().stream()
                 .takeWhile(event -> event.action() != ResearchRun.Action.DERIVE)
                 .filter(event -> event.action() == ResearchRun.Action.INSTRUCT)
-                .map(event -> event.instruction().text()).toList().reversed();
+                .toList().reversed();
+        return new Notes(events.stream().map(event -> event.instruction().text()).toList(),
+                events.stream().map(ResearchRun.Event::step).toList());
     }
 
     /** The authorization preview and the coordinator must use exactly the same unverified opening summary. */
@@ -368,7 +384,8 @@ public final class ResearchInstructions {
         return Optional.empty();
     }
 
-    private static String coordinatorInput(ResearchRun run, Material material, String rulesDigest) throws IOException {
+    private static String coordinatorInput(ResearchRun run, Material material, String rulesDigest, Notes notes)
+            throws IOException {
         var data = new LinkedHashMap<String, Object>();
         OutboundMaterial.check(material.revision(), false);
         data.put("本轮获准版本", material.revision());
@@ -425,9 +442,9 @@ public final class ResearchInstructions {
         if (rejected != null) {
             data.put(lastResult == null ? "上轮判定" : "最近派发未受理", outcome(rejected, material.revision()));
         }
-        var instructions = currentTargetInstructions(run);
-        for (String instruction : instructions) OutboundMaterial.check(instruction, false);
-        data.put("玩家补充指令", instructions);
+        for (String instruction : notes.text()) OutboundMaterial.check(instruction, false);
+        data.put("玩家补充指令", notes.text());
+        data.put("玩家补充指令原始步骤号", notes.steps());
         data.put("人工跳过步骤与缺口", skipped);
         data.put("本步待处理项", OutboundMaterial.gaps(run.gaps()));
         return JSON.writeValueAsString(data);

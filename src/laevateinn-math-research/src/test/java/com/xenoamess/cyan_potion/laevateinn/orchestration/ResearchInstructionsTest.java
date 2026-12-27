@@ -48,6 +48,33 @@ class ResearchInstructionsTest {
     }
 
     @Test
+    void optimizationPreservesInstructionsInPreviewOrderAndIdentifiesWhereEachWasGiven() throws Exception {
+        String repeated = "请始终保留边界情形。";
+        String survey = "请通读整张期刊表后选刊。";
+        var opening = ResearchRun.start("p", 1).instruct("first", repeated);
+        var pending = verified(opening, false).dispatch("rev-1", "v").instruct("during", survey);
+        var retry = pending.finish(pending.pending().id(), StepReport.unverified("rev-1", "旧选刊答复"));
+        assertEquals(ResearchRun.Action.QUARANTINE, retry.history().getLast().action());
+        var optimizing = verified(retry.instruct("again", repeated), false).instruct("last", repeated);
+        assertEquals(3, optimizing.step());
+
+        var preview = ResearchInstructions.currentTargetInstructions(optimizing);
+        assertEquals(List.of(repeated, survey, repeated, repeated), preview);
+        var main = assembly.prepare(optimizing, PAPER).coordinator();
+        var json = new ObjectMapper();
+        var data = json.readTree(main.input());
+        assertEquals(json.valueToTree(preview), data.path("玩家补充指令"));
+        assertEquals(json.valueToTree(List.of(1, 2, 2, 3)), data.path("玩家补充指令原始步骤号"));
+        assertTrue(data.path("本步待处理项").isEmpty());
+        assertFalse(main.input().contains("旧选刊答复"));
+        assertFalse(main.instructions().contains(survey));
+        for (String part : List.of("按顺序逐条对应", "长期要求在授权范围内仍有效", "已完成的阶段性任务不重做",
+                "不列为本步缺口", "第 2 步已完成整表选刊", "第 3 步优化")) {
+            assertTrue(main.instructions().contains(part), part);
+        }
+    }
+
+    @Test
     void completedDrawRequiresPlayerSelectionAndOpeningCarriesIntoJournalAndOptimization() throws Exception {
         var batch = new Batch("batch", "draw-v1", 10, 0, "仅选题");
         var drawing = ResearchRun.start("batch", 0).instruct("1", "本批备注");
@@ -118,13 +145,35 @@ class ResearchInstructionsTest {
                 .contains("本轮选刊的分工"));
     }
 
+    private static ResearchRun collision(ResearchRun ready) {
+        var pending = ready.dispatch("rev-1", "older");
+        var overlap = new StepReport.Receipt(StepReport.Check.OVERLAP, "rev-1", "check", "paper §5");
+        return pending.finish(pending.pending().id(), new StepReport("rev-1", "前作已覆盖。",
+                StepReport.Meaning.COLLISION, "前作已覆盖。", List.of(), List.of(overlap)));
+    }
+
+    @Test
+    void onlyInstructionsAfterTheLastDerivationKeepTheirOriginalStepNumbers() throws Exception {
+        String repeated = "继续检查极端情形";
+        var first = collision(ResearchRun.start("p", 2).instruct("one", repeated)).derive();
+        var latest = collision(first.instruct("two", "上一目标的要求")).derive();
+        assertTrue(ResearchInstructions.currentTargetInstructions(latest).isEmpty());
+        var json = new ObjectMapper();
+        var empty = json.readTree(assembly.prepare(latest, PAPER).coordinator().input());
+        assertTrue(empty.path("玩家补充指令").isEmpty());
+        assertTrue(empty.path("玩家补充指令原始步骤号").isEmpty());
+        var next = verified(latest.instruct("three", repeated), true).instruct("four", "核查费用");
+        var preview = ResearchInstructions.currentTargetInstructions(next);
+        assertEquals(List.of(repeated, "核查费用"), preview);
+        var data = json.readTree(assembly.prepare(next, PAPER).coordinator().input());
+        assertEquals(json.valueToTree(preview), data.path("玩家补充指令"));
+        assertEquals(json.valueToTree(List.of(1, 2)), data.path("玩家补充指令原始步骤号"));
+    }
+
     @Test
     void collisionRequiresChoiceAndNeverRestartsTheCoveredProblem() throws Exception {
         var journal = early(ResearchRun.start("p", 1, 1).instruct("a", "只适用于旧题")).skip();
-        var pending = journal.dispatch("rev-1", "older");
-        var overlap = new StepReport.Receipt(StepReport.Check.OVERLAP, "rev-1", "check", "paper §5");
-        var collision = pending.finish(pending.pending().id(), new StepReport("rev-1", "前作已覆盖。",
-                StepReport.Meaning.COLLISION, "前作已覆盖。", List.of(), List.of(overlap)));
+        var collision = collision(journal);
         assertThrows(IllegalStateException.class, () -> assembly.prepare(collision, PAPER));
         assertThrows(IllegalStateException.class, () -> assembly.prepare(collision.abandon(), PAPER));
         var derive = collision.derive().instruct("b", "新目标加边界条件");
@@ -250,7 +299,7 @@ class ResearchInstructionsTest {
 
     @Test
     void auditContinuationRetainsOriginalLoopButSeparatesBlindInputAndRespectsLastSlot() throws Exception {
-        var reviewed = early(early(ResearchRun.start("p", 5, 2))).skip();
+        var reviewed = early(early(ResearchRun.start("p", 5, 2).instruct("prior", "持续核对附录"))).skip();
         var next = early(reviewed).instruct("message", "只给协调者的插话");
         var round = assembly.prepare(next, PAPER);
         var main = round.coordinator();
@@ -263,12 +312,14 @@ class ResearchInstructionsTest {
         var data = new ObjectMapper().readTree(main.input());
         assertTrue(data.path("人工跳过步骤与缺口").has("5"));
         assertTrue(data.path("本步待处理项").toString().contains("独立只读全量盲核表"));
-        assertEquals("只给协调者的插话", data.path("玩家补充指令").get(0).textValue());
+        assertEquals("只给协调者的插话", data.path("玩家补充指令").get(1).textValue());
+        assertEquals(List.of(5, 6), data.path("玩家补充指令原始步骤号").valueStream().map(JsonNode::intValue).toList());
 
         var blind = round.independent().orElseThrow();
         assertEquals(PAPER.frozen(), blind.input());
         assertTrue(blind.instructions().contains("## 仅核验"));
         for (String forbidden : List.of("自动修订并复核至通过", PAPER.title(), PAPER.context(), "只给协调者的插话",
+                "持续核对附录", "玩家补充指令原始步骤号",
                 "独立只读全量盲核表", "人工跳过步骤与缺口", "剩余 0 次")) {
             assertFalse(blind.instructions().contains(forbidden));
         }
@@ -424,6 +475,9 @@ class ResearchInstructionsTest {
             assertFalse(problem.getMessage().contains(privateText));
         }
         assertThrows(IOException.class, () -> assembly.prepare(ready.instruct("a", "令牌=sample"), PAPER));
+        var carried = verified(ResearchRun.start("p", 2).instruct("b", "person@example.test"), false);
+        var blocked = assertThrows(IOException.class, () -> assembly.prepare(carried, PAPER));
+        assertFalse(blocked.getMessage().contains("person@example.test"));
         var clean = new Paper("p", "r", "题名", "问题", "https://example.org/paper", "@article{ref, author={Smith}}");
         assertEquals(clean.frozen(), assembly.prepare(ready, clean).independent().orElseThrow().input());
     }
