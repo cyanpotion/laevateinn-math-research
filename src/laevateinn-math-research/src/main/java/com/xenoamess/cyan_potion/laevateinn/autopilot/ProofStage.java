@@ -14,10 +14,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.*;
 
@@ -26,6 +28,8 @@ public final class ProofStage implements Stage {
     private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final String RULES_CHANGED = "第 4 步规范已变更，请重新冻结并核对。";
     private static final int MAX = 8 * 1024 * 1024;
+    private static final Pattern INVALID_FIELD = Pattern.compile("[｜\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
+    private static final Pattern CANDIDATE_NUMBER = Pattern.compile("候选清单第 ([1-9][0-9]{0,3}) 项");
 
     @FunctionalInterface
     interface Verifier {
@@ -91,8 +95,9 @@ public final class ProofStage implements Stage {
         if (data == null || !data.isObject() || !data.path("claims").isArray()
                 || data.size() != 1 && (data.size() != 2 || !data.path("declarations").isArray()))
             return Evidence.missing(c, "请只提交清单和可选的声明草案，不接受模型提供的核验结果。");
-        var rows = candidates(c, data.get("claims"));
-        if (rows == null) return Evidence.missing(c, "候选结论与本版正文不符，请逐条核对原句、行号和声明名。");
+        var checked = checkCandidates(c, data.get("claims"));
+        if (checked.error() != null) return Evidence.missing(c, checked.error());
+        var rows = checked.rows();
         var approved = review(c);
         if (approved.isPresent()) {
             if (!rows.isEmpty()) {
@@ -151,37 +156,72 @@ public final class ProofStage implements Stage {
     }
 
     static List<ClaimDesk.Row> candidates(Context c, JsonNode items) throws IOException {
-        if (items.size() > 4096) return null;
-        if (items.isEmpty()) return List.of();
+        return checkCandidates(c, items).rows();
+    }
+
+    private record Candidates(List<ClaimDesk.Row> rows, String error) {}
+
+    private enum Problem {
+        LIMIT("超出 4096 项上限。"),
+        FIELDS("字段不符。只填 line、statement、target，可同时补充 premises 和 evidenceLine。"),
+        LINE("的正文行 line 须为从 1 起的整数，指向非空正文行。题名不计，空行计数。"),
+        STATEMENT("的原句 statement 须为非空单行文本，最多 4096 字，不含控制符或「｜」。"),
+        MISMATCH("的原句 statement 与指定正文行不符。请逐字摘录，保留空格和标点，不带行号。"),
+        TARGET("的目标 target 须为合法的 Lean 声明名，最多 240 字。"),
+        DUPLICATE("的目标 target 与前项重复。请逐项核对 Lean 声明名。"),
+        PREMISES("的前提 premises 须为单行文本，最多 1500 字，不含首尾空白、控制符或「｜」。无前提写「无」。"),
+        EVIDENCE("的证明行 evidenceLine 须为从 1 起的整数，指向证明或构造的非空起始行。");
+
+        private final String reason;
+        Problem(String reason) { this.reason = reason; }
+
+        Candidates reject(int index) {
+            return new Candidates(null, "候选清单第 " + index + " 项" + reason);
+        }
+    }
+
+    private static Candidates checkCandidates(Context c, JsonNode items) throws IOException {
+        if (items.isEmpty()) return new Candidates(List.of(), null);
         var draft = c.notebook().draft(c.id(), c.edition());
-        if (draft.isEmpty()) return null;
+        if (draft.isEmpty()) return new Candidates(null, "未找到本版可编辑正文，无法核对候选清单。");
         var lines = draft.get().body().lines().toList();
         var rows = new ArrayList<ClaimDesk.Row>();
+        var targets = new HashSet<String>();
         for (var item : items) {
-            if (!item.isObject() || item.size() != 3 && item.size() != 5 || !item.path("line").isInt()) return null;
+            int index = rows.size() + 1;
+            if (index > 4096) return Problem.LIMIT.reject(index);
+            if (!item.isObject() || !item.has("line") || !item.has("statement") || !item.has("target")
+                    || item.size() != 3 && (item.size() != 5 || !item.has("premises") || !item.has("evidenceLine")))
+                return Problem.FIELDS.reject(index);
             int n = item.get("line").intValue();
-            String statement = item.path("statement").textValue();
-            String target = item.path("target").textValue();
-            if (n < 1 || n > lines.size() || statement == null || statement.isBlank() || statement.length() > 4096
-                    || !lines.get(n - 1).contains(statement) || target == null || target.length() > 240
+            if (!item.get("line").isInt() || n < 1 || n > lines.size() || lines.get(n - 1).isBlank())
+                return Problem.LINE.reject(index);
+            String statement = item.get("statement").textValue();
+            if (statement == null || statement.isBlank() || statement.length() > 4096
+                    || INVALID_FIELD.matcher(statement).find()) return Problem.STATEMENT.reject(index);
+            if (!lines.get(n - 1).contains(statement)) return Problem.MISMATCH.reject(index);
+            String target = item.get("target").textValue();
+            if (target == null || target.length() > 240
                     || !target.isEmpty() && !target.matches("[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*"))
-                return null;
+                return Problem.TARGET.reject(index);
+            if (!target.isEmpty() && !targets.add(target)) return Problem.DUPLICATE.reject(index);
             String premises = "";
             String evidence = "";
             if (item.size() == 5) {
-                premises = item.path("premises").textValue();
-                int proof = item.path("evidenceLine").intValue();
+                premises = item.get("premises").textValue();
                 if (premises == null || premises.isBlank() || premises.length() > 1500
-                        || !item.path("evidenceLine").isInt() || proof < 1 || proof > lines.size()
-                        || lines.get(proof - 1).isBlank()) return null;
+                        || !premises.equals(premises.strip()) || INVALID_FIELD.matcher(premises).find())
+                    return Problem.PREMISES.reject(index);
+                int proof = item.get("evidenceLine").intValue();
+                if (!item.get("evidenceLine").isInt() || proof < 1 || proof > lines.size()
+                        || lines.get(proof - 1).isBlank()) return Problem.EVIDENCE.reject(index);
                 evidence = "正文第 " + proof + " 行";
             }
-            rows.add(new ClaimDesk.Row("V" + c.edition() + "C" + (rows.size() + 1), List.of(n), statement.strip(),
+            rows.add(new ClaimDesk.Row("V" + c.edition() + "C" + index, List.of(n), statement.strip(),
                     premises, evidence, target));
         }
-        return rows;
+        return new Candidates(rows, null);
     }
-
 
     /** Later authorized stages can request a fresh check without seeking a model decision. */
     public static Evidence recheck(Context c) throws IOException, InterruptedException {
@@ -261,6 +301,16 @@ public final class ProofStage implements Stage {
 
     /** Render only known local stage failures. Never copy process output into the player guidance. */
     public static String nativeFailureAdvice(String gap) {
+        if (gap == null) return "";
+        var candidate = CANDIDATE_NUMBER.matcher(gap);
+        if (candidate.lookingAt()) {
+            int index = Integer.parseInt(candidate.group(1));
+            String reason = gap.substring(candidate.end());
+            for (var issue : Problem.values()) {
+                if (issue.reason.equals(reason) && (issue == Problem.LIMIT ? index == 4097 : index <= 4096)) return gap;
+            }
+            return "";
+        }
         final String start = "本机 Lean 核验未完成（";
         final String end = "）。请核对工具链和本版证明。";
         String advice = switch (gap) {
@@ -275,7 +325,7 @@ public final class ProofStage implements Stage {
             case start + "replay" + end -> "内核重放未完成。请检查重放工具与编译器是否同版，再重新编译并重放解答。";
             case start + "compare" + end -> "题面与解答比对未完成。请核对两边的声明、前提和目标名，检查 Lake 是否支持比较。";
             case start + "cleanup" + end -> "临时文件清理未完成。请检查临时目录的权限以及文件是否被其他程序占用。";
-            case null, default -> "";
+            default -> "";
         };
         return advice.isEmpty() ? "" : "本机 Lean 核验未完成。先看「研究记录 → 形式化准备」。" + advice;
     }
