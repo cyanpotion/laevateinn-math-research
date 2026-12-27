@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch;
@@ -114,9 +115,10 @@ public final class TopicDraw {
         String rules() { return reserved.turns.getLast().rules; }
 
         void requireCurrent(Map<String, Checkpoint> draws) throws IOException {
-            if (Thread.currentThread().isInterrupted() || !authorized.getAsBoolean() || !reserved.equals(draws.get(key))) {
-                throw new IOException("选题已中断、授权或进度已变化。");
+            if (Thread.currentThread().isInterrupted() || !reserved.equals(draws.get(key))) {
+                throw new IOException("选题已中断或进度已变化。");
             }
+            if (!authorized.getAsBoolean()) throw new GrantChanged();
         }
 
         Checkpoint confirmed(String batchId) {
@@ -262,6 +264,26 @@ public final class TopicDraw {
         });
     }
 
+    // Never quote a search error, parser excerpt, local path or tool log in the player's status.
+    private enum Stage {
+        PREPARE, RESERVE, SEARCH, REVIEW;
+
+        String diagnostic(Exception failure) {
+            return switch (this) {
+                case PREPARE -> "审核工具或第 0 步规范不可用，已停止。本次未发起检索。请核对 Python 和规范后重新预览。";
+                case RESERVE -> "本机进度或规范核对失败，已停止。本次未发起检索。请重新预览。";
+                case SEARCH -> "检索连接失败或未收到完整回复。本轮未确认，已停止。请先核对请求是否送达。";
+                case REVIEW -> failure instanceof JsonProcessingException || failure instanceof IllegalArgumentException
+                        ? "选题返回格式未通过。本轮未确认，已停止。请核对检索日期和候选列表。"
+                        : "本机审核未完成。本轮未确认，已停止。请检查审核工具、规范和本机记录。";
+            };
+        }
+    }
+
+    private static final class GrantChanged extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
     private Result execute(Consumer<String> progress) {
         Batch summary = saved;
         Checkpoint current = initial;
@@ -269,25 +291,21 @@ public final class TopicDraw {
         Map<String, Card> approved = new HashMap<>();
         history.forEach(card -> approved.put(card.id(), card));
         int left = allowance;
-        try {
-            while (summary.deficit() > 0 && left > 0) {
+        while (summary.deficit() > 0 && left > 0) {
+            Stage stage = Stage.PREPARE;
+            try {
                 checkGrant();
                 progress.accept("已收录 " + summary.cards().size() + " / " + summary.target()
                         + " 张，检索缺额 " + summary.deficit() + " 张 · 本组第 "
                         + (current.turns.size() % current.limit + 1) + " / " + current.limit + " 次");
                 String input = current == initial ? preview : request(current, summary, left);
-                String digest;
-                try {
-                    requireSelection();
-                    digest = pool.prepareDraw();
-                    requireSelection();
-                    if (privateDigest != null && !privateDigest.equals(digest)) {
-                        throw new IOException("私人规范已变化，请重新预览。");
-                    }
-                } catch (IOException unavailable) {
-                    checkGrant();
-                    return result(summary, "已停止。本次未发起检索。" + unavailable.getMessage());
+                requireSelection();
+                String digest = pool.prepareDraw();
+                requireSelection();
+                if (privateDigest != null && !privateDigest.equals(digest)) {
+                    throw new IOException("私人规范已变化，请重新预览。");
                 }
+                stage = Stage.RESERVE;
                 var reservation = new Reservation(key, current.reserve(digest), approved,
                         summary.cards().stream().map(Card::id).collect(java.util.stream.Collectors.toUnmodifiableSet()),
                         authorized, shelf);
@@ -295,8 +313,10 @@ public final class TopicDraw {
                 pool.reserve(key, prior, reservation.reserved);
                 checkGrant();
                 requireSelection();
+                stage = Stage.SEARCH;
                 String reply = search.draw(input, reservation.rules());
                 checkGrant();
+                stage = Stage.REVIEW;
                 requireSelection();
                 var exclusions = new HashSet<>(titles);
                 for (Card card : summary.cards()) {
@@ -309,24 +329,26 @@ public final class TopicDraw {
                 current = reservation.confirmed(part.id());
                 prior = current;
                 left--;
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                return result(summary, "已取消。");
+            } catch (IOException | IllegalArgumentException failed) {
+                if (Thread.currentThread().isInterrupted()) return result(summary, "已取消。");
+                if (failed instanceof GrantChanged || !authorized.getAsBoolean()) {
+                    return result(summary, "账号或授权已变化，已停止。");
+                }
+                return result(summary, stage.diagnostic(failed));
             }
-            if (summary.deficit() == 0) return result(summary, "");
-            return result(summary, current.turns.size() % current.limit == 0
-                    ? "本组已达 " + current.limit + " 次，按原条件再抽可确认续组。"
-                    : "本次已达授权上限 " + allowance + " 次，本组还剩 " + current.remaining() + " 次，续抽须重新确认。");
-        } catch (InterruptedException stopped) {
-            Thread.currentThread().interrupt();
-            return result(summary, "已取消。");
-        } catch (IOException | IllegalArgumentException failed) {
-            if (Thread.currentThread().isInterrupted()) return result(summary, "已取消。");
-            return result(summary, !authorized.getAsBoolean() ? "账号或授权已变化，已停止。"
-                    : "本轮未确认，已停止。请核对网络、规范和审核记录后按原条件续抽。");
         }
+        if (summary.deficit() == 0) return result(summary, "");
+        return result(summary, current.turns.size() % current.limit == 0
+                ? "本组已达 " + current.limit + " 次，按原条件再抽可确认续组。"
+                : "本次已达授权上限 " + allowance + " 次，本组还剩 " + current.remaining() + " 次，续抽须重新确认。");
     }
 
     private void checkGrant() throws InterruptedException, IOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-        if (!authorized.getAsBoolean()) throw new IOException("账号授权已改变。");
+        if (!authorized.getAsBoolean()) throw new GrantChanged();
     }
 
     private static Result result(Batch batch, String status) {
