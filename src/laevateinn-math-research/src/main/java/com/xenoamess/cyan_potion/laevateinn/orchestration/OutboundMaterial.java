@@ -24,24 +24,39 @@ public final class OutboundMaterial {
                     + "[\\w.+-]@[\\w-]+\\.[\\w-]+|\\b(?:bearer\\s+|sk-[a-z\\d_-]{10,}|github_pat_|ghp_)|"
                     + "(?:access[_ -]?token|refresh[_ -]?token|api[_ -]?key|password|口令|令牌|密钥|密码)[\"']?\\s*[:=]|"
                     + "-----BEGIN [A-Z ]*PRIVATE KEY|AUTHOR_PROFILE\\.md|acknowledgments\\.tex");
-    private static final Pattern BYLINE = Pattern.compile(
+    private static final Pattern SIGNED = Pattern.compile(
             // Notebook and IdentityBook render anonymous manuscripts with an empty author field.
             "(?i)\\\\author\\b(?!\\s*\\{\\s*(?:anonymous\\s*)?})|"
-                    + "\\\\(?:authornote|authorrunning|thanks|address|curraddr|email|ead|affil|affiliation|institute|orcid|orcidlink)\\b|"
-                    // Preserve bibliographic author fields, but reject embedded document bylines.
-                    + "\\bpdfauthor\\s*=|/Author\\s*(?:\\(|<|\\[)|<dc:creator\\b|"
-                    + "(?m)^\\s*(?:姓名|署名|邮箱|通讯地址|通讯作者|orcid|affiliation)\\s*[:=]");
+                    + "\\\\(?:authornote|authorrunning)\\b|\\bpdfauthor\\s*=|/Author\\s*(?:\\(|<|\\[)|<dc:creator\\b");
+    private static final Pattern BLIND_METADATA = Pattern.compile(
+            "(?im)\\\\(?:thanks|address|curraddr|email|ead|affil|affiliation|institute|orcid|orcidlink)\\b|"
+                    + "^\\h*+(?:姓名|署名|邮箱|通讯地址|通讯作者|orcid|affiliation)\\h*+[:=]");
+    private static final String CREDIT_LABEL =
+            "(?i:(?:corresponding\\h++)?authors?|(?:(?:written|prepared)\\h++)?by|作者(?:姓名)?|通讯作者|署名)";
+    // Require a complete name-like line after "By". Mathematical prose often starts with that word.
+    private static final String NAME_PART = "(?!(?i:induction|theorem|lemma|inequality|formula|definition)\\b)"
+            + "(?:(?:\\p{Lu}\\.)++|\\p{Lu}[\\p{L}\\p{M}]*+(?:[-'’]\\p{Lu}[\\p{L}\\p{M}]*+)*+\\.?)";
+    private static final Pattern CREDIT = Pattern.compile(
+            // Leave BibTeX author = {...} and author = "..." untouched.
+            "(?m)^[\\h#>*_~-]*+(?!(?i:author)\\h*+=\\h*+[{\"])" + CREDIT_LABEL
+                    + "(?:[\\h*_]*+[:=](?![\\h*_]*+(?i:anonymous|匿名)[\\h*_]*+$)|"
+                    + "\\h++(?:\\p{IsHan}{2,8}|" + NAME_PART
+                    + "(?:[\\h,]++(?:(?:and|&|van|von|de)\\h++)?+" + NAME_PART + ")++)"
+                    + "[\\h*_]*+(?:\\([^\\r\\n]*\\))?\\h*+$)");
+    private static final Pattern SECTION = Pattern.compile(
+            "(?im)^\\h*+(?:[\\h#*]*+(references|bibliography|参考文献)[\\h:*]*+$|"
+                    + "#{1,6}\\h|\\\\section\\b|\\\\begin\\{document}|当前可编辑稿件)");
     private static final Pattern ITEM = Pattern.compile("[RC][0-9]{1,8}(?: 缺原文| 待核| 未通过)?");
     private static final Set<String> LABELS = labels();
 
     private OutboundMaterial() {}
 
     /**
-     * Reject common credentials, local file locations and contact details before sharing.
+     * Reject common credentials, local file locations, contact details and signed documents before sharing.
      * The caller remains responsible for access checks and confirming the exact text.
      *
      * @param value proposed material in plain text
-     * @param blind also reject likely bylines and author metadata
+     * @param blind also reject affiliation and contact metadata
      * @throws IOException if the material needs a local privacy review
      */
     public static void check(String value, boolean blind) throws IOException {
@@ -57,7 +72,21 @@ public final class OutboundMaterial {
     }
 
     private static boolean sensitive(String text, boolean blind) {
-        return PRIVATE.matcher(text).find() || blind && BYLINE.matcher(text).find();
+        if (PRIVATE.matcher(text).find() || SIGNED.matcher(text).find()
+                || blind && BLIND_METADATA.matcher(text).find()) return true;
+        // The frozen material contains the original title and body, without the TeX wrapper.
+        // Only plain bibliographic labels get the references exception, never document metadata.
+        var credit = CREDIT.matcher(text);
+        var section = SECTION.matcher(text);
+        boolean references = false;
+        int from = 0;
+        while (credit.find()) {
+            section.region(from, credit.start()).useAnchoringBounds(false);
+            while (section.find()) references = section.group(1) != null;
+            if (!references) return true;
+            from = credit.end();
+        }
+        return false;
     }
 
     // Free-form gaps can include a path, private correspondence or a transport error. Only
