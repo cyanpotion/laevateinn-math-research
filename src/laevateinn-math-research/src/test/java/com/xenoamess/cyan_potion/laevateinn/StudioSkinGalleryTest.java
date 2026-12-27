@@ -36,7 +36,7 @@ final class StudioSkinGalleryTest {
             assertEquals("CARD_SKINS", room.state().path("screen").textValue());
             assertTrue(room.state().path("shortcuts").isEmpty());
             var controls = room.state().path("controls");
-            assertEquals(18, controls.size());
+            assertEquals(19, controls.size());
             for (var control : controls) assertFalse(control.path("nativeOnly").asBoolean());
             for (var skin : StudioCardSkin.values()) {
                 var point = find(room, "skin_pick_" + skin.key());
@@ -45,7 +45,7 @@ final class StudioSkinGalleryTest {
                 assertEquals(skin.key(), room.state().path("skinPreview").textValue());
                 assertEquals("campus", room.state().path("cardSkin").textValue());
             }
-            for (var view : List.of("a", "b", "c", "d", "x", "back")) {
+            for (var view : List.of("a", "b", "c", "d", "f", "x", "back")) {
                 press(room, "skin_view_" + view);
                 assertEquals(view, room.state().path("skinView").textValue());
             }
@@ -56,6 +56,28 @@ final class StudioSkinGalleryTest {
             assertFalse(room.state().has("skinPreview"));
             assertTrue(room.cards.isEmpty() && room.papers.isEmpty());
             assertFalse(Files.exists(profile.resolve("studio/card-skin.txt")));
+        }
+    }
+
+    @Test void discardPreviewSharesTheKeyboardCycleAndKeepsTheSelectedSkin() throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("user"), false)) {
+            press(room, "pool");
+            press(room, "card_skins");
+            var point = find(room, "skin_view_f");
+            room.execute("ui_click", JSON.createObjectNode().put("x", point.path("x").asInt())
+                    .put("y", point.path("y").asInt()));
+            assertEquals("f", room.state().path("skinView").textValue());
+            press(room, "skin_pick_ink");
+            assertEquals("f", room.state().path("skinView").textValue());
+            for (var view : List.of("x", "back", "a", "b", "c", "d", "f")) {
+                key(room, view.equals("f") ? "SPACE" : "TAB");
+                assertEquals(view, room.state().path("skinView").textValue());
+                assertEquals("ink", room.state().path("skinPreview").textValue());
+            }
+            key(room, "ENTER");
+            assertEquals("ink", room.state().path("cardSkin").textValue());
+            assertTrue(room.notebook.topics().cards().isEmpty());
+            assertTrue(room.notebook.topics().batches().isEmpty());
         }
     }
 

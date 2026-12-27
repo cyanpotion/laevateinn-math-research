@@ -12,12 +12,13 @@ import java.util.List;
 /** Local preview. No inventory lookups, model dispatches or changes to the player's topic records. */
 final class StudioSkinGallery {
     private static final StudioCardSkin[] SKINS = StudioCardSkin.values();
-    private static final List<String> VIEWS = List.of("a", "b", "c", "d", "x", "back");
+    private static final List<String> VIEWS = List.of("a", "b", "c", "d", "f", "x", "back");
     private static final List<Card> EXAMPLES = List.of(
             sample("A", "集券的胜负次序", "能否指定任意胜负排序？", "概率论"),
             sample("B", "随机树的高度", "最长路径会如何增长？", "组合数学"),
             sample("C", "稀疏图的团覆盖", "最少需要多少个团？", "图论"),
             sample("D", "格点计数的余项", "误差能有多小？", "数论"),
+            sample("F", "偶环的顶点着色", "最少需要几种颜色？", "图论"),
             sample("X", "潮汐中的对称性", "有限观测能否还原周期？", "调和分析"));
     private static final Color GOLD = new Color(0xffdb96);
     private static final Color LINE = new Color(0x9a8254);

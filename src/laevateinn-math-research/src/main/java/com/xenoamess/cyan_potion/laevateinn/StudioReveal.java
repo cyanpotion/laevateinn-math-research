@@ -33,8 +33,8 @@ final class StudioReveal {
     private static final Color FOIL = new Color(0x74FFFFDB, true);
     private static final BasicStroke GOLD_LINE = line(2.6f), PLAIN_LINE = line(1.7f);
 
-    private final Batch batch;
-    private final String heading;
+    private final List<Card> dealt;
+    private final String heading, result;
     private final StudioCardSkin skin;
     private BufferedImage reverse;
     private final boolean reducedMotion;
@@ -62,19 +62,21 @@ final class StudioReveal {
     }
 
     StudioReveal(Batch batch, long startNanos, boolean reducedMotion, StudioCardSkin skin, boolean replay) {
-        this.batch = batch;
+        dealt = batch.faces();
         heading = replay ? "重播揭牌" : "选题揭晓";
+        result = "返回 " + batch.registered() + " 题 · 入池 " + batch.cards().size()
+                + " 张 · 废牌 F " + batch.discards().size() + " 张";
         this.skin = skin;
         this.reducedMotion = reducedMotion;
         start = startNanos;
-        groups = Math.ceilDiv(batch.cards().size(), 10);
+        groups = Math.ceilDiv(dealt.size(), 10);
         duration = groups == 0 ? 0 : OPENING + GROUP * groups + FADE;
-        badges = new Material[batch.cards().size()];
+        badges = new Material[dealt.size()];
         totals = new int[badges.length + 1][];
         totals[0] = new int[MATERIALS.length];
         best = new Material[groups];
         for (int i = 0; i < badges.length; i++) {
-            Material badge = Material.valueOf(batch.cards().get(i).badge());
+            Material badge = Material.valueOf(dealt.get(i).badge());
             badges[i] = badge;
             int group = i / 10;
             if (badge == Material.A && goldenAt == Long.MAX_VALUE) {
@@ -82,12 +84,12 @@ final class StudioReveal {
             }
             totals[i + 1] = totals[i].clone();
             totals[i + 1][badge.ordinal()]++;
-            if (badge != Material.X && (best[group] == null || badge.compareTo(best[group]) < 0)) best[group] = badge;
+            if (best[group] == null || badge.compareTo(best[group]) < 0) best[group] = badge;
         }
         summaries = new String[groups];
         for (int i = 0; i < groups; i++) {
             String progress = groups > 1 ? "第 " + (i + 1) + " / " + groups + " 页     ·     " : "";
-            summaries[i] = progress + "实际收录  " + badges.length + "  张";
+            summaries[i] = progress + "本次揭牌  " + dealt.size() + "  张";
         }
     }
 
@@ -158,7 +160,9 @@ final class StudioReveal {
             g.drawRoundRect(26, 24, 1388, 852, 27, 27);
             g.drawRoundRect(32, 30, 1376, 840, 22, 22);
             c.title(heading, 636, 93, 42, CREAM);
-            c.text("登记  " + batch.registered() + "  题", 75, 95, 20, GOLD);
+            int size = 20;
+            while (size > 14 && c.width(result, size) > 350) size--;
+            c.text(result, 75, 95, size, GOLD);
             Font summaryFont = g.getFont().deriveFont(21f);
             divider(g, 440, 600, 78);
             divider(g, 840, 1000, 78);
@@ -203,14 +207,14 @@ final class StudioReveal {
             int x = first + 48 * (i - from);
             boolean done = i < current || i == current && complete;
             var material = done ? best[i] : null;
-            g.setColor(material == null ? INK : material.paper);
+            boolean plain = material == null || material == Material.X;
+            g.setColor(plain ? INK : material.paper);
             g.fillOval(x - 13, 111, 26, 26);
             g.setColor(i == current ? CREAM : BRASS);
             g.drawOval(x - 13, 111, 26, 26);
             if (i == current) g.drawOval(x - 16, 108, 32, 32);
             if (done) {
-                var badge = material == null ? Material.X : material;
-                c.text(badge.name(), x - 6, 130, 16, material == null ? CREAM : badge.ink);
+                c.text(material.name(), x - 6, 130, 16, plain ? CREAM : material.ink);
             } else {
                 String page = Integer.toString(i + 1);
                 int size = page.length() > 2 ? 12 : 15;
@@ -221,12 +225,14 @@ final class StudioReveal {
 
     private void distribution(StudioCanvas c, int revealed) {
         int[] counts = totals[revealed];
-        int slots = counts[Material.X.ordinal()] == 0 ? 4 : 5;
+        int slots = 4 + (counts[Material.X.ordinal()] > 0 ? 1 : 0) + (counts[Material.F.ordinal()] > 0 ? 1 : 0);
         int left = 720 - (60 + slots * 94) / 2;
         c.text("已揭晓", left, 803, 18, CREAM);
-        for (int i = 0; i < slots; i++) {
-            Material material = MATERIALS[i];
-            int x = left + 94 + i * 94;
+        int x = left;
+        for (Material material : MATERIALS) {
+            int count = counts[material.ordinal()];
+            if (!material.ranked() && count == 0) continue;
+            x += 94;
             var g = c.g;
             g.setColor(material.paper);
             g.fillOval(x - 14, 782, 28, 28);
@@ -234,7 +240,7 @@ final class StudioReveal {
             var glyph = TALLY.createGlyphVector(g.getFontRenderContext(), material.name());
             var bounds = glyph.getVisualBounds();
             g.drawGlyphVector(glyph, (float) (x - bounds.getCenterX()), (float) (796 - bounds.getCenterY()));
-            c.text("× " + counts[i], x + 21, 803, 18, CREAM);
+            c.text("× " + count, x + 21, 803, 18, CREAM);
         }
     }
 
@@ -317,7 +323,7 @@ final class StudioReveal {
                 face(c, index);
             }
             Material material = badges[index];
-            if (trace > 0 && material == best[group]) frame(g, material, trace);
+            if (trace > 0 && material == best[group] && material.ranked()) frame(g, material, trace);
             if (group == 0 && turn > 0.5 && turn < 1) {
                 g.setColor(material == Material.A ? GOLD : material.paper);
                 star(g, 103, -128, 16 * pulse);
@@ -389,7 +395,7 @@ final class StudioReveal {
         int slot = index % faces.length;
         var saved = faces[slot];
         if (saved == null || saved.index() != index) {
-            var image = renderCard(c, batch.cards().get(index), saved == null ? null : saved.pixels());
+            var image = renderCard(c, dealt.get(index), saved == null ? null : saved.pixels());
             faces[slot] = saved = new Face(index, image);
         }
         c.g.drawImage(saved.pixels(), -112, -139, null);
@@ -466,7 +472,7 @@ final class StudioReveal {
 
     private enum Material {
         A(0x99601A, 0xFFE2A3), B(0x465E75, 0xDCE8EB), C(0x81452B, 0xECD5BD),
-        D(0x30383F, 0xDCDAD2), X(0x205D65, 0xBDE6DC);
+        D(0x30383F, 0xDCDAD2), X(0x205D65, 0xBDE6DC), F(0x84313F, 0xF5CED1);
 
         final Color ink;
         final Color paper;
@@ -475,6 +481,8 @@ final class StudioReveal {
             this.ink = new Color(ink);
             this.paper = new Color(paper);
         }
+
+        boolean ranked() { return this != X && this != F; }
     }
 
     private static void divider(Graphics2D g, int from, int to, int y) {
