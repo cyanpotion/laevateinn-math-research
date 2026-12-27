@@ -153,6 +153,11 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             "(?:官方(?:核验|验证|检查)(?:尚未|未能|未)(?:执行|完成|进行)|"
             + "(?:尚未|未能|未)(?:执行|完成|进行)\\s*(?:Palomar\\s*)?官方(?:核验|验证|检查))");
     private static final String OPTIMIZATION_GAP = "需核实同刊估计达标或主线已讲透且无可执行改进";
+    // An editorial risk may be explicitly distinguished from open mathematical work.
+    // Keep adjacent qualifications visible, including a second issue in the same sentence.
+    private static final Pattern DENIED_OPEN_ISSUE = Pattern.compile(
+            "(?m)(?:^|(?<=[。,;:!?]))\\h*不构成(?:本题|本稿|本篇|本轮|本文|当前|主线)?"
+            + "尚未(?:处理|解决|修复|完成)的(?:数学|证明|实质性)?(?:缺口|问题|漏洞|事项)\\h*(?=$|[。,;!])");
     // The estimate may miss the goal even after the main argument has been exhausted.
     // Only match the estimate clause. An unfinished proof elsewhere still vetoes the round.
     private static final Pattern MISSED_TARGET = Pattern.compile(
@@ -190,6 +195,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
                 if (uniqueCurrent(Check.EXHAUSTED) != null || reportsMissedTarget(text)) return OPTIMIZATION_GAP;
             } else if (uniqueCurrent(Check.EXHAUSTED) != null) {
                 text = MISSED_TARGET.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).replaceAll(" ");
+                text = DENIED_OPEN_ISSUE.matcher(text).replaceAll(" ");
             }
         }
         if (step == 4) text = OPTIONAL_OFFICIAL.matcher(text).replaceAll(" ");
