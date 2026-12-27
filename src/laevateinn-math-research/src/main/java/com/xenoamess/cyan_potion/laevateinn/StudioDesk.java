@@ -32,7 +32,7 @@ final class StudioDesk {
 
         String category = switch (s.kind) {
             case NOTES -> "研究笔记";
-            case IMPORTED -> "导入的 PDF";
+            case IMPORTED -> s.legacyText ? "导入的旧稿" : "导入的 PDF";
             case COMPLETED -> "已上架论文";
         };
         String edition = !latest ? "旧版只读" : !editable ? "只读" : s.formalArticle ? "本机正式稿" : "本机草稿";
@@ -177,12 +177,15 @@ final class StudioDesk {
                 g.fillPolygon(new int[]{234, 264, 264, 249, 234}, new int[]{131, 131, 202, 190, 202}, 5);
                 g.setColor(RULE);
                 for (int line = 402; line < 610; line += 34) g.drawLine(236, line, 540, line);
-                if (s.kind == Notebook.Kind.IMPORTED) {
+                if (s.legacyText) {
+                    c.title("已收录原稿", 236, 266, 29, INK);
+                    c.lines("本版没有 PDF。点右侧「查看原稿」阅读本机保存的源码。", 236, 321, 302, 19, 3, MUTED);
+                } else if (s.kind == Notebook.Kind.IMPORTED) {
                     c.title("未找到 PDF 副本", 236, 266, 29, INK);
                     c.lines("导入时只保存了 PDF，没有可供阅读的论文源码。", 236, 321, 302, 19, 3, MUTED);
                 } else {
                     c.title(s.edition > 0 ? "本版仅有源码" : editable ? "第一份草稿" : "暂无书页", 236, 266, 29, INK);
-                    c.lines(editable && s.edition == 0 ? "点右侧的「写英文草稿」，首行写标题，换行后写正文。"
+                    c.lines(editable && s.edition == 0 ? "可用「快速笔记」写下想法或用「正式排版」编译。首行写标题，换行后写正文。"
                             : "可打开目录查看本机保存的资料。", 236, 321, 302, 19, 3, MUTED);
                 }
             }
@@ -209,6 +212,15 @@ final class StudioDesk {
     private static void imported(StudioCanvas c, ResearchSession s) {
         c.title("本机阅读", 764, 321, 26, INK);
         c.button("research_record", "研究记录", 1204, 288, 154, 45, false, false);
+        if (s.progress.isEmpty()) {
+            if (s.legacyText) c.button("legacy_source", "查看原稿", 764, 597, 170, 48, true, true);
+            if (s.pages > 0 || s.legacyText) c.button("legacy_topic", "另拟后续题", 964, 597, 182, 48, false, true);
+        }
+        if (s.pages == 0 && s.legacyText) {
+            c.lines("这是旧项目的只读源码，没有归档 PDF。可在本机查看主稿或打开目录。", 764, 377, 594, 20, 3, INK);
+            c.lines("旧资料仅作历史参考。开新题需要重新查重和核验。", 764, 512, 594, 18, 2, MUTED);
+            return;
+        }
         if (s.pages == 0) {
             c.text("暂时无法阅读。请点右上角的「打开目录」核对存档。", 764, 364, 20, MUTED);
             String archive = s.edition > 0 ? String.format(Locale.ROOT, "editions/v%03d/main.pdf", s.edition)

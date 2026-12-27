@@ -76,13 +76,13 @@ final class StudioLibraryTest {
                     Kind.NOTES, Kind.COMPLETED, Kind.IMPORTED);
             session.hovered = "book_0";
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("import", "check_library", "next", "book_0", "book_1", "book_2", "book_3", "book_4", "book_5"),
+            assertEquals(Set.of("import", "legacy_import", "check_library", "next", "book_0", "book_1", "book_2", "book_3", "book_4", "book_5"),
                     paint(canvas, session));
             assertTrue(canvas.find("import").nativeOnly());
             assertEquals("book_0", canvas.hit(135, 207));
             session.shelf = 1;
             session.hovered = "book_6";
-            assertEquals(Set.of("import", "check_library", "previous", "book_6"), paint(canvas, session));
+            assertEquals(Set.of("import", "legacy_import", "check_library", "previous", "book_6"), paint(canvas, session));
             assertEquals("book_6", canvas.hit(135, 212));
         }
     }
@@ -97,7 +97,7 @@ final class StudioLibraryTest {
             press(s, "library");
             assertEquals(1, s.unavailable);
             assertTrue(s.papers.isEmpty());
-            assertEquals(Set.of("check_library", "import"), paint(new StudioCanvas(), s));
+            assertEquals(Set.of("check_library", "import", "legacy_import"), paint(new StudioCanvas(), s));
             press(s, "check_library");
             long start = System.nanoTime();
             while (!s.progress.isEmpty() && System.nanoTime() - start < Duration.ofSeconds(15).toNanos()) {

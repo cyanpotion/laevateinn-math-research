@@ -107,7 +107,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioModels models = new StudioModels();
     private final StudioDialogue dialogue = new StudioDialogue();
     private final StudioArticle articles = new StudioArticle();
-    boolean formalArticle;
+    boolean formalArticle, legacyText;
     private ResearchPilot pilot;
     StudioSchedule schedule = StudioSchedule.INITIAL;
     final StudioBudget budget;
@@ -346,6 +346,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var selectedKind = notebook.kind(book.id());
         formalArticle = selectedKind == Notebook.Kind.NOTES && v == book.versions().size()
                 && StudioArticle.isArticle(notebook, book, v);
+        legacyText = selectedKind == Notebook.Kind.IMPORTED && v == 1 && notebook.legacySource(book.id()).isPresent();
         kind = selectedKind;
         if (!book.id().equals(notePaper) || noteEdition != v) helperNote = "";
         paper = book;
@@ -357,7 +358,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         pages = preview == null ? 0 : preview.pageCount();
         question = source;
         screen = Screen.DESK;
-        message = kind == Notebook.Kind.IMPORTED && preview == null ? "此版缺少归档 PDF，请检查本机目录或重新导入。"
+        message = legacyText ? "旧稿已收录。可在本机核对原稿，旧证明与审稿记录仅作历史参考。"
+                : kind == Notebook.Kind.IMPORTED && preview == null ? "此版缺少归档 PDF，请检查本机目录或重新导入。"
                 : kind == Notebook.Kind.IMPORTED ? "这份 PDF 仅供阅读，原件保留在原处。"
                 : v == 0 ? "先写下你确信的那一步吧。开题笔记保存在这篇论文自己的本地 Git 仓库。"
                 : "你可以翻页、看旧版，或在本机打开论文目录。";
@@ -909,6 +911,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         notebook = replacement;
         paper = null;
         formalArticle = false;
+        legacyText = false;
         run = null;
         pdf = null;
         kind = null;
@@ -1042,6 +1045,27 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     if (active == automating()) instruct(text);
                     else message = "研究状态已变化，请重新核对指令。";
                 });
+            }
+            case "legacy_import" -> StudioLegacy.request(this, this::refresh);
+            case "legacy_source" -> {
+                if (!legacyText || kind != Notebook.Kind.IMPORTED || edition != 1 || screen != Screen.DESK)
+                    throw new IllegalStateException();
+                var text = notebook.legacySource(paper.id()).orElseThrow(IOException::new);
+                edit("旧项目主稿  ·  只读查看或复制。本框的修改不会保存，不运行源码，不发送给模型。",
+                        text, ignored -> message = "原稿未变动。");
+            }
+            case "legacy_topic" -> {
+                if (kind != Notebook.Kind.IMPORTED || screen != Screen.DESK) throw new IllegalStateException();
+                edit("另写一个后续问题  ·  首行题名，换行写问题。只用你填写的文字创建琉璃卡，旧稿与回执留在原处。",
+                        "", value -> {
+                            String[] parts = value.split("\\R", 2);
+                            if (parts.length != 2) throw new IllegalArgumentException();
+                            notebook.topics().add(parts[0].strip(), parts[1].strip());
+                            selected = 0;
+                            trash = false;
+                            navigate(Screen.POOL);
+                            message = "已将后续问题加入思维池。原来的导入稿仍在书架上。";
+                        });
             }
             case "import" -> edit("粘贴本机 PDF 绝对路径  ·  导入只读副本", "", value -> {
                 Path path = Path.of(value.strip().replaceAll("^\"|\"$", ""));

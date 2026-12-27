@@ -383,6 +383,7 @@ async function exercise(client, state, tag) {
   await click('previous', { page: 1 });
   await click('library', { screen: 'LIBRARY', papers: 1 });
   await capture('06-library');
+  await rejectDesktopActions('legacy_import');
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');

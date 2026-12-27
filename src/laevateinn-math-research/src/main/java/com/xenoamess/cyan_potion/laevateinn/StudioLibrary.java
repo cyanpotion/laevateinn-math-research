@@ -32,11 +32,12 @@ final class StudioLibrary {
         c.title("论文书架", 90, 163, 31, INK);
         c.text((s.unavailable == 0 ? "共 " : "可见 ") + count + " 篇", 236, 161, 16, GOLD);
         // A damaged manifest can be absent from the catalog altogether. Keep this reachable even on an empty shelf.
-        c.button("check_library", "检查论文库", 354, 130, 136, 42, false, false);
+        c.button("check_library", "检查论文库", 322, 130, 126, 42, false, false);
         if (s.papers.stream().anyMatch(book -> book.versions().stream().anyMatch(v -> v.pdf().isPresent()))) {
-            c.button("last_page", "接着上次读", 508, 130, 164, 42, false, false);
+            c.button("last_page", "接着上次读", 457, 130, 127, 42, false, false);
         }
-        c.button("import", "导入 PDF", 692, 130, 142, 42, true, true);
+        c.button("import", "导入 PDF", 595, 130, 108, 42, true, true);
+        if (!s.researchInProgress()) c.button("legacy_import", "批量导入", 714, 130, 120, 42, false, true);
 
         Graphics2D g = (Graphics2D) c.g.create();
         try {
@@ -95,7 +96,7 @@ final class StudioLibrary {
 
     static String hint(Kind kind, Paper book) {
         boolean noPdf = !book.versions().isEmpty() && book.versions().getLast().pdf().isEmpty();
-        if (kind == Kind.IMPORTED && (noPdf || book.versions().isEmpty())) return "找不到导入的 PDF，请检查论文库";
+        if (kind == Kind.IMPORTED && (noPdf || book.versions().isEmpty())) return "无 PDF，点开查看旧稿或检查论文库";
         String files = noPdf ? "无 PDF，点「打开目录」查看源文件" : "";
         if (kind != Kind.COMPLETED) return files;
         if (book.versions().isEmpty()) files = "仅有材料";
@@ -116,7 +117,7 @@ final class StudioLibrary {
             if (version.number() != s.edition) return "";
             reading = "第 " + s.edition + " 版   ·   ";
             if (version.pdf().isEmpty()) {
-                reading += s.kind == Kind.IMPORTED ? "PDF 缺失，请检查论文库" : "无 PDF，请打开目录查看";
+                reading += s.legacyText ? "可查看原稿" : s.kind == Kind.IMPORTED ? "PDF 缺失，请检查论文库" : "无 PDF，请打开目录查看";
             } else {
                 if (s.page < 0 || s.page >= s.pages) return "";
                 reading += "第 " + (s.page + 1) + " / " + s.pages + " 页";
@@ -201,7 +202,7 @@ final class StudioLibrary {
     static String progress(Kind kind, int editions) {
         return switch (kind) {
             case NOTES -> editions == 0 ? "开题 · 未存稿" : "草稿 · 第 " + editions + " 版";
-            case IMPORTED -> editions == 0 ? "导入文件缺失" : "PDF · 只读";
+            case IMPORTED -> editions == 0 ? "导入文件缺失" : "导入 · 只读";
             case COMPLETED -> editions == 0 ? "已上架 · 仅材料" : "已上架 · 第 " + editions + " 版";
         };
     }

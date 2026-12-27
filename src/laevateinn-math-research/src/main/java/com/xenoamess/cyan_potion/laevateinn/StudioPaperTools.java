@@ -36,6 +36,7 @@ final class StudioPaperTools {
             c.title("源码预检与引用索引", 85, 300, 23, MUTED);
             String hint;
             if (!saved) hint = "保存第一份草稿后即可使用。";
+            else if (s.legacyText) hint = "历史材料仅供查阅。请返回研究桌查看原稿，旧证据不会自动生效。";
             else if (imported) hint = "本机只导入了 PDF，没有可供检查的 TeX 原稿。原文件仍在导入前的位置。";
             else if (s.kind == Notebook.Kind.COMPLETED) hint = "上架论文仅供阅读。可打开论文目录查看原稿，或导出所选版本。";
             else if (old && s.run != null) {
@@ -58,7 +59,10 @@ final class StudioPaperTools {
         if (saved) {
             boolean pdf = s.paper.versions().get(s.edition - 1).pdf().isPresent();
             String archive = String.format(java.util.Locale.ROOT, "editions/v%03d/", s.edition);
-            if (imported && !pdf) {
+            if (s.legacyText && !pdf) {
+                c.text("本版收录了旧主稿，没有 PDF。可从副本目录取出原稿。", 85, 652, 19, MUTED);
+                c.text("主稿位置   " + archive + "main.tex", 84, 710, 17, MUTED);
+            } else if (imported && !pdf) {
                 c.text("未找到导入的 PDF。请打开副本目录检查存档，暂时无法导出。", 85, 652, 19, MUTED);
                 c.text("请核对缺失的文件   " + archive + "main.pdf", 84, 710, 17, MUTED);
             } else {

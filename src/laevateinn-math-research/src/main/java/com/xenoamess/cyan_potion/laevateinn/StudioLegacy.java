@@ -1,0 +1,87 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyImport;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+
+import java.io.IOException;
+import java.nio.file.Path;
+
+/** Desktop-only selection and confirmation for read-only imports. No source program is started. */
+final class StudioLegacy {
+    private StudioLegacy() {}
+
+    @FunctionalInterface
+    interface Refresh { void shelf() throws IOException; }
+
+    private static boolean available(ResearchSession s, Notebook expected) {
+        return s.screen == ResearchSession.Screen.LIBRARY && s.notebook == expected && !s.researchInProgress();
+    }
+
+    static void request(ResearchSession s, Refresh refresh) {
+        var book = s.notebook;
+        if (!available(s, book)) return;
+        s.edit("批量导入研究项目  ·  输入含 papers 的本机旧工作区绝对路径。先只读扫描，选定并确认后才复制。",
+                "", path -> {
+                    if (!available(s, book)) return;
+                    Path source = Path.of(path.strip().replaceAll("^\"|\"$", ""));
+                    if (!source.isAbsolute()) throw new IllegalArgumentException();
+                    s.async("只读核对旧工作区和书架，未导入…", () -> {
+                        LegacyImport.Plan plan;
+                        try {
+                            plan = LegacyImport.plan(source, book);
+                        } catch (IOException | RuntimeException unavailable) {
+                            return () -> s.message = "无法读取清单，请检查权限、来源目录及论文库是否相互独立。";
+                        }
+                        return () -> {
+                            if (!available(s, book)) return;
+                            s.edit("在首行填写编号或范围，例如「选择=1,3-5」。其余保持原样，下一步核对复制范围。",
+                                    plan.template(), form -> {
+                                if (!available(s, book)) return;
+                                LegacyImport.Selection selection;
+                                try {
+                                    selection = plan.selectForm(form);
+                                } catch (IOException | IllegalArgumentException invalid) {
+                                    s.message = "未导入。请只填可选的编号，保留清单原文并检查有无重复。";
+                                    return;
+                                }
+                                String summary = selection.confirmation();
+                                s.edit("确认本机复制  ·  只读收录，不推进研究或重用旧回执", summary, confirmation -> {
+                                    if (!available(s, book) || !summary.equals(confirmation)) {
+                                        s.message = "未导入。书架状态或确认内容有变动。";
+                                        return;
+                                    }
+                                    copy(s, book, selection, refresh);
+                                });
+                            });
+                        };
+                    });
+                });
+    }
+
+    private static void copy(ResearchSession s, Notebook book, LegacyImport.Selection selection, Refresh refresh) {
+        s.async("逐篇复制并检查本机 Git，取消将在篇间生效…", () -> {
+            String summary;
+            try {
+                summary = selection.run(Thread.currentThread()::isInterrupted).report();
+            } catch (IOException | RuntimeException changed) {
+                summary = "导入未完全确认。请重新预检后核对已收录篇目。原工作区保持不变。";
+            }
+            String report = summary;
+            return () -> {
+                if (s.notebook != book || s.screen != ResearchSession.Screen.LIBRARY) {
+                    s.message = "请回到原论文书架核对已收录的篇目。";
+                    return;
+                }
+                try {
+                    refresh.shelf();
+                } catch (IOException unreadable) {
+                    s.message = "请重新打开书架检查导入结果。";
+                    return;
+                }
+                s.reportFromHere(report);
+                s.reportTitle = "旧稿收录";
+                s.message = "只读保留旧资料。未运行旧脚本，历史记录不代表本机已核验。";
+            };
+        });
+    }
+}
