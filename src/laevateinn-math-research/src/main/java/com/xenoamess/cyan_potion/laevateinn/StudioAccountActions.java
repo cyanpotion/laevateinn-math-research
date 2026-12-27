@@ -68,6 +68,10 @@ final class StudioAccountActions {
                 test = StudioPlanCheck.preview(s);
                 return;
             }
+            case "account_test_codex", "account_test_responses" -> {
+                test.chooseCodex(id.equals("account_test_codex"));
+                return;
+            }
             case "account_test_send" -> {
                 test.confirm(s);
                 return;

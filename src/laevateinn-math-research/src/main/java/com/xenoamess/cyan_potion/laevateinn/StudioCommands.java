@@ -46,7 +46,7 @@ final class StudioCommands {
                     + "In STORY, state.story reports unlocked reading progress. In READER use reader_hit_next, "
                     + "reader_hit_prev or reader_mark_next when visible. Check state.page, bookmarkCount, bookmarked "
                     + "and matchingPages. In SETTINGS press network to inspect connection modes. Only desktop users "
-                    + "may change routes or test a connection. In SETTINGS use rule_library to inspect RULE_LIBRARY "
+                    + "may change routes, select Responses or Codex for a plan check, or send the test. In SETTINGS use rule_library to inspect RULE_LIBRARY "
                     + "and rule_back to return. Rule approvals require local interaction. "
                     + "In SETTINGS or PAPER_TOOLS use literature_watch to "
                     + "inspect LITERATURE_WATCH and watch_back to return. Settings, queries and history are desktop only. "

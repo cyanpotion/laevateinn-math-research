@@ -2,26 +2,32 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 
 import java.awt.Color;
 import java.io.IOException;
+import java.nio.file.Path;
 
-/** One explicit desktop confirmation for one fixed, history-free Responses request. */
+/** One explicit desktop confirmation for one fixed example on one chosen connection. */
 final class StudioPlanCheck {
     private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
             MUTED = new Color(0x51645B), RULE = new Color(0xCCB487);
     private final Profile owner;
     private final int position;
     private final Advisor.Choice model;
+    private final boolean codexInstalled;
+    private boolean codex;
     private boolean submitted;
     private boolean stopped;
     private String result = "";
     private String detail = "";
 
-    private StudioPlanCheck(Profile owner, int position, Advisor.Choice model) {
+    private StudioPlanCheck(Profile owner, int position, Advisor.Choice model, boolean codexInstalled) {
         this.owner = owner;
         this.position = position;
         this.model = model;
+        this.codexInstalled = codexInstalled;
     }
 
     static boolean available(ResearchSession room) {
@@ -38,11 +44,16 @@ final class StudioPlanCheck {
         try {
             var rows = room.advisor.profiles();
             return new StudioPlanCheck(StudioConsent.previewAccount(rows), StudioAccounts.chatPosition(rows),
-                    room.advisor.resolveChoice(null));
+                    room.advisor.resolveChoice(null), room.codex.installed());
         } catch (Advisor.Notice | StudioConsent.Unavailable invalid) {
             room.message = invalid.getMessage();
             return null;
         }
+    }
+
+    void chooseCodex(boolean enabled) {
+        if (submitted || !codexInstalled) throw new IllegalStateException();
+        codex = enabled;
     }
 
     String detail() { return detail; }
@@ -57,10 +68,31 @@ final class StudioPlanCheck {
     void confirm(ResearchSession room) {
         if (submitted || room.researchInProgress()) throw new IllegalStateException();
         submitted = true;
-        room.async("正在测试 ChatGPT 方案连接…", () -> {
+        room.async(codex ? "正在通过原版 Codex 测试连接…" : "正在测试 ChatGPT 方案连接…", () -> {
             try {
-                boolean correct = room.advisor.checkPlan(owner, model);
+                boolean correct;
+                if (codex) {
+                    // Hashing the bundled executable and starting the native process both belong off the UI thread.
+                    Path executable;
+                    try {
+                        executable = room.codex.verified();
+                    } catch (IOException missing) {
+                        return () -> finish("未启动 Codex", "原版 Codex 文件未通过校验。请返回设置点「检查 Codex」，本次未发送。");
+                    }
+                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                    correct = room.advisor.checkCodexPlan(owner, model, executable,
+                            room.profile.resolve("codex-checks"), room.network);
+                } else {
+                    correct = room.advisor.checkPlan(owner, model);
+                }
                 return () -> finish("已收到完整回复", correct ? "例题核对通过，回答为 12。" : "返回内容与预期的整数 12 不符。");
+            } catch (ResearchAgent.RoundFailure failure) {
+                String message = failure.usageLimited() ? "已达到用量上限。请在「管理用量」核对原账号。"
+                        : failure.rateLimited() ? "Codex 请求受限。请先等待或核对用量，当前无法确认余额。"
+                        : failure.delivery() == ResearchAgent.Delivery.UNKNOWN
+                        ? "无法确认请求是否已送达。请先核对用量，游戏未自动重发。"
+                        : "未收到完整的 Codex 回复。请核对模型、账号授权和网络。";
+                return () -> finish("测试未完成", message);
             } catch (Advisor.Notice notice) {
                 return () -> finish("测试未完成", notice.getMessage());
             } catch (InterruptedException interrupted) {
@@ -81,7 +113,15 @@ final class StudioPlanCheck {
         c.accountPanel();
         c.text("ChatGPT  方案连接", 96, 231, 19, GOLD);
         c.g.setColor(RULE);
-        c.g.drawLine(290, 224, 826, 224);
+        if (!submitted && codexInstalled) {
+            c.g.drawLine(290, 224, 405, 224);
+            method(c, 428, "Responses", "account_test_responses", !codex);
+            method(c, 636, "原版 Codex", "account_test_codex", codex);
+        } else {
+            c.g.drawLine(290, 224, 581, 224);
+            String route = codex ? "原版 Codex " + CodexAppServer.REQUIRED_VERSION : "Responses";
+            c.text(route, 826 - c.width(route, 20), 231, 20, GOLD);
+        }
         c.title(!submitted ? "用一道例题测试连接" : pending() ? stopped ? "正在停止…" : "等待完整回复…" : result,
                 94, 298, 36, INK);
         String alias = StudioAccounts.accountAlias(owner, c.metrics(21));
@@ -92,8 +132,14 @@ final class StudioPlanCheck {
         c.g.fillRoundRect(96, 402, 730, 70, 14, 14);
         c.text(Advisor.CHECK_INPUT, 117, 446, 22, INK);
         if (!submitted) {
-            c.text("仅发送这道例题，不附论文、研究规范或聊天记录。", 96, 516, 20, INK);
-            c.text("确认后调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 96, 555, 19, MUTED);
+            if (codex) {
+                c.text("附加指令    " + Advisor.CODEX_CHECK_INSTRUCTIONS, 96, 509, 20, INK);
+                c.text("只读会话，不附论文、规范或聊天记录。不开启搜索和 Shell。", 96, 542, 19, MUTED);
+                c.text("确认后通过 Codex 发送，可能消耗 ChatGPT 方案用量或额度。", 96, 574, 19, MUTED);
+            } else {
+                c.text("仅发送这道例题，不附论文、研究规范或聊天记录。", 96, 516, 20, INK);
+                c.text("确认后调用一次 Responses，可能消耗 ChatGPT 方案用量或额度。", 96, 555, 19, MUTED);
+            }
             c.button("account_test_send", "确认发送一次", 96, 613, 352, 54, true, true);
         } else if (pending()) {
             c.text("不会自动重试。停止等待后，已发送的请求仍可能计入用量。", 96, 516, 20, MUTED);
@@ -103,8 +149,21 @@ final class StudioPlanCheck {
             c.lines(detail(), 96, 505, 720, 20, 2, INK);
             // Keep both actions clear of the previous send and stop buttons on a double click.
             c.button("account_usage", "管理用量", 96, 551, 352, 54, false, true);
-            c.text("仅检查 Responses 连接。实际用量以官方记录为准。", 96, 655, 18, MUTED);
+            c.text(codex ? "只测试原版 Codex 的一次只读推理。实际用量以官方记录为准。"
+                    : "仅检查 Responses 连接。实际用量以官方记录为准。", 96, 655, 18, MUTED);
         }
         c.button("account_test_back", "返回设置", 474, submitted ? 551 : 613, 352, 54, submitted, true);
+    }
+
+    private static void method(StudioCanvas c, int x, String name, String id, boolean selected) {
+        if (!selected) {
+            c.button(id, name, x, 202, 190, 44, false, true);
+            return;
+        }
+        c.g.setColor(new Color(0xF6DB9E));
+        c.g.fillRoundRect(x, 202, 190, 44, 14, 14);
+        c.g.setColor(RULE);
+        c.g.drawRoundRect(x, 202, 189, 43, 14, 14);
+        c.text(name, x + (190 - c.width(name, 22)) / 2, 232, 22, INK);
     }
 }
