@@ -163,6 +163,24 @@ Codex 这批只有一份审核记录。`topic-review.md` 记录 10 题的评级�
 
 Windows x64 发行包 `0fec6bbff` 在无窗口模式下通过 MCP 打开[旧版十连](#十连实收与直连中断)的隔离副本。原批入池 2 张，未入池 8 题。捞回 1 张后重启，池内有 3 张，废牌列表余 7 张，捞回的卡仍为 F。重播原批次时，截图核对到 2 张 B 和 8 张 F，共 10 张。原档和审核记录未改动。
 
+### 全部显示 F 的两批选题
+
+按候选编号对照 `0fec6bbff` 两批的 `research.json`、`reviews.tsv`、`bands.tsv` 和 `selection.txt`。两批留存的评分脚本、游戏公共包和原研究库中的 [review_topics.py](../math_research_public/analysis/review_topics.py) 字节一致。原表只评 A、B、C、D、X 或待补。游戏另把未入池且可展示的候选标为 F。C 或 D 若满足入池要求，仍可保留原档入池。
+
+| 取样 | 登记 | 文献排查至少 3 分 | 先导证据至少 3 分 | 两项都至少 3 分 | 优先审议或条件预研 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 原研究库 12 月 25 日二区至四区 | 42 | 33 | 18 | 17 | 10 |
+| 原研究库 12 月 26 日二区至四区 | 42 | 38 | 23 | 23 | 10 |
+| 原研究库 12 月 26 日三轮筛选和独立复核 | 50 | 48 | 42 | 42 | 19 |
+| 游戏单次三十连 | 23 | 5 | 0 | 0 | 0 |
+| 游戏单次一百连 | 15 | 0 | 0 | 0 | 0 |
+
+原研究库数据取自 `docs/research/scouting/` 下 `2026-12-25-zones234`、`2026-12-26-research`、`2026-12-26-open` 的逐题表。两项 3 分是比较取证情况的观察值，不能据此单独评档。第三批分三轮登记 20、20、10 题，有独立复核和试算，最终为 11 A、8 B、5 C、7 D、19 X。
+
+三十连的 19 个 C 和百连的 12 个 C 全部标明与前作重合待核，其中 30 个文献排查只有 2 分，达不到 B 的该项底线。其余 7 个 X 均附冻结理由，6 个明确标为重复，另 1 个也标为待核，但原文报告同题获证，优先冻结。两批没有任何题标为已排除重合。界面因此显示 38 个 F，其中 31 个仍需核对前作。不能把它们都算成重复题。
+
+两批各只发起一次抽卡请求，模型一次交付初评和全部考察过的候选。对照样本的题目、方向、检索深度和复核轮数不同，无法单凭这些分数判定模型能力变化。没有调整评分阈值，没有增加抽卡数量或自动补发。
+
 ## 2026 年 12 月 28 日期刊表与通道验收
 
 - **整表发送。** `c8be7de05` 的[期刊与证据](../math_research_public/docs/research/JOURNAL_POOL.md)有 136 个刊号和 136 行同序依据。用[单抽](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioJournalDrawPayloadTest.java)、[原版 Codex 回环](../src/test/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexRoundProbeTest.java)、[直连回环](../src/test/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClientTest.java)及两组规范测试核对，73 项通过。请求中包含整张公共表和网页搜索工具。该测试只能验证发出的内容，不能证明模型逐行阅读或打开了每个链接。
