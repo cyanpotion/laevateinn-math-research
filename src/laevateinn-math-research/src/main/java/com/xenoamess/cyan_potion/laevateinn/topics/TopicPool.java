@@ -451,9 +451,15 @@ public final class TopicPool {
         context.put("history", approved);
         context.put("targets", targets);
         if (!weights.isEmpty()) context.put("weights", weights);
+        String scope = count == 10
+                ? "十连通常先从不同原始文献中收集 40～60 个具体问题，再在同一次检索中逐题核查。"
+                : "先从多篇原始文献中广泛寻找备选问题，再在同一次检索中逐题核查。";
         return """
                 在中科院数学大类二区至四区做真实选题检索，目标 %d 张，按本轮第 0 步规范登记和审核全部候选。
                 count 是本次希望获得的可研究选题数。一次完成检索，返回一份完整的候选清单，不分批。
+                %s
+                不要在候选总数达到 count 时停止。冻结、与前作重合待核等排除项不计入可研究选题数。
+                优先核查问题的新增条件。对有希望的待核题继续查证，证据不足就保留待核，不能虚构或硬凑数量。
                 先找有具体缺口的方向，在本次检索内用原题、别名和等价表述核对后续工作，再逐题判定重合。
                 优先查清有希望的题目。打开最相关的原文，记录可定位的定理或页码，对照假设和结论，
                 说明本题新增了什么、能否由前作直接推出。尚未核对的范围要写清，不能把待做的查重当作证据。
@@ -478,7 +484,7 @@ public final class TopicPool {
                 其他情况本机填未入选，C 档的有限预研也填未入选。未入选项照常登记。
                 reason 写取舍依据和预研建议，condition 写复评所需证据。
                 %s
-                """.formatted(count, JSON.writeValueAsString(context));
+                """.formatted(count, scope, JSON.writeValueAsString(context));
     }
 
     /** Verify a research response, archive the full batch and merge only eligible results into the pool. */

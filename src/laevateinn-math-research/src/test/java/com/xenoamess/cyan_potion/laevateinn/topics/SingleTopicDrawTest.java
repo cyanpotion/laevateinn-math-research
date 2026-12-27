@@ -30,6 +30,16 @@ class SingleTopicDrawTest {
     @TempDir Path profile;
     private final UUID owner = UUID.randomUUID();
 
+    @Test void tenIsTheGoalAfterScreeningRatherThanTheCandidateLimit() throws Exception {
+        var pool = new TopicPool(profile, RULES);
+        String prompt = pool.request(10, "路径", List.of());
+        assertTrue(prompt.contains("\"count\":10"));
+        assertTrue(prompt.contains("40～60 个具体问题"));
+        assertTrue(prompt.contains("不要在候选总数达到 count 时停止"));
+        assertTrue(prompt.contains("包括排除项及其依据"));
+        assertFalse(pool.request(1, "路径", List.of()).contains("40～60"));
+    }
+
     @Test void singleTargetSuggestionUsesTheHighestWeightAndPanelOrderThenPersistsTheLocalReview() throws Exception {
         var weights = new LinkedHashMap<String, Integer>();
         weights.put("几何", 1);
