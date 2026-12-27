@@ -126,9 +126,9 @@ final class StudioLean {
         if (pin.isEmpty()) {
             text.append("若本篇需要 Mathlib，请核对依赖中的版本锁。");
         } else {
-            String required = LeanToolchains.choose(pin.get()).version();
-            if (required.equals(locked.version())) text.append("版本锁相同，依赖待核实。");
-            else text.append("版本冲突，要求 ").append(required)
+            Selection required = LeanToolchains.choose(pin.get());
+            if (required.version().equals(locked.version())) text.append("版本锁相同，依赖待核实。");
+            else text.append("版本冲突，要求 ").append(label(required))
                     .append("。先保留本篇锁，在副本中选择兼容的 Mathlib 修订并重放。");
         }
     }
@@ -152,32 +152,39 @@ final class StudioLean {
         if (!preference.version().equals("stable") && !preference.version().equals(locked.version())) {
             text.append("新论文偏好与本篇版本锁不同，本篇沿用锁定版本。");
         }
+        var host = inspectTools(text, paper, preference, locked, nativeRoot);
+        // The paper can still report a dependency conflict when the host cannot be inspected.
+        try {
+            mathlib(text, locked, host.isPresent() ? host.get().mathlibToolchain()
+                    : LeanEnvironment.workspaceMathlib(paper, locked));
+        } catch (IOException | IllegalArgumentException unavailable) {
+            text.append("\n本篇依赖  ·  未能读取，请复核本篇版本锁及依赖清单。");
+        }
+    }
+
+    private static Optional<LeanEnvironment> inspectTools(StringBuilder text, Path paper, Selection preference,
+                                                          Selection locked, String nativeRoot) {
         Selection selected = preference.version().equals(locked.version()) ? preference : locked;
         if (nativeRoot != null) {
-            if (ProofEnvironment.overridden()) return;
+            if (ProofEnvironment.overridden()) return Optional.empty();
             Path root = ResearchTools.searchDirectory(nativeRoot);
             Path collection = paper.getParent();
             if (root == null || root.startsWith(collection) || collection.startsWith(root)) {
                 text.append("\n原生工具链根目录无效，请指定与论文集合分开的本机绝对目录。不会回退。");
-                return;
+                return Optional.empty();
             }
             selected = LeanToolchains.local(locked.version(), root);
         }
         if (File.separatorChar == '\\') {
             text.append("\nWindows 原生编译文件盘点  ·  ").append(NativeLeanInventory.discover(paper, selected, locked).summary());
             if (nativeRoot == null) text.append("搜索路径中的文件不决定重放使用的工具链。");
-            try {
-                mathlib(text, locked, LeanEnvironment.workspaceMathlib(paper, locked));
-            } catch (IOException | IllegalArgumentException unavailable) {
-                text.append("\n本篇依赖  ·  未能读取，请复核本篇版本锁及依赖清单。");
-            }
-            return;
+            return Optional.empty();
         }
         String location = selected.localRoot().isEmpty() ? System.getenv("ELAN_HOME") : selected.localRoot();
         if (location == null || location.isBlank()) location = System.getProperty("user.home", "");
         if (location.startsWith("\\\\") || location.startsWith("//")) {
             text.append("\n本机环境  ·  已跳过网络位置，请指定本机工具链。");
-            return;
+            return Optional.empty();
         }
         try {
             var env = LeanEnvironment.inspect(paper, selected);
@@ -189,10 +196,11 @@ final class StudioLean {
                 text.append("请补齐与本篇版本锁一致的 Lean 和 Lake，核对两者使用的编译器。");
             }
             if (env.leanExport().isEmpty()) text.append("比较前请补齐同版 leanexport。");
-            mathlib(text, locked, env.mathlibToolchain());
             text.append("\n比较隔离  ·  搜索路径盘点，").append(env.sandbox().description()).append("。");
+            return Optional.of(env);
         } catch (IOException | IllegalArgumentException e) {
             text.append("\n本机环境  ·  未能读取，请复核本篇锁与本机工具链。");
+            return Optional.empty();
         }
     }
 

@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 
 import java.io.File;
 import java.io.IOException;
@@ -27,7 +28,7 @@ final class StudioProofSettings {
         if (File.separatorChar == '\\') {
             editWindows(session, profile);
         } else if ("Linux".equals(System.getProperty("os.name"))) {
-            session.reportFromHere(LINUX);
+            session.reportFromHere(paperNotice(session) + LINUX);
             session.reportTitle = "证明环境 · Linux";
             session.message = "重放时按本篇版本锁查找工具链。本页只提供说明，未运行核验。";
         } else {
@@ -44,14 +45,30 @@ final class StudioProofSettings {
             return;
         }
         session.edit("证明环境 · Windows · 可选 WSL 2 隔离 · 仅保存在本机，保存只检查格式",
-                template(previous), form -> session.message = session.researchInProgress()
+                template(previous, paperNotice(session)), form -> session.message = session.researchInProgress()
                         ? "未保存。研究任务已开始，请稍后重新打开「证明环境」。"
                         : save(profile, previous, form));
     }
 
-    private static String template(Optional<ProofEnvironment> previous) {
+    private static String paperNotice(ResearchSession session) {
+        var paper = session.paper;
+        if (paper == null || session.run == null || !paper.id().equals(session.run.id())) return "";
+        try {
+            if (!paper.equals(session.notebook.store().open(paper.id()))) return "";
+            var pin = LeanToolchains.readLock(paper.directory()).map(LeanToolchains::choose);
+            if (pin.isEmpty()) return "上次打开的论文尚未固定 Lean。\n";
+            var choice = pin.get();
+            return "上次打开的论文已锁定 " + choice.version() + (choice.prerelease() ? "（预发布版）" : "") + "。\n";
+        } catch (IOException | SecurityException unavailable) {
+            // A stale paper or uncertain lock must not supply a version or block profile editing.
+            return "";
+        }
+    }
+
+    private static String template(Optional<ProofEnvironment> previous, String paper) {
         String status = launchNotice(false);
-        return (status.isEmpty() ? "" : "# " + status + "\n") + """
+        return (status.isEmpty() ? "" : "# " + status + "\n") + (paper.isEmpty() ? "" : "# " + paper) + """
+                # 同一档案的所有论文共用这对 WSL 设置。换篇后请核对工具链是否与该篇版本锁一致。
                 # Windows 默认用 Elan 中与本篇锁定版本相同的工具链，原生检查受限证明草案。
                 # 原生运行没有沙箱，请只使用你信任的工具链。可用启动属性 laevateinn.proof.nativeRoot 指定绝对根目录。
                 # 该属性优先于档案设置，不能与 laevateinn.proof.wsl 或 laevateinn.proof.toolchain 同时指定。
