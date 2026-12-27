@@ -170,8 +170,10 @@ final class StudioCanvas {
     }
 
     private void room(ResearchSession s) {
+        var now = java.time.LocalDateTime.now();
+        StudioSeasons.paint(g, s.options.seasonFor(now.toLocalDate()), now.toLocalTime(), s.windowFrame);
         s.career.decorate(g);
-        if (s.options.lighting()) StudioLight.paint(g, java.time.LocalTime.now().getHour());
+        if (s.options.lighting()) StudioLight.paint(g, now.getHour());
         title("与莱雯婷博士一起的", 88, 155, 30, GOLD);
         title("快乐数学研究时光", 82, 234, 62, PAPER);
         g.setFont(new Font("Serif", Font.ITALIC, 25));
@@ -202,7 +204,10 @@ final class StudioCanvas {
             g.drawLine(1226, 737, 1275, 739);
             g.fillPolygon(new int[]{1245, 1250, 1255, 1250}, new int[]{745, 740, 745, 750}, 4);
             switch (hover) {
-                case "face" -> title("？", 1178, 247, 55, PAPER);
+                case "face" -> {
+                    title("？", 1181, 250, 55, INK);
+                    title("？", 1178, 247, 55, PAPER);
+                }
                 case "clip" -> hint("双环发夹", 1148, 157);
                 case "greenbook" -> hint("绿皮誊本", 175, 565);
                 case "bookmark" -> hint("折角书签", 1190, 674);

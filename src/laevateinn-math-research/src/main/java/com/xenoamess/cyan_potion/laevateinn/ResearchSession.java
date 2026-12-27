@@ -38,6 +38,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
     private boolean foreground;
+    long windowFrame = -1;
 
     /** Background work continues when a minimized room stops playing its soundtrack. */
     public void audioVisible(boolean visible) {
@@ -442,7 +443,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
             revision++;
         }
-        settleExpression(System.nanoTime());
+        long clockNanos = System.nanoTime();
+        settleExpression(clockNanos);
+        long nextFrame = foreground && screen == Screen.ROOM && options.motion()
+                && options.season() != StudioRoomOptions.Season.OFF ? StudioSeasons.tick(clockNanos) : -1;
+        if (windowFrame != nextFrame) {
+            windowFrame = nextFrame;
+            revision++;
+        }
         soundtrack();
         if (reveal != null) {
             long now = System.nanoTime();
