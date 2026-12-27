@@ -1,4 +1,4 @@
-// Run after build-laevateinn.ps1. Always offscreen, with a fresh local profile and no accounts.
+// Run after build-laevateinn.ps1. Only --native opens a window. Both modes use a fresh local profile.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -10,8 +10,10 @@ import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 import { sampleScreenshotColors } from './screenshot-pixels.mjs';
 
 const { values } = parseArgs({
-  options: { headless: { type: 'boolean' }, 'artifacts-dir': { type: 'string' } },
+  options: { headless: { type: 'boolean' }, native: { type: 'boolean' }, 'artifacts-dir': { type: 'string' } },
 });
+assert.ok(!(values.headless && values.native), 'Choose either --headless or --native');
+const runtime = values.native ? 'native' : 'headless';
 const target = resolve(values['artifacts-dir'] ?? 'F:/cyan_potion/tmp/laevateinn-companion-smoke');
 assert.ok(/^F:\\/i.test(target) && (/^F:\\cyan_potion\\.+/i.test(target)
   || target.toLowerCase().startsWith(root.toLowerCase() + '\\')), 'Use F:\\cyan_potion or the F: workspace');
@@ -22,7 +24,8 @@ console.log('Artifacts ' + run);
 const home = resolve(run, 'game'), profile = resolve(run, 'profile');
 const temp = resolve(run, 'tmp'), user = resolve(run, 'user'), fonts = resolve(run, 'fontcache');
 for (const dir of [home, profile, temp, user, fonts]) await mkdir(dir);
-const jvm = ['-Djava.awt.headless=true', '-Djava.io.tmpdir=' + temp, '-Duser.home=' + user, '-Dpdfbox.fontcache=' + fonts];
+const jvm = ['-Djava.io.tmpdir=' + temp, '-Duser.home=' + user, '-Dpdfbox.fontcache=' + fonts];
+if (!values.native) jvm.push('-Djava.awt.headless=true');
 Object.assign(process.env, {
   TEMP: temp, TMP: temp, TMPDIR: temp, USERPROFILE: user, HOME: user, CODEX_HOME: resolve(user, '.codex'),
   JAVA_TOOL_OPTIONS: jvm.map(option => '"' + option + '"').join(' '),
@@ -32,10 +35,10 @@ for (const key of ['JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'OPENAI_API_KEY', 'CODEX
 const notebook = resolve(profile, 'story/notebook.json');
 const output = (name, data) => writeFile(resolve(run, name), JSON.stringify(data, null, 2));
 const report = {
-  runtime: 'headless', platform: process.platform, node: process.version, started: new Date().toISOString(),
+  runtime, platform: process.platform, node: process.version, started: new Date().toISOString(),
   passed: false,
   checks: [], frames: [], runs: [],
-  untested: ['native window and audio', '18:00 audible bells', 'date-specific birthday scenes', '100-paper ending'],
+  untested: [values.native ? 'audio' : 'native window and audio', '18:00 audible bells', 'date-specific birthday scenes', '100-paper ending'],
 };
 function pass(name) {
   report.checks.push(name);
@@ -45,9 +48,10 @@ function pass(name) {
 async function launch(tag, exercise) {
   const session = resolve(run, tag + '-session.json');
   const encoded = path => Buffer.from(path, 'utf8').toString('base64');
-  const engine = spawnRuntimeJava(['-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
-    '--headless', '--session-base64', encoded(session), '--home-base64', encoded(home), '--profile-base64', encoded(profile)],
-  { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const args = ['-cp', classPath, 'com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays',
+    '--session-base64', encoded(session), '--home-base64', encoded(home), '--profile-base64', encoded(profile)];
+  if (!values.native) args.push('--headless');
+  const engine = spawnRuntimeJava(args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const closed = new Promise(done => engine.once('close', done));
   let client, clientClosed, log = '';
   for (const stream of [engine.stdout, engine.stderr]) {
@@ -89,7 +93,7 @@ async function launch(tag, exercise) {
 
 function room(client, state, tag, actions) {
   function verify(screen) {
-    assert.equal(state.runtime, 'headless');
+    assert.equal(state.runtime, runtime);
     assert.equal(state.screen, screen);
     assert.equal(state.busy, false);
     assert.equal(state.shellEnabled, false);
@@ -121,9 +125,15 @@ function room(client, state, tag, actions) {
     async capture(name) {
       const file = tag + '-' + name + '.png';
       const png = await readFile(await client.screenshot(resolve(run, file)));
-      assert.equal(png.readUInt32BE(16), 1440);
-      assert.equal(png.readUInt32BE(20), 900);
-      report.frames.push({ file, screen: state.screen, revision: state.revision });
+      const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
+      if (values.native) {
+        // The desktop framebuffer scales the 1440×900 canvas to the window.
+        assert.ok(width >= 800 && height >= 500, 'Unexpected screenshot size');
+      } else {
+        assert.equal(width, 1440);
+        assert.equal(height, 900);
+      }
+      report.frames.push({ file, width, height, screen: state.screen, revision: state.revision });
       return png;
     },
   };
