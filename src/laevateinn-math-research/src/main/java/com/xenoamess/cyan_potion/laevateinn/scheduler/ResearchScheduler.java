@@ -139,6 +139,8 @@ public final class ResearchScheduler implements AutoCloseable {
     private static final class Job {
         final CompletableFuture<ResearchRun> completion = new CompletableFuture<>();
         Object key;
+        Job predecessor;
+        final ArrayList<Turn> successors = new ArrayList<>();
         boolean recheck;
         long requestedAt = ++sequence;
         final Set<Object> withdrawnKeys = new HashSet<>();
@@ -252,7 +254,7 @@ public final class ResearchScheduler implements AutoCloseable {
     }
 
     private boolean detach(String id, Job job) {
-        if (!pool.remove(new Turn(this, id, job))) return false;
+        if (job.predecessor == null && !pool.remove(new Turn(this, id, job))) return false;
         release(id, job);
         return true;
     }
@@ -277,15 +279,23 @@ public final class ResearchScheduler implements AutoCloseable {
         Job owner;
         synchronized (CLAIMS) {
             if (job.withdrawnKeys.contains(key)) job.withdrawn = true;
-            leaveWaiting(id, job);
             // A worker may have dequeued its first turn just before shutdown. It may read
             // a snapshot, but must not join or wake a newly opened scheduler's worker.
             if (closed) return true;
             owner = CLAIMS.putIfAbsent(key, job);
             if (owner == null) {
+                leaveWaiting(id, job);
                 job.key = key;
                 return true;
             }
+            // A fresh authorization belongs to this window. Keep it cancellable and out of
+            // the worker pool until the withdrawn planner has settled its last receipt.
+            if (owner.withdrawn && !job.withdrawn) {
+                job.predecessor = owner;
+                owner.successors.add(new Turn(this, id, job));
+                return false;
+            }
+            leaveWaiting(id, job);
             // Join without holding a worker or mistaking the live reservation for a crash.
             if (!job.withdrawn) owner.requestAgain(job.requestedAt);
             scheduled.remove(id);
@@ -329,6 +339,15 @@ public final class ResearchScheduler implements AutoCloseable {
         leaveWaiting(id, job);
         scheduled.remove(id, job);
         CLAIMS.remove(job.key, job);
+        if (job.predecessor != null) {
+            job.predecessor.successors.remove(new Turn(this, id, job));
+            job.predecessor = null;
+        }
+        for (Turn next : job.successors) {
+            next.job().predecessor = null;
+            next.owner().pool.execute(next);
+        }
+        job.successors.clear();
     }
 
     private ResearchRun execute(String id, Job job) throws IOException, InterruptedException {
@@ -394,6 +413,9 @@ public final class ResearchScheduler implements AutoCloseable {
             if (closed) return;
             closed = true;
             pool.getQueue().drainTo(waiting);
+            scheduled.forEach((id, job) -> {
+                if (job.predecessor != null) waiting.add(new Turn(this, id, job));
+            });
             for (Runnable item : waiting) {
                 Turn turn = (Turn) item;
                 release(turn.id(), turn.job());
