@@ -8,7 +8,7 @@
 
 [设计一致性审查与开工建议](docs/consistency-review.md)　记录了已复现的评分问题，以及开始多篇自动研究前要验证的恢复、订阅和本机形式化流程。
 
-**已有可运行的桌面开发版。** 在仓库根目录用 Temurin 25、Git 和 Maven Wrapper 启动。Windows 运行 `.\scripts\run-laevateinn.ps1`，Linux 运行 `bash scripts/run-laevateinn.sh`。仅在 Windows 测试。联网抽题还需要本机 Python 3.11 或更高版本和获准的 ChatGPT 方案。
+**已有可运行的桌面开发版。** 在仓库根目录用 Temurin 25、Git 和 Maven Wrapper 启动。Windows 运行 `.\scripts\run-laevateinn.ps1`，Linux 运行 `bash scripts/run-laevateinn.sh`。仅在 Windows 测试。联网抽题还需要获准的 ChatGPT 方案。游戏内的选题和审稿评分由内置 Java 评分器完成，无需安装 Python。
 
 第一次可以离线试用。点「思维池 → 手动指定选题」，输入题名和问题，再点「写论文」。在研究桌点「快速笔记」写英文草稿，确认后去书架翻页、放大、切换版本或打开论文目录。保存笔记不会把它标记成已完成论文。
 

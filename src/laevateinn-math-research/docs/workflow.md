@@ -132,7 +132,7 @@ flowchart LR
 
 > 按项目规范分维度审稿并提出意见，按意见修改，再审、再改。直到连续两次审稿分数一样，不再有建设性意见，论文也没有可识别的提高空间。
 
-[审稿阶段](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReviewStage.java)每轮先向独立只读评审发送冻结稿和现行量表。评审逐项给出原分、证据位置、理由、缺口和意见，不读上次判断。报告交回后，协调者逐项回应，说明影响范围，需要时给出完整修订稿。游戏用验过摘要的公共 Python [评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)复算综合分，归档在 `research/reviews/`。
+[审稿阶段](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReviewStage.java)每轮先向独立只读评审发送冻结稿和现行量表。评审逐项给出原分、证据位置、理由、缺口和意见，不读上次判断。报告交回后，协调者逐项回应，说明影响范围，需要时给出完整修订稿。游戏用[内置 Java 评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)复算综合分，归档在 `research/reviews/`。
 
 **审稿收敛须同时满足以下三项条件。**
 
