@@ -204,6 +204,7 @@ final class StudioReview {
             "本版已核定 ([1-9][0-9]{0,3}) 项声明。原生核验尝试 ([0-9]) 条命令，正常退出 ([0-9]) 条。"
                     + "(最后一条(?:超时|未取得退出码|退出码 (-?[1-9][0-9]{0,9}))。)?");
     private static final String CLAIMS = "在最新版「研究记录 → 研究助手 → 数学结论 → 整理结论」";
+    private static final String MISSING_CHALLENGE = "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。";
     private static final String REVISED = "新版须重新形式化核验。请到「研究助手 → 数学结论 → 整理结论」核对新版并完成全文核定，"
             + "再在「处理研究」选择「";
     private static final Pattern MISSING_SOURCE = Pattern.compile("([RC][1-9][0-9]{0,3}) 缺原文");
@@ -250,7 +251,10 @@ final class StudioReview {
                 }
                 case BLOCK, RETRY -> {
                     if (event.report() == null || !event.gaps().equals(run.gaps())) return List.of();
-                    return event.report().localGaps().stream().map(gap -> advice(event, gap))
+                    // The checklist cannot offer final approval until a declaration is available.
+                    return event.report().localGaps().stream()
+                            .sorted(java.util.Comparator.comparing(gap -> !MISSING_CHALLENGE.equals(gap)))
+                            .map(gap -> advice(event, gap))
                             .filter(hint -> !hint.isEmpty()).distinct().limit(6).toList();
                 }
                 default -> { return List.of(); }
@@ -359,8 +363,9 @@ final class StudioReview {
                     "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。",
                     "声明、核定记录、核验会话或规范已变更，请重新核定本版。", "核验期间清单或规范已变更，请重新核定。" ->
                     CLAIMS + "逐条核对前提、证据位置和声明名，确认无漏项后将「全文核定」改为是并保存。";
-            case "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。" ->
-                    "点「打开目录」核对本篇 lean 目录中的独立声明 Challenge.lean 和证明 Solution.lean。";
+            case MISSING_CHALLENGE ->
+                    "点「打开目录」，先在本篇 lean 目录准备 Challenge.lean 独立声明和 Solution.lean 证明。"
+                            + "重新打开「整理结论」，读取声明后才会显示「全文核定」。";
             case "请在研究记录中固定本篇 Lean 版本。", "无法确认版本锁，请在研究记录中固定本篇 Lean 版本并重新核对。" ->
                     "到「研究记录 → 固定 Lean」核对本篇版本。版本锁不会安装工具。";
             case "本机证明环境配置无效，请在研究设置中重新核对。" ->

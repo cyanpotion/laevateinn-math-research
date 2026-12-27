@@ -1,0 +1,100 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioClaimStatusBoundaryTest {
+    private static final Path HOME = Path.of(".");
+    private static final String PREVIEW = "research/proofs/candidates/v1.json";
+
+    @Test void equalCandidateCountsDistinguishExcerptsFromAnInertProofDraft(@TempDir Path profile) throws Exception {
+        var book = new Notebook(HOME, profile, profile.resolve("collection"));
+        String id = book.start(book.topics().add("Identities", "Check equalities.").id(), "", 1).id();
+        var reply = JsonNodeFactory.instance.objectNode().put("status", "INCOMPLETE")
+                .put("summary", "已逐条清点，仍待核定。").put("quote", "仍待核定。");
+        var gaps = reply.putArray("gaps");
+        for (int i = 1; i <= 8; i++) gaps.add("PRIVATE_MODEL_GAP_" + i);
+        var data = reply.putObject("data");
+        var claims = data.putArray("claims");
+        var declarations = JsonNodeFactory.instance.arrayNode();
+        var body = new StringBuilder();
+        for (int i = 1; i <= 71; i++) {
+            String line = "Theorem " + i + ". " + i + " equals " + i + " by reflexivity.";
+            body.append(line).append('\n');
+            String target = "Example.identity" + i;
+            claims.addObject().put("line", i).put("statement", line).put("target", target)
+                    .put("premises", "无").put("evidenceLine", i);
+            declarations.addObject().put("target", target).put("statement", ": (" + i + " : Nat) = " + i)
+                    .put("proof", "rfl");
+        }
+        book.saveDraft(id, 0, "Identities", body.toString());
+        String revision = Stage.revisionOf(book, id);
+        var ready = book.saveRun(id, ResearchRun.start(id, 4, 1).instruct("claims", "请逐项核对。"));
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                assertEquals(4, step);
+                assertFalse(search || independent);
+                return reply.toString();
+            }
+        };
+
+        try (var pilot = new ResearchPilot(book, HOME, profile, 1, Map.of(4, new ProofStage()), ignored -> { })) {
+            var stopped = pilot.start(ready, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.LIMIT, stopped.status());
+            assertEquals(ResearchRun.Action.BLOCK, stopped.history().getLast().action());
+            var result = stopped.history().getLast().report();
+            // Eight model gaps, three missing prerequisites, and the conclusion and two required receipts.
+            assertEquals(14, stopped.gaps().size());
+            assertEquals(3, result.localGaps().size());
+            assertTrue(result.receipts().isEmpty());
+            assertTrue(book.store().readEvidence(id, PREVIEW).isEmpty());
+            String form = ClaimDesk.template(book, id, 1, HOME, profile);
+            assertTrue(form.contains("Example.identity71"));
+            assertFalse(form.contains("# 全文核定=") || form.contains("# 启用候选="));
+            String report = ClaimDesk.report(book, id, 1, HOME, profile);
+            assertTrue(report.contains("自动研究待审 71 项"));
+            for (String field : List.of("正文摘录", "前提", "证据位置", "建议名称")) {
+                assertTrue(report.contains(field), report);
+            }
+            assertTrue(report.contains("没有 Lean 声明和证明草案"), report);
+            assertFalse(report.contains("Example.identity"));
+            for (String view : List.of(StudioReview.template(stopped), StudioTimeline.report(stopped))) {
+                int prepare = view.indexOf("准备 Challenge");
+                assertTrue(prepare >= 0 && view.indexOf("「全文核定」改为是") > prepare, view);
+                assertFalse(view.contains("启用候选") || view.contains("PRIVATE_MODEL_GAP"));
+            }
+
+            data.set("declarations", declarations);
+            gaps.removeAll();
+            var next = book.saveRun(id, stopped.extend());
+            var preview = pilot.start(next, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertTrue(preview.history().getLast().report().receipts().isEmpty());
+            assertTrue(book.store().readCommittedEvidence(id, PREVIEW, 1024 * 1024).isPresent());
+            String proposed = ClaimDesk.report(book, id, 1, HOME, profile);
+            assertTrue(proposed.contains("自动研究待审 71 项"));
+            assertTrue(proposed.contains("包含 Lean 声明和证明草案"), proposed);
+            assertFalse(proposed.contains("没有 Lean 声明和证明草案"));
+            assertTrue(ClaimDesk.template(book, id, 1, HOME, profile).contains("# 启用候选=否"));
+            assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
+            assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+        }
+    }
+}

@@ -450,8 +450,11 @@ public final class ClaimDesk {
             var rows = proof.isPresent() ? proof.get().rows() : proposedRows(profile, page).orElse(List.of());
             if (rows.isEmpty()) return;
             text.append("\n自动研究待审 ").append(rows.size()).append(" 项，尚未核定。");
+            text.append(proof.isPresent()
+                    ? "本版候选包含 Lean 声明和证明草案，仍需逐项核对并在本机重放。"
+                    : "本版候选是正文摘录，请核对前提、证据位置和建议名称。没有 Lean 声明和证明草案。");
             if (notebook.kind(page.id) == Notebook.Kind.NOTES && matchesWorkingCopy(notebook, page)) {
-                text.append("请在「整理结论」逐项核对前提、原句和证明位置。");
+                text.append("可在「整理结论」逐项核对原句与证明位置。");
             }
         } catch (IOException | IllegalArgumentException unreadable) {
             text.append("\n无法读取待审候选。仍可查看本机扫描结果。");
