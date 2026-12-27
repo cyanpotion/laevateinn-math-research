@@ -1,6 +1,6 @@
 # 游戏接入现状清单　Codex、直连 API 与凭据
 
-[游戏目录](../README.md) · [账号操作](client.md) · [自动研究](automatic-research.md) · [提供商扩展计划](research-providers.md)
+[游戏目录](../README.md) · [账号操作](client.md) · [自动研究](automatic-research.md) · [提供商扩展计划](research-providers.md) · [同题开题对照](harness-comparison.md)
 
 这份清单说明桌面客户端的玩家入口、后台请求和安装工具。真实服务验收另计。
 
