@@ -38,7 +38,16 @@ public interface Stage {
 
     /** The transport certifies a completed search and allocates a fresh local request ID. */
     record Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
-                  boolean blindReadOnly, StepReport.Meaning meaning) {
+                  boolean blindReadOnly, StepReport.Meaning meaning, List<String> searchSources) {
+        public Answer {
+            searchSources = searched ? List.copyOf(searchSources) : List.of();
+        }
+
+        public Answer(JsonNode data, String requestId, boolean searched, Instant started, Instant submitted,
+                      boolean blindReadOnly, StepReport.Meaning meaning) {
+            this(data, requestId, searched, started, submitted, blindReadOnly, meaning, List.of());
+        }
+
         public Answer(JsonNode data, String requestId, boolean searched) {
             this(data, requestId, searched, Instant.now(), Instant.now(), false, StepReport.Meaning.COMPLETE);
         }
@@ -80,6 +89,9 @@ public interface Stage {
 
     /** Additional authorized context for the main agent only, re-read before each request. */
     default String context(Context context) throws IOException { return ""; }
+
+    /** Per-role excerpt of the authorized, anonymous manuscript. Never include another reviewer's notes. */
+    default String material(Context context, boolean independent) throws IOException { return ""; }
 
     /** An initial citation audit may need to be frozen before opening the blind review. */
     default boolean needsIndependent(Context context) throws IOException { return true; }

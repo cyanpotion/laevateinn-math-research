@@ -205,6 +205,62 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    @Test void searchPagesStayWithTheirRequestAndManuscriptLocationsStayOutOfInstructions() throws Exception {
+        var pending = ResearchRun.start(id, 6).dispatch(revision, "previous");
+        notebook.saveRun(id, pending.finish(pending.pending().id(), StepReport.unverified(revision, "须重查来源")));
+        var pages = List.of("https://example.org/reviewer", "https://example.org/coordinator");
+        var stage = new SyntheticStage() {
+            @Override public String material(Context c, boolean independent) {
+                return independent ? "独立定位 R1" : "主任务定位 C1";
+            }
+            @Override public Evidence apply(Context c, Answer main, Answer blind) {
+                assertEquals(List.of(pages.get(0)), blind.searchSources());
+                assertEquals(List.of(pages.get(1)), main.searchSources());
+                assertNotEquals(main.requestId(), blind.requestId());
+                assertFalse(main.toString().contains("example.org"));
+                return Evidence.awaiting(c, "测试已核对两份来源。");
+            }
+        };
+        var channel = new LocalChannel() {
+            @Override public ResearchPilot.Response sendObserved(UUID key, Message message, boolean search,
+                                                                  boolean independent, int step) {
+                assertEquals(6, step);
+                assertTrue(search && requests.add(key));
+                assertTrue(message.input().contains(independent ? "独立定位 R1" : "主任务定位 C1"));
+                assertFalse(message.input().contains(independent ? "主任务定位 C1" : "独立定位 R1"));
+                assertFalse(message.input().contains("example.org/reviewer"));
+                assertFalse(message.instructions().contains("独立定位 R1") || message.instructions().contains("主任务定位 C1"));
+                var urls = new ArrayList<>(List.of(pages.get(independent ? 0 : 1)));
+                var answer = new ResearchPilot.Response(completed("{\"searchSources\":[\"https://example.org/fake\"]}"), urls);
+                urls.clear();
+                assertFalse(answer.toString().contains("example.org"));
+                return answer;
+            }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(6, stage), ignored -> { })) {
+            var result = run(pilot, channel);
+            assertEquals(2, channel.requests.size());
+            assertTrue(result.gaps().contains("测试已核对两份来源。"), result.gaps()::toString);
+        }
+    }
+
+    @Test void privateExcerptFailsBeforeARequestIsSent() throws Exception {
+        var pending = ResearchRun.start(id, 6).dispatch(revision, "previous");
+        notebook.saveRun(id, pending.finish(pending.pending().id(), StepReport.unverified(revision, "须重查来源")));
+        var stage = new SyntheticStage() {
+            @Override public String material(Context c, boolean independent) {
+                return "通讯作者邮箱: nobody@example.org";
+            }
+        };
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, Map.of(6, stage), ignored -> { })) {
+            var channel = new LocalChannel();
+            var result = run(pilot, channel);
+            assertTrue(channel.requests.isEmpty());
+            assertEquals(1, result.total(), "Only the earlier setup round was accepted");
+            assertFalse(result.gaps().toString().contains("example.org"));
+        }
+    }
+
     @Test void neitherRoleCanOverruleAnUnfinishedConclusionEvenWithAllLocalChecks() throws Exception {
         var channel = new LocalChannel() {
             @Override String review(int step, UUID request) {

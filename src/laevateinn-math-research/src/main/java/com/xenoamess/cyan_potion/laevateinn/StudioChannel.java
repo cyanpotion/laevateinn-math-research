@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
 /** Pin a player's delegation to the approved registration, live login, model and manuscript. */
@@ -74,6 +75,12 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
             throws IOException, InterruptedException {
+        return sendObserved(request, message, search, independent, step).text();
+    }
+
+    @Override public ResearchPilot.Response sendObserved(UUID request, Message message, boolean search,
+                                                         boolean independent, int step)
+            throws IOException, InterruptedException {
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         var choice = models.choice(step);
         StudioBudget.Ticket ticket;
@@ -96,7 +103,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
     }
 
-    private String deliver(UUID request, Message message, boolean search, boolean independent,
+    private ResearchPilot.Response deliver(UUID request, Message message, boolean search, boolean independent,
                            StudioBudget.Ticket ticket, Advisor.Choice choice) throws IOException, InterruptedException {
         if (ticket.remaining().isZero()) throw ResearchPilot.Unavailable.budget();
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
@@ -112,7 +119,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                 var metered = advisor.executeMeteredRound(owner.id(), message, search, ignored -> { }, choice, remaining);
                 ticket.finish(new com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage(
                         Outcome.COMPLETED, metered.inputTokens(), metered.outputTokens()));
-                return metered.text();
+                return new ResearchPilot.Response(metered.text(), metered.searchSources());
             } catch (Advisor.RoundFailure failure) {
                 throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.valueOf(failure.delivery().name()));
             } finally {
@@ -136,7 +143,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                     remaining.compareTo(timeout) < 0 ? remaining : timeout, ignored -> { });
             ticket.finish(new com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage(
                     Outcome.COMPLETED, metered.inputTokens(), metered.outputTokens()));
-            return metered.text();
+            return new ResearchPilot.Response(metered.text(), List.of());
         } catch (ResearchAgent.RoundFailure failure) {
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.valueOf(failure.delivery().name()));
         } finally {
