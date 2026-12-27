@@ -56,7 +56,10 @@ class SingleTopicDrawTest {
         assertEquals(List.of("T1 思维池已有此题，请关联原卡复评"), repeated.issues());
         assertEquals(batch.cards(), reopened.cards());
         assertEquals(List.of(batch, repeated), reopened.batches());
-        assertTrue(new TopicPool(profile, RULES).latestReveal().isEmpty());
+        assertTrue(repeated.cards().isEmpty());
+        assertEquals(1, repeated.discards().size());
+        assertEquals("F", repeated.discards().getFirst().badge());
+        assertEquals(repeated, new TopicPool(profile, RULES).latestReveal().orElseThrow());
     }
 
     @Test void aSingleSearchKeepsAllEligibleFieldsEvenWhenTheirSuggestedCountsAreZero() throws Exception {
@@ -87,6 +90,8 @@ class SingleTopicDrawTest {
         assertEquals(5, batch.registered());
         assertEquals(List.of("图论", "几何", "代数"), batch.cards().stream().map(TopicPool.Card::field).toList());
         assertEquals(List.of("T4 主领域已禁用", "T5 主领域不在目标内"), batch.issues());
+        assertEquals(List.of("分析", "数论"), batch.discards().stream().map(TopicPool.Card::field).toList());
+        assertEquals(5, batch.faces().size());
         assertEquals(0, batch.deficit());
         assertEquals("实际收录 3 张。", result.message());
         assertEquals(draw.requestId().toString(), batch.id());
@@ -121,7 +126,10 @@ class SingleTopicDrawTest {
         assertEquals(1, first.batch().deficit());
         assertEquals(List.of("T1 与已知论文重复"), first.batch().issues());
         assertThrows(IOException.class, () -> draw.run(draw.preview(), ignored -> {}));
-        assertTrue(new TopicPool(profile, RULES).latestReveal().isEmpty());
+        assertTrue(first.batch().cards().isEmpty());
+        assertEquals(1, first.batch().discards().size());
+        assertEquals("F", first.batch().discards().getFirst().badge());
+        assertEquals(first.batch(), new TopicPool(profile, RULES).latestReveal().orElseThrow());
 
         var stale = single(request -> fail("An earlier consent cannot start another search"));
         assertThrows(IOException.class, () -> stale.run(draw.preview(), ignored -> {}));
@@ -153,5 +161,23 @@ class SingleTopicDrawTest {
         assertTrue(next.preview().startsWith("请求编号 " + next.requestId() + "\n"));
         assertFalse(next.preview().contains("可能已送达"));
         assertEquals(2, calls.get());
+    }
+
+    @Test void noCandidatesDoesNotReplayAnEarlierFCard() throws IOException {
+        var first = single(request -> RESPONSE);
+        var rejected = first.run(first.preview(), ignored -> {}).batch();
+        assertEquals(1, rejected.discards().size());
+        var empty = single(request -> """
+                {"cutoff":"2025-01-01","candidates":[]}
+                """);
+        var batch = empty.run(empty.preview(), ignored -> {}).batch();
+        assertEquals(0, batch.registered());
+        assertTrue(batch.cards().isEmpty());
+        assertTrue(batch.discards().isEmpty());
+        assertTrue(batch.faces().isEmpty());
+        var reopened = new TopicPool(profile, RULES);
+        assertEquals(List.of(rejected, batch), reopened.batches());
+        assertTrue(reopened.cards().isEmpty());
+        assertTrue(reopened.latestReveal().isEmpty());
     }
 }

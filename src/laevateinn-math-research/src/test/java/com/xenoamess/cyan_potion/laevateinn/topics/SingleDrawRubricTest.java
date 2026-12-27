@@ -64,6 +64,10 @@ class SingleDrawRubricTest {
         assertEquals(0, batch.deficit());
         assertEquals(1, batch.cards().size());
         assertEquals("Parity of shortest paths in a graph", batch.cards().getFirst().title());
+        assertEquals(1, batch.discards().size());
+        assertEquals("Cycles in a graph", batch.discards().getFirst().title());
+        assertEquals("F", batch.discards().getFirst().badge());
+        assertEquals(batch.cards(), pool.cards());
         assertEquals(batch, new TopicPool(profile, RULES).latestReveal().orElseThrow());
     }
 
@@ -74,12 +78,16 @@ class SingleDrawRubricTest {
         assertTrue(batch.cards().isEmpty());
         var reopened = new TopicPool(profile, RULES);
         assertTrue(reopened.cards().isEmpty());
-        assertTrue(reopened.latestReveal().isEmpty());
+        assertEquals(1, batch.discards().size());
+        assertEquals("F", batch.discards().getFirst().badge());
+        assertEquals(batch.discards(), batch.faces());
+        assertEquals(batch, reopened.latestReveal().orElseThrow());
     }
 
     @Test void theSameScoresWithTheCorrectDecisionKeepTheLocalGrade() throws IOException {
         var batch = draw("未入选");
         assertTrue(batch.issues().isEmpty(), batch::selectionSummary);
+        assertTrue(batch.discards().isEmpty());
         assertEquals(0, batch.deficit());
         var card = batch.cards().getFirst();
         assertEquals("C", card.grade());

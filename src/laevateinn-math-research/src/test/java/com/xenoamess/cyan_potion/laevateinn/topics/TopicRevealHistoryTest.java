@@ -66,7 +66,7 @@ class TopicRevealHistoryTest {
         assertFalse(Files.exists(stateFile()));
         pool.add("Handwritten", "Question", "");
         assertTrue(pool.latestReveal().isEmpty());
-        draw(pool, 1, Map.of());
+        assertTrue(draw(pool, 1, Map.of()).faces().isEmpty());
         assertEquals(1, pool.batches().size());
         Files.delete(lock());
         byte[] before = Files.readAllBytes(stateFile());
@@ -109,7 +109,7 @@ class TopicRevealHistoryTest {
         assertEquals(modified, Files.getLastModifiedTime(stateFile()));
     }
 
-    @Test void aLaterFreezeHidesTheEarlierRevealButKeepsItsOriginalFaceInHistory() throws Exception {
+    @Test void aLaterFreezeReplaysOnlyItsDiscardAndKeepsTheOriginalFaceInHistory() throws Exception {
         var pool = new TopicPool(profile, RULES);
         var manual = pool.add("Original wording", "Original problem", "");
         var actual = pool.accept(1, "graphs", List.of(), reply(row("New wording", "Trees")
@@ -120,7 +120,10 @@ class TopicRevealHistoryTest {
                 .put("freeze", "已有证明")));
         assertTrue(frozen.cards().isEmpty());
         assertEquals("冻结", pool.cards().getFirst().grade());
-        assertTrue(reopened().latestReveal().isEmpty());
+        var replay = reopened().latestReveal().orElseThrow();
+        assertEquals(frozen, replay);
+        assertEquals(List.of("F"), replay.faces().stream().map(TopicPool.Card::badge).toList());
+        assertNotEquals(manual.id(), replay.discards().getFirst().id());
         var result = reopened().batches().getFirst();
         assertEquals(actual, result);
         var reviewed = result.cards().getFirst();
@@ -138,7 +141,8 @@ class TopicRevealHistoryTest {
         assertEquals(first, reopened().latestReveal().orElseThrow());
         var empty = draw(pool, 10, Map.of());
         assertNotEquals(first.id(), empty.id());
-        assertTrue(empty.cards().isEmpty());
+        assertTrue(empty.faces().isEmpty());
+        assertTrue(empty.issues().isEmpty());
         assertEquals(List.of(first, empty), pool.batches());
         assertTrue(reopened().latestReveal().isEmpty());
         var state = (ObjectNode) JSON.readTree(Files.readString(stateFile()));

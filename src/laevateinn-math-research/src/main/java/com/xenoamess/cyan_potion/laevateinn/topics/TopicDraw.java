@@ -385,7 +385,7 @@ public final class TopicDraw {
         // for this part. Never guess ownership from adjacent timestamps, fields or titles.
         // An empty review belongs to this request. Do not play cards from an earlier one.
         if (owner == null || owner.id.equals(latest.id())) {
-            return Optional.ofNullable(latest).filter(batch -> !batch.cards().isEmpty());
+            return Optional.ofNullable(latest).filter(batch -> !batch.faces().isEmpty());
         }
         Batch summary = null;
         for (Turn turn : owner.turns) {
@@ -397,7 +397,7 @@ public final class TopicDraw {
             }
             summary = merge(summary, part);
         }
-        return Optional.of(summary).filter(batch -> !batch.cards().isEmpty());
+        return Optional.of(summary).filter(batch -> !batch.faces().isEmpty());
     }
 
     // Validate even standalone/deficit rounds before handing their immutable faces to the renderer.
@@ -419,16 +419,16 @@ public final class TopicDraw {
         }
         var ids = new HashSet<String>();
         for (Card card : part.cards()) {
-            if (!UUID.fromString(card.id()).toString().equals(card.id()) || !ids.add(card.id())
-                    || !part.id().equals(card.batchId()) || card.trashed() || !card.paperId().isEmpty()
-                    || !Set.of("A", "B", "C", "D").contains(card.grade())
-                    || card.title().isBlank() || card.question().isBlank() || card.field().isBlank()
-                    || card.reason().isBlank() || card.condition().isBlank() || card.evidence().isBlank()
-                    || !weights.isEmpty() && weights.getOrDefault(card.field(), 0) <= 0) {
-                throw new IOException();
-            }
+            checkFace(part, card, ids);
+            if (!Set.of("A", "B", "C", "D").contains(card.grade())
+                    || !weights.isEmpty() && weights.getOrDefault(card.field(), 0) <= 0) throw new IOException();
         }
-        int prior = 0;
+        for (Card card : part.discards()) {
+            checkFace(part, card, ids);
+            // An excluded field can itself be the reason this candidate was discarded.
+            if (card.manual() || !"F".equals(card.grade())) throw new IOException();
+        }
+        int prior = 0, discard = 0;
         for (String issue : part.issues()) {
             int split = issue.indexOf(' ');
             if (split < 2 || !issue.substring(0, split).matches("T[1-9][0-9]{0,3}")
@@ -436,6 +436,21 @@ public final class TopicDraw {
             int number = Integer.parseInt(issue, 1, split, 10);
             if (number <= prior || number > part.registered()) throw new IOException();
             prior = number;
+            // Older reviews can have issues without faces. Each stored F must match one issue in order.
+            if (discard < part.discards().size()) {
+                String reason = part.discards().get(discard).reason();
+                if (reason.equals(issue) || reason.startsWith(issue + "\n")) discard++;
+            }
+        }
+        if (discard != part.discards().size()) throw new IOException();
+    }
+
+    private static void checkFace(Batch part, Card card, Set<String> ids) throws IOException {
+        if (!UUID.fromString(card.id()).toString().equals(card.id()) || !ids.add(card.id())
+                || !part.id().equals(card.batchId()) || card.trashed() || !card.paperId().isEmpty()
+                || card.title().isBlank() || card.question().isBlank() || card.field().isBlank()
+                || card.reason().isBlank() || card.condition().isBlank() || card.evidence().isBlank()) {
+            throw new IOException();
         }
     }
 
@@ -448,13 +463,15 @@ public final class TopicDraw {
                 || part.fieldBalance().values().stream().anyMatch(n -> n < 0)) {
             throw new IOException("选题断点与领域配比不符。");
         }
-        var cards = new ArrayList<>(previous.cards());
         Set<String> ids = new HashSet<>();
-        cards.forEach(card -> ids.add(card.id()));
-        for (var card : part.cards()) {
+        previous.faces().forEach(card -> ids.add(card.id()));
+        for (var card : part.faces()) {
             if (!part.id().equals(card.batchId()) || !ids.add(card.id())) throw new IOException("选题断点含重复卡片。");
-            cards.add(card);
         }
+        var cards = new ArrayList<>(previous.cards());
+        cards.addAll(part.cards());
+        var discards = new ArrayList<>(previous.discards());
+        discards.addAll(part.discards());
         var issues = new ArrayList<>(previous.issues());
         for (String issue : part.issues()) {
             int split = issue.indexOf(' ');
@@ -462,6 +479,7 @@ public final class TopicDraw {
             issues.add("T" + (previous.registered() + Integer.parseInt(issue, 1, split, 10)) + issue.substring(split));
         }
         return new Batch(previous.id(), previous.target(), previous.focus(), part.cutoff(),
-                previous.registered() + part.registered(), cards, issues, "", previous.weights(), previous.targets());
+                previous.registered() + part.registered(), cards, issues, "", previous.weights(), previous.targets(),
+                discards);
     }
 }

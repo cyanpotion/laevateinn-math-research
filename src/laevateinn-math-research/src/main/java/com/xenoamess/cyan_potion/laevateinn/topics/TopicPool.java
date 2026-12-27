@@ -90,12 +90,25 @@ public final class TopicPool {
 
     /** An immutable reveal, including the exact versions of reappraised cards shown at the time. */
     public record Batch(String id, int target, String focus, String cutoff, int registered, List<Card> cards,
-                        List<String> issues, String report, Map<String, Integer> weights, Map<String, Integer> targets) {
+                        List<String> issues, String report, Map<String, Integer> weights, Map<String, Integer> targets,
+                        List<Card> discards) {
+        /** Older draws may have a selection log without a recoverable candidate archive. */
+        public Batch(String id, int target, String focus, String cutoff, int registered, List<Card> cards,
+                     List<String> issues, String report, Map<String, Integer> weights, Map<String, Integer> targets) {
+            this(id, target, focus, cutoff, registered, cards, issues, report, weights, targets, List.of());
+        }
+
         public Batch {
+            discards = List.copyOf(discards);
             cards = List.copyOf(cards);
             issues = List.copyOf(issues);
             weights = Collections.unmodifiableMap(new LinkedHashMap<>(weights));
             targets = Collections.unmodifiableMap(new LinkedHashMap<>(targets));
+        }
+
+        /** Cards shown on the table, including the F cards kept outside the pool. */
+        public List<Card> faces() {
+            return discards.isEmpty() ? cards : java.util.stream.Stream.concat(cards.stream(), discards.stream()).toList();
         }
 
         /** Shortfall against the requested number. A draw can return more than its target. */
@@ -110,6 +123,7 @@ public final class TopicPool {
                     .append(" 题，实际收录 ").append(cards.size()).append(" 张");
             if (cards.size() > target) out.append("，超过目标 ").append(cards.size() - target).append(" 张");
             else if (deficit() > 0) out.append("，比目标少 ").append(deficit()).append(" 张");
+            if (!discards.isEmpty()) out.append("，另有 F 废牌 ").append(discards.size()).append(" 张（未入池）");
             out.append("。");
             fieldBalance().forEach((field, balance) -> {
                 out.append('\n').append(field).append("  ·  实得 ").append(targets.get(field) - balance)
@@ -258,6 +272,32 @@ public final class TopicPool {
             cards = List.copyOf(cards);
             batches = List.copyOf(batches);
         }
+
+        /** A rescued card stays on the original table but leaves this list, even if later trashed. */
+        public List<Card> discards() {
+            var used = new HashSet<String>();
+            cards.forEach(card -> used.add(card.id()));
+            return batches.reversed().stream().flatMap(batch -> batch.discards().stream())
+                    .filter(card -> used.add(card.id())).toList();
+        }
+    }
+
+    public List<Card> discards() throws IOException {
+        return inventory().discards();
+    }
+
+    /** Explicitly keep a rejected idea for manual research. Never lift the original veto or change the draw. */
+    public Card rescue(String id) throws IOException {
+        return change(state -> {
+            Card card = new Inventory(state.cards, state.batches).discards().stream()
+                    .filter(c -> c.id().equals(id)).findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException("这张废牌已捞回或不存在。"));
+            if (new History(state).conflict(card.title(), card.question(), null) != null) {
+                throw new IllegalArgumentException("思维池或垃圾桶中已有同题，请查看原卡。");
+            }
+            state.cards.add(card);
+            return card;
+        });
     }
 
     public Inventory inventory() throws IOException {
@@ -669,7 +709,7 @@ public final class TopicPool {
             }
             issues.sort(Comparator.comparingInt(TopicPool::issueNumber));
             Batch batch = new Batch(id, count, focus, cutoff, candidates.size(), accepted, issues, report,
-                    weightSnapshot, targets);
+                    weightSnapshot, targets, discarded(id, issues, candidates));
             if (!batchKey.equals(RecoveryFiles.fileKey(directory))) throw new IOException("选题审核目录已更换");
             Files.writeString(directory.resolve("selection.txt"), batch.selectionSummary(), StandardOpenOption.CREATE_NEW);
             state.batches.add(batch);
@@ -679,6 +719,37 @@ public final class TopicPool {
             }
             return batch;
         });
+    }
+
+    // One face per rejected, identifiable candidate. Never turn a target shortfall into invented cards.
+    private static List<Card> discarded(String id, List<String> issues, JsonNode candidates) {
+        List<Card> result = new ArrayList<>();
+        for (String issue : issues) {
+            int n = issueNumber(issue);
+            if (n < 1 || n > candidates.size()) continue;
+            var item = candidates.get(n - 1);
+            String title = detail(item, "title", "");
+            String question = detail(item, "question", "");
+            if (key(title).isBlank() || key(question).isBlank()) continue;
+            String reason = issue;
+            String freeze = detail(item, "freeze", "");
+            if (!freeze.isEmpty()) reason += "\n冻结理由　" + freeze;
+            String review = detail(item, "reason", "");
+            if (!review.isEmpty()) reason += "\n初评意见　" + review;
+            String cardId = UUID.nameUUIDFromBytes((id + "/T" + n).getBytes(StandardCharsets.UTF_8)).toString();
+            result.add(new Card(cardId, title, question, detail(item, "field", "未注明领域"),
+                    detail(item, "source", ""), "F", false, false, "", detail(item, "evidence", "尚无审核依据"),
+                    reason, detail(item, "condition", "未注明复评条件"), id));
+        }
+        return List.copyOf(result);
+    }
+
+    private static String detail(JsonNode item, String name, String fallback) {
+        try {
+            return TopicReview.text(item, name);
+        } catch (IllegalArgumentException invalid) {
+            return fallback;
+        }
     }
 
     private static int issueNumber(String issue) {
@@ -845,6 +916,27 @@ public final class TopicPool {
         return read(JSON);
     }
 
+    // Older versions recorded the original rows next to the selection log. Read only a verified local
+    // file under the batch UUID, never the report path. The pool remains usable after archive removal.
+    private List<Card> archivedDiscards(JsonNode batch) {
+        String id = batch.path("id").asText("");
+        if (!batch.path("issues").isArray() || batch.path("issues").isEmpty()) return List.of();
+        try {
+            if (!UUID.fromString(id).toString().equals(id)) return List.of();
+            var file = folder.resolve(id).resolve("research.json");
+            JsonNode result = JSON.readTree(RecoveryFiles.read(file, 16 * 1024 * 1024));
+            JsonNode candidates = result.path("candidates");
+            if (!candidates.isArray() || candidates.size() > 1000
+                    || candidates.size() != batch.path("registered").asInt(-1)
+                    || !batch.path("cutoff").equals(result.path("cutoff"))) return List.of();
+            var issues = new ArrayList<String>();
+            batch.path("issues").forEach(issue -> issues.add(issue.asText("")));
+            return discarded(id, issues, candidates);
+        } catch (IllegalArgumentException | IOException unavailable) {
+            return List.of();
+        }
+    }
+
     private State read(JsonMapper reader) throws IOException {
         if (Files.notExists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
             return new State(new ArrayList<>(), new ArrayList<>(), new HashSet<>());
@@ -852,16 +944,30 @@ public final class TopicPool {
         Object key = RecoveryFiles.fileKey(stateFile);
         State state;
         try (var stream = Files.newInputStream(stateFile, LinkOption.NOFOLLOW_LINKS)) {
-            state = reader.readerFor(State.class)
+            JsonNode root = reader.readerFor(JsonNode.class)
                     .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .readValue(stream);
+            for (var entry : root.path("batches")) {
+                if (entry instanceof com.fasterxml.jackson.databind.node.ObjectNode batch && !batch.has("discards")) {
+                    batch.set("discards", reader.valueToTree(archivedDiscards(batch)));
+                }
+            }
+            state = reader.readerFor(State.class)
                     .with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                             DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
                             DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
-                    .readValue(stream);
+                    .readValue(root);
             if (state == null || state.draws == null || state.draws.entrySet().stream().anyMatch(e ->
                     !e.getKey().matches("[0-9a-f]{64}") || e.getValue() == null || e.getValue().turns().isEmpty())
                     || state.cards.contains(null) || state.batches.contains(null)
                     || state.frozen.contains(null) || !state.validAliases()) throw new IOException();
+            for (Batch batch : state.batches) {
+                for (Card card : batch.discards()) {
+                    if (!card.grade().equals("F") || card.manual() || card.trashed() || card.started()
+                            || !card.batchId().equals(batch.id()) || card.id().isBlank()
+                            || key(card.title()).isBlank() || key(card.question()).isBlank()) throw new IOException();
+                }
+            }
         } catch (IOException unreadable) {
             // Jackson may quote private questions in both syntax and mapping errors, including nested causes.
             throw new IOException("思维池档案无法读取，原文件已保留。请检查 pool.json 或从备份恢复。");
