@@ -110,7 +110,7 @@ public final class Advisor implements AutoCloseable {
         return withAccounts(gameHome, profile, proxy, false);
     }
 
-    /** Remember desktop sign-ins without selecting an account or making a request on startup. */
+    /** Restore desktop registrations locally. The room schedules catalog checks separately. */
     public static Advisor withAccounts(Path gameHome, Path profile, ProxySelector proxy, boolean remember)
             throws IOException {
         ChatGptAccounts accounts;
@@ -163,7 +163,7 @@ public final class Advisor implements AutoCloseable {
 
     /** No remaining percentage is inferred from a plan or rate-limit error. */
     public String usageHint() {
-        return selectedProfile().map(Profile::usageHint).orElse("尚未选用账号，选用后接收用量");
+        return selectedProfile().map(Profile::usageHint).orElse("暂无已启用且授权的账号");
     }
 
     /** True only when this registration has received an explicit plan limit. */
@@ -198,8 +198,64 @@ public final class Advisor implements AutoCloseable {
     }
 
     /** Changes priority without switching the active account. Positions start at zero. */
-    public synchronized void moveAccount(UUID id, int position) throws IOException {
+    public void moveAccount(UUID id, int position) throws IOException {
         edit(list -> { list.move(id, position); return null; });
+    }
+
+    /** Change eligibility without withdrawing an existing research grant or signing out. */
+    public void enableAccount(UUID id, boolean enabled) throws IOException {
+        edit(list -> { list.setEnabled(id, enabled); return null; });
+    }
+
+    /** Acknowledging a pause is independent of priority, and cannot start a request. */
+    public void resumeRegistration(UUID id) throws IOException {
+        edit(list -> { list.resumeAfterUsageCheck(id); return null; });
+    }
+
+    /** Called only at a task boundary. Never move a live request, its grants or its catalog. */
+    public synchronized boolean followPriority() {
+        if (closed || accounts == null || switching != null || !active.isEmpty() || !agents.isEmpty()) return false;
+        var current = selectedProfile().orElse(null);
+        UUID next = accounts.preferredForNewTask().orElse(null);
+        // With no alternative, retain the original pause diagnosis for the recovery controls.
+        if (next == null && current != null && current.enabled() && current.usageLimited()
+                && current.identity().isPresent()) return false;
+        if (Objects.equals(selectedId, next) && (next == null || current != null)) return false;
+        if (next == null) accounts.clearSelection();
+        else accounts.select(next);
+        forgetSelection();
+        selectedId = next;
+        return true;
+    }
+
+    /** Information-only GET for this exact login. It cannot run a turn or change the active account. */
+    public List<Model> inspectModels(Profile profile) throws IOException, InterruptedException {
+        var list = roster();
+        var login = profile.identity().orElseThrow();
+        if (!profile.availableForNewTask()) throw new Notice("此账号已暂停或未授权。");
+        try {
+            return List.copyOf(service.apply(profile.id()).inspectModels(login));
+        } catch (Failure failure) {
+            if (failure.kind() == ResponsesClient.Kind.USAGE_LIMIT) {
+                synchronized (list) {
+                    if (currentLogin(profile)) list.markUsageLimited(profile.id());
+                }
+            }
+            throw new Notice(diagnostic(failure));
+        }
+    }
+
+    private boolean currentLogin(Profile profile) {
+        return profiles().stream().anyMatch(p -> p.id().equals(profile.id()) && p.availableForNewTask()
+                && p.identity().orElse(null) == profile.identity().orElse(null));
+    }
+
+    /** Do not replace a live catalog, a manual refresh, or an explicit rejection. */
+    public synchronized void seedModels(Profile profile, List<Model> models) {
+        if (closed || accounts == null || !profile.id().equals(selectedId) || !currentLogin(profile)
+                || fetching != null || switching != null || !active.isEmpty() || !agents.isEmpty()
+                || !rejected.isEmpty() || catalog != Catalog.EMPTY || models.isEmpty()) return;
+        catalog = Catalog.of(models);
     }
 
     @FunctionalInterface
@@ -312,6 +368,7 @@ public final class Advisor implements AutoCloseable {
             synchronized (this) {
                 checkActive();
                 if (resume) {
+                    if (!id.equals(selectedId)) throw new Notice("请先核对暂停的原账号。");
                     list.resumeAfterUsageCheck(id);
                 } else {
                     list.select(id);
@@ -363,15 +420,18 @@ public final class Advisor implements AutoCloseable {
     }
 
     /** Signs out only this registration. Other registrations and their tasks stay untouched. */
-    public synchronized boolean logout(UUID id) throws IOException {
+    public boolean logout(UUID id) throws IOException {
         ChatGptAccounts list = roster();
         if (id == null) throw new Notice("请先选择要退出的账号。");
-        cancelRequests(id);
-        if (id.equals(selectedId)) {
-            return disconnectSelected();
+        boolean selected;
+        synchronized (this) {
+            cancelRequests(id);
+            selected = id.equals(selectedId);
+            if (selected) clearSelection();
         }
+        // Revocation can wait on the authentication service. Never hold the UI's catalog lock.
         try {
-            return list.logout(id);
+            return selected ? service.apply(id).logout() : list.logout(id);
         } catch (RuntimeException error) {
             throw new Notice("暂时无法退出此账号，请检查登录状态。");
         }
@@ -779,7 +839,7 @@ public final class Advisor implements AutoCloseable {
                         round::progress);
                 answer = new MeteredRound(result.text(), result.inputTokens(), result.outputTokens(), result.searchSources());
             } else {
-                throw new Notice("请先选择本轮绑定的注册账号。");
+                throw new Notice("请将本轮绑定的账号启用并移到首位。");
             }
             synchronized (this) {
                 checkActive();
@@ -875,21 +935,21 @@ public final class Advisor implements AutoCloseable {
             checkActive();
             throw new Notice(failure.getMessage());
         } catch (Failure failure) {
-            synchronized (this) {
-                boolean limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
-                boolean saved = true;
-                if (limited && accounts != null) {
-                    // A confirmed usage stop belongs to the requesting registration even if the
-                    // turn was cancelled. Keep interruption from closing the local file channel.
-                    boolean interrupted = Thread.interrupted();
-                    try {
-                        accounts.markUsageLimited(owner);
-                    } catch (IOException error) {
-                        saved = false;
-                    } finally {
-                        if (interrupted) Thread.currentThread().interrupt();
-                    }
+            boolean limited = failure.kind() == ResponsesClient.Kind.USAGE_LIMIT;
+            boolean saved = true;
+            if (limited && accounts != null) {
+                // Persist a confirmed stop even after cancellation. The UI reads the catalog under
+                // the Advisor monitor, so never hold that monitor while waiting on the profile file.
+                boolean interrupted = Thread.interrupted();
+                try {
+                    accounts.markUsageLimited(owner);
+                } catch (IOException error) {
+                    saved = false;
+                } finally {
+                    if (interrupted) Thread.currentThread().interrupt();
                 }
+            }
+            synchronized (this) {
                 // A stale request must not invalidate another registration's model catalog.
                 checkActive();
                 if (limited || failure.kind() == ResponsesClient.Kind.AUTHORIZATION) {
