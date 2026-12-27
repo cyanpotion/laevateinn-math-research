@@ -38,6 +38,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final boolean privateRules;
     private volatile String approvedSummary;
     private volatile boolean receivedOpening;
+    private volatile ResearchPilot.Unavailable.Issue issue = ResearchPilot.Unavailable.Issue.UNKNOWN;
     private volatile boolean closed;
     private volatile ResearchRoutes.Opened active;
 
@@ -72,6 +73,19 @@ final class StudioChannel implements ResearchPilot.Channel {
     @Override public boolean allowsOpeningSummary(String summary) {
         // Subsequent retries may only use the latest checked reply produced within this delegation.
         return receivedOpening || summary.equals(approvedSummary);
+    }
+
+    String unconfirmedNotice() {
+        String cause = switch (issue) {
+            case CONNECTION -> "连接失败";
+            case CANCELLED -> "等待已取消";
+            case DEADLINE -> "本机等待超时";
+            case DISCONNECTED -> "连接中断";
+            case PROTOCOL -> "回执格式异常";
+            case SERVICE -> "服务异常";
+            case UNKNOWN -> "";
+        };
+        return (cause.isEmpty() ? "" : cause + "，") + "请求状态不明，未自动重发，请核对。";
     }
 
     boolean limited() {
@@ -161,6 +175,7 @@ final class StudioChannel implements ResearchPilot.Channel {
                         search, independent);
                 reply = deliver(input, ticket);
             } catch (ResearchPilot.Unavailable failure) {
+                if (failure.delivery() == ResearchPilot.Delivery.UNKNOWN) issue = failure.issue();
                 var outcome = switch (failure.delivery()) {
                     case UNKNOWN -> Outcome.UNKNOWN;
                     case ACCEPTED -> failure.inputTokens() >= 0 ? Outcome.COMPLETED : Outcome.FAILED;

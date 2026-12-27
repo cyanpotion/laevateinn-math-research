@@ -88,6 +88,9 @@ class StudioProviderJourneyTest {
                 @Override public Result execute(Control control) throws IOException, InterruptedException {
                     control.check();
                     calls.add(request);
+                    if (failure == Delivery.UNKNOWN) {
+                        throw ResearchPilot.Unavailable.unconfirmed(ResearchPilot.Unavailable.Issue.DISCONNECTED);
+                    }
                     if (failure != null) throw new ResearchPilot.Unavailable(failure);
                     assertTrue(finish.await(10, TimeUnit.SECONDS));
                     String reply = """
@@ -206,6 +209,9 @@ class StudioProviderJourneyTest {
             var failure = assertThrows(ResearchPilot.Unavailable.class,
                     () -> channel.sendObserved(request, message, true, false, 1));
             assertEquals(delivery, failure.delivery());
+            if (delivery == Delivery.UNKNOWN) {
+                assertEquals("连接中断，请求状态不明，未自动重发，请核对。", channel.unconfirmedNotice());
+            }
             assertTrue(first.closed);
             assertEquals(Delivery.REJECTED, assertThrows(ResearchPilot.Unavailable.class,
                     () -> channel.sendObserved(request, message, true, false, 1)).delivery());

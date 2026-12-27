@@ -2257,7 +2257,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         case PAUSED -> "本篇已暂停，恢复后请再次委托。";
                         case LIMIT -> "本组已用完，请选择续试、停止或跳过。";
                         case COLLISION -> "发现撞题，请决定是否改做衍生问题。";
-                        case UNKNOWN, PENDING -> "请求状态不明，未自动重发，请核对。";
+                        case UNKNOWN, PENDING -> channel.unconfirmedNotice();
                         default -> "自动研究已停下，请查阅研究历程。";
                     };
             if (state != null && StudioHandoff.researchStop(state) != null) {

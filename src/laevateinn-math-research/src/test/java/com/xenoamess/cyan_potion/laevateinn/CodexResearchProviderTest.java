@@ -88,6 +88,24 @@ class CodexResearchProviderTest {
                 """.formatted(counts, counts, answer);
     }
 
+    @ParameterizedTest
+    @CsvSource({"responseStreamDisconnected,DISCONNECTED", "httpConnectionFailed,CONNECTION",
+            "responseStreamConnectionFailed,CONNECTION", "responseTooManyFailedAttempts,SERVICE"})
+    void onlyAWhitelistedCauseSurvivesAnUnconfirmedFailure(String type, Unavailable.Issue expected)
+            throws Exception {
+        server.events = """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","items":[],\
+                "error":{"message":"private","codexErrorInfo":{"%s":{"httpStatusCode":null}}}}}}
+                """.formatted(type);
+        try (var session = provider.open(request(false, false))) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(control));
+            assertEquals(Delivery.UNKNOWN, failure.delivery());
+            assertEquals(expected, failure.issue());
+            assertEquals(-1, failure.inputTokens());
+            assertFalse(failure.getMessage().contains("private"));
+        }
+    }
+
     @Test void searchIsScopedToOneRequestAndUsesOnlyConfirmedSources() throws Exception {
         var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
         assertEquals(Set.of(Capability.WEB_SEARCH, Capability.LIVE_STEER), enabled.capabilities());

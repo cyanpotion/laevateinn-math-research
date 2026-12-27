@@ -829,6 +829,8 @@ final class ResearchPilotFlowTest {
             assertFalse(ResearchPilot.rateLimited(model));
             var pending = model.recover().dispatch(revision, "rules");
             assertFalse(ResearchPilot.rateLimited(pending.reject(pending.pending().id(), "其他原因")));
+            var legacy = ResearchPilot.RATE_LIMIT_GAP.replace("服务限流", "Codex 限流");
+            assertTrue(ResearchPilot.rateLimited(pending.reject(pending.pending().id(), legacy)));
             pilot.change(id, ResearchRun::recover);
             assertTrue(ResearchPilot.rateLimited(run(pilot, limited(ResearchPilot.Delivery.REJECTED))));
         }

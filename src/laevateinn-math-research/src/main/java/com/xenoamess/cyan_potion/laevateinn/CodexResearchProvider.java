@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Delivery;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider;
@@ -58,6 +59,29 @@ final class CodexResearchProvider implements ResearchProvider {
     @Override public Session open(Request request) throws Unavailable {
         if (request.search() && !webSearch) throw new Unavailable(Delivery.REJECTED);
         return new Turn(request);
+    }
+
+    private static Issue issue(ResearchAgent.FailureDiagnostic diagnostic) {
+        return switch (diagnostic) {
+            case ResearchAgent.FailureDiagnostic.Local local -> switch (local) {
+                case DEADLINE -> Issue.DEADLINE;
+                case CANCELLED -> Issue.CANCELLED;
+                case OTHER -> Issue.UNKNOWN;
+            };
+            case ResearchAgent.FailureDiagnostic.Exchange rpc -> switch (rpc.reason()) {
+                case DEADLINE -> Issue.DEADLINE;
+                case DISCONNECTED, CLOSED -> Issue.DISCONNECTED;
+                case WRITE_FAILED -> Issue.CONNECTION;
+                case MISMATCH, OVERFLOW, MALFORMED -> Issue.PROTOCOL;
+                case REJECTED -> Issue.UNKNOWN;
+            };
+            case ResearchAgent.FailureDiagnostic.Turn turn -> switch (turn.connection()) {
+                case STREAM_DISCONNECTED -> Issue.DISCONNECTED;
+                case HTTP_CONNECTION, STREAM_CONNECTION -> Issue.CONNECTION;
+                case ATTEMPTS_EXHAUSTED -> Issue.SERVICE;
+                case NONE -> turn.kind() == CodexAppServer.FailureKind.TEMPORARY ? Issue.SERVICE : Issue.UNKNOWN;
+            };
+        };
     }
 
     private record Active(ResearchAgent agent, Control control) {}
@@ -118,6 +142,7 @@ final class CodexResearchProvider implements ResearchProvider {
                 if (denied != null) throw denied;
                 var delivery = Delivery.valueOf(failure.delivery().name());
                 if (failure.rateLimited()) throw Unavailable.rateLimited(delivery);
+                if (delivery == Delivery.UNKNOWN) throw Unavailable.unconfirmed(issue(failure.diagnostic()));
                 if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
                     throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens());
                 }

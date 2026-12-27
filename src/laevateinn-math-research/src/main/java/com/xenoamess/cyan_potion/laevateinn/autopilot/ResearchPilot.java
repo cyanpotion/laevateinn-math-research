@@ -33,7 +33,11 @@ public final class ResearchPilot implements AutoCloseable {
     public static final class Unavailable extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
         private enum Reason { OTHER, BUDGET, RATE_LIMIT }
+        // Only a fixed, payload-free category may reach the game. It never authorizes a retry.
+        public enum Issue { UNKNOWN, DEADLINE, CONNECTION, DISCONNECTED, PROTOCOL, SERVICE, CANCELLED }
+
         private final Delivery delivery;
+        private final Issue issue;
         private final Reason reason;
         private final long inputTokens;
         private final long outputTokens;
@@ -47,13 +51,24 @@ public final class ResearchPilot implements AutoCloseable {
         }
 
         private Unavailable(Delivery delivery, Reason reason, long inputTokens, long outputTokens) {
+            this(delivery, reason, inputTokens, outputTokens, Issue.UNKNOWN);
+        }
+
+        private Unavailable(Delivery delivery, Reason reason, long inputTokens, long outputTokens, Issue issue) {
             super("本轮没有取得完整回复。");
+            this.issue = issue;
             this.delivery = delivery;
             this.reason = reason;
             this.inputTokens = inputTokens;
             this.outputTokens = outputTokens;
         }
 
+        public static Unavailable unconfirmed(Issue issue) {
+            return new Unavailable(Delivery.UNKNOWN, Reason.OTHER, -1, -1, java.util.Objects.requireNonNull(issue));
+        }
+
+        public boolean rateLimited() { return reason == Reason.RATE_LIMIT; }
+        public Issue issue() { return issue; }
         public Delivery delivery() { return delivery; }
         public long inputTokens() { return inputTokens; }
         public long outputTokens() { return outputTokens; }
@@ -73,14 +88,19 @@ public final class ResearchPilot implements AutoCloseable {
         }
     }
 
-    public static final String RATE_LIMIT_GAP =
-            "Codex 限流，尚未确认额度耗尽。请先等待或在「管理用量」核对，确认触限后可禁用原账号再交接。";
+    private static final String LIMIT_ADVICE =
+            "限流，尚未确认额度耗尽。请先等待或在「管理用量」核对，确认触限后可禁用原账号再交接。";
+    public static final String RATE_LIMIT_GAP = "服务" + LIMIT_ADVICE;
+    private static final String LEGACY_RATE_LIMIT_GAP = "Codex " + LIMIT_ADVICE;
 
-    // ResearchRun deduplicates gaps. A repeated limit must still leave a fresh local receipt,
-    // including when an earlier model reply happened to supply exactly the same text.
+    // The reason must add a distinct gap even if the model previously supplied identical text.
     private static String rateLimitGap(List<String> previous) {
-        String gap = RATE_LIMIT_GAP;
-        for (int n = 2; previous.contains(gap); n++) gap = RATE_LIMIT_GAP + "（记录 " + n + "）";
+        return rateLimitGap(previous, RATE_LIMIT_GAP);
+    }
+
+    private static String rateLimitGap(List<String> previous, String message) {
+        String gap = message;
+        for (int n = 2; previous.contains(gap); n++) gap = message + "（记录 " + n + "）";
         return gap;
     }
 
@@ -100,7 +120,8 @@ public final class ResearchPilot implements AutoCloseable {
                     return event.attempt() != null && event.attempt().equals(prior.attempt())
                             && event.report() == null && after.equals(run.gaps())
                             && after.size() == before.size() + 1 && after.subList(0, before.size()).equals(before)
-                            && after.getLast().equals(rateLimitGap(before));
+                            && (after.getLast().equals(rateLimitGap(before))
+                            || after.getLast().equals(rateLimitGap(before, LEGACY_RATE_LIMIT_GAP)));
                 }
                 default -> { return false; }
             }
