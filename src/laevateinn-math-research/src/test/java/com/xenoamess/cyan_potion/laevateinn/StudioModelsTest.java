@@ -187,6 +187,31 @@ final class StudioModelsTest {
         assertFalse(continuation.valid(room));
     }
 
+    @Test void latestFollowsNewCatalogEntriesWhileANumberedPinRetainsItsSlug() throws Exception {
+        room.advisor.select("alternate", "low");
+        press("settings");
+        var form = prompt("step_models");
+        form.accept().accept(form.text().replace("0 选题=继承", "0 选题=最新")
+                .replace("1 开题=继承", "1 开题=2 xhigh"));
+        var draw = room.models.snapshot(room, "", 0);
+        var paper = room.models.snapshot(room, "paper", 1);
+        assertEquals(ASTRA, draw.choice(0));
+        assertEquals(ASTRA, paper.choice(1));
+        catalog = CATALOG.replace("[{", """
+                [{"slug":"gpt-7-astra","display_name":"New","visibility":"list",
+                  "supported_reasoning_levels":["xhigh"]},{
+                """);
+        room.advisor.refreshModels();
+        assertFalse(draw.valid(room));
+        assertTrue(paper.valid(room));
+        assertEquals(new Choice("gpt-7-astra", "xhigh"), room.models.resolve(room, "", 0));
+        assertEquals(ASTRA, room.models.resolve(room, "paper", 1));
+        assertEquals(LOW, room.advisor.resolveChoice(null));
+        String reopened = prompt("step_models").text();
+        assertTrue(reopened.contains("0 选题=最新"));
+        assertTrue(reopened.contains("1 开题=3 xhigh"));
+    }
+
     @Test void changingRegistrationsOrReloggingCannotReuseTheActiveAuthorization() throws Exception {
         press("settings");
         prompt("step_models").replace("1 开题=继承", "1 开题=1 low");

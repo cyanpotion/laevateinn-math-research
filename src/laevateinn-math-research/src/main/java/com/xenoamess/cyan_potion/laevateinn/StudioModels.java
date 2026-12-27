@@ -43,8 +43,10 @@ final class StudioModels {
     }
 
     private static void checkStep(String id, int step) {
-        if (step < 0 || step >= STEPS.size() || (step == 0) != (id == null || id.isEmpty())
-                || step > 0 && id.isBlank()) throw new IllegalArgumentException("请核对论文和研究步骤。");
+        boolean draw = id == null || id.isEmpty();
+        if (draw ? step != 0 : id.isBlank() || step < 1 || step >= STEPS.size()) {
+            throw new IllegalArgumentException("请核对论文和研究步骤。");
+        }
     }
 
     Choice resolve(ResearchSession s, String paperId, int step) throws IOException {
@@ -100,25 +102,29 @@ final class StudioModels {
                 form = form(s, id);
             }
             s.edit(paperOnly ? "本篇分步模型  ·  第 1 到 7 步" : "当前账号的分步模型  ·  第 0 到 7 步",
-                    form.template(), value -> {
-                        synchronized (s.advisor) {
-                            try {
-                                Form now = form(s, id);
-                                if (!now.equals(form) || now.settings.login() != form.settings.login()) {
-                                    s.message = CHANGED;
-                                    return;
-                                }
-                                Map<Integer, Choice> next = form.parse(s.advisor, value);
-                                if (paperOnly) papers.put(form.settings.key(), next);
-                                else registrations.put(form.settings.key().owner(), next);
-                                s.message = "本次游戏的分步偏好已更新。已授权的模型有变化时，需重新核对委托。";
-                            } catch (IOException invalid) {
-                                s.message = invalid.getMessage();
-                            }
-                        }
-                    });
+                    form.template(), value -> save(s, form, value));
         } catch (IOException unavailable) {
             s.message = unavailable.getMessage();
+        }
+    }
+
+    private void save(ResearchSession s, Form original, String value) {
+        var key = original.settings.key();
+        synchronized (s.advisor) {
+            try {
+                Form current = form(s, key.id());
+                if (!current.equals(original) || current.settings.login() != original.settings.login()) {
+                    s.message = CHANGED;
+                    return;
+                }
+                Map<Integer, Choice> next = original.parse(s.advisor, value);
+                if (key.id().isEmpty()) registrations.put(key.owner(), next);
+                else if (next.isEmpty()) papers.remove(key);
+                else papers.put(key, next);
+                s.message = "本次游戏的分步偏好已更新。已授权的模型有变化时，需重新核对委托。";
+            } catch (IOException invalid) {
+                s.message = invalid.getMessage();
+            }
         }
     }
 
