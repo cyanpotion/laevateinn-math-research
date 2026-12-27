@@ -7,10 +7,14 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
 
 import java.awt.Color;
 import java.awt.Rectangle;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -312,6 +316,59 @@ final class StudioResearchTest {
             s.activePaperMode = StudioExecution.Mode.CODEX;
             assertChannel(s, "本篇通道  ·  Codex");
         }
+    }
+
+    @ParameterizedTest @NullSource @EnumSource(Notebook.Harness.class)
+    void archivedChannelIsReadFromThePaperWithoutBindingAnOlderArchive(Notebook.Harness harness) throws IOException {
+        var profile = home.resolve("profile");
+        var book = new Notebook(home, profile);
+        var card = book.topics().add("Paths", "How many endpoints?");
+        String id = Notebook.paperId(card);
+        String state = "research/workflow/state.json";
+        if (harness == null) {
+            // A pre-channel archive never had a binding, including in its first committed checkpoint.
+            book.store().create(id, card.title());
+            var old = JSON.createObjectNode().put("id", id).put("imported", false)
+                    .putPOJO("origin", card).putPOJO("run", ResearchRun.start(id, 1, 1));
+            book.store().saveEvidence(id, state, JSON.writeValueAsBytes(old));
+            book.topics().markStarted(card.id(), id);
+        } else {
+            book.startReviewed(card, "", 1, harness);
+        }
+        var paper = book.store().saveDraft(id, "A nontrivial path has two endpoints.", null);
+        var run = book.run(id).orElseThrow();
+        for (int step = 1; step <= 7; step++) {
+            var sent = run.dispatch("v1", "rules");
+            run = sent.finish(sent.pending().id(), StepReport.unverified("v1", "No evidence.")).skip();
+        }
+        book.saveRun(id, run);
+        assertEquals(Notebook.Kind.COMPLETED, book.kind(id));
+        var checkpoint = paper.directory().resolve(state);
+        var before = Files.readAllBytes(checkpoint);
+        var modified = Files.getLastModifiedTime(checkpoint);
+        var head = paper.directory().resolve(".git/refs/heads/master");
+        String commit = Files.readString(head);
+        new StudioExecution(profile).save(StudioExecution.Feature.RESEARCH,
+                harness == Notebook.Harness.CODEX ? StudioExecution.Mode.DIRECT : StudioExecution.Mode.CODEX);
+
+        try (var s = new ResearchSession(home, profile, false)) {
+            for (String idButton : List.of("library", "book_0", "research_record")) {
+                assertTrue(s.execute("press", JSON.createObjectNode().put("id", idButton)).path("ok").asBoolean());
+            }
+            assertEquals(ResearchSession.Screen.RESEARCH, s.screen);
+            assertEquals(Notebook.Kind.COMPLETED, s.kind);
+            assertEquals(run, s.run);
+            assertFalse(StudioResearch.canStart(s, false));
+            assertChannel(s, switch (harness) {
+                case DIRECT -> "本篇通道  ·  直连";
+                case CODEX -> "本篇通道  ·  Codex";
+                case null -> "本篇通道待核对";
+            });
+        }
+        assertEquals(commit, Files.readString(head));
+        assertEquals(modified, Files.getLastModifiedTime(checkpoint));
+        assertArrayEquals(before, Files.readAllBytes(checkpoint));
+        assertEquals(Optional.ofNullable(harness), new Notebook(home, profile).harness(id));
     }
 
     private static void assertChannel(ResearchSession s, String label) throws IOException {
