@@ -23,7 +23,7 @@ class TopicDrawRecoveryTest {
 
     private TopicDraw plan(UUID owner, Map<String, Integer> weights, boolean authorized, TopicDraw.Search search)
             throws IOException {
-        return new TopicDraw(new TopicPool(profile, RULES), owner, profile.resolve("shelf"), 30, "graphs",
+        return new TopicDraw(new TopicPool(profile, RULES), owner, profile.resolve("shelf"), 10, "graphs",
                 weights, List::of, () -> authorized, search, 3);
     }
 
@@ -32,7 +32,7 @@ class TopicDrawRecoveryTest {
         var rows = reply.putArray("candidates");
         for (int n = from; n <= to; n++) {
             var row = rows.addObject().put("title", "Topic " + n).put("question", "Question " + n)
-                    .put("field", n <= 20 ? "Trees" : "Paths").put("source", "https://example.invalid/graphs")
+                    .put("field", n <= 7 ? "Trees" : "Paths").put("source", "https://example.invalid/graphs")
                     .put("overlap", "clear").put("confidence", "中").put("decision", "未入选")
                     .put("reason", "需复核").put("condition", "核对推广").put("evidence", "第 2 节");
             for (int i = 0; i < 8; i++) row.withArray("points").add(4);
@@ -45,56 +45,70 @@ class TopicDrawRecoveryTest {
             "{\"cutoff\":\"2025-02-30\",\"candidates\":[]}",
             "{\"cutoff\":\"2025-01-01\",\"candidates\":["
     })
-    void invalidFollowupKeepsTheReservationUntilFreshConsentForOnlyTheMissingField(String invalid) throws Exception {
+    void invalidReplyPreservesEarlierCardsAndNextConsentStartsAFreshWeightedSearch(String invalid) throws Exception {
         var owner = UUID.randomUUID();
         var weights = new LinkedHashMap<String, Integer>();
-        weights.put("Trees", 2);
-        weights.put("Paths", 1);
+        weights.put("Trees", 7);
+        weights.put("Paths", 3);
         var requests = new ArrayList<String>();
         var draw = plan(owner, weights, true, request -> {
             requests.add(request);
-            return switch (requests.size()) {
-                case 1 -> response(1, 28);
-                case 2 -> invalid;
-                default -> fail("Invalid replies must stop automatic searches");
-            };
+            return response(1, 8);
         });
-        var stopped = draw.run(draw.preview(), ignored -> {});
-        assertEquals(2, requests.size());
-        assertTrue(stopped.message().contains("本轮未确认"));
-        assertEquals(Map.of("Trees", 0, "Paths", 2), stopped.batch().remaining());
+        var first = draw.run(draw.preview(), ignored -> {}).batch();
+        assertEquals(List.of(draw.preview()), requests);
+        assertEquals(8, first.cards().size());
+        assertEquals(Map.of("Trees", 0, "Paths", 2), first.remaining());
+        var broken = plan(owner, weights, true, request -> {
+            requests.add(request);
+            return invalid;
+        });
+        var stopped = broken.run(broken.preview(), ignored -> {});
+        assertEquals(List.of(draw.preview(), broken.preview()), requests);
+        assertTrue(stopped.message().contains("本轮未确认"), stopped::message);
+        assertNotEquals(first.id(), stopped.batch().id());
+        assertTrue(stopped.batch().cards().isEmpty());
         var file = profile.resolve("topics/pool.json");
         byte[] saved = Files.readAllBytes(file);
 
         var reopened = new TopicPool(profile, RULES);
-        assertEquals(stopped.batch(), reopened.latestReveal().orElseThrow());
+        assertEquals(first, reopened.latestReveal().orElseThrow());
+        assertEquals(first.cards(), reopened.cards());
         assertEquals(1, reopened.batches().size());
-        TopicDraw.Search resume = request -> {
+        TopicDraw.Search search = request -> {
             requests.add(request);
-            return response(29, 30);
+            return response(9, 10);
         };
-        assertTrue(plan(UUID.randomUUID(), weights, true, resume).preview().contains("新批次"));
-        assertTrue(plan(owner, weights.reversed(), true, resume).preview().contains("新批次"));
-        var denied = plan(owner, weights, false, resume);
-        assertEquals(stopped.batch(), denied.run(denied.preview(), ignored -> {}).batch());
-        var stale = plan(owner, weights, true, resume);
-        assertThrows(IOException.class, () -> stale.run(draw.preview(), ignored -> {}));
+        assertFalse(plan(UUID.randomUUID(), weights, true, search).preview().contains("可能已送达"));
+        assertFalse(plan(owner, weights.reversed(), true, search).preview().contains("可能已送达"));
+        var denied = plan(owner, weights, false, search);
+        assertTrue(denied.run(denied.preview(), ignored -> {}).message().contains("授权"));
+        var stale = plan(owner, weights, true, search);
+        assertThrows(IOException.class, () -> stale.run(broken.preview(), ignored -> {}));
 
-        var fresh = plan(owner, weights, true, resume);
+        var fresh = plan(owner, weights, true, search);
         assertTrue(fresh.preview().contains("可能已送达"));
-        assertTrue(fresh.preview().contains("最多再检索 1 次"));
-        assertTrue(fresh.preview().contains("目标 2 张"));
-        assertTrue(fresh.preview().contains("\"targets\":{\"Trees\":0,\"Paths\":2}"));
+        assertTrue(fresh.preview().contains("仅发起 1 次检索"));
+        assertTrue(fresh.preview().contains("目标 10 张"));
+        assertTrue(fresh.preview().contains("\"targets\":{\"Trees\":7,\"Paths\":3}"));
+        assertFalse(fresh.preview().contains("\"taken\":"));
+        assertEquals(1, fresh.allowance());
         assertEquals(2, requests.size());
         assertArrayEquals(saved, Files.readAllBytes(file));
 
         var complete = fresh.run(fresh.preview(), ignored -> {}).batch();
         assertEquals(3, requests.size());
         assertEquals(fresh.preview(), requests.getLast());
-        assertEquals(stopped.batch().id(), complete.id());
-        assertEquals(stopped.batch().cards(), complete.cards().subList(0, 28));
-        assertEquals(0, complete.deficit());
-        assertEquals(2, reopened.batches().getLast().target());
+        assertTrue(fresh.preview().contains("请求编号 " + complete.id()));
+        assertNotEquals(stopped.batch().id(), complete.id());
+        assertNotEquals(first.id(), complete.id());
+        assertEquals(10, complete.target());
+        assertEquals(2, complete.cards().size());
+        assertEquals(8, complete.deficit());
+        assertEquals(Map.of("Trees", 7, "Paths", 1), complete.remaining());
+        assertEquals(10, reopened.cards().size());
+        assertTrue(reopened.cards().containsAll(first.cards()));
+        assertEquals(List.of(10, 10), reopened.batches().stream().map(TopicPool.Batch::target).toList());
         assertEquals(complete, reopened.latestReveal().orElseThrow());
     }
 }

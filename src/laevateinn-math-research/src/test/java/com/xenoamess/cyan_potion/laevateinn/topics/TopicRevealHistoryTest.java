@@ -44,11 +44,19 @@ class TopicRevealHistoryTest {
         return result.toString();
     }
 
-    private TopicPool.Batch draw(TopicPool pool, int limit, Map<String, Integer> weights, TopicDraw.Search search)
+    private TopicPool.Batch draw(TopicPool pool, int target, Map<String, Integer> weights, ObjectNode... rows)
             throws IOException {
-        var draw = new TopicDraw(pool, owner, profile.resolve("shelf"), 10, "graphs", weights,
-                List::of, () -> true, search, limit);
-        return draw.run(draw.preview(), ignore -> {}).batch();
+        var searches = new AtomicInteger();
+        var draw = new TopicDraw(pool, owner, profile.resolve("shelf"), target, "graphs", weights,
+                List::of, () -> true, request -> {
+                    assertEquals(1, searches.incrementAndGet());
+                    return reply(rows);
+                });
+        var result = draw.run(draw.preview(), ignore -> {});
+        assertEquals(1, searches.get(), result::message);
+        assertEquals(draw.requestId().toString(), result.batch().id());
+        assertEquals(result.batch(), pool.batches().getLast(), result::message);
+        return result.batch();
     }
 
     @Test void newManualAndEmptyProfilesNeverInventCardsOrCreateLocksDuringReplay() throws Exception {
@@ -58,8 +66,8 @@ class TopicRevealHistoryTest {
         assertFalse(Files.exists(stateFile()));
         pool.add("Handwritten", "Question", "");
         assertTrue(pool.latestReveal().isEmpty());
-        draw(pool, 2, Map.of(), request -> reply());
-        assertEquals(2, pool.batches().size());
+        draw(pool, 1, Map.of());
+        assertEquals(1, pool.batches().size());
         Files.delete(lock());
         byte[] before = Files.readAllBytes(stateFile());
         assertTrue(reopened().latestReveal().isEmpty());
@@ -67,57 +75,53 @@ class TopicRevealHistoryTest {
         assertArrayEquals(before, Files.readAllBytes(stateFile()));
     }
 
-    @Test void replayUsesOneInterleavedDrawInTurnOrderIncludingTrailingEmptyReviewsAndLostReplies() throws Exception {
+    @Test void legacyReplayUsesOnlyItsOwnReviewedPartsInTurnOrderAndSkipsLostReplies() throws Exception {
         var pool = new TopicPool(profile, RULES);
         var weights = new LinkedHashMap<String, Integer>();
         weights.put("Trees", 7);
         weights.put("Paths", 3);
-        var requests = new AtomicInteger();
-        var actual = draw(pool, 5, weights, request -> switch (requests.incrementAndGet()) {
-            case 1 -> reply(row("Tree", "Trees"), JSON.createObjectNode());
-            case 2 -> {
-                var interim = pool.latestReveal().orElseThrow();
-                assertEquals(1, interim.cards().size());
-                pool.accept(10, "graphs", List.of(), weights, reply(row("Separate", "Trees")));
-                assertEquals("Separate", pool.latestReveal().orElseThrow().cards().getFirst().title());
-                yield reply(JSON.createObjectNode(), row("Path", "Paths"));
-            }
-            case 3 -> reply(JSON.createObjectNode());
-            default -> throw new IOException("unconfirmed search");
-        });
-        assertEquals(4, requests.get());
-        assertEquals(2, actual.cards().size());
-        assertEquals(5, actual.registered());
-        assertEquals(List.of("T2", "T3", "T5"), actual.issues().stream().map(s -> s.split(" ")[0]).toList());
-        assertEquals(Map.of("Trees", 6, "Paths", 2), actual.remaining());
-        pool.trash(actual.cards().getFirst().id());
-        pool.markStarted(actual.cards().getLast().id(), "local-paper");
-        var state = (ObjectNode) JSON.readTree(Files.readString(stateFile()));
-        checkpoint(state).remove("limit"); // Original checkpoint format.
+        var first = draw(pool, 10, weights, row("Tree", "Trees"), JSON.createObjectNode());
+        assertEquals(first, pool.latestReveal().orElseThrow());
+        var separate = pool.accept(10, "graphs", List.of(), weights, reply(row("Separate", "Trees")));
+        assertEquals(separate, pool.latestReveal().orElseThrow());
+        var last = pool.accept(10, "graphs", List.of(), weights, reply(JSON.createObjectNode(), row("Path", "Paths")));
+        pool.accept(10, "graphs", List.of(), weights, reply(JSON.createObjectNode()));
+        pool.trash(first.cards().getFirst().id());
+        pool.markStarted(last.cards().getFirst().id(), "local-paper");
+
+        var state = legacyHistory();
+        appendLegacyReview(state, 2, Map.of("Trees", 6, "Paths", 3));
+        appendLegacyReview(state, 3, Map.of("Trees", 6, "Paths", 2));
+        turns(state).addObject().put("rules", turns(state).get(0).path("rules").textValue()).put("batch", "");
         Files.writeString(stateFile(), state.toString());
         byte[] before = Files.readAllBytes(stateFile());
         var modified = Files.getLastModifiedTime(stateFile());
         var replay = reopened().latestReveal().orElseThrow();
-        assertEquals(actual, replay);
+        assertEquals(checkpoint(state).path("id").textValue(), replay.id());
+        assertEquals(List.of(first.cards().getFirst(), last.cards().getFirst()), replay.cards());
+        assertEquals(5, replay.registered());
+        assertEquals(List.of("T2", "T3", "T5"), replay.issues().stream().map(s -> s.split(" ")[0]).toList());
+        assertEquals(Map.of("Trees", 6, "Paths", 2), replay.remaining());
         assertEquals(List.of("Trees", "Paths"), List.copyOf(replay.targets().keySet()));
         assertThrows(UnsupportedOperationException.class, () -> replay.cards().clear());
         assertThrows(UnsupportedOperationException.class, () -> replay.targets().clear());
         assertArrayEquals(before, Files.readAllBytes(stateFile()));
         assertEquals(modified, Files.getLastModifiedTime(stateFile()));
-        assertEquals(4, requests.get());
     }
 
-    @Test void manualReappraisalKeepsItsOriginalGlassFaceAfterSubsequentFreeze() throws Exception {
+    @Test void aLaterFreezeHidesTheEarlierRevealButKeepsItsOriginalFaceInHistory() throws Exception {
         var pool = new TopicPool(profile, RULES);
         var manual = pool.add("Original wording", "Original problem", "");
-        var actual = pool.accept(30, "graphs", List.of(), reply(row("New wording", "Trees")
+        var actual = pool.accept(1, "graphs", List.of(), reply(row("New wording", "Trees")
                 .put("previousId", manual.id()).put("previousBatchId", "").put("change", "限定范围")));
         assertEquals(1, actual.cards().size());
-        var frozen = pool.accept(100, "new scope", List.of(), reply(row("Original wording", "Trees")
+        assertEquals(actual, reopened().latestReveal().orElseThrow());
+        var frozen = pool.accept(1, "new scope", List.of(), reply(row("Original wording", "Trees")
                 .put("freeze", "已有证明")));
         assertTrue(frozen.cards().isEmpty());
         assertEquals("冻结", pool.cards().getFirst().grade());
-        var result = reopened().latestReveal().orElseThrow();
+        assertTrue(reopened().latestReveal().isEmpty());
+        var result = reopened().batches().getFirst();
         assertEquals(actual, result);
         var reviewed = result.cards().getFirst();
         assertEquals("X", reviewed.badge());
@@ -125,27 +129,40 @@ class TopicRevealHistoryTest {
         assertNotEquals("冻结", reviewed.grade());
     }
 
-    @Test void emptyReplacementCheckpointFallsBackToLastActualPartWithoutGuessingItsGroup() throws Exception {
+    @Test void anEmptyReviewNeverReplaysThePreviousRequestEvenWithoutCheckpoints() throws Exception {
         var pool = new TopicPool(profile, RULES);
-        var rounds = new AtomicInteger();
-        var complete = draw(pool, 2, Map.of(), request -> {
-            if (rounds.incrementAndGet() == 2) return reply(row("Last slot", "Trees"));
-            var items = new ObjectNode[9];
-            for (int i = 0; i < items.length; i++) items[i] = row("First group " + i, "Trees");
-            return reply(items);
-        });
-        assertEquals(complete, pool.latestReveal().orElseThrow());
-        var last = pool.batches().getLast();
-        assertEquals(1, last.target());
-        var empty = draw(pool, 1, Map.of(), request -> reply());
-        assertNotEquals(complete.id(), empty.id());
-        assertEquals(last, pool.latestReveal().orElseThrow());
+        var items = new ObjectNode[11];
+        for (int i = 0; i < items.length; i++) items[i] = row("First group " + i, "Trees");
+        var first = draw(pool, 10, Map.of(), items);
+        assertEquals(11, first.cards().size());
+        assertEquals(first, reopened().latestReveal().orElseThrow());
+        var empty = draw(pool, 10, Map.of());
+        assertNotEquals(first.id(), empty.id());
+        assertTrue(empty.cards().isEmpty());
+        assertEquals(List.of(first, empty), pool.batches());
+        assertTrue(reopened().latestReveal().isEmpty());
         var state = (ObjectNode) JSON.readTree(Files.readString(stateFile()));
         state.remove("draws");
         Files.writeString(stateFile(), state.toString());
         Files.delete(lock());
-        assertEquals(last, reopened().latestReveal().orElseThrow());
+        assertTrue(reopened().latestReveal().isEmpty());
         assertFalse(Files.exists(lock()));
+    }
+
+    // The original archive had a separate group UUID, no limit, and per-turn deficit targets.
+    private ObjectNode legacyHistory() throws IOException {
+        var state = (ObjectNode) JSON.readTree(Files.readString(stateFile()));
+        checkpoint(state).put("id", UUID.randomUUID().toString()).remove("limit");
+        return state;
+    }
+
+    private static void appendLegacyReview(ObjectNode state, int index, Map<String, Integer> remaining) {
+        var batch = part(state, index);
+        batch.put("target", remaining.values().stream().mapToInt(Integer::intValue).sum());
+        var targets = (ObjectNode) batch.path("targets");
+        remaining.forEach(targets::put);
+        turns(state).addObject().put("rules", turns(state).get(0).path("rules").textValue())
+                .put("batch", batch.path("id").textValue());
     }
 
     private static ObjectNode checkpoint(ObjectNode state) {
@@ -173,11 +190,13 @@ class TopicRevealHistoryTest {
 
     @Test void ambiguousOrCorruptDrawCannotBeReconstructedByCrossingCheckpoints() throws Exception {
         var pool = new TopicPool(profile, RULES);
-        var round = new AtomicInteger();
-        var actual = draw(pool, 2, Map.of("Trees", 1), request ->
-                reply(row("PrivateMarker" + round.incrementAndGet(), "Trees")));
-        assertEquals(2, actual.cards().size());
-        var state = (ObjectNode) JSON.readTree(Files.readString(stateFile()));
+        var weights = Map.of("Trees", 1);
+        draw(pool, 10, weights, row("PrivateMarker1", "Trees"));
+        pool.accept(10, "graphs", List.of(), weights, reply(row("PrivateMarker2", "Trees")));
+        var state = legacyHistory();
+        appendLegacyReview(state, 1, Map.of("Trees", 9));
+        Files.writeString(stateFile(), state.toString());
+        assertEquals(2, reopened().latestReveal().orElseThrow().cards().size());
         reject(state, List.of(
                 s -> part(s, 1).put("focus", "other draw"),
                 s -> part(s, 1).put("target", 10),

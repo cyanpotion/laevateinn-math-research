@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
-/** A single consent covers the visible inputs and one group of step-zero searches for the missing places. */
+/** One approved request and one review. Only legacy records can group several reviews. */
 public final class TopicDraw {
     private static final int DEFAULT_LIMIT = 10;
 
@@ -59,7 +59,7 @@ public final class TopicDraw {
         default Collection<String> localExclusions() throws IOException { return titles(); }
     }
 
-    /** Aggregate of the persisted reviews, including partial progress on cancellation or failure. */
+    /** The reviewed batch, or its request identity when the operation did not finish. */
     public record Result(Batch batch, String message) {
         @Override public String toString() { return message; }
     }
@@ -107,7 +107,6 @@ public final class TopicDraw {
             return new Checkpoint(id, next, limit);
         }
 
-        int remaining() { return limit - turns.size() % limit; }
     }
 
     record Reservation(String key, Checkpoint reserved, Map<String, Card> approved, Set<String> taken,
@@ -137,8 +136,6 @@ public final class TopicDraw {
     private final List<Card> history;
     private final Checkpoint expected;
     private final Checkpoint initial;
-    private final int configuredLimit;
-    private final int allowance;
     private final Batch saved;
     private final String selectionRevision;
     private final String privateDigest;
@@ -151,17 +148,16 @@ public final class TopicDraw {
         this(pool, owner, collection, target, focus, weights, shelf, authorized, search, DEFAULT_LIMIT);
     }
 
-    /** New batches use the selected group size. Resumption cannot expand an existing group or this consent. */
+    /** Retained for callers with a research schedule. It never grants extra draw requests. */
     public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
                      Shelf shelf, BooleanSupplier authorized, Search search, int limit) throws IOException {
         this(pool, owner, collection, target, focus, weights, shelf, authorized, adapt(search), limit);
     }
 
-    /** Recheck each attempt against the selected source. Bundled rules still refresh between attempts. */
+    /** Keep the same local request ID from disclosure through reservation and review. */
     public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
                      Shelf shelf, BooleanSupplier authorized, PinnedSearch search, int limit) throws IOException {
         validateLimit(limit);
-        configuredLimit = limit;
         this.pool = Objects.requireNonNull(pool);
         this.shelf = Objects.requireNonNull(shelf);
         this.authorized = Objects.requireNonNull(authorized);
@@ -180,41 +176,15 @@ public final class TopicDraw {
         Snapshot snapshot = pool.drawSnapshot(key);
         history = snapshot.cards;
         expected = snapshot.checkpoint;
-        var fresh = new Checkpoint(UUID.randomUUID().toString(), List.of(), limit);
-        var checkpoint = expected == null ? fresh : expected;
-        Batch summary = empty(checkpoint.id, target, focus, distribution, targets);
-        if (expected != null) {
-            Map<String, Integer> archived = new HashMap<>();
-            for (int i = 0; i < snapshot.batches.size(); i++) {
-                if (archived.put(snapshot.batches.get(i).id(), i) != null) throw new IOException("选题审核批次重复。");
-            }
-            int previous = -1;
-            for (Turn turn : expected.turns) {
-                if (turn.batch.isEmpty()) continue;
-                Integer index = archived.get(turn.batch);
-                if (index == null || index <= previous) throw new IOException("选题断点与审核批次不符。");
-                previous = index;
-                var part = snapshot.batches.get(index);
-                // A resumed review must be as trustworthy as a replay before it reduces a paid search's deficit.
-                try {
-                    checkRevealPart(part);
-                } catch (IOException | RuntimeException invalid) {
-                    throw new IOException("选题断点的审核记录无效。请检查 pool.json 或从备份恢复。");
-                }
-                summary = merge(summary, part);
-            }
-            if (summary.deficit() == 0) {
-                checkpoint = fresh;
-                summary = empty(fresh.id, target, focus, distribution, targets);
-            }
-        }
-        initial = checkpoint;
-        allowance = Math.min(limit, initial.remaining());
-        saved = summary;
+        // Previous requests, including interrupted ones, are immutable. A new approval always
+        // targets the requested count, even if the same topic or distribution was used before.
+        if (expected != null) validatePrior(snapshot, empty(expected.id, target, focus, distribution, targets));
+        initial = new Checkpoint(UUID.randomUUID().toString(), List.of(), 1);
+        saved = empty(initial.id, target, focus, distribution, targets);
         selectionRevision = pool.rules().selectionRevision();
         privateDigest = pool.rules().isPrivate() ? pool.drawRules().digest() : null;
         requireSelection();
-        preview = request(initial, saved, allowance);
+        preview = request(saved);
     }
 
     /** Local consent label only. No private path, revision or digest belongs in the search input. */
@@ -226,31 +196,44 @@ public final class TopicDraw {
         }
     }
 
-    /** The actual per-confirmation cap, including any remainder in the restored group. */
-    public int allowance() { return allowance; }
-
-    /** Exact first request, including the scope and limit of deficit-only follow-ups. */
+    public int allowance() { return 1; }
+    public UUID requestId() { return UUID.fromString(initial.id); }
     public String preview() { return preview; }
 
-    private String request(Checkpoint checkpoint, Batch progress, int left) throws IOException {
-        int used = checkpoint.turns.size();
-        int limit = checkpoint.limit;
-        String state = used == 0 ? "新批次" : used % limit == 0 ? "上一组已到限，确认后再续一组" : "从本机断点补抽";
-        String bounds = configuredLimit == limit ? "每组上限 " + limit + " 次。"
-                : "本批沿用原上限，每组 " + limit + " 次。当前设置为 " + configuredLimit + " 次，本次按较小的额度检索。";
-        String warning = used > 0 && checkpoint.turns.getLast().batch.isEmpty()
-                ? "上次请求未取得完整审核记录，可能已送达。请先核对，确认后将新发检索请求。\n" : "";
-        var fields = new StringBuilder();
-        progress.remaining().forEach((name, missing) -> fields.append(name).append(" · 已收录 ")
-                .append(progress.targets().get(name) - missing).append(" / ").append(progress.targets().get(name))
-                .append("，缺额 ").append(missing).append(" 张。\n"));
-        return state + " · 目标 " + progress.target() + " 张，已收录 " + progress.cards().size()
-                + " 张，缺额 " + progress.deficit() + " 张。\n" + warning
-                + bounds + "第 " + (used / limit + 1) + " 组，第 " + (used % limit + 1) + " 次。含本次最多再检索 "
-                + left + " 次，补齐即停。只沿用下列资料及本次选定的第 0 步规范，后续按缺额调整本轮建议候选数，更新剩余轮次和本批已收录题名。"
-                + "taken 中的题目已占本批名额，不再复评或重复提交。\n" + fields
-                + TopicPool.requestFor(progress.deficit(), progress.focus(), titles, history, progress.remaining(),
-                progress.cards().stream().map(Card::title).toList());
+    private String request(Batch batch) throws IOException {
+        String warning = expected != null && expected.turns.getLast().batch.isEmpty()
+                ? "上次请求可能已送达，未取得完整审核记录。确认后将发起独立的新请求。\n" : "";
+        return "请求编号 " + batch.id() + "\n目标 " + batch.target() + " 张，仅发起 1 次检索。"
+                + "按实际合格数量收录，可能多于或少于目标，也可能为 0 张。"
+                + "\n" + warning + TopicPool.requestFor(batch.target(), batch.focus(), titles, history,
+                batch.targets(), batch.weights(), batch.id());
+    }
+
+    private void validatePrior(Snapshot snapshot, Batch previous) throws IOException {
+        var archived = new HashMap<String, Integer>();
+        for (int i = 0; i < snapshot.batches.size(); i++) {
+            if (archived.put(snapshot.batches.get(i).id(), i) != null) throw new IOException("选题审核批次重复。");
+        }
+        if (archived.containsKey(expected.id) && (expected.limit != 1 || expected.turns.size() != 1
+                || !expected.id.equals(expected.turns.getFirst().batch))) throw new IOException("选题请求编号冲突。");
+        int last = -1;
+        for (Turn turn : expected.turns) {
+            if (turn.batch.isEmpty()) continue;
+            int index = archived.getOrDefault(turn.batch, -1);
+            if (index <= last) throw new IOException("选题断点与审核批次不符。");
+            last = index;
+            var part = snapshot.batches.get(index);
+            try {
+                checkRevealPart(part);
+            } catch (RuntimeException malformed) {
+                throw new IOException("选题审核记录损坏。", malformed);
+            }
+            if (part.id().equals(expected.id)) {
+                if (expected.turns.size() != 1 || expected.limit != 1 || previous.target() != part.target()
+                        || !previous.focus().equals(part.focus()) || !previous.targets().equals(part.targets())
+                        || !previous.weights().equals(part.weights())) throw new IOException("选题记录不符。");
+            } else previous = merge(previous, part);
+        }
     }
 
     /** Run on a cancellable worker. Every request, including a lost reply, consumes one reserved slot. */
@@ -316,65 +299,42 @@ public final class TopicDraw {
     }
 
     private Result execute(Consumer<String> progress) {
-        Batch summary = saved;
-        Checkpoint current = initial;
-        Checkpoint prior = expected;
-        Map<String, Card> approved = new HashMap<>();
-        history.forEach(card -> approved.put(card.id(), card));
-        int left = allowance;
-        while (summary.deficit() > 0 && left > 0) {
-            Stage stage = Stage.PREPARE;
-            try {
-                checkGrant();
-                progress.accept("已收录 " + summary.cards().size() + " / " + summary.target()
-                        + " 张，检索缺额 " + summary.deficit() + " 张 · 本组第 "
-                        + (current.turns.size() % current.limit + 1) + " / " + current.limit + " 次");
-                String input = current == initial ? preview : request(current, summary, left);
-                requireSelection();
-                String digest = pool.prepareDraw();
-                requireSelection();
-                if (privateDigest != null && !privateDigest.equals(digest)) {
-                    throw new IOException("私人规范已变化，请重新预览。");
-                }
-                stage = Stage.RESERVE;
-                var reservation = new Reservation(key, current.reserve(digest), approved,
-                        summary.cards().stream().map(Card::id).collect(java.util.stream.Collectors.toUnmodifiableSet()),
-                        authorized, shelf);
-                checkGrant();
-                pool.reserve(key, prior, reservation.reserved);
-                checkGrant();
-                requireSelection();
-                stage = Stage.SEARCH;
-                String reply = search.draw(input, reservation.rules());
-                checkGrant();
-                stage = Stage.REVIEW;
-                requireSelection();
-                var exclusions = new HashSet<>(titles);
-                for (Card card : summary.cards()) {
-                    exclusions.add(card.title());
-                    exclusions.add(card.question());
-                }
-                var part = pool.acceptPart(summary.deficit(), summary.focus(), exclusions, summary.weights(),
-                        summary.remaining(), reply, reservation);
-                summary = merge(summary, part);
-                current = reservation.confirmed(part.id());
-                prior = current;
-                left--;
-            } catch (InterruptedException stopped) {
-                Thread.currentThread().interrupt();
-                return result(summary, "已取消。");
-            } catch (IOException | IllegalArgumentException failed) {
-                if (Thread.currentThread().isInterrupted()) return result(summary, "已取消。");
-                if (failed instanceof GrantChanged || !authorized.getAsBoolean()) {
-                    return result(summary, "账号或授权已变化，已停止。");
-                }
-                return result(summary, stage.diagnostic(failed));
+        Stage stage = Stage.PREPARE;
+        try {
+            checkGrant();
+            progress.accept("正在检索 " + saved.target() + " 张 · 请求 " + initial.id);
+            requireSelection();
+            String digest = pool.prepareDraw();
+            requireSelection();
+            if (privateDigest != null && !privateDigest.equals(digest)) {
+                throw new IOException("私人规范已变化，请重新预览。");
             }
+            stage = Stage.RESERVE;
+            Map<String, Card> approved = new HashMap<>();
+            history.forEach(card -> approved.put(card.id(), card));
+            var reservation = new Reservation(key, initial.reserve(digest), approved, Set.of(), authorized, shelf);
+            checkGrant();
+            pool.reserve(key, expected, reservation.reserved);
+            checkGrant();
+            requireSelection();
+            stage = Stage.SEARCH;
+            String reply = search.draw(preview, reservation.rules());
+            checkGrant();
+            stage = Stage.REVIEW;
+            requireSelection();
+            Batch reviewed = pool.acceptPart(saved.target(), saved.focus(), new HashSet<>(titles), saved.weights(),
+                    saved.targets(), reply, reservation);
+            return result(reviewed, "");
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            return result(saved, "已取消。");
+        } catch (IOException | IllegalArgumentException failed) {
+            if (Thread.currentThread().isInterrupted()) return result(saved, "已取消。");
+            if (failed instanceof GrantChanged || !authorized.getAsBoolean()) {
+                return result(saved, "账号或授权已变化，已停止。");
+            }
+            return result(saved, stage.diagnostic(failed));
         }
-        if (summary.deficit() == 0) return result(summary, "");
-        return result(summary, current.turns.size() % current.limit == 0
-                ? "本组已达 " + current.limit + " 次，按原条件再抽可确认续组。"
-                : "本次已达授权上限 " + allowance + " 次，本组还剩 " + current.remaining() + " 次，续抽须重新确认。");
     }
 
     private void checkGrant() throws InterruptedException, IOException {
@@ -383,7 +343,7 @@ public final class TopicDraw {
     }
 
     private static Result result(Batch batch, String status) {
-        return new Result(batch, "收录 " + batch.cards().size() + " 张，缺额 " + batch.deficit() + " 张。" + status);
+        return new Result(batch, "实际收录 " + batch.cards().size() + " 张。" + status);
     }
 
     private static Batch empty(String id, int target, String focus, Map<String, Integer> weights,
@@ -399,14 +359,16 @@ public final class TopicDraw {
             Batch part = batches.get(i);
             if (positions.put(part.id(), i) != null) throw new IOException();
             checkRevealPart(part);
-            if (!part.cards().isEmpty()) latest = part;
+            latest = part;
         }
 
         var claimed = new HashSet<String>();
         var drawIds = new HashSet<String>();
         Checkpoint owner = null;
         for (Checkpoint draw : draws) {
-            if (positions.containsKey(draw.id) || !drawIds.add(draw.id)) throw new IOException();
+            if (!drawIds.add(draw.id)) throw new IOException();
+            if (positions.containsKey(draw.id) && (draw.limit != 1 || draw.turns.size() != 1
+                    || !draw.id.equals(draw.turns.getFirst().batch))) throw new IOException();
             int previous = -1;
             for (Turn turn : draw.turns) {
                 if (turn.batch.isEmpty()) continue; // A reservation without a durable review.
@@ -418,7 +380,10 @@ public final class TopicDraw {
         }
         // An older profile, a direct review or a later empty draw may have no checkpoint
         // for this part. Never guess ownership from adjacent timestamps, fields or titles.
-        if (owner == null) return Optional.ofNullable(latest);
+        // An empty review belongs to this request. Do not play cards from an earlier one.
+        if (owner == null || owner.id.equals(latest.id())) {
+            return Optional.ofNullable(latest).filter(batch -> !batch.cards().isEmpty());
+        }
         Batch summary = null;
         for (Turn turn : owner.turns) {
             if (turn.batch.isEmpty()) continue;
@@ -429,14 +394,14 @@ public final class TopicDraw {
             }
             summary = merge(summary, part);
         }
-        return Optional.of(summary);
+        return Optional.of(summary).filter(batch -> !batch.cards().isEmpty());
     }
 
     // Validate even standalone/deficit rounds before handing their immutable faces to the renderer.
     // Do not consult the live card list, today's scoring algorithm or a new field allocation.
     private static void checkRevealPart(Batch part) throws IOException {
         if (!UUID.fromString(part.id()).toString().equals(part.id()) || part.target() < 1 || part.target() > 100
-                || part.cards().size() > part.target() || part.registered() > 1000
+                || part.registered() > 1000
                 || part.registered() - part.cards().size() != part.issues().size()) throw new IOException();
         LocalDate.parse(part.cutoff());
         var weights = part.weights();
@@ -456,9 +421,10 @@ public final class TopicDraw {
                     || !Set.of("A", "B", "C", "D").contains(card.grade())
                     || card.title().isBlank() || card.question().isBlank() || card.field().isBlank()
                     || card.reason().isBlank() || card.condition().isBlank() || card.evidence().isBlank()
-                    || !targets.isEmpty() && !targets.containsKey(card.field())) throw new IOException();
+                    || !weights.isEmpty() && weights.getOrDefault(card.field(), 0) <= 0) {
+                throw new IOException();
+            }
         }
-        if (part.remaining().values().stream().anyMatch(n -> n < 0)) throw new IOException();
         int prior = 0;
         for (String issue : part.issues()) {
             int split = issue.indexOf(' ');
@@ -475,7 +441,8 @@ public final class TopicDraw {
                 || !part.targets().equals(previous.remaining()) || !part.weights().equals(previous.weights())
                 || !List.copyOf(previous.weights().keySet()).equals(List.copyOf(part.weights().keySet()))
                 || part.registered() > Integer.MAX_VALUE - previous.registered()
-                || part.cards().size() > part.target() || part.registered() < part.cards().size()) {
+                || part.cards().size() > part.target() || part.registered() < part.cards().size()
+                || part.fieldBalance().values().stream().anyMatch(n -> n < 0)) {
             throw new IOException("选题断点与领域配比不符。");
         }
         var cards = new ArrayList<>(previous.cards());

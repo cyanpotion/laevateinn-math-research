@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,21 +37,40 @@ class SingleTopicFailureTest {
     private void assertStopped(Path rules, TopicDraw.Search search, String diagnostic) throws IOException {
         var draw = plan(rules, search);
         var result = draw.run(draw.preview(), ignored -> {});
+        assertEquals(draw.requestId().toString(), result.batch().id());
         assertEquals(1, result.batch().deficit());
         assertEquals(1, sent.get(), result::message);
+        assertTrue(result.message().startsWith("实际收录 0 张。"), result::message);
         assertTrue(result.message().contains(diagnostic), result::message);
         assertTrue(result.message().contains("已停止"));
         assertFalse(result.message().contains(PRIVATE));
         assertFalse(result.message().contains(profile.toString()));
         assertFalse(result.message().contains(owner.toString()));
+        assertUnconfirmed(rules, draw);
+    }
+
+    private void assertUnconfirmed(Path rules, TopicDraw draw) throws IOException {
+        var file = profile.resolve("topics/pool.json");
+        byte[] before = Files.readAllBytes(file);
+        var draws = new JsonMapper().readTree(before).path("draws");
+        assertEquals(1, draws.size());
+        var stored = draws.elements().next();
+        assertEquals(draw.requestId().toString(), stored.path("id").textValue());
+        assertEquals(1, stored.path("turns").size());
+        assertEquals("", stored.path("turns").get(0).path("batch").textValue());
         assertThrows(IOException.class, () -> draw.run(draw.preview(), ignored -> {}));
 
         var reopened = new TopicPool(profile, rules);
         assertTrue(reopened.batches().isEmpty());
         assertTrue(reopened.cards().isEmpty());
-        var preview = plan(rules, request -> fail("Only a fresh confirmation may send")).preview();
-        assertTrue(preview.contains("上次请求未取得完整审核记录"));
-        assertTrue(preview.contains("第 2 次"));
+        var next = plan(rules, request -> fail("Only a fresh confirmation may send"));
+        assertNotEquals(draw.requestId(), next.requestId());
+        assertTrue(next.preview().startsWith("请求编号 " + next.requestId() + "\n"));
+        assertTrue(next.preview().contains("\"requestId\":\"" + next.requestId() + "\""));
+        assertTrue(next.preview().contains("上次请求可能已送达，未取得完整审核记录"));
+        assertTrue(next.preview().contains("目标 1 张，仅发起 1 次检索"));
+        assertThrows(IOException.class, () -> next.run(draw.preview(), ignored -> {}));
+        assertArrayEquals(before, Files.readAllBytes(file));
         assertEquals(1, sent.get());
     }
 
@@ -98,15 +118,13 @@ class SingleTopicFailureTest {
         try {
             var result = draw.run(draw.preview(), ignored -> {});
             assertTrue(Thread.currentThread().isInterrupted());
-            assertTrue(result.message().endsWith("已取消。"));
+            assertEquals(draw.requestId().toString(), result.batch().id());
+            assertEquals("实际收录 0 张。已取消。", result.message());
             assertFalse(result.message().contains(PRIVATE));
         } finally {
             Thread.interrupted();
         }
-        assertThrows(IOException.class, () -> draw.run(draw.preview(), ignored -> {}));
-        var preview = plan(RULES, request -> fail("No automatic retry")).preview();
-        assertTrue(preview.contains("上次请求未取得完整审核记录"));
-        assertEquals(1, sent.get());
+        assertUnconfirmed(RULES, draw);
     }
 
     @Test void unreadableLocalProgressStopsBeforeSearchAndKeepsTheOriginalRecord() throws IOException {

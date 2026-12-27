@@ -29,7 +29,7 @@ public final class TopicPreferences {
             # 概率论=3
             # 组合数学=2
             # 权重填非负整数，或每行都填整数百分比并凑足 100%。
-            # 权重为 0 表示禁用。单批分到 0 张的领域同样不会用来补足其他领域的缺额。
+            # 权重为 0 表示禁用。正权重领域的分配数仅供检索参考，实际张数可多可少。
             # 小数余量相同时按行序分配。权重不影响学术评分。
             # 保存多套配比时，在第一行写 选用==甲，再分组填写。只改选用行即可切换。
             # 选用==全领域 可保留备用方案。方案名和备用领域不随抽取发送。
@@ -56,7 +56,7 @@ public final class TopicPreferences {
         opened = selection.text();
         var result = new StringBuilder(GUIDE).append('\n').append(opened);
         if (weights.isEmpty()) return result.append("# 当前为全数学领域\n\n").toString();
-        result.append("\n# 上次保存的目标分配，实际收录可能有缺额\n");
+        result.append("\n# 上次保存的目标分配，实际收录可能多于或少于目标\n");
         TopicPool.allocate(1, weights).forEach((field, count) -> {
             if (count == 1) result.append("# 单抽目标领域  ").append(field).append('\n');
         });

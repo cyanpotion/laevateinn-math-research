@@ -61,6 +61,17 @@ class TopicDrawTest {
         return reply.toString();
     }
 
+    private static void assertSingleRequest(TopicDraw draw, TopicDraw.Result result) {
+        assertEquals(1, draw.allowance());
+        String id = draw.requestId().toString();
+        assertEquals(id, result.batch().id());
+        assertTrue(draw.preview().contains("请求编号 " + id), draw::preview);
+        assertTrue(draw.preview().contains("目标 10 张"), draw::preview);
+        assertTrue(draw.preview().contains("仅发起 1 次检索"), draw::preview);
+        assertFalse(draw.preview().contains("最多再检索") || draw.preview().contains("续组"));
+        assertTrue(result.message().contains("实际收录 " + result.batch().cards().size() + " 张"), result::message);
+    }
+
     @Test void privateArchiveHistoryIsRecheckedAtAdmissionWithoutChangingAnyApprovedRequest() throws Exception {
         var shelf = profile.resolve("shelf");
         var writer = new Notebook(Path.of("."), profile.resolve("other"), shelf);
@@ -73,7 +84,7 @@ class TopicDrawTest {
         var draw = new TopicDraw(book.topics(), owner, shelf, 10, "graphs", Map.of(),
                 book.topicShelf(), () -> true, request -> {
             requests.add(request);
-            if (requests.size() > 1) return response(rows(9, "Paths"));
+            assertEquals(1, requests.size());
             writer.saveDraft(id, "Private new title", "Another version saved during the search.");
             return response(List.of(row("ＰＲＩＶＡＴＥ-initial title", "Trees"),
                     row("Other", "Trees").put("question", "Private revised title"),
@@ -81,39 +92,52 @@ class TopicDrawTest {
                     row("Fresh topic", "Trees")));
         }, 2);
         var result = draw.run(draw.preview(), _ -> {});
-        assertEquals(2, requests.size(), result.message());
+        assertEquals(1, requests.size(), result.message());
+        assertSingleRequest(draw, result);
         assertEquals(draw.preview(), requests.getFirst());
         for (String request : requests) {
             assertTrue(request.contains("Visible tree project"));
             assertFalse(request.contains("Private"));
             assertFalse(request.contains("Another version"));
         }
-        assertEquals(10, result.batch().cards().size());
+        assertEquals(1, result.batch().cards().size());
         assertEquals(4, result.batch().issues().size());
         assertEquals("Fresh topic", result.batch().cards().getFirst().title());
         assertTrue(book.topics().cards().stream().noneMatch(c -> c.title().contains("Private")));
         assertEquals(1, book.store().list().size());
     }
 
-    @Test void aRepeatInAFollowupIsNeitherASecondOpinionNorARevision() throws Exception {
+    @Test void repeatingAnOldTopicInANewRequestIsNeitherASecondOpinionNorARevision() throws Exception {
         var first = row("Trees 1", "Trees");
         first.putArray("points").add(4).add(5).add(5).add(4).add(4).add(4).add(4).add(4);
         var followup = rows(9, "Paths");
         followup.addFirst(row("Trees 1", "Trees").put("verified", true));
         var sent = new AtomicInteger();
-        var draw = plan(2, ignored -> sent.incrementAndGet() == 1
-                ? response(List.of(first)) : response(followup));
-        var batch = draw.run(draw.preview(), ignored -> {}).batch();
+        var draw = plan(2, ignored -> {
+            sent.incrementAndGet();
+            return response(List.of(first));
+        });
+        var initial = draw.run(draw.preview(), ignored -> {}).batch();
+        assertEquals(1, sent.get());
+        assertEquals(1, initial.cards().size());
+        var next = plan(2, ignored -> {
+            sent.incrementAndGet();
+            return response(followup);
+        });
+        var batch = next.run(next.preview(), ignored -> {}).batch();
         assertEquals(2, sent.get());
-        assertEquals(10, batch.cards().size());
+        assertNotEquals(initial.id(), batch.id());
+        assertEquals(9, batch.cards().size());
         assertEquals(1, batch.issues().size());
-        var kept = batch.cards().getFirst();
+        var kept = new TopicPool(profile, RULES).cards().stream()
+                .filter(c -> c.title().equals("Trees 1")).findFirst().orElseThrow();
+        assertEquals(initial.cards().getFirst(), kept);
         assertEquals("A", kept.grade());
         assertTrue(kept.reason().startsWith("本轮初评 · 待独立复核"));
         assertFalse(kept.reason().contains("跨档"));
     }
 
-    @Test void weightedFollowupsUseOnlyRemainingPlacesAndApprovedInputs() throws Exception {
+    @Test void weightedSearchUsesOnlyApprovedInputsAndKeepsEligibleCardsBeyondItsTarget() throws Exception {
         var pool = new TopicPool(profile, RULES);
         var weights = new LinkedHashMap<String, Integer>();
         weights.put("Trees", 7);
@@ -122,14 +146,10 @@ class TopicDrawTest {
         var titles = new ArrayList<>(List.of("original paper"));
         var draw = new TopicDraw(pool, owner, profile, 10, "graphs", weights, () -> titles, () -> true, request -> {
             requests.add(request);
-            if (requests.size() == 1) {
-                titles.add("private new paper");
-                pool.add("private new card", "private new question");
-                return response(rows(7, "Trees"));
-            }
-            assertEquals(2, requests.size());
-            var first = pool.batches().getFirst().cards().getFirst();
-            List<ObjectNode> candidates = new ArrayList<>();
+            assertEquals(1, requests.size());
+            titles.add("private new paper");
+            var first = pool.add("private new card", "private new question");
+            var candidates = rows(7, "Trees");
             candidates.add(row("renamed", "Paths").put("previousId", first.id())
                     .put("previousBatchId", first.batchId()).put("change", "新前作"));
             candidates.add(row("Trees 1", "Paths"));
@@ -140,137 +160,154 @@ class TopicDrawTest {
         });
         weights.clear();
         var result = draw.run(draw.preview(), ignored -> { });
-        assertEquals(2, requests.size(), result.message());
+        assertSingleRequest(draw, result);
+        assertEquals(1, requests.size(), result.message());
         assertEquals(draw.preview(), requests.getFirst());
-        assertTrue(requests.getFirst().contains("本轮建议先查 6 个不同候选"));
-        assertFalse(requests.getFirst().contains("十张通常先查 40–60 题"));
-        assertTrue(requests.getLast().contains("本轮建议先查 5 个不同候选"));
-        assertTrue(requests.getLast().contains("\"targets\":{\"Trees\":0,\"Paths\":3}"));
-        assertTrue(requests.getLast().contains("original paper"));
-        assertTrue(requests.getLast().contains("\"taken\":[\"Trees 1\""));
-        assertFalse(requests.getLast().contains("private new"));
-        assertFalse(requests.getLast().contains(owner.toString()) || requests.getLast().contains(profile.toString()));
-        assertEquals(10, result.batch().cards().size());
-        assertEquals(10, result.batch().cards().stream().map(TopicPool.Card::id).distinct().count());
-        assertEquals(5, result.batch().issues().size());
-        assertTrue(result.batch().issues().getFirst().startsWith("T8 "));
+        assertTrue(draw.preview().contains("\"targets\":{\"Trees\":7,\"Paths\":3}"));
+        assertTrue(draw.preview().contains("original paper"));
+        assertFalse(draw.preview().contains("\"taken\":"));
+        assertFalse(draw.preview().contains("private new"));
+        assertFalse(draw.preview().contains(owner.toString()) || draw.preview().contains(profile.toString()));
+        assertEquals(10, result.batch().target());
+        assertEquals(12, result.batch().cards().size());
+        assertEquals(12, result.batch().cards().stream().map(TopicPool.Card::id).distinct().count());
+        assertEquals(3, result.batch().issues().size());
+        assertTrue(result.batch().issues().stream().anyMatch(issue -> issue.startsWith("T8 ")));
+        assertTrue(result.batch().issues().stream().anyMatch(issue -> issue.startsWith("T11 ")));
+        assertTrue(result.batch().issues().stream().anyMatch(issue -> issue.contains("重复")));
+        assertTrue(result.batch().cards().stream().noneMatch(card -> card.title().equals("renamed")
+                || card.title().equals("private new paper")));
         assertEquals(Map.of("Trees", 0, "Paths", 0), result.batch().remaining());
-        assertEquals(11, pool.cards().size());
-        assertEquals(3, pool.batches().getLast().target());
-        assertEquals(List.of("Paths 1", "Paths 2", "Paths 3"),
-                pool.batches().getLast().cards().stream().map(TopicPool.Card::title).toList());
+        assertEquals(0, result.batch().deficit());
+        assertEquals(13, pool.cards().size());
+        assertEquals(1, pool.batches().size());
+        assertEquals(10, pool.batches().getFirst().target());
+        assertEquals(result.batch(), new TopicPool(profile, RULES).latestReveal().orElseThrow());
     }
 
     @Test void lostResponseDoesNotReplayAndRequiresFreshConsentForTheSameScope() throws Exception {
         var sent = new AtomicInteger();
         var draw = plan(request -> {
-            if (sent.incrementAndGet() == 1) return response(rows(6, "Trees"));
+            sent.incrementAndGet();
             throw new IOException("sensitive");
         });
-        var partial = draw.run(draw.preview(), ignore -> { });
-        assertEquals(4, partial.batch().deficit());
-        assertEquals(2, sent.get());
-        assertFalse(partial.message().contains("sensitive"));
+        var lost = draw.run(draw.preview(), ignore -> { });
+        assertEquals(10, lost.batch().deficit());
+        assertEquals(1, sent.get());
+        assertFalse(lost.message().contains("sensitive"));
         assertThrows(IOException.class, () -> draw.run(draw.preview(), ignore -> { }));
         var pool = new TopicPool(profile, RULES);
-        assertEquals(6, pool.cards().size());
+        assertTrue(pool.cards().isEmpty());
         for (var other : List.of(
                 new TopicDraw(pool, UUID.randomUUID(), profile.resolve("shelf"), 10, "graphs",
                         Map.of(), List::of, () -> true, request -> EMPTY),
                 new TopicDraw(pool, owner, profile.resolve("elsewhere"), 10, "graphs",
                         Map.of(), List::of, () -> true, request -> EMPTY))) {
-            assertTrue(other.preview().contains("新批次"));
+            assertFalse(other.preview().contains("可能已送达"));
         }
-        var resumed = plan(request -> {
+        var fresh = plan(request -> {
             sent.incrementAndGet();
-            assertTrue(request.contains("目标 4 张"));
-            return response(rows(4, "Paths"));
+            return response(rows(8, "Paths"));
         });
-        assertTrue(resumed.preview().contains("上次请求未取得完整审核记录"));
-        assertTrue(resumed.preview().contains("最多再检索 8 次"));
+        assertTrue(fresh.preview().contains("可能已送达"));
+        assertEquals(1, sent.get());
+        var done = fresh.run(fresh.preview(), ignore -> { });
+        assertSingleRequest(fresh, done);
+        assertEquals(8, done.batch().cards().size());
+        assertEquals(2, done.batch().deficit());
+        assertNotEquals(lost.batch().id(), done.batch().id());
         assertEquals(2, sent.get());
-        var done = resumed.run(resumed.preview(), ignore -> { });
-        assertEquals(0, done.batch().deficit());
-        assertEquals(partial.batch().id(), done.batch().id());
-        assertEquals(3, sent.get());
-        assertTrue(plan(request -> EMPTY).preview().contains("新批次"));
+        assertEquals(done.batch(), pool.latestReveal().orElseThrow());
+        assertFalse(plan(request -> EMPTY).preview().contains("可能已送达"));
     }
 
-    @Test void tenAttemptsStopAndAStaleConsentCannotRestartOrBypassTheLimit() throws Exception {
+    @Test void emptyResultNeverTriggersFollowupsOrLetsStaleConsentStartAnotherSearch() throws Exception {
         var count = new AtomicInteger();
         var draw = plan(request -> { count.incrementAndGet(); return EMPTY; });
         var stale = plan(request -> fail("stale preview"));
         var result = draw.run(draw.preview(), ignore -> { });
-        assertEquals(10, count.get());
-        assertTrue(result.message().contains("已达 10 次"));
+        assertSingleRequest(draw, result);
+        assertEquals(1, count.get());
         assertEquals(10, result.batch().deficit());
         assertThrows(IOException.class, () -> stale.run(stale.preview(), ignore -> { }));
         var next = plan(request -> fail("changed consent"));
-        assertTrue(next.preview().contains("确认后再续一组"));
+        assertNotEquals(draw.preview(), next.preview());
         assertThrows(IOException.class, () -> next.run(next.preview() + "!", ignore -> { }));
-        assertEquals(10, new TopicPool(profile, RULES).batches().size());
+        assertEquals(1, new TopicPool(profile, RULES).batches().size());
     }
 
-    @Test void configuredLimitControlsEveryPromptAndRequiresExplicitRenewal() throws Exception {
+    @Test void legacyLimitSettingsCannotIncreaseTheNumberOfSearchesPerConfirmation() throws Exception {
         for (int bad : new int[] {-1, 0, 1000, Integer.MAX_VALUE}) {
             assertThrows(IllegalArgumentException.class, () -> plan(bad, request -> fail("invalid limit")));
         }
-        assertTrue(plan(999, request -> fail("preview only")).preview().contains("最多再检索 999 次"));
         List<String> requests = new ArrayList<>();
-        var first = plan(2, request -> { requests.add(request); return EMPTY; });
-        var status = new ArrayList<String>();
-        var result = first.run(first.preview(), status::add);
-        assertEquals(2, requests.size());
-        assertTrue(requests.getFirst().contains("每组上限 2 次"));
-        assertTrue(requests.getFirst().contains("最多再检索 2 次"));
-        assertTrue(requests.getLast().contains("最多再检索 1 次"));
-        assertTrue(status.getLast().contains("2 / 2 次"));
-        assertTrue(result.message().contains("本组已达 2 次"));
-        var next = plan(999, request -> { requests.add(request); return EMPTY; });
-        assertTrue(next.preview().contains("本批沿用原上限，每组 2 次"));
-        assertTrue(next.preview().contains("第 2 组，第 1 次"));
-        assertTrue(next.preview().contains("最多再检索 2 次"));
-        assertEquals(2, requests.size());
-        assertThrows(IOException.class, () -> next.run(first.preview(), ignored -> { }));
-        assertEquals(2, requests.size());
+        for (int limit : new int[] {2, 999, 1}) {
+            var draw = plan(limit, request -> { requests.add(request); return EMPTY; });
+            var status = new ArrayList<String>();
+            int before = requests.size();
+            var result = draw.run(draw.preview(), status::add);
+            assertSingleRequest(draw, result);
+            assertEquals(before + 1, requests.size());
+            assertEquals(draw.preview(), requests.getLast());
+            assertEquals(List.of("正在检索 10 张 · 请求 " + result.batch().id()), status);
+        }
+        assertEquals(3, requests.stream().distinct().count());
+        var stale = plan(999, request -> fail("old consent"));
+        assertThrows(IOException.class, () -> stale.run(requests.getLast(), ignored -> { }));
+        assertEquals(3, new TopicPool(profile, RULES).batches().size());
     }
 
-    @Test void reducingLimitAfterAnUnknownRequestDoesNotDiscardCardsOrExpandTheNextConsent() throws Exception {
+    @Test void newRequestsKeepPartialCardsButNeverMergeThemEvenAfterAnUnknownReply() throws Exception {
         var attempts = new AtomicInteger();
-        var draw = plan(5, request -> {
-            if (attempts.incrementAndGet() == 1) return response(rows(3, "Trees"));
+        var draw = plan(5, request -> { attempts.incrementAndGet(); return response(rows(3, "Trees")); });
+        var partial = draw.run(draw.preview(), ignored -> { });
+        assertSingleRequest(draw, partial);
+        assertEquals(3, partial.batch().cards().size());
+        var interrupted = plan(1, request -> {
+            attempts.incrementAndGet();
             throw new IOException("lost reply");
         });
-        var partial = draw.run(draw.preview(), ignored -> { });
-        var reduced = plan(1, request -> { attempts.incrementAndGet(); return EMPTY; });
-        assertTrue(reduced.preview().contains("可能已送达"));
-        assertTrue(reduced.preview().contains("第 1 组，第 3 次"));
-        assertTrue(reduced.preview().contains("最多再检索 1 次"));
+        var result = interrupted.run(interrupted.preview(), ignored -> { });
         assertEquals(2, attempts.get());
-        var result = reduced.run(reduced.preview(), ignored -> { });
+        assertTrue(result.batch().cards().isEmpty());
+        var pool = new TopicPool(profile, RULES);
+        assertEquals(partial.batch(), pool.latestReveal().orElseThrow());
+        var fresh = plan(99, request -> { attempts.incrementAndGet(); return response(rows(7, "Paths")); });
+        assertTrue(fresh.preview().contains("可能已送达"));
+        var latest = fresh.run(fresh.preview(), ignored -> { });
+        assertSingleRequest(fresh, latest);
+        assertEquals(7, latest.batch().cards().size());
+        assertEquals(3, latest.batch().deficit());
+        assertEquals(3, List.of(partial, result, latest).stream().map(r -> r.batch().id()).distinct().count());
         assertEquals(3, attempts.get());
-        assertEquals(partial.batch().cards(), result.batch().cards());
-        assertTrue(result.message().contains("本组还剩 2 次"));
-        var resumed = plan(99, request -> response(rows(7, "Paths")));
-        assertEquals(2, resumed.allowance());
-        assertTrue(resumed.preview().contains("第 1 组，第 4 次"));
-        assertTrue(resumed.preview().contains("最多再检索 2 次"));
-        assertEquals(0, resumed.run(resumed.preview(), ignored -> { }).batch().deficit());
-        assertTrue(plan(99, request -> fail("fresh preview")).preview().contains("每组上限 99 次"));
+        assertEquals(10, pool.cards().size());
+        assertEquals(2, pool.batches().size());
+        assertEquals(latest.batch(), pool.latestReveal().orElseThrow());
     }
 
-    @Test void legacyCheckpointKeepsTenAndInvalidPersistedLimitsNeverDefault() throws Exception {
-        var draw = plan(request -> { throw new IOException(); });
-        draw.run(draw.preview(), ignored -> { });
+    @Test void legacyCheckpointReplaysWithoutRenewalAndInvalidPersistedLimitsNeverDefault() throws Exception {
+        var draw = plan(request -> response(rows(3, "Trees")));
+        var partial = draw.run(draw.preview(), ignored -> { });
         var file = profile.resolve("topics/pool.json");
         var state = JSON.readTree(Files.readString(file));
         var checkpoint = (ObjectNode) state.path("draws").properties().iterator().next().getValue();
+        // In the original format the group had its own UUID, distinct from every reviewed part.
+        String groupId = UUID.randomUUID().toString();
+        checkpoint.put("id", groupId);
         checkpoint.remove("limit");
+        var turns = checkpoint.withArray("turns");
+        turns.addObject().put("rules", turns.get(0).path("rules").asText()).put("batch", "");
         Files.writeString(file, state.toString());
         var legacy = plan(999, request -> fail("preview only"));
         assertTrue(legacy.preview().contains("可能已送达"));
-        assertTrue(legacy.preview().contains("本批沿用原上限，每组 10 次"));
-        assertTrue(legacy.preview().contains("最多再检索 9 次"));
+        assertEquals(1, legacy.allowance());
+        assertTrue(legacy.preview().contains("目标 10 张"));
+        assertNotEquals(groupId, legacy.requestId().toString());
+        var replay = new TopicPool(profile, RULES).latestReveal().orElseThrow();
+        assertEquals(groupId, replay.id());
+        assertEquals(partial.batch().cards(), replay.cards());
+        assertEquals(10, replay.target());
+        assertEquals(state, JSON.readTree(Files.readString(file)));
         for (String bad : List.of("null", "0", "1000", "3.5", "\"2\"")) {
             checkpoint.set("limit", JSON.readTree(bad));
             Files.writeString(file, state.toString());
@@ -281,14 +318,17 @@ class TopicDrawTest {
 
     @Test void cancellationAndLostGrantKeepEarlierReviewsWithoutDispatchingAnotherRequest() throws Exception {
         var sends = new AtomicInteger();
+        var first = plan(request -> { sends.incrementAndGet(); return response(rows(2, "Trees")); });
+        var saved = first.run(first.preview(), ignore -> { });
         var draw = plan(request -> {
-            if (sends.incrementAndGet() == 1) return response(rows(2, "Trees"));
+            sends.incrementAndGet();
             throw new InterruptedException();
         });
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var result = executor.submit(() -> draw.run(draw.preview(), ignore -> { })).get(30, TimeUnit.SECONDS);
             assertTrue(result.message().contains("取消"));
-            assertEquals(2, result.batch().cards().size());
+            assertTrue(result.batch().cards().isEmpty());
+            assertNotEquals(saved.batch().id(), result.batch().id());
         }
         var valid = new AtomicBoolean(true);
         var pool = new TopicPool(profile, RULES);
@@ -300,8 +340,10 @@ class TopicDrawTest {
                 });
         var result = invalidated.run(invalidated.preview(), ignore -> { });
         assertTrue(result.message().contains("授权"));
+        assertTrue(result.batch().cards().isEmpty());
         assertEquals(3, sends.get());
-        assertEquals(2, pool.cards().size());
+        assertEquals(saved.batch().cards(), pool.cards());
+        assertEquals(saved.batch(), pool.latestReveal().orElseThrow());
         assertEquals(1, pool.batches().size());
     }
 
@@ -328,49 +370,56 @@ class TopicDrawTest {
         assertEquals(1, new TopicPool(profile, RULES).cards().size());
     }
 
-    @Test void allDrawSizesCloseImmediatelyWhenTheRequestedCardsAreAvailable() throws Exception {
-        for (int n : new int[] {10, 30, 100}) {
-            Path root = Files.createDirectory(profile.resolve("draw-" + n));
-            var count = new AtomicInteger();
-            var draw = new TopicDraw(new TopicPool(root, RULES), owner, root, n, "graphs", Map.of(),
-                    List::of, () -> true, request -> {
-                        count.incrementAndGet();
-                        return response(rows(n, "Trees"));
-                    });
-            var result = draw.run(draw.preview(), ignore -> { });
-            assertEquals(n, result.batch().cards().size(), result.message());
-            assertEquals(1, count.get());
+    @Test void tenCardDrawStopsAfterTheOnlyRequestWhetherOrNotAllRowsAreValid() throws Exception {
+        verifyExactDraw(10);
+        verifyMixedDraw(10);
+    }
+
+    @Test void largerDrawSizesAlsoStopAfterTheOnlyRequest() throws Exception {
+        for (int n : new int[] {30, 100}) {
+            verifyExactDraw(n);
+            verifyMixedDraw(n);
         }
     }
 
-    @Test void invalidRowsNeverLoseValidCardsOrOccupyADeficitSlot() throws Exception {
-        for (int n : new int[] {10, 30, 100}) {
-            Path root = Files.createDirectory(profile.resolve("mixed-" + n));
-            var candidates = rows(n, "Trees");
-            candidates.getFirst().put("reason", "\u00a0待填\u202f");
-            candidates.get(1).put("freeze", "\u2007").put("reason", "先核对\u2028原文").put("grade", "A");
-            candidates.get(2).withArray("points").set(0, JSON.getNodeFactory().numberNode(6));
-            var pool = new TopicPool(root, RULES);
-            var attempts = new AtomicInteger();
-            var draw = new TopicDraw(pool, owner, root, n, "graphs", Map.of(),
-                    List::of, () -> true, request -> {
-                        if (attempts.incrementAndGet() == 1) return response(candidates);
-                        assertTrue(request.contains("目标 2 张"), request);
-                        return response(rows(3, "Paths"));
-                    }, 2);
-            var result = draw.run(draw.preview(), ignore -> { });
-            var batch = result.batch();
-            assertEquals(n, batch.cards().size(), result.message());
-            assertEquals(2, attempts.get());
-            assertEquals(n + 3, batch.registered());
-            assertEquals(List.of("T1 缺少 reason", "T3 原分须为 0–5 的整数或 null", "T" + (n + 3) + " 超出本批名额"),
-                    batch.issues());
-            assertTrue(batch.cards().stream().allMatch(card -> card.grade().equals("B")));
-            assertEquals(batch, pool.latestReveal().orElseThrow());
-        }
+    private void verifyExactDraw(int n) throws Exception {
+        Path root = Files.createDirectory(profile.resolve("draw-" + n));
+        var count = new AtomicInteger();
+        var draw = new TopicDraw(new TopicPool(root, RULES), owner, root, n, "graphs", Map.of(),
+                List::of, () -> true, request -> {
+                    count.incrementAndGet();
+                    return response(rows(n, "Trees"));
+                });
+        var result = draw.run(draw.preview(), ignore -> { });
+        assertEquals(n, result.batch().cards().size(), result.message());
+        assertEquals(1, count.get());
     }
 
-    @Test void aCorruptReviewCannotOccupyAPlaceWhenResuming() throws Exception {
+    private void verifyMixedDraw(int n) throws Exception {
+        Path root = Files.createDirectory(profile.resolve("mixed-" + n));
+        var candidates = rows(n, "Trees");
+        candidates.getFirst().put("reason", "\u00a0待填\u202f");
+        candidates.get(1).put("freeze", "\u2007").put("reason", "先核对\u2028原文").put("grade", "A");
+        candidates.get(2).withArray("points").set(0, JSON.getNodeFactory().numberNode(6));
+        var pool = new TopicPool(root, RULES);
+        var attempts = new AtomicInteger();
+        var draw = new TopicDraw(pool, owner, root, n, "graphs", Map.of(),
+                List::of, () -> true, request -> {
+                    assertEquals(1, attempts.incrementAndGet());
+                    return response(candidates);
+                }, 2);
+        var result = draw.run(draw.preview(), ignore -> { });
+        var batch = result.batch();
+        assertEquals(n - 2, batch.cards().size(), result.message());
+        assertEquals(1, attempts.get());
+        assertEquals(n, batch.registered());
+        assertEquals(2, batch.deficit());
+        assertEquals(List.of("T1 缺少 reason", "T3 原分须为 0–5 的整数或 null"), batch.issues());
+        assertTrue(batch.cards().stream().allMatch(card -> card.grade().equals("B")));
+        assertEquals(batch, pool.latestReveal().orElseThrow());
+    }
+
+    @Test void aCorruptReviewCannotBeReplayedOrSilentlyReplacedByANewRequest() throws Exception {
         var draw = plan(1, request -> response(rows(1, "Trees")));
         assertEquals(1, draw.run(draw.preview(), ignore -> { }).batch().cards().size());
         Path file = profile.resolve("topics/pool.json");
@@ -379,6 +428,7 @@ class TopicDrawTest {
         archived.put("grade", "X");
         Files.writeString(file, state.toString());
         assertThrows(IOException.class, () -> plan(request -> fail("invalid archived grade")));
+        assertThrows(IOException.class, () -> new TopicPool(profile, RULES).latestReveal());
         assertEquals(state, JSON.readTree(Files.readString(file)));
     }
 
@@ -417,23 +467,32 @@ class TopicDrawTest {
         var pool = new TopicPool(profile, root);
         var digests = new ArrayList<String>();
         var requests = new ArrayList<String>();
-        var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true,
-                (request, digest) -> {
-                    requests.add(request);
-                    digests.add(digest);
-                    assertEquals(new RuleLoader(root).snapshot(0, RuleLoader.Role.COORDINATOR).digest(), digest);
-                    var saved = JSON.readTree(Files.readString(profile.resolve("topics/pool.json")));
-                    var turns = saved.path("draws").properties().iterator().next().getValue().path("turns");
-                    assertEquals(digest, turns.get(turns.size() - 1).path("rules").textValue());
-                    assertFalse(request.contains(digest));
-                    return EMPTY;
-                }, 2);
-        draw.run(draw.preview(), ignored -> {
-            if (requests.size() == 1) assertDoesNotThrow(() -> Files.writeString(root.resolve("step.md"), "SECOND"));
-        });
+        TopicDraw.PinnedSearch search = (request, digest) -> {
+            requests.add(request);
+            digests.add(digest);
+            assertEquals(new RuleLoader(root).snapshot(0, RuleLoader.Role.COORDINATOR).digest(), digest);
+            var saved = JSON.readTree(Files.readString(profile.resolve("topics/pool.json")));
+            var matching = saved.path("draws").properties().stream().map(Map.Entry::getValue)
+                    .filter(c -> request.contains("请求编号 " + c.path("id").textValue())).toList();
+            assertEquals(1, matching.size());
+            var turns = matching.getFirst().path("turns");
+            assertEquals(1, turns.size());
+            assertEquals(digest, turns.get(0).path("rules").textValue());
+            assertEquals("", turns.get(0).path("batch").textValue());
+            assertFalse(request.contains(digest));
+            return EMPTY;
+        };
+        for (String step : List.of("FIRST", "SECOND")) {
+            Files.writeString(root.resolve("step.md"), step);
+            var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true,
+                    search, 2);
+            int before = requests.size();
+            draw.run(draw.preview(), ignored -> {});
+            assertEquals(before + 1, requests.size());
+            assertEquals(draw.preview(), requests.getLast());
+        }
         assertEquals(2, digests.size());
         assertNotEquals(digests.getFirst(), digests.getLast());
-        assertEquals(draw.preview(), requests.getFirst());
         assertEquals(2, pool.batches().size());
     }
 
@@ -441,19 +500,21 @@ class TopicDrawTest {
         var root = testRules();
         var pool = new TopicPool(profile, root);
         var sent = new AtomicInteger();
-        var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true,
-                (request, digest) -> {
-                    sent.incrementAndGet();
-                    return EMPTY;
-                }, 2);
-        var result = draw.run(draw.preview(), ignored -> {
-            if (sent.get() == 1) assertDoesNotThrow(() ->
-                    Files.writeString(root.resolve("analysis/review_topics.py"), "# Changed tool"));
-        });
+        TopicDraw.PinnedSearch search = (request, digest) -> {
+            sent.incrementAndGet();
+            return EMPTY;
+        };
+        var draw = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true, search, 2);
+        draw.run(draw.preview(), ignored -> {});
+        var file = profile.resolve("topics/pool.json");
+        byte[] before = Files.readAllBytes(file);
+        var next = new TopicDraw(pool, owner, profile, 10, "graphs", Map.of(), List::of, () -> true, search, 2);
+        Files.writeString(root.resolve("analysis/review_topics.py"), "# Changed tool");
+        var result = next.run(next.preview(), ignored -> {});
         assertEquals(1, sent.get());
         assertTrue(result.message().contains("未发起检索"));
-        var saved = JSON.readTree(Files.readString(profile.resolve("topics/pool.json")));
-        var turns = saved.path("draws").properties().iterator().next().getValue().path("turns");
+        assertArrayEquals(before, Files.readAllBytes(file));
+        var turns = JSON.readTree(before).path("draws").properties().iterator().next().getValue().path("turns");
         assertEquals(1, turns.size());
         assertFalse(turns.get(0).path("batch").asText().isEmpty());
     }

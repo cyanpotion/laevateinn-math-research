@@ -126,19 +126,35 @@ class TopicPoolTest {
     }
 
     @Test
-    void batchQuotasAreStableAndSpareCardsCannotFillAnotherField() throws IOException {
+    void suggestedFieldCountsAreStableEvenWhenMoreCardsQualify() throws IOException {
         var weights = new LinkedHashMap<String, Integer>();
         weights.put("图论", 1);
         weights.put("代数", 1);
         weights.put("分析", 1);
         assertEquals(Map.of("图论", 4, "代数", 3, "分析", 3), TopicPool.allocate(10, weights));
-        assertThrows(IllegalArgumentException.class, () -> TopicPool.allocate(30, Map.of("图论", 0)));
+        assertThrows(IllegalArgumentException.class, () -> TopicPool.allocate(10, Map.of("图论", 0)));
         var pool = new TopicPool(profile, RULES);
         var batch = pool.accept(10, "", List.of(), Map.of("图论", 1, "分析", 9),
                 response(row("one", "33333333"), row("two", "55555555")));
         assertEquals(Map.of("图论", 0, "分析", 9), batch.remaining());
-        assertEquals(9, batch.deficit());
+        assertEquals(2, batch.cards().size());
+        assertEquals(8, batch.deficit());
+        assertTrue(batch.selectionSummary().contains("图论  ·  实得 2 张，建议 1 张，超过建议数 1 张"));
         assertEquals(batch, pool.batches().getFirst());
+    }
+
+    @Test
+    void singleAdmitsExtraPositiveWeightTopicsOnlyAfterTheSameChecks() throws IOException {
+        var pool = new TopicPool(profile, RULES);
+        var batch = pool.accept(1, "数学", List.of(), Map.of("图论", 3, "分析", 1, "代数", 0), response(
+                row("图", "44444444"), row("分析题", "44444444").put("field", "分析"),
+                row("禁用题", "44444444").put("field", "代数"), row("其他题", "44444444").put("field", "几何"),
+                row("图", "44444444"), row("来源不全", "44444444").put("source", "未知"),
+                row("冻结", "44444444").put("freeze", "前作覆盖")));
+        assertEquals(List.of("图", "分析题"), batch.cards().stream().map(TopicPool.Card::title).toList());
+        assertEquals(List.of("T3 主领域已禁用", "T4 主领域不在目标内", "T5 与本批 T1 重复",
+                "T6 缺少可定位的前作链接", "T7 冻结"), batch.issues());
+        assertEquals(batch, new TopicPool(profile, RULES).latestReveal().orElseThrow());
     }
 
     @Test
@@ -185,7 +201,7 @@ class TopicPoolTest {
         assertEquals(old.id(), batch.cards().get(1).id());
         assertEquals("original question", batch.cards().get(1).question());
         var summary = batch.selectionSummary();
-        assertTrue(summary.contains("图论  ·  实得 94 / 99，缺额 5"));
+        assertTrue(summary.contains("图论  ·  实得 94 张，建议 99 张"));
         assertEquals(summary, Files.readString(profile.resolve("topics").resolve(batch.id()).resolve("selection.txt")));
         pool.accept(10, "", List.of(), response(row("old", "55555555").put("previousId", old.id())
                 .put("previousBatchId", batch.id()).put("change", "再核对")));
@@ -463,7 +479,7 @@ class TopicPoolTest {
     }
 
     @Test
-    void invalidAndStaleRowsDoNotDowngradeAnEligibleReappraisalOrUseAFieldQuota() throws IOException {
+    void invalidAndStaleRowsDoNotDowngradeAnEligibleReappraisalOrExcludeAnotherCard() throws IOException {
         var pool = new TopicPool(profile, RULES);
         var card = pool.add("手录问题", "原问题", "手录来源");
         var current = row("新表述", "45544444").put("previousId", card.id())
@@ -473,7 +489,7 @@ class TopicPoolTest {
         var batch = pool.accept(10, "", List.of(), Map.of("图论", 1, "其他", 9), response(
                 lower.deepCopy().put("field", "未知"), lower.deepCopy().put("previousBatchId", "old"),
                 lower.deepCopy().put("source", "未知"), current, row("其他图", "44444444")));
-        assertEquals(1, batch.cards().size());
+        assertEquals(2, batch.cards().size());
         var kept = batch.cards().getFirst();
         assertEquals(card.id(), kept.id());
         assertEquals("A", kept.grade());
@@ -481,7 +497,9 @@ class TopicPoolTest {
         assertEquals("手录来源", kept.source());
         assertTrue(kept.reason().contains("待独立复核"));
         assertFalse(kept.reason().contains("跨档"));
-        assertTrue(batch.issues().getLast().contains("主领域名额已满"));
+        assertEquals("其他图", batch.cards().getLast().title());
+        assertEquals(List.of("T1 主领域不在目标内", "T2 原卡已更新，请按最新记录重新复评",
+                "T3 缺少可定位的前作链接"), batch.issues());
     }
 
     private static String response(ObjectNode... candidates) {
