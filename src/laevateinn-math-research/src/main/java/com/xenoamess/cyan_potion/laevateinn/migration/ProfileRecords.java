@@ -7,9 +7,9 @@ import java.util.regex.Pattern;
 
 /** Recognize loose player records even when copied outside the original protected profile. */
 final class ProfileRecords {
-    private static final Set<String> NAMES = Set.of("last-reading.tsv", "reading-bookmarks", "send-accounts.json",
-            "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock", "draw-requests",
-            "draw-stops", "revision-recovery");
+    private static final Set<String> NAMES = Set.of("last-reading.tsv", "reading-bookmarks", "reading-archive",
+            "send-accounts.json", "collection.txt", "chatgpt-registration.json", "renewal.bin", ".renewal.lock",
+            "draw-requests", "draw-stops", "revision-recovery");
     // RevisionRecovery v1 starts with RVC, a version byte and a 32-byte checksum. Look for
     // the title and the start of the body, or a long title prefix within the scanner's overlap.
     private static final String REVISION = "RVC\001";
@@ -20,7 +20,8 @@ final class ProfileRecords {
     // Ordinary TSV tables and unrelated network research must remain eligible.
     private static final Pattern RECORD = Pattern.compile(
             "v1\\t" + UUID + "\\t[^\\s\\x00]{1,260}\\t[0-9a-f]{64}" // NetworkProxy and StudioDrawRequest.Terminal
-            + "|v1\\t[0-9a-f]{64}(?:\\t[0-9]{1,10}(?:\\t|\\r?\\n)|\\r?\\n)"            // StudioPageMarks
+            // Shared by bookmarks, the reading archive's entry count and its separate position record.
+            + "|v1\\t[0-9a-f]{64}(?:\\t[0-9]{1,10}(?:\\t|\\r?\\n)|\\r?\\n)"
             + "|v2\\t[A-Za-z0-9_-]{1,96}\\t[0-9]{1,10}\\t[0-9]{1,10}\\t[0-9a-f]{64}" // StudioLibraryMark
             // The old four-column reading record lacks a collection digest. Require a UUID
             // to avoid confusing ordinary versioned research tables with a reading position.
@@ -44,7 +45,7 @@ final class ProfileRecords {
             + "\"revision\"\\s{0,16}:\\s{0,16}\"" + UUID + "\"\\s{0,16},\\s{0,16}"
             + "\"approvals\"\\s{0,16}:\\s{0,16}\\{"
             // Git tree entries retain the original names even after a file disappears from the worktree.
-            + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks"
+            + "|(?:100644|100755|40000) (?i:send-accounts\\.json|last-reading\\.tsv|reading-bookmarks|reading-archive"
             + "|chatgpt-registration\\.json|renewal\\.bin|\\.renewal\\.lock|draw-requests|draw-stops)\\x00"
             + "|40000 (?i:revision-recovery)\\x00");
 

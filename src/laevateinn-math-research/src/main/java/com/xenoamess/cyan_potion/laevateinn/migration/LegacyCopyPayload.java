@@ -93,7 +93,9 @@ final class LegacyCopyPayload {
     }
 
     private static void text(String value) throws IOException {
-        if (value.indexOf('\0') >= 0 || PRIVATE.matcher(value).find()) throw new IOException();
+        if (value.indexOf('\0') >= 0 || PRIVATE.matcher(value).find() || ProfileRecords.contains(value)) {
+            throw new IOException();
+        }
         OutboundMaterial.check(value, true);
     }
 }

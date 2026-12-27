@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 
@@ -19,6 +20,11 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ProfileRecordsTest {
     private static final String HOST = "private-proxy.example.invalid:9123";
     private static final String MARK = "v1\t" + "ab".repeat(32) + "\t0\t18\n";
+    private static final String ARCHIVE_FILE = "ab".repeat(32) + ".tsv";
+    private static final String NOTE = Base64.getEncoder().encodeToString("私人批注".getBytes(UTF_8));
+    private static final String ARCHIVE = "v1\t" + "ef".repeat(32) + "\t1\n1\t1\t" + "cd".repeat(32)
+            + "\t\t" + NOTE + "\t\n";
+    private static final String POSITION = "v1\t" + "ab".repeat(32) + "\t0\tparallel\n";
     private static final String LAST = "v2\tpaper\t2\t3\t" + "cd".repeat(32) + "\n";
     private static final String CONSENT = "{\"topics\":\"0ad234de-2222-45d3-86d0-8afdc8ddaaeb\"}";
     private static final String DRAW_ID = "773ed69e-62b2-4778-bf73-91660099419f";
@@ -66,7 +72,8 @@ final class ProfileRecordsTest {
         Path paper = book.store().open(id).directory();
         new NetworkProxy(profile).save(HOST);
         String proxy = Files.readString(profile.resolve("network/proxy.tsv"));
-        for (String record : List.of(proxy, LAST, MARK, CONSENT, DIRECT, CODEX, STOP, DRAW_ID + "\tDIRECT\t1\t\t\t-1\t\t")) {
+        for (String record : List.of(proxy, LAST, MARK, POSITION, CONSENT, DIRECT, CODEX, STOP,
+                DRAW_ID + "\tDIRECT\t1\t\t\t-1\t\t")) {
             Path copied = Files.writeString(paper.resolve("table.tsv"), record);
             assertPrivate(book, target, profile);
             assertEquals(record, Files.readString(copied));
@@ -121,16 +128,62 @@ final class ProfileRecordsTest {
         assertThrows(IOException.class, () -> LegacyCopy.verify(history));
     }
 
+    @Test void readingArchiveStaysOutOfPreviewAndIndependentArchiveVerification() throws Exception {
+        Path workspace = root.resolve("old");
+        Path paper = Files.createDirectories(workspace.resolve("papers/Entry"));
+        Files.writeString(paper.resolve("main.tex"), "Trees");
+        Files.writeString(Files.createDirectory(paper.resolve("Reading-Archive")).resolve(ARCHIVE_FILE), "partial");
+        Files.writeString(paper.resolve("status.txt"), "x".repeat(8190) + POSITION);
+        String record = "x".repeat(32766) + ARCHIVE;
+        Path renamed = Files.writeString(paper.resolve("notes.txt"), record);
+        String table = "v1\tclass\t0\tgroup\n";
+        Files.writeString(Files.createDirectory(paper.resolve("reading-archive-study")).resolve(ARCHIVE_FILE), table);
+
+        var candidate = LegacyPreview.scan(workspace).papers().getFirst();
+        assertTrue(candidate.issues().contains(LegacyPreview.Issue.PRIVATE_OMITTED));
+        assertEquals(List.of("main.tex", "reading-archive-study/" + ARCHIVE_FILE),
+                candidate.items().stream().map(LegacyPreview.Item::path).sorted().toList());
+        var material = LegacyCopy.prepare(workspace, candidate);
+        Path history = Files.createDirectory(root.resolve("history"));
+        material.copyTo(history);
+        assertEquals(material.fingerprint(), LegacyCopy.verify(history));
+        assertEquals(record, Files.readString(renamed));
+
+        // A pre-existing archive may have a private path or a renamed record with a valid digest.
+        Path index = history.resolve("history.json");
+        String clean = Files.readString(index);
+        Files.writeString(index, clean.replace("reading-archive-study", "reading-archive"));
+        assertThrows(IOException.class, () -> LegacyCopy.verify(history));
+        byte[] bytes = record.getBytes(UTF_8);
+        Files.write(history.resolve("item-00002.bin"), bytes);
+        Files.writeString(index, clean.replace(LegacyCopyIndex.sha(table.getBytes(UTF_8)), LegacyCopyIndex.sha(bytes))
+                .replace("\"bytes\":" + table.length(), "\"bytes\":" + bytes.length));
+        var error = assertThrows(IOException.class, () -> LegacyCopy.verify(history));
+        assertFalse(error.getMessage().contains(NOTE));
+    }
+
+    @Test void renamedReadingArchiveBlocksMigrationEvenAfterItsGitBlobIsSuperseded() throws Exception {
+        Path profile = root.resolve("player");
+        var book = new Notebook(root, profile);
+        var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");
+        String path = "research/notes.txt";
+        book.store().saveEvidence(paper.id(), path, ARCHIVE.getBytes(UTF_8));
+        assertPrivate(book, root.resolve("copy"), profile);
+        book.store().saveEvidence(paper.id(), path, "corrected".getBytes(UTF_8));
+        assertPrivate(book, root.resolve("copy"), profile);
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"DRAW-REQUESTS", "DRAW-STOPS"})
-    void incompleteDrawRecordsBlockMigrationByDirectoryAndHistoricalTreeName(String directory) throws Exception {
+    @ValueSource(strings = {"DRAW-REQUESTS", "DRAW-STOPS", "READING-ARCHIVE"})
+    void incompleteRecordsBlockMigrationByDirectoryAndHistoricalTreeName(String directory) throws Exception {
         Path profile = root.resolve("player");
         var book = new Notebook(root, profile);
         var paper = book.start(book.topics().add("Trees", "Count the edges.").id(), "stable");
         String path = "research/" + directory;
-        book.store().saveEvidence(paper.id(), path + "-study/" + DRAW_ID, "table".getBytes(UTF_8));
+        String file = directory.equals("READING-ARCHIVE") ? ARCHIVE_FILE : DRAW_ID;
+        book.store().saveEvidence(paper.id(), path + "-study/" + file, "table".getBytes(UTF_8));
         CollectionMigration.preview(book.collection(), root.resolve("copy"), profile);
-        book.store().saveEvidence(paper.id(), path + "/" + DRAW_ID, "torn".getBytes(UTF_8));
+        book.store().saveEvidence(paper.id(), path + "/" + file, "torn".getBytes(UTF_8));
         assertPrivate(book, root.resolve("copy"), profile);
         Files.move(paper.directory().resolve(path), root.resolve("removed"));
         assertPrivate(book, root.resolve("copy"), profile);
