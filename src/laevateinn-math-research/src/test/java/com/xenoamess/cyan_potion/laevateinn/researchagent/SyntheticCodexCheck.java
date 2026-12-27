@@ -1,0 +1,39 @@
+package com.xenoamess.cyan_potion.laevateinn.researchagent;
+
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
+import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.codex.SyntheticCodexPipe;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+
+import java.nio.file.Path;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+/** In-memory app-server with a controllable interval between thread/start and turn/start. */
+public final class SyntheticCodexCheck {
+    public String events;
+    public Runnable beforeTurn = () -> {};
+    public Runnable released = () -> {};
+    public SyntheticCodexPipe pipe;
+    public CodexNetwork route;
+
+    public ResearchAgent bind(ChatGptAccounts accounts, UUID owner, Path executable, Path state, UUID request,
+                              RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
+        return new ResearchAgent(state, request, rules, model, effort, release.andThen(agent -> released.run()),
+                network -> () -> directory -> {
+                    route = network;
+                    pipe = new SyntheticCodexPipe();
+                    var grant = ResearchSession.grant(() -> accounts.profiles().stream()
+                            .filter(p -> owner.equals(p.id()) && p.selected() && !p.usageLimited())
+                            .findFirst().flatMap(ChatGptAccounts.Profile::identity));
+                    return new ResearchSession.Native(pipe.open(directory, events), () -> accounts.markUsageLimited(owner),
+                            new java.util.function.BooleanSupplier() {
+                                private int checks;
+                                @Override public boolean getAsBoolean() {
+                                    if (++checks == 2) beforeTurn.run();
+                                    return grant.getAsBoolean();
+                                }
+                            });
+                }, accounts);
+    }
+}

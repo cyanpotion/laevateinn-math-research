@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchPrompt;
@@ -47,6 +48,7 @@ public final class Advisor implements AutoCloseable {
             """;
 
     public static final String CHECK_INPUT = "只回答一个整数。三行四列共有多少格？";
+    public static final String CODEX_CHECK_INSTRUCTIONS = "只回答一个整数。";
 
     /** An empty slug with xhigh follows the latest Astra in the current catalog. */
     public record Choice(String slug, String effort) { }
@@ -70,9 +72,16 @@ public final class Advisor implements AutoCloseable {
         }
     }
 
+    @FunctionalInterface
+    interface CodexFactory {
+        ResearchAgent bind(ChatGptAccounts accounts, UUID owner, Path executable, Path stateRoot, UUID request,
+                           RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release);
+    }
+
     private final RuleLoader rules;
     private final ChatGptAccounts accounts;
     private final Function<UUID, AdvisorService> service;
+    private final CodexFactory codexFactory;
     private final boolean remember;
     private volatile UUID selectedId;
     private Thread switching;
@@ -135,9 +144,15 @@ public final class Advisor implements AutoCloseable {
     }
 
     private Advisor(RuleLoader rules, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember) {
+        this(rules, accounts, service, remember, ResearchAgent::new);
+    }
+
+    Advisor(RuleLoader rules, ChatGptAccounts accounts, Function<UUID, AdvisorService> service, boolean remember,
+            CodexFactory codexFactory) {
         this.rules = rules;
         this.accounts = accounts;
         this.service = service;
+        this.codexFactory = codexFactory;
         this.remember = remember && accounts != null;
     }
 
@@ -534,7 +549,7 @@ public final class Advisor implements AutoCloseable {
         Choice selected = resolveChoice(owner, override);
         ResearchAgent agent;
         if (accounts != null) {
-            agent = new ResearchAgent(accounts, owner, executable, stateRoot.resolve(owner.toString()), requestId,
+            agent = codexFactory.bind(accounts, owner, executable, stateRoot.resolve(owner.toString()), requestId,
                     rules, selected.slug(), selected.effort(), this::release);
             var login = selectedProfile().filter(p -> owner.equals(p.id())).flatMap(Profile::identity).orElseThrow();
             agent.observeWindows(meter -> accounts.observeWindows(owner, login, meter));
@@ -554,6 +569,29 @@ public final class Advisor implements AutoCloseable {
 
     /** One explicitly approved, isolated example. Only the final answer is compared, never returned. */
     public boolean checkPlan(Profile expected, Choice choice) throws IOException, InterruptedException {
+        return checkPlan(expected, choice, verify -> send(expected.id(), "", List.of(), CHECK_INPUT,
+                false, ignored -> {}, null, choice, verify).text());
+    }
+
+    /** One fixed example using the desktop's verified Codex executable and a fresh private thread. */
+    public boolean checkCodexPlan(Profile expected, Choice choice, Path executable, Path stateRoot, NetworkProxy network)
+            throws IOException, InterruptedException {
+        return checkPlan(expected, choice, verify -> {
+            try (var agent = codex(expected.id(), executable, stateRoot, UUID.randomUUID(), choice)) {
+                agent.useNetwork(network);
+                agent.verifyBeforeSend(verify);
+                var example = new ResearchInstructions.Message(CODEX_CHECK_INSTRUCTIONS, CHECK_INPUT);
+                return agent.executeRound(example, Duration.ofSeconds(90), ignored -> {});
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface PlanCheck {
+        String answer(Runnable verify) throws IOException, InterruptedException;
+    }
+
+    private boolean checkPlan(Profile expected, Choice choice, PlanCheck check) throws IOException, InterruptedException {
         if (expected == null || expected.id() == null || expected.identity() == null || !expected.selected()
                 || !expected.availableForNewTask() || choice == null) {
             throw new Notice("请重新核对首选账号和模型后再测试。");
@@ -565,17 +603,17 @@ public final class Advisor implements AutoCloseable {
             return run(owner, true, "方案测试未完成，请核对首选账号、模型和网络。", () -> {
                 list.refreshUsagePause();
                 verify.run();
-                var reply = send(owner, "", List.of(), CHECK_INPUT, false, ignored -> {}, null, choice, verify);
+                String answer = check.answer(verify);
                 list.refreshUsagePause();
                 verify.run();
-                return "12".equals(reply.text().strip());
+                return "12".equals(answer.strip());
             });
         } catch (InterruptedException stopped) {
             throw new InterruptedException();
         }
     }
 
-    // Token renewal may change the grant. Check again at SENDING, immediately before the HTTP request.
+    // A token refresh or Codex startup can outlive a grant. Verify again just before dispatch.
     private synchronized void verifyPlanCheck(Profile expected, Choice choice) {
         var first = profiles().stream().filter(Profile::availableForNewTask).findFirst().orElse(null);
         try {
@@ -978,7 +1016,7 @@ public final class Advisor implements AutoCloseable {
             T result = work.execute();
             checkActive();
             return result;
-        } catch (Notice safe) {
+        } catch (Notice | ResearchAgent.RoundFailure safe) {
             throw safe;
         } catch (ChatGptAuth.LoginFailure failure) {
             checkActive();

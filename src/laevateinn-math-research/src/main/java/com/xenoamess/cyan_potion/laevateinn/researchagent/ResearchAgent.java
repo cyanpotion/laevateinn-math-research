@@ -129,6 +129,7 @@ public final class ResearchAgent implements AutoCloseable {
     private final ChatGptAccounts accounts;
     private CodexNetwork network = CodexNetwork.SYSTEM;
     private Consumer<UsageWindows> windowObserver;
+    private Runnable approvalCheck;
     private final Consumer<ResearchAgent> release;
     private final RoundClock clock;
     private final Object controls = new Object();
@@ -201,6 +202,12 @@ public final class ResearchAgent implements AutoCloseable {
     public synchronized void observeWindows(Consumer<UsageWindows> observer) {
         if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改用量观察器。");
         windowObserver = Objects.requireNonNull(observer);
+    }
+
+    /** Revalidate an explicit preview on the worker before both thread/start and turn/start. */
+    public synchronized void verifyBeforeSend(Runnable check) {
+        if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改授权检查。");
+        approvalCheck = Objects.requireNonNull(check);
     }
 
     /** True only while a steerable turn is awaiting its terminal event. */
@@ -283,6 +290,7 @@ public final class ResearchAgent implements AutoCloseable {
     private void checkRequestGrant(ResearchSession target) throws InterruptedException, IOException {
         beforeRequest();
         requireSendGrant(target);
+        if (approvalCheck != null) approvalCheck.run();
         beforeRequest(); // Even a local grant lookup may have waited on a concurrent token refresh.
     }
 
