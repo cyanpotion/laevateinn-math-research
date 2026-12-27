@@ -7,6 +7,7 @@ import java.awt.event.ActionEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.swing.AbstractAction;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
@@ -23,8 +24,12 @@ import javax.swing.event.DocumentListener;
 
 /** Non-blocking multiline editor with the desktop input method and clipboard. */
 public final class TextEditor implements AutoCloseable {
+    private static final String CONTINUE = "继续运行";
+    private static final String EXIT = "退出游戏";
     private final Consumer<Runnable> gameQueue;
     private boolean editing;
+    private boolean confirmingExit;
+    private Runnable waitingForm;
     private boolean closed;
     private JDialog dialog; // Swing thread only
 
@@ -40,20 +45,72 @@ public final class TextEditor implements AutoCloseable {
      * @param onAccept runs on the game thread only when the player confirms
      */
     public void request(String title, String initialText, Consumer<String> onAccept) {
+        // A local preflight may finish while the exit warning is visible. Keep its preview
+        // until the player decides to continue, without accepting or sending it.
+        if (confirmingExit && !closed && waitingForm == null) {
+            waitingForm = () -> request(title, initialText, onAccept);
+            return;
+        }
+        open(() -> {
+            String result = edit(title, initialText);
+            return result == null ? null : () -> onAccept.accept(result);
+        });
+    }
+
+    // Both the tray and the window close button enter on the game thread. A second request
+    // raises the existing form, even if background work finished while it was open.
+    boolean deferExit(boolean busy, Runnable exit) {
+        if (closed) return true;
+        if (editing) {
+            reveal();
+            return true;
+        }
+        if (!busy) return false;
+        confirmingExit = true;
+        open(() -> {
+            var pane = exitPrompt();
+            dialog = pane.createDialog(null, "确认退出研究室");
+            try {
+                dialog.setVisible(true);
+                return EXIT.equals(pane.getValue()) ? exit : null;
+            } finally {
+                dialog.dispose();
+                dialog = null;
+            }
+        });
+        return true;
+    }
+
+    static JOptionPane exitPrompt() {
+        String message = "仍有任务正在运行。最小化窗口可让研究继续。\n"
+                + "退出会中断本机任务，尚未收到的回复可能丢失。\n"
+                + "已发出的请求可能仍在处理。重启后请先核对进度。";
+        return new JOptionPane(message, JOptionPane.WARNING_MESSAGE, JOptionPane.DEFAULT_OPTION,
+                null, new Object[]{CONTINUE, EXIT}, CONTINUE);
+    }
+
+    private void open(Supplier<Runnable> prompt) {
         if (editing || closed) return;
         editing = true;
         EventQueue.invokeLater(() -> {
             try {
-                String result = edit(title, initialText);
-                gameQueue.accept(() -> {
-                    editing = false;
-                    if (!closed && result != null) onAccept.accept(result);
-                });
+                Runnable accepted = prompt.get();
+                gameQueue.accept(() -> finish(accepted));
             } catch (RuntimeException failure) {
-                gameQueue.accept(() -> editing = false);
-                System.err.println("无法打开文本编辑器。");
+                gameQueue.accept(() -> finish(null));
+                System.err.println("无法打开研究室对话框，本次操作已取消。");
             }
         });
+    }
+
+    private void finish(Runnable accepted) {
+        editing = false;
+        confirmingExit = false;
+        Runnable form = waitingForm;
+        waitingForm = null;
+        if (closed) return;
+        if (accepted != null) accepted.run();
+        else if (form != null) form.run();
     }
 
     boolean editing() {
@@ -273,6 +330,7 @@ public final class TextEditor implements AutoCloseable {
     /** Dismisses a pending editor when the engine window closes. */
     @Override public void close() {
         closed = true;
+        waitingForm = null;
         if (editing) EventQueue.invokeLater(() -> {
             if (dialog != null) dialog.dispose();
         });

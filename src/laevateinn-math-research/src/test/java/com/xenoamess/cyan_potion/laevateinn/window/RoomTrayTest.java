@@ -86,11 +86,17 @@ final class RoomTrayTest {
             click(right, 1);
             second.drain();
             assertEquals(2, second.editorRequests);
+            assertEquals(0, second.exitRequests);
             second.editing = false;
+            click(right, 1);
+            second.drain();
+            assertEquals(1, second.exitRequests);
             open(right);
+            click(right, 1);
             b.close();
             second.drain();
             assertEquals(1, second.focusRequests);
+            assertEquals(1, second.exitRequests);
         } finally {
             EventQueue.invokeAndWait(() -> {});
         }
@@ -118,7 +124,9 @@ final class RoomTrayTest {
         private int focusRequests;
         private int checks;
         private int editorRequests;
-        private final RoomTray tray = new RoomTray(this, queue::add, () -> editing, () -> editorRequests++);
+        private int exitRequests;
+        private final RoomTray tray = new RoomTray(this, queue::add, () -> editing,
+                () -> editorRequests++, () -> exitRequests++);
 
         TestWindow() {
             super(null);

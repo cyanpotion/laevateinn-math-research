@@ -49,7 +49,15 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         glfwSetWindowAspectRatio(window.getWindow(), WIDTH, HEIGHT);
         var game = (MathematicalDays.Desktop) getGameManager();
         session = game.session;
-        tray = new RoomTray(window, inputs::add, editor::editing, editor::reveal);
+        var callbacks = game.getCallbackManager();
+        previousClose = callbacks.getWindowCloseCallback();
+        guardedClose = handle -> {
+            if (editor.deferExit(session.researchInProgress(), () -> previousClose.invoke(handle))) {
+                glfwSetWindowShouldClose(handle, false);
+            } else previousClose.invoke(handle);
+        };
+        tray = new RoomTray(window, inputs::add, editor::editing, editor::reveal,
+                () -> guardedClose.invoke(window.getWindow()));
         texture = getResourceManager().fetchResource(Texture.class, Texture.STRING_PURE_COLOR,
                 "laevateinn-room", "1,1,1,1");
         picture.setBindable(texture);
@@ -89,12 +97,6 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             return window.captureBackBuffer(true);
         });
         bridge = game.sessionFile == null ? null : new AutomationBridge(session, game.sessionFile, 0);
-        var callbacks = game.getCallbackManager();
-        previousClose = callbacks.getWindowCloseCallback();
-        guardedClose = handle -> {
-            if (tray.returnToEditor()) glfwSetWindowShouldClose(handle, false);
-            else previousClose.invoke(handle);
-        };
         callbacks.setWindowCloseCallback(guardedClose);
     }
 
@@ -169,6 +171,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             uploadedRevision = Long.MIN_VALUE;
             if (bridge != null) bridge.drain();
         }
+        session.audioVisible(bridge == null && window.isFramebufferDrawable());
         session.tick();
         return true;
     }
