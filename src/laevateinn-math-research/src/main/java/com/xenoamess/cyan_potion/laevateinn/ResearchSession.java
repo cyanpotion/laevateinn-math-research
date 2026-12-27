@@ -673,7 +673,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     boolean drawing() { return drawWait != null; }
     boolean drawVisible() { return drawing() && !drawBackground; }
     boolean hasDrawResult() { return drawResult != null; }
-    String drawStatus() { return drawing() ? drawWait.progress : hasDrawResult() ? drawResult.message() : ""; }
+    String drawStatus() { return drawing() ? drawWait.status() : hasDrawResult() ? drawResult.message() : ""; }
 
     private StudioDraw.Output drawOutput;
     private static final String DRAW_REPORT = "灵感实录";
@@ -695,8 +695,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void tickDraw(long clockNanos, StudioDraw.Output output) {
-        String text = output == null ? "" : output.drain();
-        if (output != null) output.drainActivity(drawWait);
+        String text = output == null ? "" : output.drainTo(drawWait);
         if (!text.isEmpty()) drawWait.append(text);
         // Retain deltas in the tray without painting a hidden transcript on each token.
         if (drawBackground || nativeMode && !attentive) {
@@ -2384,9 +2383,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                   String question, Advisor.Choice choice) {
         UUID owner = advisor.selectedAccount().orElseThrow();
         async("莱雯婷正在思考…", () -> {
-            String answer = StudioChatTransport.send(this, owner, history, question, choice, text -> updates.add(() -> {
-                if (chat.delta(ticket, text) && chatOpen()) revision++;
-            }));
+            String answer = StudioChatTransport.send(this, owner, history, question, choice,
+                    chat.preview(ticket, updates::add, () -> { if (chatOpen()) revision++; }));
             return () -> chat.complete(this, ticket, answer);
         });
     }
@@ -2416,12 +2414,21 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         supplements.setLength(0);
         async("正在使用 ChatGPT 方案 · " + mode.label() + (embedded ? " 讨论" : " 问博士"), () -> {
             int token = task;
-            Consumer<String> delta = text -> updates.add(() -> {
-                if (task == token && worker != null) {
-                    reply += text;
-                    revision++;
+            var delta = new com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity() {
+                @Override public void accept(String text) { update(text, false); }
+                @Override public void activity(Phase phase) {
+                    if (phase == Phase.RETRYING) update("", true);
                 }
-            });
+                private void update(String text, boolean reset) {
+                    updates.add(() -> {
+                        if (task == token && worker != null) {
+                            reply = reset ? "" : reply + text;
+                            if (reset) replyPage = 0;
+                            revision++;
+                        }
+                    });
+                }
+            };
             String result;
             if (embedded) {
                 Path root = profile.resolve("discussions").resolve(paperId);

@@ -336,7 +336,8 @@ final class CodexWebEvidenceTest {
             var answer = server.awaitCompletion(Duration.ofSeconds(5), progress);
             assertFalse(answer.successful());
             assertTrue(answer.searchSources().isEmpty());
-            assertEquals(List.of(Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING), List.copyOf(progress.phases));
+            assertEquals(List.of(Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING, Phase.RETRYING),
+                    List.copyOf(progress.phases));
             assertTrue(progress.text.isEmpty());
         }
     }

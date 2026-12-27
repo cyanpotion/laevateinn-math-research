@@ -89,7 +89,7 @@ final class StudioChatTransport {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
             if (failure.usageLimited()) throw new Unavailable("用量已受限，请在账号管理中核对。");
             if (failure.rateLimited()) throw new Unavailable("Codex 请求频繁，请稍后再试。");
-            throw new Unavailable("Codex 未完成回复，请核对账号、推理通道和网络。未自动重发。");
+            throw new Unavailable("Codex 未完成回复，请核对账号、推理通道和网络。游戏未另起一轮。");
         }
     }
 

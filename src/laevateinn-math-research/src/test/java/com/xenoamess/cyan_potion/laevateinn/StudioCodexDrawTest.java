@@ -109,6 +109,20 @@ class StudioCodexDrawTest {
                 room.notebook.topicShelf(), () -> approved, search, 2);
     }
 
+    @Test void sameTurnReconnectCanRestartTheSameItemWithoutDuplicatingItsPrefix() throws Exception {
+        String start = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":""}}}
+                """;
+        var draw = single(start + """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"m","delta":"{\\"cutoff\\""}}
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true,"error":{"message":"private"}}}
+                """ + OPEN.formatted(PAGE) + start);
+        var result = draw.run(draw.preview(), ignored -> {});
+        assertEquals(1, launches);
+        assertEquals(1, result.batch().cards().size(), result.message());
+        assertEquals(ANSWER, output.finishTranscript());
+    }
+
     @Test void aLostStreamShowsOnlyTheCategoryAndLeavesAnUnconfirmedReservationOnDisk() throws Exception {
         assertFailedTurn("{\"responseStreamDisconnected\":{\"httpStatusCode\":null}}", "检索回复传输中断");
     }

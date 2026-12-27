@@ -18,7 +18,7 @@ final class StudioDraw {
     /** Live ticks and the one-time transcript share a bounded suffix of the public stream. */
     static final class Output implements ResponseActivity {
         private Phase phase;
-        private Long pendingAcceptance;
+        private Long pendingAcceptance, pendingRetry;
         private long lastEvent, lastPhase;
         private boolean stalled;
         private String requestId = "";
@@ -35,7 +35,13 @@ final class StudioDraw {
             if (finished) return;
             if (event == Phase.CONNECTING || event == Phase.CONNECTED) pendingAcceptance = null;
             if (event == Phase.ACCEPTED && pendingAcceptance == null) pendingAcceptance = now;
-            if (event != Phase.STALLED) lastEvent = now;
+            if (event == Phase.RETRYING) {
+                pendingRetry = now;
+                lastEvent = 0;
+                visible = false;
+                written = drained = 0;
+                buffer = null;
+            } else if (event != Phase.STALLED) lastEvent = now;
             if (event != Phase.HEARTBEAT) {
                 phase = event;
                 lastPhase = now;
@@ -50,13 +56,14 @@ final class StudioDraw {
             if (pendingAcceptance != null && (phase != Phase.ACCEPTED || lastPhase != pendingAcceptance)) {
                 panel.activity(Phase.ACCEPTED, pendingAcceptance);
             }
+            if (pendingRetry != null && phase != Phase.RETRYING) panel.activity(Phase.RETRYING, pendingRetry);
             if (phase != null) panel.activity(phase, lastPhase);
             if (lastEvent != 0 && lastEvent != lastPhase) panel.activity(Phase.HEARTBEAT, lastEvent);
             clearActivity();
         }
 
         private void clearActivity() {
-            pendingAcceptance = null;
+            pendingAcceptance = pendingRetry = null;
             phase = null;
             lastEvent = lastPhase = 0;
         }
@@ -94,6 +101,12 @@ final class StudioDraw {
             text.getChars(skip, split, buffer, start);
             if (split < text.length()) text.getChars(split, text.length(), buffer, 0);
             written += text.length();
+        }
+
+        // Take progress and the matching prefix under one lock, even when a retry races a tick.
+        synchronized String drainTo(StudioDrawWait panel) {
+            drainActivity(panel);
+            return drain();
         }
 
         synchronized String drain() {

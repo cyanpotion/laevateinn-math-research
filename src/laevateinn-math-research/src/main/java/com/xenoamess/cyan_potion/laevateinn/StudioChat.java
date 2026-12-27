@@ -2,12 +2,14 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 
 import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.StringSelection;
-import java.util.List;
 import java.io.IOException;
+import java.util.List;
+import java.util.function.Consumer;
 
 import static org.lwjgl.glfw.GLFW.*;
 
@@ -374,8 +376,32 @@ final class StudioChat {
         }
     }
 
+    /** Queue retry boundaries with the text they replace. The game thread owns the ticket and draft. */
+    ResponseActivity preview(Object expected, Consumer<Runnable> post, Runnable refresh) {
+        return new ResponseActivity() {
+            @Override public void accept(String text) {
+                post.accept(() -> {
+                    if (delta(expected, text)) refresh.run();
+                });
+            }
+
+            @Override public void activity(Phase phase) {
+                if (phase != Phase.RETRYING) return;
+                post.accept(() -> {
+                    if (!acceptsPreview(expected) || partial.isEmpty()) return;
+                    partial.setLength(0);
+                    refresh.run();
+                });
+            }
+        };
+    }
+
+    private boolean acceptsPreview(Object expected) {
+        return expected != null && ticket == expected && !stopped;
+    }
+
     boolean delta(Object expected, String text) {
-        if (ticket != expected || stopped) return false;
+        if (!acceptsPreview(expected)) return false;
         partial.append(text);
         return true;
     }

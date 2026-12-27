@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -17,9 +18,11 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Feature.CHAT;
 import static com.xenoamess.cyan_potion.laevateinn.StudioExecution.Mode.DIRECT;
@@ -84,7 +87,11 @@ final class StudioChatTransportTest {
     }
 
     private String send(List<Turn> history) throws Exception {
-        return StudioChatTransport.send(room, owner, history, QUESTION, CHOICE, preview::append,
+        return send(history, preview::append);
+    }
+
+    private String send(List<Turn> history, Consumer<String> listener) throws Exception {
+        return StudioChatTransport.send(room, owner, history, QUESTION, CHOICE, listener,
                 (id, state, request, choice) -> {
                     assertEquals(owner, id);
                     var accounts = SyntheticAccounts.restore(room.profile, ignored -> SyntheticAccounts.Refresh.OK);
@@ -131,12 +138,32 @@ final class StudioChatTransportTest {
         assertEquals(settings, room.advisor.resolveChoice(null));
     }
 
+    @Test void codexRetryReachesThePreviewBetweenDeltasWithoutASecondTurn() throws Exception {
+        approve();
+        codex.events = """
+                {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","delta":"旧前缀"}}
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}
+                """ + codex.events;
+        var events = new ArrayList<String>();
+        String answer = send(List.of(), new ResponseActivity() {
+            @Override public void accept(String text) { events.add(text); }
+            @Override public void activity(Phase phase) {
+                if (phase == Phase.RETRYING) events.add("重试");
+            }
+        });
+        assertEquals(List.of("旧前缀", "重试", "临时片段"), events);
+        assertEquals(ANSWER, answer);
+        assertEquals("turn/start", codex.pipe.sent(1).path("method").asText());
+        assertThrows(IndexOutOfBoundsException.class, () -> codex.pipe.sent(2));
+    }
+
     @Test void aSearchEventStopsTheChatWithoutAdoptingTheRestOfTheReply() throws Exception {
         approve();
         codex.events = """
                 {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"id":"ws","type":"webSearch"}}}
                 """ + codex.events;
-        assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of()));
+        var failure = assertThrows(StudioChatTransport.Unavailable.class, () -> send(List.of()));
+        assertTrue(failure.getMessage().contains("游戏未另起一轮"));
         assertFalse(codex.pipe.isAlive());
         assertTrue(preview.isEmpty());
     }

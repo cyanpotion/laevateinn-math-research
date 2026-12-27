@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
  */
 public interface ResponseActivity extends Consumer<String> {
     enum Phase {
-        CONNECTING, CONNECTED, ACCEPTED, SEARCHING, SEARCHED, GENERATING, COMPLETED, HEARTBEAT, STALLED
+        CONNECTING, CONNECTED, ACCEPTED, SEARCHING, SEARCHED, GENERATING, COMPLETED, HEARTBEAT, STALLED, RETRYING
     }
 
     /** Identifiers for one POST. Empty server IDs and a sequence of -1 mean unavailable. */

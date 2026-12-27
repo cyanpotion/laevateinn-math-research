@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.mcp.AutomationBridge;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Timeout;
@@ -19,10 +20,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -171,6 +174,59 @@ class StudioChatInterruptTest {
     @Test void truncatedResponse() throws Exception { verifyInterruptedReply(Ending.DISCONNECT); }
     @Test void serverFailure() throws Exception { verifyInterruptedReply(Ending.FAILED); }
     @Test void explicitStop() throws Exception { verifyInterruptedReply(Ending.STOP); }
+
+    @Test void retryClearsOnlyTheLivePreviewAndStaleCallbacksCannotTouchTheNextTurn() throws Exception {
+        foldWithPendingReply();
+        // Hold a real ticket open on loopback while delivering the callbacks in game-thread order.
+        var ticket = StudioChat.class.getDeclaredField("ticket");
+        ticket.setAccessible(true);
+        var queue = new ArrayDeque<Runnable>();
+        var refreshes = new AtomicInteger();
+        var chat = room.chat;
+        var preview = chat.preview(ticket.get(chat), queue::add, refreshes::incrementAndGet);
+        preview.activity(Phase.HEARTBEAT);
+        preview.accept("旧结尾");
+        preview.activity(Phase.RETRYING);
+        preview.accept("重新生成");
+        assertEquals(PARTIAL, chat.partial.toString());
+        assertEquals(0, refreshes.get());
+        queue.remove().run();
+        assertEquals(PARTIAL + "旧结尾", chat.partial.toString());
+        queue.remove().run();
+        assertTrue(chat.partial.isEmpty());
+        assertTrue(chat.busy());
+        assertEquals(QUESTION, chat.question);
+        assertEquals(NEXT, chat.input.text());
+        assertEquals(NEXT, chat.dialogue.draft());
+        assertEquals(List.of(new Turn(FIRST, FINAL)), chat.dialogue.context());
+        queue.remove().run();
+        assertEquals("重新生成", chat.partial.toString());
+        assertEquals(3, refreshes.get());
+        assertTrue(queue.isEmpty());
+
+        preview.activity(Phase.RETRYING);
+        preview.accept(LATE);
+        click("cancel");
+        queue.remove().run();
+        queue.remove().run();
+        assertEquals("重新生成", chat.partial.toString());
+        assertEquals(3, refreshes.get());
+        release.countDown();
+        await(() -> !chat.busy());
+        click("chat");
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertTrue(chat.busy());
+        var next = chat.preview(ticket.get(chat), queue::add, refreshes::incrementAndGet);
+        next.accept("下一轮预览");
+        preview.activity(Phase.RETRYING);
+        preview.accept(LATE);
+        while (!queue.isEmpty()) queue.remove().run();
+        assertEquals("下一轮预览", chat.partial.toString());
+        assertEquals(4, refreshes.get());
+        await(() -> !chat.busy());
+        assertEquals(List.of(new Turn(FIRST, FINAL), new Turn(NEXT, FINAL)), chat.dialogue.context());
+        assertEquals(3, calls.size());
+    }
 
     @Test void stopInChatRejectsAnAlreadyQueuedCompletionAndRestoresTheQuestion() throws Exception {
         open(Ending.STOP);

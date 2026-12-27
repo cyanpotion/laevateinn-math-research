@@ -696,6 +696,9 @@ public final class CodexAppServer implements AutoCloseable {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
                     pendingSearches.clear();
+                    // The original app-server retries within this turn and can replay a prefix.
+                    // Drop the preview without starting a second application request.
+                    signal(onDelta, Phase.RETRYING);
                 } else {
                     notification = failed(params.path("error").path("codexErrorInfo"));
                 }
@@ -726,7 +729,12 @@ public final class CodexAppServer implements AutoCloseable {
                     String id = item.path("id").textValue();
                     if ("item/started".equals(method)) {
                         if (id != null) {
-                            starts.putIfAbsent(id, new MessageStart(frame.sequence(), item.path("phase").asText(null)));
+                            // A fresh start can reuse an item ID after a transport retry.
+                            // A late completion without that new start keeps its old sequence.
+                            var earlier = starts.get(id);
+                            if (earlier == null || earlier.sequence() < lastRetry) {
+                                starts.put(id, new MessageStart(frame.sequence(), item.path("phase").asText(null)));
+                            }
                         }
                         continue;
                     }

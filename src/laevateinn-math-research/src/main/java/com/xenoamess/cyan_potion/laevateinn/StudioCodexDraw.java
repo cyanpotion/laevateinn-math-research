@@ -118,6 +118,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
         private boolean visible;
 
         @Override public void activity(Phase phase) {
+            if (phase == Phase.RETRYING) visible = false;
             // Only public text and the verified final reply can establish these two stages.
             if (phase != Phase.GENERATING && phase != Phase.COMPLETED) StudioCodexDraw.this.activity(phase);
         }

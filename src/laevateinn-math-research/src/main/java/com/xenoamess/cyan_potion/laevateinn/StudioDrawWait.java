@@ -15,6 +15,7 @@ final class StudioDrawWait {
     private static final int TEXT = 19, WIDTH = 708, VISIBLE = 10;
     private static final int BUFFER = 65_536, MAX_ROW = 256;
     private static final long SECOND = 1_000_000_000L;
+    private static final String RETRY = "Codex 正在重连，同一轮继续，不另开一批";
 
     private final String target;
     private final long start;
@@ -24,7 +25,7 @@ final class StudioDrawWait {
     private Phase phase, lastSearch;
     private Long acceptedAt, heartbeatAt, searchAt, generatingAt, textAt;
     private long lastEvent;
-    private boolean received;
+    private boolean received, discardedText;
     private boolean observing, cancelling;
     private final StringBuilder pending = new StringBuilder();
     private final String[] rows = new String[1024];
@@ -45,16 +46,39 @@ final class StudioDrawWait {
         progress = text;
     }
 
+    String status() {
+        if (cancelling || phase != Phase.RETRYING) return progress;
+        int request = progress.lastIndexOf(" · 请求");
+        return request < 0 ? RETRY : RETRY + progress.substring(request);
+    }
+
     private void resetActivity() {
         acceptedAt = heartbeatAt = searchAt = generatingAt = textAt = null;
         lastSearch = null;
-        received = false;
+        received = discardedText = false;
+    }
+
+    private void restartPreview() {
+        // Codex replays the answer from the start. Drop the failed attempt even when the player
+        // was reading an older row or had never opened the transcript. Keep this turn's clocks.
+        discardedText |= textAt != null;
+        pending.setLength(0);
+        Arrays.fill(rows, null);
+        first = size = width = 0;
+        tail = "";
+        clipped = carriage = false;
+        reading = -1;
+        heartbeatAt = searchAt = generatingAt = textAt = null;
+        lastSearch = null;
     }
 
     void activity(Phase next, long nowNanos) {
         // Establishing the transport and a local timeout are not progress events.
         if (next == Phase.CONNECTING || next == Phase.CONNECTED) {
             resetActivity();
+        } else if (next == Phase.RETRYING) {
+            // Codex is recovering the same turn. This local notice is not new server progress.
+            restartPreview();
         } else if (next != Phase.STALLED) {
             switch (next) {
                 case ACCEPTED -> {
@@ -82,6 +106,7 @@ final class StudioDrawWait {
             case null -> "正在准备请求";
             case CONNECTING -> "正在连接服务";
             case CONNECTED -> "已连接，等待首个事件";
+            case RETRYING -> RETRY;
             case ACCEPTED -> onlyHeartbeats() ? "已受理 · 保活信号只表示服务有回应" : "请求已启动";
             case SEARCHING -> "网页检索工具正在工作";
             case SEARCHED -> "网页检索工具已完成一次操作";
@@ -109,6 +134,10 @@ final class StudioDrawWait {
     // Heartbeats may include private activity. They never prove that a search ran or text arrived.
     String activityDetail(long now) {
         if (cancelling || phase == Phase.COMPLETED || phase == Phase.STALLED) return "";
+        if (phase == Phase.RETRYING) {
+            return discardedText ? "已清除重连前的临时文字，恢复后从头显示本轮回复。"
+                    : "等待连接恢复后接收本轮公开正文。";
+        }
         if (searchAt == null && textAt == null) {
             if (acceptedAt == null) return "";
             return "受理后已等待 " + clock(Math.max(0, now - acceptedAt) / SECOND) + "  ·  尚无检索进度或公开正文";
@@ -242,7 +271,14 @@ final class StudioDrawWait {
         c.lines(progress, 76, 187, 768, 19, 1, MUTED);
         if (observing) transcript(c, now);
         else StudioDrawAnimation.paint(c, s.cardSkin, elapsed, s.options.reduceRevealMotion());
-        Color status = stalled ? new Color(0x923E29) : INK;
+        boolean retrying = phase == Phase.RETRYING && !cancelling;
+        Color status = stalled ? new Color(0x923E29) : retrying ? GOLD : INK;
+        if (retrying && !s.options.reduceRevealMotion()) {
+            // A quiet pulse marks the interrupted connection without restarting the card animation.
+            int radius = 8 + (int) Math.round(2 * Math.cos(Math.PI * (elapsed % (2 * SECOND)) / SECOND));
+            g.setColor(new Color(134, 80, 28, 50));
+            g.fillOval(82 - radius, 586 - radius, 2 * radius, 2 * radius);
+        }
         g.setColor(status);
         g.fillOval(77, 581, 10, 10);
         c.text(stage(), 98, 593, 19, status);
@@ -276,6 +312,8 @@ final class StudioDrawWait {
         return switch (phase) {
             case null -> "请求受理后，这里会显示等待时间。";
             case CONNECTING, CONNECTED -> "等待服务确认受理后开始计时。";
+            case RETRYING -> discardedText ? "已清除重连前的临时文字，题卡以本机审核为准。"
+                    : "正在重连，恢复后会在这里显示本轮公开文字。";
             case HEARTBEAT -> "收到服务保活信号，仍在等待受理确认。";
             case ACCEPTED -> onlyHeartbeats() ? "受理后只收到保活信号，尚未收到网页检索进度。"
                     : "正在等待网页检索进度或公开正文。";
@@ -301,7 +339,8 @@ final class StudioDrawWait {
         int count = size + (tail.isEmpty() ? 0 : 1);
         if (count == 0) {
             boolean waiting = waitingForText();
-            centered(c, "暂未收到公开文字", waiting ? 350 : 383, 23, INK);
+            centered(c, discardedText && waiting ? "等待重新接收本轮正文" : "暂未收到公开文字",
+                    waiting ? 350 : 383, 23, INK);
             centered(c, emptyHint(), waiting ? 395 : 426, 18, MUTED);
             if (waiting) centered(c, backgroundHint(now), 451, 18, GOLD);
             return;
