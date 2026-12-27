@@ -131,15 +131,22 @@ final class AccountStore {
     private String checkedAlias(String value, UUID except) {
         String alias = value == null ? "" : value.strip();
         // Check only newly entered aliases. A player must still be able to rename an old entry.
-        String visible = Normalizer.normalize(alias, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "");
-        if (PRIVATE_ALIAS.matcher(visible).find()) {
+        String visible = displayName(alias);
+        if (PRIVATE_ALIAS.matcher(visible.replaceAll("\\p{Cf}", "")).find()) {
             throw new IllegalArgumentException("账号别名请勿填写邮箱、密码或令牌。");
         }
-        if (alias.isEmpty() || alias.chars().anyMatch(Character::isISOControl)
-                || entries.stream().anyMatch(e -> !e.id().equals(except) && e.alias().equalsIgnoreCase(alias))) {
+        if (visible.isEmpty() || visible.codePoints().anyMatch(c -> Character.isISOControl(c)
+                || Character.getType(c) == Character.FORMAT || c == '\u2028' || c == '\u2029')
+                || entries.stream().anyMatch(e -> !e.id().equals(except)
+                        && displayName(e.alias()).equalsIgnoreCase(visible))) {
             throw new IllegalArgumentException("请使用非空且不重复的单行账号别名。");
         }
         return alias;
+    }
+
+    // The account card normalizes before stripping spaces. Keep the player's spelling on disk.
+    private static String displayName(String alias) {
+        return Normalizer.normalize(alias, Normalizer.Form.NFKC).strip();
     }
 
     void move(UUID id, int position) throws IOException {
