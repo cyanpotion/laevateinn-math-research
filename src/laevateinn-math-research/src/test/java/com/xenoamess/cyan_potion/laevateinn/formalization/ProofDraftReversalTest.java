@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ProofDraftReversalTest {
     // A marked word is a pair of lists split at the distinguished unit, even among adjacent units.
+    private static final String COLORS = "List.filterMap id (List.append u (List.cons Option.none v))";
     private static final List<Declaration> EXAMPLES = List.of(
             new Declaration("Marked.split",
                     "(u v : List (Option Bool)) : List.reverse (List.append u (List.cons Option.none v))"
@@ -49,7 +50,40 @@ class ProofDraftReversalTest {
             new Declaration("Marked.counts",
                     "(w : List (Option Bool)) : List.count Option.none (List.reverse w) = List.count Option.none w"
                             + " ∧ List.length (List.filterMap id (List.reverse w)) = List.length (List.filterMap id w)",
-                    "constructor\nrw [List.count_reverse]\nrw [List.filterMap_reverse, List.length_reverse]"));
+                    "constructor\nrw [List.count_reverse]\nrw [List.filterMap_reverse, List.length_reverse]"),
+            // In a fixed path the right segment reverses the left. If either segment has a
+            // double step, its innermost color occurs twice across the marked unit.
+            new Declaration("Marked.noFixedPoint",
+                    "(u v : List (Option Bool)) : (¬ List.IsInfix (List.replicate 2 true) (" + COLORS + ")"
+                            + " ∧ ¬ List.IsInfix (List.replicate 2 false) (" + COLORS + ")"
+                            + " ∧ 0 < List.length (" + COLORS + ")) → ¬ (u = List.reverse v ∧ v = List.reverse u)", """
+                    rw [imp_not_comm]
+                    intro h
+                    rw [And.right h]
+                    apply Or.elim (List.eq_nil_or_concat (List.filterMap id u))
+                    intro hn
+                    simp [hn, List.append_eq]
+                    intro he
+                    apply Exists.elim he
+                    intro t ht
+                    apply Exists.elim ht
+                    intro b hb
+                    intro hp
+                    apply Or.elim (Bool.eq_false_or_eq_true b)
+                    intro hr
+                    apply And.left hp
+                    simp [hb, hr, List.append_eq]
+                    constructor
+                    constructor
+                    rw [List.append_assoc]
+                    rfl
+                    intro hf
+                    apply And.left (And.right hp)
+                    simp [hb, hf, List.append_eq]
+                    constructor
+                    constructor
+                    rw [List.append_assoc]
+                    rfl"""));
     private static final List<String> TARGETS = EXAMPLES.stream().map(Declaration::target).toList();
 
     private static Formalization.Inventory examples(Path root) throws IOException {
@@ -71,6 +105,7 @@ class ProofDraftReversalTest {
                 reading exactly when it occurs in the other. The weight is one plus the number of earlier
                 red doubles. The two weights sum to two plus the total number of red doubles.
                 Reversal preserves length s + 2k and the individual counts s of units and k of doubles.
+                In alternating colorings with at least one double step, no marked path is fixed by reversal.
                 """.getBytes(UTF_8);
         Files.write(Files.createDirectories(root.resolve("manuscript")).resolve("main.tex"), tex);
         Files.write(Files.createDirectories(root.resolve("research")).resolve("claims.json"), reg);
@@ -81,7 +116,7 @@ class ProofDraftReversalTest {
                 true, List.of(), claims);
     }
 
-    @Test void allSixStatementsSurviveTheRestrictedNativeGate(@TempDir Path root) throws IOException {
+    @Test void allSevenStatementsSurviveTheRestrictedNativeGate(@TempDir Path root) throws IOException {
         var inventory = examples(root);
         var fixed = NativeProofInputs.freeze(ProofSource.freeze(new ProofInputs(root), inventory));
         assertEquals(TARGETS, fixed.targets());
@@ -97,7 +132,7 @@ class ProofDraftReversalTest {
         try {
             var outcome = LocalProofVerifier.verify(root, inventory);
             assertTrue(outcome.result().passed(), outcome.result()::report);
-            assertEquals(Set.of("C1", "C2", "C3", "C4", "C5", "C6"), outcome.result().both());
+            assertEquals(Set.of("C1", "C2", "C3", "C4", "C5", "C6", "C7"), outcome.result().both());
             var replay = JSON.readValue(outcome.replayBytes(), Formalization.Replay.class);
             assertEquals(List.of(Formalization.Tool.LEAN, Formalization.Tool.COMPARATOR),
                     replay.runs().stream().map(Formalization.Run::tool).toList());
@@ -133,7 +168,8 @@ class ProofDraftReversalTest {
             reject(arguments + "w = w", "exact Eq.refl (" + term + ")");
         }
         for (String proof : List.of("rw [List.reverse]", "simp only [List.replicate]",
-                "exact List.reverse_infix.symm", "rw [List.reverse_reverse]\nrun_tac", "native_decide")) {
+                "apply Exists.elimAt h", "rw [imp_not_comm, run_tac]", "exact Or.elim (Bool.eq_false_or_eq_true IO)",
+                "apply List.eq_nil_or_concat (List.filterMap f w)", "exact List.reverse_infix.symm", "rw [List.reverse_reverse]\nrun_tac", "native_decide")) {
             reject(arguments + "List.reverse (List.reverse w) = w", proof);
         }
     }

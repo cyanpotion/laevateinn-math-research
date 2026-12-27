@@ -61,7 +61,8 @@ public final class ProofDraft {
             "List.map_nil", "List.map_append", "List.map_singleton", "Nat.add_add_add_comm",
             "List.append_eq", "List.reverse_append", "List.reverse_cons", "List.append_assoc",
             "List.singleton_append", "List.reverse_reverse", "List.filterMap_reverse", "List.reverse_infix",
-            "List.reverse_replicate", "List.count_reverse", "List.count_append", "List.length_reverse");
+            "List.reverse_replicate", "List.count_reverse", "List.count_append", "List.length_reverse",
+            "imp_not_comm", "Or.elim", "Exists.elim", "List.eq_nil_or_concat", "Bool.eq_false_or_eq_true");
     private static final List<String> SIMPLE = List.of("rfl", "trivial", "assumption", "decide", "constructor",
             "left", "right", "contradiction", "symm", "simp");
 

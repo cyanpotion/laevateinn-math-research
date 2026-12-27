@@ -20,7 +20,7 @@
 
 原生核对不使用系统沙箱。游戏从本版解答中读取目标、声明和证明策略，按[受限语法](../src/main/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraft.java)重新生成题面、解答、依赖清单和比较配置。只有重建结果与核定的四份材料逐字节相同，且输入摘要、公理检查和目标都相符，才把重建的内容交给可信工具链。游戏不会执行论文目录中的脚本、插件或任意 Lean 工程，也不接受外部导出文件代替本次重放。
 
-着色路径可以用 `List (Option Bool)` 表示，单步用 `Option.none`，双步用 `Option.some true` 或 `Option.some false` 区分颜色。可核对反转是否保持步数、长度及交替着色等性质。`List.filterMap id` 只保留有颜色的步，`List.replicate 2 b` 表示两个同色步。通过某几条引理仍须逐项核定全文的其余结论。
+着色路径可以用 `List (Option Bool)` 表示，单步用 `Option.none`，双步用 `Option.some true` 或 `Option.some false` 区分颜色。可核对反转是否保持步数、长度及交替着色等性质。`List.filterMap id` 只保留有颜色的步，`List.replicate 2 b` 表示两个同色步。[反转样例](../src/test/java/com/xenoamess/cyan_potion/laevateinn/formalization/ProofDraftReversalTest.java)还核对了一个容易漏掉的边界。若标记两侧反转后仍相同，且至少有一个双步，则离标记最近的两个双步必定同色，和交替条件冲突。没有双步时不能用这个结论。七项引理均已通过本机 Lean 和 Comparator，整篇稿件仍须逐项核定。
 
 「研究记录 → 形式化准备」列出工具和配置。有可核实的同版结果时，页首显示稿次、Lean 和 Comparator 的覆盖数量、两项交集与实际隔离状态。切换下次运行的环境不会改写上次结果。盘点不执行论文代码，也不签发回执。即使在 `PATH` 中找到同名程序，运行时仍要核对所选工具链及实际版本。
 
