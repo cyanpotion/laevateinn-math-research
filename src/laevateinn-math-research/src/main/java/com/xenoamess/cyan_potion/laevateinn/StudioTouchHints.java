@@ -42,12 +42,30 @@ enum StudioTouchHints {
                 new int[]{y - r, y - inner, y, y + inner, y + r, y + inner, y, y - inner}, 8);
     }
 
-    static void paint(StudioCanvas c, String hover) {
+    static String cycle(StudioCanvas c, String current, int step) {
+        int index = step > 0 ? -1 : 0;
+        for (var hint : ALL) if (hint.id.equals(current)) index = hint.ordinal();
+        for (int i = 0; i < ALL.length; i++) {
+            index = Math.floorMod(index + step, ALL.length);
+            String id = ALL[index].id;
+            if (c.find(id) != null) return id;
+        }
+        return "";
+    }
+
+    static void paint(StudioCanvas c, String hover, String focus) {
         var g = (Graphics2D) c.g.create();
         try {
+            boolean keyboard = !focus.isEmpty();
+            if (keyboard) {
+                g.setColor(INK);
+                g.fillRoundRect(371, 667, 397, 38, 19, 19);
+                String action = c.find(focus) == null ? "此处稍歇" : "回车轻触";
+                c.text("← → 选择星标    " + action + "    Esc 取消", 390, 693, 18, PAPER);
+            }
             for (var hint : ALL) {
                 if (c.find(hint.id) == null) continue;
-                boolean hot = hint.id.equals(hover);
+                boolean hot = hint.id.equals(keyboard ? focus : hover);
                 if (hot) hint.caption(c, g);
                 g.setStroke(hot ? EDGE : LINE);
                 g.setColor(INK);

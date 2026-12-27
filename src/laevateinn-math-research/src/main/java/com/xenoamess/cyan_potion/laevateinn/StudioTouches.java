@@ -17,6 +17,25 @@ final class StudioTouches {
     private final Spot clip = new Spot("发夹先别碰啦。我把这绺头发别好，等星星亮了再看吧。");
     private final Map<String, Spot> spots = Map.of("face", cheek, "clip", clip,
             "greenbook", new Spot(""), "bookmark", new Spot(""));
+    private String focus = "";
+
+    String focus() { return focus; }
+
+    void clearFocus() { focus = ""; }
+
+    /** Return null for a normal room shortcut, empty for focus only, or a visible action to press. */
+    String shortcut(String key, StudioCanvas canvas) {
+        if (key.equals("LEFT") || key.equals("RIGHT")) {
+            focus = StudioTouchHints.cycle(canvas, focus, key.equals("RIGHT") ? 1 : -1);
+            return "";
+        }
+        if (focus.isEmpty()) return null;
+        // A rapid fifth tap on a cooling spot must not accidentally open the pool.
+        if (key.equals("ENTER")) return canvas.find(focus) == null ? "" : focus;
+        if (key.equals("UP") || key.equals("DOWN")) return null; // also sent by the mouse wheel
+        clearFocus();
+        return key.equals("ESCAPE") ? "" : null;
+    }
 
     private static final class Spot {
         final String request;

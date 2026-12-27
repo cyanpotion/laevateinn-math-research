@@ -1011,6 +1011,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         render();
         try {
             if ((modal() || chatOpen() && chat.dialogue.hasPrivateContent()) && !local && !command.equals("quit")) throw new IllegalStateException();
+            if (!command.equals("ui_key") || screen != Screen.ROOM) touches.clearFocus();
             switch (command) {
                 case "ui_click" -> {
                     if (local) accounts.cancelDrag();
@@ -1180,6 +1181,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         if (screen == Screen.PROLOGUE && (key.equals("ENTER") || key.equals("SPACE"))) {
             if (canvas.find("prologue_next") != null) press("prologue_next", local);
             return;
+        }
+        if (screen == Screen.ROOM && acceptsNavigation()) {
+            String touch = touches.shortcut(key, canvas);
+            if (touch != null) {
+                if (!touch.isEmpty()) press(touch, local);
+                return;
+            }
         }
         if (acceptsNavigation() && navigation(keymap.action(key))) return;
         String id = switch (key) {

@@ -31,6 +31,96 @@ final class StudioTouchHintsTest {
         return crop(canvas.frame, spot.labelX + 9, spot.labelY + 6, 126, 32);
     }
 
+    private static void key(ResearchSession room, String key) {
+        assertTrue(room.execute("ui_key", JSON.createObjectNode().put("key", key)).path("ok").asBoolean());
+    }
+
+    @Test void arrowsFocusTheSameFourSpotsWithoutTouchingThemUntilEnter(@TempDir Path home) throws IOException {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            var controls = room.state().path("controls");
+            var captions = new java.util.HashMap<String, int[]>();
+            for (var spot : SPOTS) {
+                room.hover(spot.x, spot.y);
+                canvas.paint(room, DAY);
+                captions.put(spot.id, caption(canvas, spot));
+            }
+            room.hover(0, 0);
+            for (var spot : SPOTS) {
+                String previous = room.message;
+                key(room, "RIGHT");
+                assertEquals(spot.id, room.touches.focus());
+                assertEquals(previous, room.message);
+                assertEquals(controls, room.state().path("controls"));
+                canvas.paint(room, DAY);
+                assertArrayEquals(captions.get(spot.id), caption(canvas, spot), spot.id);
+                assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", "ENTER")).path("ok").asBoolean());
+                assertEquals(StudioTouch.line(spot.id, 0, 0), room.message);
+                assertEquals(StudioTouch.reaction(spot.id, 0, 0), room.expression());
+                assertEquals(ResearchSession.Screen.ROOM, room.screen);
+            }
+            assertEquals(0, room.career.affection());
+            key(room, "RIGHT");
+            assertEquals("face", room.touches.focus());
+            key(room, "LEFT");
+            assertEquals("bookmark", room.touches.focus());
+            key(room, "ESCAPE");
+            assertEquals("", room.touches.focus());
+            key(room, "ENTER");
+            assertEquals(ResearchSession.Screen.POOL, room.screen);
+        }
+    }
+
+    @Test void aCoolingSpotDoesNotRedirectEnterAndIsSkippedUntilRecovery(@TempDir Path home) throws IOException {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            key(room, "RIGHT");
+            for (int i = 0; i < 4; i++) key(room, "ENTER");
+            String request = room.message;
+            assertTrue(request.contains("星星"));
+            key(room, "ENTER");
+            assertEquals(request, room.message);
+            assertEquals(ResearchSession.Screen.ROOM, room.screen);
+            key(room, "RIGHT");
+            assertEquals("clip", room.touches.focus());
+            key(room, "LEFT");
+            assertEquals("bookmark", room.touches.focus());
+            room.settleExpression(System.nanoTime() + 8_000_000_000L);
+            key(room, "RIGHT");
+            assertEquals("face", room.touches.focus());
+            key(room, "ENTER");
+            assertEquals(StudioTouch.line("face", 0, 3), room.message);
+        }
+    }
+
+    @Test void restAndTouchPreferenceHideFocusAndExistingNavigationStillWorks(@TempDir Path home) throws IOException {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            key(room, "LEFT");
+            assertEquals("bookmark", room.touches.focus());
+            press(room, "daily", "rest", "room");
+            key(room, "RIGHT");
+            assertEquals("", room.touches.focus());
+            key(room, "ENTER");
+            assertEquals(ResearchSession.Screen.POOL, room.screen);
+            press(room, "room", "daily", "rest", "room");
+            key(room, "RIGHT");
+            key(room, "TAB");
+            assertEquals(ResearchSession.Screen.POOL, room.screen);
+            key(room, "F1");
+            assertEquals("", room.touches.focus());
+            key(room, "LEFT");
+            room.input("ui_click", JSON.createObjectNode().put("x", 1110).put("y", 261));
+            assertEquals("", room.touches.focus());
+            assertEquals(StudioTouch.line("face", 0, 0), room.message);
+        }
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.options = new StudioRoomOptions(false, true, true);
+            key(room, "LEFT");
+            assertEquals("", room.touches.focus());
+            key(room, "SPACE");
+            assertEquals(ResearchSession.Screen.POOL, room.screen);
+        }
+    }
+
     @Test void restAndStoryRoundTripsCannotResetALocalBreak(@TempDir Path home) throws IOException {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var cheek = SPOTS.getFirst();

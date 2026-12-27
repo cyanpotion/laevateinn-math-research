@@ -31,6 +31,8 @@ final class StudioCommands {
                     + "state.controls with nativeOnly=false. A click outside a control can have no effect.",
                     coordinate("x", 1439), coordinate("y", 899)),
             new Spec("ui_key", "Press a shortcut on the current screen. See state.shortcuts for assigned navigation keys. Check state.screen afterwards. "
+                    + "In ROOM, RIGHT and LEFT cycle available face, clip, greenbook and bookmark controls. "
+                    + "ENTER taps the focused spot, ESCAPE clears focus. TAB opens the pool. "
                     + "In CARD_SKINS arrows select, TAB or SPACE cycles samples, ENTER applies and ESCAPE cancels. "
                     + "In CHAT, ESCAPE closes the history panel first, then returns to the previous screen. UP and DOWN scroll the conversation. "
                     + "Chat text entry, clipboard access and sending are desktop-only. CTRL+V cannot open desktop editors remotely. "

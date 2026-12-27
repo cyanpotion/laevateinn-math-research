@@ -266,7 +266,7 @@ final class StudioCanvas {
             g.fillPolygon(new int[]{1223, 1278, 1275, 1248, 1225}, new int[]{733, 735, 760, 752, 759}, 5);
             g.setColor(GOLD);
             g.drawLine(1226, 737, 1275, 739);
-            StudioTouchHints.paint(this, hover);
+            StudioTouchHints.paint(this, hover, s.touches.focus());
         }
         if (current != StudioRoomOptions.Season.OFF) {
             area("tower", 1371, 167, 68, 127, false);
