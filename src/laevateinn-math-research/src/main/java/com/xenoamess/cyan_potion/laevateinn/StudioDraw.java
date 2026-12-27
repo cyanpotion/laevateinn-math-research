@@ -17,12 +17,18 @@ final class StudioDraw {
     /** Live ticks and the one-time transcript share a bounded suffix of the public stream. */
     static final class Output implements ResponseActivity {
         private Phase phase;
+        private Long pendingAcceptance;
         private long lastEvent, lastPhase;
         private boolean stalled;
 
-        @Override public synchronized void activity(Phase event) {
+        @Override public void activity(Phase event) {
+            activity(event, System.nanoTime());
+        }
+
+        synchronized void activity(Phase event, long now) {
             if (finished) return;
-            long now = System.nanoTime();
+            if (event == Phase.CONNECTING || event == Phase.CONNECTED) pendingAcceptance = null;
+            if (event == Phase.ACCEPTED && pendingAcceptance == null) pendingAcceptance = now;
             if (event != Phase.STALLED) lastEvent = now;
             if (event != Phase.HEARTBEAT) {
                 phase = event;
@@ -34,8 +40,17 @@ final class StudioDraw {
         synchronized boolean stalled() { return stalled; }
 
         synchronized void drainActivity(StudioDrawWait panel) {
+            // A single SSE frame can announce both acceptance and a search before the next tick.
+            if (pendingAcceptance != null && (phase != Phase.ACCEPTED || lastPhase != pendingAcceptance)) {
+                panel.activity(Phase.ACCEPTED, pendingAcceptance);
+            }
             if (phase != null) panel.activity(phase, lastPhase);
             if (lastEvent != 0 && lastEvent != lastPhase) panel.activity(Phase.HEARTBEAT, lastEvent);
+            clearActivity();
+        }
+
+        private void clearActivity() {
+            pendingAcceptance = null;
             phase = null;
             lastEvent = lastPhase = 0;
         }
@@ -50,8 +65,7 @@ final class StudioDraw {
         synchronized void next(String progress) {
             if (finished) return;
             header = progress;
-            phase = null;
-            lastPhase = lastEvent = 0;
+            clearActivity();
         }
 
         @Override public synchronized void accept(String text) {
@@ -104,9 +118,9 @@ final class StudioDraw {
             finished = true;
             buffer = null;
             header = null;
-            phase = null;
+            clearActivity();
             visible = false;
-            written = drained = lastPhase = lastEvent = 0;
+            written = drained = 0;
             return result;
         }
 

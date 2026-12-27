@@ -13,6 +13,28 @@ final class StudioSingleDrawPulseTest {
     private static final long SECOND = 1_000_000_000L;
     private final StudioDrawWait panel = new StudioDrawWait(1, 0);
 
+    @Test void aSearchInTheAdmissionFrameKeepsTheOriginalWaitClockAndLatestActivity() {
+        var output = new StudioDraw.Output();
+        output.activity(Phase.ACCEPTED, SECOND);
+        output.activity(Phase.SEARCHING, SECOND);
+        output.drainActivity(panel);
+        assertEquals("本轮受理后已等待 00:50", panel.transcriptHeader(51 * SECOND));
+        assertTrue(panel.emptyHint().contains("模型公开的回复"));
+        output.activity(Phase.HEARTBEAT, 53 * SECOND);
+        output.drainActivity(panel);
+        assertEquals("本轮受理后已等待 01:00", panel.transcriptHeader(61 * SECOND));
+        assertEquals("最近一次服务事件 · 8 秒前", panel.eventAge(61 * SECOND));
+    }
+
+    @Test void repeatedAcceptanceBeforeTheFirstTickKeepsTheEarliestTimestamp() {
+        var output = new StudioDraw.Output();
+        output.activity(Phase.ACCEPTED, 0);
+        output.activity(Phase.ACCEPTED, SECOND);
+        output.drainActivity(panel);
+        assertEquals("本轮受理后已等待 00:50", panel.transcriptHeader(50 * SECOND));
+        assertEquals("最近一次服务事件 · 49 秒前", panel.eventAge(50 * SECOND));
+    }
+
     @Test void heartbeatsRefreshOnlyTheLastEventAndCannotEstablishAcceptance() {
         panel.activity(Phase.CONNECTED, SECOND);
         assertEquals("尚未收到服务事件", panel.eventAge(2 * SECOND));
