@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.FullJourneyDraw;
 import com.xenoamess.cyan_potion.laevateinn.ResearchSession;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.career.Career.Achievement;
@@ -11,8 +12,10 @@ import com.xenoamess.cyan_potion.laevateinn.formalization.ProofEnvironment;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -40,7 +43,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ManuscriptJourneyTe
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-/** All seven production stages on one local paper. Only the model channel and cited example are synthetic. */
+/** Steps 0–7 on one local paper with synthetic search results, model replies and cited material. */
 @Timeout(480)
 final class FullJourneyTest {
     private static final JsonMapper JSON = new JsonMapper();
@@ -249,17 +252,52 @@ final class FullJourneyTest {
         }
     }
 
-    private void journey(Article plan, String version) throws Exception {
+    private Card drawAndStart(Article plan, String version) throws Exception {
         article = plan;
-        String revised = article.revised();
-        AuditJourneyTest.copyRules(home, 1);
+        AuditJourneyTest.copyRules(home, 0);
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
-        var card = book.topics().add(article.title(), article.question());
-        assertTrue(book.store().list().isEmpty());
-        id = book.start(card.id(), version).id();
-        assertEquals(card.id(), book.origin(id).orElseThrow().id());
+        Preference.LEAN.save(profile, version);
+        id = FullJourneyDraw.start(home, profile, article.title(), article.question(), AuditJourneyTest.ORIGIN);
+        var reviews = book.topics().batches();
+        assertEquals(1, reviews.size());
+        var review = reviews.getFirst();
+        assertEquals(10, review.registered());
+        assertEquals(0, review.deficit(), review.issues()::toString);
+        var draw = book.topics().latestReveal().orElseThrow();
+        assertNotEquals(review.id(), draw.id());
+        assertEquals(review.cards(), draw.cards());
+        var card = draw.cards().stream().filter(c -> c.title().equals(article.title())).findFirst().orElseThrow();
+        assertFalse(card.manual() || card.started());
+        assertEquals("B", card.grade());
+        assertEquals(AuditJourneyTest.ORIGIN, card.source());
+        assertEquals(review.id(), card.batchId());
+        assertEquals(card, book.origin(id).orElseThrow());
+        assertEquals(ResearchRun.start(id, 1, 10), book.run(id).orElseThrow());
         assertTrue(ProofEnvironment.load(profile).isEmpty());
+        return card;
+    }
+
+    @Test void reopeningTheDrawnCardOfflineResumesTheSamePaperBeforeAnyCompilation() throws Exception {
+        var card = drawAndStart(paths(), "stable");
+        try (var room = new ResearchSession(home, profile, false)) {
+            room.execute("press", JSON.createObjectNode().put("id", "pool"));
+            room.execute("filter_topics", JSON.createObjectNode().put("conditions", "来源=抽取\n开题=是"));
+            assertEquals(1, room.state().path("cards").intValue());
+            room.execute("press", JSON.createObjectNode().put("id", "start"));
+            var state = room.state();
+            assertEquals("DESK", state.path("screen").textValue());
+            assertEquals(1, state.path("step").intValue());
+            assertEquals("READY", state.path("status").textValue());
+        }
+        assertEquals(1, book.store().list().size());
+        assertEquals(card, book.origin(id).orElseThrow());
+        assertEquals(ResearchRun.start(id, 1, 10), book.run(id).orElseThrow());
+    }
+
+    private void journey(Article plan, String version) throws Exception {
+        var card = drawAndStart(plan, version);
+        String revised = article.revised();
         var stages = Map.<Integer, Stage>of(1, new OpeningStage(), 2, new JournalStage(), 3, new OptimizeStage(),
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
         ResearchRun finished;
@@ -289,7 +327,10 @@ final class FullJourneyTest {
         var reopened = new Notebook(home, profile);
         assertEquals(finished, reopened.run(id).orElseThrow());
         assertEquals(Notebook.Kind.COMPLETED, reopened.kind(id));
-        assertEquals(card.id(), reopened.origin(id).orElseThrow().id());
+        assertEquals(card, reopened.origin(id).orElseThrow());
+        assertTrue(reopened.topics().latestReveal().orElseThrow().cards().contains(card));
+        assertEquals(List.of(card.id()), reopened.topics().cards().stream()
+                .filter(c -> id.equals(c.paperId())).map(Card::id).toList());
         assertEquals(List.of(id), reopened.store().readShelf(10).stream().map(row -> row.id()).toList());
         assertEquals(revised, reopened.draft(id).orElseThrow().body());
         for (int edition : List.of(1, 2)) assertTrue(reopened.articleBuildVerified(id, edition));
