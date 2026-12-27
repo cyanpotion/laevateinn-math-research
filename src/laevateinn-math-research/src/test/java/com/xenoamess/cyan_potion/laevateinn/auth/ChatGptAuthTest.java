@@ -240,21 +240,50 @@ class ChatGptAuthTest {
     @Test
     void withdrawnPlanScopePromptsConsentInsteadOfReusingTheCachedAccessToken() throws Exception {
         lifetime = 10;
-        auth.login();
+        var original = auth.login();
         tokenStatus = 200;
         tokenFailure = Map.of("token_type", "Bearer", "expires_in", 3600,
                 "scope", "openid profile", "access_token", "identity-only", "refresh_token", "rotated");
         var failure = assertThrows(ChatGptAuth.LoginFailure.class, auth::accessToken);
         assertTrue(failure.getMessage().contains("授权方案"));
         assertFalse(failure.getMessage().contains("identity-only"));
+        assertNotSame(original, auth.account().orElseThrow());
         assertFalse(auth.account().orElseThrow().planEnabled());
         assertThrows(IOException.class, auth::accessToken);
         assertEquals(2, grants.size());
         tokenFailure = null;
         lifetime = 3600;
-        assertTrue(auth.login().planEnabled());
+        var renewed = auth.login();
+        assertTrue(renewed.planEnabled());
+        assertNotSame(original, renewed);
         assertEquals("consent", params.get("prompt"));
         assertEquals(CLIENT, params.get("client_id"));
+    }
+
+    @Test
+    void approvalSurvivesEquivalentScopeRefreshButNeverANewGrantOrNarrowerScope() throws Exception {
+        lifetime = 20;
+        var initial = auth.login();
+        tokenFailure = Map.of("token_type", "Bearer", "expires_in", 30,
+                "scope", "chatgpt.tokens.use.direct  openid resource.invoke", "access_token", "rotated");
+        assertEquals("rotated", auth.accessToken());
+        assertSame(initial, auth.account().orElseThrow());
+
+        // Dropping another scope must invalidate the old approval even with direct usage still enabled.
+        tokenFailure = Map.of("token_type", "Bearer", "expires_in", 3600,
+                "scope", "openid chatgpt.tokens.use.direct", "access_token", "narrower");
+        assertEquals("narrower", auth.accessToken());
+        var narrower = auth.account().orElseThrow();
+        assertEquals(initial, narrower);
+        assertNotSame(initial, narrower);
+
+        tokenFailure = null;
+        var fresh = auth.login();
+        var again = auth.login();
+        assertEquals(initial, fresh);
+        assertNotSame(initial, fresh);
+        assertEquals(fresh, again);
+        assertNotSame(fresh, again);
     }
 
     @Test
@@ -275,13 +304,14 @@ class ChatGptAuthTest {
     @Test
     void serializesRefreshAndRevokesTheRotatedSession() throws Exception {
         lifetime = 30;
-        auth.login();
+        var original = auth.login();
         try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
             var first = threads.submit(auth::accessToken);
             var second = threads.submit(auth::accessToken);
             assertEquals("new-access", first.get());
             assertEquals("new-access", second.get());
         }
+        assertSame(original, auth.account().orElseThrow());
         assertEquals(2, grants.size());
         assertEquals(Map.of("client_id", CLIENT, "grant_type", "refresh_token", "refresh_token", "first-refresh",
                 "resource", "https://api.openai.com/v1"), grants.getLast());

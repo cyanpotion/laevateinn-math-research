@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -48,7 +49,8 @@ public final class ChatGptAuth {
 
     private record Registration(String host, String client, String subjectHash) {}
 
-    private record Session(Account account, String client, String access, String refresh, Instant expiry) {
+    private record Session(Account account, String client, Set<String> scopes, String access, String refresh,
+                           Instant expiry) {
         @Override
         public String toString() {
             return "ChatGPT session";
@@ -195,12 +197,17 @@ public final class ChatGptAuth {
         if (!"Bearer".equalsIgnoreCase(required(data, "token_type")) || lifetime <= 0 || lifetime > Integer.MAX_VALUE) {
             throw new IOException("ChatGPT 令牌类型或有效期不正确。");
         }
-        boolean enabled = data.has("scope")
-                ? Arrays.asList(data.path("scope").asText("").split("\\s+")).contains("chatgpt.tokens.use.direct")
-                : previous != null && previous.account().planEnabled();
+        Set<String> scopes = data.has("scope")
+                ? Set.copyOf(Arrays.asList(data.path("scope").asText("").strip().split("\\s+")))
+                : previous == null ? Set.of() : previous.scopes();
+        // Desktop approvals pin this instance. Only an unchanged refresh of the same grant keeps it.
+        // Every browser login supplies null, even for the same registration and display name.
+        Account grant = previous != null && previous.client().equals(client)
+                && previous.account().label().equals(label) && previous.scopes().equals(scopes)
+                ? previous.account() : new Account(label, scopes.contains("chatgpt.tokens.use.direct"));
         String refresh = data.has("refresh_token") ? required(data, "refresh_token")
                 : previous == null ? null : previous.refresh();
-        return new Session(new Account(label, enabled), client, required(data, "access_token"),
+        return new Session(grant, client, scopes, required(data, "access_token"),
                 refresh, Instant.now().plusSeconds(lifetime));
     }
 
