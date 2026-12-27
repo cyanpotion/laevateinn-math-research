@@ -164,6 +164,20 @@ public final class LegacyPreview {
         return new LegacyPreview(limits).read(root);
     }
 
+    // Rebuild only the selected on-disk candidate at copy time. Never trust a caller-supplied
+    // list of paths or classifications. Batch-wide registry and duplicate checks remain in scan().
+    static Candidate selected(Path workspace, String directory) throws IOException {
+        var scanner = new LegacyPreview(DEFAULT);
+        if (!LegacyRegistry.safe(directory) || skip(directory, scanner.issues)) throw new IOException();
+        Path paper = PreviewFiles.root(workspace.resolve("papers").resolve(directory), false);
+        var result = new Paper(directory);
+        result.present = true;
+        scanner.visit(paper, result, "", 1);
+        result.dependencies();
+        result.issues.addAll(scanner.issues);
+        return result.freeze(true);
+    }
+
     private Report read(Path root) {
         Path folder = root.resolve("papers");
         var registry = new LegacyRegistry(issues, limits.entries());
