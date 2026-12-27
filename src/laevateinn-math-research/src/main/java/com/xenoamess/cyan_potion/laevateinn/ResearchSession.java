@@ -1824,17 +1824,17 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "target_rate", "manual_review", "reconcile", "record_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
             case "shelf_knowledge" -> StudioKnowledge.open(this);
             case "knowledge_source" -> knowledge.choose(this);
+            case "knowledge_links" -> knowledge.links(this);
             case "legacy_preview" -> migration();
             case "budget_settings" -> {
-                String scope = paper == null || run == null ? null : paper.id();
-                edit("自动研究预算  ·  仅控制后续请求", budget.template(scope), form -> {
+                String scope = paper == null ? null : paper.id();
+                edit("研究预算  ·  自动研究与中文伴读共用", budget.template(scope), form -> {
                     budget.save(scope, form);
                     message = "研究预算已保存，旧记录和已用量保留。";
-            case "knowledge_links" -> knowledge.links(this);
                 });
             }
             case "budget_history" -> {
-                reportFromHere(budget.report(paper == null || run == null ? null : paper.id()));
+                reportFromHere(budget.report(paper == null ? null : paper.id()));
                 reportTitle = "用量记录";
             }
             case "schedule" -> {

@@ -20,11 +20,12 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE;
 import static java.nio.file.StandardOpenOption.WRITE;
 
-/** Local automatic-research limits. A ticket represents one transport call, not a workflow attempt. */
+/** Shared limits for automatic research and companion reading. Each ticket represents one transport call. */
 final class StudioBudget {
-    private static final String DAMAGED = "研究预算无法安全读写，已停发新的自动研究请求。请核对本机档案后重启。";
+    private static final String DAMAGED = "研究预算无法安全读写，已停发新的自动研究和伴读请求。请核对本机档案后重启。";
     private static final String BUSY = "另一窗口正在使用本档案的研究预算。请在原窗口操作。";
     private static final String INVALID = "请保留预算字段和最后一行，填写非负整数或「不限」。";
+    private static final String SHARED = "自动研究与中文伴读共用预算。伴读每段翻译请求计一次，离线重读和手动修订不计次。";
     private static final String REVIEW_LIMIT = "第 5、6 步需要独立核对时，全室和本篇的累计请求额度都须至少剩 2 次。"
             + "两次请求分别记账，不预留第二次，其他论文可能先用完余量。";
     private static final Set<Path> HELD = new HashSet<>();
@@ -122,7 +123,7 @@ final class StudioBudget {
             var entry = BudgetLog.request(registration, paper, step, independent, model, request);
             if (active.contains(entry.requestId()) || log.receipts().stream()
                     .anyMatch(r -> entry.requestId().equals(r.request().requestId()))) {
-                throw new IOException("同一自动研究请求已有预算记录，未重复派发。");
+                throw new IOException("同一请求已有预算记录，未重复派发。");
             }
             // An independent read precedes a separate coordinator call. Check both ceilings
             // now, but never reserve or charge the coordinator before it actually starts.
@@ -151,7 +152,7 @@ final class StudioBudget {
             };
             throw new IOException(scope + reason + "已达上限，请核对研究预算后再继续。");
         } catch (IllegalStateException | IllegalArgumentException failure) {
-            throw new IOException("请先核对自动研究请求或等待本篇已发请求结束。");
+            throw new IOException("请先核对请求信息或等待本篇已发请求结束。");
         } finally {
             release();
         }
@@ -226,11 +227,15 @@ final class StudioBudget {
     synchronized String template(String paper) {
         refresh();
         if (blocked) return DAMAGED;
+        String scope = paper == null ? "从书架打开论文后，可在这里设置本篇额度。"
+                : "本篇按论文编号累计，各版本共用额度。全室和本篇限额同时生效。";
         return """
-                # 只统计自动研究的模型请求，独立复核另计。订阅余额请在账号页面核对。
+                # %s
+                # %s
                 # 填 0 到 999999999 的整数。0 暂停新请求，调高上限或填「不限」可恢复。
                 # 修改额度或重启保留已用量。活跃时间按请求起止计算，并行重叠部分只计一次。
-                """ + "# " + REVIEW_LIMIT + "\n" + fields("全室", log.room())
+                # 订阅余额请在账号页面核对。%s
+                """.formatted(SHARED, scope, REVIEW_LIMIT) + fields("全室", log.room())
                 + (paper == null ? "" : fields("本篇", paperLimit(paper)))
                 + stamp(paper);
     }
@@ -324,14 +329,14 @@ final class StudioBudget {
     synchronized String report(String paper) {
         refresh();
         if (blocked) return DAMAGED;
-        var out = new StringBuilder("自动研究预算 · 本机累计记录\n");
+        var out = new StringBuilder("研究预算 · 本机累计记录\n");
         append(out, null);
         if (paper != null) append(out, paper);
-        out.append("""
-                全室和本篇限额同时生效。每次自动研究调用单计，含独立评审、失败和结果未知的请求。
+        out.append(SHARED).append('\n').append("""
+                全室和本篇限额同时生效。独立核对单独计次，失败、未受理和结果未知的请求也占额度。
                 活跃时间只合并本机测得的请求区间。中断后只计到最后保存时刻。
                 不含抽题、手动讨论、编译和本地证明。不能从请求次数推算订阅余额。
-                达到上限只暂停新请求。核对并调整预算后，回研究记录处理阻碍并重新委托。
+                达到上限只暂停新请求。调整预算后可重新预览伴读，或回研究记录处理阻碍并重新委托。
                 """).append(REVIEW_LIMIT).append('\n');
         out.append(paper == null ? "全室" : "本篇").append("最近 20 次请求 · 起止时间为 UTC\n");
         var rows = meter.checkpoint().stream().filter(row -> paper == null || paper.equals(row.request().paper()))
@@ -345,9 +350,10 @@ final class StudioBudget {
                 case FAILED -> "失败";
                 case UNKNOWN -> "结果未知";
             };
-            out.append("第 ").append(r.step()).append(" 步 · ")
-                    .append("independent".equals(r.role()) ? "独立核对" : "主会话").append(" · ")
-                    .append("unknown".equals(r.model()) ? "模型未知" : r.model()).append(" · ").append(status)
+            if (r.step() == 0) out.append("中文伴读 · ");
+            else out.append("第 ").append(r.step()).append(" 步 · ")
+                    .append("independent".equals(r.role()) ? "独立核对" : "主会话").append(" · ");
+            out.append("unknown".equals(r.model()) ? "模型未知" : r.model()).append(" · ").append(status)
                     .append("\n").append(receipt.started().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
                     .append(!running && receipt.usage().outcome() == Outcome.UNKNOWN ? " 记录至 " : " 至 ")
                     .append(running ? "现在" : receipt.ended().truncatedTo(java.time.temporal.ChronoUnit.SECONDS))
