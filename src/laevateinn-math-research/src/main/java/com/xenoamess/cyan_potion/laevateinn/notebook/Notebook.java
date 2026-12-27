@@ -252,13 +252,23 @@ public final class Notebook {
         return paper;
     }
 
+    /** Localized duplicate notice that never includes a title, path or question. */
+    public static final class DuplicateTopic extends IOException {
+        private static final long serialVersionUID = 1L;
+        private DuplicateTopic(boolean past) {
+            super(past ? "先前的论文集合中有重复题名或问题，请切回原集合核对。"
+                    : "当前论文集合中已有重复题名或问题，请先在书架核对原稿。");
+        }
+    }
+
     private void checkDuplicate(String id, Card card) throws IOException {
         var papers = store.topicArchives();
         // The original profile link may have failed after the workspace was initialized.
         if (papers.stream().anyMatch(paper -> paper.id().equals(id))) return;
         var keys = List.of(topicKey(card.title()), topicKey(card.question()));
+        if (topics.knownOnPastShelf(card)) throw new DuplicateTopic(true);
         if (localTopicsForDeduplication(papers).stream().map(Notebook::topicKey).anyMatch(keys::contains))
-            throw new IOException("当前论文集合中已有重复题名或问题，请先在书架核对原稿。");
+            throw new DuplicateTopic(false);
     }
 
     /** One pass over the current collection for both draw admission and the final opening lock. */

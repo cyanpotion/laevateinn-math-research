@@ -186,6 +186,19 @@ public final class TopicPool {
         }
     }
 
+    /** Remember local match keys when leaving a shelf. Paths, titles and questions are not copied. */
+    public void rememberShelf(java.util.Collection<String> exclusions) throws IOException {
+        checkFolder();
+        PastShelves.remember(folder.getParent(), exclusions.stream().map(TopicPool::key).toList());
+    }
+
+    /** Recheck a handwritten card too, even if it was in the pool before changing collections. */
+    public boolean knownOnPastShelf(Card card) throws IOException {
+        checkFolder();
+        var past = PastShelves.read(folder.getParent());
+        return past.matches(key(card.title())) || past.matches(key(card.question()));
+    }
+
     /** All current cards, including trash and paper links. */
     public List<Card> cards() throws IOException {
         return List.copyOf(locked(this::read).cards);
@@ -424,6 +437,16 @@ public final class TopicPool {
             Set<String> freezes = new HashSet<>();
             var history = new History(state);
             Set<Integer> written = new HashSet<>();
+            var past = PastShelves.read(folder.getParent());
+            history.names.forEach((wording, ids) -> {
+                if (past.matches(wording)) written.addAll(ids);
+            });
+            for (var candidate : rows) {
+                for (String text : List.of(candidate.title(), candidate.question())) {
+                    String normalized = key(text);
+                    if (past.matches(normalized)) papers.add(normalized);
+                }
+            }
             papers.forEach(title -> written.addAll(history.matches(title)));
             for (var row : rows) {
                 // An invalid recommendation cannot cancel the underlying freeze.

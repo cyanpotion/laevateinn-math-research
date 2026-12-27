@@ -597,7 +597,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             return JSON.createObjectNode().put("ok", true);
         } catch (IOException | RuntimeException error) {
-            message = "这次操作没有完成。请核对当前页面、输入、重复题目、Git 和目录权限。";
+            message = error instanceof Notebook.DuplicateTopic ? error.getMessage()
+                    : "这次操作没有完成。请核对当前页面、输入、重复题目、Git 和目录权限。";
             if (!local) throw new IllegalArgumentException("Research room action unavailable");
             return JSON.createObjectNode().put("ok", false);
         } finally {
@@ -946,6 +947,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var replacement = new Notebook(home, profile, path);
         replacement.store().list();
         var previous = collection;
+        boolean indexed = true;
+        try {
+            notebook.topics().rememberShelf(notebook.topicShelf().localExclusions());
+        } catch (IOException unavailable) {
+            // Do not strand a player on an unavailable drive. The old records are never overwritten.
+            indexed = false;
+        }
         store("collection", path.toString());
         collection = path;
         helperNote = "";
@@ -977,6 +985,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 message = "已切换至新库。阅读位置无法核对，请从书架重新打开。";
             }
         }
+        if (!indexed) message = "已切换论文集合。未能补记原集合的查重信息，请核对原稿和本机档案。";
     }
 
     private void openPaperFolder() throws IOException {
