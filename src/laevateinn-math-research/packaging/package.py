@@ -50,6 +50,22 @@ def digest(file):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+# Keep notices versioned with the verified release. Never copy arbitrary local files.
+CODEX_NOTICES = (
+    "Apache-2.0.txt", "NOTICE", "SOURCES.md", "Ratatui-LICENSE.txt", "WezTerm-LICENSE.txt",
+    "ripgrep-COPYING.txt", "ripgrep-LICENSE-MIT.txt", "ripgrep-UNLICENSE.txt", "PCRE2-LICENCE.md",
+    "pcre2-sys-LICENSE-MIT.txt", "sljit-LICENSE.txt", "bubblewrap-COPYING.txt", "libcap-License.txt",
+    "libcap-NOTICE.txt",
+)
+
+
+def codex_notices(stage):
+    for name in CODEX_NOTICES:
+        notice = copy(HERE / "licenses/codex" / name, stage / "licenses/codex" / name)
+        if not notice.stat().st_size:
+            raise ValueError(f"Empty Codex notice: {name}")
+
+
 def public_assets(stage):
     public = stage / "math_research_public"
     for relative in sorted(PUBLIC):
@@ -287,7 +303,7 @@ def build(stage, args):
     java_version = runtime(args.jre, stage / "runtime/java", args.platform)
     # install() checks the exact archive digest, layout, extracted paths and binary digest.
     codex.install(stage, codex.PACKAGES[args.platform + "-x64"], args.codex_archive)
-    copy(ENGINE / "licenses/script/log4j/LICENSE", stage / "licenses/codex/Apache-2.0.txt")
+    codex_notices(stage)
     windows = args.platform == "windows"
     launcher = "Laevateinn.cmd" if windows else "Laevateinn.sh"
     newline = "\r\n" if windows else "\n"

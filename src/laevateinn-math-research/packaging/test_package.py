@@ -23,6 +23,20 @@ class PackageTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_distribute_original_codex_notices_and_fail_on_missing_files(self):
+        original = package.HERE / "licenses/codex"
+        stage = self.root / "release"
+        package.codex_notices(stage)
+        supplied = stage / "licenses/codex"
+        self.assertEqual({p.name for p in original.iterdir() if not p.name.startswith(".")},
+                         {p.name for p in supplied.iterdir()})
+        self.assertIn("Ratatui", (supplied / "NOTICE").read_text("utf-8"))
+        for name in package.CODEX_NOTICES:
+            self.assertEqual((original / name).read_bytes(), (supplied / name).read_bytes())
+        (supplied / "NOTICE").unlink()
+        with patch.object(package, "HERE", stage), self.assertRaises((ValueError, OSError)):
+            package.codex_notices(self.root / "missing")
+
     def test_public_list_excludes_extra_files_and_does_not_expand_on_manifest_change(self):
         public = self.root / "public"
         for name in package.PUBLIC:

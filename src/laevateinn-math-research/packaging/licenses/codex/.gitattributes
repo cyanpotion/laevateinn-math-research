@@ -1,0 +1,3 @@
+* text eol=lf
+# Line 136 in the original LGPL text contains two spaces.
+bubblewrap-COPYING.txt whitespace=-blank-at-eol
