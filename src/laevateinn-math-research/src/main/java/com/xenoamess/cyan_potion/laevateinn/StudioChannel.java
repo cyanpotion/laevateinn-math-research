@@ -103,7 +103,9 @@ final class StudioChannel implements ResearchPilot.Channel {
             }
             try {
                 if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-                var metered = advisor.executeMeteredRound(owner.id(), message, search, ignored -> { }, choice);
+                var remaining = ticket.remaining();
+                if (!remaining.isPositive()) throw ResearchPilot.Unavailable.budget();
+                var metered = advisor.executeMeteredRound(owner.id(), message, search, ignored -> { }, choice, remaining);
                 ticket.finish(new com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage(
                         Outcome.COMPLETED, metered.inputTokens(), metered.outputTokens()));
                 return metered.text();
