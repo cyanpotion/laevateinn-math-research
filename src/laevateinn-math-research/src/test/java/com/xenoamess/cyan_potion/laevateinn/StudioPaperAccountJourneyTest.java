@@ -139,6 +139,7 @@ class StudioPaperAccountJourneyTest {
         server.start();
         try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = openWithLogins(home, profile, advisor)) {
+            room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
             room.editor = (title, text, submit) -> prompts.add(new Prompt(title, text, submit));
             var a = advisor.profiles().getFirst().id();
             var b = advisor.profiles().getLast().id();

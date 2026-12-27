@@ -101,6 +101,7 @@ class StudioLongTaskTest {
         });
         server.start();
         login();
+        room.execution.save(StudioExecution.Feature.RESEARCH, StudioExecution.Mode.DIRECT);
         press("pool");
         room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", "How many edges?"));
         press("start");

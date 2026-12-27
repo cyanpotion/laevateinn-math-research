@@ -48,7 +48,8 @@ final class StudioOpeningDraftTest {
         room = new ResearchSession(home, profile, false, advisor);
         room.accounts.refresh.close();
         book = room.notebook;
-        id = book.start(book.topics().add("Paths", "How many edges does a path have?").id(), "stable").id();
+        var card = book.topics().add("Paths", "How many edges does a path have?");
+        id = book.startReviewed(card, "stable", 10, Notebook.Harness.DIRECT).id();
     }
 
     @AfterEach void close() {
