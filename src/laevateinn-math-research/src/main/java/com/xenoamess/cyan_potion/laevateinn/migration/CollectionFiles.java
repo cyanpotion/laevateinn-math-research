@@ -32,8 +32,9 @@ import static java.nio.file.StandardOpenOption.*;
 
 /** A short-lived read lease over the existing, per-paper game locks. Never create a source lock. */
 final class CollectionFiles implements AutoCloseable {
-    private static final Pattern INVALID = Pattern.compile(
-            "(?iu)[\\p{C}<>:\"/\\\\|?*]|[. ]$|^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\.|$)");
+    private static final Pattern INVALID = Pattern.compile("[\\p{C}<>:\"/\\\\|?*]|[. ]$");
+    private static final Pattern DEVICE = Pattern.compile(
+            "(?i)con|prn|aux|nul|clock\\$|conin\\$|conout\\$|(?:com|lpt)[0-9¹²³]");
     private static final Pattern EXCLUDED = Pattern.compile(
             "(?i)(?:^|[._ -])(?:accounts?|auth|oauth|profiles?|tokens?|credentials?|secrets?|passwords?|"
                     + "identity|sessions?|api[_-]?key|id_rsa|id_ed25519|laevateinn|codex|ssh|env|zenodo-contributions)"
@@ -93,8 +94,15 @@ final class CollectionFiles implements AutoCloseable {
         require(!failed, BUSY);
     }
 
+    // A Windows device stem remains reserved before spaces and one or more extensions.
+    static boolean deviceName(String name) {
+        int dot = name.indexOf('.');
+        String stem = dot < 0 ? name : name.substring(0, dot);
+        return DEVICE.matcher(stem.stripTrailing()).matches();
+    }
+
     static void name(String name) throws IOException {
-        require(!name.isBlank() && !INVALID.matcher(name).find(), UNSAFE);
+        require(!name.isBlank() && !INVALID.matcher(name).find() && !deviceName(name), UNSAFE);
     }
 
     private static List<Path> children(Path directory) throws IOException {

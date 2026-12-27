@@ -144,6 +144,20 @@ class LegacyPreviewTest {
         assertTrue(LegacyPreview.scan(source(), null, new Limits(1, 1, 1, 1)).issues().contains(ENTRY_LIMIT));
     }
 
+    @Test void ignoresLegacyIndexLinksContainingReservedDeviceNames() throws IOException {
+        put("papers/INDEX.md", """
+                [first](./one/CoM¹.tex)
+                [second](./two/nul%20.proof.tex)
+                [third](./LPT³/main.tex)
+                [fourth](./four/conout$.pdf)
+                [valid](./normal/COM10.tex)
+                """);
+        var report = LegacyPreview.scan(source());
+        assertTrue(report.issues().contains(BAD_REFERENCE));
+        assertEquals(Set.of("normal"), byName(report).keySet());
+        assertTrue(report.papers().getFirst().indexed());
+    }
+
     @Test void neverResolvesRemoteOrEscapingRegistryPaths() throws IOException {
         put(".gitmodules", "path = ../papers/leak\npath = C:/tmp\npath = papers/../escape");
         put("papers/INDEX.md", """

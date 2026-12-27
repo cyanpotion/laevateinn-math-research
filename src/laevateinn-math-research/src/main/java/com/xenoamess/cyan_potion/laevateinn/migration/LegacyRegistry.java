@@ -16,8 +16,7 @@ import static com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Issue
 final class LegacyRegistry {
     private static final Pattern LINK = Pattern.compile("\\]\\(([^)\\r\\n]{1,1024})\\)");
     private static final Pattern SUBMODULE = Pattern.compile("(?i)^\\s*path\\s*=\\s*(.*)$");
-    private static final Pattern RESERVED = Pattern.compile(
-            "(?i)^(?:con|prn|aux|nul|com\\d|lpt\\d)(?:\\..*)?$|[\\\\/:*?\"<>|%\\p{Cc}\\p{Cf}]");
+    private static final Pattern INVALID = Pattern.compile("[\\\\/:*?\"<>|%\\p{Cc}\\p{Cf}]");
 
     final Set<String> modules = new HashSet<>();
     final Map<String, String> ids = new HashMap<>();
@@ -39,7 +38,7 @@ final class LegacyRegistry {
 
     static boolean safe(String name) {
         return !name.isBlank() && name.length() <= 255 && !name.startsWith(".") && !name.endsWith(".")
-                && name.strip().equals(name) && !RESERVED.matcher(name).find();
+                && name.strip().equals(name) && !INVALID.matcher(name).find() && !CollectionFiles.deviceName(name);
     }
 
     private String read(Path file) {

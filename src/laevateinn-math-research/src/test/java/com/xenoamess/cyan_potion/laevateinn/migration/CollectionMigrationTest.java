@@ -69,6 +69,16 @@ final class CollectionMigrationTest {
         assertEquals(revision, Files.readString(head));
     }
 
+    @Test void rejectsDeviceStemsInCollectionEntriesWithoutOpeningTheDevice() throws IOException {
+        for (String name : List.of("CoM¹.tex", "LPT²", "lpt³.pdf", "nul .proof.tex", "ConIn$.txt",
+                "conout$", "CLOCK$.txt", "COM0", "aux.tex")) {
+            assertThrows(IOException.class, () -> CollectionFiles.name(name), name);
+        }
+        for (String name : List.of("COM10.tex", "COM1a.tex", "LPT20", ".git", "中文 æ.tex")) {
+            CollectionFiles.name(name);
+        }
+    }
+
     @Test void invalidAndOccupiedDestinationsAreRejectedBeforeCreatingAnyDirectory() throws Exception {
         setup();
         Path other = Files.createDirectory(root.resolve("other"));
