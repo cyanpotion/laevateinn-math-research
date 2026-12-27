@@ -8,8 +8,10 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -32,6 +34,7 @@ class RememberedAccountsTest {
     private static final class LocalSession implements ChatGptAccounts.Session {
         private Account current;
         private boolean saved = true;
+        private boolean busy;
         private int restores;
         private int requests;
         private int disconnects;
@@ -41,10 +44,12 @@ class RememberedAccountsTest {
 
         public boolean restore() {
             restores++;
+            if (busy) return false;
             current = new Account("same@example.test", true);
             return saved;
         }
 
+        public boolean restoreBusy() { return busy; }
         public boolean remembered() { return saved; }
         public Optional<Account> account() { return Optional.ofNullable(current); }
 
@@ -79,6 +84,69 @@ class RememberedAccountsTest {
         UUID id = accounts.add(alias);
         accounts.login(id);
         return id;
+    }
+
+    @Test
+    void syntheticRegistrationReportsALockedVaultButNotAnEmptyLockFile() throws Exception {
+        var first = SyntheticAccounts.open(directory);
+        var id = register(first, "模拟占用");
+        first.disconnect();
+        Path guard = directory.resolve("accounts").resolve(id.toString()).resolve(".renewal.lock");
+        try (var channel = FileChannel.open(guard, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+             var held = channel.lock()) {
+            var waiting = new ChatGptAccounts(directory, null, true);
+            assertTrue(waiting.profiles().getFirst().restoreBusy());
+            assertTrue(waiting.profiles().getFirst().identity().isEmpty());
+            waiting.disconnect();
+            assertFalse(waiting.profiles().getFirst().restoreBusy());
+            assertTrue(held.isValid());
+        }
+        var unlocked = new ChatGptAccounts(directory, null, true);
+        assertFalse(unlocked.profiles().getFirst().restoreBusy());
+        assertTrue(unlocked.profiles().getFirst().identity().isEmpty());
+        unlocked.disconnect();
+    }
+
+    @Test
+    void onlyConfirmedRestoreContentionAppearsAndNeverChangesSelectionOrPriority() throws Exception {
+        var first = SyntheticAccounts.open(directory);
+        var busy = register(first, "正占用");
+        var missing = register(first, "未保存");
+        var ready = register(first, "可用");
+        first.disconnect();
+        Path roster = directory.resolve("accounts/roster.json");
+        byte[] before = Files.readAllBytes(roster);
+        sessions.put(busy, new LocalSession());
+        sessions.get(busy).busy = true;
+        sessions.put(missing, new LocalSession());
+        sessions.get(missing).saved = false;
+
+        var reopened = new ChatGptAccounts(directory, true, this::session);
+        var profiles = reopened.profiles();
+        var blocked = profiles.getFirst();
+        assertEquals(busy, blocked.id());
+        assertTrue(blocked.restoreBusy());
+        assertTrue(blocked.identity().isEmpty());
+        assertFalse(blocked.availableForNewTask());
+        assertFalse(reopened.remembered(busy));
+        assertEquals("Profile[" + busy + "]", blocked.toString());
+        assertFalse(profiles.get(1).restoreBusy());
+        assertTrue(profiles.get(1).identity().isEmpty());
+        assertFalse(profiles.getLast().restoreBusy());
+        assertTrue(profiles.stream().noneMatch(ChatGptAccounts.Profile::selected));
+        assertThrows(IllegalStateException.class, () -> reopened.select(busy));
+        assertEquals(ready, reopened.preferredForNewTask().orElseThrow());
+        assertTrue(sessions.values().stream().allMatch(s -> s.restores == 1 && s.requests == 0));
+        assertArrayEquals(before, Files.readAllBytes(roster));
+
+        reopened.select(ready);
+        sessions.get(busy).proceed.countDown();
+        reopened.login(busy);
+        // Even a stale restore flag cannot accompany a newly verified identity.
+        assertTrue(reopened.profiles().getFirst().identity().isPresent());
+        assertFalse(reopened.profiles().getFirst().restoreBusy());
+        assertTrue(reopened.profiles().getLast().selected());
+        assertEquals(busy, reopened.preferredForNewTask().orElseThrow());
     }
 
     @Test

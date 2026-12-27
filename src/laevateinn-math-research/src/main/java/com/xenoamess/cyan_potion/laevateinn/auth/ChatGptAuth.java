@@ -93,6 +93,7 @@ public final class ChatGptAuth {
     private SessionVault vault;
     private Registration binding;
     private boolean disconnected;
+    private volatile boolean restoreBusy;
     private volatile boolean stored;
     private volatile Session session;
     private Thread pending;
@@ -133,14 +134,29 @@ public final class ChatGptAuth {
         return Optional.ofNullable(session).map(Session::account);
     }
 
+    /** Last local lock conflict. Reading the hint neither probes the vault nor waits for a refresh. */
+    public boolean restoreBusy() {
+        return restoreBusy;
+    }
+
+    private void acquireVault() throws IOException {
+        try {
+            vault = new SessionVault(registration.getParent());
+        } catch (SessionVault.Busy occupied) {
+            restoreBusy = true;
+            throw new LoginFailure(occupied.getMessage());
+        }
+    }
+
     /** No network traffic. Selection and all permission to send research must be given afresh. */
     public synchronized boolean restore() {
-        if (disconnected || !remember || pending != null || session != null || !Files.isRegularFile(registration,
-                java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+        if (disconnected || !remember || pending != null || session != null) return false;
+        restoreBusy = false;
+        if (!Files.isRegularFile(registration, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
         try {
             Registration saved = load();
             if (saved.client() == null) return false;
-            vault = new SessionVault(registration.getParent());
+            acquireVault();
             var renewal = vault.load(saved.host(), saved.client(), saved.subjectHash());
             if (renewal.isEmpty()) return false;
             byte[] encoded = renewal.get();
@@ -225,6 +241,7 @@ public final class ChatGptAuth {
             if (pending != null) {
                 throw new IOException("正在等待 ChatGPT 登录。");
             }
+            restoreBusy = false;
             pendingFlow = flow = new LoopbackLogin();
             pending = Thread.currentThread();
         }
@@ -233,7 +250,7 @@ public final class ChatGptAuth {
             synchronized (this) {
                 flow.checkActive();
                 if (remember && vault == null) {
-                    vault = new SessionVault(registration.getParent());
+                    acquireVault();
                     if (!saved.equals(load())) throw new LoginFailure("本机账号已变更，请重新登录。");
                 }
             }
@@ -328,6 +345,7 @@ public final class ChatGptAuth {
     /** Closing the desktop discards the in-memory access token without revoking a remembered grant. */
     public synchronized void disconnect() {
         disconnected = true;
+        restoreBusy = false;
         cancelLogin();
         session = null;
         releaseVault();
@@ -335,6 +353,7 @@ public final class ChatGptAuth {
 
     /** Explicit sign-out revokes this registration only, then removes its local renewal. */
     public synchronized boolean logout() {
+        restoreBusy = false;
         cancelLogin();
         Session previous = session;
         session = null;

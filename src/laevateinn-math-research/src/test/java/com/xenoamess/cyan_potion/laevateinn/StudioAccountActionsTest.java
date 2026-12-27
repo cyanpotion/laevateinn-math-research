@@ -16,6 +16,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -28,6 +29,16 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioAccountActionsTest {
     @TempDir Path root;
     private final StudioAccountActions actions = new StudioAccountActions();
+
+    @Test void anotherWindowTakingTheLoginInvalidatesPendingActionsEvenIfTheAliasDidNotChange() {
+        var id = UUID.randomUUID();
+        var empty = new Profile(id, "甲", Optional.empty(), Optional.empty(), false, false);
+        var occupied = new Profile(id, "甲", Optional.empty(), Optional.empty(), false, false,
+                Optional.empty(), Optional.empty(), true, true);
+        assertFalse(StudioAccountActions.matches(List.of(occupied), 0, 0, empty));
+        assertFalse(StudioAccountActions.sameRows(List.of(empty), List.of(occupied)));
+        assertTrue(StudioAccountActions.matches(List.of(occupied), 0, 0, occupied));
+    }
 
     private ResearchSession open() throws IOException {
         return new ResearchSession(root, root.resolve("profile"), false);

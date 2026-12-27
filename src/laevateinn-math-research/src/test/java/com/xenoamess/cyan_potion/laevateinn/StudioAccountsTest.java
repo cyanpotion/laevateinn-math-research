@@ -172,6 +172,47 @@ class StudioAccountsTest {
     }
 
     @Test
+    void restoreConflictReplacesOnlyThatRowsLoginAndExplainsHowToReleaseIt() throws IOException {
+        var canvas = new StudioCanvas();
+        var expired = new Profile(UUID.randomUUID(), "个人", Optional.empty(), Optional.of(Instant.EPOCH),
+                false, false);
+        var busy = new Profile(expired.id(), expired.alias(), expired.identity(), expired.lastVerifiedAt(),
+                false, false, Optional.empty(), Optional.empty(), true, true);
+        var paused = new Profile(UUID.randomUUID(), "暂停", Optional.empty(), Optional.of(Instant.EPOCH),
+                false, true, Optional.of(Instant.EPOCH), Optional.empty(), false, true);
+        var fresh = profile("新账号", null, false, false);
+        var backup = profile("备用", AUTHORIZED, true, false);
+        paint(canvas, List.of(expired, fresh, backup), 0);
+        var old = canvas.find("account_login_0");
+        var rows = List.of(busy, fresh, backup, paused);
+        var controls = paint(canvas, rows, 0);
+        assertEquals("", canvas.hit(old.x() + old.w() / 2, old.y() + old.h() / 2));
+        assertFalse(controls.contains("account_login_0") || controls.contains("account_login_3")
+                || controls.contains("account_resume_3"));
+        assertTrue(controls.containsAll(List.of("account_rename_0", "account_login_1", "account_logout_2")));
+        assertEquals("已占用", StudioAccounts.priorityLabel(busy, false));
+        assertEquals("已禁用 · 已暂停", StudioAccounts.priorityLabel(paused, false));
+        assertEquals(3, StudioAccounts.chatPosition(rows));
+        assertTrue(StudioAccounts.priorityHint(List.of(busy)).contains("完全退出其他窗口后重开"));
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            var metrics = canvas.metrics(19);
+            assertTrue(StudioAccounts.settingsStatus(rows, metrics).contains("第 3 位"));
+            for (String line : List.of(StudioAccounts.state(busy), StudioAccounts.state(paused),
+                    StudioAccounts.settingsStatus(List.of(busy), metrics))) {
+                assertTrue(line.contains("另一窗口正在使用") && line.contains("完全退出其他窗口后重开"));
+                assertFalse(line.contains("登录"));
+                assertTrue(metrics.stringWidth(line) < 740);
+            }
+            assertTrue(canvas.width("请完全退出其他窗口后重开游戏", 16) <= old.x() - 147 - 8);
+        } finally {
+            canvas.g.dispose();
+        }
+        assertTrue(paint(canvas, List.of(expired), 0).contains("account_login_0"));
+        assertTrue(StudioAccounts.state(expired).contains("重新登录"));
+    }
+
+    @Test
     void rememberedSignInDoesNotPromiseUsageOrHideARequiredAuthorization() {
         var active = profile("个人", AUTHORIZED, true, false);
         assertTrue(StudioAccounts.loginNote(active, true).contains("已记住"));

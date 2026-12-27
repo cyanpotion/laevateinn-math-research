@@ -26,10 +26,21 @@ public final class ChatGptAccounts {
     /**
      * Local UI data. The identity can contain an email address and must stay out of telemetry and MCP.
      * usageStoppedAt records when a usage stop was received locally. It has no effect on resumption.
+     * restoreBusy reports a confirmed local restore lock conflict for a signed-out registration.
      */
     public record Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
                           boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
-                          Optional<UsageWindows> windows, boolean enabled) {
+                          Optional<UsageWindows> windows, boolean enabled, boolean restoreBusy) {
+        public Profile {
+            restoreBusy = restoreBusy && identity.isEmpty();
+        }
+
+        public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
+                       boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
+                       Optional<UsageWindows> windows, boolean enabled) {
+            this(id, alias, identity, lastVerifiedAt, selected, usageLimited, usageStoppedAt, windows, enabled, false);
+        }
+
         public Profile(UUID id, String alias, Optional<Account> identity, Optional<Instant> lastVerifiedAt,
                        boolean selected, boolean usageLimited, Optional<Instant> usageStoppedAt,
                        Optional<UsageWindows> windows) {
@@ -76,6 +87,7 @@ public final class ChatGptAccounts {
         String accessToken() throws IOException, InterruptedException;
         boolean logout();
         default boolean restore() { return false; }
+        default boolean restoreBusy() { return false; }
         default boolean remembered() { return false; }
         default void disconnect() { logout(); }
     }
@@ -103,6 +115,10 @@ public final class ChatGptAccounts {
 
         public boolean restore() {
             return auth.restore();
+        }
+
+        public boolean restoreBusy() {
+            return auth.restoreBusy();
         }
 
         public boolean remembered() {
@@ -242,10 +258,13 @@ public final class ChatGptAccounts {
                     ? Optional.empty() : Optional.of(Instant.ofEpochMilli(entry.verifiedAt()));
             Optional<Instant> stopped = slot.limited && entry.stoppedAt() > 0
                     ? Optional.of(Instant.ofEpochMilli(entry.stoppedAt())) : Optional.empty();
+            // Login, logout and disconnect publish before the session clears an earlier conflict.
+            boolean busy = identity.isEmpty() && !disconnected && !slot.signingIn && !slot.signingOut
+                    && slot.session.restoreBusy();
             return new Profile(entry.id(), entry.alias(), identity, verified,
                     entry.id().equals(selected), slot.limited, stopped,
                     slot.observedLogin != null && slot.observedLogin == identity.orElse(null)
-                            ? Optional.ofNullable(slot.windows) : Optional.empty(), entry.enabled());
+                            ? Optional.ofNullable(slot.windows) : Optional.empty(), entry.enabled(), busy);
         }).toList();
         snapshot = new Snapshot(profiles, Set.copyOf(remembered), selected == null ? -1 : slots.get(selected).revision);
     }

@@ -129,6 +129,10 @@ final class StudioAccountActions {
                 return saveAlias(s, owner, value) ? "" : s.message;
             });
             case "login" -> {
+                if (row.restoreBusy()) {
+                    s.message = "另一个游戏窗口正在使用此登录。请从菜单退出该窗口，再重开游戏。";
+                    return;
+                }
                 if (!researchBusy(s)) login.show(index, row);
             }
             case "toggle" -> {
@@ -278,6 +282,7 @@ final class StudioAccountActions {
                 && current.identity().orElse(null) == shown.identity().orElse(null)
                 && current.lastVerifiedAt().equals(shown.lastVerifiedAt())
                 && current.selected() == shown.selected() && current.enabled() == shown.enabled()
+                && current.restoreBusy() == shown.restoreBusy()
                 && current.usageLimited() == shown.usageLimited()
                 && current.usageStoppedAt().equals(shown.usageStoppedAt());
     }

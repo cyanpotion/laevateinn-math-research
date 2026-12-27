@@ -27,6 +27,8 @@ final class StudioAccounts {
     static final String LOGIN_POLICY = "登录后默认启用。「退出登录」清除已记住的登录。";
     static final int LEFT = 78, RIGHT = 844, TOP = 218, STEP = 97, HEIGHT = 89;
     private static final String NO_READING = "暂无 Codex 窗口读数";
+    private static final String IN_USE = "另一窗口正在使用";
+    private static final String REOPEN = "请完全退出其他窗口后重开游戏";
     private static final int BUTTON_HEIGHT = 40, GAP = 8, BUTTON_WIDTH = 102;
     private static final int ACTION_WIDTH = 56, AUTH_WIDTH = 100, LOGOUT_WIDTH = 88;
     private static final int ACTION_LEFT = RIGHT - 4 * ACTION_WIDTH - AUTH_WIDTH - LOGOUT_WIDTH - 6 * GAP;
@@ -109,8 +111,9 @@ final class StudioAccounts {
                     profile.identity().isPresent() && remembered.test(profile.id()), refreshStatus, drawing);
         }
 
-        boolean paused = accounts.stream().anyMatch(Profile::usageLimited);
-        boolean verifyLogin = count > 1 && accounts.stream().anyMatch(p -> p.identity().filter(Account::planEnabled).isEmpty());
+        boolean paused = accounts.stream().anyMatch(p -> p.usageLimited() && !p.restoreBusy());
+        boolean verifyLogin = count > 1 && accounts.stream().anyMatch(p ->
+                !p.restoreBusy() && p.identity().filter(Account::planEnabled).isEmpty());
         c.text(paused ? "有账号已暂停。请在「管理用量」核对原账号，再点「核对后恢复」。恢复不会重发请求。"
                 : "可用账号会定期刷新模型，服务可能返回 Codex 用量读数。重置时间按本机时区显示。",
                 81, 634, 17, INK);
@@ -168,6 +171,9 @@ final class StudioAccounts {
     static String priorityHint(List<Profile> accounts) {
         int preferred = chatPosition(accounts);
         if (accounts.isEmpty()) return "登录并授权 ChatGPT 方案后，新任务按顺序使用已启用账号。";
+        if (preferred == 0 && accounts.stream().anyMatch(Profile::restoreBusy)) {
+            return "暂无可用账号。" + REOPEN + "，以恢复被占用的账号。";
+        }
         if (preferred == 0) return "暂无可用账号。请核对登录、授权、启用状态和用量。调整顺序不影响正在进行的任务。";
         return "新任务按顺序使用已启用账号，首选第 " + preferred + " 位。调整顺序不影响正在进行的任务。";
     }
@@ -189,6 +195,9 @@ final class StudioAccounts {
             return "新任务首选   " + name + "   ·   第 " + preferred + " 位   ·   已登录并授权";
         }
         var signedIn = accounts.stream().filter(p -> p.identity().isPresent()).toList();
+        if (signedIn.isEmpty() && accounts.stream().anyMatch(Profile::restoreBusy)) {
+            return IN_USE + "账号。" + REOPEN + "。";
+        }
         if (signedIn.isEmpty()) return accounts.isEmpty()
                 ? "本机模式   ·   在「账号管理」中添加账号即可登录"
                 : "尚未登录   ·   请在「账号管理」中登录";
@@ -258,10 +267,12 @@ final class StudioAccounts {
     }
 
     private static String loginInstruction(Profile profile) {
+        if (profile.restoreBusy()) return REOPEN;
         return profile.lastVerifiedAt().isPresent() ? "请用本机浏览器重新登录" : "请用本机浏览器登录";
     }
 
     static String state(Profile profile, Instant now) {
+        if (profile.restoreBusy()) return IN_USE + "此账号。" + REOPEN + "。";
         if (profile.identity().isEmpty()) {
             return (profile.usageLimited() ? "已暂停" : "未登录") + " · " + loginInstruction(profile);
         }
@@ -273,6 +284,7 @@ final class StudioAccounts {
 
     static String priorityLabel(Profile profile, boolean preferred) {
         if (profile.usageLimited()) return profile.enabled() ? "已暂停" : "已禁用 · 已暂停";
+        if (profile.restoreBusy()) return "已占用";
         if (profile.identity().isEmpty()) return "未登录";
         if (!profile.enabled()) return "已禁用";
         if (!profile.availableForNewTask()) return "待授权";
@@ -387,7 +399,8 @@ final class StudioAccounts {
         int top = y + 34;
         if (!signedIn) {
             int width = RENAME_LEFT - GAP - ACTION_LEFT;
-            if (drawing) c.disabledButton("Continue with ChatGPT", ACTION_LEFT, top, width, BUTTON_HEIGHT);
+            if (profile.restoreBusy()) c.disabledButton(IN_USE, ACTION_LEFT, top, width, BUTTON_HEIGHT);
+            else if (drawing) c.disabledButton("Continue with ChatGPT", ACTION_LEFT, top, width, BUTTON_HEIGHT);
             else c.button("account_login_" + index, "Continue with ChatGPT", ACTION_LEFT, top, width, BUTTON_HEIGHT, false, true);
         } else {
             if (!plan) {

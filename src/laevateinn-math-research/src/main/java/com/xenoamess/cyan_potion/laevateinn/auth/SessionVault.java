@@ -23,6 +23,15 @@ import java.util.Optional;
  * The lock holds no data and the OS releases it on process exit. Account order is independent.
  */
 final class SessionVault implements AutoCloseable {
+    static final class Busy extends IOException {
+        @java.io.Serial
+        private static final long serialVersionUID = 1L;
+
+        Busy() {
+            super("此账号正由另一个游戏窗口使用，请先关闭该窗口再重试。");
+        }
+    }
+
     private static final String CATEGORY = "session";
     private static final String FILE = "renewal.bin";
     private static final int LIMIT = 65536;
@@ -42,15 +51,25 @@ final class SessionVault implements AutoCloseable {
         channel = FileChannel.open(guard, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
                 LinkOption.NOFOLLOW_LINKS);
         try {
-            if (channel.size() != 0 || (lock = channel.tryLock()) == null) throw unavailable();
-        } catch (IOException | OverlappingFileLockException failure) {
+            if (channel.size() != 0) throw unavailable();
+            lock = tryLock(channel);
+            if (lock == null) throw new Busy();
+        } catch (IOException failure) {
             channel.close();
-            throw unavailable();
+            throw failure;
+        }
+    }
+
+    private static FileLock tryLock(FileChannel channel) throws IOException {
+        try {
+            return channel.tryLock();
+        } catch (OverlappingFileLockException occupied) {
+            return null; // Another window of this JVM holds the same registration.
         }
     }
 
     private static IOException unavailable() {
-        return new IOException("此账号的登录存储不可用或正被另一个游戏窗口使用。");
+        return new IOException("此账号的登录存储不可用。");
     }
 
     private Optional<byte[]> readRecord() throws IOException {
