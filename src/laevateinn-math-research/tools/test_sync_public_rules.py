@@ -16,6 +16,14 @@ PRIVATE = "SYNTHETIC-PRIVATE-RESEARCH"
 GUIDE = "docs/research/TOPIC_REVIEW.md"
 
 
+def public_fixture(public):
+    # Standalone package metadata and reviewed executable bytes only. No private checkout.
+    for name in (*sync.PUBLIC_ONLY, *sync.SCRIPT_PINS):
+        path = public / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes((sync.PUBLIC / name).read_bytes())
+
+
 class SyncRulesTest(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -31,6 +39,9 @@ class SyncRulesTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"synthetic rule")
             (tree / sync.POLICY).write_text(json.dumps(self.policy), encoding="utf-8")
+        public_fixture(self.public)
+        for name in sync.SCRIPT_PINS:
+            (self.source / name).write_bytes((self.public / name).read_bytes())
 
     def invoke(self, *options, expected=0):
         args = ["--source", str(self.source), "--public", str(self.public), *map(str, options)]
@@ -67,7 +78,7 @@ class SyncRulesTest(unittest.TestCase):
                      if args[0].is_relative_to(self.source)}
         self.assertEqual(paths, set(sync.FILES))
         self.assertFalse(any("papers/" in name or "AUTHOR" in name or "Index" in name for name in paths))
-        self.assertFalse((self.public / "papers").exists())
+        self.assertFalse((self.public / "papers/private").exists())
 
     def test_baseline_distinguishes_both_directions_and_existing_adaptations(self):
         (self.source / GUIDE).write_text(PRIVATE, encoding="utf-8")
@@ -76,11 +87,11 @@ class SyncRulesTest(unittest.TestCase):
         self.baseline.write_text(snapshot, encoding="utf-8")
         self.invoke("--baseline", self.baseline)
         (self.source / GUIDE).write_text(PRIVATE + " revised", encoding="utf-8")
-        (self.public / "analysis/review_topics.py").write_bytes(b"adapted")
+        (self.public / "docs/research/REVIEW_RUBRIC.md").write_bytes(b"adapted")
         report = self.invoke("--baseline", self.baseline, expected=1)
         self.assertEqual(snapshot, self.baseline.read_text(encoding="utf-8"))
         self.assertRegex(report, r"source\s+docs/research/TOPIC_REVIEW.md")
-        self.assertRegex(report, r"public\s+analysis/review_topics.py")
+        self.assertRegex(report, r"public\s+docs/research/REVIEW_RUBRIC.md")
         (self.public / GUIDE).write_bytes(b"another adaptation")
         self.assertIn("source+public", self.invoke("--baseline", self.baseline, expected=1))
 
@@ -96,7 +107,7 @@ class SyncRulesTest(unittest.TestCase):
         self.assertEqual(json.loads((self.public / sync.POLICY).read_bytes()), self.policy)
         self.assertEqual(source_files, {name: (self.source / name).read_bytes() for name in sync.FILES})
         self.assertEqual((self.public / GUIDE).read_bytes(), b"synthetic rule")
-        self.assertEqual((self.public / script).read_bytes(), b"synthetic rule")
+        self.assertEqual((self.public / script).read_bytes(), (sync.PUBLIC / script).read_bytes())
         self.invoke("--apply-weights", token, expected=2)
 
     def test_never_transfer_extra_private_fields_or_text_inside_the_policy(self):
@@ -176,6 +187,126 @@ class SyncRulesTest(unittest.TestCase):
             _winapi.CreateJunction(str(real), str(path))
         self.invoke(expected=2)
 
+    def test_public_only_files_are_bound_to_baseline_and_weight_approval(self):
+        token = self.preview()
+        snapshot = self.invoke("--snapshot")
+        self.baseline.write_text(snapshot, encoding="utf-8")
+        pairs = json.loads(snapshot)
+        self.assertEqual(set(sync.PUBLIC_ONLY), {name for name, pair in pairs.items() if pair[0] is None})
+        original = (self.public / sync.POLICY).read_bytes()
+        for name in ("MEMORY.md", sync.MANIFEST):
+            with self.subTest(name=name):
+                file = self.public / name
+                before = file.read_bytes()
+                file.write_bytes(before + b"\n")
+                self.assertRegex(self.invoke("--baseline", self.baseline, expected=1), rf"public\s+{name}")
+                self.invoke("--apply-weights", token, expected=2)
+                self.assertEqual(original, (self.public / sync.POLICY).read_bytes())
+                file.write_bytes(before)
+        pairs[sync.MANIFEST][0] = "0" * 64
+        self.baseline.write_text(json.dumps(pairs), encoding="utf-8")
+        self.invoke("--baseline", self.baseline, expected=2)
+        self.baseline.write_text(json.dumps({name: pairs[name] for name in sync.FILES}), encoding="utf-8")
+        self.invoke("--baseline", self.baseline, expected=2)
+
+    def test_check_package_needs_no_upstream_and_matches_desktop_execution_pins(self):
+        java = sync.PUBLIC.parent / "src/main/java/com/xenoamess/cyan_potion/laevateinn"
+        for name, source in ((sync.TOPICS, "topics/TopicReview.java"), (sync.VALIDATOR, "review/ReviewTool.java")):
+            self.assertIn('"' + sync.SCRIPT_PINS[name] + '"', (java / source).read_text(encoding="utf-8"))
+        with patch.object(sync, "read_file", wraps=sync.read_file) as reads, redirect_stdout(StringIO()):
+            self.assertEqual(0, sync.main(["--check-package", "--public", str(self.public)]))
+        self.assertTrue(all(args[0].is_relative_to(self.public) or args[0] == sync.PUBLIC / sync.VALIDATOR
+                            for (args, _) in reads.call_args_list))
+        for name in sync.PUBLIC_ONLY:
+            with self.subTest(name=name):
+                path = self.public / name
+                before = path.read_bytes()
+                path.unlink()
+                self.assertIn(name, self.invoke("--snapshot", expected=2))
+                path.write_bytes(before)
+
+    def test_manifest_cannot_add_private_reads_or_disable_a_required_entry(self):
+        path = self.public / sync.MANIFEST
+        original = path.read_bytes()
+        for change in (
+            lambda m: m["common"].append("../" + PRIVATE),
+            lambda m: m["common"].append(sync.AUTHOR_TEMPLATE),
+            lambda m: m["steps"]["5"].remove(sync.POLICY),
+            lambda m: m["steps"].pop("7"),
+            lambda m: m["optional"].pop("publication_watch"),
+            lambda m: m["sections"]["6"].update(use="仅核验", independent="自动修订并复核至通过"),
+        ):
+            manifest = json.loads(original)
+            change(manifest)
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            with patch.object(sync, "read_file", wraps=sync.read_file) as reads:
+                self.assertIn(sync.MANIFEST, self.invoke("--snapshot", expected=2))
+                reads.assert_called_once_with(path)
+
+    def test_release_stops_at_unknown_files_without_reading_contents_or_printing_names(self):
+        for name in (PRIVATE + ".md", "papers/" + PRIVATE, "docs/research/AUTHOR_PROFILE.md"):
+            with self.subTest(name=name):
+                path = self.public / name
+                path.write_bytes(PRIVATE.encode())
+                output = StringIO()
+                with patch.object(sync, "read_file", wraps=sync.read_file) as reads, \
+                        redirect_stdout(output), redirect_stderr(output):
+                    self.assertEqual(2, sync.main(["--check-package", "--public", str(self.public)]))
+                self.assertNotIn(PRIVATE, output.getvalue())
+                self.assertNotIn(str(self.root), output.getvalue())
+                self.assertNotIn(path, {args[0] for (args, _) in reads.call_args_list})
+                path.unlink()
+
+    def test_unreviewed_directory_instructions_cannot_reuse_approval(self):
+        token = self.preview()
+        before = (self.public / sync.POLICY).read_bytes()
+        for name in ("AGENTS.override.md", "docs/AGENTS.md", "docs/research/AGENTS.override.md"):
+            with self.subTest(name=name):
+                path = self.public / name
+                path.write_bytes(PRIVATE.encode())
+                self.assertIn(name, self.invoke("--apply-weights", token, expected=2))
+                self.assertEqual(before, (self.public / sync.POLICY).read_bytes())
+                path.unlink()
+
+    def test_personal_defaults_history_and_pasted_identifiers_block_packaging(self):
+        card = json.loads((self.public / sync.AUTHOR_TEMPLATE).read_bytes())
+        card["byline"]["title"] = PRIVATE
+        for name, addition in (
+            (sync.AUTHOR_TEMPLATE, json.dumps(card)),
+            ("MEMORY.md", PRIVATE + "＠example.invalid"),
+            ("AGENTS.md", "api\u200b_key = " + PRIVATE),
+            (GUIDE, "\\author{" + PRIVATE + "}"),
+            *((name, "\n| " + PRIVATE + " |\n") for name in sync.INDEX_TEMPLATES),
+        ):
+            with self.subTest(name=name):
+                path = self.public / name
+                before = path.read_bytes()
+                path.write_bytes((b"" if name == sync.AUTHOR_TEMPLATE else before) + addition.encode())
+                self.assertIn(name, self.invoke("--snapshot", expected=2))
+                path.write_bytes(before)
+
+    def test_untrusted_tool_is_never_executed_even_if_bundled_validator_changes(self):
+        changed = b"raise AssertionError('do not execute changed code')"
+        for name in sync.SCRIPT_PINS:
+            path = self.public / name
+            original = path.read_bytes()
+            path.write_bytes(changed)
+            self.assertIn(name, self.invoke("--snapshot", expected=2))
+            path.write_bytes(original)
+        with patch.object(sync, "PUBLIC", self.source):
+            (self.source / sync.VALIDATOR).write_bytes(changed)
+            self.assertIn(sync.POLICY, self.invoke("--snapshot", expected=2))
+
+    def test_python_only_policy_variants_rejected_before_desktop_use(self):
+        for change in (lambda p: p.update(schema_version=2.0),
+                       lambda p: p.update(extra=float("nan")),
+                       lambda p: p["foundation"][0].update(label_zh="a\nb"),
+                       lambda p: p["composite"][0].update(score_source="foundation")):
+            policy = json.loads((self.public / sync.POLICY).read_bytes())
+            change(policy)
+            (self.source / sync.POLICY).write_text(json.dumps(policy), encoding="utf-8")
+            self.assertIn(sync.POLICY, self.invoke("--snapshot", expected=2))
+
 
 class SyncConcurrencyTest(unittest.TestCase):
     """Exercise disk races independently of the real bundled policy or validator."""
@@ -195,6 +326,7 @@ class SyncConcurrencyTest(unittest.TestCase):
                 path.write_bytes(b"synthetic")
             policy = {"composite": [{"key": "score", "weights": {"x": amount, "y": 100 - amount}}]}
             (tree / sync.POLICY).write_text(json.dumps(policy), encoding="utf-8")
+        public_fixture(self.public)
         self.original = self.target.read_bytes()
         self.names = set(self.target.parent.iterdir())
         self.enterContext(patch.object(sync, "read_policy", json.loads))

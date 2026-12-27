@@ -2,6 +2,7 @@
 
 import argparse
 from decimal import Decimal
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -10,14 +11,25 @@ import re
 import stat
 import sys
 from tempfile import NamedTemporaryFile
+import unicodedata
 
 
 PUBLIC = Path(__file__).resolve().parents[1] / "math_research_public"
 POLICY = "docs/research/RESEARCH_REVIEW_V2.json"
+MANIFEST = "rules.json"
+AUTHOR_TEMPLATE = "templates/author-card.example.json"
+INDEX_TEMPLATES = ("papers/INDEX.md", "docs/research/Research_Scouting_Index.md")
+VALIDATOR = "analysis/render_review_zh.py"
+TOPICS = "analysis/review_topics.py"
+# Match the desktop execution pins, not a script or digest supplied by either checkout.
+SCRIPT_PINS = {
+    VALIDATOR: "7c9b1b33adb879f7d7b8c535fa37b8e0689a0ffa176fd239d729a7f4161a1738",
+    TOPICS: "59a384d1765f2bd0ab26787d1ba777157f8f08bed5c20f0af87e96028ee3d60d",
+}
 # A manifest in either checkout cannot expand the read boundary.
 FILES = (
-    "analysis/render_review_zh.py",
-    "analysis/review_topics.py",
+    VALIDATOR,
+    TOPICS,
     "docs/paper_lessons_learned/paper_checklist.md",
     "docs/research/ITERATION_PROTOCOL.md",
     "docs/research/JOURNAL_POOL.md",
@@ -33,6 +45,13 @@ FILES = (
     "docs/research/TOPIC_SELECTION.md",
     "docs/research/ZENODO_RELEASE_GUIDE.md",
 )
+# The private tree's counterparts may contain identities, history or instructions.
+# Never read these upstream, even if the public manifest references them.
+PUBLIC_RULES = ("AGENTS.md", "README.md", "MEMORY.md", "docs/paper_lessons_learned/README.md", *INDEX_TEMPLATES)
+PUBLIC_ONLY = (MANIFEST, *PUBLIC_RULES, AUTHOR_TEMPLATE)
+PACKAGE = PUBLIC_ONLY + FILES
+PACKAGE_DIRS = {parent for name in PACKAGE for parent in Path(name).parents}
+OPTIONAL_TESTS = ("analysis/test_review_metrics.py", "analysis/test_review_topics.py")
 MAX_BYTES = 2 * 1024 * 1024
 INVALID = (OSError, ValueError, ArithmeticError, RecursionError, LookupError, TypeError, ImportError, SyntaxError)
 
@@ -84,6 +103,106 @@ def unique_fields(pairs):
     return result
 
 
+def invalid_constant(_):
+    # The desktop JSON reader rejects NaN and infinities even in unused fields.
+    raise ValueError()
+
+
+def check_release_files(public):
+    # Inspect names only inside known release directories. Never recurse into or
+    # print an unexpected path (it might belong to a private checkout).
+    allowed = {*PACKAGE, *OPTIONAL_TESTS} | {directory.as_posix() for directory in PACKAGE_DIRS}
+    for directory in PACKAGE_DIRS:
+        for entry in checked_path(public / directory, directory=True).iterdir():
+            relative = entry.relative_to(public).as_posix()
+            if relative not in allowed:
+                raise InvalidEntry("public package (unexpected files or directories)")
+            if relative in OPTIONAL_TESTS:
+                checked_path(entry)
+
+
+def check_manifest(manifest):
+    fields = {"format", "name", "languages", "common", "steps", "optional", "sections"}
+    if (not isinstance(manifest, dict) or manifest.keys() - fields
+            or type(manifest["format"]) is not int or manifest["format"] != 1
+            or manifest["name"] != "math_research_public"):
+        raise ValueError()
+    steps, optional = manifest["steps"], manifest["optional"]
+    if (not isinstance(steps, dict) or steps.keys() != set("01234567")
+            or not isinstance(optional, dict) or not {
+                "reproduction", "publication_watch", "journal_delivery", "zenodo_preprint"
+            } <= optional.keys()):
+        raise ValueError()
+    covered = set()
+    for group in (manifest["common"], *steps.values(), *optional.values()):
+        if not isinstance(group, list) or not group or len(set(group)) != len(group):
+            raise ValueError()
+        covered.update(group)
+    if covered != set(FILES + PUBLIC_RULES):
+        raise ValueError()
+    for step, names in {
+        "0": (TOPICS, *INDEX_TEMPLATES),
+        "3": (POLICY,),
+        "5": (VALIDATOR, POLICY),
+        "6": tuple("docs/research/REFERENCE_AUDIT" + end for end in (".md", "_PROMPT.md", "_TEMPLATE.md")),
+    }.items():
+        if not set(names) <= set(steps[step]):
+            raise ValueError()
+    roles = manifest["sections"]["6"]
+    if (not all(isinstance(roles[key], str) and roles[key].strip() for key in ("use", "independent"))
+            or roles["use"].strip() == roles["independent"].strip()
+            or roles["use"].strip() == "仅核验" or roles["independent"].strip() == "自动修订并复核至通过"):
+        raise ValueError()
+
+
+def check_blank_card(card):
+    if not isinstance(card, dict) or type(card["format"]) is not int or card != {
+        "format": 1, "affiliations": [], "include_in_paper": [],
+        "byline": dict.fromkeys(("display_name_en", "given_name", "family_name", "native_name",
+                                 "title", "position", "orcid"), ""),
+        "contact": {"corresponding_author": None, "email": "", "address_lines": [], "city": "",
+                    "region": "", "postal_code": "", "country": ""},
+        "declarations": dict.fromkeys(("contributions", "funding", "external_support", "patents",
+                                       "conflicts", "acknowledgments", "ai_use")),
+    }:
+        raise ValueError()
+
+
+def checked_script(name, data):
+    # ReviewTool strips an optional BOM. TopicReview only normalizes CRLF.
+    text = data.decode("utf-8-sig" if name == VALIDATOR else "utf-8").replace("\r\n", "\n")
+    if sha256(text.encode()).hexdigest() != SCRIPT_PINS[name]:
+        raise ValueError()
+    return text
+
+
+def check_public_file(name, data):
+    if name in SCRIPT_PINS:
+        checked_script(name, data)
+        return
+    text = data.decode("utf-8-sig").strip()
+    if not text:
+        raise ValueError()
+    if name.endswith(".json"):
+        parsed = json.loads(text, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
+        if name == MANIFEST:
+            check_manifest(parsed)
+        elif name == AUTHOR_TEMPLATE:
+            check_blank_card(parsed)
+        text = json.dumps(parsed, ensure_ascii=False, allow_nan=False)
+    elif name in INDEX_TEMPLATES:
+        # The public indices end with an empty table. Rows belong to players.
+        rows = [line.strip() for line in text.splitlines() if line.strip().startswith("|")]
+        if len(rows) != 2 or not re.fullmatch(r"\|(?:\s*:?-+:?\s*\|)+", rows[-1]) or not text.endswith(rows[-1]):
+            raise ValueError()
+    # Catch common pasted identifiers without printing a match or interpreting private source prose.
+    visible = "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf")
+    if re.search(r"(?i)[\w.+-]@[\w.-]{1,255}\.\w+|\b(?:\d{4}-){3}\d{3}[\dx]\b|"
+                 r"\b(?:api[_ -]?key|(?:access|refresh)[_ -]?token|password|client[_ -]?secret)"
+                 r"""["']?\s*[:=]\s*["']?[^\s"'},;]|\\(?:author|affil|address|thanks)\s*\{""", visible):
+        raise ValueError()
+
+
 def decimal_weight(raw):
     # Reject any conversion that would round the JSON number on output.
     value = float(raw)
@@ -92,17 +211,25 @@ def decimal_weight(raw):
     return value
 
 
+@lru_cache(maxsize=1)
+def bundled_validator(data):
+    # Execute exactly the pinned bytes. No sys.path search, stale module or bytecode cache.
+    namespace = {"__name__": "_bundled_review"}
+    exec(compile(checked_script(VALIDATOR, data), VALIDATOR, "exec"), namespace)
+    return namespace["validate_policy"]
+
+
 def read_policy(data):
-    # Only the bundled validator is trusted. Never import code from a command line root.
-    validator = checked_path(PUBLIC / "analysis/render_review_zh.py")
-    sys.path.insert(0, str(validator.parent))
-    try:
-        from render_review_zh import validate_policy
-    finally:
-        sys.path.pop(0)
+    validate_policy = bundled_validator(read_file(PUBLIC / VALIDATOR))
     policy = json.loads(data.decode("utf-8-sig"), object_pairs_hook=unique_fields,
-                        parse_float=decimal_weight)
+                        parse_float=decimal_weight, parse_constant=invalid_constant)
     validate_policy(policy)
+    # Also satisfy the desktop's integer schema and explicit score-source constraints.
+    if (type(policy["schema_version"]) is not int or len(data) > 256 * 1024
+            or any(not item["label_zh"].isprintable() for item in policy["foundation"] + policy["composite"])
+            or any("score_source" in item and item["score_source"] != "verified_contribution"
+                   for item in policy["composite"])):
+        raise ValueError()
     return policy
 
 
@@ -131,24 +258,43 @@ def weight_update(upstream, public):
 def verify(source, public, pairs):
     # Verify a complete second pass before producing a baseline or replacing a policy.
     # Check the destination last, after the other dependencies and the staged payload.
-    for name in sorted(FILES, key=lambda entry: entry == POLICY):
+    # Extra directory instructions can shadow the reviewed public AGENTS.md.
+    for directory in PACKAGE_DIRS:
+        parent = checked_path(public / directory, directory=True)
+        for name in ("AGENTS.override.md", "AGENTS.md"):
+            relative = directory / name
+            if relative.as_posix() == "AGENTS.md":
+                continue
+            try:
+                (parent / name).lstat()
+            except FileNotFoundError:
+                continue
+            raise InvalidEntry(relative.as_posix())
+    for name in sorted(PACKAGE, key=lambda entry: entry == POLICY):
         try:
-            for root, expected in zip((source, public), pairs[name]):
-                if sha256(read_file(root / name)).hexdigest() != expected:
-                    raise ValueError()
+            if source is not None and name in FILES and sha256(read_file(source / name)).hexdigest() != pairs[name][0]:
+                raise ValueError()
+            if sha256(read_file(public / name)).hexdigest() != pairs[name][1]:
+                raise ValueError()
         except INVALID:
             raise InvalidEntry(name) from None
 
 
 def scan(source, public):
     pairs = {}
-    for name in FILES:
+    candidate, changes = None, ()
+    for name in PACKAGE:
         try:
-            upstream = read_file(source / name)
             bundled = read_file(public / name)
-            pairs[name] = [sha256(upstream).hexdigest(), sha256(bundled).hexdigest()]
-            if name == POLICY:
-                candidate, changes = weight_update(upstream, bundled)
+            check_public_file(name, bundled)
+            pairs[name] = [None, sha256(bundled).hexdigest()]
+            if source is not None and name in FILES:
+                upstream = read_file(source / name)
+                pairs[name][0] = sha256(upstream).hexdigest()
+                if name == POLICY:
+                    candidate, changes = weight_update(upstream, bundled)
+            elif name == POLICY:
+                read_policy(bundled)
         except INVALID:
             raise InvalidEntry(name) from None
     verify(source, public, pairs)
@@ -160,11 +306,15 @@ def read_baseline(path, source, public):
     if path.is_relative_to(source) or path.is_relative_to(public):
         raise ValueError()
     pairs = json.loads(read_file(path).decode("utf-8-sig"), object_pairs_hook=unique_fields)
-    if not isinstance(pairs, dict) or pairs.keys() != set(FILES):
+    if not isinstance(pairs, dict) or pairs.keys() != set(PACKAGE):
         raise ValueError()
-    for pair in pairs.values():
-        if not isinstance(pair, list) or len(pair) != 2 or not all(
-                isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest) for digest in pair):
+    for name, pair in pairs.items():
+        if not isinstance(pair, list) or len(pair) != 2:
+            raise ValueError()
+        if name in PUBLIC_ONLY and pair[0] is not None:
+            raise ValueError()
+        if not all(isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value)
+                   for value in (pair[1:] if name in PUBLIC_ONLY else pair)):
             raise ValueError()
     return pairs
 
@@ -173,12 +323,12 @@ def report(pairs, baseline):
     changed = False
     for name, pair in pairs.items():
         if baseline is None:
-            status = "equal" if pair[0] == pair[1] else "different"
+            status = "public-only" if name in PUBLIC_ONLY else "equal" if pair[0] == pair[1] else "different"
         else:
             status = "+".join(side for side, old, new in zip(("source", "public"), baseline[name], pair)
                               if old != new) or "reviewed"
         print(f"{status:14} {name}")
-        changed |= status not in ("equal", "reviewed")
+        changed |= status not in ("equal", "reviewed", "public-only")
     return changed
 
 
@@ -211,7 +361,9 @@ def apply_weights(source, public, candidate, pairs):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--source", type=Path, required=True, help="read-only upstream checkout")
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--source", type=Path, help="read-only upstream checkout")
+    inputs.add_argument("--check-package", action="store_true", help="validate just the public package for release")
     parser.add_argument("--public", type=Path, default=PUBLIC, help="existing standalone public package")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--snapshot", action="store_true", help="print fingerprint pairs for local review")
@@ -219,8 +371,15 @@ def main(argv=None):
     mode.add_argument("--apply-weights", metavar="SHA256", help="apply only the exact numeric update reviewed")
     args = parser.parse_args(argv)
     try:
-        source = checked_path(args.source, directory=True)
         public = checked_path(args.public, directory=True)
+        if args.check_package:
+            if args.snapshot or args.baseline or args.apply_weights is not None:
+                raise ValueError()
+            scan(None, public)
+            check_release_files(public)
+            print(f"Checked {len(PACKAGE)} public files including both pinned tools and blank templates.")
+            return 0
+        source = checked_path(args.source, directory=True)
         if source.is_relative_to(public) or public.is_relative_to(source) or source.samefile(public):
             raise ValueError()
         pairs, candidate, changes = scan(source, public)
