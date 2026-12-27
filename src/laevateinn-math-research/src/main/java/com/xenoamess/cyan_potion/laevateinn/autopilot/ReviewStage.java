@@ -144,17 +144,17 @@ public final class ReviewStage implements Stage {
         }
         if (!valid(main) || !valid(blind) || !blind.blindReadOnly() || main.blindReadOnly()
                 || blind.submitted().isAfter(main.started()) || source(main).equals(source(blind))) {
-            return Evidence.missing(c, "缺少先行交表的独立只读审稿或单独的协调者请求。");
+            return Evidence.awaiting(c, "缺少先行交表的独立只读审稿或单独的协调者请求。");
         }
         if (step == 6 && (run.skipped().contains(5) || !boundToReviewRules(c, main, blind))) {
-            return Evidence.missing(c, "请分别按本轮第 5 步规范重新派发独立审稿与协调修订。");
+            return Evidence.awaiting(c, "请分别按本轮第 5 步规范重新派发独立审稿与协调修订。");
         }
         check(c);
         var draft = c.notebook().draft(c.id(), c.edition());
         if (draft.isEmpty()) return Evidence.missing(c, "请先核对可编辑的英文稿件。");
         var basis = ReviewBasis.read(c).orElse(null);
         if (basis != null && (!blind.searched() || !basis.receiptId().equals(blind.data().path("basis").textValue()))) {
-            return Evidence.missing(c, "独立评审未返回本版核对码或检索记录，请重新核查本版外部文献。");
+            return Evidence.awaiting(c, "独立评审未返回本版核对码或检索记录，请重新核查本版外部文献。");
         }
         String reviewer = source(blind);
         String template = ReviewDesk.template(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
@@ -174,13 +174,13 @@ public final class ReviewStage implements Stage {
             if (step == 6) require(boundToReviewRules(c, main, blind));
             round = ReviewStageArchive.save(c.notebook(), c.id(), c.edition(), c.home(), c.profile(), reviewer, form);
         } catch (ReferenceStageInventory.Missing incomplete) {
-            return Evidence.missing(c, incomplete.getMessage());
+            return Evidence.awaiting(c, incomplete.getMessage());
         } catch (IllegalArgumentException invalid) {
-            return Evidence.missing(c, "请核对量表各项原分与依据、冻结稿原句、待修编号及修订稿格式。");
+            return Evidence.awaiting(c, "请核对量表各项原分与依据、冻结稿原句、待修编号及修订稿格式。");
         }
         check(c);
         if (step == 6 && !boundToReviewRules(c, main, blind)) {
-            return Evidence.missing(c, "审稿期间规范有变，请重新派审本版。");
+            return Evidence.awaiting(c, "审稿期间规范有变，请重新派审本版。");
         }
         if (replacement != null) return revise(c, replacement, main.data().path("proofDraft"));
         if (!round.complete() || blind.meaning() != StepReport.Meaning.COMPLETE) {
@@ -385,11 +385,21 @@ public final class ReviewStage implements Stage {
         return false;
     }
 
-    private static String sheet(String template, String reviewer, JsonNode blind, JsonNode main, String current, Context c,
-                                ReviewBasis basis, Map<String, ReviewStageArchive.Issue> outstanding) throws IOException {
-        int extra = c.run().step() == 6 ? 1 : 0;
-        if (main.has("proofDraft")) require(main.path("replacement").isObject() && !c.run().skipped().contains(4));
-        require(blind.size() == 7 + extra && main.size() == 5 + extra + (main.has("proofDraft") ? 1 : 0));
+    /** Do not spend a coordinator request on an independent sheet we already know cannot be recorded. */
+    static void checkIndependent(Context c, Answer blind) throws IOException {
+        require(valid(blind) && blind.blindReadOnly());
+        if (c.run().step() == 6) require(rulesVersion(c, 5).equals(blind.data().path("reviewRules").textValue()));
+        var basis = ReviewBasis.read(c).orElse(null);
+        if (basis != null) require(blind.searched() && basis.receiptId().equals(blind.data().path("basis").textValue()));
+        var template = ReviewDesk.template(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
+        var body = c.notebook().draft(c.id(), c.edition()).orElseThrow().body();
+        var form = independentSheet(template, source(blind), blind.data(), body, c, basis);
+        OutboundMaterial.check(form.toString(), true);
+    }
+
+    private static StringBuilder independentSheet(String template, String reviewer, JsonNode blind,
+                                                  String current, Context c, ReviewBasis basis) {
+        require(blind.size() == (c.run().step() == 6 ? 8 : 7));
         var scores = blind.path("scores");
         var issues = blind.path("issues");
         boolean noAdvice = flag(blind, "noAdvice");
@@ -426,9 +436,17 @@ public final class ReviewStage implements Stage {
         form.append("【审稿意见与复核】\n");
         if (basis != null) form.append("# 本版核对码 ").append(basis.receiptId()).append('\n');
         for (var item : issues) form.append("意见=").append(judgment(item)).append('\n');
-        form.append("无建设性意见=").append(noAdvice ? "是" : "否")
-                .append("\n无实质改进空间=").append(exhausted ? "是" : "否")
-                .append("\n# 协调者复核 ").append(quote(main, current)).append(" · ").append(judgment(main.path("impact")))
+        return form.append("无建设性意见=").append(noAdvice ? "是" : "否")
+                .append("\n无实质改进空间=").append(exhausted ? "是" : "否");
+    }
+
+    private static String sheet(String template, String reviewer, JsonNode blind, JsonNode main, String current, Context c,
+                                ReviewBasis basis, Map<String, ReviewStageArchive.Issue> outstanding) throws IOException {
+        int extra = c.run().step() == 6 ? 1 : 0;
+        if (main.has("proofDraft")) require(main.path("replacement").isObject() && !c.run().skipped().contains(4));
+        require(main.size() == 5 + extra + (main.has("proofDraft") ? 1 : 0));
+        var form = independentSheet(template, reviewer, blind, current, c, basis);
+        form.append("\n# 协调者复核 ").append(quote(main, current)).append(" · ").append(judgment(main.path("impact")))
                 .append('\n');
         var resolutions = main.path("resolutions");
         require(resolutions.isArray());

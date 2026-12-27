@@ -44,6 +44,8 @@ public final class ResearchPilot implements AutoCloseable {
             CANCELLED("等待已取消"),
             SEARCH_UNVERIFIED("未确认检索完成"),
             NO_SOURCE("缺少可核对的网页来源"),
+            INDEPENDENT_REPLY("独立复核未能核对，未发协调请求"),
+            COORDINATOR_REPLY("协调答复或本机证据未能核对"),
             INCOMPLETE("回复不完整");
 
             private final String label;
@@ -437,6 +439,7 @@ public final class ResearchPilot implements AutoCloseable {
             throws InterruptedException {
         boolean accepted = false;
         boolean sending = false;
+        Unavailable.Issue reviewFailure = null;
         try {
             Stage.Context ctx = context(run, grant);
             if (!Objects.equals(policies.review(), ReviewStage.dispatchRules(ctx, stage))
@@ -458,12 +461,16 @@ public final class ResearchPilot implements AutoCloseable {
                 Response raw = grant.channel.sendObserved(request, blind, true, true, run.step());
                 sending = false;
                 accepted = true;
+                reviewFailure = Unavailable.Issue.INDEPENDENT_REPLY;
                 second = receive(raw, request, started, true, true, round, policies);
                 if (second.answer().meaning() != StepReport.Meaning.COMPLETE) {
                     var result = second.parsed();
                     blindGaps = result.gaps().isEmpty() ? List.of(result.summary()) : result.gaps();
                 }
                 check(ctx, round, grant, policies);
+                if (stage instanceof ReviewStage || policies.supplementary()) {
+                    ReviewStage.checkIndependent(ctx, second.answer());
+                }
             }
 
             var principal = format(ctx, round.coordinator(), stage, false, second);
@@ -476,6 +483,7 @@ public final class ResearchPilot implements AutoCloseable {
             Response raw = grant.channel.sendObserved(request, principal, search, false, run.step());
             sending = false;
             accepted = true;
+            if (second != null) reviewFailure = Unavailable.Issue.COORDINATOR_REPLY;
             var response = receive(raw, request, started, search, false, round, policies);
             try {
                 // Use the actual request snapshot, even if its source changed while we waited.
@@ -526,6 +534,9 @@ public final class ResearchPilot implements AutoCloseable {
         } catch (IOException | RuntimeException e) {
             if (sending) return Result.unknown();
             if (!accepted) return Result.rejected("本地准备未完成，请核对本步要求及稿件。");
+            // An unclear report normally permits another round. Never let a decoding or
+            // local verification failure silently trigger another paid pair of requests.
+            if (reviewFailure != null) return Result.interrupted(reviewFailure.acceptedGap(run.gaps()));
             return Result.reply(StepReport.unverified(round.revision(), "本轮答复或本机证据未能完整核对。"));
         }
     }

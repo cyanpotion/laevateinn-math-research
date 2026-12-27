@@ -143,7 +143,7 @@ public final class ReferenceStage implements Stage {
             if (!valid(coordinator, false) || !valid(independent, true)
                     || !reviewPolicy(c, false).digest().equals(coordinator.data().path("reviewRules").textValue())
                     || !reviewPolicy(c, true).digest().equals(independent.data().path("reviewRules").textValue())) {
-                return Evidence.missing(c, "本版需要两轮独立补审，请核对双方最新的第 5 步规则。");
+                return Evidence.awaiting(c, "本版需要两轮独立补审，请核对双方最新的第 5 步规则。");
             }
             return ReviewStage.recheck(c, coordinator, independent);
         }
