@@ -130,7 +130,21 @@ final class RoomTray implements AutoCloseable {
 
     private void restore() {
         if (closed || !available || returnToEditor()) return;
-        showRoom(() -> glfwRestoreWindow(window.getWindow()));
+        showRoom(this::unminimize);
+    }
+
+    private void unminimize() {
+        glfwRestoreWindow(window.getWindow());
+    }
+
+    void reopen() {
+        reopen(this::unminimize);
+    }
+
+    // A second launch also works without a tray icon. Leave a visible room in the background.
+    void reopen(Runnable unminimize) {
+        if (closed || returnToEditor()) return;
+        if (!window.isShowing() || window.isIconified()) showRoom(unminimize);
     }
 
     void showRoom(Runnable unminimize) {

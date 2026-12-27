@@ -35,6 +35,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
     private final ConcurrentLinkedQueue<Runnable> inputs = new ConcurrentLinkedQueue<>();
     private final TextEditor editor = new TextEditor(inputs::add);
     private final ResearchSession session;
+    private final DesktopReopen reopen;
     private final AutomationBridge bridge;
     private final RoomTray tray;
     private final GLFWWindowCloseCallbackI previousClose, guardedClose;
@@ -56,6 +57,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         glfwSetWindowAspectRatio(window.getWindow(), WIDTH, HEIGHT);
         var game = (MathematicalDays.Desktop) getGameManager();
         session = game.session;
+        reopen = game.reopen;
         var callbacks = game.getCallbackManager();
         previousClose = callbacks.getWindowCloseCallback();
         guardedClose = handle -> {
@@ -251,6 +253,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             getGameManager().shutdown();
             return true;
         }
+        if (reopen.poll()) tray.reopen();
         tray.update();
         boolean drawable = window.isFramebufferDrawable();
         boolean editing = editor.editing();

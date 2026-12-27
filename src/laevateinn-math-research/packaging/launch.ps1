@@ -7,6 +7,11 @@ $tempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')
 $temporary = $null
 $name = 'laevateinn-' + [Guid]::NewGuid().ToString('N')
 $gameArgs = @('--home-base64', [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($game))) + $args
+$jvmArgs = @("-Djava.io.tmpdir=$tempRoot")
+# Only a normal launch may ask this desktop's running copy to reopen its window.
+if ($args.Count -eq 0) {
+    $jvmArgs += "-Dlaevateinn.desktop.session=$([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+}
 try {
     # The native launcher and the JVM both resolve DLL paths via the ANSI code page.
     # Short names/junctions are insufficient since the JVM resolves the canonical path.
@@ -30,7 +35,7 @@ try {
     }
     Push-Location -LiteralPath $working
     try {
-        & '.\runtime\java\bin\java.exe' "-Djava.io.tmpdir=$tempRoot" '@app/classpath.args' @gameArgs
+        & '.\runtime\java\bin\java.exe' @jvmArgs '@app/classpath.args' @gameArgs
         $code = $LASTEXITCODE
     } finally {
         Pop-Location

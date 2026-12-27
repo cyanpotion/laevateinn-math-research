@@ -7,10 +7,48 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** Simulate the window manager independently of GLFW and the desktop tray. */
 final class RoomTrayRestoreTest {
+    @Test void secondLaunchShowsAHiddenRoomWithoutRefocusingItOnLaterRequests() {
+        var window = new Window();
+        window.iconified = false;
+        try (var tray = window.tray) {
+            tray.reopen(() -> fail("Hidden but not iconified"));
+            assertTrue(window.isShowing());
+            assertEquals(1, window.focuses);
+            tray.reopen(() -> fail("Already visible"));
+            tray.update();
+            assertEquals(1, window.focuses);
+        }
+    }
+
+    @Test void secondLaunchRestoresAnOrdinaryMinimizeBeforeAnyTrayInstallation() {
+        var window = new Window();
+        window.setShowing(true);
+        try (var tray = window.tray) {
+            tray.reopen(() -> window.iconified = false);
+            assertFalse(window.iconified);
+            assertEquals(1, window.focuses);
+            assertFalse(tray.pollMinimize());
+        }
+    }
+
+    @Test void secondLaunchReturnsToTheExistingEditorAndHonorsClose() {
+        var window = new Window();
+        window.editing = true;
+        try (var tray = window.tray) {
+            tray.reopen(() -> fail("Editor owns input"));
+            assertEquals(1, window.editorRequests);
+            assertFalse(window.isShowing());
+        }
+        window.editing = false;
+        window.tray.reopen(() -> fail("Room closed"));
+        assertFalse(window.isShowing());
+        assertEquals(0, window.focuses);
+    }
+
     @Test void slowRestoreIsNotMistakenForAnotherMinimize() {
         var window = new Window();
         try (var tray = window.tray) {
-            tray.showRoom(() -> window.restores++);
+            tray.reopen(() -> window.restores++);
             assertTrue(window.isShowing());
             assertEquals(1, window.restores);
             assertFalse(tray.pollMinimize(), "Same game frame as the explicit open request");
@@ -53,8 +91,8 @@ final class RoomTrayRestoreTest {
     private static final class Window extends GameWindow {
         boolean iconified = true;
         boolean editing;
-        int restores, focuses;
-        final RoomTray tray = new RoomTray(this, task -> fail(), () -> editing, () -> fail(), () -> fail());
+        int restores, focuses, editorRequests;
+        final RoomTray tray = new RoomTray(this, task -> fail(), () -> editing, () -> editorRequests++, () -> fail());
 
         Window() {
             super(null);

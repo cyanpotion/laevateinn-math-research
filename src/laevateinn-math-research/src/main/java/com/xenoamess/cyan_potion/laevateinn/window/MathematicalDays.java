@@ -28,21 +28,24 @@ public final class MathematicalDays {
         Path home = options.home().toAbsolutePath().normalize();
         Path profile = options.profile().toAbsolutePath().normalize();
         if (options.session() != null) AutomationBridge.validateSessionFile(options.session());
-        OffscreenJava2D.configureWindowsPipeline();
         try (var _ = DesktopPaths.open(home, profile, options.session());
-             var session = new ResearchSession(home, profile, !options.headless())) {
-            if (options.headless()) {
-                try (var bridge = new AutomationBridge(session, options.session(), 0)) {
-                    while (!session.quitting() && !Thread.currentThread().isInterrupted()) {
-                        bridge.drain();
-                        if (!session.quitting()) session.tick();
-                        Thread.sleep(16);
+             var reopen = DesktopReopen.open(home, profile, options.desktopSession())) {
+            if (reopen.secondary()) return;
+            OffscreenJava2D.configureWindowsPipeline();
+            try (var session = new ResearchSession(home, profile, !options.headless())) {
+                if (options.headless()) {
+                    try (var bridge = new AutomationBridge(session, options.session(), 0)) {
+                        while (!session.quitting() && !Thread.currentThread().isInterrupted()) {
+                            bridge.drain();
+                            if (!session.quitting()) session.tick();
+                            Thread.sleep(16);
+                        }
                     }
+                } else {
+                    var manager = new Desktop(session, options.session(), reopen);
+                    manager.getDataCenter().setAsyncJamepad(true);
+                    manager.startup();
                 }
-            } else {
-                var manager = new Desktop(session, options.session());
-                manager.getDataCenter().setAsyncJamepad(true);
-                manager.startup();
             }
         }
     }
@@ -51,15 +54,17 @@ public final class MathematicalDays {
     static final class Desktop extends GameManager {
         final ResearchSession session;
         final Path sessionFile;
+        final DesktopReopen reopen;
 
-        Desktop(ResearchSession session, Path sessionFile) {
+        Desktop(ResearchSession session, Path sessionFile, DesktopReopen reopen) {
             super(Map.of("SettingFilePath", "settings/LaevateinnSettings.x8l"));
             this.session = session;
             this.sessionFile = sessionFile;
+            this.reopen = reopen;
         }
     }
 
-    record Options(Path home, Path profile, Path session, boolean headless) {
+    record Options(Path home, Path profile, Path session, boolean headless, String desktopSession) {
         static Options parse(String... args) {
             Path home = null;
             Path profile = null;
@@ -95,7 +100,13 @@ public final class MathematicalDays {
             }
             if (home == null) home = DesktopPaths.DEFAULT_HOME;
             if (profile == null) profile = DesktopPaths.defaultProfile();
-            return new Options(home, profile, session, headless);
+            // Only the uncustomized Windows launcher supplies this exact command line and process session ID.
+            String desktopSession = null;
+            if (args.length == 2 && args[0].equals("--home-base64")) {
+                String id = System.getProperty("laevateinn.desktop.session", "");
+                if (id.matches("[0-9]{1,10}") && Long.parseLong(id) <= Integer.MAX_VALUE) desktopSession = id;
+            }
+            return new Options(home, profile, session, headless, desktopSession);
         }
 
         private static String decodePath(String value) {
