@@ -207,21 +207,21 @@ final class FullJourneyTest {
 
     @Test void fromTopicToReopenedSecondEditionWithAnExplicitUnverifiedProofSkip() throws Exception {
         assumeTrue(TexCompiler.available(), "Requires local MiKTeX or TeX Live");
-        journey(paths(), "stable");
+        journey(paths(), "stable", 10);
     }
 
     @Test
     @EnabledIfSystemProperty(named = "laevateinn.test.nativeLean", matches = ".+")
     @EnabledIfSystemProperty(named = "laevateinn.test.tex", matches = "true")
     @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    void fromTopicThroughNativeProofToReopenedShelfWithoutSkippingAnyStage() throws Exception {
+    void fromSingleDrawThroughNativeProofToReopenedShelfWithoutSkippingAnyStage() throws Exception {
         assertTrue(TexCompiler.available(), "Requires local MiKTeX or TeX Live");
         Path tools = Path.of(System.getProperty("laevateinn.test.nativeLean"));
         assertTrue(tools.isAbsolute() && Files.isDirectory(tools.resolve("bin")));
         String previous = System.setProperty(NATIVE_ROOT, tools.toString());
         try {
             nativeProof = true;
-            journey(counting(), System.getProperty("laevateinn.test.nativeVersion", "4.37.1"));
+            journey(counting(), System.getProperty("laevateinn.test.nativeVersion", "4.37.1"), 1);
         } finally {
             if (previous == null) System.clearProperty(NATIVE_ROOT);
             else System.setProperty(NATIVE_ROOT, previous);
@@ -252,22 +252,25 @@ final class FullJourneyTest {
         }
     }
 
-    private Card drawAndStart(Article plan, String version) throws Exception {
+    private Card drawAndStart(Article plan, String version, int count) throws Exception {
         article = plan;
         AuditJourneyTest.copyRules(home, 0);
         profile = home.resolve("profile");
         book = new Notebook(home, profile);
         Preference.LEAN.save(profile, version);
-        id = FullJourneyDraw.start(home, profile, article.title(), article.question(), AuditJourneyTest.ORIGIN);
+        id = FullJourneyDraw.start(home, profile, article.title(), article.question(), AuditJourneyTest.ORIGIN, count);
         var reviews = book.topics().batches();
         assertEquals(1, reviews.size());
         var review = reviews.getFirst();
-        assertEquals(10, review.registered());
+        assertEquals(count, review.target());
+        assertEquals(count, review.registered());
+        assertTrue(Files.isRegularFile(Path.of(review.report())));
         assertEquals(0, review.deficit(), review.issues()::toString);
         var draw = book.topics().latestReveal().orElseThrow();
         assertNotEquals(review.id(), draw.id());
         assertEquals(review.cards(), draw.cards());
         var card = draw.cards().stream().filter(c -> c.title().equals(article.title())).findFirst().orElseThrow();
+        assertEquals(article.question(), card.question());
         assertFalse(card.manual() || card.started());
         assertEquals("B", card.grade());
         assertEquals(AuditJourneyTest.ORIGIN, card.source());
@@ -279,7 +282,7 @@ final class FullJourneyTest {
     }
 
     @Test void reopeningTheDrawnCardOfflineResumesTheSamePaperBeforeAnyCompilation() throws Exception {
-        var card = drawAndStart(paths(), "stable");
+        var card = drawAndStart(paths(), "stable", 10);
         try (var room = new ResearchSession(home, profile, false)) {
             room.execute("press", JSON.createObjectNode().put("id", "pool"));
             room.execute("filter_topics", JSON.createObjectNode().put("conditions", "来源=抽取\n开题=是"));
@@ -295,8 +298,8 @@ final class FullJourneyTest {
         assertEquals(ResearchRun.start(id, 1, 10), book.run(id).orElseThrow());
     }
 
-    private void journey(Article plan, String version) throws Exception {
-        var card = drawAndStart(plan, version);
+    private void journey(Article plan, String version, int count) throws Exception {
+        var card = drawAndStart(plan, version, count);
         String revised = article.revised();
         var stages = Map.<Integer, Stage>of(1, new OpeningStage(), 2, new JournalStage(), 3, new OptimizeStage(),
                 4, new ProofStage(), 5, new ReviewStage(), 6, new ReferenceStage(), 7, new LessonsStage());
@@ -328,6 +331,8 @@ final class FullJourneyTest {
         assertEquals(finished, reopened.run(id).orElseThrow());
         assertEquals(Notebook.Kind.COMPLETED, reopened.kind(id));
         assertEquals(card, reopened.origin(id).orElseThrow());
+        assertEquals(1, reopened.topics().batches().size());
+        assertEquals(count, reopened.topics().cards().size());
         assertTrue(reopened.topics().latestReveal().orElseThrow().cards().contains(card));
         assertEquals(List.of(card.id()), reopened.topics().cards().stream()
                 .filter(c -> id.equals(c.paperId())).map(Card::id).toList());

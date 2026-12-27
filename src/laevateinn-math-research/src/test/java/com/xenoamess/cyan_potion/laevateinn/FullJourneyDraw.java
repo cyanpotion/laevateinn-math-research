@@ -24,12 +24,13 @@ public final class FullJourneyDraw {
 
     private record Prompt(String text, Consumer<String> accept) { }
 
-    private static String search(String title, String question, String source) {
+    private static String search(String title, String question, String source, int count) {
         var answer = JSON.createObjectNode().put("cutoff", "2026-01-01");
         var rows = answer.putArray("candidates");
-        for (int n = 1; n <= 10; n++) {
-            var row = rows.addObject().put("title", n == 5 ? title : "Paths of length " + n)
-                    .put("question", n == 5 ? question : "How many vertices lie on a path of length " + n + "?")
+        for (int n = 1; n <= count; n++) {
+            boolean selected = count == 1 || n == 5;
+            var row = rows.addObject().put("title", selected ? title : "Paths of length " + n)
+                    .put("question", selected ? question : "How many vertices lie on a path of length " + n + "?")
                     .put("field", "图论").put("source", source).put("overlap", "clear")
                     .put("evidence", "第 1 页只给出树的定义，未比较计数。").put("confidence", "中")
                     .put("decision", "未入选").put("reason", "需复核").put("condition", "核查更强结果");
@@ -57,7 +58,8 @@ public final class FullJourneyDraw {
         assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
     }
 
-    public static String start(Path home, Path profile, String title, String question, String source) throws Exception {
+    public static String start(Path home, Path profile, String title, String question, String source, int count)
+            throws Exception {
         var calls = new CopyOnWriteArrayList<JsonNode>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", exchange -> reply(exchange, """
@@ -66,7 +68,7 @@ public final class FullJourneyDraw {
                 """));
         server.createContext("/v1/responses", exchange -> {
             calls.add(JSON.readTree(exchange.getRequestBody()));
-            reply(exchange, search(title, question, source));
+            reply(exchange, search(title, question, source, count));
         });
         server.start();
         try (var room = new ResearchSession(home, profile, false,
@@ -78,13 +80,14 @@ public final class FullJourneyDraw {
             room.editor = (label, text, accept) -> prompts.add(new Prompt(text, accept));
             press(room, "pool");
             var draw = room.state().path("controls").valueStream()
-                    .filter(c -> "draw_10".equals(c.path("id").textValue())).findFirst().orElseThrow();
+                    .filter(c -> ("draw_" + count).equals(c.path("id").textValue())).findFirst().orElseThrow();
             assertTrue(draw.path("nativeOnly").asBoolean());
             var point = JSON.createObjectNode().put("x", draw.get("x").intValue()).put("y", draw.get("y").intValue());
             assertTrue(room.input("ui_click", point).path("ok").asBoolean(), () -> room.message);
             prompts.remove().accept().accept("图论中的计数");
             var preview = prompts.remove();
             assertTrue(preview.text().contains("图论中的计数"));
+            assertTrue(preview.text().contains("目标 " + count + " 张，已收录 0 张，缺额 " + count + " 张"));
             assertTrue(calls.isEmpty());
             preview.accept().accept(preview.text());
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
@@ -101,7 +104,7 @@ public final class FullJourneyDraw {
             assertTrue(request.path("instructions").asText().contains(rules.text()));
             assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
             press(room, "reveal_skip");
-            assertEquals(10, room.state().path("cards").intValue());
+            assertEquals(count, room.state().path("cards").intValue());
             assertTrue(room.notebook.store().list().isEmpty());
             room.execute("filter_topics", JSON.createObjectNode().put("conditions", "来源=抽取\n关键词=" + title));
             assertEquals(1, room.state().path("cards").intValue());
