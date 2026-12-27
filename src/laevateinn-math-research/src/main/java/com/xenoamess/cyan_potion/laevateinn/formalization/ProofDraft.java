@@ -179,7 +179,7 @@ public final class ProofDraft {
                 && expression(items.subList(i + 1, items.size()), locals, false);
     }
 
-    // Restrict the vocabulary and nesting, leaving elaboration and proof checking to the isolated verifier.
+    // Restrict the vocabulary and nesting, leaving elaboration and proof checking to the local verifier.
     private static boolean expression(List<String> items, Set<String> locals, boolean term) {
         int depth = 0;
         boolean operand = true;

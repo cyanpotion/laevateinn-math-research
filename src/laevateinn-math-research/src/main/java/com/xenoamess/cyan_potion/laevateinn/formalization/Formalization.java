@@ -20,7 +20,7 @@ import java.util.Set;
 import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
 
 /**
- * Step 4 acceptance for an isolated, frozen paper. The trusted local verifier owns the inventory
+ * Step 4 acceptance for a frozen paper. Isolation describes the run, not the mathematics. The trusted local verifier owns the inventory
  * and replay bytes, separate from both model replies and the model-writable paper. The records below
  * describe its normalized JSON, not the output of an arbitrary command or a remote service.
  */
@@ -75,9 +75,28 @@ public final class Formalization {
     /** Runs are bound to the exact independent inventory bytes. Multiple distinct shards are allowed. */
     public record Replay(String revision, String session, String inventorySha256, List<Run> runs) {}
 
+    /** Execution provenance is retained independently of either mathematical check. */
+    public enum Isolation {
+        UNKNOWN(""), YES("，已隔离"), NO("，未隔离"), MIXED("，含已隔离与未隔离运行");
+
+        private final String label;
+
+        Isolation(String label) { this.label = label; }
+
+        Isolation including(boolean isolated) {
+            Isolation next = isolated ? YES : NO;
+            return this == UNKNOWN || this == next ? next : MIXED;
+        }
+    }
+
     /** Known IDs and valid results for this revision. An unknown denominator never earns a full receipt. */
     public record Result(boolean inventoryVerified, Set<String> known, Set<String> lean, Set<String> comparator,
-                         Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts) {
+                         Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts, Isolation isolation) {
+        public Result(boolean inventoryVerified, Set<String> known, Set<String> lean, Set<String> comparator,
+                      Set<String> both, List<String> gaps, List<StepReport.Receipt> receipts) {
+            this(inventoryVerified, known, lean, comparator, both, gaps, receipts, Isolation.UNKNOWN);
+        }
+
         public Result {
             known = Set.copyOf(known);
             lean = Set.copyOf(lean);
@@ -98,7 +117,7 @@ public final class Formalization {
             return (inventoryVerified ? "全部 " + total + " 项" : "全文清单未核定，已知 " + known.size() + " 项")
                     + "，Lean " + lean.size() + "/" + total + "，本机 Comparator " + comparator.size() + "/" + total
                     + "，两项同时通过 " + both.size() + "/" + total
-                    + (gaps.isEmpty() ? "" : "，待核事项 " + gaps.size() + " 项") + "，官方核验未执行";
+                    + (gaps.isEmpty() ? "" : "，待核事项 " + gaps.size() + " 项") + isolation.label + "，官方核验未执行";
         }
 
         /** Ordered instructions for the player or the next research step, without command output. */
@@ -122,6 +141,7 @@ public final class Formalization {
         var receipts = new ArrayList<StepReport.Receipt>();
         var lean = new Column();
         var comparator = new Column();
+        var isolation = Isolation.UNKNOWN;
         var files = new ProofInputs(paperRoot);
         try {
             require(paperRoot != null && revision != null && !revision.isBlank()
@@ -164,13 +184,14 @@ public final class Formalization {
                 var column = run.tool == Tool.LEAN ? lean : comparator;
                 try {
                     checkRun(run, lock);
+                    isolation = isolation.including(run.isolated);
                     column.checkVersion(run);
                     Set<String> allowed = files.checkInputs(run, claims);
                     for (Target target : run.targets) {
                         column.add(run, target, claims, allowed, gaps);
                     }
                 } catch (IOException e) {
-                    gaps.add(label(run.tool) + " · " + e.getMessage() + "。请核对本篇输入与环境，隔离重跑并保留完整回执。");
+                    gaps.add(label(run.tool) + " · " + e.getMessage() + "。请核对本篇输入与环境，重新运行并保留完整回执。");
                 }
             }
         } catch (IOException e) {
@@ -183,7 +204,7 @@ public final class Formalization {
                 gaps.add(id + " · 缺少有效 Lean 源码重放。请用本篇锁定版本从源码重放并保存该目标的内核结果。");
             }
             if (!comparator.seen.contains(id)) {
-                gaps.add(id + " · 缺少有效本机 Comparator 比较。请核对目标映射，在本机隔离的 Linux 环境比较并保存逐项结果。");
+                gaps.add(id + " · 缺少有效本机 Comparator 比较。请核对目标映射，在本机比较并保存逐项结果。");
             }
             if (lean.valid.containsKey(id) && comparator.valid.containsKey(id)) {
                 if (lean.valid.get(id).equals(comparator.valid.get(id))) {
@@ -197,7 +218,7 @@ public final class Formalization {
             receipts.add(receipt(StepReport.Check.LOCAL_PROOFS, revision, verifierSession, trustedReplay));
         }
         return new Result(verified, claims.keySet(), lean.valid.keySet(), comparator.valid.keySet(),
-                both, List.copyOf(gaps), receipts);
+                both, List.copyOf(gaps), receipts, isolation);
     }
 
     private static String label(Tool tool) {
@@ -234,12 +255,10 @@ public final class Formalization {
             require(run.inputs.configSha256.isEmpty(), "Lean 重放混入了比较器配置");
             checkLeanTag(run.toolVersion, lock);
         }
-        require(run.local && run.isolated && !run.host.isBlank() && !run.platform.isBlank(),
-                "缺少本机隔离运行记录");
-        require(run.tool != Tool.COMPARATOR || "Linux".equals(run.platform), "本机 Linux 比较环境未核实");
+        require(run.local && !run.host.isBlank() && !run.platform.isBlank(), "缺少本机运行记录");
         require(!run.toolVersion.isBlank() && !run.lakeVersion.isBlank() && !run.command.isEmpty()
-                && run.command.stream().allMatch(s -> s != null && !s.isBlank() && !s.contains("--inadvisably-no-sandbox"))
-                && !run.output.isBlank(), "缺少命令、版本或输出，或关闭了隔离");
+                && run.command.stream().allMatch(s -> s != null && !s.isBlank())
+                && !run.output.isBlank(), "缺少命令、版本或输出");
         String path = run.command.getFirst().replace('\\', '/');
         String executable = path.substring(path.lastIndexOf('/') + 1).replaceFirst("(?i)\\.exe$", "");
         int index = 1;
@@ -256,7 +275,9 @@ public final class Formalization {
             checkLeanTag(run.command.get(index + 2).substring(1), lock);
         }
         boolean matches = switch (run.tool) {
-            case LEAN -> executable.equals("lean") || executable.equals("lake") && (subcommand.equals("check") || envLean);
+            case LEAN -> executable.equals("lean") || executable.equals("lake") && (subcommand.equals("check") || envLean)
+                    || executable.equals("leanchecker") && run.command.subList(1, run.command.size())
+                    .equals(List.of("--silent", "--from-export", "Solution.ndjson"));
             case COMPARATOR -> executable.equals("comparator")
                     || executable.equals("lake") && subcommand.equals("comparator");
         };

@@ -21,7 +21,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** One throwaway Linux namespace per command, including both version probes. No unsandboxed fallback. */
 final class ProofSandbox {
     private static final int OUTPUT_LIMIT = 512 * 1024;
-    private static final String MISSING = "缺少本篇的 Linux 工具链或 bubblewrap 隔离环境，未获得本机核验结果。";
+    private static final String MISSING = "所选隔离环境缺少本篇的 Linux 工具链或 bubblewrap。可改用本机原生工具链。";
     private static final Set<List<String>> COMMANDS = Set.of(
             List.of("lean", "--version"), List.of("lean", "Audit.lean"), List.of("lake", "--version"),
             List.of("lake", "help", "comparator"), List.of("lake", "check"), List.of("lake", "check", "--json"),

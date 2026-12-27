@@ -76,7 +76,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                 && MANIFEST_KEYS.containsAll(deps.properties().stream().map(Map.Entry::getKey).toList())
                 && deps.path("packagesDir").asText(".lake/packages").equals(".lake/packages")
                 && deps.path("lakeDir").asText(".lake").equals(".lake"),
-                "当前隔离重放仅支持无外部依赖、使用默认目录的本篇 Lake 清单。");
+                "当前本机重放仅支持无外部依赖、使用默认目录的本篇 Lake 清单。");
         checkDeclarations(challenge, statements, true);
         checkDeclarations(solution, statements, false);
         var audit = new StringBuilder(new String(solution, UTF_8)).append('\n');
@@ -103,7 +103,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                 inputs.challengeModule(), inputs.challengeSha256(), inputs.solutionModule(), inputs.solutionSha256(), "");
     }
 
-    // This narrow textual check binds the trusted statement digest. Only the sandboxed kernel can judge proofs.
+    // This narrow textual check binds the trusted statement digest. Only the Lean kernel can judge proofs.
     private static void checkDeclarations(byte[] bytes, Map<String, String> statements, boolean challenge)
             throws IOException {
         String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();

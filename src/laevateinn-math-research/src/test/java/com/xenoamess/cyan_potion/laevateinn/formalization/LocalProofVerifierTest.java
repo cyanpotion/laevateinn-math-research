@@ -134,8 +134,21 @@ class LocalProofVerifierTest {
         }
     }
 
+    @Test void completeReportsWithoutSandboxStillEarnLocalReceipts() throws Exception {
+        var outcome = LocalProofVerifier.verify(root, inventory, (command, bytes) -> ok(answer(command)
+                .replace("\"sandboxed\":true", "\"sandboxed\":false")
+                .replace(HELP, "lake comparator [--config <FILE>]")));
+        assertTrue(outcome.result().passed(), outcome.result()::report);
+        assertEquals(Formalization.Isolation.NO, outcome.result().isolation());
+        assertTrue(outcome.result().summary().contains("未隔离"));
+        assertEquals(2, outcome.result().receipts().size());
+        assertTrue(JSON.readValue(outcome.replayBytes(), Replay.class).runs().stream().noneMatch(Formalization.Run::isolated));
+        assertTrue(Formalization.verify(root, inventory.revision(), inventory.session(),
+                outcome.inventoryBytes(), outcome.replayBytes()).passed());
+    }
+
     @Test void aSuccessWordExitOrIncompleteComparisonCannotAdvance() throws Exception {
-        var bad = List.of(ok("Your solution is okay!"), ok(COMPARATOR.replace("\"sandboxed\":true", "\"sandboxed\":false")),
+        var bad = List.of(ok("Your solution is okay!"), ok(COMPARATOR.replace("\"sandboxed\":true", "\"sandboxed\":1")),
                 ok(COMPARATOR.replace("Result.self", "Other.theorem")),
                 ok(COMPARATOR.replace("success", "skipped")),
                 ok(COMPARATOR.replace("0.2.0", "future-format")),
@@ -218,13 +231,12 @@ class LocalProofVerifierTest {
     @Test @EnabledOnOs(OS.WINDOWS) @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void nativeWindowsWillNotStartAnUnselectedLinuxEnvironment() throws Exception {
         String previous = System.clearProperty("laevateinn.proof.wsl");
+        String previousTools = System.clearProperty("laevateinn.proof.toolchain");
         try {
-            var attempt = LocalProofVerifier.verify(root, inventory);
-            assertFalse(attempt.result().passed());
-            assertTrue(attempt.result().report().contains("未配置专用 WSL"));
-            assertTrue(JSON.readValue(attempt.replayBytes(), Replay.class).runs().isEmpty());
+            assertThrows(LocalProofVerifier.Diagnostic.class, () -> ProofSandbox.open(root, "4.29.0"));
         } finally {
             if (previous != null) System.setProperty("laevateinn.proof.wsl", previous);
+            if (previousTools != null) System.setProperty("laevateinn.proof.toolchain", previousTools);
         }
     }
 

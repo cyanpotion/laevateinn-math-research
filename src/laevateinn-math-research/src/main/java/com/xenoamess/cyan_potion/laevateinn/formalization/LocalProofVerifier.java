@@ -34,7 +34,7 @@ import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha
 public final class LocalProofVerifier {
     private static final Pattern LEAN = Pattern.compile("Lean \\(version ([^,\\s)]+)(?:, [^\\r\\n]*)?\\)");
     private static final Pattern LAKE = Pattern.compile("Lake version ([a-zA-Z0-9._+-]+) \\(Lean version ([^\\s)]+)\\)");
-    private static final String VERSION = "本篇版本锁与隔离环境的 Lean 或 Lake 版本不符，或工具无法启动。";
+    private static final String VERSION = "本篇版本锁与本机 Lean 或 Lake 版本不符，或工具无法启动。";
 
     private LocalProofVerifier() { }
 
@@ -101,7 +101,7 @@ public final class LocalProofVerifier {
                 replay(sandbox, source, frozen, runs, issues);
             } catch (IOException | IllegalArgumentException | SecurityException failed) {
                 issues.add(failed instanceof Diagnostic ? failed.getMessage()
-                        : "本机重放未完成，请核对清单、同版证明材料、锁定工具链及 Linux 隔离环境。");
+                        : "本机重放未完成，请核对清单、同版证明材料、锁定工具链及所选运行环境。");
             }
         }
         var replay = new Replay(inventory.revision(), inventory.session(), sha256(bytes), runs);
@@ -110,7 +110,7 @@ public final class LocalProofVerifier {
         if (!issues.isEmpty()) {
             issues.addAll(result.gaps());
             result = new Result(result.inventoryVerified(), result.known(), result.lean(), result.comparator(),
-                    result.both(), issues, result.receipts());
+                    result.both(), issues, result.receipts(), result.isolation());
         }
         return new Outcome(result, bytes, evidence);
     }
@@ -128,8 +128,7 @@ public final class LocalProofVerifier {
         // Discover the installed protocol before running either check. Never retry a failed JSON
         // check in text mode. Older Lake releases expose only the sandboxed progress protocol.
         var help = runner.invoke(List.of("lake", "help", "comparator"), source.payload());
-        require(help.ok() && help.output().contains("lake comparator ") && help.output().contains("bwrap")
-                && help.output().contains("--inadvisably-no-sandbox"), "当前 Lake 未提供可核实的隔离比较功能。");
+        require(help.ok() && help.output().contains("lake comparator "), "当前 Lake 未提供可核实的比较功能。");
         boolean json = help.output().contains("--json");
         String probes = "lean --version\n" + compiler.output().strip() + "\nlake --version\n"
                 + lake.output().strip() + "\nlean Audit.lean\n";
@@ -140,13 +139,23 @@ public final class LocalProofVerifier {
             String subcommand = lean ? "check" : "comparator";
             List<String> args = json ? List.of("lake", subcommand, "--json") : List.of("lake", subcommand);
             var process = runner.invoke(args, source.payload());
-            boolean valid = process.ok() && (json ? accepted(process.output(), tool, source.config())
+            JsonNode report = null;
+            if (json && process.ok()) {
+                try {
+                    report = JSON.readTree(process.output());
+                } catch (IOException malformed) {
+                    // A malformed report is a failed observation. Never copy raw parser errors to the player.
+                }
+            }
+            boolean valid = process.ok() && (json ? accepted(report, tool, source.config())
                     : acceptedProgress(process.output(), tool, source.config()));
+            boolean isolated = json ? report != null && report.path("sandboxed").asBoolean(false)
+                    : !process.output().contains("no-sandbox");
             if (!valid) issues.add((lean ? "Lean" : "本机 Comparator")
-                    + (process.timedOut() ? " 隔离核验超时。" : " 缺少隔离重放、内核、公理或目标比对的完整通过记录。"));
+                    + (process.timedOut() ? " 核验超时。" : " 缺少重放、内核、公理或目标比对的完整通过记录。"));
             runs.add(new Run(tool, source.forTool(tool), lean ? compilerLine.group(1) : lakeVersion,
                     lakeVersion, java.io.File.separatorChar == '\\' ? "Windows" : "Linux", "Linux",
-                    true, valid, valid, args, probes + audit.output() + "\n" + String.join(" ", args) + "\n" + process.output(),
+                    true, isolated, valid, args, probes + audit.output() + "\n" + String.join(" ", args) + "\n" + process.output(),
                     process.exitCode(), process.timedOut(), valid ? targets : List.of()));
         }
     }
@@ -182,35 +191,30 @@ public final class LocalProofVerifier {
     }
 
     // Lake/CLI/Check.lean, Report CheckReport and Report CompareReport. Never infer success from text or exit alone.
-    private static boolean accepted(String output, Tool tool, JsonNode config) {
-        try {
-            var root = JSON.readTree(output);
-            boolean firstFormat = root != null && "0.1.0".equals(root.path("version").textValue());
-            if (root == null || !(firstFormat || "0.2.0".equals(root.path("version").textValue()))
-                    || !root.path("sandboxed").isBoolean() || !root.path("sandboxed").booleanValue()
-                    || !"accepted".equals(root.path("judgement").textValue())) return false;
-            var report = root.path("report");
-            if (!success(report.path("resolve_dependencies")) || !success(report.path("check_axioms"))
-                    || !report.path("kernel_reports").isObject() || report.path("kernel_reports").size() != 1
-                    || !success(report.path("kernel_reports").path("Lean default"))) return false;
-            if (tool == Tool.LEAN) return success(report.path("build_report"));
-            for (var step : List.of("build_challenge", "build_solution", "export_challenge", "export_solution")) {
-                if (!success(report.path(step))) return false;
-            }
-            var returned = report.path("config");
-            var compared = report.path("compare_statements");
-            if (!(firstFormat ? success(compared) : compared.size() == 1 && success(compared.path("comparator")))) {
-                return false;
-            }
-            for (var key : List.of("challenge_module", "solution_module", "theorem_names", "permitted_axioms")) {
-                if (!config.path(key).equals(returned.path(key))) return false;
-            }
-            var definitions = returned.path("definition_names");
-            return (!returned.hasNonNull("definition_names") || definitions.isArray() && definitions.isEmpty())
-                    && !returned.hasNonNull("external_kernels") && !returned.hasNonNull("enable_nanoda");
-        } catch (IOException malformed) {
+    private static boolean accepted(JsonNode root, Tool tool, JsonNode config) {
+        boolean firstFormat = root != null && "0.1.0".equals(root.path("version").textValue());
+        if (root == null || !(firstFormat || "0.2.0".equals(root.path("version").textValue()))
+                || !root.path("sandboxed").isBoolean()
+                || !"accepted".equals(root.path("judgement").textValue())) return false;
+        var report = root.path("report");
+        if (!success(report.path("resolve_dependencies")) || !success(report.path("check_axioms"))
+                || !report.path("kernel_reports").isObject() || report.path("kernel_reports").size() != 1
+                || !success(report.path("kernel_reports").path("Lean default"))) return false;
+        if (tool == Tool.LEAN) return success(report.path("build_report"));
+        for (var step : List.of("build_challenge", "build_solution", "export_challenge", "export_solution")) {
+            if (!success(report.path(step))) return false;
+        }
+        var returned = report.path("config");
+        var compared = report.path("compare_statements");
+        if (!(firstFormat ? success(compared) : compared.size() == 1 && success(compared.path("comparator")))) {
             return false;
         }
+        for (var key : List.of("challenge_module", "solution_module", "theorem_names", "permitted_axioms")) {
+            if (!config.path(key).equals(returned.path(key))) return false;
+        }
+        var definitions = returned.path("definition_names");
+        return (!returned.hasNonNull("definition_names") || definitions.isArray() && definitions.isEmpty())
+                && !returned.hasNonNull("external_kernels") && !returned.hasNonNull("enable_nanoda");
     }
 
     // Older Lake/CLI/Check.lean. Require the complete ordered trace from the fixed clean project.
@@ -218,7 +222,7 @@ public final class LocalProofVerifier {
     private static boolean acceptedProgress(String output, Tool tool, JsonNode config) {
         var lines = output.lines().map(String::strip).filter(line -> !line.isEmpty()).toList();
         int index = lines.indexOf("Resolving dependencies");
-        if (index < 0 || lines.stream().anyMatch(line -> line.startsWith("error:") || line.contains("no-sandbox"))) {
+        if (index < 0 || lines.stream().anyMatch(line -> line.startsWith("error:"))) {
             return false;
         }
         if (tool == Tool.LEAN) {

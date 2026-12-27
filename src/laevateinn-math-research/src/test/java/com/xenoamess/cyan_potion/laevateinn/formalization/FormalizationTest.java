@@ -203,20 +203,36 @@ class FormalizationTest {
     }
 
     @Test
-    void noRemoteNativeUnsandboxedTimedOutOrUnexecutedComparisonCanReplaceLean() throws IOException {
-        for (String flag : List.of("local", "isolated", "cleanBuild")) {
+    void isolationIsRecordedButNeverDeterminesMathematicalCoverage() throws IOException {
+        assertEquals(Formalization.Isolation.YES, verifyArtifacts().isolation());
+        comparator.put("isolated", false).put("platform", "Windows");
+        ((ArrayNode) comparator.get("command")).add("--inadvisably-no-sandbox");
+        assertEquals(Formalization.Isolation.MIXED, verifyArtifacts().isolation());
+        lean.put("isolated", false);
+        var nativeResult = verifyArtifacts();
+        assertTrue(nativeResult.passed(), nativeResult::report);
+        assertTrue(nativeResult.summary().contains("未隔离"));
+        assertTrue(nativeResult.summary().contains("官方核验未执行"));
+        assertEquals(2, nativeResult.receipts().size());
+        target(comparator, 0).put("statementMatches", false);
+        assertFalse(verifyArtifacts().passed());
+    }
+
+    @Test
+    void noRemoteTimedOutOrUnexecutedComparisonCanReplaceLean() throws IOException {
+        for (String flag : List.of("local", "cleanBuild")) {
             comparator.put(flag, false);
             assertEquals(Set.of(), verifyArtifacts().comparator());
             comparator.put(flag, true);
         }
-        comparator.put("platform", "Windows");
+        comparator.put("platform", "");
         assertFalse(verifyArtifacts().passed());
-        comparator.put("platform", "Linux").put("timedOut", true);
+        comparator.put("platform", "Windows").put("timedOut", true);
         assertFalse(verifyArtifacts().passed());
         comparator.put("timedOut", false).put("exitCode", 2);
         assertFalse(verifyArtifacts().passed());
         comparator.put("exitCode", 0);
-        ((ArrayNode) comparator.get("command")).add("--inadvisably-no-sandbox");
+        ((ArrayNode) comparator.get("command")).add("--help");
         assertFalse(verifyArtifacts().passed());
         runs.remove(1);
         var result = verifyArtifacts();
@@ -468,7 +484,7 @@ class FormalizationTest {
         assertEquals(2, result.gaps().size());
         String report = result.report();
         assertTrue(report.startsWith(result.summary() + "\n1. A · 缺少有效本机 Comparator 比较"));
-        assertTrue(report.contains("隔离的 Linux 环境"));
+        assertTrue(report.contains("在本机比较并保存逐项结果"));
         assertTrue(report.contains("\n2. B · 缺少有效 Lean 源码重放"));
         assertTrue(report.contains("锁定版本"));
         assertFalse(report.contains("Synthetic"));
