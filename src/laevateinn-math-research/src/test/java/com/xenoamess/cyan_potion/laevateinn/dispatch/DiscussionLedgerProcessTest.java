@@ -46,7 +46,8 @@ class DiscussionLedgerProcessTest {
                 assertEquals("ready", restarted.receive());
                 for (var window : new Window[]{survivor, restarted}) {
                     window.send("begin");
-                    assertEquals("blocked " + sent.id, window.receive());
+                    assertEquals("blocked", window.receive());
+                    window.assertPending(sent.id);
                 }
                 // Both players confirm the same old receipt and try to start another discussion.
                 // A replay of that confirmation must never clear the winning successor.
@@ -55,10 +56,33 @@ class DiscussionLedgerProcessTest {
                     sent = race(survivor, restarted, "replace " + old);
                     assertNotEquals(old, sent.id);
                     survivor.send("resolve " + old);
-                    assertEquals("blocked " + sent.id, survivor.receive());
+                    assertEquals("blocked", survivor.receive());
+                    survivor.assertPending(sent.id);
                     assertEquals(sent.id, ledger.pending(owner, PAPER).orElseThrow());
                 }
             }
+        }
+    }
+
+    @Test
+    void timedOutContenderSeesTheOldIdUntilTheOtherWindowReplacesIt() throws Exception {
+        var ledger = new DiscussionLedger(profile);
+        UUID old = ledger.begin(owner, PAPER);
+        try (var contender = window()) {
+            assertEquals("ready", contender.receive());
+            try (var channel = FileChannel.open(profile.resolve("dispatch/discussions.lock"), StandardOpenOption.WRITE);
+                 var _ = channel.lock(DiscussionLedger.slot(owner, PAPER), 1, false)) {
+                contender.send("replace " + old);
+                assertEquals("blocked", contender.receive());
+                contender.assertPending(old);
+            }
+            ledger.resolve(owner, PAPER, old);
+            UUID next = ledger.begin(owner, PAPER);
+            assertNotEquals(old, next);
+            contender.assertPending(next);
+            contender.send("resolve " + old);
+            assertEquals("blocked", contender.receive());
+            assertEquals(next, ledger.pending(owner, PAPER).orElseThrow());
         }
     }
 
@@ -124,7 +148,11 @@ class DiscussionLedgerProcessTest {
         boolean aWon = first.startsWith("sent ");
         assertNotEquals(aWon, second.startsWith("sent "), first + " / " + second);
         UUID id = UUID.fromString((aWon ? first : second).substring("sent ".length()));
-        assertEquals("blocked " + id, aWon ? second : first);
+        assertEquals("blocked", aWon ? second : first);
+        // A lock timeout can precede the winner's replacement. Compare the two windows'
+        // receipts only after both commands have returned and neither writer is active.
+        a.assertPending(id);
+        b.assertPending(id);
         return new Dispatch(aWon ? a : b, id);
     }
 
@@ -157,6 +185,11 @@ class DiscussionLedgerProcessTest {
         void send(String command) throws IOException {
             process.getOutputStream().write((command + "\n").getBytes(UTF_8));
             process.getOutputStream().flush();
+        }
+
+        void assertPending(UUID id) throws Exception {
+            send("pending");
+            assertEquals("pending " + id, receive());
         }
 
         String receive() throws Exception {
@@ -195,10 +228,14 @@ class DiscussionLedgerProcessTest {
             var input = new BufferedReader(new java.io.InputStreamReader(System.in, UTF_8));
             System.out.println("ready");
             for (String command; (command = input.readLine()) != null; ) {
-                    if (command.equals("hold") || command.equals("hold-paper")) {
+                if (command.equals("pending")) {
+                    System.out.println("pending " + ledger.pending(owner, PAPER).orElseThrow());
+                    continue;
+                }
+                if (command.equals("hold") || command.equals("hold-paper")) {
                     Path lock = Path.of(args[0]).resolve("dispatch/discussions.lock");
-                        try (var channel = FileChannel.open(lock, StandardOpenOption.WRITE);
-                             var _ = command.equals("hold") ? channel.lock() : channel.lock(DiscussionLedger.slot(owner, PAPER), 1, false)) {
+                    try (var channel = FileChannel.open(lock, StandardOpenOption.WRITE);
+                         var _ = command.equals("hold") ? channel.lock() : channel.lock(DiscussionLedger.slot(owner, PAPER), 1, false)) {
                         System.out.println("locked");
                         // Always release even if the implementation under test blocks the sender.
                         long start = System.nanoTime();
@@ -220,8 +257,7 @@ class DiscussionLedgerProcessTest {
                         System.out.println("sent " + ledger.begin(owner, PAPER));
                     }
                 } catch (IOException rejected) {
-                    UUID pending = ledger.pending(owner, PAPER).orElseThrow(() -> rejected);
-                    System.out.println("blocked " + pending);
+                    System.out.println("blocked");
                 }
             }
         }
