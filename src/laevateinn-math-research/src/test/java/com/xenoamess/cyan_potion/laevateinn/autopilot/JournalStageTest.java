@@ -16,8 +16,10 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -106,7 +108,7 @@ class JournalStageTest {
         var report = Files.readString(comparison);
         assertTrue(report.contains("本轮未回传检索来源网址"));
         assertTrue(report.contains("另有 33 栏需补核"));
-        // Historical first-choice files predate source comparison. They remain independently verifiable.
+        // The comparison is a reading aid. It cannot validate or invalidate the actual first choice.
         Files.delete(comparison);
         assertEquals(chosen, JournalStage.firstChoice(next));
         Path file = book.store().open(id).directory().resolve(JournalStage.FILE);
@@ -114,7 +116,7 @@ class JournalStageTest {
         assertThrows(IOException.class, () -> JournalStage.firstChoice(next));
     }
 
-    @Test void realSurveyReadbackComparesAllFieldsWithoutChangingAPlayerDecision() throws IOException {
+    @Test void realSurveyReadbackComparesAllFieldsWithoutChangingAPlayerDecision() throws Exception {
         assertTrue(apply(sample()).gaps().isEmpty());
         assertTrue(edit(template().replace("首投=自动", "首投=Example 2 | regular")).contains("玩家指定"));
         var data = sample();
@@ -130,7 +132,20 @@ class JournalStageTest {
         assertTrue(evidence.gaps().isEmpty());
         assertEquals("Example 2", JournalStage.firstChoice(context).journal());
         String report = Files.readString(book.store().open(id).directory().resolve(JournalSearchReport.FILE));
-        assertTrue(report.contains(evidence.receipts().getFirst().location().split("#")[1]));
+        var sha = MessageDigest.getInstance("SHA-256");
+        byte[] archive = book.store().readCommittedEvidence(id, JournalStage.FILE, 1 << 20).orElseThrow();
+        String hash = HexFormat.of().formatHex(sha.digest(archive));
+        String expected = HexFormat.of().formatHex(sha.digest(report.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertTrue(report.contains(hash));
+        for (var receipt : evidence.receipts()) {
+            assertEquals(expected, JournalStage.sourceDigest(receipt.location(), hash).orElseThrow());
+        }
+        String old = JournalStage.FILE + "#" + hash;
+        assertTrue(JournalStage.sourceDigest(old, hash).isEmpty());
+        for (String suffix : List.of("#sources=", "#sources=" + expected.substring(1),
+                "#sources=" + expected + "#sources=" + expected, "#other=" + expected)) {
+            assertThrows(IOException.class, () -> JournalStage.sourceDigest(old + suffix, hash));
+        }
         assertTrue(report.contains("共 33 栏，其中 32 栏"));
         assertTrue(report.contains("第 2 条 · Example 2 · regular（本轮首投）"));
         assertTrue(report.contains("第 2 条 · Example 2 · regular，请打开登记页核对原文和适用范围。涉及费用来源"));

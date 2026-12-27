@@ -185,6 +185,10 @@ class StudioSearchHistoryTest {
     }
 
     private ResearchRun journal(List<String> pages, ObjectNode data) throws IOException {
+        return journal(pages, data, false);
+    }
+
+    private ResearchRun journal(List<String> pages, ObjectNode data, boolean legacy) throws IOException {
         book.store().saveDraft(id, "A path in a tree.", null);
         String revision = Stage.revisionOf(book, id);
         var run = book.run(id).orElseThrow().dispatch(revision, "opening");
@@ -197,7 +201,9 @@ class StudioSearchHistoryTest {
                 false, Meaning.COMPLETE, pages);
         var evidence = new JournalStage().apply(context, answer, null);
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
-        var report = new StepReport(revision, "选刊完成", Meaning.COMPLETE, "选刊完成", List.of(), evidence.receipts());
+        var receipts = legacy ? evidence.receipts().stream().map(r -> new StepReport.Receipt(r.check(), r.revision(),
+                r.source(), r.location().split("#sources=", 2)[0])).toList() : evidence.receipts();
+        var report = new StepReport(revision, "选刊完成", Meaning.COMPLETE, "选刊完成", List.of(), receipts);
         var saved = book.saveRun(id, pending.finish(pending.pending().id(), report));
         assertEquals(3, saved.step());
         return saved;
@@ -245,6 +251,27 @@ class StudioSearchHistoryTest {
         assertTrue(view.contains("无可用回传"), view);
         assertTrue(view.contains("无可用页面清单"), view);
         assertTrue(view.contains("另有 33 栏需补核"));
+        assertFalse(view.contains("旧回执"));
+    }
+
+    @Test void recommittedSelfConsistentReplacementIsRejectedWithoutChangingTheFirstChoice() throws Exception {
+        var saved = journal(List.of());
+        var context = new Stage.Context(book, HOME, profile, saved, 1, 70, Stage.revisionOf(book, id));
+        var chosen = JournalStage.firstChoice(context);
+        byte[] original = book.store().readCommittedEvidence(id, SURVEY, 1 << 20).orElseThrow();
+        // Same archive hash, same rows and totals. This would be a valid report for an unrelated search page.
+        String changed = new String(original, UTF_8).replace("本轮未回传检索来源网址。", "本轮检索元数据共列出 1 个可比对页面。")
+                .replace("无可用页面清单", "未列出此页");
+        assertEquals(33, changed.lines().filter(line -> line.endsWith("| 未列出此页 |")).count());
+        book.store().saveEvidence(id, SURVEY, changed.getBytes(UTF_8));
+        assertArrayEquals(changed.getBytes(UTF_8), book.store().readCommittedEvidence(id, SURVEY, 1 << 20).orElseThrow());
+        String rejected = StudioSearchHistory.report(book, saved);
+        assertTrue(rejected.contains("存档摘要或对照表无法核对"), rejected);
+        assertFalse(rejected.contains("synthetic.invalid"));
+        assertFalse(rejected.contains("旧回执"));
+        assertEquals(chosen, JournalStage.firstChoice(context));
+        book.store().saveEvidence(id, SURVEY, original);
+        assertTrue(StudioSearchHistory.report(book, saved).contains("无可用页面清单"));
     }
 
     @Test void aSameNameRouteCannotImpersonateTheFirstChoiceWithItsLabel() throws Exception {
@@ -282,7 +309,12 @@ class StudioSearchHistoryTest {
     }
 
     @Test void switchingPageStatesAcrossRoutesCannotBeHiddenByKeepingTheTotals() throws Exception {
-        var saved = journal(List.of("https://synthetic.invalid/cost"));
+        var saved = journal(List.of("https://synthetic.invalid/cost"), sample(), true);
+        var context = new Stage.Context(book, HOME, profile, saved, 1, 70, Stage.revisionOf(book, id));
+        assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+        String legacy = StudioSearchHistory.report(book, saved);
+        assertTrue(legacy.contains("旧回执仅绑定选刊记录，未保存附表摘要"), legacy);
+        assertTrue(legacy.contains("费用来源 · 列出此页"));
         String original = new String(book.store().readCommittedEvidence(id, SURVEY, 1 << 20).orElseThrow(), UTF_8);
         String altered = original.replaceFirst("cost` \\| 列出此页", "cost` | 未列出此页")
                 .replaceFirst("evidence` \\| 未列出此页", "evidence` | 列出此页");

@@ -24,6 +24,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.journalKey;
@@ -32,6 +33,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Step two. Search is attested by the transport. The local planner alone chooses and reserves a route. */
 public final class JournalStage implements Stage {
     static final String FILE = "research/journal/first-choice.json";
+    private static final String SOURCES_MARKER = "#sources=";
     private static final int MAX_RECORD = 1_048_576;
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -141,7 +143,8 @@ public final class JournalStage implements Stage {
                 || !firstChoice(context).equals(choice))
             return Evidence.missing(context, "首投记录与本机计划不符，请重新核对。");
         context.ensureCurrent();
-        String location = FILE + "#" + hash;
+        // Bind both artifacts in the receipt: the comparison already includes the archive digest.
+        String location = FILE + "#" + hash + SOURCES_MARKER + digest(report);
         var receipts = StepReport.required(2).stream().sorted().map(check ->
                 new StepReport.Receipt(check, context.revision(), coordinator.requestId(), location)).toList();
         return new Evidence(context.revision(), receipts, List.of());
@@ -308,14 +311,32 @@ public final class JournalStage implements Stage {
         return choice(manual, revision, null);
     }
 
+    /** Validate the survey identity and return the optional comparison digest. Only old receipts lack it. */
+    public static Optional<String> sourceDigest(String location, String archiveDigest) throws IOException {
+        String survey = FILE + "#" + archiveDigest;
+        if (location.equals(survey)) return Optional.empty();
+        String prefix = survey + SOURCES_MARKER;
+        if (location.startsWith(prefix)) {
+            String value = location.substring(prefix.length());
+            if (value.matches("[0-9a-f]{64}")) return Optional.of(value);
+        }
+        throw new IOException("选刊回执与本轮存档不符。");
+    }
+
     private static void verifyAttempt(ResearchRun run, Archive archive, String digest) throws IOException {
         if (run.step() == 2 && run.pending() != null && run.pending().id().equals(archive.attempt())) return;
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
             if (event.step() == 2 && event.action() == ResearchRun.Action.PASS) {
-                if (event.attempt() != null && event.attempt().id().equals(archive.attempt())
-                        && event.report() != null && event.report().receipts().stream().anyMatch(r ->
-                        r.check() == StepReport.Check.JOURNAL && r.location().equals(FILE + "#" + digest))) return;
+                if (event.attempt() != null && event.attempt().id().equals(archive.attempt()) && event.report() != null) {
+                    for (var receipt : event.report().receipts()) {
+                        if (receipt.check() == StepReport.Check.JOURNAL && receipt.revision().equals(archive.revision())) {
+                            // Only the history viewer consumes the appendix. Its loss cannot change a reservation.
+                            sourceDigest(receipt.location(), digest);
+                            return;
+                        }
+                    }
+                }
                 break;
             }
         }

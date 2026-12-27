@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OptimizeStage;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
@@ -233,14 +234,18 @@ final class StudioSearchHistory {
             throws IOException {
         byte[] bytes = book.store().readCommittedEvidence(id, CHOICE, 1 << 20).orElseThrow(IOException::new);
         String hash = digest(bytes);
-        require(location.equals(CHOICE + "#" + hash));
+        var sourceDigest = JournalStage.sourceDigest(location, hash);
         var archive = JSON.readTree(bytes);
         require(archive.path("edition").isInt() && archive.path("edition").intValue() == edition
                 && event.attempt().id().equals(archive.path("attempt").textValue())
                 && event.attempt().rulesVersion().equals(archive.path("rules").textValue())
                 && event.report().revision().equals(archive.path("revision").textValue()));
         var companion = book.store().readCommittedEvidence(id, SURVEY, 1 << 20);
-        if (companion.isEmpty()) return "本次选刊存档没有来源对照表，旧记录可能未保存检索页。";
+        if (companion.isEmpty()) {
+            require(sourceDigest.isEmpty());
+            return "旧回执仅核对了选刊记录，未找到对应的来源对照表。";
+        }
+        if (sourceDigest.isPresent()) require(sourceDigest.get().equals(digest(companion.get())));
         var lines = lines(companion.get());
         require(lines.next().equals("# 选刊来源对照"));
         var date = LocalDate.parse(value(lines, "第 " + edition + " 版 · "));
@@ -250,7 +255,9 @@ final class StudioSearchHistory {
         boolean hasPages = pages.find();
         require(hasPages || summary.startsWith("本轮未回传检索来源网址。")
                 || summary.startsWith("本轮回传的网址均不可用于公开页面比对。"));
-        var out = new StringBuilder("以下为当时的选刊调查。改刊或调整顺序后，当前首投请查看选刊表。\n检索日期 ")
+        var out = new StringBuilder();
+        if (sourceDigest.isEmpty()) out.append("旧回执仅绑定选刊记录，未保存附表摘要。以下为当前本机已提交的附表。\n");
+        out.append("以下为当时的选刊调查。改刊或调整顺序后，当前首投请查看选刊表。\n检索日期 ")
                 .append(date).append('\n')
                 .append(hasPages ? pages.group() : "无可用回传");
         var routes = archive.path("data").path("routes");
