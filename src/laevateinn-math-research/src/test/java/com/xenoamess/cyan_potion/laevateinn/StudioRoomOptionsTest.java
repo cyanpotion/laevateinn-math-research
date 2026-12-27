@@ -8,6 +8,8 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -260,5 +262,109 @@ class StudioRoomOptionsTest {
         assertThrows(IOException.class, () -> StudioRoomOptions.load(root));
         assertThrows(IOException.class, () -> StudioRoomOptions.save(root, new StudioRoomOptions().template()));
         assertArrayEquals(original, Files.readAllBytes(root.resolve("studio/room.txt")));
+    }
+
+    @Test void oneOfTwoEditorsCanCommitTheSameSnapshot() throws Exception {
+        var first = StudioRoomOptions.read(root);
+        var second = StudioRoomOptions.read(root);
+        assertFalse(first.damaged());
+        assertTrue(first.canSave());
+        assertFalse(Files.exists(root.resolve("studio")));
+        var start = new CountDownLatch(1);
+        try (var tasks = Executors.newVirtualThreadPerTaskExecutor()) {
+            var winter = tasks.submit(() -> {
+                start.await();
+                return saveIfCurrent(first, first.template().replace("静音=关", "静音=开").replace("季节窗景=自动", "季节窗景=冬"));
+            });
+            var dim = tasks.submit(() -> {
+                start.await();
+                return saveIfCurrent(second, second.template().replace("动态光照=开", "动态光照=关"));
+            });
+            start.countDown();
+            assertNotEquals(winter.get(), dim.get());
+            var saved = StudioRoomOptions.load(root);
+            assertEquals(winter.get(), saved.muted());
+            assertEquals(winter.get() ? Season.WINTER : Season.AUTO, saved.season());
+            assertEquals(!dim.get(), saved.lighting());
+        }
+    }
+
+    private static boolean saveIfCurrent(StudioRoomOptions.Snapshot shown, String form) throws IOException {
+        try {
+            shown.save(form);
+            return true;
+        } catch (IOException failure) {
+            if (!failure.getMessage().contains("已变化")) throw failure;
+            return false;
+        }
+    }
+
+    @Test void staleFullFormCannotUndoMuteAndAReopenedEditorKeepsOtherChanges() throws IOException {
+        var before = StudioRoomOptions.save(root, new StudioRoomOptions().template());
+        var stale = StudioRoomOptions.read(root);
+        var current = StudioRoomOptions.read(root).save(before.template()
+                .replace("季节窗景=自动", "季节窗景=冬").replace("静音=关", "静音=开"));
+        assertThrows(IOException.class, () -> stale.save(stale.template().replace("动态光照=开", "动态光照=关")));
+        var reopened = StudioRoomOptions.read(root);
+        assertEquals(current, reopened.options());
+        var changed = reopened.save(reopened.template().replace("动态光照=开", "动态光照=关"));
+        assertTrue(changed.muted());
+        assertEquals(Season.WINTER, changed.season());
+        assertFalse(changed.lighting());
+        var beforeDeletion = StudioRoomOptions.read(root);
+        Path file = root.resolve("studio/room.txt");
+        Files.delete(file);
+        assertThrows(IOException.class, () -> beforeDeletion.save(beforeDeletion.template()));
+        assertFalse(Files.exists(file));
+    }
+
+    @Test void damagedSettingsStayMutedUntilExplicitResetOfThatExactRecord() throws IOException {
+        var file = root.resolve("studio/room.txt");
+        var original = "触碰=开\n动态光照=关\n按时问候=开\n静音=开\nprivate-input".getBytes(UTF_8);
+        ProfileFiles.write(root, "studio", "room.txt", original);
+        var damaged = StudioRoomOptions.read(root);
+        assertTrue(damaged.damaged());
+        assertTrue(damaged.canSave());
+        assertTrue(damaged.options().muted());
+        assertFalse(damaged.options().touch());
+        assertFalse(damaged.options().greetingsEnabled());
+        assertFalse(damaged.options().audibleAt(LocalTime.of(18, 0)));
+        String form = damaged.template();
+        assertFalse(form.contains("private-input"));
+        assertTrue(form.contains("静音=开"));
+        assertTrue(form.contains("触碰=关"));
+        assertTrue(form.contains("按时问候=关"));
+        String reset = form.replace("确认重置=否", "确认重置=是");
+        for (var refusal : List.of(form, form.replace("确认重置=否", "# 确认重置=是"), form + "确认重置=是",
+                reset.replace("静音=开", ""), reset.replace("音乐音量=28", "音乐音量=101"))) {
+            assertThrows(IOException.class, () -> damaged.save(refusal));
+            assertArrayEquals(original, Files.readAllBytes(file));
+        }
+        assertThrows(IOException.class, () -> StudioRoomOptions.save(root, reset));
+        var replacement = "other-broken-settings".getBytes(UTF_8);
+        ProfileFiles.write(root, "studio", "room.txt", replacement);
+        assertThrows(IOException.class, () -> damaged.save(reset));
+        assertArrayEquals(replacement, Files.readAllBytes(file));
+        var shown = StudioRoomOptions.read(root);
+        var other = StudioRoomOptions.read(root);
+        var saved = shown.save(shown.template().replace("确认重置=否", "确认重置=是")
+                .replace("季节窗景=自动", "季节窗景=夏").replace("\n", "\r\n"));
+        assertTrue(saved.muted());
+        assertEquals(Season.SUMMER, saved.season());
+        assertFalse(Files.readString(file).contains("确认重置"));
+        assertThrows(IOException.class, () -> other.save(reset));
+        assertThrows(IOException.class, () -> StudioRoomOptions.read(root).save(reset));
+        assertEquals(saved, StudioRoomOptions.load(root));
+    }
+
+    @Test void unreadableSettingsStayMutedAndCannotBeResetFromAnUnknownVersion() throws IOException {
+        var data = new byte[65_537];
+        ProfileFiles.write(root, "studio", "room.txt", data);
+        var blocked = StudioRoomOptions.read(root);
+        assertTrue(blocked.damaged());
+        assertFalse(blocked.canSave());
+        assertTrue(blocked.options().muted());
+        assertThrows(IOException.class, () -> blocked.save("确认重置=是\n" + new StudioRoomOptions().template()));
+        assertArrayEquals(data, Files.readAllBytes(root.resolve("studio/room.txt")));
     }
 }

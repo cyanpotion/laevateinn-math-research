@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -18,6 +19,8 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
     private static final String CATEGORY = "studio";
     private static final String FILE = "room.txt";
     private static final int DEFAULT_VOLUME = 28;
+    private static final int MAX_RECOVERY_BYTES = 64 * 1024;
+    private static final String CONFIRM_RESET = "确认重置";
     private static final Set<String> SWITCHES = Set.of("触碰", "动态光照", "按时问候");
     private static final Set<String> OPTIONAL = Set.of("安静时段", "音乐音量", "静音", "季节窗景", "窗景动态");
 
@@ -93,6 +96,60 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
         return stored.isEmpty() ? new StudioRoomOptions() : decode(stored.get());
     }
 
+    /** Read on return to the room and again when opening the editor. A failed read must stay silent. */
+    static Snapshot read(Path profile) {
+        byte[] original = null;
+        try {
+            original = ProfileFiles.read(profile, CATEGORY, FILE, MAX_RECOVERY_BYTES).orElse(null);
+            var options = original == null ? new StudioRoomOptions() : decode(original);
+            return new Snapshot(profile, original, options, false);
+        } catch (IOException unavailable) {
+            var silent = new StudioRoomOptions(false, true, false, null, null, DEFAULT_VOLUME, true);
+            return new Snapshot(profile, original, silent, true);
+        }
+    }
+
+    /** Binds an editor to the exact record it showed, including an absent or malformed file. */
+    static final class Snapshot {
+        private final Path profile;
+        private final byte[] original;
+        private final StudioRoomOptions options;
+        private final boolean damaged;
+
+        private Snapshot(Path profile, byte[] original, StudioRoomOptions options, boolean damaged) {
+            this.profile = profile;
+            this.original = original;
+            this.options = options;
+            this.damaged = damaged;
+        }
+
+        StudioRoomOptions options() { return options; }
+        boolean damaged() { return damaged; }
+        boolean canSave() { return !damaged || original != null; }
+
+        String template() {
+            if (!canSave()) return "未能安全读取日常设置，已暂时静音。请检查本机设置文件后重试。";
+            if (!damaged) return options.template();
+            return """
+                    # 原日常设置无法识别，已暂时静音并暂停触碰和问候。以下是供你调整的新设置。
+                    # 要用新设置替换原件，请把下一行的「否」改成「是」。取消可保留原件。
+                    确认重置=否
+                    """ + options.template();
+        }
+
+        StudioRoomOptions save(String form) throws IOException {
+            if (!canSave()) throw new IOException("无法安全读取日常设置，已保留原件。");
+            var next = options.apply(fields(form, damaged));
+            ProfileFiles.update(profile, CATEGORY, FILE, current -> {
+                if (!Arrays.equals(original, current.orElse(null))) {
+                    throw new IOException("日常设置已变化，请重新打开后核对。");
+                }
+                return next.settings().getBytes(UTF_8);
+            });
+            return next;
+        }
+    }
+
     String template() {
         return """
                 # 开关填「开」或「关」。只更改本机研究室的表现。
@@ -110,15 +167,9 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
     }
 
     static StudioRoomOptions save(Path profile, String form) throws IOException {
-        var input = fields(form);
-        var saved = new StudioRoomOptions[1];
-        ProfileFiles.update(profile, CATEGORY, FILE, current -> {
-            // Old forms keep the latest audio and window preferences under the profile lock.
-            var previous = current.isPresent() ? decode(current.get()) : new StudioRoomOptions();
-            saved[0] = previous.apply(input);
-            return saved[0].settings().getBytes(UTF_8);
-        });
-        return saved[0];
+        var snapshot = read(profile);
+        if (snapshot.damaged()) throw new IOException("日常设置无法读取，已保留原件。");
+        return snapshot.save(form);
     }
 
     private String switches() {
@@ -141,7 +192,7 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
     private static StudioRoomOptions decode(byte[] bytes) throws IOException {
         if (bytes.length > 256) throw new IOException("请核对研究室偏好文件。");
         String text = new String(bytes, UTF_8).replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
-        var options = new StudioRoomOptions().apply(fields(text));
+        var options = new StudioRoomOptions().apply(fields(text, false));
         // Only complete layouts are valid, including pre-window, pre-audio and pre-schedule files.
         String complete = text.endsWith("\n") ? text : text + "\n";
         if (!complete.equals(options.settings()) && !complete.equals(options.audioSettings())
@@ -152,19 +203,23 @@ record StudioRoomOptions(boolean touch, boolean lighting, boolean greetingsEnabl
         return options;
     }
 
-    private static Map<String, String> fields(String form) throws IOException {
+    private static Map<String, String> fields(String form, boolean reset) throws IOException {
         if (form == null || form.length() > 4096) throw new IOException("请使用研究室偏好表单。");
         var fields = new HashMap<String, String>();
         for (String row : form.lines().map(String::strip).toList()) {
             if (row.isBlank() || row.startsWith("#")) continue;
             String[] parts = row.split("=", 2);
             String key = parts[0].strip();
-            if (parts.length != 2 || !SWITCHES.contains(key) && !OPTIONAL.contains(key) || fields.containsKey(key)) {
+            boolean known = SWITCHES.contains(key) || OPTIONAL.contains(key) || reset && CONFIRM_RESET.equals(key);
+            if (parts.length != 2 || !known || fields.containsKey(key)) {
                 throw new IOException("请保留表单中的设置名称，每项只填一次。");
             }
             fields.put(key, parts[1].strip());
         }
         if (!fields.keySet().containsAll(SWITCHES)) throw new IOException("请填齐触碰、动态光照和按时问候。");
+        if (reset && (!"是".equals(fields.remove(CONFIRM_RESET)) || !fields.keySet().containsAll(OPTIONAL))) {
+            throw new IOException("请填齐新设置并确认重置，或取消以保留原件。");
+        }
         return fields;
     }
 

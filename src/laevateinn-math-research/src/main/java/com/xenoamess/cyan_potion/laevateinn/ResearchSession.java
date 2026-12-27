@@ -48,8 +48,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Keep the room soundtrack in visible windows. Reserve new tower cues and motion for active play. */
     public void audioVisible(boolean visible, boolean focused) {
+        boolean returning = nativeMode && visible && (!foreground || focused && !attentive);
         foreground = nativeMode && visible;
         attentive = foreground && focused;
+        if (returning) reloadRoomOptions();
     }
 
     boolean hearTower(java.time.LocalDateTime now) {
@@ -275,17 +277,54 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         } catch (IOException invalid) {
             settingsOk = false;
         }
-        try {
-            options = StudioRoomOptions.load(this.profile);
-        } catch (IOException invalid) {
-            settingsOk = false;
-        }
+        var preferences = StudioRoomOptions.read(this.profile);
+        options = preferences.options();
         try {
             updateCareer();
         } catch (IOException invalid) {
             settingsOk = false;
         }
-        message = settingsOk ? welcome() : "部分日常设置或记录未能读取，研究笔记仍可打开。";
+        message = preferences.damaged() ? ROOM_OPTIONS_DAMAGED
+                : settingsOk ? welcome() : "部分日常设置或记录未能读取，研究笔记仍可打开。";
+    }
+
+    private static final String ROOM_OPTIONS_DAMAGED =
+            "日常设置无法读取，已暂时静音。请在「窗边日常 → 日常设置」核对。";
+
+    private StudioRoomOptions.Snapshot reloadRoomOptions() {
+        var loaded = StudioRoomOptions.read(profile);
+        if (!options.equals(loaded.options())) {
+            options = loaded.options();
+            tour.reset();
+            if (!options.touch()) reaction = StudioTouch.Expression.LISTENING;
+            revision++;
+        }
+        if (loaded.damaged() && (screen == Screen.ROOM || screen == Screen.DAILY)) {
+            message = ROOM_OPTIONS_DAMAGED;
+            revision++;
+        } else if (!loaded.damaged() && ROOM_OPTIONS_DAMAGED.equals(message)) {
+            message = "已读到日常设置。";
+            revision++;
+        }
+        return loaded;
+    }
+
+    private void changeRoomOptions() {
+        var shown = reloadRoomOptions();
+        if (!shown.canSave()) {
+            message = "日常设置不可安全读取。请检查玩家档案的 studio/room.txt，已保留原件并静音。";
+            return;
+        }
+        edit("日常设置  ·  仅保存在本机", shown.template(), value -> {
+            try {
+                options = shown.save(value);
+                message = "研究室已按你的习惯调整。";
+            } catch (IOException invalid) {
+                var current = reloadRoomOptions();
+                message = current.damaged() ? "未保存，仍然静音。请重开日常设置，核对是否要重置。"
+                        : "未保存。请重新打开日常设置，核对其他窗口的修改和输入格式。";
+            }
+        });
     }
 
     private long minute = Math.floorDiv(System.currentTimeMillis(), 60_000L);
@@ -1102,10 +1141,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     }
                 });
             }
-            case "room_options" -> edit("日常设置  ·  仅保存在本机", options.template(), value -> {
-                options = StudioRoomOptions.save(profile, value);
-                message = "研究室已按你的习惯调整。";
-            });
+            case "room_options" -> changeRoomOptions();
             case "calendar_edit" -> {
                 var date = java.time.LocalDate.now();
                 edit("研究日历  ·  仅保存在本机", StudioCalendar.template(profile, date), value ->

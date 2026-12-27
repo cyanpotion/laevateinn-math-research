@@ -110,10 +110,15 @@ final class StudioSeasonsTest {
     }
 
     @Test void mutedWindowMotionRequiresFocusAndResumesAfterTheTray(@TempDir Path home) throws IOException {
-        try (var room = new ResearchSession(home, home.resolve("profile"), true)) {
+        var profile = home.resolve("profile");
+        StudioRoomOptions.save(profile, options(Season.OFF).template());
+        try (var room = new ResearchSession(home, profile, true)) {
             for (var season : SEASONS) {
-                room.options = new StudioRoomOptions(true, false, false, null, null, 0, true, season, true);
+                room.audioVisible(false, false);
+                var desired = new StudioRoomOptions(true, false, false, null, null, 0, true, season, true);
+                assertEquals(desired, StudioRoomOptions.save(profile, desired.template()));
                 room.audioVisible(true, true);
+                assertEquals(desired, room.options);
                 room.tick();
                 assertTrue(room.windowFrame >= 0);
                 room.audioVisible(true, false);
@@ -126,10 +131,15 @@ final class StudioSeasonsTest {
                 room.tick();
                 assertTrue(room.windowFrame >= 0);
             }
-            room.options = options(Season.SPRING);
+            room.audioVisible(false, false);
+            StudioRoomOptions.save(profile, options(Season.SPRING).template());
+            room.audioVisible(true, true);
             room.tick();
             assertEquals(-1, room.windowFrame);
-            room.options = new StudioRoomOptions(true, false, false, null, null, 0, true, Season.OFF, true);
+            room.audioVisible(false, false);
+            var off = new StudioRoomOptions(true, false, false, null, null, 0, true, Season.OFF, true);
+            StudioRoomOptions.save(profile, off.template());
+            room.audioVisible(true, true);
             room.tick();
             assertEquals(-1, room.windowFrame);
         }
