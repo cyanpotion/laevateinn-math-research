@@ -2,6 +2,8 @@
 
 **当前只接入 OpenAI。** Responses 和原版 Codex 是同一提供商的两条执行路径，使用本次授权的同一 ChatGPT 注册账号。游戏还不能选择第三方提供商、自填服务地址或导入第三方密钥。下文只说明自动研究，普通聊天、抽题和手动讨论各有自己的发送流程。
 
+查看[全游戏接入现状清单](access-inventory.md)，可对照手动入口、自动研究各步骤和登录令牌的去向。
+
 ## 当前调用链
 
 1. [单篇委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResearchSession.java)、[批量委托](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioQueue.java)和[交接研究](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioHandoff.java)为每篇论文创建 [StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)。[StudioProviders](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProviders.java) 在预览前组装有序路径。预览显示路径、所选规范和各步模型与强度。确认后，委托绑定本次登录，本次执行只使用预览列明的路径。

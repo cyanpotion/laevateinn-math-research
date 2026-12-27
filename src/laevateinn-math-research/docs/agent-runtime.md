@@ -2,6 +2,8 @@
 
 [设计目录](../README.md) · [订阅](client.md) · [权限](research-desk.md)
 
+按功能、步骤和凭据查阅[游戏接入现状清单](access-inventory.md)。
+
 **桌面开发版由游戏调度研究，按任务调用 Responses 或原版 Codex App Server 0.180.0。** 游戏可以在本机编译、复算、检查和保存稿件。Codex 没有通用 Shell 权限，不能直接操作论文目录。要委托一篇论文，请看[自动研究操作指南](automatic-research.md)。
 
 | 用同一项论文任务比较 | 自研执行层 | 修改 Codex 源码并发行 | 通过 App Server 嵌入原版 |
