@@ -11,6 +11,7 @@
 | 离线写第一篇 | [思维池 → 手录琉璃卡 → 写论文](manual/first-paper.md)。每篇开一个本机 Git 仓库，重选同一张卡可以接着写 |
 | 排版公式或接着上一轮提问 | [研究桌排版与临时聊天](manual/desk-and-chat.md)。排版用本机 pdfLaTeX，聊天需授权 ChatGPT 账号 |
 | 让博士找题 | 在「思维池」设置领域配比，申请 10、30 或 100 张。审核后揭牌，空格或 Esc 跳过演出。点击题卡查看问题和依据，丢弃的卡可从垃圾桶恢复 |
+| 更换题卡样式 | 在[思维池 → 卡牌外观](thought-pool.md#更换卡牌外观)全屏比较十套样式。默认「晨昏学院」。方向键选样式，Tab 或空格换预览面，Enter 应用，Esc 取消 |
 | 委托博士写论文 | 选题开题后，进[研究桌 → 研究记录 → 自动研究](automatic-research.md)。可以直接委托第一稿 |
 | 查看稿件和文件 | 点桌上的书或「论文书架」，选稿后点书页放大，上下滚动、左右翻页、Esc 退出。点「打开目录」取文件。也可导入本机 PDF 的只读副本 |
 | 和博士相处 | 在研究室点「博士的笔记」读故事，点「窗边日常」读信、编辑提醒或去博士讲堂 |
@@ -86,6 +87,23 @@ F1 到 F4 或 Alt+1 到 Alt+4 依次打开研究室、思维池、论文书架�
 | `save_draft` | 在可写的最新笔记上保存 `title` 和 `body`，生成纯文本 PDF 预览。不运行 TeX，不能编译或替换正式稿 |
 | `instruct` | 保存一条本篇 `text` 指令 |
 | `quit` | 退出当前测试窗口 |
+
+### 用 MCP 切换卡牌外观
+
+以下操作均用 `press`，把控件名传给 `id`。`state.cardSkin` 在所有页面都表示已应用的样式，默认值为 `campus`。
+
+1. 在 `POOL` 的选题簿发送 `{"id":"card_skins"}`，确认 `state.screen` 变为 `CARD_SKINS`。初始 `state.skinPreview` 与 `state.cardSkin` 相同，`state.skinView` 为 `a`。页面用合成题预览，不触发抽题。
+2. 用 `skin_pick_<key>` 选择样式，例如 `skin_pick_orbit`。检查 `state.skinPreview` 变为 `orbit`，已应用的样式暂时不变。
+3. 用 `skin_view_a`、`skin_view_b`、`skin_view_c`、`skin_view_d`、`skin_view_x` 或 `skin_view_back` 切换预览。`state.skinView` 分别为 `a`、`b`、`c`、`d`、`x`、`back`。
+4. `skin_cancel` 保留原样式。`skin_apply` 保存所选样式。取消或保存成功后回到 `POOL`，`skinPreview` 和 `skinView` 只在选择页出现。应用后用同一玩家档案重启，检查 `state.cardSkin` 仍是所选值，题目和评级不变。
+
+| 样式 | `key` | 样式 | `key` |
+| --- | --- | --- | --- |
+| 晨昏学院 | `campus` | 流光花窗 | `glass` |
+| 星轨秘仪 | `orbit` | 纸间来客 | `folded` |
+| 植物手札 | `paper` | 几何蓝图 | `plan` |
+| 构形书系 | `print` | 棱光标本 | `crystal` |
+| 山水尺素 | `ink` | 午后黑板 | `chalk` |
 
 ## 研究调度和本地互动
 

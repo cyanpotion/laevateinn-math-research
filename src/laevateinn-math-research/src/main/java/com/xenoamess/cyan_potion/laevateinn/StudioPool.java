@@ -2,16 +2,12 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
-import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Font;
-import java.awt.GradientPaint;
 import java.awt.Graphics2D;
-import java.awt.LinearGradientPaint;
+import java.awt.RenderingHints;
 import java.awt.font.TextLayout;
 import java.awt.font.TextMeasurer;
-import java.awt.geom.Ellipse2D;
-import java.awt.geom.Path2D;
 import java.text.BreakIterator;
 import java.util.Locale;
 
@@ -20,7 +16,7 @@ final class StudioPool {
     private static final Color INK = new Color(0x143E37);
     private static final Color GOLD = new Color(0x865416);
     private static final Color MUTED = new Color(0x53665B);
-    private static final Color FOIL = new Color(0xF8E3AA);
+    private static final double CARD_SCALE = 0.875;
 
     private StudioPool() { }
 
@@ -32,11 +28,12 @@ final class StudioPool {
         }
         c.title("思维池", 87, 143, 34, INK);
         if (!s.trash) {
-            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 238, 110, 144, 40, false, false);
-            c.button("weights", "领域配比", 393, 110, 144, 40, false, true);
-            c.button("add", "手录琉璃卡", 548, 110, 152, 40, true, true);
+            c.button("card_skins", "卡牌外观", 208, 110, 116, 40, false, false);
+            if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 332, 110, 116, 40, false, false);
+            c.button("weights", "领域配比", 456, 110, 116, 40, false, true);
+            c.button("add", "手录琉璃卡", 580, 110, 131, 40, true, true);
         }
-        c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 711, 110, 124, 40, false, false);
+        c.button("trash_view", s.trash ? "回到思维池" : "垃圾桶", 719, 110, 116, 40, false, false);
 
         boolean filtered = s.topicFilter.active();
         String count = (filtered ? "匹配 " + s.cards.size() + " 张，共 " : "共 ") + s.poolTotal + " 张";
@@ -77,7 +74,7 @@ final class StudioPool {
         g.setColor(new Color(0xCFBC94));
         g.drawLine(88, 621, 834, 621);
         if (s.cards.isEmpty()) {
-            plate(c, null, 448);
+            stack(c, s.cardSkin, null, 198, 448, CARD_SCALE);
             if (filtered && s.poolTotal > 0) {
                 c.title("没有匹配的题卡", 346, 376, 30, INK);
                 c.lines("调整条件，或点「清除筛选」查看全部题卡。", 347, 427, 454, 20, 2, MUTED);
@@ -98,7 +95,7 @@ final class StudioPool {
 
         Card card = s.cards.get(s.selected);
         boolean frozen = card.grade().equals("冻结");
-        plate(c, card, 448);
+        stack(c, s.cardSkin, card, 198, 448, CARD_SCALE);
         String state = status(card);
         g.setColor(card.started() ? INK : frozen || s.trash ? MUTED : new Color(0x246B64));
         g.fillRoundRect(321, 291, 104, 35, 10, 10);
@@ -245,130 +242,31 @@ final class StudioPool {
         };
     }
 
-    /** Align the visible letter rather than the font's advance box, including the italic X. */
-    static void emblem(Graphics2D g, String badge, Font font, int x, int y) {
-        var glyph = font.createGlyphVector(g.getFontRenderContext(), badge);
-        var bounds = glyph.getVisualBounds();
-        g.drawGlyphVector(glyph, (float) (x - bounds.getCenterX()), (float) (y - bounds.getCenterY()));
+    /** Both the compact pool and the full reader display the selected artwork and its matching backs. */
+    static void stack(StudioCanvas c, StudioCardSkin skin, Card card, int cx, int cy, double scale) {
+        layer(c, skin, null, cx, cy - 4, scale, -6.0);
+        layer(c, skin, null, cx + 2, cy - 2, scale, 3.5);
+        layer(c, skin, card, cx, cy, scale, 0);
     }
 
-    /** The pool and paginated reader keep the X on manual cards after reassessment. */
-    static void plate(StudioCanvas c, Card card, int centerY) {
-        String badge = card == null ? "" : card.badge();
-        Color metal = metal(badge);
-        Graphics2D g = (Graphics2D) c.g.create();
+    private static void layer(StudioCanvas c, StudioCardSkin skin, Card card, int cx, int cy, double scale, double tilt) {
+        int width = StudioSkinAtlas.WIDTH, height = StudioSkinAtlas.HEIGHT;
+        Graphics2D parent = c.g;
+        var layer = (Graphics2D) parent.create();
         try {
-            g.translate(193, centerY);
-            for (int i = 2; i >= 0; i--) {
-                g.rotate(Math.toRadians(-3 * i));
-                g.setColor(new Color(0x221D190B, true));
-                g.fillRoundRect(-86, -135, 182, 284, 18, 18);
-                g.setPaint(new GradientPaint(-80, -138, metal.brighter(), 83, 118, metal.darker()));
-                g.fillRoundRect(-91, -142, 182, 284, 18, 18);
-                g.setColor(FOIL);
-                g.drawRoundRect(-85, -136, 170, 272, 14, 14);
-                g.rotate(Math.toRadians(3 * i));
-            }
-            switch (badge) {
-                case "A" -> {
-                    g.setPaint(new LinearGradientPaint(-80, -138, 83, 118, new float[]{0, .24f, .4f, .8f, 1},
-                            new Color[]{new Color(0x9B5811), new Color(0xFFDE79), metal, metal.darker(), metal}));
-                    g.fillRoundRect(-83, -134, 166, 268, 13, 13);
-                    g.setColor(FOIL);
-                    g.drawRoundRect(-80, -131, 160, 262, 11, 11);
-                    rosette(g, 16, 73);
-                    rosette(g, 8, 57);
-                }
-                case "B" -> {
-                    g.setColor(new Color(255, 255, 255, 32));
-                    for (int y = -128; y < 132; y += 4) g.drawLine(-81, y, 81, y - 4);
-                    rosette(g, 10, 70);
-                }
-                case "C" -> {
-                    g.setColor(new Color(0x78462D));
-                    g.setStroke(new BasicStroke(3f));
-                    g.drawRoundRect(-82, -133, 164, 266, 11, 11);
-                    g.setStroke(new BasicStroke(1f));
-                    rosette(g, 3, 64);
-                }
-                case "D" -> {
-                    g.setColor(metal.darker());
-                    g.fillRoundRect(-84, -135, 168, 270, 14, 14);
-                    for (int x : new int[]{-70, 70}) for (int y : new int[]{-119, 119}) {
-                        g.setPaint(new GradientPaint(x, y - 5, Color.LIGHT_GRAY, x, y + 6, Color.BLACK));
-                        g.fillOval(x - 5, y - 5, 10, 10);
-                    }
-                }
-                case "X" -> glass(g);
-                default -> rosette(g, 12, 71);
-            }
-            if (!badge.equals("X")) jewels(g, badge);
-            if (!badge.isEmpty()) {
-                if (badge.equals("A")) {
-                    g.setPaint(new GradientPaint(0, -40, Color.WHITE, 0, 42, GOLD));
-                    g.fillOval(-41, -41, 82, 82);
-                }
-                g.setColor(INK);
-                g.fillOval(-36, -36, 72, 72);
-                g.setColor(FOIL);
-                g.drawOval(-36, -36, 72, 72);
-                if (badge.length() == 1) {
-                    emblem(g, badge, new Font(Font.SERIF, badge.equals("X") ? Font.ITALIC : Font.BOLD, 47), 0, 0);
-                }
-            }
+            c.g = layer;
+            layer.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            layer.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            layer.translate(cx, cy);
+            layer.rotate(Math.toRadians(tilt));
+            layer.scale(scale, scale);
+            layer.translate(-width / 2, -height / 2);
+            StudioSkinAtlas.shadow(layer, skin, 0, 0);
+            if (card == null) StudioCardArt.back(c, skin, 0, 0);
+            else StudioCardArt.face(c, skin, card, 0, 0);
         } finally {
-            g.dispose();
+            c.g = parent;
+            layer.dispose();
         }
-        if (badge.equals("冻结")) c.title("冻结", 173, centerY + 7, 20, FOIL);
-    }
-
-    private static void rosette(Graphics2D g, int petals, int radius) {
-        var transform = g.getTransform();
-        g.setColor(new Color(255, 244, 210, 163));
-        var petal = new Ellipse2D.Double(-radius, -34, 2 * radius, 68);
-        for (int i = 0; i < petals; i++) {
-            g.draw(petal);
-            g.rotate(Math.PI / petals);
-        }
-        g.setTransform(transform);
-    }
-
-    private static void jewels(Graphics2D g, String badge) {
-        boolean ornate = badge.equals("A");
-        int size = ornate ? 10 : 6;
-        g.setColor(FOIL);
-        for (int y : new int[]{-99, 99}) {
-            g.fillPolygon(new int[]{0, size / 2, 0, -size / 2}, new int[]{y - size, y, y + size, y}, 4);
-            for (int side : new int[]{1, -1}) {
-                g.drawLine(9 * side, y, 32 * side, y);
-                if (ornate) g.fillOval(39 * side - 2, y - 2, 4, 4);
-            }
-        }
-    }
-
-    private static void glass(Graphics2D g) {
-        g.setColor(new Color(219, 255, 248, 84));
-        g.fillPolygon(new int[]{-82, 37, -82}, new int[]{-133, -133, 66}, 3);
-        g.fillPolygon(new int[]{-82, 82, 82}, new int[]{133, -52, 15}, 3);
-        g.setColor(new Color(229, 255, 253, 198));
-        g.drawLine(-82, 93, 54, -133);
-        g.drawLine(-82, 113, 82, -72);
-        Path2D feather = new Path2D.Double();
-        feather.moveTo(-15, -71);
-        feather.quadTo(-12, -103, 23, -119);
-        feather.lineTo(18, -95);
-        feather.lineTo(8, -91);
-        feather.lineTo(16, -90);
-        feather.quadTo(10, -77, -15, -71);
-        var transform = g.getTransform();
-        g.setStroke(new BasicStroke(2f));
-        for (int i = 0; i < 2; i++) {
-            g.setColor(INK);
-            g.fill(feather);
-            g.setColor(FOIL);
-            g.drawLine(-23, -61, 14, -107);
-            g.rotate(Math.PI);
-        }
-        g.setTransform(transform);
     }
 }

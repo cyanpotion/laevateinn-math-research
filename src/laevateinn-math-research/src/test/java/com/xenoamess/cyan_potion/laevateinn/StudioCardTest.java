@@ -146,7 +146,9 @@ class StudioCardTest {
             session.screen = ResearchSession.Screen.POOL;
             c.paint(session);
             assertTrue(c.find("weights").nativeOnly());
+            assertFalse(c.find("card_skins").nativeOnly());
             assertNull(c.find("card_detail"));
+            checkBounds(c, new Rectangle(0, 0, 1440, 900));
             session.cards = List.of(card("问题", "证据", "条件"));
             c.paint(session);
             assertFalse(c.find("card_detail").nativeOnly());
@@ -155,6 +157,7 @@ class StudioCardTest {
             c.paint(session);
             assertFalse(c.find("card_detail").nativeOnly());
             assertNull(c.find("weights"));
+            assertNull(c.find("card_skins"));
             assertNull(c.find("start"));
         }
     }
@@ -231,7 +234,7 @@ class StudioCardTest {
         c.g = c.frame.createGraphics();
         try {
             c.g.clearRect(0, 0, 1440, 900);
-            int pages = StudioCard.paint(c, card, page);
+            int pages = StudioCard.paint(c, card, page, StudioCardSkin.CAMPUS);
             assertTrue(c.controls.stream().noneMatch(StudioCanvas.Control::nativeOnly));
             checkBounds(c, new Rectangle(48, 100, 1344, 638));
             return pages;

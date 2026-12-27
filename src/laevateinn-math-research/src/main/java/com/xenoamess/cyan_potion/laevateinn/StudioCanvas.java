@@ -159,7 +159,9 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
-            if (s.screen == ResearchSession.Screen.PROLOGUE) {
+            if (s.screen == ResearchSession.Screen.CARD_SKINS) {
+                s.gallery.paint(this, s.cardSkin, hover);
+            } else if (s.screen == ResearchSession.Screen.PROLOGUE) {
                 s.prologue.paint(this);
             } else if (s.screen == ResearchSession.Screen.STORY) {
                 s.story.paint(this, s.paper != null);
@@ -260,7 +262,7 @@ final class StudioCanvas {
             case GUIDE -> StudioMenu.guide(this);
             case RESOURCES -> StudioResources.paint(this, s);
             case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page());
-            case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage);
+            case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage, s.cardSkin);
             case DIFF -> s.diff.paint(this, s.detailPage);
             case SETTINGS -> settings(s);
             case CAREER -> s.career.paint(this);

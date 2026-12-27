@@ -24,13 +24,13 @@ final class StudioCard {
     private StudioCard() { }
 
     /** Paint a zero-based page and return the total page count. */
-    static int paint(StudioCanvas c, Card card, int page) {
+    static int paint(StudioCanvas c, Card card, int page, StudioCardSkin skin) {
         Graphics2D g = c.g;
         g.setColor(RULE);
         g.drawLine(339, 129, 339, 707);
         g.drawLine(372, 650, 1353, 650);
         c.title("选题档案", 121, 164, 36, INK);
-        StudioPool.plate(c, card, 349);
+        StudioPool.stack(c, skin, card, 193, 349, 1.0);
         String status = card.trashed() ? "垃圾桶" : card.started() ? "已开题" : "未开题";
         String origin = !card.manual() ? "抽取" : card.batchId().isBlank() ? "手录" : "手录复评";
         c.text(origin + "    ·    " + status, 103, 542, 20, INK);

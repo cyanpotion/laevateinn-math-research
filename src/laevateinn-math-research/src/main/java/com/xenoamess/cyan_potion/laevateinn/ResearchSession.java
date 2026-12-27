@@ -33,7 +33,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, LIBRARY, DESK, SETTINGS, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
+    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
@@ -238,6 +238,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     List<Card> cards = List.of();
     StudioTopicFilter topicFilter = StudioTopicFilter.ALL;
     int poolTotal;
+    StudioCardSkin cardSkin = StudioCardSkin.CAMPUS;
+    final StudioSkinGallery gallery = new StudioSkinGallery();
     List<Paper> papers = List.of();
     List<Notebook.Kind> kinds = List.of();
     boolean trash;
@@ -272,6 +274,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         refresh();
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile) : supplied;
         boolean settingsOk = true;
+        try {
+            cardSkin = StudioCardSkin.load(this.profile);
+        } catch (IOException invalid) {
+            settingsOk = false;
+        }
         try {
             keymap = StudioKeymap.load(this.profile);
         } catch (IOException invalid) {
@@ -508,7 +515,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case MORE, GUIDE -> "研究室的工具都在这里。";
             case ACCOUNTS -> "优先级可拖拽调整。切换账号前先核对正在进行的工作。";
             case RESOURCES -> "这里显示的是本机实际读数。";
-            case PROLOGUE, STORY -> "";
+            case PROLOGUE, STORY, CARD_SKINS -> "";
             case ROOM -> welcome();
             case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
@@ -612,7 +619,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         render();
         var result = JSON.createObjectNode().put("runtime", nativeMode ? "native" : "headless")
                 .put("screen", screen.name()).put("revision", revision).put("trash", trash)
-                .put("revealing", reveal != null)
+                .put("revealing", reveal != null).put("cardSkin", cardSkin.key())
                 .put("poolQueueSize", queue.size()).put("poolQueueActive", queue.active())
                 .put("poolQueueOpen", queue.showing())
                 .put("poolTotal", poolTotal).put("poolFiltered", topicFilter.active())
@@ -627,6 +634,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     .put("seasonPreview", tour.touring(current));
         }
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
+        if (screen == Screen.CARD_SKINS) {
+            result.put("skinPreview", gallery.choice().key()).put("skinView", gallery.view());
+        }
         if (!cards.isEmpty()) result.put("badge", cards.get(selected).badge());
         if (paper != null) result.put("kind", kind.name()).put("versions", paper.versions().size());
         var shortcuts = result.putObject("shortcuts");
@@ -701,6 +711,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             skipReveal();
             return;
         }
+        if (screen == Screen.CARD_SKINS) {
+            String action = gallery.shortcut(key);
+            if (!action.isEmpty()) press(action, local);
+            return;
+        }
         if (screen == Screen.POOL && queue.showing()) {
             String action = switch (key) {
                 case "ESCAPE", "TAB" -> "queue_back";
@@ -772,7 +787,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY;
+        return reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -795,6 +810,25 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (screen == Screen.CARD_SKINS) {
+            if (id.equals("skin_apply")) {
+                try {
+                    gallery.choice().save(profile);
+                } catch (IOException failed) {
+                    gallery.saveFailed();
+                    throw failed;
+                }
+                cardSkin = gallery.choice();
+                screen = Screen.POOL;
+                message = "已应用「" + cardSkin.label() + "」，题目和评级保持不变。";
+            } else if (id.equals("skin_cancel")) {
+                screen = Screen.POOL;
+                message = "保留「" + cardSkin.label() + "」。";
+            } else {
+                gallery.select(id);
+            }
+            return;
+        }
         if (id.startsWith("queue_")) {
             queue.act(id);
             return;
@@ -867,6 +901,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     playReveal(batch);
                     message = "已重播最近收录的 " + batch.cards().size() + " 张历史题卡。未联网或更改思维池。";
                 }
+            }
+            case "card_skins" -> {
+                gallery.open(cardSkin);
+                navigate(Screen.CARD_SKINS);
             }
             case "card_detail" -> { detailPage = 0; navigate(Screen.CARD); }
             case "card_close" -> navigate(Screen.POOL);
@@ -1652,7 +1690,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void playReveal(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
-        reveal = new StudioReveal(batch, System.nanoTime(), options.reduceRevealMotion());
+        reveal = new StudioReveal(batch, System.nanoTime(), options.reduceRevealMotion(), cardSkin);
         music.cue("draw");
     }
 

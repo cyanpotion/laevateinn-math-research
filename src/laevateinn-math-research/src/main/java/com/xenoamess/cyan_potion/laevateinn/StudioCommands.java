@@ -31,10 +31,10 @@ final class StudioCommands {
                     + "state.controls with nativeOnly=false. A click outside a control can have no effect.",
                     coordinate("x", 1439), coordinate("y", 899)),
             new Spec("ui_key", "Press a shortcut on the current screen. See state.shortcuts for assigned navigation keys. Check state.screen afterwards. "
-                    + "CTRL+V cannot open desktop editors remotely. Use add_topic or save_draft to supply text.",
+                    + "In CARD_SKINS arrows select, TAB or SPACE cycles samples, ENTER applies and ESCAPE cancels. CTRL+V cannot open desktop editors remotely. Use add_topic or save_draft to supply text.",
                     new Field("key", type("string").set("enum", JSON.valueToTree(KEYS)),
                             value -> value.isTextual() && KEYS.contains(value.textValue()))),
-            new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. In STORY, state.story reports unlocked reading progress.", text("id", 40, ID)),
+            new Spec("press", "Use an exact id from state.controls with nativeOnly set to false. In STORY, state.story reports unlocked reading progress. In POOL press card_skins to preview. In CARD_SKINS use skin_pick_<key>, skin_view_<a|b|c|d|x|back>, skin_apply or skin_cancel. Check state.cardSkin, skinPreview and skinView.", text("id", 40, ID)),
             new Spec("add_topic", "Add a handwritten question with state.screen=POOL and state.trash=false. "
                     + "Length limits apply before trimming both fields." + TEST_DATA,
                     text("title", 240, TEXT), text("question", 8192, TEXT)),

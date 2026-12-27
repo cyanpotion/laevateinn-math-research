@@ -4,10 +4,11 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import java.awt.Color;
 import java.awt.Rectangle;
+import java.awt.RenderingHints;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -93,25 +94,27 @@ class StudioPoolTest {
             assertNotNull(canvas.find("start"));
             assertEquals("card_detail", canvas.hit(535, 365));
             assertEquals("card_detail", canvas.hit(763, 315));
-            int[] glass = canvas.frame.getRGB(100, 310, 190, 275, null, 0, 190);
+            int[] glass = canvas.frame.getRGB(111, 336, 173, 105, null, 0, 173);
             int[] condition = canvas.frame.getRGB(407, 565, 407, 40, null, 0, 407);
 
             s.cards = List.of(deferred("冻结", "Search related work", true));
             canvas.paint(s);
             assertNull(canvas.find("start"));
-            assertArrayEquals(glass, canvas.frame.getRGB(100, 310, 190, 275, null, 0, 190));
+            assertArrayEquals(glass, canvas.frame.getRGB(111, 336, 173, 105, null, 0, 173));
             assertFalse(Arrays.equals(condition, canvas.frame.getRGB(407, 565, 407, 40, null, 0, 407)));
 
             s.cards = List.of(deferred("D", "Search related work", false));
             canvas.paint(s);
-            assertFalse(Arrays.equals(glass, canvas.frame.getRGB(100, 310, 190, 275, null, 0, 190)));
+            assertFalse(Arrays.equals(glass, canvas.frame.getRGB(111, 336, 173, 105, null, 0, 173)));
             assertFalse(Arrays.equals(condition, canvas.frame.getRGB(407, 565, 407, 40, null, 0, 407)));
         }
     }
 
-    @Test void thePoolAndReaderUseTheSameCenteredMarkAndRetainFrozenStatus(@TempDir Path home) throws Exception {
+    @Test void thePoolAndReaderShareTheCurrentFaceAndRetainFrozenStatus(@TempDir Path home) throws Exception {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
+            var reference = new StudioCanvas();
+            session.cardSkin = StudioCardSkin.PLAN;
             for (String badge : List.of("A", "B", "C", "D", "X", "冻结")) {
                 boolean manual = badge.equals("X");
                 var card = deferred(manual ? "A" : badge, "核对条件", manual);
@@ -119,21 +122,77 @@ class StudioPoolTest {
                 session.screen = ResearchSession.Screen.POOL;
                 canvas.paint(session);
                 assertEquals(!badge.equals("冻结"), canvas.find("start") != null);
-                int[] front = canvas.frame.getRGB(193 - 23, 448 - 22, 47, 45, null, 0, 47);
-                var strokes = new Rectangle(0, 0, -1, -1);
-                int foil = new Color(0xF8E3AA).getRGB();
-                for (int i = 0; i < front.length; i++) {
-                    if (front[i] == foil) strokes.add(i % 47 - 23, i / 47 - 22);
-                }
-                assertFalse(strokes.isEmpty(), badge);
-                assertEquals(0, strokes.getCenterX(), 3, badge);
-                assertEquals(0, strokes.getCenterY(), 3, badge);
+                assertArt(canvas, reference, session.cardSkin, card, false);
                 session.screen = ResearchSession.Screen.CARD;
                 canvas.paint(session);
-                assertArrayEquals(front, canvas.frame.getRGB(193 - 23, 349 - 22, 47, 45, null, 0, 47), badge);
+                assertArt(canvas, reference, session.cardSkin, card, true);
                 assertEquals(badge, card.badge());
             }
         }
+    }
+
+    @Test void allSkinsApplyToEmptyPoolsTrashAndDetailsWithoutMovingTheToolbar(@TempDir Path home) throws Exception {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            var reference = new StudioCanvas();
+            var backs = new HashSet<Integer>();
+            var faces = new HashSet<Integer>();
+            var card = new Card("id", "Trees", "Which trees?", "", "", "B", false, true, "", "", "", "", "review");
+            for (var skin : StudioCardSkin.values()) {
+                s.screen = ResearchSession.Screen.POOL;
+                s.cardSkin = skin;
+                s.trash = false;
+                s.cards = List.of();
+                canvas.paint(s);
+                var entry = canvas.find("card_skins");
+                assertFalse(entry.nativeOnly());
+                var hit = new Rectangle(entry.x(), entry.y(), entry.w(), entry.h());
+                assertEquals("card_skins", canvas.hit((int) hit.getCenterX(), (int) hit.getCenterY()));
+                for (var other : canvas.controls) {
+                    if (other != entry) assertFalse(hit.intersects(other.x(), other.y(), other.w(), other.h()));
+                }
+                assertTrue(backs.add(assertArt(canvas, reference, skin, null, false)), skin.name());
+                s.trash = true;
+                canvas.paint(s);
+                assertArt(canvas, reference, skin, null, false);
+                s.cards = List.of(card);
+                canvas.paint(s);
+                assertTrue(faces.add(assertArt(canvas, reference, skin, card, false)), skin.name());
+                assertEquals("card_detail", canvas.hit(193, 448));
+                assertNotNull(canvas.find("restore"));
+                assertNull(canvas.find("start"));
+                s.screen = ResearchSession.Screen.CARD;
+                canvas.paint(s);
+                assertArt(canvas, reference, skin, card, true);
+                assertNull(canvas.find("start"));
+            }
+            assertEquals(10, faces.size());
+            assertEquals(10, backs.size());
+        }
+    }
+
+    // The top card must be undistorted and uncovered by either of the two layers behind it.
+    private static int assertArt(StudioCanvas canvas, StudioCanvas reference, StudioCardSkin skin,
+                                 Card card, boolean detail) {
+        int cx = detail ? 193 : 198, cy = detail ? 349 : 448;
+        double scale = detail ? 1 : .875;
+        reference.g = reference.frame.createGraphics();
+        try {
+            var g = reference.g;
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.translate(cx, cy);
+            g.scale(scale, scale);
+            g.translate(-112, -139);
+            if (card == null) StudioCardArt.back(reference, skin, 0, 0);
+            else StudioCardArt.face(reference, skin, card, 0, 0);
+        } finally {
+            reference.g.dispose();
+        }
+        int[] actual = canvas.frame.getRGB(cx - 65, cy - 65, 130, 165, null, 0, 130);
+        assertArrayEquals(reference.frame.getRGB(cx - 65, cy - 65, 130, 165, null, 0, 130), actual, skin.name());
+        return Arrays.hashCode(actual);
     }
 
     private static Card deferred(String grade, String condition, boolean manual) {
