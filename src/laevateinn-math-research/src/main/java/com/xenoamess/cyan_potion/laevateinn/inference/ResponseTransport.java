@@ -23,6 +23,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -33,6 +34,7 @@ import java.util.function.Consumer;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
 final class ResponseTransport implements AutoCloseable {
+    private static final int MAX_OUTPUT_ITEMS = 4096;
     static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -282,23 +284,53 @@ final class ResponseTransport implements AutoCloseable {
 
     /** One turn shares the preview budget across local tool continuations. */
     static final class Stream {
-        private final ResponseBounds previews;
+        private record Part(int output, int content) { }
+
+        // An append-only display can fill a matching prefix but cannot replace
+        // contradictory text. Some providers trim the opening whitespace on completion.
+        private static final class Preview {
+            private final StringBuilder shown = new StringBuilder();
+            private boolean blank = true;
+
+            void append(String value) {
+                shown.append(value);
+                if (!value.isBlank()) blank = false;
+            }
+
+            String suffix(String value) {
+                if (shown.isEmpty()) return value;
+                if (shown.length() <= value.length() && value.startsWith(shown.toString())) {
+                    return value.substring(shown.length());
+                }
+                return blank ? value.stripLeading() : "";
+            }
+        }
+
+        private final ResponseBounds deltas;
         private final Consumer<Progress> progress;
         private final ResponseActivity listener;
-        private Phase search;
-        private boolean previewed;
+        private final Map<Part, Preview> parts = new HashMap<>();
+        private final BitSet withheld = new BitSet();
+        private final Set<String> withheldIds = new HashSet<>();
+        private Preview displayed;
         private int outputIndex;
-        private int contentIndex;
+        private int available = ResponseBounds.TEXT_CHARS;
+        private Phase search;
 
         Stream(Consumer<String> delta, Consumer<Progress> progress) {
-            previews = new ResponseBounds(delta);
             this.progress = progress;
             listener = delta instanceof ResponseActivity observer ? observer : null;
+            // Keep the original delta limit independent of optional display snapshots.
+            deltas = new ResponseBounds(listener == null ? delta : ignored -> { });
         }
 
         private void sending() {
             search = null;
-            previewed = false;
+            parts.clear();
+            withheld.clear();
+            withheldIds.clear();
+            outputIndex = 0;
+            displayed = new Preview();
             progress.accept(Progress.SENDING);
             signal(Phase.CONNECTING);
         }
@@ -312,25 +344,58 @@ final class ResponseTransport implements AutoCloseable {
             search = phase;
         }
 
-        private void text(String value) throws Failure {
-            if (value.isEmpty()) return;
+        private void text(String value, Preview part) {
+            if (value.isEmpty() || value.length() > available) return;
+            available -= value.length();
+            if (part != null) part.append(value);
+            displayed.append(value);
             signal(Phase.GENERATING);
-            previewed = true;
-            previews.accept(value);
+            listener.accept(value);
         }
 
-        // A done frame may contain the first text of a part. Suppress snapshots of
-        // parts already streamed, including when an endpoint omits both indexes.
-        private void part(JsonNode event, boolean done) throws Failure {
-            int output = event.path("output_index").asInt(0);
-            int content = event.path("content_index").asInt(0);
-            String value = event.path(done ? "text" : "delta").textValue();
-            if (value == null || value.isEmpty()) return;
-            boolean next = output > outputIndex || output == outputIndex && content > contentIndex;
-            if (done && (listener == null || previewed && !next)) return;
-            outputIndex = output;
-            contentIndex = content;
-            text(value);
+        private void part(JsonNode event, int content, String value, boolean snapshot) {
+            if (listener == null || value == null || value.isEmpty()) return;
+            int index = event.path("output_index").asInt(-1);
+            // A part can refer to an earlier private item by id alone, even after a new public item starts.
+            String id = event.path("item_id").textValue();
+            if (withheldIds.size() >= MAX_OUTPUT_ITEMS || (id != null && withheldIds.contains(id))) return;
+            if (index >= MAX_OUTPUT_ITEMS || withheld.get(index >= 0 ? index : outputIndex)) return;
+            if (index >= 0) outputIndex = index;
+            Part key = new Part(outputIndex, content);
+            if (parts.size() >= MAX_OUTPUT_ITEMS && !parts.containsKey(key)) return;
+            var shown = parts.computeIfAbsent(key, ignored -> new Preview());
+            text(snapshot ? shown.suffix(value) : value, shown);
+        }
+
+        private void content(JsonNode event, int index, JsonNode part) {
+            if ("output_text".equals(part.path("type").textValue())) {
+                part(event, index, part.path("text").textValue(), true);
+            }
+        }
+
+        private void item(JsonNode event, JsonNode item, boolean finished) {
+            if (listener == null) return;
+            int index = event.path("output_index").asInt(-1);
+            if (!"message".equals(item.path("type").textValue()) || !"assistant".equals(item.path("role").textValue())
+                    || item.hasNonNull("phase") && !"final_answer".equals(item.path("phase").textValue())) {
+                // An output_text label cannot make a known reasoning or tool item public.
+                String id = item.path("id").textValue();
+                if (id != null && !id.isBlank() && id.length() <= 512 && withheldIds.size() < MAX_OUTPUT_ITEMS) {
+                    withheldIds.add(id);
+                }
+                if (index >= 0 && index < MAX_OUTPUT_ITEMS) {
+                    withheld.set(index);
+                    outputIndex = index;
+                }
+                return;
+            }
+            // Some deltas omit the index present on the enclosing message.
+            if (index >= 0 && index < MAX_OUTPUT_ITEMS) outputIndex = index;
+            if (!finished || !"completed".equals(item.path("status").textValue())) return;
+            JsonNode content = item.path("content");
+            if (content.isArray()) {
+                for (int i = 0; i < content.size(); i++) content(event, i, content.get(i));
+            }
         }
     }
 
@@ -338,7 +403,7 @@ final class ResponseTransport implements AutoCloseable {
         checkActive();
         if (stream.listener == null) return;
         if (searched && stream.search != Phase.SEARCHED) stream.search(Phase.SEARCHED);
-        if (!stream.previewed) stream.text(answer);
+        stream.text(stream.displayed.suffix(answer), null);
         // A listener may cancel from the terminal preview, just as it may from a delta.
         checkActive();
         stream.signal(Phase.COMPLETED);
@@ -435,9 +500,12 @@ final class ResponseTransport implements AutoCloseable {
                 switch (type) {
                     case "response.output_text.delta" -> {
                         if (!event.path("delta").isTextual()) throw receipt.failure(Kind.INCOMPLETE, "invalid_delta");
-                        stream.part(event, false);
+                        String delta = event.path("delta").textValue();
+                        stream.deltas.accept(delta);
+                        stream.part(event, event.path("content_index").asInt(0), delta, false);
                     }
-                    case "response.output_text.done" -> stream.part(event, true);
+                    case "response.output_text.done" ->
+                            stream.part(event, event.path("content_index").asInt(0), event.path("text").textValue(), true);
                     case "response.web_search_call.in_progress", "response.web_search_call.searching",
                             "response.web_search_call.completed" -> {
                         if (recognized) {
@@ -453,7 +521,9 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.refusal.delta", "response.refusal.done" ->
                             throw receipt.failure(Kind.RESTRICTED, "refusal");
                     case "response.content_part.added", "response.content_part.done" -> {
-                        receipt.checkPart(event.path("part"), type.endsWith(".done"));
+                        boolean finished = type.endsWith(".done");
+                        receipt.checkPart(event.path("part"), finished);
+                        if (finished) stream.content(event, event.path("content_index").asInt(0), event.path("part"));
                         if (!admission) stream.signal(Phase.HEARTBEAT);
                     }
                     case "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
@@ -469,6 +539,7 @@ final class ResponseTransport implements AutoCloseable {
                                     .path("reason").asText("incomplete_output_item"));
                         }
                         for (JsonNode part : item.path("content")) receipt.checkPart(part, finished);
+                        stream.item(event, item, finished);
                         if ("function_call".equals(item.path("type").textValue())) {
                             calls.announce(item, finished, receipt);
                         }
@@ -528,7 +599,7 @@ final class ResponseTransport implements AutoCloseable {
             String id = item.path("id").textValue();
             String type = item.path("type").asText("");
             if (!index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0
-                    || index.intValue() >= 4096 || id == null || id.isBlank() || id.length() > 512
+                    || index.intValue() >= MAX_OUTPUT_ITEMS || id == null || id.isBlank() || id.length() > 512
                     || !("web_search_call".equals(type) || "message".equals(type) || "reasoning".equals(type))) {
                 usable = false;
                 return;

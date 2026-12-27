@@ -49,6 +49,15 @@ class SingleStreamRecoveryTest {
             data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":1,"content_index":0,"delta":"one card"}
 
             """;
+    private static final String TEXT_DONE = """
+            data: {"type":"response.output_text.done","item_id":"msg_1","output_index":1,"content_index":0,"text":"one card"}
+
+            """;
+    private static final String PART_DONE = """
+            data: {"type":"response.content_part.done","item_id":"msg_1","output_index":1,"content_index":0,
+            data: "part":{"type":"output_text","text":"one card"}}
+
+            """;
     private static final String MESSAGE_DONE = item(1, "done", MESSAGE);
     private static final String MESSAGE_EVENTS = MESSAGE_ADDED + DELTA + MESSAGE_DONE;
     private static final String ITEMS = START + SEARCH_EVENTS + MESSAGE_EVENTS;
@@ -124,6 +133,100 @@ class SingleStreamRecoveryTest {
         assertEquals("one card", result.text());
         assertEquals(List.of("one card"), previews);
         assertEquals(Phase.COMPLETED, phases.getLast());
+    }
+
+    @Test void aSpaceDeltaDoesNotHideTheRestOfTheSamePart() throws Exception {
+        String events = START + SEARCH_EVENTS + MESSAGE_ADDED + DELTA.replace("one card", " ")
+                + TEXT_DONE.replace("one card", " 公开") + PART_DONE.replace("one card", " 公开")
+                + MESSAGE_DONE.replace("one card", " 公开") + EMPTY;
+        assertEquals(" 公开", draw(events).text());
+        assertEquals(List.of(" ", "公开"), previews);
+    }
+
+    @Test void terminalTextCanCompleteAPartialPreview() throws Exception {
+        String events = START + SEARCH_EVENTS + MESSAGE_ADDED + DELTA.replace("one card", "one ")
+                + terminal(SEARCH + "," + MESSAGE);
+        assertEquals("one card", draw(events).text());
+        assertEquals(List.of("one ", "card"), previews);
+    }
+
+    @Test void aMissingIndexOnTheDeltaDoesNotDuplicateTheAnnouncedMessage() throws Exception {
+        String delta = DELTA.replace("\"output_index\":1,", "");
+        assertEquals("one card", draw(ITEMS.replace(DELTA, delta) + EMPTY).text());
+        assertEquals(List.of("one card"), previews);
+    }
+
+    @Test void trimmingAnAllSpacePreviewCannotHideAValidatedAnswer() throws Exception {
+        String events = START + SEARCH_EVENTS + MESSAGE_ADDED + DELTA.replace("one card", "    ")
+                + terminal(SEARCH + "," + MESSAGE.replace("one card", "答"));
+        assertEquals("答", draw(events).text());
+        assertEquals(List.of("    ", "答"), previews);
+    }
+
+    private static Stream<Arguments> snapshots() {
+        return Stream.of(arguments("content part", PART_DONE), arguments("message", MESSAGE_DONE));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("snapshots")
+    void publicTextIsVisibleBeforeTheTerminalButCannotCompleteTheRequest(String label, String snapshot) {
+        Failure error = assertThrows(Failure.class, () -> draw(START + SEARCH_EVENTS + MESSAGE_ADDED + snapshot));
+        assertEquals("missing_completion", error.code());
+        assertEquals(List.of("one card"), previews, label);
+        assertTrue(phases.contains(Phase.GENERATING));
+        assertFalse(phases.contains(Phase.COMPLETED));
+    }
+
+    @Test void repeatedSnapshotsCompleteEachContentPartOnlyOnce() throws Exception {
+        String second = PART_DONE.replace("\"content_index\":0", "\"content_index\":1")
+                .replace("one card", " two");
+        String message = MESSAGE.replace("\"one card\"}", "\"one card\"},{\"type\":\"output_text\",\"text\":\" two\"}");
+        String events = START + SEARCH_EVENTS + MESSAGE_ADDED + DELTA.replace("one card", "one")
+                + PART_DONE + second + PART_DONE + item(1, "done", message) + EMPTY;
+        assertEquals("one card two", draw(events).text());
+        assertEquals(List.of("one", " card", " two"), previews);
+    }
+
+    @Test void onlyAssistantOutputTextCanSupplyPublicSnapshots() throws Exception {
+        String privateMessage = MESSAGE.replace("one card", "private");
+        String events = START + SEARCH_EVENTS
+                + PART_DONE.replace("output_text", "reasoning_text").replace("one card", "private")
+                + item(1, "done", privateMessage.replace("message", "reasoning"))
+                + item(2, "done", privateMessage.replace("assistant", "user"))
+                + item(3, "done", privateMessage.replace("final_answer", "commentary"))
+                + item(4, "done", privateMessage.replace("message", "custom_tool_call"))
+                + terminal(SEARCH + "," + MESSAGE);
+        assertEquals("one card", draw(events).text());
+        assertEquals(List.of("one card"), previews);
+    }
+
+    @Test void aTextPartInsideAKnownReasoningItemIsNotAnAssistantMessage() throws Exception {
+        String events = START + SEARCH_EVENTS
+                + item(1, "added", "{\"id\":\"rs_1\",\"type\":\"reasoning\"}")
+                + PART_DONE.replace("msg_1", "rs_1").replace("one card", "private")
+                + item(1, "done", "{\"id\":\"rs_1\",\"type\":\"reasoning\"}")
+                + MESSAGE_EVENTS.replace("\"output_index\":1", "\"output_index\":2") + EMPTY;
+        assertEquals("one card", draw(events).text());
+        assertEquals(List.of("one card"), previews);
+    }
+
+    @Test void privateSnapshotsCannotUseAMissingIndexOrBorrowAnotherItemsIndex() throws Exception {
+        String hidden = PART_DONE.replace("msg_1", "rs_1").replace("one card", "private");
+        String hiddenItem = "{\"id\":\"rs_1\",\"type\":\"reasoning\"}";
+        String events = START + SEARCH_EVENTS + item(1, "added", hiddenItem)
+                + hidden.replace("\"output_index\":1,", "").replace("\"item_id\":\"rs_1\",", "")
+                + item(1, "done", hiddenItem) + MESSAGE_ADDED.replace("\"output_index\":1", "\"output_index\":2")
+                + hidden.replace("\"output_index\":1,", "")
+                + hidden.replace("\"output_index\":1", "\"output_index\":2")
+                + MESSAGE_DONE.replace("\"output_index\":1", "\"output_index\":2") + EMPTY;
+        assertEquals("one card", draw(events).text());
+        assertEquals(List.of("one card"), previews);
+    }
+
+    @Test void oversizedSupplementarySnapshotCannotRejectAValidTerminalAnswer() throws Exception {
+        String oversized = PART_DONE.replace("one card", "A".repeat(ResponseBounds.TEXT_CHARS + 1));
+        assertEquals("one card", draw(START + SEARCH_EVENTS + oversized + terminal(SEARCH + "," + MESSAGE)).text());
+        assertEquals(List.of("one card"), previews);
     }
 
     @Test void reasoningBetweenTheSearchAndMessageDoesNotBecomePublicText() throws Exception {
