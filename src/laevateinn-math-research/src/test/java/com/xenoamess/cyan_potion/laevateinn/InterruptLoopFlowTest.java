@@ -38,18 +38,27 @@ class InterruptLoopFlowTest {
     }
 
     // Synthetic verifier receipts isolate workflow behavior. No real theorem or source is certified.
-    private static StepReport answer(ResearchRun pending, String reply) {
+    private static StepReport answer(ResearchRun pending, String reply, String quote) {
         var checks = EnumSet.copyOf(StepReport.required(pending.step()));
         if (pending.step() == 3) checks.add(StepReport.Check.EXHAUSTED);
         String round = pending.pending().id();
         var evidence = checks.stream().map(check -> new StepReport.Receipt(check, "v1",
                 "test-" + round + check, "fixture-" + round + check)).toList();
-        return new StepReport("v1", reply, StepReport.Meaning.COMPLETE, "已完成", List.of(), evidence);
+        return new StepReport("v1", reply, StepReport.Meaning.COMPLETE, quote, List.of(), evidence);
+    }
+
+    private static StepReport complete(ResearchRun pending) {
+        String conclusion = switch (pending.step()) {
+            case 4 -> "本版全文所有数学结论均已完成形式化证明。";
+            case 6 -> "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+            default -> "已完成。";
+        };
+        return answer(pending, conclusion, conclusion);
     }
 
     private static ResearchRun settled(ResearchRun run) {
         var pending = run.dispatch("v1", "rules");
-        return pending.finish(pending.pending().id(), answer(pending, "已完成。"));
+        return pending.finish(pending.pending().id(), complete(pending));
     }
 
     @Test void pausedInstructionsOutliveOldWorkerAndIncompleteProofCannotAdvance() throws IOException {
@@ -59,20 +68,22 @@ class InterruptLoopFlowTest {
         var request = reload(fourth.dispatch("v1", "rules"));
         String attempt = request.pending().id();
         var paused = reload(request.pause().instruct("msg", "先核对叶子的定义。"));
-        var stale = request.finish(attempt, answer(request, "已完成。"));
+        var oldReply = complete(request);
+        var stale = request.finish(attempt, oldReply);
         assertEquals(5, stale.step());
         assertThrows(IOException.class, () -> open().saveRun(request.id(), stale));
         var resumed = open().run(request.id()).orElseThrow();
         assertEquals(paused, resumed);
-        var late = reload(resumed.recover().finish(attempt, answer(request, "已完成。")));
+        var late = reload(resumed.recover().finish(attempt, oldReply));
         assertEquals(Status.PAUSED, late.status());
         assertEquals(Action.QUARANTINE, late.history().getLast().action());
         assertEquals(1, late.used());
         assertThrows(IllegalStateException.class, () -> late.dispatch("v1", "rules"));
         var retry = late.resume().dispatch("v1", "rules");
         assertEquals(1, retry.pending().instructionCount());
-        assertSame(retry, retry.finish(attempt, answer(request, "已完成。")));
-        var incomplete = reload(retry.finish(retry.pending().id(), answer(retry, "部分已完成，仍需复核第二个结论。")));
+        assertSame(retry, retry.finish(attempt, oldReply));
+        var incomplete = reload(retry.finish(retry.pending().id(),
+                answer(retry, "部分已完成，仍需复核第二个结论。", "已完成")));
         assertEquals(4, incomplete.step());
         assertEquals(2, incomplete.used());
         assertEquals(Action.RETRY, incomplete.history().getLast().action());
@@ -100,7 +111,7 @@ class InterruptLoopFlowTest {
         }
         var last = reload(audit.dispatch("v1", "rules").pause());
         assertEquals(10, last.pending().number());
-        var result = answer(last, "初核已完成，独立盲核尚未完成。");
+        var result = answer(last, "初核已完成，独立盲核尚未完成。", "已完成");
         var held = reload(last.finish(last.pending().id(), result));
         assertEquals(Status.PAUSED, held.status());
         assertEquals(Status.LIMIT, held.phase());
