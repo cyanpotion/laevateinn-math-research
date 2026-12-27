@@ -82,7 +82,8 @@ final class StudioKeymap {
         try {
             var bytes = ProfileFiles.read(profile, CATEGORY, FILE, 2048);
             if (bytes.isEmpty()) return new StudioKeymap(profile, DEFAULTS, null);
-            String text = new String(bytes.get(), UTF_8);
+            // Accept Windows text formatting while retaining the exact bytes for stale editor checks.
+            String text = new String(bytes.get(), UTF_8).replaceFirst("^\uFEFF", "").replace("\r\n", "\n");
             int split = text.indexOf('\n');
             if (split != 39 || !text.startsWith("v1 ")) throw new IOException();
             String version = text.substring(3, split);
