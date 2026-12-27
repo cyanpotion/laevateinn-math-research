@@ -456,7 +456,8 @@ public final class CodexAppServer implements AutoCloseable {
             case "inferenceHookDenied", "cyberPolicy", "bioPolicy", "misalignmentPolicyViolation",
                     "tooManyDenials" -> FailureKind.RESTRICTED;
             case "modelNotFound" -> FailureKind.MODEL;
-            case "serverOverloaded", "internalServerError", "flexUnavailable" -> FailureKind.TEMPORARY;
+            case "serverOverloaded", "internalServerError", "flexUnavailable", "policyCapacityUnavailable" ->
+                    FailureKind.TEMPORARY;
             default -> switch (httpStatus) {
                 case 401 -> FailureKind.AUTHORIZATION;
                 case 403 -> FailureKind.RESTRICTED;

@@ -156,6 +156,35 @@ class CodexAppServerTest {
     }
 
     @Test
+    void policyCapacityIsTemporaryOnlyForAnExplicitNonRetryingFailure(@TempDir Path root) throws IOException {
+        String terminal = """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"failed","error":{"codexErrorInfo":%s}}}}
+                """;
+        String notification = """
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":%s,"error":{"codexErrorInfo":"policyCapacityUnavailable"}}}
+                """;
+        for (String events : List.of(terminal.formatted("\"policyCapacityUnavailable\""),
+                notification.formatted(false) + terminal.formatted("null"))) {
+            var wire = new FakeProcess();
+            try (var server = wire.openTurn(root)) {
+                wire.send(events);
+                var failure = server.awaitCompletion(Duration.ofSeconds(2), ignored -> {});
+                assertEquals(CodexAppServer.FailureKind.TEMPORARY, failure.failureKind());
+                assertEquals(CodexAppServer.ConnectionFailure.NONE, failure.connectionFailure());
+                assertFalse(failure.acceptedBeforeFailure());
+                assertEquals(-1, failure.inputTokens());
+                assertEquals(-1, failure.outputTokens());
+            }
+        }
+        var wire = new FakeProcess();
+        try (var server = wire.openTurn(root)) {
+            wire.send(notification.formatted(true) + terminal.formatted("\"other\""));
+            assertEquals(CodexAppServer.FailureKind.FAILED,
+                    server.awaitCompletion(Duration.ofSeconds(2), ignored -> {}).failureKind());
+        }
+    }
+
+    @Test
     void earlierCountsAloneCannotCoverNewWorkAfterSteerOrRetry(@TempDir Path root) throws IOException {
         String first = usage(counts(11, 7), counts(11, 7));
         String next = usage(counts(32, 14, 4, 6), counts(21, 7));
