@@ -1,0 +1,347 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleHistory;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Desktop queue authorization, local paper history and the real scheduler against a loopback subscription. */
+@Timeout(100)
+final class StudioQueueJourneyTest {
+    private static final String FIRST = "How many leaves can a binary tree of height seven have?";
+    private static final String SECOND = "Which polygons tile the plane by translations?";
+    private static final String INCOMPLETE = """
+            {"status":"INCOMPLETE","summary":"尚未核对原始定理。","quote":"尚未核对原始定理。",
+            "gaps":["需要核对原文"],"data":{}}
+            """;
+
+    private record Prompt(String title, String text, Consumer<String> accept) {
+        void approve() { accept.accept(text); }
+    }
+    private record Call(String token, JsonNode body, CountDownLatch release) {}
+
+    @TempDir Path home;
+    private final ExecutorService requests = Executors.newVirtualThreadPerTaskExecutor();
+    private final ArrayDeque<Prompt> prompts = new ArrayDeque<>();
+    private final List<Call> calls = new CopyOnWriteArrayList<>();
+    private Path profile;
+    private HttpServer server;
+    private ResearchSession room;
+    private UUID owner;
+
+    @BeforeEach void queueTwoLocalCards() throws Exception {
+        profile = home.resolve("player");
+        StudioSchedule.INITIAL.save(profile, new StudioSchedule(1, 1).template());
+        Path rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}
+                """);
+        Files.writeString(rules.resolve("opening.md"), "Check the synthetic opening conditions.");
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        // Independent handlers expose accidental parallel sends even while the first response is held.
+        server.setExecutor(requests);
+        server.createContext("/v1/models", exchange -> reply(exchange, """
+                {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
+                "supported_reasoning_levels":["xhigh","high"]}]}
+                """));
+        server.createContext("/v1/responses", this::respond);
+        server.start();
+        openRoom();
+        press("pool");
+        add("Binary tree leaves", FIRST);
+        press("queue_add");
+        assertEquals(1, room.state().path("poolQueueSize").asInt());
+        add("Polygon tilings", SECOND);
+        press("queue_open");
+        press("queue_add_all");
+        assertEquals(2, room.state().path("poolQueueSize").asInt());
+        assertFalse(active());
+        assertTrue(calls.isEmpty());
+        assertTrue(room.notebook.store().list().isEmpty());
+    }
+
+    private void openRoom() throws Exception {
+        var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        if (owner == null) owner = advisor.addAccount("合成队列账号");
+        advisor.login(owner);
+        advisor.selectAccount(owner);
+        room = new ResearchSession(home, profile, true, advisor);
+        room.editor = (title, text, accept) -> prompts.add(new Prompt(title, text, accept));
+        assertEquals(new StudioSchedule(1, 1), room.schedule);
+    }
+
+    @AfterEach void close() {
+        calls.forEach(call -> call.release().countDown());
+        if (room != null) room.close();
+        if (server != null) server.stop(0);
+        requests.shutdownNow();
+    }
+
+    private static void reply(HttpExchange exchange, String payload) throws IOException {
+        try (exchange) {
+            byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+        }
+    }
+
+    private void respond(HttpExchange exchange) throws IOException {
+        var call = new Call(exchange.getRequestHeaders().getFirst("Authorization"),
+                JSON.readTree(exchange.getRequestBody()), new CountDownLatch(1));
+        calls.add(call);
+        try {
+            if (!call.release().await(45, TimeUnit.SECONDS)) throw new IOException("No test release");
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new IOException(stopped);
+        }
+        var event = JSON.createObjectNode().put("type", "response.completed");
+        var output = event.putObject("response").put("status", "completed").putArray("output");
+        event.withObject("/response/usage").put("input_tokens", 112).put("output_tokens", 21);
+        output.addObject().put("type", "web_search_call").put("status", "completed")
+                .putObject("action").put("type", "search").putArray("sources")
+                .addObject().put("type", "url").put("url", "https://math.example.test/reference");
+        output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
+                .putArray("content").addObject().put("type", "output_text").put("text", INCOMPLETE);
+        reply(exchange, "data: " + event + "\n\n");
+    }
+
+    private void press(String id) {
+        assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
+    }
+
+    private void add(String title, String question) {
+        assertTrue(room.execute("add_topic", JSON.createObjectNode().put("title", title).put("question", question))
+                .path("ok").asBoolean());
+    }
+
+    private ObjectNode startButton() {
+        var button = room.state().path("controls").valueStream()
+                .filter(c -> "queue_start".equals(c.path("id").textValue())).findFirst().orElseThrow();
+        assertTrue(button.path("nativeOnly").asBoolean());
+        return JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
+    }
+
+    private Prompt preview() {
+        assertTrue(prompts.isEmpty());
+        assertTrue(room.input("ui_click", startButton()).path("ok").asBoolean(), () -> room.message);
+        assertEquals(1, prompts.size(), () -> room.message);
+        return prompts.remove();
+    }
+
+    private boolean active() {
+        var value = room.state().path("poolQueueActive");
+        assertTrue(value.isBoolean());
+        return value.booleanValue();
+    }
+
+    private void await(BooleanSupplier done) throws InterruptedException {
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        do {
+            room.tick();
+            assertTrue(room.delegatedPapers() <= 1, "A waiting card took a second delegation");
+            assertTrue(room.runningPapers() <= 1);
+            assertTrue(calls.size() <= 2);
+            if (done.getAsBoolean()) return;
+            Thread.sleep(15);
+        } while (System.nanoTime() < until);
+        fail("Queue did not settle. Calls " + calls.size() + ", delegated " + room.delegatedPapers()
+                + ", message " + room.message);
+    }
+
+    private String pending(int index, String question, String other) throws Exception {
+        await(() -> calls.size() > index);
+        room.tick();
+        assertEquals(index + 1, calls.size());
+        assertEquals(1, room.delegatedPapers());
+        assertEquals(index + 1, room.notebook.store().list().size());
+        assertEquals(2, room.state().path("poolQueueSize").asInt());
+        var call = calls.get(index);
+        assertEquals("Bearer synthetic-" + owner, call.token());
+        assertEquals("gpt-6-astra", call.body().path("model").textValue());
+        assertEquals("xhigh", call.body().at("/reasoning/effort").textValue());
+        assertEquals("required", call.body().path("tool_choice").textValue());
+        assertTrue(call.body().path("instructions").asText().contains("Check the synthetic opening conditions."));
+        assertTrue(call.body().at("/input/0/content").asText().contains(question));
+        assertFalse(call.body().toString().contains(other));
+        var card = room.notebook.topics().cards().stream()
+                .filter(c -> c.question().equals(question)).findFirst().orElseThrow();
+        assertTrue(card.manual() && card.started());
+        var paper = room.notebook.store().open(card.paperId());
+        assertTrue(Files.isRegularFile(paper.directory().resolve(".git/refs/heads/master")));
+        assertEquals(card.id(), room.notebook.origin(paper.id()).orElseThrow().id());
+        var approvals = JSON.readTree(profile.resolve("send-accounts.json").toFile());
+        assertEquals(owner.toString(), approvals.path(paper.id()).textValue());
+        assertFalse(approvals.toString().contains(question));
+        assertEquals(ResearchRun.Status.PENDING, room.notebook.run(paper.id()).orElseThrow().status());
+        return paper.id();
+    }
+
+    private void assertWaitingForPlayer(String id) throws IOException {
+        var run = room.notebook.run(id).orElseThrow();
+        assertEquals(ResearchRun.Status.LIMIT, run.status());
+        assertEquals(1, run.limit());
+        assertEquals(1, run.used());
+        assertEquals(1, run.total());
+        assertNull(run.pending());
+        assertEquals(StepReport.Meaning.INCOMPLETE, run.history().getLast().report().meaning());
+        assertTrue(run.gaps().contains("需要核对原文"));
+        assertTrue(room.budget.report(id).contains("输入 112，输出 21"));
+    }
+
+    @Test void onlyTheUnchangedNativePreviewAuthorizesOnePaperAtATime() throws Exception {
+        var at = startButton();
+        assertThrows(IllegalArgumentException.class, () -> press("queue_start"));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
+        var cancelled = preview();
+        assertTrue(cancelled.title().contains("合成队列账号"));
+        for (String field : List.of(FIRST, SECOND, "gpt-6-astra", "xhigh")) {
+            assertTrue(cancelled.text().contains(field), field);
+        }
+        assertTrue(cancelled.text().indexOf(FIRST) < cancelled.text().indexOf(SECOND));
+        var edited = preview();
+        edited.accept().accept(edited.text() + "改动");
+        room.tick();
+        assertFalse(active());
+        assertTrue(room.notebook.store().list().isEmpty());
+        assertTrue(calls.isEmpty());
+
+        preview().approve();
+        String first = pending(0, FIRST, SECOND);
+        assertTrue(active());
+        calls.getFirst().release().countDown();
+        String second = pending(1, SECOND, FIRST);
+        assertNotEquals(first, second);
+        assertWaitingForPlayer(first);
+        assertFalse(active());
+        calls.getLast().release().countDown();
+        await(() -> room.delegatedPapers() == 0);
+        assertWaitingForPlayer(second);
+        assertEquals(2, calls.size());
+        assertTrue(prompts.isEmpty());
+    }
+
+    @Test void pausingBetweenLocalCreationAndHandoffNeverSendsTheNewPaper() throws Exception {
+        preview().approve();
+        room.tick(); // Starts the repository worker. Only a later frame can hand off the completed opening.
+        assertTrue(active());
+        assertEquals(0, room.delegatedPapers());
+        press("queue_pause");
+        await(() -> !room.researchInProgress());
+        room.tick();
+        assertFalse(active());
+        assertEquals(0, room.delegatedPapers());
+        assertTrue(calls.isEmpty());
+        var papers = room.notebook.store().list();
+        assertEquals(1, papers.size());
+        var paper = papers.getFirst();
+        assertTrue(Files.isRegularFile(paper.directory().resolve(".git/refs/heads/master")));
+        assertEquals(FIRST, room.notebook.origin(paper.id()).orElseThrow().question());
+        assertEquals(ResearchRun.start(paper.id(), 1, 1), room.notebook.run(paper.id()).orElseThrow());
+    }
+
+    @Test void aNewAccountCannotInheritThePreviewOrTheConfirmedBatch() throws Exception {
+        var other = room.advisor.addAccount("另一合成账号");
+        room.advisor.login(other);
+        var stale = preview();
+        room.advisor.selectAccount(other);
+        stale.approve();
+        room.tick();
+        assertFalse(active());
+        assertTrue(Files.notExists(profile.resolve("send-accounts.json")));
+        var approved = preview();
+        assertTrue(approved.title().contains("另一合成账号"));
+        approved.approve();
+        assertTrue(active());
+        room.advisor.selectAccount(owner);
+        room.tick();
+        assertFalse(active());
+        assertEquals(0, room.delegatedPapers());
+        assertTrue(room.notebook.store().list().isEmpty());
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test void aPolicyChangeDuringTheFirstRequestInvalidatesFurtherOpenings() throws Exception {
+        preview().approve();
+        String first = pending(0, FIRST, SECOND);
+        Path root = home.resolve("math_research_public");
+        var sent = new RuleLoader(root).snapshot(1, RuleLoader.Role.COORDINATOR);
+        Files.writeString(root.resolve("opening.md"), "Changed opening rule.");
+        calls.getFirst().release().countDown();
+        await(() -> !room.researchInProgress());
+        var run = room.notebook.run(first).orElseThrow();
+        assertEquals(ResearchRun.Status.LIMIT, run.status());
+        assertEquals(1, run.used());
+        // A changed rule invalidates the answer before stage assessment. Keep only the original provenance.
+        var result = run.history().getLast();
+        assertEquals(StepReport.Meaning.UNCLEAR, result.report().meaning());
+        assertTrue(result.report().receipts().isEmpty());
+        assertEquals(sent.digest(), result.attempt().rulesVersion());
+        assertEquals(sent.hashes(), RuleHistory.sources(profile, 1, sent.digest()).orElseThrow());
+        assertFalse(active());
+        assertEquals(1, room.notebook.store().list().size());
+        assertEquals(1, calls.size());
+    }
+
+    @Test void pausingTheQueueLeavesTheCurrentPaperRunningAndTheOtherCardUnopened() throws Exception {
+        preview().approve();
+        String first = pending(0, FIRST, SECOND);
+        press("queue_pause");
+        assertFalse(active());
+        assertEquals(1, room.delegatedPapers());
+        calls.getFirst().release().countDown();
+        await(() -> room.delegatedPapers() == 0);
+        assertWaitingForPlayer(first);
+        assertEquals(1, calls.size());
+        assertEquals(1, room.notebook.store().list().size());
+    }
+
+    @Test void aRestartWithTheSameSignedInAccountNeverResumesThePendingGrant() throws Exception {
+        preview().approve();
+        pending(0, FIRST, SECOND);
+        assertTrue(active());
+        room.close();
+        calls.getFirst().release().countDown();
+        openRoom();
+        press("pool");
+        press("queue_open");
+        for (int i = 0; i < 4; i++) {
+            room.tick();
+            assertFalse(active());
+            assertEquals(0, room.delegatedPapers());
+        }
+        assertEquals(2, room.state().path("poolQueueSize").asInt());
+        assertEquals(1, room.notebook.store().list().size());
+        assertEquals(1, calls.size());
+        assertTrue(prompts.isEmpty());
+    }
+}

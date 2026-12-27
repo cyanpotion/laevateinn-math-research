@@ -25,6 +25,11 @@ final class StudioPool {
     private StudioPool() { }
 
     static void paint(StudioCanvas c, ResearchSession s) {
+        var queue = s.queue.view();
+        if (queue != null) {
+            StudioQueueView.paint(c, queue);
+            return;
+        }
         c.title("思维池", 87, 143, 34, INK);
         if (!s.trash) {
             if (s.progress.isEmpty()) c.button("reveal_replay", "重播揭牌", 238, 110, 144, 40, false, false);
@@ -35,7 +40,19 @@ final class StudioPool {
 
         boolean filtered = s.topicFilter.active();
         String count = (filtered ? "匹配 " + s.cards.size() + " 张，共 " : "共 ") + s.poolTotal + " 张";
-        c.text((s.trash ? "垃圾桶" : "选题簿") + "   ·   " + count, 89, 183, 18, filtered ? GOLD : MUTED);
+        if (filtered && s.poolTotal > 9999) count = s.cards.size() + " / " + s.poolTotal + " 张";
+        c.text((s.trash ? "垃圾桶" : "选题簿") + "   ·   " + count, 89, 183,
+                s.poolTotal > 999 ? 15 : 18, filtered ? GOLD : MUTED);
+        if (!s.trash) {
+            if (!s.cards.isEmpty()) {
+                var selected = s.cards.get(s.selected);
+                if (!selected.started() && !selected.grade().equals("冻结")) {
+                    if (s.queue.contains(selected.id())) c.text("已入队", 418, 183, 17, GOLD);
+                    else if (!s.queue.active()) c.button("queue_add", "入队", 405, 159, 76, 34, false, false);
+                }
+            }
+            c.button("queue_open", "研究队列", 491, 159, 116, 34, false, false);
+        }
         if (filtered) c.button("clear_topic_filter", "清除筛选", 618, 159, 118, 34, false, false);
         c.button("topic_filter", "筛选", 747, 159, 88, 34, filtered, true);
 
@@ -147,8 +164,8 @@ final class StudioPool {
 
     // Use the detailed reader's actual font runs. A symbol rendered through Dialog can be
     // much wider than the missing-glyph box measured by the primary CJK font.
-    private static void excerpt(Graphics2D g, String text, int x, int y, int width, int size, int lines,
-                                Color color, boolean keepEnding) {
+    static void excerpt(Graphics2D g, String text, int x, int y, int width, int size, int lines,
+                        Color color, boolean keepEnding) {
         if (text.isEmpty()) return;
         var font = g.getFont().deriveFont(Font.PLAIN, (float) size);
         var context = g.getFontRenderContext();
@@ -167,13 +184,15 @@ final class StudioPool {
                     float room = width - 4 - new TextLayout(StudioCard.styled(font, "…").getIterator(), context).getAdvance();
                     if (keepEnding) {
                         // Similar titles often differ only in a final case or parameter.
+                        int head = lines == 1 ? fit(measure, clusters, start, room * .65f) : start;
+                        if (head > start) room -= measure.getAdvanceBetween(start, head);
                         int tail = text.length();
-                        while (tail > start) {
+                        while (tail > head) {
                             int prev = clusters.preceding(tail);
                             if (measure.getAdvanceBetween(prev, text.length()) > room) break;
                             tail = prev;
                         }
-                        visible = "…" + text.substring(tail).stripLeading();
+                        visible = text.substring(start, head).stripTrailing() + "…" + text.substring(tail).stripLeading();
                     } else {
                         visible = text.substring(start, fit(measure, clusters, start, room)).stripTrailing() + "…";
                     }
@@ -197,7 +216,7 @@ final class StudioPool {
         return compact(text, 256);
     }
 
-    private static String compact(String text, int limit) {
+    static String compact(String text, int limit) {
         var result = new StringBuilder();
         boolean space = false;
         for (int i = 0; i < text.length();) {
@@ -215,6 +234,17 @@ final class StudioPool {
         return result.toString();
     }
 
+    static Color metal(String badge) {
+        return switch (badge) {
+            case "A" -> new Color(0xBD8228);
+            case "B" -> new Color(0x748797);
+            case "C" -> new Color(0x995B38);
+            case "D" -> new Color(0x474B4F);
+            case "X" -> new Color(0x3C8D8B);
+            default -> INK;
+        };
+    }
+
     /** Shared by the pool and paginated reader. Grade changes never replace the glass of a manual card. */
     static void plate(StudioCanvas c, Card card, int centerY) {
         String badge = card == null ? "" : card.badge();
@@ -227,14 +257,7 @@ final class StudioPool {
             case "" -> "";
             default -> "冻结";
         };
-        Color metal = switch (badge) {
-            case "A" -> new Color(0xBD8228);
-            case "B" -> new Color(0x748797);
-            case "C" -> new Color(0x995B38);
-            case "D" -> new Color(0x474B4F);
-            case "X" -> new Color(0x3C8D8B);
-            default -> INK;
-        };
+        Color metal = metal(badge);
         Graphics2D g = (Graphics2D) c.g.create();
         try {
             g.translate(193, centerY);

@@ -116,6 +116,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioCareer career;
     final StudioStory story;
     private final StudioConsent consent;
+    final StudioQueue queue;
     final StudioModels models = new StudioModels();
     private final StudioDialogue dialogue = new StudioDialogue();
     private final StudioArticle articles = new StudioArticle();
@@ -127,7 +128,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final ZenodoCredentials zenodoCredentials = new ZenodoCredentials();
 
     public boolean researchInProgress() {
-        return pilot != null && pilot.busy() || worker != null;
+        return pilot != null && pilot.busy() || worker != null || queue.active();
     }
 
     int delegatedPapers() { return pilot == null ? 0 : pilot.delegated(); }
@@ -261,11 +262,13 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         career = new StudioCareer(this.profile);
         story = new StudioStory(this.profile);
         consent = new StudioConsent(this.profile);
+        queue = new StudioQueue(this, this.profile, this.home, consent);
         budget = new StudioBudget(this.profile);
         ledger = new com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger(this.profile);
         lean = LeanToolchains.choose(setting("lean", "stable"));
         collection = Path.of(setting("collection", this.home.resolve("researches").toString()));
         notebook = new Notebook(this.home, this.profile, collection);
+        queue.attach();
         refresh();
         advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile) : supplied;
         boolean settingsOk = true;
@@ -395,7 +398,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void filterTopics(String input) throws IOException {
-        if (screen != Screen.POOL) throw new IllegalStateException();
+        if (screen != Screen.POOL || queue.showing()) throw new IllegalStateException();
         refreshTopics(StudioTopicFilter.parse(input), true);
         message = topicFilter.active() ? "当前匹配 " + cards.size() + " 张，范围内共有 " + poolTotal + " 张。"
                 : "已清除筛选。";
@@ -477,6 +480,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void navigate(Screen next) throws IOException {
+        queue.hide();
         if (next == Screen.DESK && paper == null) next = Screen.LIBRARY;
         if (next == Screen.POOL || next == Screen.LIBRARY) refresh();
         if ((next == Screen.DESK || next == Screen.RESEARCH) && paper != null
@@ -524,6 +528,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
+        if (!quit && queue.tick()) revision++;
         dialogue.sync(this);
         if (rest.expire()) {
             if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
@@ -608,6 +613,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var result = JSON.createObjectNode().put("runtime", nativeMode ? "native" : "headless")
                 .put("screen", screen.name()).put("revision", revision).put("trash", trash)
                 .put("revealing", reveal != null)
+                .put("poolQueueSize", queue.size()).put("poolQueueActive", queue.active())
+                .put("poolQueueOpen", queue.showing())
                 .put("poolTotal", poolTotal).put("poolFiltered", topicFilter.active())
                 .put("cards", cards.size()).put("papers", papers.size()).put("selected", selected)
                 .put("readOffset", readOffset).put("edition", edition).put("pages", pages).put("page", pages == 0 ? 0 : page + 1)
@@ -694,6 +701,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             skipReveal();
             return;
         }
+        if (screen == Screen.POOL && queue.showing()) {
+            String action = switch (key) {
+                case "ESCAPE", "TAB" -> "queue_back";
+                case "LEFT", "UP" -> "queue_prev";
+                case "RIGHT", "DOWN" -> "queue_next";
+                default -> "";
+            };
+            if (!action.isEmpty()) {
+                if (canvas.find(action) != null) press(action, local);
+                return;
+            }
+        }
         if (screen == Screen.STORY) {
             String shortcut = story.shortcut(key);
             if (!shortcut.isEmpty() && canvas.find(shortcut) != null) press(shortcut, local);
@@ -776,6 +795,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (id.startsWith("queue_")) {
+            queue.act(id);
+            return;
+        }
         if (control.nativeOnly()) {
             if ((id.equals("auto_start") || id.equals("chat") || id.equals("discuss") || id.equals("codex") || id.startsWith("draw_")) && !advisor.planEnabled()) {
                 navigate(Screen.SETTINGS);
@@ -888,7 +911,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "trash", "restore" -> {
                 String cardId = cards.get(selected).id();
                 if (trash) notebook.topics().restore(cardId);
-                else notebook.topics().trash(cardId);
+                else {
+                    queue.removeBeforeTrash(cardId);
+                    notebook.topics().trash(cardId);
+                }
                 refresh();
                 message = trash ? "放回思维池了。" : "已经放进垃圾桶。以后还可以找回来。";
             }
@@ -936,7 +962,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void add(String title, String text) throws IOException {
-        if (screen != Screen.POOL || trash) throw new IllegalStateException();
+        if (screen != Screen.POOL || trash || queue.showing()) throw new IllegalStateException();
         notebook.topics().add(title.strip(), text.strip());
         refreshTopics(StudioTopicFilter.ALL, false);
         message = "收好了。琉璃卡代表手录，暂未参加学术评级。";
@@ -1046,6 +1072,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         pilot = null;
         automationStatus.clear();
         notebook = replacement;
+        queue.attach();
         paper = null;
         formalArticle = false;
         articleArchive = false;
@@ -1546,26 +1573,45 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 message = "授权内容、账号或稿件已变化，未开始研究。";
                 return;
             }
-            if (pilot == null) pilot = createPilot(source);
-            var result = pilot.start(expected, goal, current, channel);
+            delegate(expected, goal, current, channel);
             message = "已委托本篇。切换论文或最小化后仍会继续。";
-            automationStatus.put(id, "等待调度");
-            result.whenComplete((state, failure) -> updates.add(() -> {
-                if (source != notebook) return;
-                String outcome = failure != null ? "自动研究已停下，请复核本机稿件、账号、目标及规范。" :
-                        switch (state.status()) {
-                            case SHELVED -> state.skipped().isEmpty() ? "已归档上架，请核对成果。"
-                                    : "已上架，含跳过项目，请核对未验证项。";
-                            case PAUSED -> "本篇已暂停，恢复后请再次委托。";
-                            case LIMIT -> "本组已用完，请选择续试、停止或跳过。";
-                            case COLLISION -> "发现撞题，请决定是否改做衍生问题。";
-                            case UNKNOWN, PENDING -> "请求状态不明，未自动重发，请核对。";
-                            default -> "自动研究已停下，请查阅研究历程。";
-                        };
-                automationStatus.put(id, outcome);
-                refreshAutomatic(id, true);
-            }));
         });
+    }
+
+    void openQueued(String id) throws IOException {
+        open(notebook.store().open(id), 0, 0);
+        queue.hide();
+    }
+
+    void refreshQueueCards() throws IOException {
+        refreshTopics(topicFilter, true);
+    }
+
+    String queuedProgress(String id) {
+        return automationStatus.getOrDefault(id, "已开题");
+    }
+
+    void delegate(ResearchRun expected, int goal, String current, StudioChannel channel) throws IOException {
+        var source = notebook;
+        var id = expected.id();
+        if (pilot == null) pilot = createPilot(source);
+        var result = pilot.start(expected, goal, current, channel);
+        automationStatus.put(id, "等待调度");
+        result.whenComplete((state, failure) -> updates.add(() -> {
+            if (source != notebook) return;
+            String outcome = failure != null ? "自动研究已停下，请复核本机稿件、账号、目标及规范。" :
+                    switch (state.status()) {
+                        case SHELVED -> state.skipped().isEmpty() ? "已归档上架，请核对成果。"
+                                : "已上架，含跳过项目，请核对未验证项。";
+                        case PAUSED -> "本篇已暂停，恢复后请再次委托。";
+                        case LIMIT -> "本组已用完，请选择续试、停止或跳过。";
+                        case COLLISION -> "发现撞题，请决定是否改做衍生问题。";
+                        case UNKNOWN, PENDING -> "请求状态不明，未自动重发，请核对。";
+                        default -> "自动研究已停下，请查阅研究历程。";
+                    };
+            automationStatus.put(id, outcome);
+            refreshAutomatic(id, true);
+        }));
     }
 
     private void confirmDraw(int n, String focus) throws IOException {
@@ -1720,6 +1766,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @Override public void close() {
         task++;
+        queue.close();
         if (worker != null) worker.interrupt();
         if (pilot != null) pilot.close();
         music.close();

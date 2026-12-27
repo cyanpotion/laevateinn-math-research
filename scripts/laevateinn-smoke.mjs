@@ -163,7 +163,9 @@ async function exercise(client, state, tag) {
     await key('RIGHT', { page: 2, edition: 2 });
     await capture('08-reloaded-page');
     await key('ALT+2', { screen: 'POOL', cards: 1 });
-    await click('start', reopened);
+    await click('queue_open', { poolQueueOpen: true, poolQueueSize: 1, poolQueueActive: false });
+    await capture('09-queue-reopened');
+    await click('queue_paper_0', reopened);
     passed(runtime + ' restart restores the same card, checkpoint, paper and editions');
     return;
   }
@@ -302,10 +304,19 @@ async function exercise(client, state, tag) {
   await click('card_detail', { screen: 'CARD', cards: 1, badge: 'X' });
   await capture('03a-card');
   await click('card_close', { screen: 'POOL', cards: 1, selected: 0 });
-  await click('trash', { trash: false, cards: 0 });
+  await click('queue_add', { poolQueueSize: 1, poolQueueActive: false, papers: 0 });
+  await click('trash', { trash: false, cards: 0, poolQueueSize: 0 });
   await press('trash_view', { trash: true, cards: 1 });
   await click('restore', { trash: true, cards: 0 });
   await key('TAB', { trash: false, cards: 1, badge: 'X' });
+  await click('queue_open', { poolQueueOpen: true, poolQueueSize: 0 });
+  await click('queue_add_all', { poolQueueOpen: true, poolQueueSize: 1, poolQueueActive: false, papers: 0 });
+  await capture('03d-queue');
+  for (const id of ['queue_edit', 'queue_start']) {
+    await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
+  }
+  await key('ESCAPE', { screen: 'POOL', poolQueueOpen: false, poolQueueSize: 1, papers: 0 });
+  passed(runtime + ' local queue excludes discarded cards and blocks remote batch authorization');
   await click('start', { screen: 'DESK', status: 'READY', kind: 'NOTES', step: 1, versions: 0, papers: 1 });
   await act('instruct', { text: instruction }, { step: 1 });
   await click('pause', { status: 'PAUSED' });

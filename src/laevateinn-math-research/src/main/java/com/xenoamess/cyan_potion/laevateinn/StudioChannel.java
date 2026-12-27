@@ -57,10 +57,14 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     @Override public boolean valid() {
+        return validWithGoal(target);
+    }
+
+    boolean validWithGoal(int expected) {
         try {
             return !closed && owner.identity().isPresent() && advisor.planEnabled()
                     && sameModels.getAsBoolean()
-                    && StudioGoal.target(profile, id) == target
+                    && StudioGoal.target(profile, id) == expected
                     && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
                     && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null));
         } catch (IOException invalid) {
