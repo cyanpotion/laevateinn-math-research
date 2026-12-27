@@ -37,7 +37,7 @@ public final class JournalStage implements Stage {
     private static final List<String> FIELDS = List.of("期刊", "路线", "级别", "分区体系", "学科", "分区版本",
             "分区", "匹配", "理由", "AI研究", "AI写作", "AI披露", "AI署名", "AI代投", "名额", "冷却天数",
             "冷却适用", "触发条件", "开放获取", "费用", "币种", "本稿录用区间", "不确定性");
-    private static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
+    static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
             "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
 
     /** An estimate of -1 means a documented search yielded no supportable manuscript-specific range. */
@@ -89,10 +89,12 @@ public final class JournalStage implements Stage {
         context.ensureCurrent();
         var store = context.notebook().store();
         var prior = store.readEvidence(context.id(), FILE, MAX_RECORD);
+        var priorReport = store.readEvidence(context.id(), JournalSearchReport.FILE, MAX_RECORD);
         var desk = desk(context, context.edition());
         VenueAutomation.Plan proposal;
+        List<Map<String, String>> routes;
         try {
-            var routes = routes(coordinator.data(), LocalDate.now());
+            routes = routes(coordinator.data(), LocalDate.now());
             proposal = desk.survey(routes);
             proposal.selected();
         } catch (IOException | IllegalArgumentException incomplete) {
@@ -113,13 +115,28 @@ public final class JournalStage implements Stage {
                 chosen.decision().projectLimit(), assessment.occupied().size(), assessment.risks());
         byte[] bytes = JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(archive);
         if (bytes.length > MAX_RECORD) return Evidence.missing(context, "请精简逐刊核查记录。");
+        String hash = digest(bytes);
+        byte[] report = JournalSearchReport.render(context.edition(), chosen.decision().date(), hash,
+                routes, chosen.request().options().indexOf(assessment.candidate()), coordinator.searchSources())
+                .getBytes(UTF_8);
         context.ensureCurrent();
-        store.saveEvidence(context.id(), FILE, prior, bytes);
-        if (!Arrays.equals(bytes, store.readEvidence(context.id(), FILE, MAX_RECORD).orElseThrow())
+        store.saveEvidenceIf(context.id(), FILE, prior, bytes, () -> {
+            context.ensureCurrent();
+            return Arrays.equals(priorReport.orElse(null),
+                    store.readEvidence(context.id(), JournalSearchReport.FILE, MAX_RECORD).orElse(null));
+        });
+        // Attach the comparison only to the exact survey we just saved. Its metadata never grants
+        // workflow credit, so old first-choice records remain valid without a companion report.
+        store.saveEvidenceIf(context.id(), JournalSearchReport.FILE, priorReport, report, () -> {
+            context.ensureCurrent();
+            return Arrays.equals(bytes, store.readEvidence(context.id(), FILE, MAX_RECORD).orElse(null));
+        });
+        if (!Arrays.equals(bytes, store.readEvidence(context.id(), FILE, MAX_RECORD).orElse(null))
+                || !Arrays.equals(report, store.readEvidence(context.id(), JournalSearchReport.FILE, MAX_RECORD).orElse(null))
                 || !firstChoice(context).equals(choice))
             return Evidence.missing(context, "首投记录与本机计划不符，请重新核对。");
         context.ensureCurrent();
-        String location = FILE + "#" + digest(bytes);
+        String location = FILE + "#" + hash;
         var receipts = StepReport.required(2).stream().sorted().map(check ->
                 new StepReport.Receipt(check, context.revision(), coordinator.requestId(), location)).toList();
         return new Evidence(context.revision(), receipts, List.of());

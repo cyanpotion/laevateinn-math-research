@@ -14,6 +14,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -99,9 +100,44 @@ class JournalStageTest {
         book.store().saveDraft(id, "The same proof, with an extra case.", null);
         var next = new Stage.Context(book, HOME, profile, finished, 2, 70, Stage.revisionOf(book, id));
         assertEquals(chosen, JournalStage.firstChoice(next));
+        Path comparison = book.store().open(id).directory().resolve(JournalSearchReport.FILE);
+        var report = Files.readString(comparison);
+        assertTrue(report.contains("本轮未回传检索来源网址"));
+        assertTrue(report.contains("另有 33 栏需补核"));
+        // Historical first-choice files predate source comparison. They remain independently verifiable.
+        Files.delete(comparison);
+        assertEquals(chosen, JournalStage.firstChoice(next));
         Path file = book.store().open(id).directory().resolve(JournalStage.FILE);
         Files.writeString(file, Files.readString(file).replace("合成检索依据", "擅改核查结果"));
         assertThrows(IOException.class, () -> JournalStage.firstChoice(next));
+    }
+
+    @Test void realSurveyReadbackComparesAllFieldsWithoutChangingAPlayerDecision() throws IOException {
+        assertTrue(apply(sample()).gaps().isEmpty());
+        assertTrue(edit(template().replace("首投=自动", "首投=Example 2 | regular")).contains("玩家指定"));
+        var data = sample();
+        var selected = (ObjectNode) data.at("/routes/1");
+        String price = selected.get("费用来源").asText();
+        selected.put("费用来源", price.replace("/evidence", "/other?lang=privateText#anchor"));
+        first(data).put("AI署名来源", first(data).get("AI署名来源").asText()
+                .replace("/evidence", "/evidence?lang=localText#clause"));
+        var answer = new Stage.Answer(data, "round", true, Instant.now(), Instant.now(), false,
+                StepReport.Meaning.COMPLETE, List.of("https://SYNTHETIC.invalid:443/evidence?query=ignored",
+                "https://synthetic.invalid/evidence#other", "https://unrelated.invalid/unused"));
+        var evidence = stage.apply(context, answer, null);
+        assertTrue(evidence.gaps().isEmpty());
+        assertEquals("Example 2", JournalStage.firstChoice(context).journal());
+        String report = Files.readString(book.store().open(id).directory().resolve(JournalSearchReport.FILE));
+        assertTrue(report.contains(evidence.receipts().getFirst().location().split("#")[1]));
+        assertTrue(report.contains("共 33 栏，其中 32 栏"));
+        assertTrue(report.contains("第 2 条 · Example 2 · regular（本轮首投）"));
+        assertTrue(report.contains("第 2 条 · Example 2 · regular，请打开登记页核对原文和适用范围。涉及费用来源"));
+        assertEquals(32, report.lines().filter(line -> line.endsWith("| 列出此页 |")).count());
+        assertTrue(report.contains("不能证明条款"));
+        for (String key : JournalStage.SOURCES)
+            assertEquals(3, report.lines().filter(line -> line.startsWith("| " + key + " |")).count());
+        for (String hidden : List.of("privateText", "anchor", "localText", "clause", "ignored", "unrelated", "合成检索依据"))
+            assertFalse(report.contains(hidden), hidden);
     }
 
     @Test void requireAnActualSearchPerClauseSourcesAndCurrentReservation() throws IOException {
