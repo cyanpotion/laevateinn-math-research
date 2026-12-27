@@ -76,7 +76,7 @@ final class StudioDialogueMemoryTest {
         dialogue.draft("第二份草稿");
         var info = dialogue.threads();
         assertEquals(List.of(second, first), info.stream().map(StudioDialogue.ThreadInfo::id).toList());
-        assertEquals("新对话", info.getFirst().title());
+        assertEquals("未发送的草稿", info.getFirst().title());
         assertEquals("为什么 有 12 格？", info.getLast().title());
         assertFalse(info.toString().contains("12 格"));
         assertFalse(dialogue.select(-1));
@@ -89,34 +89,72 @@ final class StudioDialogueMemoryTest {
         assertEquals(1, snapshot.size());
 
         assertEquals(8, dialogue.limit());
-        while (dialogue.threads().size() < dialogue.limit()) dialogue.create();
+        for (int i = info.size(); i < dialogue.limit(); i++) {
+            dialogue.create();
+            dialogue.draft("保留的草稿 " + i);
+        }
+        assertEquals(dialogue.limit(), dialogue.threads().size());
         int last = dialogue.current();
         assertThrows(IllegalStateException.class, dialogue::create);
         assertEquals(last, dialogue.current());
+        dialogue.draft("　 ");
+        assertEquals(dialogue.limit() - 1, dialogue.threads().size());
+        int replacement = dialogue.create();
+        assertFalse(dialogue.select(last));
+        dialogue.draft("替换后的草稿");
+        assertEquals(dialogue.limit(), dialogue.threads().size());
         assertTrue(dialogue.select(second));
         dialogue.remove();
         assertFalse(dialogue.select(second));
         assertEquals(first, dialogue.current());
         assertEquals("第一份草稿", dialogue.draft());
+        assertTrue(dialogue.select(replacement));
+        assertEquals("替换后的草稿", dialogue.draft());
         assertNotEquals(second, dialogue.create());
         dialogue.clear();
         dialogue.remove();
         assertFresh(first);
+        assertTrue(dialogue.threads().isEmpty());
+    }
+
+    @Test void repeatedNewConversationsForgetBlankInputsAndRestoreDefaultPreferences() {
+        assertTrue(dialogue.threads().isEmpty());
+        int draft = dialogue.current();
+        dialogue.draft("private draft");
+        var saved = dialogue.threads();
+        int empty = dialogue.create();
+        for (int i = 0; i < dialogue.limit() * 2; i++) {
+            dialogue.choice(new Choice("other", "high"));
+            dialogue.toggleHistory();
+            dialogue.draft(" \n\t　");
+            assertEquals(saved, dialogue.threads());
+            int previous = empty;
+            empty = dialogue.create();
+            assertFresh(previous);
+            assertNull(dialogue.choice());
+            assertTrue(dialogue.includeHistory());
+        }
+        assertTrue(dialogue.select(draft));
+        assertFalse(dialogue.select(empty));
+        assertEquals("private draft", dialogue.draft());
+        assertEquals(saved, dialogue.threads());
     }
 
     @Test void privateContentCoversInactiveDraftsAndRepliesExcludedFromReplay() {
         assertFalse(dialogue.hasPrivateContent());
         int draft = dialogue.current();
         dialogue.draft("private draft");
-        int reply = dialogue.create();
+        int empty = dialogue.create();
         assertTrue(dialogue.hasPrivateContent());
         assertTrue(dialogue.select(draft));
+        assertFalse(dialogue.select(empty));
         dialogue.draft("");
         assertFalse(dialogue.hasPrivateContent());
-        assertTrue(dialogue.select(reply));
+        int reply = dialogue.create();
+        assertFalse(dialogue.select(draft));
         turn("local only", "Bearer synthetic-value");
         assertTrue(dialogue.context().isEmpty());
-        assertTrue(dialogue.select(draft));
+        dialogue.create();
         assertTrue(dialogue.hasPrivateContent());
         assertTrue(dialogue.select(reply));
         dialogue.remove();
@@ -168,12 +206,15 @@ final class StudioDialogueMemoryTest {
 
     @Test void cancelledLateDuplicateAndSwitchedRepliesCannotReviveAConversation() {
         var old = dialogue.begin(room, "repeat");
+        assertTrue(dialogue.threads().isEmpty());
         assertThrows(IllegalStateException.class, () -> dialogue.begin(room, "overlap"));
         dialogue.cancel();
         var fresh = dialogue.begin(room, "repeat");
         assertFalse(dialogue.completed(room, old, "late"));
         assertFalse(dialogue.completed(room, null, "none"));
+        assertTrue(dialogue.threads().isEmpty());
         assertTrue(dialogue.completed(room, fresh, "correct"));
+        assertEquals("repeat", dialogue.threads().getFirst().title());
         assertFalse(dialogue.completed(room, fresh, "duplicate"));
         var blank = dialogue.begin(room, "empty");
         assertFalse(dialogue.completed(room, blank, "  "));
@@ -186,7 +227,8 @@ final class StudioDialogueMemoryTest {
         assertEquals(List.of(new Turn("repeat", "correct")), dialogue.context());
         var deleting = dialogue.begin(room, "remove");
         dialogue.remove();
-        assertEquals(next, dialogue.current());
+        assertFresh(next);
+        assertTrue(dialogue.threads().isEmpty());
         assertFalse(dialogue.completed(room, deleting, "after delete"));
         assertTrue(dialogue.context().isEmpty());
     }
@@ -221,17 +263,15 @@ final class StudioDialogueMemoryTest {
     }
 
     @Test void eachConversationHasItsOwnChoiceAndActivityTimesEvenWhenRevisited() {
-        var created = dialogue.threads().getFirst();
-        assertEquals(created.startedAt(), created.updatedAt());
         assertNull(dialogue.choice());
-        var firstChoice = new Choice("gpt-6-astra", "xhigh");
-        dialogue.choice(firstChoice);
-        assertEquals(created, dialogue.threads().getFirst());
         var before = Instant.now();
         dialogue.draft("first draft");
         var edited = dialogue.threads().getFirst();
-        assertEquals(created.startedAt(), edited.startedAt());
+        assertFalse(edited.startedAt().isAfter(before));
         assertFalse(edited.updatedAt().isBefore(before));
+        var firstChoice = new Choice("gpt-6-astra", "xhigh");
+        dialogue.choice(firstChoice);
+        assertEquals(edited, dialogue.threads().getFirst());
         int next = dialogue.create();
         assertNull(dialogue.choice());
         var secondChoice = new Choice("other", "high");
@@ -240,7 +280,7 @@ final class StudioDialogueMemoryTest {
         turn("second question", "answer");
         var replied = dialogue.threads().getFirst();
         assertFalse(replied.updatedAt().isBefore(before));
-        assertTrue(dialogue.select(created.id()));
+        assertTrue(dialogue.select(edited.id()));
         assertEquals(firstChoice, dialogue.choice());
         dialogue.draft("first draft");
         assertEquals(edited, dialogue.threads().getLast());
@@ -363,7 +403,6 @@ final class StudioDialogueMemoryTest {
 
     private void assertFresh(int old) {
         assertNotEquals(old, dialogue.current());
-        assertEquals(1, dialogue.threads().size());
         assertFalse(dialogue.select(old));
         assertTrue(dialogue.turns().isEmpty());
         assertTrue(dialogue.context().isEmpty());

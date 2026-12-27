@@ -12,11 +12,38 @@ class StudioChatHistoryKeysTest {
     private final StudioDialogue dialogue = new StudioDialogue();
     private final StudioChatHistoryKeys keys = new StudioChatHistoryKeys();
 
+    @Test void emptyHistoryIgnoresNavigationAndEnterAndSelectsOnlyVisibleDrafts(@TempDir Path home) throws Exception {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var chat = session.chat;
+            chat.open(session);
+            for (int i = 0; i < 12; i++) chat.press(session, "chat_new");
+            int blank = chat.dialogue.current();
+            chat.press(session, "chat_history");
+            for (int key : new int[]{GLFW_KEY_HOME, GLFW_KEY_END, GLFW_KEY_UP, GLFW_KEY_DOWN,
+                    GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER}) {
+                chat.key(session, key, 0);
+                assertTrue(chat.history);
+                assertEquals(blank, chat.dialogue.current());
+                assertTrue(chat.dialogue.threads().isEmpty());
+            }
+            chat.key(session, GLFW_KEY_ESCAPE, 0);
+            chat.dialogue.draft("有内容的草稿");
+            chat.press(session, "chat_new");
+            chat.press(session, "chat_history");
+            assertEquals(blank, chat.historyKeys.focused(chat.dialogue));
+            chat.key(session, GLFW_KEY_ENTER, 0);
+            assertFalse(chat.history);
+            assertEquals("有内容的草稿", chat.input.text());
+        }
+    }
+
     @Test void arrowsFollowDisplayOrderWithoutSwitchingConversations() {
         int oldest = dialogue.current();
+        dialogue.draft("最早的草稿");
         int middle = dialogue.create();
         dialogue.draft("先保留这个问题");
         int newest = dialogue.create();
+        dialogue.draft("最新一段");
         assertTrue(dialogue.select(middle));
         assertEquals(middle, keys.focused(dialogue));
         moveTo(GLFW_KEY_UP, newest);
@@ -32,10 +59,14 @@ class StudioChatHistoryKeysTest {
 
     @Test void firstAndLastStayInBoundsForOneRowAndAFullList() {
         int oldest = dialogue.current();
+        dialogue.draft("最早的草稿");
         for (int key : new int[]{GLFW_KEY_HOME, GLFW_KEY_END, GLFW_KEY_UP, GLFW_KEY_DOWN}) {
             moveTo(key, oldest);
         }
-        for (int i = 1; i < dialogue.limit(); i++) dialogue.create();
+        for (int i = 1; i < dialogue.limit(); i++) {
+            dialogue.create();
+            dialogue.draft("草稿 " + i);
+        }
         int newest = dialogue.current();
         moveTo(GLFW_KEY_HOME, newest);
         moveTo(GLFW_KEY_UP, newest);
@@ -45,20 +76,25 @@ class StudioChatHistoryKeysTest {
 
     @Test void removedOrClearedFocusFallsBackToTheActiveThread() {
         int oldest = dialogue.current();
+        dialogue.draft("最早的草稿");
         int middle = dialogue.create();
+        dialogue.draft("第二段");
         int newest = dialogue.create();
+        dialogue.draft("最新一段");
         moveTo(GLFW_KEY_DOWN, middle);
         assertTrue(dialogue.select(middle));
         dialogue.remove();
         assertEquals(oldest, keys.focused(dialogue));
         moveTo(GLFW_KEY_UP, newest);
         dialogue.clear();
-        assertEquals(dialogue.current(), keys.focused(dialogue));
+        assertEquals(0, keys.focused(dialogue));
     }
 
     @Test void navigationNeverHandlesActivationCancellationOrDeletion() {
         int oldest = dialogue.current();
+        dialogue.draft("最早的草稿");
         int newest = dialogue.create();
+        dialogue.draft("最新一段");
         moveTo(GLFW_KEY_END, oldest);
         for (int key : new int[]{GLFW_KEY_ENTER, GLFW_KEY_KP_ENTER, GLFW_KEY_ESCAPE,
                 GLFW_KEY_DELETE, GLFW_KEY_BACKSPACE, GLFW_KEY_SPACE}) {
@@ -74,8 +110,10 @@ class StudioChatHistoryKeysTest {
         var chat = new StudioChat();
         chat.open(session);
         int oldest = chat.dialogue.current();
+        chat.dialogue.draft("第一段");
         chat.press(session, "chat_new");
         int newest = chat.dialogue.current();
+        chat.dialogue.draft("第二段");
         chat.press(session, "chat_history");
 
         var canvas = new StudioCanvas();

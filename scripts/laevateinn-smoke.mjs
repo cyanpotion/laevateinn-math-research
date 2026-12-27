@@ -227,8 +227,7 @@ async function exercise(client, state, tag) {
   expect(emptyRoom);
   passed(runtime + ' desktop-only exit leaves the room open');
   const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false };
-  const initialChat = { ...chat, chatSessions: 1 };
-  const newChat = { ...chat, chatSessions: 2 };
+  const initialChat = { ...chat, chatSessions: 0 };
   assert.equal(control('chat').nativeOnly, false);
   await press('chat', initialChat);
   await capture('01-chat');
@@ -245,17 +244,18 @@ async function exercise(client, state, tag) {
   }
   state = await client.state();
   expect({ ...initialChat, busy: false, shellEnabled: false });
-  await press('chat_new', newChat);
-  await press('chat_history', { ...newChat, chatHistory: true });
+  await press('chat_new', initialChat);
+  await press('chat_history', { ...initialChat, chatHistory: true });
   assert.deepEqual(Object.keys(state).filter(name => name.startsWith('chat')).sort(),
     ['chatContext', 'chatHistory', 'chatSessions', 'chatTurns']);
   await capture('01-chat-history');
-  await rejectDesktopActions('chat_delete');
-  await key('ESCAPE', newChat);
+  assert.equal(visible('chat_delete'), false);
+  await assert.rejects(client.command('press', { id: 'chat_delete' }), /Research room action unavailable/);
+  await key('ESCAPE', initialChat);
   await key('ESCAPE', emptyRoom);
-  await press('chat', newChat);
+  await press('chat', initialChat);
   await press('chat_close', emptyRoom);
-  passed(runtime + ' offline chat, independent empty sessions, history navigation and desktop-only login');
+  passed(runtime + ' offline chat, empty sessions excluded from history, history navigation and desktop-only login');
 
   const season = state.season;
   const seasons = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];

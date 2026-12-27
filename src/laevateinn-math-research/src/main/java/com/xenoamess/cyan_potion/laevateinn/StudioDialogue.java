@@ -36,7 +36,7 @@ final class StudioDialogue {
         Advisor.Choice choice;
         Login lastLogin;
         int knownSuffix;
-        String title = "新对话";
+        String title = "未发送的草稿";
         String draft = "";
         double reading = -1;
         boolean includeHistory = true;
@@ -44,6 +44,8 @@ final class StudioDialogue {
         List<Turn> context = List.of();
 
         Conversation(int id) { this.id = id; }
+
+        boolean inHistory() { return !turns.isEmpty() || !draft.isBlank(); }
 
         void touch() {
             var now = Instant.now();
@@ -153,22 +155,29 @@ final class StudioDialogue {
 
     int limit() { return THREADS; }
 
-    int create() {
-        if (threads.size() == THREADS) throw new IllegalStateException("请先删除一段对话，再新建。");
+    // Only the active input may be empty. Leaving it frees the slot and its local settings.
+    private void leaveCurrent() {
         cancel();
+        if (current != null && !current.inHistory()) threads.remove(current);
+    }
+
+    int create() {
+        if (threads.size() == THREADS && current.inHistory()) {
+            throw new IllegalStateException("请先删除一段对话，再新建。");
+        }
+        leaveCurrent();
         current = new Conversation(++next);
         threads.addFirst(current);
         return current.id;
     }
 
     boolean select(int id) {
-        for (var thread : threads) {
-            if (thread.id != id) continue;
-            if (thread != current) cancel();
-            current = thread;
-            return true;
-        }
-        return false;
+        if (current.id == id) return true;
+        var target = threads.stream().filter(thread -> thread.id == id).findFirst().orElse(null);
+        if (target == null) return false;
+        leaveCurrent();
+        current = target;
+        return true;
     }
 
     int current() { return current.id; }
@@ -193,7 +202,8 @@ final class StudioDialogue {
     }
 
     List<ThreadInfo> threads() {
-        return threads.stream().map(t -> new ThreadInfo(t.id, t.title, t.startedAt, t.updatedAt)).toList();
+        return threads.stream().filter(Conversation::inHistory)
+                .map(t -> new ThreadInfo(t.id, t.title, t.startedAt, t.updatedAt)).toList();
     }
 
     /** The history picker exposes titles even when the selected conversation is blank. */

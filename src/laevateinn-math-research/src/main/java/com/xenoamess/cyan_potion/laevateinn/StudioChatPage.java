@@ -92,10 +92,10 @@ final class StudioChatPage {
                 size, dark ? LIGHT : INK);
     }
 
-    private void welcome() {
+    private void emblem(int y) {
         var mark = (Graphics2D) g.create();
         try {
-            mark.translate(444, 252);
+            mark.translate(444, y);
             mark.setColor(new Color(0xefe4c9));
             mark.fillOval(-49, -49, 98, 98);
             mark.setStroke(new BasicStroke(1.5f));
@@ -108,10 +108,14 @@ final class StudioChatPage {
             mark.dispose();
         }
         g.setColor(INK);
-        star(444, 252, 23);
+        star(444, y, 23);
         g.setColor(WARM);
-        star(520, 217, 9);
-        star(359, 268, 6);
+        star(520, y - 35, 9);
+        star(359, y + 16, 6);
+    }
+
+    private void welcome() {
+        emblem(252);
         String greeting = "今天，我们从哪里开始？";
         c.title(greeting, 444 - greeting.length() * 17, 370, 34, INK);
         String sub = "写下一个猜想，或是刚才没想通的那一步。";
@@ -134,10 +138,21 @@ final class StudioChatPage {
     private void history() {
         c.title("历史对话", 80, 194, 29, INK);
         c.text("仅本次运行保留   ·   最多 8 段", 243, 192, 17, MUTE);
-        c.text("本机时间", 730, 192, 17, WARM);
+        c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 842, 18, WARM);
         var rows = chat.dialogue.threads();
+        if (rows.isEmpty()) {
+            emblem(350);
+            String title = "还没有历史对话";
+            c.title(title, 444 - title.length() * 15, 468, 30, INK);
+            String hint = "写下草稿或聊过一轮后，对话会显示在这里。";
+            c.text(hint, 444 - c.width(hint, 20) / 2, 515, 20, MUTE);
+            String back = "点「回到对话」或按 Esc 开始聊天。";
+            c.text(back, 444 - c.width(back, 18) / 2, 558, 18, WARM);
+            return;
+        }
+        c.text("本机时间", 730, 192, 17, WARM);
         int focus = chat.historyKeys.focused(chat.dialogue);
-        int i = 0;
+        int i = 0, currentRow = 0;
         for (var item : rows) {
             String id = "chat_pick_" + item.id();
             int y = 226 + i * 61;
@@ -158,14 +173,25 @@ final class StudioChatPage {
             StudioPool.excerpt(g, item.title(), 141, y + 23, 570, 19, 1, INK, true);
             c.text("开始   " + CLOCK.format(item.startedAt()), 141, y + 45, 15, MUTE);
             c.text("最近   " + CLOCK.format(item.updatedAt()), 385, y + 45, 15, MUTE);
-            if (selected) c.text("当前", 742, y + 33, 17, INK);
+            if (selected) {
+                currentRow = i;
+                c.text("当前", 742, y + 33, 17, INK);
+            }
         }
-        c.lines(chat.confirm ? "再点一次确认删除，包括这段对话的草稿。" :
-                rows.size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
-                "选择一段对话，接着上次的内容聊。", 80, 757, 525, 19, 1, MUTE);
-        chip("chat_delete", chat.confirm ? "确认删除" : "删除当前对话", 613, 727, 193, 46, false, true);
+        if (currentRow == 0) {
+            c.text("空白对话不会列入历史。选择一段对话即可继续。", 80, 757, 19, MUTE);
+        } else if (focus != chat.dialogue.current()) {
+            c.text("要删除选中的对话，请先打开它，再回到历史对话。", 80, 757, 19, MUTE);
+        } else if (chat.confirm) {
+            // Keep confirmation clear of both the initial click and the send button that reappears.
+            chip("chat_delete", "确认删除", 80, 727, 193, 46, false, true);
+            c.text("将删除第 0" + currentRow + " 段对话和其中的草稿。", 301, 757, 19, MUTE);
+        } else {
+            c.lines(rows.size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
+                    "选择一段对话，接着上次的内容聊。", 80, 757, 525, 19, 1, MUTE);
+            chip("chat_delete", "删除当前对话", 613, 727, 193, 46, false, true);
+        }
         c.text("↑ ↓ 选择    Home / End 首尾    Enter 打开    Esc 返回", 80, 807, 18, MUTE);
-        c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 842, 18, WARM);
     }
 
     private void composer(ResearchSession s) {

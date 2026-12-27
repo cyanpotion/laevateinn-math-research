@@ -109,7 +109,9 @@ final class StudioModelChoiceJourneyTest {
         assertEquals(alternate, room.advisor.resolveChoice(null));
         click("chat");
         assertEquals(INITIAL, room.chat.dialogue.choice());
+        room.chatText("第一段草稿");
         click("chat_new");
+        room.chatText("第二段草稿");
         var second = room.chat.dialogue.current();
         assertNotEquals(first, second);
         assertEquals(alternate, room.chat.dialogue.choice());

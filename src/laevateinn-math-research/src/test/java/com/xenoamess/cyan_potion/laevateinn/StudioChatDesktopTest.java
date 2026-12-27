@@ -39,6 +39,7 @@ final class StudioChatDesktopTest {
     }
 
     @Test void aDraftInAnotherConversationKeepsSignedOutChatLocal() throws IOException {
+        int saved = room.chat.dialogue.current();
         room.chatText("留在上一段对话里的草稿");
         room.chat.press(room, "chat_new");
         assertTrue(room.chat.input.text().isEmpty());
@@ -50,7 +51,8 @@ final class StudioChatDesktopTest {
         assertTrue(canvas.controls.stream().allMatch(StudioCanvas.Control::nativeOnly));
         room.chat.press(room, "chat_history");
         canvas.paint(room);
-        assertNotNull(canvas.find("chat_delete"));
+        assertNull(canvas.find("chat_delete"));
+        assertNotNull(canvas.find("chat_pick_" + saved));
         assertTrue(canvas.controls.stream().allMatch(StudioCanvas.Control::nativeOnly));
     }
 

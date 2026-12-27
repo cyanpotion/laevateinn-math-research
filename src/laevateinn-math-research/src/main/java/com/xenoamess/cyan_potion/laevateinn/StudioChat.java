@@ -188,7 +188,10 @@ final class StudioChat {
         if (history) {
             if (modifiers != 0) return;
             if (historyKeys.move(dialogue, key)) confirm = false;
-            else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) select(historyKeys.focused(dialogue));
+            else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) {
+                int id = historyKeys.focused(dialogue);
+                if (id != 0) select(id);
+            }
             return;
         }
         cancelDrag();

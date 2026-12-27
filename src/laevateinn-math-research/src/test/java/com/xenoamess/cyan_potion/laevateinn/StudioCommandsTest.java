@@ -145,9 +145,9 @@ final class StudioCommandsTest {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             assertFalse(chatButton(room, "chat").get("nativeOnly").booleanValue());
             room.execute("press", JSON.createObjectNode().put("id", "chat"));
-            assertOfflineChat(room, 1, false);
+            assertOfflineChat(room, 0, false);
             room.execute("press", JSON.createObjectNode().put("id", "chat_input"));
-            assertOfflineChat(room, 1, false);
+            assertOfflineChat(room, 0, false);
             var login = chatButton(room, "chat_login");
             assertTrue(login.get("nativeOnly").booleanValue());
             var point = JSON.createObjectNode().put("x", login.get("x").intValue()).put("y", login.get("y").intValue());
@@ -160,21 +160,21 @@ final class StudioCommandsTest {
                 assertThrows(IllegalArgumentException.class, () -> room.execute("ui_key",
                         JSON.createObjectNode().put("key", key)), key);
             }
-            assertOfflineChat(room, 1, false);
+            assertOfflineChat(room, 0, false);
             room.execute("press", JSON.createObjectNode().put("id", "chat_new"));
-            assertOfflineChat(room, 2, false);
+            assertOfflineChat(room, 0, false);
             room.execute("press", JSON.createObjectNode().put("id", "chat_history"));
-            assertOfflineChat(room, 2, true);
+            assertOfflineChat(room, 0, true);
             assertThrows(IllegalArgumentException.class, () -> room.execute("press",
                     JSON.createObjectNode().put("id", "chat_delete")));
-            assertOfflineChat(room, 2, true);
+            assertOfflineChat(room, 0, true);
             var escape = JSON.createObjectNode().put("key", "ESCAPE");
             room.execute("ui_key", escape);
-            assertOfflineChat(room, 2, false);
+            assertOfflineChat(room, 0, false);
             room.execute("ui_key", escape);
             assertEquals("ROOM", room.state().get("screen").textValue());
             room.execute("press", JSON.createObjectNode().put("id", "chat"));
-            assertOfflineChat(room, 2, false);
+            assertOfflineChat(room, 0, false);
             room.execute("press", JSON.createObjectNode().put("id", "chat_close"));
             assertEquals("ROOM", room.state().get("screen").textValue());
             room.execute("press", JSON.createObjectNode().put("id", "pool"));

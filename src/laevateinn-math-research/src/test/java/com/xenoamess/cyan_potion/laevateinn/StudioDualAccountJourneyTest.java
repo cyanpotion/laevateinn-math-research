@@ -169,6 +169,7 @@ class StudioDualAccountJourneyTest {
             assertEquals(a, advisor.selectedAccount().orElseThrow());
             click(room, "chat");
             click(room, "chat_new");
+            assertEquals(0, room.state().path("chatSessions").asInt(-1));
             int personal = room.chat.dialogue.current();
             firstMessage(room, "A only", first, 1);
             room.chatText("A draft");
@@ -192,13 +193,14 @@ class StudioDualAccountJourneyTest {
                 assertEquals(b, advisor.selectedAccount().orElseThrow());
                 assertTrue(approval.valid());
                 click(room, "chat");
-                assertEquals(2, room.state().path("chatSessions").intValue());
+                assertEquals(1, room.state().path("chatSessions").intValue());
                 assertEquals(personal, room.chat.dialogue.current());
                 assertEquals("A draft", room.chat.input.text());
                 assertEquals(List.of(new Turn("A only", "answer-1")), room.chat.dialogue.context());
                 assertTrue(room.chat.dialogue.needsConsent(room));
                 click(room, "chat_new");
                 int lab = room.chat.dialogue.current();
+                assertEquals(1, room.state().path("chatSessions").intValue());
                 firstMessage(room, "B only", second, 2);
                 for (var privateText : List.of("A only", "answer-1", "A draft")) {
                     assertFalse(turns.getLast().body().toString().contains(privateText));
@@ -239,7 +241,7 @@ class StudioDualAccountJourneyTest {
                 assertTrue(room.approval.showing());
                 click(room, "approval_cancel");
                 assertEquals("B follow-up", room.chat.input.text());
-                assertEquals(3, room.state().path("chatSessions").intValue());
+                assertEquals(2, room.state().path("chatSessions").intValue());
                 click(room, "chat_history");
                 click(room, "chat_pick_" + personal);
                 assertEquals("A draft", room.chat.input.text());
@@ -294,6 +296,29 @@ class StudioDualAccountJourneyTest {
                 assertEquals(second, turns.getLast().authorization());
                 assertEquals(List.of("B only", "answer-2", "B after recovery"), turns.getLast().body().path("input")
                         .valueStream().map(row -> row.path("content").textValue()).toList());
+                assertFalse(room.chat.dialogue.needsConsent(room));
+
+                // A blank composer stays out of the picker. Continuing A's conversation on B
+                // still needs approval and must not include B's own conversation.
+                click(room, "chat_new");
+                click(room, "chat_history");
+                assertEquals(2, room.state().path("chatSessions").intValue());
+                assertEquals(List.of("chat_pick_" + lab, "chat_pick_" + personal),
+                        room.state().path("controls").valueStream().map(c -> c.path("id").asText())
+                                .filter(id -> id.startsWith("chat_pick_")).toList());
+                click(room, "chat_pick_" + personal);
+                assertTrue(room.chat.dialogue.needsConsent(room));
+                room.chatText("Continue on B");
+                click(room, "chat_send");
+                assertTrue(room.approval.showing());
+                assertEquals(5, turns.size());
+                click(room, "approval_confirm");
+                assertEquals(6, turns.size());
+                assertEquals(second, turns.getLast().authorization());
+                assertEquals(List.of("A only", "answer-1", "A again", "answer-4", "Continue on B"),
+                        turns.getLast().body().path("input").valueStream()
+                                .map(row -> row.path("content").textValue()).toList());
+                assertEquals(personal, room.chat.dialogue.current());
                 assertFalse(room.chat.dialogue.needsConsent(room));
             }
         } finally {

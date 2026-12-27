@@ -12,7 +12,10 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_END;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_HOME;
 
 final class StudioChatPageChoicesTest {
     private ResearchSession room;
@@ -82,6 +85,67 @@ final class StudioChatPageChoicesTest {
             if (previous != null) assertFalse(Arrays.equals(previous, title), "title suffix");
             previous = title;
         }
+    }
+
+    @Test void emptyHistoryOffersAReturnToTheComposerWithoutRowsOrDeletion() {
+        click("chat_history");
+        paint();
+        assertTrue(canvas.controls.stream().noneMatch(control -> control.id().startsWith("chat_pick_")));
+        assertNull(canvas.find("chat_delete"));
+        assertTrue(hasText(325, 447, 240), "empty history heading");
+        assertTrue(hasText(236, 501, 416), "what appears in history");
+        click("chat_history");
+        paint();
+        assertNotNull(canvas.find("chat_input"));
+    }
+
+    @Test void aBlankCurrentConversationDoesNotOfferToDeleteTheOnlyVisibleDraft() {
+        int saved = room.chat.dialogue.current();
+        room.chatText("保留这一段草稿");
+        click("chat_new");
+        int blank = room.chat.dialogue.current();
+        click("chat_history");
+        room.chatKey(GLFW_KEY_HOME, 0);
+        paint();
+        assertNull(canvas.find("chat_pick_" + blank));
+        assertNull(canvas.find("chat_delete"));
+        assertEquals(blank, room.chat.dialogue.current());
+        click("chat_pick_" + saved);
+        assertEquals("保留这一段草稿", room.chat.input.text());
+    }
+
+    @Test void browsingAnotherRowHidesDeletionAndADoubleClickCannotConfirmIt() {
+        room.chatText("第一段草稿");
+        click("chat_new");
+        room.chatText("第二段草稿");
+        click("chat_history");
+        room.chatKey(GLFW_KEY_END, 0);
+        paint();
+        assertNull(canvas.find("chat_delete"));
+        room.chatKey(GLFW_KEY_HOME, 0);
+        var delete = click("chat_delete");
+        paint();
+        var confirm = button("chat_delete");
+        assertFalse(confirm.intersects(delete));
+        click(delete);
+        assertTrue(room.chat.confirm);
+        assertEquals(2, room.chat.dialogue.threads().size());
+        click(confirm);
+        paint();
+        assertFalse(confirm.intersects(button("chat_send")));
+        assertEquals("第一段草稿", room.chat.input.text());
+    }
+
+    private Rectangle click(String id) {
+        paint();
+        var area = button(id);
+        click(area);
+        return area;
+    }
+
+    private void click(Rectangle area) {
+        var point = JSON.createObjectNode().put("x", (int) area.getCenterX()).put("y", (int) area.getCenterY());
+        assertTrue(room.input("ui_click", point).path("ok").asBoolean());
     }
 
     private boolean hasText(int x, int y, int width) {

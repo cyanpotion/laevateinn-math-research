@@ -144,6 +144,7 @@ final class ResearchSceneTest {
     @Test void queuedInputCannotReachADraftRevealedByClickOrEscape(@TempDir Path home) throws Exception {
         try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
             click(room, "chat");
+            room.chatText("原有草稿");
             int original = room.chatInputScope();
             var typed = new StringBuilder();
             var pending = new ArrayList<Runnable>();

@@ -51,11 +51,13 @@ final class StudioChatReadingTest {
 
     @Test void switchingBeforeTheNextFramePreservesBothReaders() {
         int first = chat.dialogue.current();
+        room.chatText("第一段笔记");
         draw();
         chat.scroll(2.5);
         draw();
         int middle = canvas.find("chat_copy_3").y();
         chat.press(room, "chat_new");
+        room.chatText("第二段笔记");
         int second = chat.dialogue.current();
         draw();
         assertNull(canvas.find("chat_bottom"));
@@ -75,9 +77,11 @@ final class StudioChatReadingTest {
 
     @Test void deletingTheSelectedThreadRestoresItsNeighborAndChangingEditionsKeepsItsPosition() {
         int first = chat.dialogue.current();
+        room.chatText("第一段笔记");
         draw();
         chat.scroll(100);
         chat.press(room, "chat_new");
+        room.chatText("第二段笔记");
         draw();
         chat.scroll(2.5);
         chat.press(room, "chat_history");
@@ -98,6 +102,7 @@ final class StudioChatReadingTest {
 
     @Test void anOffsetInsideADiscardedPreviewFallsBackToFollowingTheLastAnswer() {
         int first = chat.dialogue.current();
+        room.chatText("第一段笔记");
         String preview = "未完成的推导\n".repeat(30);
         draw(preview);
         chat.scroll(2.5);
@@ -105,6 +110,7 @@ final class StudioChatReadingTest {
         assertNotNull(canvas.find("chat_bottom"));
         assertNull(canvas.find("chat_copy_5"));
         chat.press(room, "chat_new");
+        room.chatText("第二段笔记");
         pick(first);
         draw();
         assertNotNull(canvas.find("chat_copy_5"));

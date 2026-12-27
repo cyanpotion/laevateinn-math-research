@@ -11,13 +11,14 @@ final class StudioChatHistoryKeys {
     void reset() { focus = 0; }
 
     int focused(StudioDialogue dialogue) {
-        if (focus == 0) return dialogue.current();
         var rows = dialogue.threads();
+        if (rows.isEmpty()) return 0;
         return rows.get(index(rows, dialogue.current())).id();
     }
 
     boolean move(StudioDialogue dialogue, int key) {
         var rows = dialogue.threads();
+        if (rows.isEmpty()) return false;
         int last = rows.size() - 1;
         int next = switch (key) {
             case GLFW_KEY_UP -> Math.max(0, index(rows, dialogue.current()) - 1);
