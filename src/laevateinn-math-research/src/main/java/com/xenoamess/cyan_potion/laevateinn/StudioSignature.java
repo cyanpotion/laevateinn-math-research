@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook.Snapshot;
 import com.xenoamess.cyan_potion.laevateinn.identity.SignedFiles;
+import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
@@ -26,12 +27,14 @@ final class StudioSignature {
         s.async("正在本机核对匿名稿和排版记录…", () -> {
             try {
                 String source = selection.manuscript();
+                // The shelf keeps the opening topic even when the manuscript is retitled.
+                String title = ArticleSource.read(source).orElseThrow().title();
                 var book = new IdentityBook(profile);
                 var bound = book.snapshot(selection.paper.id(), selection.edition);
                 List<String> aliases = bound.anonymous() ? book.aliases() : List.of();
                 return () -> {
                     if (!selection.current(s)) return;
-                    if (!bound.anonymous()) selection.confirm(s, source, bound, null);
+                    if (!bound.anonymous()) selection.confirm(s, source, title, bound, null);
                     else if (aliases.isEmpty()) s.message = "请先在研究设置填写身份卡，再为本版选择作者。";
                     else {
                         String form = "# 本地别名  " + String.join("、", aliases)
@@ -41,7 +44,7 @@ final class StudioSignature {
                             try {
                                 Snapshot preview = book.preview(choices);
                                 if (preview.anonymous()) s.message = "保留匿名稿，未生成署名文件。";
-                                else selection.confirm(s, source, preview, choices);
+                                else selection.confirm(s, source, title, preview, choices);
                             } catch (IOException | IllegalArgumentException invalid) {
                                 s.message = "请核对本地别名、英文署名和所选字段，每位作者只填写一次。";
                             }
@@ -70,8 +73,8 @@ final class StudioSignature {
             return notebook.store().readVersion(paper.id(), edition, 4 * 1024 * 1024);
         }
 
-        private void confirm(ResearchSession s, String source, Snapshot selected, String choices) {
-            String preview = "第 " + edition + " 版 · " + paper.title() + "\n"
+        private void confirm(ResearchSession s, String source, String title, Snapshot selected, String choices) {
+            String preview = "第 " + edition + " 版 · " + title + "\n"
                     + (choices == null ? "使用本版已确认的署名，不读取新版身份卡。" : "仅本版固定以下字段。修改署名请另存新版。")
                     + "\n\n" + selected.preview() + "\n\n"
                     + "在玩家档案中保存 main.tex、main.pdf 和校验清单，并打开本机目录。"
