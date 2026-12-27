@@ -27,6 +27,14 @@
 
 [安装 Codex](getting-started.md)后可在「研究设置 → 检查 Codex」做本地探测。已选定 Codex 的请求若主程序摘要、版本或配置核验失败，就停下核对。不会调用系统 PATH 中的其他版本，也不会把该请求自动改发到另一个通道。
 
+## 研究请求如何使用代理
+
+[研究设置 → 网络代理](desktop.md#网络代理)在本机玩家档案的 `network/proxy.tsv` 保存连接方式。首次默认跟随系统，也可选择直接连接或手动 HTTP 代理。[NetworkProxy](../src/main/java/com/xenoamess/cyan_potion/laevateinn/network/NetworkProxy.java)只向本次会话的客户端提供路由，不改写系统或全局 JVM 设置。手动地址只接受无凭据的主机和端口，通过 HTTP CONNECT 连接 HTTPS 服务。设置损坏会阻止这些外部请求，其他窗口已改动的设置不能被旧表单直接覆盖。
+
+- **游戏内授权与 Responses。** [Advisor](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)把同一个选择器交给账号管理和模型客户端。保存后从下一次请求生效。跟随系统时，Java 客户端若无法取得有效路由或首选是 SOCKS，就停止请求。系统浏览器自行决定如何联网。[登录回调](../src/main/java/com/xenoamess/cyan_potion/laevateinn/auth/LoopbackLogin.java)只监听本机 `127.0.0.1`，游戏的回环连接绕过代理。
+- **原版 Codex。** 新开的手动讨论和自动研究会话通过 [CodexNetwork](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexNetwork.java)固定启动时的路由。跟随系统时启用 `features.respect_system_proxy`，手动模式通过子进程的 `HTTPS_PROXY` 提供代理地址，`NO_PROXY` 排除回环地址。直连模式关闭系统代理并让所有目的地址绕过代理。[子进程配置](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)不复制宿主的代理环境变量。切换路由不会给 Codex 新增检索、Shell 或文件权限。
+- **测试与权限。** [连接测试](../src/main/java/com/xenoamess/cyan_potion/laevateinn/network/NetworkCheck.java)只请求固定的两份公开资源，不跟随重定向，不附带令牌、Cookie 或客户端证书。结果不能验证账号、推理权限或 Codex 进程连通性。游戏 MCP 能用 `press` 打开 `network` 页面，[本机专用控件](../src/test/java/com/xenoamess/cyan_potion/laevateinn/StudioNetworkTest.java)拒绝远程切换、编辑或发起测试。修改代理也不替代玩家对发送材料的授权。
+
 ## 自动研究如何写入论文
 
 1. 在「研究桌 → 研究记录 → 自动研究」核对预览，确认从当前步到本篇上架的委托。游戏绑定注册账号、当前登录、模型、推理强度、优化目标和稿件版本。账号到限或授权变化时停止，不能按账号优先级自动换号重发。退出后须重新授权。

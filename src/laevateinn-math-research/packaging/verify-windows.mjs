@@ -40,6 +40,12 @@ for (const entry of inventory.trimEnd().split('\n')) {
   assert.equal(createHash('sha256').update(await readFile(output)).digest('hex'), hash, name);
 }
 
+// Check the actual launcher argument file before starting the JVM. Reject overrides and app arguments.
+const jvmArgs = (await readFile(join(game, 'app', 'classpath.args'), 'utf8')).split(/\r?\n/).map(line => line.trim());
+const systemProxies = '-Djava.net.useSystemProxies=true';
+assert.deepEqual(jvmArgs.filter(arg => /^-Djava\.net\.useSystemProxies(?:=|$)/.test(arg)), [systemProxies]);
+assert.ok(jvmArgs.indexOf(systemProxies) < jvmArgs.indexOf('-cp'), 'Expected system proxies in the packaged JVM options');
+
 const encoded = text => Buffer.from(text, 'utf8').toString('base64');
 const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, USERPROFILE: user, HOME: user,
   CODEX_HOME: join(user, '.codex'), LAEVATEINN_START: join(game, 'Laevateinn.cmd'),
@@ -111,6 +117,30 @@ function checkResearchDesk(state) {
 
 async function press(client, id) {
   assert.equal((await client.command('press', { id })).ok, true, id);
+}
+
+async function checkNetworkSettings(client) {
+  await press(client, 'settings');
+  const settings = await client.state();
+  assert.equal(settings.screen, 'SETTINGS');
+  assert.equal(settings.controls.find(c => c.id === 'network')?.nativeOnly, false);
+  const before = await readFile(await client.screenshot(join(run, 'settings.png')));
+
+  await press(client, 'network');
+  const network = await client.state();
+  assert.equal(network.screen, 'NETWORK');
+  assert.equal(network.busy, false);
+  // Inspect the controls only. Even a rejected click must not open the editor or start a probe.
+  for (const id of ['network_system', 'network_direct', 'network_manual', 'network_test']) {
+    assert.deepEqual(network.controls.filter(c => c.id === id).map(c => c.nativeOnly), [true], id);
+  }
+  assert.equal(network.controls.find(c => c.id === 'network_back')?.nativeOnly, false);
+  const view = await readFile(await client.screenshot(join(run, 'network.png')));
+  assert.ok(!before.equals(view), 'Network settings retained the previous frame');
+  await press(client, 'network_back');
+  const restored = await client.state();
+  assert.equal(restored.screen, 'SETTINGS');
+  assert.equal(restored.busy, false);
 }
 
 async function checkEvents(client, expected) {
@@ -276,6 +306,7 @@ async function firstVisit(client, state) {
   assert.equal(state.cards + state.papers, 0);
   assert.equal(state.cardSkin, 'campus');
   await client.screenshot(join(run, 'room.png'));
+  await checkNetworkSettings(client);
   for (const id of ['more', 'resources', 'resource_refresh']) await press(client, id);
   assert.equal((await client.state()).screen, 'RESOURCES');
   await client.screenshot(join(run, 'resources.png'));
@@ -295,6 +326,7 @@ async function firstVisit(client, state) {
   await client.screenshot(join(run, 'desk.png'));
   const pages = await checkTimeline(client);
   const events = [
+    'press settings', 'press network', 'press network_back',
     'press more', 'press resources', 'press resource_refresh', 'press pool',
     'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic',
     'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'press skin_view_back', 'press skin_apply',
