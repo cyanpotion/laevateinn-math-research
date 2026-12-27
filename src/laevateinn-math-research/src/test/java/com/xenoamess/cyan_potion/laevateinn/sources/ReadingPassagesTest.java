@@ -1,0 +1,240 @@
+package com.xenoamess.cyan_potion.laevateinn.sources;
+
+import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages.Passage;
+import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.common.PDStream;
+import org.apache.pdfbox.pdmodel.documentinterchange.markedcontent.PDPropertyList;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationFreeText;
+import org.junit.jupiter.api.Test;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class ReadingPassagesTest {
+    @Test void keepsPhysicalPagesAndSkipsBlanksScansAndIsolatedPageNumbers() throws Exception {
+        byte[] pdf = pdf(null, "Two paths", "", "4", "A[2] < B[3]", null);
+        byte[] original = pdf.clone();
+        var read = ReadingPassages.extract(pdf);
+        assertEquals(6, read.pageCount());
+        assertEquals(List.of(1, 3, 4, 6), read.unreadablePages());
+        assertEquals(List.of(new Passage(2, 1, "Two paths"), new Passage(5, 1, "A[2] < B[3]")), read.passages());
+        assertEquals("Two pathsA[2] < B[3]".length(), read.characters());
+        assertTrue(read.page(3).isEmpty());
+        assertEquals(read.passages().getLast(), read.page(5).getFirst());
+        assertFalse(read.passages().toString().contains("Two paths"));
+        assertThrows(UnsupportedOperationException.class, () -> read.page(2).clear());
+        assertThrows(UnsupportedOperationException.class, () -> read.passages().clear());
+        assertThrows(UnsupportedOperationException.class, () -> read.unreadablePages().clear());
+        assertArrayEquals(original, pdf);
+    }
+
+    @Test void croppedAndRotatedPagesDoNotIncludeOffPageText() throws Exception {
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (int angle : List.of(0, 90, 180, 270)) {
+                var page = new PDPage();
+                page.setRotation(angle);
+                page.setCropBox(new PDRectangle(100, 100, 400, 400));
+                doc.addPage(page);
+                try (var out = new PDPageContentStream(doc, page)) {
+                    out.beginText();
+                    out.setFont(font, 10);
+                    out.newLineAtOffset(120, 530);
+                    out.showText("Outside");
+                    out.newLineAtOffset(0, -200);
+                    out.showText("Inside");
+                    out.endText();
+                }
+            }
+            var read = ReadingPassages.extract(save(doc));
+            for (int page = 1; page <= 4; page++) {
+                assertEquals("Inside", read.page(page).getFirst().text());
+            }
+        }
+    }
+
+    @Test void scansAloneHaveNoTextToSend() throws Exception {
+        var read = ReadingPassages.extract(pdf("", null, "  "));
+        assertEquals(List.of(1, 2, 3), read.unreadablePages());
+        assertTrue(read.passages().isEmpty());
+        assertEquals(0, read.characters());
+    }
+
+    @Test void aReplacementCharacterInAFormulaFlagsTheWholePageForReview() throws Exception {
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            var mapping = new PDStream(doc);
+            try (var writer = mapping.createOutputStream()) {
+                writer.write("""
+                        begincmap
+                        1 begincodespacerange <00> <FF> endcodespacerange
+                        1 beginbfchar <3C> <FFFD> endbfchar
+                        endcmap
+                        """.getBytes(UTF_8));
+            }
+            font.getCOSObject().setItem(COSName.TO_UNICODE, mapping);
+            for (String value : List.of("x < y", "x = y")) {
+                var page = new PDPage();
+                doc.addPage(page);
+                try (var out = new PDPageContentStream(doc, page)) {
+                    out.beginText();
+                    out.setFont(font, 10);
+                    out.newLineAtOffset(30, 400);
+                    out.showText(value);
+                    out.endText();
+                }
+            }
+            var read = ReadingPassages.extract(save(doc));
+            assertEquals(List.of(1), read.unreadablePages());
+            assertEquals(List.of(new Passage(2, 1, "x = y")), read.passages());
+        }
+    }
+
+    @Test void skipsPrivateMarkupAndNonPrintingText() throws Exception {
+        try (var doc = new PDDocument()) {
+            doc.getDocumentInformation().setAuthor("Private byline");
+            var page = new PDPage();
+            doc.addPage(page);
+            var annotation = new PDAnnotationFreeText();
+            annotation.setContents("Private review");
+            page.getAnnotations().add(annotation);
+            try (var out = new PDPageContentStream(doc, page)) {
+                out.beginText();
+                out.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 10);
+                out.newLineAtOffset(50, 700);
+                var properties = new COSDictionary();
+                properties.setString(COSName.ACTUAL_TEXT, "Private replacement");
+                out.beginMarkedContent(COSName.getPDFName("Span"), PDPropertyList.create(properties));
+                out.showText("Read me");
+                out.endMarkedContent();
+                out.setRenderingMode(RenderingMode.NEITHER);
+                out.showText("Private hidden layer");
+                out.endText();
+            }
+            var read = ReadingPassages.extract(save(doc));
+            assertEquals("Read me", read.passages().getFirst().text());
+        }
+    }
+
+    @Test void longPagesBreakAtLinesAndRestartNumberingWithoutTruncation() throws Exception {
+        String line = "We compare two paths in this graph and count their common edges.";
+        String page = (line + "\n").repeat(48);
+        byte[] pdf = pdf(page, "Next page");
+        var read = ReadingPassages.extract(pdf);
+        assertEquals(read.passages(), ReadingPassages.extract(pdf).passages());
+        var first = read.page(1);
+        assertTrue(first.size() > 1);
+        for (int i = 0; i < first.size(); i++) {
+            assertEquals(i + 1, first.get(i).part());
+            assertTrue(first.get(i).text().length() <= 1600);
+        }
+        assertEquals(page.strip(), first.stream().map(Passage::text).collect(Collectors.joining("\n")));
+        assertEquals(new Passage(2, 1, "Next page"), read.page(2).getFirst());
+    }
+
+    @Test void longUnbrokenFormulaDoesNotSplitAstralOrCombiningCharacters() {
+        for (String symbol : List.of("𝒜", "a\u0301")) {
+            String prefix = "x".repeat(1599);
+            String input = prefix + symbol + "z".repeat(1600);
+            var parts = ReadingPassages.split(3, input);
+            assertEquals(prefix, parts.getFirst().text());
+            assertTrue(parts.get(1).text().startsWith(symbol));
+            assertEquals(input, parts.stream().map(Passage::text).collect(Collectors.joining()));
+        }
+    }
+
+    @Test void oversizedPageAbortsTheEntirePreview() throws Exception {
+        byte[] pdf = pdf("First", "x".repeat(50_001), "Last");
+        var error = assertThrows(IOException.class, () -> ReadingPassages.extract(pdf));
+        assertTrue(error.getMessage().contains("过长"));
+        assertFalse(error.getMessage().contains("First"));
+    }
+
+    @Test void documentBudgetCountsEvenInvisibleGlyphs() throws Exception {
+        String[] pages = new String[23];
+        java.util.Arrays.fill(pages, "x".repeat(50_000));
+        pages[22] = "y";
+        byte[] pdf = pdf(pages);
+        var error = assertThrows(IOException.class, () -> ReadingPassages.extract(pdf));
+        assertTrue(error.getMessage().contains("过长"));
+    }
+
+    @Test void invalidAndEncryptedPdfsFailWithoutExposingInput() throws Exception {
+        var error = assertThrows(IOException.class,
+                () -> ReadingPassages.extract("%PDF-1.7 private fragment".getBytes(UTF_8)));
+        assertFalse(error.getMessage().contains("private"));
+        assertNull(error.getCause());
+        try (var doc = new PDDocument()) {
+            doc.addPage(new PDPage());
+            doc.protect(new StandardProtectionPolicy("owner", "reader", new AccessPermission()));
+            byte[] encrypted = save(doc);
+            assertThrows(IOException.class, () -> ReadingPassages.extract(encrypted));
+        }
+    }
+
+    @Test void readsBookshelfDraftMathAndHonorsCancellation() throws Exception {
+        byte[] pdf = PaperPdf.draft("On paths", "Theorem 1. For all n ≥ 2, x ≠ y.");
+        var read = ReadingPassages.extract(pdf);
+        assertTrue(read.passages().getFirst().text().contains("For all n ≥ 2, x ≠ y."));
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(InterruptedIOException.class, () -> ReadingPassages.extract(pdf));
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    private static byte[] pdf(String... pages) throws IOException {
+        try (var doc = new PDDocument()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+            for (String text : pages) {
+                var page = new PDPage();
+                doc.addPage(page);
+                if (text == null) continue;
+                try (var out = new PDPageContentStream(doc, page)) {
+                    if (text.isEmpty()) {
+                        var scan = new BufferedImage(10, 10, BufferedImage.TYPE_INT_RGB);
+                        out.drawImage(LosslessFactory.createFromImage(doc, scan), 10, 10);
+                        continue;
+                    }
+                    out.beginText();
+                    out.setFont(font, 10);
+                    out.setLeading(14);
+                    out.newLineAtOffset(40, 750);
+                    for (String line : text.split("\n")) {
+                        out.showText(line);
+                        out.newLine();
+                    }
+                    out.endText();
+                }
+            }
+            return save(doc);
+        }
+    }
+
+    private static byte[] save(PDDocument doc) throws IOException {
+        var out = new ByteArrayOutputStream();
+        doc.save(out);
+        return out.toByteArray();
+    }
+}
