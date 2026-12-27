@@ -21,6 +21,7 @@ final class StudioDrawWait {
     private String timing;
     String progress = "正在准备抽卡请求";
     private Phase phase;
+    private Long acceptedAt;
     private long lastEvent;
     private boolean received;
     private boolean observing, cancelling;
@@ -43,14 +44,17 @@ final class StudioDrawWait {
         if (cancelling) return;
         // A deficit search starts a fresh stream. Keep the earlier transcript for review.
         phase = null;
+        acceptedAt = null;
         received = false;
     }
 
     void activity(Phase next, long nowNanos) {
         // HTTP response headers and the local timeout are not events from the stream.
         if (next == Phase.CONNECTING || next == Phase.CONNECTED) {
+            acceptedAt = null;
             received = false;
         } else if (next != Phase.STALLED) {
+            if (next == Phase.ACCEPTED && acceptedAt == null) acceptedAt = nowNanos;
             lastEvent = nowNanos;
             received = true;
         }
@@ -62,7 +66,7 @@ final class StudioDrawWait {
     private String stage() {
         if (cancelling) return "正在结束本轮请求";
         return switch (phase) {
-            case null -> "准备本轮检索";
+            case null -> "正在准备本轮请求";
             case CONNECTING -> "正在连接服务";
             case CONNECTED -> "已连接，等待首个事件";
             case ACCEPTED -> "服务已受理本轮请求";
@@ -180,7 +184,7 @@ final class StudioDrawWait {
         }
         c.text(timing, 844 - c.width(timing, 20), 148, 20, GOLD);
         c.lines(progress, 76, 187, 768, 19, 1, MUTED);
-        if (observing) transcript(c);
+        if (observing) transcript(c, now);
         else StudioDrawAnimation.paint(c, s.cardSkin, elapsed, s.options.reduceRevealMotion());
         Color status = stalled ? new Color(0x923E29) : INK;
         g.setColor(status);
@@ -196,7 +200,31 @@ final class StudioDrawWait {
         return seconds < 3600 ? minutes : seconds / 3600 + ":" + minutes;
     }
 
-    private void transcript(StudioCanvas c) {
+    private boolean waitingForText() {
+        return size == 0 && tail.isEmpty() && !cancelling && phase != Phase.COMPLETED && phase != Phase.STALLED;
+    }
+
+    String transcriptHeader(long now) {
+        if (waitingForText() && acceptedAt != null) {
+            return "本轮受理后已等待 " + clock(Math.max(0, now - acceptedAt) / 1_000_000_000L);
+        }
+        return clipped ? "仅保留最近的文字" : "模型公开输出";
+    }
+
+    String emptyHint() {
+        if (cancelling) return "已审核的题卡会保留。";
+        return switch (phase) {
+            case null -> "本轮请求受理后，这里会显示等待时间。";
+            case CONNECTING, CONNECTED -> "等待服务确认受理后开始计时。";
+            case HEARTBEAT -> "收到了服务心跳，仍在等待受理确认。";
+            case ACCEPTED -> "心跳会更新下方的服务事件时间，等待时间仍从首次受理算起。";
+            case SEARCHING, SEARCHED, GENERATING -> "模型公开的回复会在这里逐段显示。";
+            case COMPLETED -> "请以审核后收录的题目为准。";
+            case STALLED -> "正在关闭连接，已收录的题目会保留。";
+        };
+    }
+
+    private void transcript(StudioCanvas c, long now) {
         if (!pending.isEmpty()) layout(c.metrics(TEXT));
         var g = c.g;
         g.setColor(new Color(0xFFFCF2));
@@ -205,21 +233,14 @@ final class StudioDrawWait {
         g.drawRoundRect(74, 211, 770, 349, 16, 16);
         g.drawLine(96, 255, 821, 255);
         c.title("灵感实录", 96, 243, 23, INK);
-        String scope = clipped ? "仅保留最近的文字" : "模型公开输出";
+        String scope = transcriptHeader(now);
         c.text(scope, 821 - c.width(scope, 17), 242, 17, MUTED);
         int count = size + (tail.isEmpty() ? 0 : 1);
         if (count == 0) {
-            centered(c, "暂未收到公开文字", 383, 23, INK);
-            String hint = cancelling ? "正在取消抽卡，请稍候。" : switch (phase) {
-                case null -> "正在准备本轮请求，稍后可在这里查看模型回复。";
-                case CONNECTING -> "连接后，模型返回的文字会显示在这里。";
-                case CONNECTED, ACCEPTED, HEARTBEAT -> "正在等待模型返回第一段文字。";
-                case SEARCHING, SEARCHED -> "检索进度显示在下方，模型返回文字后会在这里展开。";
-                case GENERATING -> "模型正在生成回复，等待第一段文字。";
-                case COMPLETED -> "本轮响应已结束，题卡以审核结果为准。";
-                case STALLED -> "服务未在时限内返回新数据，正在关闭连接。";
-            };
-            centered(c, hint, 426, 18, MUTED);
+            boolean waiting = waitingForText();
+            centered(c, "暂未收到公开文字", waiting ? 350 : 383, 23, INK);
+            centered(c, emptyHint(), waiting ? 395 : 426, 18, MUTED);
+            if (waiting) centered(c, "点「后台抽卡」可先去聊天或读论文，稍后回到思维池查看。", 451, 18, GOLD);
             return;
         }
         if (reading >= 0) c.button("draw_latest", "回到底部", 210, 218, 139, 32, false, true);
@@ -259,6 +280,10 @@ final class StudioDrawWait {
         }
         c.button(observing ? "draw_animation" : "draw_live", observing ? "返回动画" : "灵感实录",
                 590, 615, 110, 42, true, true);
+        if (observing && size == 0 && tail.isEmpty()) {
+            centered(c, "按 Esc 返回动画。取消无法撤回已发出的请求。", 699, 17, GOLD);
+            return;
+        }
         centered(c, observing ? "用滚轮回看，滚到底部恢复跟随。按 Esc 返回动画。"
                 : "打开「灵感实录」可查看模型正在输出的文字，题卡以审核结果为准。", 687, 18, MUTED);
         centered(c, (cancelling ? "" : "切到后台后，可以继续聊天或读论文。") + "取消无法撤回已发出的请求。", 716, 17, GOLD);
