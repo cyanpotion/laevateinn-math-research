@@ -7,6 +7,12 @@ import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Materia
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
+import org.apache.pdfbox.pdmodel.graphics.state.RenderingMode;
+import org.apache.pdfbox.util.Matrix;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -15,6 +21,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -28,6 +35,68 @@ class ExportChecksTest {
         store.create("p", "A synthetic paper");
         store.saveDraft("p", source, pdf);
         return store;
+    }
+
+    private record Line(float x, String text, int pageRotation, double angle, boolean hidden) {
+        Line(float x, String text) { this(x, text, 0, 0, false); }
+    }
+
+    private static byte[] pages(Line... lines) throws IOException {
+        try (var doc = new PDDocument(); var buffer = new ByteArrayOutputStream()) {
+            var font = new PDType1Font(Standard14Fonts.FontName.COURIER);
+            for (var line : lines) {
+                var page = new PDPage();
+                page.setCropBox(new PDRectangle(40, 30, 300, 180));
+                page.setRotation(line.pageRotation());
+                doc.addPage(page);
+                try (var stream = new PDPageContentStream(doc, page)) {
+                    stream.beginText();
+                    stream.setFont(font, 10);
+                    if (line.hidden()) stream.setRenderingMode(RenderingMode.NEITHER);
+                    stream.setTextMatrix(Matrix.getRotateInstance(line.angle(), line.x(), 120));
+                    stream.showText(line.text());
+                    stream.endText();
+                }
+            }
+            doc.save(buffer);
+            return buffer.toByteArray();
+        }
+    }
+
+    @Test void clippedTextWarnsByPageWithoutQuotingOrBlockingExport() throws IOException {
+        byte[] pdf = pages(new Line(305, "clear"), new Line(315, "right-edge-detail"),
+                new Line(35, "left-edge-detail"), new Line(55, "private@example.invalid /home/fixture/path"));
+        var preview = ReproductionBundle.preview(archive("Paper", pdf), "p", 1, Set.of(Material.PDF));
+        String warning = preview.disclosure();
+        assertTrue(warning.contains("PDF 第 2、3 页文字可能超出纸面"), warning);
+        assertTrue(warning.contains("PDF 第 4 页含疑似身份或联系信息"), warning);
+        assertTrue(warning.contains("PDF 第 4 页含疑似本机路径"), warning);
+        for (var hidden : List.of("edge-detail", "example.invalid", "fixture")) assertFalse(warning.contains(hidden));
+        var file = root.resolve("clipped.zip");
+        preview.export(file, new Approval(preview.receipt().archiveSha256(), true));
+        assertEquals(preview.receipt(), ReproductionBundle.verify(file));
+        assertArrayEquals(pdf, preview.bytes(Material.PDF));
+    }
+
+    @Test void roundingBlankAdvancesAndUncertainDirectionsGiveNoClippingClaim() throws IOException {
+        // 10 pt Courier advances by six points. The visible interval is x = 40..340.
+        byte[] pdf = pages(new Line(39.5f, "left"), new Line(322.5f, "end"), new Line(315, "abc     "),
+                new Line(330, "turned", 90, 0, false), new Line(330, "tilted", 0, 0.1, false),
+                new Line(330, "invisible", 0, 0, true));
+        String warning = ExportChecks.disclosure(Map.of(Material.PDF, pdf));
+        assertFalse(warning.contains("超出纸面"), warning);
+    }
+
+    @Test void pageListIsBoundedButLaterCredentialsAreStillChecked() throws IOException {
+        var clipped = new Line(330, "clipped");
+        String warning = ExportChecks.disclosure(Map.of(Material.PDF, pages(clipped, clipped, clipped, clipped)));
+        assertTrue(warning.contains("第 1、2、3 等页文字可能超出纸面"), warning);
+        String secret = "X".repeat(32);
+        byte[] unsafe = pages(clipped, clipped, clipped, clipped, new Line(50, "api_key=" + secret));
+        assertFalse(new String(unsafe, java.nio.charset.StandardCharsets.ISO_8859_1).contains(secret));
+        var failure = assertThrows(IOException.class, () -> ExportChecks.disclosure(Map.of(Material.PDF, unsafe)));
+        assertTrue(failure.getMessage().contains("凭据"));
+        assertFalse(failure.getMessage().contains(secret));
     }
 
     @Test void crossPlatformLeafNames() {

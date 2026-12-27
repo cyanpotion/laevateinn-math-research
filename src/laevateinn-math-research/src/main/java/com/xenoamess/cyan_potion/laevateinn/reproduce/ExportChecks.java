@@ -93,12 +93,18 @@ final class ExportChecks {
         if (pages.suspect) throw new IOException(SENSITIVE);
         if (pages.identityPage > 0) findings.add("PDF 第 " + pages.identityPage + " 页含疑似身份或联系信息");
         if (pages.locationPage > 0) findings.add("PDF 第 " + pages.locationPage + " 页含疑似本机路径");
+        if (!pages.overflow.isEmpty()) {
+            String numbers = pages.overflow.stream().limit(3).map(String::valueOf).collect(Collectors.joining("、"));
+            findings.add("PDF 第 " + numbers + (pages.overflow.size() > 3 ? " 等页" : " 页")
+                    + "文字可能超出纸面，请核对公式和网址");
+        }
         return pages.complete;
     }
 
     // Bound both PDFBox's per-page layout buffer and the total work. No OCR, attachment or script execution.
     private static final class TextCheck extends PDFTextStripper {
         private final StringWriter text = new StringWriter();
+        private final LinkedHashSet<Integer> overflow = new LinkedHashSet<>();
         private int pageSize, total, visited;
         private int identityPage, locationPage;
         private boolean complete = true;
@@ -113,7 +119,24 @@ final class ExportChecks {
             pageSize += length;
             total += length;
             if (glyph == null || glyph.isEmpty()) complete = false;
+            else if (!glyph.isBlank() && outsidePage(position)) overflow.add(getCurrentPageNo());
             super.processTextPosition(position);
+        }
+
+        // PDFBox reports advances relative to the crop box. Allow one point of rounding
+        // and only infer clipping for painted, horizontal text on an unrotated page.
+        private boolean outsidePage(TextPosition position) {
+            if (position.getRotation() != 0 || position.getDir() != 0) return false;
+            float left = position.getXDirAdj();
+            float right = left + position.getWidthDirAdj();
+            float width = position.getPageWidth();
+            if (!Float.isFinite(left) || !Float.isFinite(right) || !Float.isFinite(width)
+                    || width <= 0 || right <= left || left >= -1 && right <= width + 1) return false;
+            var matrix = position.getTextMatrix();
+            var mode = getGraphicsState().getTextState().getRenderingMode();
+            return matrix.getScaleX() > 0 && matrix.getScaleY() > 0
+                    && matrix.getShearX() == 0 && matrix.getShearY() == 0
+                    && !position.getFont().isVertical() && (mode.isFill() || mode.isStroke());
         }
 
         @Override protected void endPage(PDPage page) throws IOException {
