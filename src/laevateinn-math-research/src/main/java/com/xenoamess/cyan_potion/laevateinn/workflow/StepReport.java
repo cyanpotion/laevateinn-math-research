@@ -14,7 +14,18 @@ import java.util.regex.Pattern;
  * artifacts may supply receipts. Never deserialize a model message as a StepReport.
  */
 public record StepReport(String revision, String reply, Meaning meaning, String quote,
-                         List<String> unresolved, List<Receipt> receipts) {
+                         List<String> unresolved, List<Receipt> receipts, int localGapCount) {
+
+    /** Older records and unassessed replies do not identify the source of any individual gap. */
+    public StepReport(String revision, String reply, Meaning meaning, String quote,
+                      List<String> unresolved, List<Receipt> receipts) {
+        this(revision, reply, meaning, quote, unresolved, receipts, 0);
+    }
+
+    /** Only the suffix appended by the local verifier. Callers must still redact dynamic values. */
+    public List<String> localGaps() {
+        return unresolved.subList(unresolved.size() - localGapCount, unresolved.size());
+    }
 
     /** Interpretation of the whole reply, including conditions and outstanding work. */
     public enum Meaning { COMPLETE, INCOMPLETE, UNCLEAR, BLOCKED, COLLISION }
@@ -81,6 +92,9 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         Objects.requireNonNull(meaning);
         Objects.requireNonNull(quote);
         unresolved = List.copyOf(unresolved);
+        if (localGapCount < 0 || localGapCount > unresolved.size()) {
+            throw new IllegalArgumentException("本机核验待办数量与核验记录不符");
+        }
         receipts = List.copyOf(receipts);
     }
 

@@ -254,7 +254,7 @@ public final class ResearchPilot implements AutoCloseable {
             }
             var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED : parsed.meaning();
             var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
-                    gaps, evidence.receipts());
+                    gaps, evidence.receipts(), gaps.size() - parsed.gaps().size());
             return Result.reply(revision, report);
         } catch (Unavailable e) {
             if (e.budget) {

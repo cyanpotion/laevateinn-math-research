@@ -318,6 +318,9 @@ final class ResearchPilotFlowTest {
             assertEquals(2, result.group());
             assertEquals(1, result.used());
             assertEquals(11, result.total());
+            var stored = notebook.run(id).orElseThrow().history().getLast().report();
+            assertEquals(List.of("核对原文", "待核对"), stored.unresolved());
+            assertEquals(List.of("待核对"), stored.localGaps());
         }
     }
 
@@ -367,6 +370,7 @@ final class ResearchPilotFlowTest {
             var report = stopped.history().getLast().report();
             assertEquals("本轮核对完成。", report.reply());
             assertEquals(Meaning.BLOCKED, report.meaning());
+            assertEquals(List.of(reason), report.localGaps());
             assertFalse(report.positiveConclusion(1));
             assertTrue(report.receipts().isEmpty());
         }

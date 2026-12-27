@@ -471,7 +471,16 @@ public final class Notebook {
         if (bytes.isEmpty()) {
             return Optional.empty();
         }
-        State value = JSON.readValue(bytes.get(), State.class);
+        // Preserve the original strict schema. Only this newer metadata field may be absent
+        // in a pre-attribution checkpoint, in which case none of the gaps are trusted.
+        var tree = JSON.readTree(bytes.get());
+        for (var event : tree.path("run").path("history")) {
+            if (event.path("report") instanceof com.fasterxml.jackson.databind.node.ObjectNode report
+                    && !report.has("localGapCount")) {
+                report.put("localGapCount", 0);
+            }
+        }
+        State value = JSON.treeToValue(tree, State.class);
         if (value == null || !id.equals(value.id())) {
             throw new IOException("开题记录与论文编号不符");
         }

@@ -52,6 +52,34 @@ class CheckpointIntegrityTest {
         assertEquals(original, book.run(paper.id()).orElseThrow());
     }
 
+    @Test void olderReportsAreUnattributedAndStillRequireEveryOriginalField() throws IOException {
+        var book = new Notebook(home, home);
+        var paper = book.start(book.topics().add("Trees", "How many edges?").id(), "");
+        var pending = book.run(paper.id()).orElseThrow().dispatch("draft", "rules");
+        var report = new StepReport("draft", "有待核实", StepReport.Meaning.BLOCKED, "有待核实",
+                List.of("模型反馈", "本机反馈"), List.of(), 1);
+        var blocked = pending.finish(pending.pending().id(), report);
+        book.saveRun(paper.id(), blocked);
+        var reopened = new Notebook(home, home);
+        var stored = reopened.run(paper.id()).orElseThrow().history().getLast().report();
+        assertEquals(List.of("本机反馈"), stored.localGaps());
+        var file = paper.directory().resolve("research/workflow/state.json");
+        var tree = JSON.readTree(Files.readAllBytes(file));
+        var past = (ObjectNode) tree.at("/run/history/1/report");
+        past.remove("localGapCount");
+        Files.write(file, JSON.writeValueAsBytes(tree));
+        var legacy = reopened.run(paper.id()).orElseThrow().history().getLast().report();
+        assertEquals(report.unresolved(), legacy.unresolved());
+        assertEquals(List.of(), legacy.localGaps());
+        past.put("localGapCount", 3);
+        Files.write(file, JSON.writeValueAsBytes(tree));
+        assertThrows(IOException.class, () -> reopened.run(paper.id()));
+        past.remove("localGapCount");
+        past.remove("quote");
+        Files.write(file, JSON.writeValueAsBytes(tree));
+        assertThrows(IOException.class, () -> reopened.run(paper.id()));
+    }
+
     @Test void legitimateLateCompletionSurvivesRestartWithAnExplicitResume() throws IOException {
         var book = new Notebook(home, home);
         var card = book.topics().add("Leaves", "Is the tree finite?");
