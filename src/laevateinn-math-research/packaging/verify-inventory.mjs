@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { constants, copyFile, lstat, mkdir, readFile, readdir, realpath, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 
 const roots = ['app', 'engine', 'lib', 'licenses', 'math_research_public', 'runtime', 'settings', 'resources'];
 const top = ['LICENSE', 'README.txt', 'Laevateinn.cmd'];
@@ -37,43 +37,150 @@ function parseInventory(text) {
 }
 
 async function checkFile(path) {
-  const info = await lstat(path);
-  assert.ok(info.isFile() && info.nlink === 1 && await realpath(path) === path, 'Expected a regular release file');
+  const info = await lstat(path, { bigint: true });
+  assert.ok(info.isFile() && info.nlink === 1n && await realpath(path) === path, 'Expected a regular release file');
+  return info;
 }
 
 // Compare names before copying. Never descend into player data or follow links.
 async function checkContents(source, remaining, prefix = '') {
+  let bytes = 0n;
   for (const entry of await readdir(join(source, prefix), { withFileTypes: true })) {
     const name = prefix + entry.name;
     if (!prefix && !controlled.has(name.toLowerCase())) continue;
     const path = join(source, name);
     if (entry.isDirectory()) {
       assert.ok(await realpath(path) === path, 'Unexpected release directory alias');
-      await checkContents(source, remaining, name + '/');
+      bytes += await checkContents(source, remaining, name + '/');
     } else {
       assert.ok(entry.isFile() && remaining.delete(name), 'Unlisted file or link in release content');
+      bytes += (await checkFile(path)).size;
     }
   }
+  return bytes;
 }
 
-export async function copyVerifiedRelease(source, destination) {
+async function space(path) {
+  const { bavail, bsize } = await statfs(path, { bigint: true });
+  return bavail * bsize;
+}
+
+async function directoryId(path) {
+  const info = await lstat(path, { bigint: true });
+  assert.ok(info.isDirectory() && await realpath(path) === path, 'Expected an unaliased release directory');
+  return [info.dev, info.ino, info.birthtimeNs];
+}
+
+async function fileId(path) {
+  const info = await checkFile(path);
+  const { dev, ino, birthtimeNs, mtimeNs, size } = info;
+  return { dev, ino, birthtimeNs, mtimeNs, size };
+}
+
+const digest = async path => createHash('sha256').update(await readFile(path)).digest('hex');
+
+async function copyRelease(source, destination, directories, files, signal) {
   source = await realpath(source);
   const manifest = join(source, 'SHA256SUMS');
   await checkFile(manifest);
   const inventory = await readFile(manifest, 'utf8');
   const hashes = parseInventory(inventory);
   const remaining = new Set(hashes.keys());
-  await checkContents(source, remaining);
+  const bytes = await checkContents(source, remaining);
   assert.equal(remaining.size, 0, 'Missing release file or mismatched path spelling');
+  assert.ok(await space(dirname(destination)) >= bytes + BigInt(Buffer.byteLength(inventory)),
+    'Insufficient space for the verification copy');
 
   await mkdir(destination);
+  directories.set(destination, await directoryId(destination));
   for (const [name, hash] of hashes) {
+    signal?.throwIfAborted();
     const input = join(source, name), output = join(destination, name);
-    await mkdir(dirname(output), { recursive: true });
+    let folder = destination;
+    for (const part of name.split('/').slice(0, -1)) {
+      folder = join(folder, part);
+      if (!directories.has(folder)) {
+        assert.deepEqual(await directoryId(dirname(folder)), directories.get(dirname(folder)));
+        await mkdir(folder);
+        directories.set(folder, await directoryId(folder));
+      }
+    }
+    assert.deepEqual(await directoryId(folder), directories.get(folder));
     await checkFile(input);
-    await copyFile(input, output);
-    assert.equal(createHash('sha256').update(await readFile(output)).digest('hex'), hash, name);
+    try {
+      await copyFile(input, output, constants.COPYFILE_EXCL);
+      const id = await fileId(output);
+      assert.equal(await digest(output), hash, name);
+      files.set(output, { id, hash });
+    } catch (error) {
+      console.warn('Check possible unverified copy. It will not be removed automatically.', output);
+      throw error;
+    }
   }
-  await writeFile(join(destination, 'SHA256SUMS'), inventory);
+  assert.deepEqual(await directoryId(destination), directories.get(destination));
+  await writeFile(join(destination, 'SHA256SUMS'), inventory, { flag: 'wx' });
   return new Set(hashes.keys());
+}
+
+export async function copyVerifiedRelease(source, destination) {
+  return copyRelease(source, resolve(destination), new Map(), new Map());
+}
+
+// Only use this invocation's in-memory receipts. Never walk a populated game home,
+// trust a mutable on-disk inventory, or remove the home itself (it contains papers).
+async function reclaim(destination, directories, files) {
+  let removed = 0, bytes = 0n;
+  const checkParent = async path => {
+    assert.ok(directories.has(path), 'Unexpected directory outside verification copy');
+    if (path !== destination) await checkParent(dirname(path));
+    assert.deepEqual(await directoryId(path), directories.get(path));
+  };
+  for (const [path, { id, hash }] of files) {
+    try {
+      await checkParent(dirname(path));
+      assert.deepEqual(await fileId(path), id);
+      assert.equal(await digest(path), hash);
+      await checkParent(dirname(path));
+      assert.deepEqual(await fileId(path), id);
+      await unlink(path);
+      removed++;
+      bytes += id.size;
+    } catch (error) {
+      console.warn('Skipped changed or inaccessible copy', path, error.code ?? error.message);
+    }
+  }
+  for (const path of [...directories.keys()].reverse()) {
+    if (path === destination) continue;
+    try {
+      await checkParent(path);
+      await rmdir(path); // Refuses extra files and directories.
+    } catch (error) {
+      console.warn('Retained nonempty or changed directory', path, error.code ?? error.message);
+    }
+  }
+  console.log('Removed', removed, 'verified files totaling', String(bytes), 'bytes. Free bytes',
+    String(await space(dirname(destination))));
+}
+
+export async function withVerifiedRelease(source, destination, verify,
+    { keepCopy = false, inUse = () => false, signal } = {}) {
+  destination = resolve(destination);
+  const directories = new Map(), files = new Map();
+  try {
+    const inventory = await copyRelease(source, destination, directories, files, signal);
+    signal?.throwIfAborted();
+    const result = await verify(inventory);
+    signal?.throwIfAborted();
+    return result;
+  } finally {
+    if (directories.size) {
+      if (keepCopy || inUse()) {
+        console.warn('Retained verification copy', destination, keepCopy ? '(--keep-copy)' : '(exit unconfirmed)',
+          'Review after all processes exit. Preserve papers and profiles.');
+      } else {
+        await reclaim(destination, directories, files).catch(error =>
+          console.warn('Check remaining verification files', destination, error.message));
+      }
+    }
+  }
 }

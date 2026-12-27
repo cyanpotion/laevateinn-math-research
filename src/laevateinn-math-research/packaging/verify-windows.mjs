@@ -7,13 +7,13 @@ import { basename, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { EngineMcpClient, waitForEngineReady } from '../../../scripts/mcp-client.mjs';
 import { sampleScreenshotColors } from '../../../scripts/screenshot-pixels.mjs';
-import { copyVerifiedRelease } from './verify-inventory.mjs';
+import { withVerifiedRelease } from './verify-inventory.mjs';
 import { verifyPaperCommand } from './verify-paper-command.mjs';
 
 assert.equal(process.platform, 'win32');
 assert.ok(process.argv[2], 'Supply the freshly packaged Windows directory.');
 const source = await realpath(process.argv[2]);
-const temp = resolve(process.env.TEMP);
+const temp = await realpath(resolve(process.env.TEMP));
 for (const folder of [source, temp]) assert.match(folder, /^F:\\/i);
 const run = await mkdtemp(join(temp, 'packaged-'));
 console.log('Artifacts ' + run);
@@ -25,36 +25,56 @@ const user = join(run, 'user');
 const fonts = join(run, 'fonts');
 for (const name of [profile, tmp, user, fonts]) await mkdir(name);
 
-const inventory = await copyVerifiedRelease(source, game);
-
-// Check the actual launcher argument file before starting the JVM. Reject overrides and app arguments.
-const jvmArgs = (await readFile(join(game, 'app', 'classpath.args'), 'utf8')).split(/\r?\n/).map(line => line.trim());
-const systemProxies = '-Djava.net.useSystemProxies=true';
-assert.deepEqual(jvmArgs.filter(arg => /^-Djava\.net\.useSystemProxies(?:=|$)/.test(arg)), [systemProxies]);
-assert.ok(jvmArgs.indexOf(systemProxies) < jvmArgs.indexOf('-cp'), 'Expected system proxies in the packaged JVM options');
-
 const encoded = text => Buffer.from(text, 'utf8').toString('base64');
 const env = { ...process.env, TEMP: tmp, TMP: tmp, TMPDIR: tmp, USERPROFILE: user, HOME: user,
   CODEX_HOME: join(user, '.codex'), LAEVATEINN_START: join(game, 'Laevateinn.cmd'),
   JAVA_TOOL_OPTIONS: ['java.io.tmpdir=' + tmp, 'user.home=' + user, 'pdfbox.fontcache=' + fonts]
     .map(setting => '"-D' + setting + '"').join(' ') };
 for (const name of ['JAVA_HOME', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'CLASSPATH', 'OPENAI_API_KEY', 'CODEX_API_KEY']) delete env[name];
-if (inventory.has('runtime/codex/0.180.0/bin/codex.exe')) {
-  const binary = join(game, 'runtime', 'codex', '0.180.0', 'bin', 'codex.exe');
-  const line = execFileSync(binary, ['--version'], {
-    env: { SystemRoot: env.SystemRoot, PATH: join(env.SystemRoot, 'System32'),
-      TEMP: tmp, TMP: tmp, TMPDIR: tmp, CODEX_HOME: user, USERPROFILE: user, HOME: user },
-    // A cold start from a fresh copy can be much slower than a second launch.
-    cwd: run, encoding: 'utf8', timeout: 90000, windowsHide: true,
-  }).trim();
-  assert.match(line, /\b0\.180\.0$/);
-  console.log('Bundled', line);
+const cancellation = new AbortController();
+const cancel = () => cancellation.abort();
+const signals = ['SIGINT', 'SIGBREAK', 'SIGTERM'];
+let running = false;
+for (const signal of signals) process.on(signal, cancel);
+try {
+  await withVerifiedRelease(source, game, verify, {
+    keepCopy: process.argv.includes('--keep-copy'), inUse: () => running, signal: cancellation.signal,
+  });
+} finally {
+  for (const signal of signals) process.off(signal, cancel);
 }
 
-await launch('first', firstVisit);
-await launch('restart', restart);
+async function verify(inventory) {
+  // Check the actual launcher argument file before starting the JVM. Reject overrides and app arguments.
+  const jvmArgs = (await readFile(join(game, 'app', 'classpath.args'), 'utf8')).split(/\r?\n/).map(line => line.trim());
+  const systemProxies = '-Djava.net.useSystemProxies=true';
+  assert.deepEqual(jvmArgs.filter(arg => /^-Djava\.net\.useSystemProxies(?:=|$)/.test(arg)), [systemProxies]);
+  assert.ok(jvmArgs.indexOf(systemProxies) < jvmArgs.indexOf('-cp'), 'Expected system proxies in the packaged JVM options');
+  if (inventory.has('runtime/codex/0.180.0/bin/codex.exe')) {
+    const binary = join(game, 'runtime', 'codex', '0.180.0', 'bin', 'codex.exe');
+    running = true;
+    let line;
+    try {
+      line = execFileSync(binary, ['--version'], {
+        env: { SystemRoot: env.SystemRoot, PATH: join(env.SystemRoot, 'System32'),
+          TEMP: tmp, TMP: tmp, TMPDIR: tmp, CODEX_HOME: user, USERPROFILE: user, HOME: user },
+        // A cold start from a fresh copy can be much slower than a second launch.
+        cwd: run, encoding: 'utf8', timeout: 90000, windowsHide: true,
+      }).trim();
+      running = false;
+    } catch (error) {
+      running = Boolean(error.pid) && error.status == null;
+      throw error;
+    }
+    assert.match(line, /\b0\.180\.0$/);
+    console.log('Bundled', line);
+  }
+  await launch('first', firstVisit);
+  await launch('restart', restart);
+}
 
 async function launch(tag, visit) {
+  cancellation.signal.throwIfAborted();
   const session = join(run, tag + '-session.json');
   const args = ['--profile-base64', encoded(profile), '--session-base64', encoded(session)];
   if (headless) args.push('--headless');
@@ -62,7 +82,11 @@ async function launch(tag, visit) {
     '""%LAEVATEINN_START%" ' + args.join(' ') + '"'], {
     cwd: run, env, windowsHide: true, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'pipe'],
   });
-  const closed = once(engine, 'close');
+  running = Boolean(engine.pid);
+  const closed = once(engine, 'close').catch(error => {
+    console.error(error);
+    return null;
+  });
   let output = '';
   for (const stream of [engine.stdout, engine.stderr]) {
     stream.setEncoding('utf8');
@@ -71,6 +95,7 @@ async function launch(tag, visit) {
   const client = new EngineMcpClient(session);
   try {
     const { state } = await waitForEngineReady(client, engine, session, { timeoutMs: 60000, retryMs: 180 });
+    cancellation.signal.throwIfAborted();
     assert.equal(state.runtime, headless ? 'headless' : 'native');
     assert.equal(state.screen, 'ROOM');
     assert.equal(state.shellEnabled, false);
@@ -80,6 +105,8 @@ async function launch(tag, visit) {
     if (engine.exitCode === null) await client.command('quit').catch(() => {});
     client.close();
     const exit = await Promise.race([closed, delay(15000, null, { ref: false })]);
+    // The synchronous cmd → PowerShell → Java launcher must have closed, including its pipes.
+    if (Number.isInteger(exit?.[0]) && !exit[1]) running = false;
     await writeFile(join(run, tag + '-engine.log'), output);
     if (!exit || exit[0]) console.error(output.slice(-2000));
     assert.equal(exit?.[0], 0, 'Packaged process did not exit cleanly');
