@@ -133,8 +133,8 @@ public final class Notebook {
     public Notebook(Path gameHome, Path profile, Path collection) throws IOException {
         this.collection = collection.toAbsolutePath().normalize();
         store = new PaperStore(this.collection);
-        rules = new RuleLoader(gameHome.resolve("math_research_public"));
-        topics = new TopicPool(profile, gameHome.resolve("math_research_public"));
+        rules = RuleLoader.selected(gameHome, profile);
+        topics = new TopicPool(profile, gameHome.resolve("math_research_public"), rules);
     }
 
     /** Local papers and archived editions. */
@@ -150,6 +150,11 @@ public final class Notebook {
     /** Profile-local cards and draw batches. */
     public TopicPool topics() {
         return topics;
+    }
+
+    /** Profile-selected rules shared by topic draws and the paper workflow. */
+    public RuleLoader rules() {
+        return rules;
     }
 
     /** Keep the player's original disclosure scope. Archived titles and derived questions never enter a request. */
@@ -454,7 +459,7 @@ public final class Notebook {
 
     private static final class StaleAudit extends IOException { }
 
-    /** A reference audit travels only with the same edition, target and live public rules. */
+    /** A reference audit travels only with the same edition, target and currently selected rules. */
     public boolean auditApplies(ResearchRun run, String revision) {
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;

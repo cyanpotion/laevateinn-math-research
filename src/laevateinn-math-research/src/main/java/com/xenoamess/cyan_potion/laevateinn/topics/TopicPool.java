@@ -59,6 +59,7 @@ public final class TopicPool {
     private static final Pattern SEPARATORS = Pattern.compile("[\\s\\p{Z}\\p{P}]+");
     private final Object profileLock;
     private final Path publicRules;
+    private final RuleLoader rules;
     private final Path folder;
     private final Object folderKey;
     private final Path stateFile;
@@ -164,7 +165,13 @@ public final class TopicPool {
 
     /** Use the bundled public rules root, not a user-authored script directory. */
     public TopicPool(Path profile, Path publicRules) throws IOException {
-        this.publicRules = publicRules;
+        this(profile, publicRules, new RuleLoader(publicRules));
+    }
+
+    /** Share the notebook's selected documents. The bundled directory remains the only scoring tool source. */
+    public TopicPool(Path profile, Path publicRules, RuleLoader rules) throws IOException {
+        this.publicRules = java.util.Objects.requireNonNull(publicRules);
+        this.rules = java.util.Objects.requireNonNull(rules);
         folder = profile.toAbsolutePath().normalize().resolve("topics");
         // Check the existing parent before creating any missing directories. Do not resolve a
         // junction first: that could turn another player's pool into our authorized history.
@@ -494,11 +501,14 @@ public final class TopicPool {
         } else if (rows.stream().anyMatch(row -> !row.previousId().isEmpty())) {
             for (Card card : cards()) originals.put(card.id(), card);
         }
+        // Direct reviews have no search reservation. Pin private approvals across their local review too.
+        String expectedRules = reservation == null ? null : reservation.rules();
+        if (reservation == null && rules.isPrivate()) expectedRules = drawRules().digest();
         Map<String, TopicReview.Assessment> grades = rows.isEmpty() ? Map.of()
                 : new TopicReview(publicRules, directory).review(rows, issues);
         String report = grades.isEmpty() ? "" : directory.resolve("topic-review.md").toString();
 
-        if (reservation != null && !reservation.rules().equals(drawRules().digest())) {
+        if (expectedRules != null && !expectedRules.equals(drawRules().digest())) {
             throw new IOException("本轮规范已更新，请重新预览选题。");
         }
 
@@ -836,18 +846,19 @@ public final class TopicPool {
         return state;
     }
 
-    private RuleLoader.Snapshot drawRules() throws IOException {
-        return new RuleLoader(publicRules).snapshot(0, RuleLoader.Role.COORDINATOR);
+    RuleLoader rules() { return rules; }
+
+    RuleLoader.Snapshot drawRules() throws IOException {
+        try {
+            return rules.scoringSnapshot(0, RuleLoader.Role.COORDINATOR);
+        } catch (IOException invalid) {
+            throw new IOException("第 0 步规范无法读取或校验，请核对所选规范及内置评分工具。");
+        }
     }
 
     /** Validate the exact local scorer before reserving or sending a paid search. Diagnostics are player-safe. */
     String prepareDraw() throws IOException {
-        RuleLoader.Snapshot snapshot;
-        try {
-            snapshot = drawRules();
-        } catch (IOException invalid) {
-            throw new IOException("第 0 步公共规范无法读取或校验，请核对选题规范包。");
-        }
+        var snapshot = drawRules();
         TopicReview.preflight(publicRules, snapshot.hashes().get("analysis/review_topics.py"));
         return snapshot.digest();
     }

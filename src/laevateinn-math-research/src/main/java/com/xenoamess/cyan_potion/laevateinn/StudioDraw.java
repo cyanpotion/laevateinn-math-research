@@ -50,7 +50,9 @@ final class StudioDraw {
         }
     }
 
-    String description() { return model.slug() + " · " + model.effort(); }
+    String description() {
+        return model.slug() + " · " + model.effort() + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
+    }
 
     String preview() { return draw.preview(); }
 

@@ -138,6 +138,8 @@ public final class TopicDraw {
     private final int configuredLimit;
     private final int allowance;
     private final Batch saved;
+    private final String selectionRevision;
+    private final String privateDigest;
     private final String preview;
     private final AtomicBoolean consumed = new AtomicBoolean();
 
@@ -153,7 +155,7 @@ public final class TopicDraw {
         this(pool, owner, collection, target, focus, weights, shelf, authorized, adapt(search), limit);
     }
 
-    /** Pin each attempt separately. Later deficit searches use a freshly reserved rule version. */
+    /** Recheck each attempt against the selected source. Bundled rules still refresh between attempts. */
     public TopicDraw(TopicPool pool, UUID owner, Path collection, int target, String focus, Map<String, Integer> weights,
                      Shelf shelf, BooleanSupplier authorized, PinnedSearch search, int limit) throws IOException {
         validateLimit(limit);
@@ -207,7 +209,19 @@ public final class TopicDraw {
         initial = checkpoint;
         allowance = Math.min(limit, initial.remaining());
         saved = summary;
+        selectionRevision = pool.rules().selectionRevision();
+        privateDigest = pool.rules().isPrivate() ? pool.drawRules().digest() : null;
+        requireSelection();
         preview = request(initial, saved, allowance);
+    }
+
+    /** Local consent label only. No private path, revision or digest belongs in the search input. */
+    public boolean usesPrivateRules() { return privateDigest != null; }
+
+    private void requireSelection() throws IOException {
+        if (!selectionRevision.equals(pool.rules().selectionRevision())) {
+            throw new IOException("规范来源或核准内容已变化，请重新预览。");
+        }
     }
 
     /** Exact first request, including the scope and limit of deficit-only follow-ups. */
@@ -228,7 +242,7 @@ public final class TopicDraw {
         return state + " · 目标 " + progress.target() + " 张，已收录 " + progress.cards().size()
                 + " 张，缺额 " + progress.deficit() + " 张。\n" + warning
                 + bounds + "第 " + (used / limit + 1) + " 组，第 " + (used % limit + 1) + " 次。含本次最多再检索 "
-                + left + " 次，补齐即停。只沿用下列资料及每轮公共规范，后续仅更新缺额和本批已收录题名。"
+                + left + " 次，补齐即停。只沿用下列资料及本次选定的第 0 步规范，后续仅更新缺额和本批已收录题名。"
                 + "taken 中的题目已占本批名额，不再复评或重复提交。\n" + fields
                 + TopicPool.requestFor(progress.deficit(), progress.focus(), titles, history, progress.remaining(),
                 progress.cards().stream().map(Card::title).toList());
@@ -264,7 +278,12 @@ public final class TopicDraw {
                 String input = current == initial ? preview : request(current, summary, left);
                 String digest;
                 try {
+                    requireSelection();
                     digest = pool.prepareDraw();
+                    requireSelection();
+                    if (privateDigest != null && !privateDigest.equals(digest)) {
+                        throw new IOException("私人规范已变化，请重新预览。");
+                    }
                 } catch (IOException unavailable) {
                     checkGrant();
                     return result(summary, "已停止。本次未发起检索。" + unavailable.getMessage());
@@ -275,8 +294,10 @@ public final class TopicDraw {
                 checkGrant();
                 pool.reserve(key, prior, reservation.reserved);
                 checkGrant();
+                requireSelection();
                 String reply = search.draw(input, reservation.rules());
                 checkGrant();
+                requireSelection();
                 var exclusions = new HashSet<>(titles);
                 for (Card card : summary.cards()) {
                     exclusions.add(card.title());
