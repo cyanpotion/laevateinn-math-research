@@ -25,7 +25,20 @@ import java.util.Set;
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInventory.require;
 
 /** Rebuild a table from actual source matches. No path, digest or session comes from a proposed row. */
-record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, String> locations) {
+record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, String> locations,
+                           Map<String, ClaimSpan> claims) {
+    // Both readers quote the same frozen sentence. Include every possible occurrence of a
+    // repeated excerpt so an ambiguous position alone cannot establish a disagreement.
+    private record ClaimSpan(int start, int end) {
+        static ClaimSpan of(String sentence, String excerpt) {
+            return new ClaimSpan(sentence.indexOf(excerpt), sentence.lastIndexOf(excerpt) + excerpt.length());
+        }
+
+        boolean overlaps(ClaimSpan other) {
+            return start < other.end && other.start < end;
+        }
+    }
+
     static String field(JsonNode node, String key) throws IOException {
         String value = node.path(key).textValue();
         require(value != null && !value.isBlank() && value.length() <= 2000
@@ -77,6 +90,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         var locations = new HashMap<String, String>();
         var findings = new HashMap<Cell, Finding>();
         var uses = new HashMap<String, Use>();
+        var claims = new HashMap<String, ClaimSpan>();
         for (int i = 0; i < index.works().size(); i++) {
             var work = index.works().get(i);
             var row = rows.get(work.id());
@@ -95,6 +109,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             require(row != null && field(row, "ref").equals("R" + site.number()), site.id() + " 引用来源不符。");
             String anchor = field(row, "claim");
             require(site.supportsClaim(anchor), site.id() + " 请摘录该次引文所在句的原文主张，不能只填编号。");
+            claims.put(site.id(), ClaimSpan.of(site.text(), anchor));
             Use use = member(Use.class, field(row, "use"));
             uses.put(site.id(), use);
             String location = source(c, index.origins().get(site.number() - 1), row, site.id());
@@ -118,7 +133,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         }
         var pending = ids(data.path("pending"));
         return new ReferenceStageTable(new Table(freeze, answer.requestId(), digest, answer.started(), answer.submitted(),
-                answer.blindReadOnly(), findings, faults, List.copyOf(pending)), uses, locations);
+                answer.blindReadOnly(), findings, faults, List.copyOf(pending)), uses, locations, Map.copyOf(claims));
     }
 
     private static void addCells(String id, JsonNode row, Map<String, String> locations, Map<Cell, Finding> findings,
@@ -144,6 +159,11 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
                        Answer coordinator, String digest) throws IOException {
         var data = coordinator.data();
         require(uses.equals(blind.uses), "两份清单对引用性质的判断不一致，须对读原文后重核。");
+        for (var site : index.uses()) {
+            String id = site.id();
+            require(claims.get(id).overlaps(blind.claims.get(id)),
+                    id + " 两表摘录的主张不重叠，请对照原句重核。若有多个主张，请拆分引用标记。");
+        }
         for (var id : locations.keySet()) {
             require(locations.get(id).split("#")[0].equals(blind.locations.get(id).split("#")[0]),
                     "两表核验的来源版本不一致。");

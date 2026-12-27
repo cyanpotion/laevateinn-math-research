@@ -46,7 +46,8 @@ public final class OutboundMaterial {
     private static final Pattern SECTION = Pattern.compile(
             "(?im)^\\h*+(?:[\\h#*]*+(references|bibliography|参考文献)[\\h:*]*+$|"
                     + "#{1,6}\\h|\\\\section\\b|\\\\begin\\{document}|当前可编辑稿件)");
-    private static final Pattern ITEM = Pattern.compile("[RC][0-9]{1,8}(?: 缺原文| 待核| 未通过)?");
+    private static final Pattern ITEM = Pattern.compile("[RC][0-9]{1,8}(?: 缺原文| 待核| 未通过)?"
+            + "|C[1-9][0-9]{0,3} 两表摘录的主张不重叠，请对照原句重核。若有多个主张，请拆分引用标记。");
     private static final Set<String> LABELS = labels();
 
     private OutboundMaterial() {}
