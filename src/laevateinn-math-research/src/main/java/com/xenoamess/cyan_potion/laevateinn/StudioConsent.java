@@ -25,7 +25,8 @@ import java.util.regex.Pattern;
 final class StudioConsent {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final Pattern SCOPE = Pattern.compile("[A-Za-z0-9_-]{1,96}|paper:topics");
+    private static final Pattern PAPER = Pattern.compile("[A-Za-z0-9_-]{1,96}");
+    private static final Pattern SCOPE = Pattern.compile(PAPER.pattern() + "|paper:topics");
     private static final Object WRITERS = new Object();
     private final Path file;
     private final AtomicLong ticket = new AtomicLong();
@@ -47,6 +48,61 @@ final class StudioConsent {
     static String scopeKey(ResearchSession.Screen screen, String scope) {
         boolean paper = screen == ResearchSession.Screen.DESK || screen == ResearchSession.Screen.RESEARCH;
         return paper && "topics".equals(scope) ? "paper:topics" : scope;
+    }
+
+    private static String paperScope(String paperId) throws IOException {
+        if (paperId == null || !PAPER.matcher(paperId).matches()) throw new IOException("论文编号无效。");
+        return scopeKey(ResearchSession.Screen.RESEARCH, paperId);
+    }
+
+    UUID binding(String paperId) throws IOException {
+        String key = paperScope(paperId);
+        String owner = read().path(key).textValue();
+        return owner == null ? null : UUID.fromString(owner);
+    }
+
+    @FunctionalInterface
+    interface Transfer {
+        void start() throws IOException;
+    }
+
+    // The player has confirmed a new delegation. Only schedule it here, while the binding is locked.
+    void handoff(String paperId, UUID prior, Profile target, Supplier<List<Profile>> accounts, Transfer action)
+            throws IOException {
+        long approval = ticket.incrementAndGet();
+        String key = paperScope(paperId);
+        if (prior == null || target == null || target.id() == null || prior.equals(target.id())) {
+            throw new IOException("请核对论文原关联和接手账号。");
+        }
+        String owner = target.id().toString();
+        withIndex(index -> {
+            if (!prior.toString().equals(index.path(key).textValue())) {
+                throw new IOException("论文的账号关联已变化，请重新预览。");
+            }
+            checkHandoff(approval, target, accounts, index);
+            var next = index.deepCopy().put(key, owner);
+            save(next);
+            try {
+                checkHandoff(approval, target, accounts, next);
+                action.start();
+            } catch (IOException | RuntimeException | Error failure) {
+                try {
+                    var latest = read();
+                    if (owner.equals(latest.path(key).textValue())) save(latest.put(key, prior.toString()));
+                } catch (IOException rollback) {
+                    failure.addSuppressed(rollback);
+                }
+                throw failure;
+            }
+        });
+    }
+
+    private void checkHandoff(long approval, Profile target, Supplier<List<Profile>> accounts, ObjectNode expected)
+            throws IOException {
+        if (!StudioAccountActions.sameProfile(previewAccount(accounts.get()), target)
+                || !expected.equals(read()) || ticket.get() != approval) {
+            throw new IOException("论文关联或接手账号已变化，请重新预览。");
+        }
     }
 
     @FunctionalInterface
