@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('windows', 'linux')][string]$Platform,
-    [Parameter(Mandatory)][string]$OutputDir,
+    [ValidateNotNullOrEmpty()][string]$OutputDir,
     [string]$GameJar,
     [Alias('JavaHome')][string]$JreDir,
     [string]$ClassPathFile,
@@ -14,26 +14,35 @@ if ([string]::IsNullOrWhiteSpace($CodexArchive)) {
 }
 $root = Split-Path -Parent $PSScriptRoot
 $module = Join-Path $root 'src/laevateinn-math-research'
+$artifactRoot = if ([IO.Directory]::Exists('Z:\')) { 'Z:\cyan_potion' } else { Join-Path $module 'target' }
 $paths = $ExecutionContext.SessionState.Path
-$destination = $paths.GetUnresolvedProviderPathFromPSPath($OutputDir)
+$destination = if ($PSBoundParameters.ContainsKey('OutputDir')) {
+    $paths.GetUnresolvedProviderPathFromPSPath($OutputDir)
+} else {
+    Join-Path $artifactRoot "releases\Laevateinn-$($Platform.ToLowerInvariant())-x64"
+}
 function Test-LaevateinnOutputDirectory([string]$Directory) {
-    if ($Directory -notmatch '^F:[\\/]') { return $false }
+    if ($Directory -notmatch '^[A-Za-z]:[\\/]') { return $false }
     $full = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
-    return $full.StartsWith('F:\cyan_potion\', [StringComparison]::OrdinalIgnoreCase) -or
+    return $full -match '^[A-Za-z]:\\cyan_potion\\' -or
         $full.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)
 }
 
 if (-not (Test-LaevateinnOutputDirectory $destination)) {
-    throw 'Choose a new release directory under F:\cyan_potion or the F: workspace.'
+    throw 'Choose a new release subdirectory of the checkout or <drive>:\cyan_potion.'
 }
 
 $previous = $env:TEMP, $env:TMP, $env:TMPDIR, $env:JAVA_TOOL_OPTIONS
 try {
-    $tempDir = if (Test-LaevateinnOutputDirectory $env:TEMP) {
-        [IO.Path]::GetFullPath($env:TEMP)
-    } else { 'F:\cyan_potion\tmp\laevateinn-package' }
+    $tempDir = Join-Path $artifactRoot 'tmp\laevateinn-package'
+    foreach ($candidate in $env:TEMP, $env:TMP, $env:TMPDIR) {
+        if (Test-LaevateinnOutputDirectory $candidate) {
+            $tempDir = [IO.Path]::GetFullPath($candidate)
+            break
+        }
+    }
     $env:TEMP = $env:TMP = $env:TMPDIR = [IO.Directory]::CreateDirectory($tempDir).FullName
-    $env:JAVA_TOOL_OPTIONS = ('"-Djava.io.tmpdir=' + $env:TEMP + '"')
+    $env:JAVA_TOOL_OPTIONS = ("$env:JAVA_TOOL_OPTIONS " + '"-Djava.io.tmpdir=' + $env:TEMP + '"').Trim()
 
     $arguments = @('-3', '-I', '-B', '-X', 'utf8', (Join-Path $module 'packaging/package.py'),
         '--platform', $Platform.ToLowerInvariant(), '--output', $destination,

@@ -54,23 +54,33 @@ function Get-LaevateinnJvmDirectory([string]$Directory) {
     } catch {
         # A volume may lack 8.3 names, or scripting support may be unavailable.
     }
-    $fallback = Join-Path 'F:\cyan_potion\tmp' ('laevateinn-jvm-' + [Guid]::NewGuid().ToString('N'))
+    $cacheRoot = $artifactRoot
+    if (-not $cacheRoot.Equals($ansi.GetString($ansi.GetBytes($cacheRoot)))) {
+        # On a machine without Z: the checkout itself may require Unicode.
+        $cacheRoot = Join-Path ([IO.Path]::GetPathRoot($repoRoot)) 'cyan_potion'
+    }
+    $fallback = Join-Path $cacheRoot ('tmp\laevateinn-jvm-' + [Guid]::NewGuid().ToString('N'))
     Write-Warning "系统代码页无法表示启动目录，Java 缓存改用独立目录 $fallback"
     return $fallback
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $moduleRoot = Join-Path $repoRoot 'src/laevateinn-math-research'
+$artifactRoot = if ([IO.Directory]::Exists('Z:\')) { 'Z:\cyan_potion' } else { Join-Path $moduleRoot 'target' }
 function Test-LaevateinnOutputDirectory([string]$Directory) {
-    if ($Directory -notmatch '^F:[\\/]') { return $false }
+    if ($Directory -notmatch '^[A-Za-z]:[\\/]') { return $false }
     $full = [IO.Path]::GetFullPath($Directory).TrimEnd('\')
-    return $full.StartsWith('F:\cyan_potion\', [StringComparison]::OrdinalIgnoreCase) -or
+    return $full -match '^[A-Za-z]:\\cyan_potion\\' -or
         $full.StartsWith("$repoRoot\", [StringComparison]::OrdinalIgnoreCase)
 }
 
-$javaTmp = if (Test-LaevateinnOutputDirectory $env:TEMP) {
-    [IO.Path]::GetFullPath($env:TEMP)
-} else { 'F:\cyan_potion\tmp\laevateinn-run' }
+$javaTmp = Join-Path $artifactRoot 'tmp\laevateinn-run'
+foreach ($candidate in $env:TEMP, $env:TMP, $env:TMPDIR) {
+    if (Test-LaevateinnOutputDirectory $candidate) {
+        $javaTmp = [IO.Path]::GetFullPath($candidate)
+        break
+    }
+}
 . (Join-Path $PSScriptRoot 'runtime-classpath.ps1')
 $java = Get-RuntimeJavaCommand
 if (-not (Get-Command -Name $java -CommandType Application -ErrorAction SilentlyContinue)) {
@@ -85,14 +95,16 @@ if ($Session) {
     $Session = $paths.GetUnresolvedProviderPathFromPSPath($Session)
     $runDir = [IO.Path]::GetDirectoryName($Session)
     if (-not (Test-LaevateinnOutputDirectory $runDir)) {
-        throw '-Session requires a dedicated directory under F:\cyan_potion or the F: workspace.'
+        throw '-Session requires a dedicated subdirectory of the checkout or <drive>:\cyan_potion.'
     }
     $HomeDir = if ($HomeDir) { $HomeDir.TrimEnd('\') } else { Join-Path $runDir 'game' }
     $ProfileDir = if ($ProfileDir) { $ProfileDir.TrimEnd('\') } else { Join-Path $runDir 'profile' }
+    # Match DesktopPaths before creating a copy of the public rules.
     foreach ($directory in $HomeDir, $ProfileDir) {
         if (-not $directory.StartsWith("$runDir\", [StringComparison]::OrdinalIgnoreCase) -or
-            $directory -in @($Session, $moduleRoot)) {
-            throw '-HomeDir and -ProfileDir must be subdirectories of the session directory.'
+            $directory -in @($Session, $moduleRoot) -or
+            $directory.StartsWith("$moduleRoot\", [StringComparison]::OrdinalIgnoreCase)) {
+            throw '-HomeDir and -ProfileDir must be inside the session directory and outside the game module.'
         }
     }
     if ($HomeDir -eq $ProfileDir) { throw 'Use separate directories for -HomeDir and -ProfileDir.' }

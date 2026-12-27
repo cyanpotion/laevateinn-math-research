@@ -5,18 +5,17 @@
 在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。**正式发行目录必须包含原版 Codex 0.180.0。** 从[官方发行页](https://github.com/openai/codex/releases/tag/rust-v0.180.0)取得目标平台的原始压缩包，按实际存放位置调整下方示例。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
 
 ```powershell
-$env:TEMP = $env:TMP = $env:TMPDIR = 'F:\cyan_potion\tmp\laevateinn-package'
-[void][IO.Directory]::CreateDirectory($env:TEMP)
-$env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
 .\scripts\package-laevateinn.ps1 -Platform windows `
-    -CodexArchive 'F:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-pc-windows-msvc.tar.gz' `
-    -OutputDir 'F:\cyan_potion\releases\Laevateinn-windows-x64'
+    -CodexArchive 'Z:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-pc-windows-msvc.tar.gz'
 ```
 
-输出位置须为 F 盘仓库内或 `F:\cyan_potion\` 下的新目录。脚本在同一卷创建临时目录，校验完成后才将成品放到指定位置。遇到缺件或已有目录会停止，保留原有文件。请使用干净可信的安装介质与构建输入。
+默认在 `Z:\cyan_potion` 下保存打包产物。没有 Z 盘时，脚本改用仓库内的 `src\laevateinn-math-research\target`。Windows 成品放在这个目录下的 `releases\Laevateinn-windows-x64`，Linux 成品放在 `releases\Laevateinn-linux-x64`。**独立玩家包可解压到其他位置，启动时不依赖 Z 盘。**
 
-| 参数 | 选择的输入 |
+打包临时目录默认为同一主目录下的 `tmp\laevateinn-package`。指定过专用目录时，脚本依次检查 `TEMP`、`TMP`、`TMPDIR`，沿用第一个位于当前仓库或任一盘符根目录的 `cyan_potion` 下的子目录。脚本在输出位置的同一卷暂存成品，校验后才发布。缺件或目标已存在时会停止，保留原有文件。请使用干净可信的安装介质与构建输入。
+
+| 参数 | 用途 |
 | --- | --- |
+| `-OutputDir` | 可选。显式指定当前仓库或任一盘符根目录的 `cyan_potion` 下的新目录，如 `Z:\cyan_potion\releases\Laevateinn-test`。 |
 | `-GameJar` | 默认为本模块 `target` 下唯一的游戏 jar。指定时可使用另一份预构建成品。 |
 | `-ClassPathFile` | 默认为本模块 `target/runtime-classpath.txt`，内容为 Windows 上用分号分隔的绝对路径。保留 Maven 仓库目录结构和依赖旁的 POM 文件。 |
 | `-JreDir` | 指向匹配目标系统的 Temurin 25 x64 JRE 或 JDK 根目录，默认用仓库 `.jdk/temurin-25`。 |
@@ -28,24 +27,40 @@ $env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
 
 ```powershell
 .\scripts\package-laevateinn.ps1 -Platform linux `
-    -JreDir 'F:\cyan_potion\runtimes\temurin-25-linux-x64' `
-    -CodexArchive 'F:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-unknown-linux-musl.tar.gz' `
-    -OutputDir 'F:\cyan_potion\releases\Laevateinn-linux-x64'
+    -JreDir 'Z:\cyan_potion\runtimes\temurin-25-linux-x64' `
+    -CodexArchive 'Z:\cyan_potion\runtimes\codex-0.180.0\codex-package-x86_64-unknown-linux-musl.tar.gz'
 ```
 
 提前在本地 Maven 仓库的相同版本目录准备 `natives-linux` 分类的 LWJGL jar。脚本按目标平台选择原生库，缺少对应文件时停止。复制运行时请保留其目录结构、模块许可及版权声明。Windows 文件系统可能无法保留 Linux 可执行权限，传输后按发行目录内 `README.txt` 恢复权限，在发行目录执行 `bash Laevateinn.sh`。**未在 Linux 测试验收。**
 
 ## Windows 验证
 
+在专用 PowerShell 窗口中设置测试目录。使用自选发行目录时，将 `$release` 改为实际路径。先运行离线打包、启动参数和清单测试。
+
 ```powershell
 $packaging = '.\src\laevateinn-math-research\packaging'
+$base = if (Test-Path -LiteralPath 'Z:\') { 'Z:\cyan_potion' } else {
+    Join-Path $PWD 'src\laevateinn-math-research\target'
+}
+$release = Join-Path $base 'releases\Laevateinn-windows-x64'
+$env:TEMP = $env:TMP = $env:TMPDIR = Join-Path $base 'tmp\laevateinn-package'
+[void][IO.Directory]::CreateDirectory($env:TEMP)
+$env:JAVA_TOOL_OPTIONS = ("$env:JAVA_TOOL_OPTIONS " + '"-Djava.io.tmpdir=' + $env:TEMP + '"').Trim()
 py -3 -I -B -X utf8 "$packaging\test_package.py" -v
+py -3 -I -B -X utf8 "$packaging\test_launch.py" -v LaunchTest
 node --test "$packaging\test_verify_inventory.mjs" "$packaging\test_verify_cleanup.mjs"
-node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows-x64'
-node "$packaging\verify-windows.mjs" 'F:\cyan_potion\releases\Laevateinn-windows-x64' --headless
 ```
 
-验证时请沿用首段命令设置的 F 盘临时目录和 JVM 参数。验证脚本使用 Node.js 和仓库的引擎 MCP 客户端。每种模式用同一份隔离档案启动两次。第二次通过 F3 进入书架，再从原题卡打开论文。核对版数、步骤和权限，确保未新增论文或自动发起委托。在 F 盘临时目录内按 `SHA256SUMS` 校验并另存一份启动文件，只运行该副本。它从其他工作目录启动 `Laevateinn.cmd`，使用含中文、空格和 `æ` 的独立安装路径与测试档案，离线手录一道题并保存第一版，打开本步规范，检查事件、截图与存档。查看 `rules.png` 中规则包的就绪提示。加 `--headless` 时使用英文安装目录，验证无窗口启动路径。
+打包完成后，在同一窗口中分别运行真实窗口和无窗口验证。
+
+```powershell
+node "$packaging\verify-windows.mjs" $release
+node "$packaging\verify-windows.mjs" $release --headless
+```
+
+验证脚本使用 Node.js 和仓库的引擎 MCP 客户端。在测试目录内按 `SHA256SUMS` 校验并另存一份启动文件，只运行该副本。它从其他工作目录启动 `Laevateinn.cmd`，使用含中文、空格和 `æ` 的独立安装路径与测试档案，离线手录一道题并保存第一版，打开本步规范，检查事件、截图与存档。查看 `rules.png` 中规则包的就绪提示。加 `--headless` 时使用英文安装目录，验证无窗口启动路径。
+
+每种模式用同一份隔离档案启动两次。第二次通过 F3 进入书架，再从原题卡打开论文。核对版数、步骤和权限，确保未新增论文或自动发起委托。
 
 验收结束后，脚本按本次复制记录逐项回收身份和摘要均未变化的发行文件，保留清单、截图、日志、论文和档案。进程退出未确认时会保留副本。临时排查可加 `--keep-copy`，排查完毕后请核对并回收。
 

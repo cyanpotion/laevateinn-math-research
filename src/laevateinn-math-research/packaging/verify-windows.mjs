@@ -14,7 +14,10 @@ assert.equal(process.platform, 'win32');
 assert.ok(process.argv[2], 'Supply the freshly packaged Windows directory.');
 const source = await realpath(process.argv[2]);
 const temp = await realpath(resolve(process.env.TEMP));
-for (const folder of [source, temp]) assert.match(folder, /^F:\\/i);
+const workspace = await realpath(new URL('../../../', import.meta.url));
+assert.match(source, /^[a-z]:\\/i, 'Supply a local Windows release directory.');
+assert.ok(/^[a-z]:\\cyan_potion\\./i.test(temp) || temp.toLowerCase().startsWith(workspace.toLowerCase() + '\\'),
+  'Set TEMP to a directory under the workspace or <drive>:/cyan_potion.');
 const run = await mkdtemp(join(temp, 'packaged-'));
 console.log('Artifacts ' + run);
 const headless = process.argv.includes('--headless');

@@ -351,6 +351,13 @@ def build(stage, args):
     return version, len(dependencies_cp)
 
 
+def project_directory(path):
+    """Match the PowerShell packager's workspace and per-drive output roots."""
+    return (path.is_absolute() and re.fullmatch(r"[A-Za-z]:", path.drive) is not None
+            and ".." not in path.parts
+            and (ROOT in path.parents or Path(path.anchor, "cyan_potion") in path.parents))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--platform", choices=("windows", "linux"), required=True)
@@ -371,9 +378,9 @@ def main():
             parser.error("Supply -GameJar or build a single game jar in target first.")
         args.game_jar = candidates[0]
     output = args.output
-    if (not output.is_absolute() or output.drive.upper() != "F:" or output == output.parent
-            or ".." in output.parts or os.path.lexists(output)):
-        parser.error("Use a new directory on F:. No existing directory will be replaced.")
+    if not project_directory(output) or os.path.lexists(output):
+        parser.error("Use a new directory under the workspace or <drive>:/cyan_potion. "
+                     "No existing directory will be replaced.")
     for base in reversed(output.parents):
         if not os.path.lexists(base):
             base.mkdir()

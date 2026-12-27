@@ -1,8 +1,8 @@
 """Offline Windows launcher tests.
 
-For the real-window test, use Temurin 25 JAVA_HOME and set TEMP, TMP and TMPDIR to
-F:/cyan_potion/tmp/laevateinn-build/tray-qa, LAEVATEINN_TRAY_SMOKE_ZIP to a trusted
-windows-x64.zip with its adjacent .sha256, then run python.exe test_launch.py -v.
+Set TEMP, TMP and TMPDIR to a dedicated directory such as Z:/cyan_potion/tmp/laevateinn-package.
+For the real-window test, use Temurin 25 JAVA_HOME and set LAEVATEINN_TRAY_SMOKE_ZIP to
+a trusted windows-x64.zip with its adjacent .sha256, then run python.exe test_launch.py -v.
 The default run only checks arguments with an offline recorder.
 """
 import base64
@@ -20,6 +20,16 @@ import unittest
 from unittest.mock import patch
 import uuid
 from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package
+
+
+def temporary_base():
+    base = Path(tempfile.gettempdir()).resolve()
+    if not package.project_directory(base):
+        raise ValueError("Set TEMP, TMP and TMPDIR to a project directory first.")
+    return base
 
 
 PROBE = """using System;
@@ -41,8 +51,7 @@ class Probe {
 @unittest.skipUnless(sys.platform == "win32", "Windows packaging checks only")
 class LaunchTest(unittest.TestCase):
     def setUp(self):
-        self.assertEqual("F:", Path(tempfile.gettempdir()).drive.upper(), "Set TEMP and TMP to F: first.")
-        tmp = tempfile.TemporaryDirectory(prefix="launch test ")
+        tmp = tempfile.TemporaryDirectory(prefix="launch test ", dir=temporary_base())
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.output = self.root / "arguments.txt"
@@ -202,7 +211,8 @@ class PrivateDesktop:
     def launch(self, tag, option=""):
         # The launcher sees no arguments. Its real session ID and the isolated user.home select the owner.
         env = self.root / "user"
-        tools = f"-Djava.io.tmpdir={self.root} -Duser.home={env} -Dpdfbox.fontcache={self.root} {option}"
+        options = [f"-Djava.io.tmpdir={self.root}", f"-Duser.home={env}", f"-Dpdfbox.fontcache={self.root}", option]
+        tools = " ".join(f'"{arg}"' for arg in options if arg)
         shell = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
         args = ct.create_unicode_buffer(fr"cmd.exe /d /c .\Laevateinn.cmd >..\{tag}.log 2>&1")
         si = self.Startup(size=ct.sizeof(self.Startup), desktop=self.name)
@@ -268,9 +278,7 @@ class TraySmokeTest(unittest.TestCase):
     """Run with a preverified windows-x64.zip and its adjacent .sha256. No accounts, MCP, or internet."""
 
     def setUp(self):
-        base = Path("F:/cyan_potion/tmp/laevateinn-build/tray-qa")
-        self.assertEqual(base, Path(tempfile.gettempdir()).resolve())
-        tmp = tempfile.TemporaryDirectory(prefix="tray-", dir=base)
+        tmp = tempfile.TemporaryDirectory(prefix="tray-", dir=temporary_base())
         self.addCleanup(self.cleanup, tmp)
         self.root = Path(tmp.name)
         archive = Path(os.environ["LAEVATEINN_TRAY_SMOKE_ZIP"])

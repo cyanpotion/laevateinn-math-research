@@ -20,10 +20,20 @@ import package
 @unittest.skipUnless(sys.platform == "win32", "Windows packaging checks only")
 class PackageTest(unittest.TestCase):
     def setUp(self):
-        self.assertEqual("F:", Path(tempfile.gettempdir()).drive.upper(), "Set TEMP and TMP to F: first.")
-        tmp = tempfile.TemporaryDirectory()
+        base = Path(tempfile.gettempdir()).resolve()
+        self.assertTrue(package.project_directory(base), "Set TEMP, TMP and TMPDIR to a project directory first.")
+        tmp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_project_directories_allow_explicit_drives_and_workspace_children_only(self):
+        with patch.object(package, "ROOT", Path("D:/workspace/game")):
+            for name in ("Z:/cyan_potion/releases/game", "E:/CYAN_POTION/tmp/package",
+                         "D:/workspace/game/src/module/target/releases/game"):
+                self.assertTrue(package.project_directory(Path(name)), name)
+            for name in ("Z:/", "Z:/cyan_potion", "Z:/cyan_potion-other/tmp", "Z:/cyan_potion/../tmp",
+                         "D:/workspace/game-old/release", "Z:cyan_potion/tmp", "//server/share/cyan_potion/tmp"):
+                self.assertFalse(package.project_directory(Path(name)), name)
 
     def test_distribute_original_codex_notices_and_fail_on_missing_files(self):
         original = package.HERE / "licenses/codex"
