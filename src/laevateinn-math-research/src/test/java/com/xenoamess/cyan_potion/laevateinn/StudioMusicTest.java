@@ -54,6 +54,24 @@ final class StudioMusicTest {
         assertEquals(0, sink.streams.get());
     }
 
+    @Test void towerYieldsToReadingAndCannotInterruptAMilestone() throws Exception {
+        var sink = new Probe();
+        try (var music = sink.player()) {
+            music.scene("study", 100);
+            assertEquals(4000, sink.blocks(14));
+            music.tower(true, true);
+            assertEquals(20_000, sink.blocks(26));
+            music.tower(false, false);
+            assertEquals(4000, sink.blocks(26));
+            music.cue("theme");
+            music.tower(true, true);
+            music.tower(false, false);
+            assertEquals(30_000, sink.blocks(26));
+            assertEquals(List.of(ROOT + "study.wav", ROOT + "bells.wav", ROOT + "theme.wav"), sink.opened);
+        }
+        sink.awaitClose();
+    }
+
     @Test void goldCanReplaceDrawAndReturnToTheLatestSceneWithoutMixingBothVoices() throws Exception {
         var sink = new Probe();
         try (var music = sink.player()) {
@@ -182,6 +200,7 @@ final class StudioMusicTest {
                 case ROOT + "draw.wav" -> 16_000;
                 case ROOT + "gold.wav" -> 24_000;
                 case ROOT + "theme.wav" -> 30_000;
+                case ROOT + "bells.wav" -> 20_000;
                 default -> throw new IOException();
             };
             int frames = 80 * (amplitude == 4000 ? studyBlocks : amplitude == 12_000 ? 200 : 40);

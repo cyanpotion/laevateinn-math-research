@@ -62,6 +62,17 @@ final class StudioMusic implements AutoCloseable {
         notifyAll();
     }
 
+    /** A scene transition can silence the tower without cancelling an unrelated cue. */
+    synchronized void tower(boolean audible, boolean strike) {
+        if (closed || requested == OFF) return;
+        if (audible && strike && requested.cue == null && "study".equals(requested.scene)) {
+            requested = new Request(requested.scene, requested.volume, new Cue("bells"));
+        } else if (!audible && requested.cue != null && "bells".equals(requested.cue.id)) {
+            requested = new Request(requested.scene, requested.volume, null);
+        } else return;
+        notifyAll();
+    }
+
     @Override public synchronized void close() {
         closed = true;
         requested = OFF;

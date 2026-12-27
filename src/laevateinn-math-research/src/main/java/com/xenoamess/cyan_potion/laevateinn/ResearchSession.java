@@ -36,6 +36,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     enum Screen { ROOM, POOL, LIBRARY, DESK, SETTINGS, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
+    private final StudioBells bells = new StudioBells();
     private boolean foreground;
 
     /** Background work continues when a minimized room stops playing its soundtrack. */
@@ -43,11 +44,30 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         foreground = nativeMode && visible;
     }
 
+    private boolean hearTower(java.time.LocalDateTime now) {
+        return foreground && screen == Screen.ROOM && !rest.resting() && options.audibleAt(now.toLocalTime())
+                && worker == null && reveal == null && expression() == StudioTouch.Expression.LISTENING;
+    }
+
     private void soundtrack() {
-        if (!foreground || rest.resting() || !options.audibleAt(java.time.LocalTime.now())) {
+        var now = java.time.LocalDateTime.now();
+        boolean audible = hearTower(now);
+        if (!foreground || rest.resting() || !options.audibleAt(now.toLocalTime())) {
             music.scene("off", 0);
         } else {
             music.scene(screen == Screen.PROLOGUE ? "question" : "study", options.volume());
+            if (!audible) music.tower(false, false);
+        }
+        if (bells.crossing(now, audible)) {
+            Thread.startVirtualThread(() -> {
+                if (!StudioBells.claim(profile, now.toLocalDate())) return;
+                updates.add(() -> {
+                    var current = java.time.LocalDateTime.now();
+                    if (hearTower(current) && !current.isBefore(now) && current.isBefore(now.plusSeconds(2))) {
+                        music.tower(true, true);
+                    }
+                });
+            });
         }
     }
 
