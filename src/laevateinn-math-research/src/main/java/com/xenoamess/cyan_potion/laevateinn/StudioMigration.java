@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.migration.LegacyCopy;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Candidate;
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Issue;
@@ -10,6 +11,7 @@ import java.nio.file.DirectoryIteratorException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
@@ -72,7 +74,7 @@ final class StudioMigration {
         // Title alone cannot establish identity. A missing or reused ID still needs review.
         var uncertainTitles = preview.papers().stream()
                 .filter(p -> p.paperId().isBlank() || p.issues().contains(Issue.DUPLICATE_ID))
-                .map(p -> key(p.title())).collect(Collectors.toSet());
+                .map(p -> key(LegacyCopy.title(p))).collect(Collectors.toSet());
         var groups = new EnumMap<Group, List<String>>(Group.class);
         for (Group group : Group.values()) groups.put(group, new ArrayList<>());
         int number = 0, indexed = 0, registered = 0, present = 0;
@@ -84,9 +86,10 @@ final class StudioMigration {
             boolean sameId = ids.contains(key(paper.paperId()));
             boolean blocked = !sameId && !paper.paperId().isBlank()
                     && occupied.contains("paper-" + key(paper.paperId()));
-            boolean sameTitle = titles.contains(key(paper.title()));
+            String title = key(LegacyCopy.title(paper));
+            boolean sameTitle = titles.contains(title);
             boolean repeated = sameTitle || paper.issues().contains(Issue.DUPLICATE_TITLE);
-            boolean uncertain = repeated && uncertainTitles.contains(key(paper.title()));
+            boolean uncertain = repeated && uncertainTitles.contains(title);
             var group = group(paper, sameId || blocked || uncertain, preview.issues().contains(Issue.ENTRY_LIMIT));
             String detail = detail(number, paper);
             if (sameId) detail += "，当前书架有同一编号";
@@ -119,7 +122,8 @@ final class StudioMigration {
     }
 
     private static String key(String label) {
-        return label.strip().toLowerCase(Locale.ROOT);
+        // Match batch import and collection copy without changing the original path spelling.
+        return Normalizer.normalize(label.strip(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
     }
 
     private static Group group(Candidate paper, boolean collision, boolean truncated) {
