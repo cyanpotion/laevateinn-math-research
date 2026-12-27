@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Applicability;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
@@ -36,7 +37,12 @@ class JournalStageTest {
 
     @BeforeEach void setup() throws IOException {
         book = new Notebook(HOME, profile, profile.resolve("collection"));
-        id = book.start(book.topics().add("Finite trees", "Is a path unique?").id(), "stable").id();
+        context = pendingSurvey("Finite trees", "Is a path unique?");
+        id = context.id();
+    }
+
+    private Stage.Context pendingSurvey(String title, String question) throws IOException {
+        String id = book.start(book.topics().add(title, question).id(), "stable").id();
         book.store().saveDraft(id, "A tree has a unique path between any two vertices.", null);
         String revision = Stage.revisionOf(book, id);
         var run = book.run(id).orElseThrow().dispatch(revision, "opening");
@@ -47,7 +53,7 @@ class JournalStageTest {
         String digest = new RuleLoader(HOME.resolve("math_research_public")).snapshot(2, RuleLoader.Role.COORDINATOR).digest();
         run = next.dispatch(revision, digest);
         book.saveRun(id, run);
-        context = new Stage.Context(book, HOME, profile, run, 1, 70, revision);
+        return new Stage.Context(book, HOME, profile, run, 1, 70, revision);
     }
 
     static ObjectNode sample() {
@@ -242,6 +248,70 @@ class JournalStageTest {
         assertEquals("Example 1", JournalStage.firstChoice(context).journal());
         var slot = new VenueAutomation(book, id, 1, HOME, profile).registered().orElseThrow();
         assertFalse(slot.submitted());
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
+    }
+
+    private static ObjectNode outsidePoolSurvey(String journal) {
+        var data = sample();
+        var routes = (ArrayNode) data.get("routes");
+        var today = LocalDate.now();
+        String dates = " | " + today + " | " + today.plusDays(7);
+        String source = "https://synthetic.invalid/trees | ";
+        first(data).put("期刊", journal).put("分区", "四区").put("开放获取", "是").put("费用", "0")
+                .put("分区来源", source + "样本分区表图论四区" + dates)
+                .put("费用来源", source + "作者指南明确不收 APC、投稿费或其他必付费" + dates)
+                .put("名额", "1").put("名额来源", source + "同一作者最多一篇在审" + dates)
+                .put("冷却天数", "未知").put("冷却适用", "未知").put("触发条件", "未知")
+                .put("冷却来源", source + "查阅作者指南及重投规则后仍未查明" + dates)
+                .put("本稿录用区间", "无法估计").put("不确定性", "同类稿件样本不足")
+                .put("录用估计来源", source + "没有同类稿件的独立统计" + dates);
+        ((ObjectNode) routes.get(1)).put("期刊", "Synthetic Graph Advances").put("AI写作", "禁止")
+                .put("AI写作来源", "https://synthetic.invalid/graphs | 禁止使用 AI 起草正文" + dates);
+        ((ObjectNode) routes.get(2)).put("期刊", "Synthetic Forest Reports").put("费用", "950")
+                .put("费用来源", "https://synthetic.invalid/forests | 录用后必付 950 美元" + dates);
+        routes.add(routes.remove(0)); // Both alternatives precede the free, compatible journal.
+        return data;
+    }
+
+    @Test void outsidePoolFourthZoneJournalKeepsItsSingleSlotAndUnresolvedRisks() throws IOException {
+        String journal = "Synthetic Notes on Finite Trees";
+        assertFalse(Files.readString(HOME.resolve("math_research_public/docs/research/JOURNAL_POOL.md")).contains(journal));
+        var data = outsidePoolSurvey(journal);
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals(StepReport.required(2), evidence.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
+        var choice = JournalStage.firstChoice(context);
+        assertEquals(journal, choice.journal());
+        assertEquals("四区", choice.division());
+        assertEquals(-1, choice.low());
+        assertEquals(-1, choice.high());
+        assertEquals("没有同类稿件的独立统计", choice.basis());
+        assertEquals("同类稿件样本不足", choice.uncertainty());
+
+        var plan = new VenueAutomation(book, id, 1, HOME, profile).deskPlan();
+        var selected = plan.selected();
+        assertEquals(1, selected.candidate().limits().waiting());
+        assertNull(selected.candidate().limits().cooldownDays());
+        assertEquals(Applicability.UNKNOWN, selected.candidate().limits().applies());
+        assertEquals("未知", selected.candidate().limits().trigger());
+        assertTrue(selected.eligibleFrom().isEmpty());
+        assertTrue(selected.risks().contains("期刊冷却期或适用情形未查明"));
+        assertTrue(selected.risks().contains("本稿录用概率无法估计"));
+        assertTrue(selected.candidate().price().openAccess());
+        assertEquals(0, selected.candidate().price().maximum().signum());
+        assertFalse(plan.checkedSlot().submitted());
+        assertTrue(plan.decision().comparison().getFirst().conflicts().contains("实际 AI 辅助方式受限 · AI 辅助写作"));
+
+        var other = pendingSurvey("Forest paths", "Are paths unique within each component?");
+        var otherEvidence = stage.apply(other, new Stage.Answer(data, "other-run", true), null);
+        assertTrue(otherEvidence.gaps().isEmpty(), otherEvidence.gaps().toString());
+        assertEquals("Synthetic Forest Reports", JournalStage.firstChoice(other).journal());
+        var second = new VenueAutomation(book, other.id(), 1, HOME, profile).deskPlan();
+        assertFalse(second.checkedSlot().submitted());
+        var full = second.decision().comparison().getLast();
+        assertEquals(List.of(plan.checkedSlot()), full.occupied());
+        assertTrue(full.conflicts().contains("期刊等待名额已满"));
+        assertEquals(journal, JournalStage.firstChoice(context).journal());
         assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
     }
 
