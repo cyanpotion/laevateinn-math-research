@@ -105,7 +105,13 @@ final class StudioAssistantActions {
             throws IOException {
         Desk desk = select(key, notebook, paperId, edition, Access.EXCERPT);
         String material = desk.excerpt().apply(notebook, paperId, edition, gameHome, profile);
-        return checkedExcerpt(material);
+        String candidate = checkedExcerpt(material);
+        // Another window may have saved or shelved the paper while the report was still open.
+        if (!candidate.isEmpty() && (notebook.kind(paperId) == Notebook.Kind.COMPLETED
+                || notebook.store().open(paperId).versions().size() != edition)) {
+            throw new IOException("稿件已换版或已上架，请重新打开可编辑的最新研究笔记。");
+        }
+        return candidate;
     }
 
     static String checkedExcerpt(String material) throws IOException {
