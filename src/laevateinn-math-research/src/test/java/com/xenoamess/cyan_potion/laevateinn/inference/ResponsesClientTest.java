@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -373,6 +374,47 @@ class ResponsesClientTest {
         }
         replies.add(new Reply(200, DELTA + "data: {\"type\":\"response.incomplete\"}\n\n"));
         assertEquals(Kind.INCOMPLETE, assertThrows(Failure.class, () -> ask(2)).kind());
+    }
+
+    @Test
+    void aBomCannotHideAdmissionWhenTheStreamEndsBeforeCompletion() throws Exception {
+        replies.add(new Reply(200, "\uFEFFdata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n"));
+        var progress = new ArrayList<Progress>();
+        Failure failure = assertThrows(Failure.class, () -> client.respondRound(TOKEN, "chosen", "high", "rules",
+                "question", false, preview::add, progress::add));
+        assertEquals(Kind.INTERRUPTED, failure.kind());
+        assertEquals("missing_completion", failure.code());
+        assertEquals(List.of(Progress.SENDING, Progress.ACCEPTED), progress);
+        assertEquals(1, requests.size());
+
+        replies.add(new Reply(200, "\uFEFF" + completed(MESSAGE)));
+        assertEquals("已完成", ask(1).text());
+        assertEquals(2, requests.size());
+    }
+
+    @Test
+    void aBomCannotHideAPlanStopAndAuthorizeARead() {
+        replies.add(new Reply(200, "\uFEFFdata: {\"type\":\"error\",\"code\":\"subscription_sharing_usage_limit_exceeded\"}\n\n"
+                + completed(CALL)));
+        Failure failure = assertThrows(Failure.class, () -> ask(2));
+        assertEquals(Kind.USAGE_LIMIT, failure.kind());
+        assertEquals("30", failure.retryAfter());
+        assertTrue(reads.isEmpty());
+        assertEquals(1, requests.size());
+    }
+
+    @Test
+    void aMissingFrameBoundaryCannotEraseFailureOrAuthorizeARead() {
+        for (String stream : List.of(completed(CALL) + "event: response.failed\ndata: [DONE]\n\n",
+                "event: response.failed\nevent: response.completed\n" + completed(CALL),
+                completed(CALL) + "data")) {
+            replies.add(new Reply(200, stream));
+            Failure failure = assertThrows(Failure.class, () -> ask(2));
+            assertEquals(Kind.INTERRUPTED, failure.kind());
+            assertTrue(reads.isEmpty());
+            assertEquals(1, requests.size());
+            requests.clear();
+        }
     }
 
     @Test

@@ -193,12 +193,21 @@ final class ResponseTransport implements AutoCloseable {
         var calls = new StreamCalls();
         boolean done = false;
         boolean accepted = false;
+        boolean firstLine = true;
         long sequence = -1;
         String responseId = null;
         for (String line; (line = lines.readLine()) != null; ) {
             checkActive();
+            // SSE permits one leading UTF-8 BOM, even on an admission or error frame.
+            if (firstLine && line.startsWith("\uFEFF")) line = line.substring(1);
+            firstLine = false;
+            if (line.equals("data")) line = "data:"; // A bare field has an empty value.
             if (line.startsWith("event:")) {
-                eventType = line.substring(6).strip();
+                String next = line.substring(6).strip();
+                if (!eventType.isEmpty() && !next.equals(eventType)) {
+                    throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
+                }
+                eventType = next;
             } else if (line.startsWith("data:")) {
                 if (line.length() - 5 + 1 > ResponseBounds.EVENT_CHARS - data.length()) {
                     throw receipt.failure(Kind.INCOMPLETE, "output_too_long");
@@ -215,7 +224,11 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 String payload = data.toString();
                 data.setLength(0);
-                if ("[DONE]".equals(payload.strip()) && !done) {
+                if ("[DONE]".equals(payload.strip())) {
+                    // A missing frame separator must not turn a named failure into a clean end.
+                    if (done || !declared.isEmpty() && !"done".equals(declared) && !"message".equals(declared)) {
+                        throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
+                    }
                     done = true;
                     continue;
                 }
