@@ -157,6 +157,13 @@ final class StudioCareer {
         return BigDecimal.valueOf(value).setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
     }
 
+    void decorate(java.awt.Graphics2D g) {
+        View snapshot = view;
+        if (snapshot != null) {
+            StudioDecorations.paint(g, snapshot.completed(), snapshot.accepted(), snapshot.published(), snapshot.zoneOne());
+        }
+    }
+
     int completed() {
         View snapshot = view;
         return snapshot == null ? 0 : snapshot.completed();

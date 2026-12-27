@@ -170,6 +170,7 @@ final class StudioCanvas {
     }
 
     private void room(ResearchSession s) {
+        s.career.decorate(g);
         if (s.options.lighting()) StudioLight.paint(g, java.time.LocalTime.now().getHour());
         title("与莱雯婷博士一起的", 88, 155, 30, GOLD);
         title("快乐数学研究时光", 82, 234, 62, PAPER);
