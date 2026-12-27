@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { EngineMcpClient, waitForEngineReady } from '../../../scripts/mcp-client.mjs';
 import { sampleScreenshotColors } from '../../../scripts/screenshot-pixels.mjs';
 import { copyVerifiedRelease } from './verify-inventory.mjs';
+import { verifyPaperCommand } from './verify-paper-command.mjs';
 
 assert.equal(process.platform, 'win32');
 assert.ok(process.argv[2], 'Supply the freshly packaged Windows directory.');
@@ -334,10 +335,10 @@ async function firstVisit(client, state) {
   assert.equal((await client.command('add_topic', { title: '棋盘上的三行', question: '每行四格，共有几格？' })).ok, true);
   await applyFoldedSkin(client);
   await checkManualCard(client, 'first', 0);
-  await press(client, 'start');
-  assert.equal((await client.command('save_draft', {
+  await verifyPaperCommand(client, 'press', { id: 'start' });
+  await verifyPaperCommand(client, 'save_draft', {
     title: 'Three rows', body: 'Three rows of four cells contain twelve cells.',
-  })).ok, true);
+  });
   await openReport(client, 'step_rules');
   await client.screenshot(join(run, 'rules.png'));
   await press(client, 'report_close');
