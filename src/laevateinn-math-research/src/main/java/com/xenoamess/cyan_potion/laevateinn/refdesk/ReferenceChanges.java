@@ -17,7 +17,7 @@ final class ReferenceChanges {
     private ReferenceChanges() {}
 
     private record Group(String key, String category) {}
-    private record Site(Location at, String kind, int groupSize, int context) {}
+    private record Site(Location at, String kind, int groupSize, int commandContext, int keyContext) {}
     private static final Comparator<Site> POSITION = Comparator.comparing((Site s) -> s.at.file())
             .thenComparingInt(s -> s.at.line()).thenComparingInt(s -> s.at.column()).thenComparing(Site::kind);
 
@@ -28,13 +28,16 @@ final class ReferenceChanges {
             if (citation.bibliographyOnly()) continue;
             groupSizes.merge(citation.commandAt(), 1, Integer::sum);
             lines.put(citation.commandAt().line(), 0);
+            lines.put(citation.keyAt().line(), 0);
         }
-        // Compare the literal command line once, even when many citations share it.
+        for (var entry : report.entries()) lines.put(entry.location().line(), 0);
+        // Compare each relevant line once, even when many citations share it.
         // The identifiers are local to this pair of archives and convey no semantic equivalence.
         if (source != null && !lines.isEmpty()) {
             var text = source.lines().iterator();
             for (int n = 1; text.hasNext(); n++) {
                 String line = text.next();
+                if (n == 1 && line.startsWith("\ufeff")) line = line.substring(1);
                 if (lines.containsKey(n)) lines.put(n, contexts.computeIfAbsent(line, k -> contexts.size() + 1));
             }
         }
@@ -43,11 +46,13 @@ final class ReferenceChanges {
             var group = new Group(citation.key(), citation.bibliographyOnly() ? "仅列入书目" : "正文引用");
             var at = citation.commandAt();
             groups.computeIfAbsent(group, k -> new ArrayList<>()).add(new Site(citation.keyAt(), citation.command(),
-                    groupSizes.getOrDefault(at, 0), citation.bibliographyOnly() ? 0 : lines.get(at.line())));
+                    groupSizes.getOrDefault(at, 0), citation.bibliographyOnly() ? 0 : lines.get(at.line()),
+                    citation.bibliographyOnly() ? 0 : lines.get(citation.keyAt().line())));
         }
         for (var entry : report.entries()) {
             var group = new Group(entry.key(), "书目定义");
-            groups.computeIfAbsent(group, k -> new ArrayList<>()).add(new Site(entry.location(), entry.type(), 0, 0));
+            groups.computeIfAbsent(group, k -> new ArrayList<>()).add(new Site(entry.location(), entry.type(),
+                    0, 0, lines.get(entry.location().line())));
         }
         // File selection order may differ across editions.
         for (var sites : groups.values()) sites.sort(POSITION);
@@ -103,8 +108,11 @@ final class ReferenceChanges {
             if (prior.groupSize != latest.groupSize) {
                 out.append("（同一命令内的引文数 ").append(prior.groupSize).append(" → ").append(latest.groupSize)
                         .append("，请分条重核）");
-            } else if (prior.context != latest.context) {
+            } else if (prior.commandContext != latest.commandContext) {
                 out.append("（引用命令所在行有变，请按主张重核）");
+            } else if (prior.keyContext != latest.keyContext) {
+                out.append(group.category.equals("书目定义")
+                        ? "（书目定义所在行有变，请重新核对来源）" : "（引文键所在行有变，请按主张重核）");
             }
         }
         if (changes == 0) out.append("\n已识别的键、次数、位置及类型未见变化。");

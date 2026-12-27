@@ -33,7 +33,7 @@ final class BlindGaps {
         var text = new StringBuilder("独立盲核  ·  待核\n");
         boolean oversized = index.entries().size() + index.citations().size() > MAX_ROWS;
         if (oversized) text.append("索引超过 ").append(MAX_ROWS).append(" 项，本次未展开逐项清单。\n");
-        else if (index.incomplete()) text.append("索引未能完整解析，请先补查缺失的材料与语法。\n");
+        if (index.incomplete()) text.append("索引未能完整解析，请先补查缺失的材料与语法。\n");
         // This snapshot covers one input only. Never infer a submission manifest, sealed
         // tables, a comparison session or verified findings from a player's notes.
         var snapshot = new Freeze(paperId, digest, "desk-preview", digest);
