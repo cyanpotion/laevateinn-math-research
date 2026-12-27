@@ -187,8 +187,9 @@ public final class Formalization {
                     isolation = isolation.including(run.isolated);
                     column.checkVersion(run);
                     Set<String> allowed = files.checkInputs(run, claims);
+                    var exports = NativeComparatorReport.checkedExports(run, inventory, allowed);
                     for (Target target : run.targets) {
-                        column.add(run, target, claims, allowed, gaps);
+                        column.add(run, target, claims, allowed, exports, gaps);
                     }
                 } catch (IOException e) {
                     gaps.add(label(run.tool) + " · " + e.getMessage() + "。请核对本篇输入与环境，重新运行并保留完整回执。");
@@ -311,7 +312,7 @@ public final class Formalization {
     }
 
     private record Version(String challenge, String statement, String solution, String proof,
-                           String manifest, String lakeVersion, Set<String> axioms) {}
+                           String manifest, String lakeVersion, Set<String> axioms, List<String> exports) {}
 
     private static final class Column {
         private final Set<String> seen = new HashSet<>();
@@ -329,8 +330,8 @@ public final class Formalization {
                     "分批回执的 Lake 或 Comparator 版本不一致");
         }
 
-        void add(Run run, Target result, Map<String, Claim> claims, Set<String> allowed, Set<String> gaps)
-                throws IOException {
+        void add(Run run, Target result, Map<String, Claim> claims, Set<String> allowed,
+                 List<String> exports, Set<String> gaps) throws IOException {
             require(result != null, "目标回执为空，请补齐逐项记录");
             String id = result.id;
             String prefix = id + " · " + label(run.tool) + " · ";
@@ -347,7 +348,7 @@ public final class Formalization {
             } else if (checkProof(result, allowed, prefix, gaps)) {
                 valid.put(id, new Version(run.inputs.challengeModule, run.inputs.challengeSha256,
                         run.inputs.solutionModule, run.inputs.solutionSha256,
-                        run.inputs.manifestSha256, run.lakeVersion, Set.copyOf(result.axioms)));
+                        run.inputs.manifestSha256, run.lakeVersion, Set.copyOf(result.axioms), exports));
             }
         }
 

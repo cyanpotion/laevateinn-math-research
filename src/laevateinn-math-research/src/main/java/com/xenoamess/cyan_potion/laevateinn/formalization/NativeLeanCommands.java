@@ -53,9 +53,16 @@ final class NativeLeanCommands {
                     && segment.codePoints().noneMatch(c -> Character.isISOControl(c)
                     || "\"<>:|?*;\\/".indexOf(c) >= 0), INVALID);
         }
-        var symbols = symbols(targets, axioms);
-        var bin = tools.resolve("bin");
-        String suffix = File.separatorChar == '\\' ? ".exe" : "";
+        return steps(tools.resolve("bin"), File.separatorChar == '\\', symbols(targets, axioms));
+    }
+
+    // The trace stores executable names only and may be read back on another platform.
+    static List<Invocation> recordedPlan(boolean windows, List<String> targets, Set<String> axioms) throws IOException {
+        return steps(Path.of(""), windows, symbols(targets, axioms));
+    }
+
+    private static List<Invocation> steps(Path bin, boolean windows, List<String> symbols) throws IOException {
+        String suffix = windows ? ".exe" : "";
         String lean = bin.resolve("lean" + suffix).toString();
         String lake = bin.resolve("lake" + suffix).toString();
         String exporter = bin.resolve("leanexport" + suffix).toString();
@@ -82,13 +89,16 @@ final class NativeLeanCommands {
         return steps;
     }
 
+    static boolean reservedTarget(String target) {
+        return PRIMITIVES.contains(target) || Formalization.AXIOMS.contains(target);
+    }
+
     private static List<String> symbols(List<String> targets, Set<String> axioms) throws IOException {
         require(targets != null && !targets.isEmpty() && targets.size() <= 1000 && axioms != null, INVALID);
-        var seen = new HashSet<>(PRIMITIVES);
-        seen.addAll(Formalization.AXIOMS);
+        var seen = new HashSet<String>();
         var symbols = new ArrayList<>(PRIMITIVES);
         for (String target : targets) {
-            require(target != null && target.length() <= 240 && seen.add(target), INVALID);
+            require(target != null && target.length() <= 240 && !reservedTarget(target) && seen.add(target), INVALID);
             for (String part : target.split("\\.", -1)) {
                 require(SEGMENT.matcher(part).matches() && !RESERVED.contains(part), INVALID);
             }

@@ -1,6 +1,10 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Inventory;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Run;
+import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.Tool;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.Observation;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -20,6 +24,36 @@ final class NativeComparatorReport {
 
     private NativeComparatorReport() {}
 
+    // NativeProofReplay writes the same nine-step trace into both rows. Recheck the recorded
+    // outputs before trusting normalized target flags, and bind the two rows to the same exports.
+    static List<String> checkedExports(Run run, Inventory inventory, Set<String> axioms) throws IOException {
+        var command = run.command();
+        if (!command.contains("--from-export") && !command.contains("--challenge-from-export")
+                && !command.contains("--solution-from-export")) return List.of();
+
+        var targets = inventory.claims().stream().map(Formalization.Claim::target).toList();
+        var plan = NativeLeanCommands.recordedPlan(command.getFirst().endsWith(".exe"), targets, axioms);
+        require(command.equals(plan.get(run.tool() == Tool.LEAN ? 7 : 8).argv()));
+
+        // Each delimiter follows an exact command. A process can emit empty or multiline output.
+        var blocks = run.output().split(" \\[exit=0]\\n", plan.size() + 2);
+        require(blocks.length == plan.size() + 1 && blocks[0].equals(String.join(" ", plan.getFirst().argv())));
+        var observations = new Observation[plan.size()];
+        for (int i = 0; i < plan.size(); i++) {
+            String suffix = i + 1 < plan.size() ? "\n" + String.join(" ", plan.get(i + 1).argv()) : "\n";
+            String block = blocks[i + 1];
+            require(block.endsWith(suffix));
+            String output = block.substring(0, block.length() - suffix.length());
+            if (!plan.get(i).output().isEmpty()) require(output.matches("sha256:[a-f0-9]{64}"));
+            observations[i] = new Observation(0, false, output);
+        }
+        var versions = LocalProofVerifier.versions(observations[0], observations[1], run.inputs().toolchain());
+        require(versions.lake().equals(run.lakeVersion()));
+        require(LocalProofVerifier.audited(inventory, observations[2]).equals(run.targets()));
+        verify(observations[8].output().getBytes(UTF_8), targets, axioms);
+        return List.of(observations[5].output(), observations[6].output());
+    }
+
     /**
      * @return the sandbox state reported by Lake for the comparison itself
      * @throws IOException if the report does not establish the requested comparison
@@ -37,7 +71,7 @@ final class NativeComparatorReport {
             actual = JSON.readTree(UTF_8.newDecoder().decode(ByteBuffer.wrap(json)).toString());
         } catch (IOException invalid) {
             // Parser exceptions can quote private process output.
-            throw new IOException(INVALID);
+            throw new LocalProofVerifier.Diagnostic(INVALID);
         }
         require(actual != null && actual.isObject() && actual.path("sandboxed").isBoolean());
         boolean sandboxed = actual.path("sandboxed").booleanValue();
@@ -70,6 +104,6 @@ final class NativeComparatorReport {
     }
 
     private static void require(boolean valid) throws IOException {
-        if (!valid) throw new IOException(INVALID);
+        if (!valid) throw new LocalProofVerifier.Diagnostic(INVALID);
     }
 }

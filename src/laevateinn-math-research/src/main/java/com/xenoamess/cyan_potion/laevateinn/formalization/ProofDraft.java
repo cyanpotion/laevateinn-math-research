@@ -80,7 +80,7 @@ public final class ProofDraft {
         return """
                 declarations 数组须逐项对应全部 target，无重复、无额外字段。每项示例
                 {"target":"Example.identity","statement":"(n : Nat) : n = n","proof":"rfl"}
-                target 各段以英文字母开头，后接字母、数字或下划线，可用点分隔。避免关键字。
+                target 各段以英文字母开头，后接字母、数字或下划线，可用点分隔。避开关键字、内核原语和公理名。
                 statement 单行，只写显式 (a b : Nat) (h : a = b) 等参数与冒号结论，无参数如 : True。
                 变量名用单个小写字母或 h 后接一两个小写字母，可加一两位数字。支持圆括号、整数、
                 算术、= ≠ < ≤ > ≥ ∣ → ↔ ∧ ∨ ¬，常量限 %s。
@@ -104,6 +104,7 @@ public final class ProofDraft {
         var remaining = new HashSet<String>();
         for (String target : expectedTargets) {
             require(target != null && target.length() <= 240 && remaining.add(target), "候选目标过长、缺失或重复。");
+            require(!NativeLeanCommands.reservedTarget(target), "候选目标与 Lean 内核原语或公理同名，请更换声明名。");
             for (String part : target.split("\\.", -1)) {
                 require(SEGMENT.matcher(part).matches() && !RESERVED.contains(part), "请使用普通英文声明名，避开关键字。");
             }

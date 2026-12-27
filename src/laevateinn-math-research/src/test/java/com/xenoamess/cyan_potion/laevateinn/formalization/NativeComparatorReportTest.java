@@ -1,15 +1,23 @@
 package com.xenoamess.cyan_potion.laevateinn.formalization;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofSandbox.Observation;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.AXIOMS;
 import static com.xenoamess.cyan_potion.laevateinn.formalization.Formalization.JSON;
 import static com.xenoamess.cyan_potion.laevateinn.formalization.NativeComparatorReport.verify;
+import static com.xenoamess.cyan_potion.laevateinn.formalization.ProofInputs.sha256;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -193,11 +201,58 @@ class NativeComparatorReportTest {
         assertThrows(IOException.class, () -> verify(MATCH.getBytes(UTF_8), TRIAL, Set.of("Quot.sound")));
     }
 
+    @Test void missingNativeEvidenceCannotBeReplacedBySuccessfulTargetFlags(@TempDir Path root) throws IOException {
+        LeanToolchains.lock(root, "4.37.1");
+        var rows = JSON.createArrayNode();
+        rows.addObject().put("target", "trial").put("statement", ": True").put("proof", "trivial");
+        var draft = ProofDraft.assemble(TRIAL, rows);
+        for (var file : draft.files().entrySet()) Files.write(root.resolve(file.getKey()), file.getValue());
+        var text = Files.createDirectories(root.resolve("manuscript")).resolve("main.tex");
+        var claims = Files.createDirectories(root.resolve("research")).resolve("claims.json");
+        Files.writeString(text, "Theorem A. True.");
+        Files.writeString(claims, "{\"claims\":[{\"id\":\"A\",\"target\":\"trial\"}]}");
+        var claim = new Formalization.Claim("A", "trial", sha256("theorem trial : True".getBytes(UTF_8)), true);
+        var inventory = new Formalization.Inventory("rev", "session", sha256(Files.readAllBytes(claims)),
+                Map.of("main.tex", sha256(Files.readAllBytes(text))), true, List.of(), List.of(claim));
+        byte[] bytes = JSON.writeValueAsBytes(inventory);
+        var source = ProofSource.freeze(new ProofInputs(root), inventory);
+        var inputs = NativeProofInputs.freeze(source);
+        var plan = NativeLeanCommands.plan(root.resolve("tools"), TRIAL, AXIOMS);
+        String audit = "'trial' does not depend on any axioms";
+        String first = "sha256:" + "a".repeat(64), second = "sha256:" + "b".repeat(64);
+        var observations = List.of("Lean (version 4.37.1)", "Lake version 5.0 (Lean version 4.37.1)",
+                audit, "Challenge.lean: synthetic warning\n", "", first, second, "", MATCH).stream()
+                .map(output -> new Observation(0, false, output)).toList();
+        var runs = NativeProofReplay.evaluate(source, inventory, inputs, plan, observations);
+        ObjectNode replay = JSON.valueToTree(new Formalization.Replay("rev", "session", sha256(bytes), runs));
+        var valid = Formalization.verify(root, "rev", "session", bytes, JSON.writeValueAsBytes(replay));
+        assertTrue(valid.passed(), valid::report);
+
+        String log = runs.getFirst().output();
+        for (String replacement : List.of("success", log.replace(MATCH, ""), log.replace(first, ""),
+                log.replace(second, ""), log.replace(first, second), log.replace(audit, ""),
+                log.replace(" [exit=0]", " [exit=1]"), log.replace("\"trial\"", "\"other\""),
+                log.replace("\"accepted\"", "\"failure\""), log.replace(MATCH, "private-marker"))) {
+            for (int index = 0; index < 2; index++) {
+                var damaged = replay.deepCopy();
+                object(damaged, "/runs/" + index).put("output", replacement);
+                var result = Formalization.verify(root, "rev", "session", bytes, JSON.writeValueAsBytes(damaged));
+                assertFalse(result.passed());
+                assertTrue(result.both().isEmpty());
+                assertFalse(result.report().contains("private-marker"));
+                assertEquals(List.of(StepReport.Check.INVENTORY),
+                        result.receipts().stream().map(StepReport.Receipt::check).toList());
+            }
+        }
+    }
+
     @Test void rejectsDuplicateKeysTrailingDataAndMalformedInputWithoutPrintingIt() {
         for (String input : List.of("", "null", "[]", MATCH + "{}", MATCH + "private-marker",
                 MATCH.replace("\"trial\"", "\"trial\"], \"theorem_names\": [\"trial\""),
                 MATCH.replace("\"sandboxed\": false", "\"sandboxed\": true, \"sandboxed\": false"))) {
-            var failure = assertThrows(IOException.class, () -> verify(input.getBytes(UTF_8), TRIAL, AXIOMS));
+            var failure = assertThrows(LocalProofVerifier.Diagnostic.class,
+                    () -> verify(input.getBytes(UTF_8), TRIAL, AXIOMS));
+            assertTrue(failure.getMessage().contains("原生 Comparator"));
             assertFalse(failure.getMessage().contains("private-marker"));
             assertNull(failure.getCause());
         }

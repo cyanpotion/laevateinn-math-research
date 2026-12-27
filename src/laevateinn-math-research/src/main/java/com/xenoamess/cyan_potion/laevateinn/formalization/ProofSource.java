@@ -41,6 +41,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             "(?U)\\b(?:axiom|sorry|admit|sorryAx|native_decide|run_tac|run_cmd|elab|macro|syntax|"
                     + "unsafe|implemented_by|initialize|builtin_initialize|set_option|def|example|import|"
                     + "partial|theorem|lemma|attribute|opaque|instance|structure|inductive)\\b|[#\"@\\x60]|/-|--");
+    private static final String MISSING_PROOF = "Solution 中有定理只写了 by，请为每条声明补齐证明策略。";
     private static final String UNSUPPORTED = "请逐项提供同名、同一行声明头的独立 Challenge 和 Solution，"
             + "仅使用 Lean 核心库与普通 theorem 证明，不含额外命令或占位。";
 
@@ -108,6 +109,7 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
             throws IOException {
         String source = UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var seen = new HashSet<String>();
+        boolean awaitingTactic = false;
         int count = 0;
         for (var lines = source.lines().iterator(); lines.hasNext();) {
             String raw = lines.next();
@@ -118,21 +120,26 @@ record ProofSource(Inputs inputs, JsonNode config, byte[] payload) {
                     "public import Init", "public import Std").contains(line)) continue;
             if (!challenge && !seen.isEmpty() && !raw.equals(raw.stripLeading())) {
                 require(!COMMAND.matcher(line).find(), UNSUPPORTED);
+                awaitingTactic = false;
                 continue;
             }
+            require(!awaitingTactic, MISSING_PROOF);
             if (line.startsWith("public theorem ")) line = line.substring(7);
             int separator = line.indexOf(":=");
-            require(line.startsWith("theorem ") && separator > 8, UNSUPPORTED);
+            require(separator > 8, UNSUPPORTED);
             String header = line.substring(0, separator).stripTrailing();
+            require(header.startsWith("theorem "), UNSUPPORTED);
             var name = TARGET.matcher(header.substring(8, Math.min(249, header.length())));
             require(name.lookingAt() && seen.add(name.group()) && name.end() + 8 < header.length()
                     && " :({[".indexOf(header.charAt(name.end() + 8)) >= 0 && !COMMAND.matcher(header.substring(8)).find()
                     && sha256(header.getBytes(UTF_8)).equals(statements.get(name.group())),
                     "定理与独立清单的目标、声明头或摘要不一致。");
             String proof = line.substring(separator + 2).strip();
+            awaitingTactic = proof.equals("by");
             require(challenge ? proof.equals("by sorry")
-                    : (proof.equals("by") || proof.startsWith("by ")) && !COMMAND.matcher(proof).find(), UNSUPPORTED);
+                    : (awaitingTactic || proof.startsWith("by ")) && !COMMAND.matcher(proof).find(), UNSUPPORTED);
         }
+        require(!awaitingTactic, MISSING_PROOF);
         require(seen.equals(statements.keySet()), "Challenge 和 Solution 必须逐条覆盖本版独立清单。");
     }
 
