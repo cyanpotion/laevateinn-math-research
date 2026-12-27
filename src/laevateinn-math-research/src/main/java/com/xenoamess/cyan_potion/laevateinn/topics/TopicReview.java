@@ -200,6 +200,16 @@ final class TopicReview {
         return hasSource(row.source()) || hasSource(row.evidence());
     }
 
+    static boolean references(String text, String page) {
+        var links = SOURCE.matcher(text);
+        while (links.find()) {
+            String url = links.group();
+            int hash = url.indexOf('#');
+            if ((hash < 0 ? url : url.substring(0, hash)).equals(page)) return true;
+        }
+        return false;
+    }
+
     private static boolean hasSource(String text) {
         var links = SOURCE.matcher(text);
         while (links.find()) {

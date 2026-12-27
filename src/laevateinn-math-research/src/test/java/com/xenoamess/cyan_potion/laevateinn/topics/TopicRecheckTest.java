@@ -176,6 +176,45 @@ class TopicRecheckTest {
         assertEquals(card.id(), valid.cards().getFirst().id());
     }
 
+    @Test void aLaterPaperCanResolveTheOriginalConjectureWhenTheResultIdentifiesTheOpenedWork() throws Exception {
+        var card = seed().discards().getFirst();
+        String followUp = "https://arxiv.org/pdf/2501.12345";
+        var visited = new Sources(List.of(followUp + "#page=8"), List.of(SOURCE));
+        var solved = row("duplicate", "原文 " + SOURCE + "\n后作 " + followUp + " 第 8 页推论 3.7 解决了原猜想。")
+                .put("freeze", "已覆盖，arXiv:2501.12345，第 8 页推论 3.7。");
+        var batch = confirmed(preview(card, reply(solved), visited), visited);
+        assertEquals(1, batch.rejectedCount());
+        assertEquals(0, batch.pendingCount());
+        var frozen = pool().discards().getFirst();
+        assertEquals(card.id(), frozen.id());
+        assertEquals(SOURCE, frozen.source());
+        assertTrue(frozen.evidence().contains(followUp));
+        assertTrue(pool().cards().isEmpty());
+    }
+
+    @Test void followUpRequiresAnExactMatchAcrossEvidenceFreezeAndTheCurrentOpenedPages() throws Exception {
+        var card = seed().discards().getFirst();
+        String next = "https://arxiv.org/pdf/2501.12345";
+        var visited = new Sources(List.of(next), List.of(SOURCE));
+        var solved = row("duplicate", "核实了后作 [定理](%s#page=2)".formatted(next)).put("freeze", "覆盖 " + next);
+        assertTrue(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", solved), visited));
+        for (var invalid : List.of(
+                solved.deepCopy().put("source", "https://example.org/different"),
+                solved.deepCopy().put("overlap", "clear"),
+                solved.deepCopy().put("freeze", "arXiv:2501.123456"),
+                solved.deepCopy().put("freeze", "arXiv:2501.12345v2"),
+                solved.deepCopy().put("freeze", "覆盖 " + next + "?other"),
+                solved.deepCopy().put("freeze", "仅有原题链接 " + SOURCE),
+                solved.deepCopy().put("evidence", "链接 " + next + "0"),
+                solved.deepCopy().put("evidence", "链接 https://example.org/?target=" + next))) {
+            assertFalse(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", invalid), visited));
+        }
+        var parsed = TopicReview.parse("T1", solved);
+        assertFalse(TopicRecheck.supportsExclusion(card, parsed, new Sources(List.of(), List.of(next))));
+        assertFalse(TopicRecheck.supportsExclusion(card, parsed, new Sources(List.of(next + "v2"), List.of())));
+        assertFalse(TopicRecheck.opened(parsed, visited));
+    }
+
     @Test void aCompetingWindowInvalidatesBothOldPreviewsAndAlreadyRunningChecks() throws Exception {
         var original = seed();
         var card = original.discards().getFirst();

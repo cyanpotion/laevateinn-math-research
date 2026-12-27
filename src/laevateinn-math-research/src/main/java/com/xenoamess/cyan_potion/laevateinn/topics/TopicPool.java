@@ -591,7 +591,7 @@ public final class TopicPool {
             TopicRecheck.requireSame(pending, rows, candidates.size());
             var row = rows.getFirst();
             if ((row.frozen() || row.overlap().equals("duplicate"))
-                    && (sources == null || !TopicRecheck.opened(row, sources))) {
+                    && (sources == null || !TopicRecheck.supportsExclusion(pending, row, sources))) {
                 throw new IOException("复核缺少与原文匹配的打开记录，保留待核题。");
             }
         }

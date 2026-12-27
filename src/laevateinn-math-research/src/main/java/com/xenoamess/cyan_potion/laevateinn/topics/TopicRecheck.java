@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** Revisit a single unresolved question. The existing draw ID and the follow-up ID stay distinct. */
 final class TopicRecheck {
@@ -22,7 +23,8 @@ final class TopicRecheck {
                 用公开检索打开最相关的前作原文及后续，查别名、等价命题、短推论和更强定理。
                 核对假设、参数范围、结论与具体定理位置，复算小例、边界或反例。说明比上次多确认了什么。
                 只返回一个对象，含 cutoff（实际截止日 YYYY-MM-DD）和 candidates（恰一项）。
-                title、question、field 逐字照录，source 写本轮实际打开的原文完整 URL，不加说明。
+                title、question、field 逐字照录，source 写支持本次判定且本轮实际打开的原文完整 URL，不加说明。
+                若后作已解决原猜想，source 填后作链接，在 evidence 和 freeze 中也写明该链接、定理和覆盖范围。
                 evidence 写页码或定理位置、后作 URL、已核范围、具体推导与差异。未查到不能冒充已排除。
                 overlap 取 clear（在实查范围内排除直接覆盖）、duplicate（证实覆盖）或 uncertain（仍有具体疑点）。
                 reason 写复核结论，condition 写尚需核实的具体事项，freeze 写冻结依据或空串。
@@ -46,6 +48,25 @@ final class TopicRecheck {
     static boolean opened(TopicReview.Row row, TopicDraw.Sources sources) {
         String source = page(row.source());
         return sources.opened().stream().anyMatch(link -> page(link).equals(source));
+    }
+
+    private static final Pattern ARXIV = Pattern.compile(
+            "https://arxiv\\.org/(?:pdf|abs)/(\\d{4}\\.\\d{4,5}(?:v[1-9]\\d*)?)(?:\\.pdf)?");
+
+    // A follow-up may solve a conjecture from the original paper. Keep both references in
+    // the record. An unrelated opened page, or a URL in the bibliography alone, is not enough.
+    static boolean supportsExclusion(Card original, TopicReview.Row row, TopicDraw.Sources sources) {
+        if (opened(row, sources)) return true;
+        if (!row.overlap().equals("duplicate") || !page(original.source()).equals(page(row.source()))) return false;
+        for (String link : sources.opened()) {
+            String work = page(link);
+            if (!TopicReview.references(row.evidence(), work)) continue;
+            if (TopicReview.references(row.freeze(), work)) return true;
+            var arxiv = ARXIV.matcher(work);
+            if (arxiv.matches() && Pattern.compile("(?i)(?<![a-z0-9./])arxiv\\s*[:：]\\s*"
+                    + Pattern.quote(arxiv.group(1)) + "(?![a-z0-9._/-])").matcher(row.freeze()).find()) return true;
+        }
+        return false;
     }
 
     private static String page(String url) {
