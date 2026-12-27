@@ -179,8 +179,8 @@ final class CollectionFiles implements AutoCloseable {
             } else if (relative.getName(1).toString().equals(".git")) {
                 CollectionHistory.allow(relative.subpath(1, depth).toString().replace('\\', '/'), attributes.isDirectory());
             } else {
-                require(!EXCLUDED.matcher(name).find()
-                        && !Set.of("collection.txt", "pool.json", "send-accounts.json", "author_profile.md",
+                require(!EXCLUDED.matcher(name).find() && !ProfileRecords.named(file)
+                        && !Set.of("pool.json", "author_profile.md",
                         "publications", "preprint-drafts", "paper_lessons_learned").contains(name.toLowerCase(Locale.ROOT)), PRIVATE);
                 require(!name.equalsIgnoreCase(".git") && !name.equalsIgnoreCase(".gitmodules")
                         && (depth == 2 || !name.equalsIgnoreCase("paper.json")), UNSAFE);

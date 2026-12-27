@@ -54,7 +54,7 @@ final class CollectionHistory {
         private String previous = "";
         void accept(byte[] bytes, int length) throws IOException {
             String input = previous + new String(bytes, 0, length, UTF_8);
-            require(!CREDENTIAL.matcher(input).find(), PRIVATE);
+            require(!CREDENTIAL.matcher(input).find() && !ProfileRecords.contains(input), PRIVATE);
             previous = input.substring(Math.max(0, input.length() - 512));
         }
     }

@@ -279,6 +279,10 @@ public final class LegacyPreview {
         for (Path path : children(folder)) {
             String name = path.getFileName().toString();
             if (!name.equals(".git")) paper.hasEntries = true;
+            if (ProfileRecords.named(path)) {
+                paper.issues.add(Issue.PRIVATE_OMITTED);
+                continue;
+            }
             if (skip(name, paper.issues)) continue;
             String relative = prefix + name;
             try {

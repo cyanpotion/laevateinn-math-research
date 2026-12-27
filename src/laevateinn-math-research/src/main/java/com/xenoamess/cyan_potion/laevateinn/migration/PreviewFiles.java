@@ -125,7 +125,7 @@ final class PreviewFiles {
                     left -= n;
                     if (scanText && !sensitiveTail) {
                         int end = carry + n;
-                        sensitiveTail = SENSITIVE.matcher(new String(buffer, 0, end, StandardCharsets.UTF_8)).find();
+                        sensitiveTail = sensitive(new String(buffer, 0, end, StandardCharsets.UTF_8));
                         carry = Math.min(end, OVERLAP);
                         System.arraycopy(buffer, end - carry, buffer, 0, carry);
                     }
@@ -155,6 +155,11 @@ final class PreviewFiles {
             throw new Rejected(maxPrefix == MAX_METADATA ? Issue.BAD_METADATA : Issue.UNREADABLE);
         }
         return new Snapshot(text, HexFormat.of().formatHex(digest.digest()),
-                sensitiveTail || SENSITIVE.matcher(text).find());
+                sensitiveTail || sensitive(text));
+    }
+
+    private static boolean sensitive(String text) throws IOException {
+        if (ProfileRecords.contains(text)) throw new Rejected(Issue.PRIVATE_OMITTED);
+        return SENSITIVE.matcher(text).find();
     }
 }
