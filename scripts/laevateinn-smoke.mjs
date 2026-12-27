@@ -200,6 +200,7 @@ async function exercise(client, state, tag) {
   await click('more', { screen: 'MORE' });
   await click('resources', { screen: 'RESOURCES' });
   await click('resource_refresh', { screen: 'RESOURCES' });
+  await rejectDesktopActions('budget_history', 'budget_settings', 'schedule');
   await capture('01c-resources');
   await click('room', { screen: 'ROOM' });
   await click('more', { screen: 'MORE' });
@@ -307,7 +308,7 @@ async function exercise(client, state, tag) {
   await rejectDesktopActions('codex', 'discuss', 'folder');
   await click('paper_tools', { screen: 'PAPER_TOOLS' });
   await capture('04b-tools');
-  await rejectDesktopActions('tools_scan', 'export_zip');
+  await rejectDesktopActions('tools_scan', 'export_zip', 'rebuild_zip', 'verify_zip');
   for (const id of ['preflight', 'citations', 'check_library']) {
     await click(id, { screen: 'REPORT' });
     await capture('04c-' + id);
@@ -381,7 +382,7 @@ async function exercise(client, state, tag) {
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
-  await rejectDesktopActions('identity', 'login', 'usage', 'collection', 'releases', 'verify_codex', 'schedule');
+  await rejectDesktopActions('identity', 'login', 'usage', 'collection', 'releases', 'verify_codex', 'schedule', 'copy_collection');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');

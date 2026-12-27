@@ -50,6 +50,11 @@ final class StudioPaperTools {
         entry(c, "tools_scan", "查找研究工具", "在本机查找工具，不运行或安装程序。", 503, true);
 
         section(c, "资料导出", 592);
+        if (s.progress.isEmpty()) {
+            if (saved && !imported)
+                c.button("rebuild_zip", "重建脱敏包", 434, 563, 189, 44, false, true);
+            c.button("verify_zip", "独立复编", 646, 563, 184, 44, false, true);
+        }
         if (saved) {
             boolean pdf = s.paper.versions().get(s.edition - 1).pdf().isPresent();
             String archive = String.format(java.util.Locale.ROOT, "editions/v%03d/", s.edition);
@@ -59,7 +64,7 @@ final class StudioPaperTools {
             } else {
                 String contents = imported ? "仅打包本版 PDF 副本。"
                         : pdf ? "默认打包源码和 PDF，可只选一项。" : "仅打包本版源码，不含 PDF。";
-                entry(c, "export_zip", "导出复现包", contents + "文件可能包含署名，请在确认前核对。", 619, true);
+                entry(c, "export_zip", "导出原稿快照", contents + "文件可能包含署名，请在确认前核对。", 619, true);
                 c.text("打开目录后查看本版存档   " + archive + (imported ? "main.pdf" : "main.tex"), 84, 710, 17, MUTED);
             }
         } else {

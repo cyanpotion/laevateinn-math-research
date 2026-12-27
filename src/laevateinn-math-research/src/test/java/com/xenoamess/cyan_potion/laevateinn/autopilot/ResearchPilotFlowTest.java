@@ -124,12 +124,13 @@ final class ResearchPilotFlowTest {
         @Override public void close() { closed = true; }
         @Override public void steer(String text) { steering.add(text); }
 
-        @Override public String send(UUID request, Message message, boolean search, boolean independent)
+        @Override public String send(UUID request, Message message, boolean search, boolean independent, int scheduledStep)
                 throws IOException {
             assertTrue(requests.add(request));
             var persisted = notebook.run(id).orElseThrow();
             assertEquals(Status.PENDING, persisted.status());
             int step = persisted.step();
+            assertEquals(step, scheduledStep);
             if (independent) {
                 blind.add(step);
                 assertEquals(step == 6, search);
@@ -404,7 +405,7 @@ final class ResearchPilotFlowTest {
             release.countDown();
         }
 
-        @Override public String send(UUID request, Message message, boolean search, boolean independent)
+        @Override public String send(UUID request, Message message, boolean search, boolean independent, int scheduledStep)
                 throws IOException, InterruptedException {
             calls.incrementAndGet();
             entered.countDown();

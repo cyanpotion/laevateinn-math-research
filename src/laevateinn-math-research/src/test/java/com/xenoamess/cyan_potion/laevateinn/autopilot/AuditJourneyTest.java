@@ -168,7 +168,7 @@ final class AuditJourneyTest {
         @Override public boolean valid() { return !closed; }
         @Override public void close() { closed = true; }
 
-        @Override public String send(UUID request, Message message, boolean search, boolean independent) throws IOException {
+        @Override public String send(UUID request, Message message, boolean search, boolean independent, int scheduledStep) throws IOException {
             var run = book.run(id).orElseThrow();
             assertEquals(Status.PENDING, run.status());
             assertEquals(run.step() == 6, search);

@@ -25,7 +25,7 @@ final class StudioPaperToolsTest {
     @Test void noManuscriptExposesOnlyCollectionAndDiscovery() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();
-            var expected = Set.of("check_library", "tools_scan");
+            var expected = Set.of("check_library", "tools_scan", "verify_zip");
             assertEquals(expected, paint(canvas, s));
             s.paper = new Paper("a", "New manuscript", home, List.of());
             s.kind = Notebook.Kind.NOTES;
@@ -44,17 +44,17 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "P".repeat(250), home, List.of(first, second));
             s.kind = Notebook.Kind.NOTES;
             s.edition = 2;
-            var readOnly = Set.of("check_library", "tools_scan", "export_zip", "folder");
+            var readOnly = Set.of("check_library", "tools_scan", "export_zip", "folder", "verify_zip", "rebuild_zip");
             assertEquals(readOnly, paint(canvas, s));
             s.run = ResearchRun.start("a", 1);
-            assertEquals(Set.of("preflight", "citations", "check_library", "tools_scan", "export_zip", "folder"),
+            assertEquals(Set.of("preflight", "citations", "check_library", "tools_scan", "export_zip", "folder", "verify_zip", "rebuild_zip"),
                     paint(canvas, s));
             s.edition = 1;
-            assertEquals(Set.of("check_library", "tools_scan", "export_zip", "folder", "newer"), paint(canvas, s));
+            assertEquals(Set.of("check_library", "tools_scan", "export_zip", "folder", "newer", "verify_zip", "rebuild_zip"), paint(canvas, s));
             s.edition = 2;
             for (var kind : List.of(Notebook.Kind.IMPORTED, Notebook.Kind.COMPLETED)) {
                 s.kind = kind;
-                assertEquals(readOnly, paint(canvas, s));
+                assertEquals(kind == Notebook.Kind.IMPORTED ? Set.of("check_library", "tools_scan", "export_zip", "folder", "verify_zip") : readOnly, paint(canvas, s));
             }
         }
     }
@@ -66,7 +66,7 @@ final class StudioPaperToolsTest {
             s.paper = new Paper("a", "Imported paper", home, List.of(missing));
             s.kind = Notebook.Kind.IMPORTED;
             s.edition = 1;
-            assertEquals(Set.of("check_library", "tools_scan", "folder"), paint(canvas, s));
+            assertEquals(Set.of("check_library", "tools_scan", "folder", "verify_zip"), paint(canvas, s));
         }
     }
 
@@ -81,7 +81,7 @@ final class StudioPaperToolsTest {
             assertEquals(1, s.edition);
             assertNull(s.pdf);
             assertNull(s.run);
-            assertEquals(Set.of("newer", "check_library", "tools_scan", "folder", "export_zip"),
+            assertEquals(Set.of("newer", "check_library", "tools_scan", "folder", "export_zip", "verify_zip", "rebuild_zip"),
                     paint(new StudioCanvas(), s));
             press(s, "newer");
             assertEquals(ResearchSession.Screen.DESK, s.screen);
@@ -107,7 +107,7 @@ final class StudioPaperToolsTest {
         var areas = new ArrayList<Rectangle>();
         for (var button : canvas.controls) {
             assertTrue(controls.add(button.id()));
-            assertEquals(Set.of("tools_scan", "export_zip", "folder").contains(button.id()), button.nativeOnly());
+            assertEquals(Set.of("tools_scan", "export_zip", "folder", "rebuild_zip", "verify_zip").contains(button.id()), button.nativeOnly());
             var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(new Rectangle(58, 115, 807, 598).contains(rect));
             assertTrue(areas.stream().noneMatch(rect::intersects));

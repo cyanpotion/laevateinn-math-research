@@ -1,0 +1,112 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.function.Consumer;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+class StudioTransferTest {
+    @TempDir Path root;
+    private record Input(String text, Consumer<String> callback) {
+        void confirm() { callback.accept(text); }
+    }
+    private final ArrayDeque<Input> dialogs = new ArrayDeque<>();
+
+    private void press(ResearchSession s, String id) {
+        s.execute("press", JSON.createObjectNode().put("id", id));
+    }
+
+    private Input dialog(ResearchSession s) throws Exception {
+        await(s);
+        assertEquals(1, dialogs.size(), () -> s.message);
+        return dialogs.remove();
+    }
+
+    private void await(ResearchSession s) throws Exception {
+        long start = System.nanoTime();
+        do {
+            s.tick();
+            if (!s.researchInProgress()) return;
+            Thread.sleep(20);
+        } while (System.nanoTime() - start < Duration.ofSeconds(40).toNanos());
+        fail("Waiting for local copy");
+    }
+
+    private void choose(ResearchSession s, Path destination) throws Exception {
+        var button = s.state().path("controls").valueStream().filter(c ->
+                "copy_collection".equals(c.path("id").asText())).findFirst().orElseThrow();
+        assertTrue(button.path("nativeOnly").asBoolean());
+        var args = JSON.createObjectNode().put("x", button.get("x").asInt()).put("y", button.get("y").asInt());
+        assertThrows(IllegalArgumentException.class, () -> s.execute("ui_click", args));
+        assertTrue(dialogs.isEmpty());
+        assertTrue(s.input("ui_click", args).path("ok").asBoolean());
+        dialog(s).callback().accept(destination.toString());
+    }
+
+    private ResearchSession setup() throws IOException {
+        var room = new ResearchSession(root.resolve("installation"), root.resolve("player"), true);
+        room.editor = (title, prompt, accept) -> dialogs.add(new Input(prompt, accept));
+        press(room, "pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Example").put("question", "Single vertex"));
+        press(room, "start");
+        room.execute("save_draft", JSON.createObjectNode().put("title", "Example").put("body", "A tree with one vertex."));
+        press(room, "settings");
+        return room;
+    }
+
+    @Test void separateConsentBeforeCopyAndSwitchKeepsGitBookmarkAndTopicLink() throws Exception {
+        Path destination = root.resolve("备份论文 Læ");
+        String id;
+        try (var room = setup()) {
+            Path original = room.collection;
+            id = room.paper.id();
+            var directory = room.paper.directory().getFileName();
+            choose(room, destination);
+            var first = dialog(room);
+            assertFalse(Files.exists(destination));
+            first.callback.accept(first.text + "changed");
+            assertFalse(Files.exists(destination));
+            choose(room, destination);
+            dialog(room).confirm();
+            var second = dialog(room);
+            assertEquals(original, room.collection);
+            assertTrue(Files.isDirectory(destination.resolve(directory).resolve(".git")));
+            second.confirm();
+            await(room);
+            assertEquals(destination, room.collection, () -> room.message);
+            assertNull(room.paper);
+            assertTrue(Files.isDirectory(original.resolve(directory).resolve(".git")));
+        }
+        try (var room = new ResearchSession(root.resolve("installation"), root.resolve("player"), false)) {
+            assertEquals(destination, room.collection);
+            press(room, "last_page");
+            assertEquals(id, room.paper.id());
+            assertEquals(1, room.edition);
+            press(room, "pool");
+            press(room, "start");
+            assertEquals(id, room.paper.id());
+        }
+    }
+
+    @Test void aNewNoteBetweenCopyAndSwitchPreservesTheSelectedSource() throws Exception {
+        try (var room = setup()) {
+            Path original = room.collection;
+            choose(room, root.resolve("other"));
+            dialog(room).confirm();
+            var switchDialog = dialog(room);
+            Files.writeString(room.paper.directory().resolve("new.md"), "My latest notes");
+            switchDialog.confirm();
+            await(room);
+            assertEquals(original, room.collection);
+            assertFalse(Files.exists(root.resolve("player/collection.txt")));
+        }
+    }
+}

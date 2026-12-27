@@ -109,6 +109,7 @@ final class StudioAutoStartTest {
         }
         var event = JSON.createObjectNode().put("type", "response.completed");
         var output = event.putObject("response").put("status", "completed").putArray("output");
+        event.withObject("/response/usage").put("input_tokens", 128).put("output_tokens", 43);
         output.addObject().put("type", "web_search_call").put("status", "completed")
                 .putObject("action").put("type", "search").putArray("sources")
                 .addObject().put("type", "url").put("url", "https://math.example.test/tree");
@@ -181,6 +182,24 @@ final class StudioAutoStartTest {
         return saved();
     }
 
+    @Test void nativePaperBudgetStopsBeforeTransmissionAndKeepsTheStageAllowance() throws Exception {
+        press("more");
+        press("resources");
+        assertThrows(IllegalArgumentException.class, () -> press("budget_settings"));
+        var dialog = preview("budget_settings");
+        assertTrue(dialog.text().contains("本篇累计请求=不限"));
+        dialog.accept().accept(dialog.text().replace("本篇累计请求=不限", "本篇累计请求=0"));
+        press("research_record");
+        var grant = preview("auto_start");
+        assertTrue(grant.text().contains("累计 0/0"));
+        grant.confirm();
+        var blocked = settle(Status.BLOCKED);
+        assertEquals(0, blocked.used());
+        assertTrue(blocked.gaps().stream().anyMatch(gap -> gap.contains("预算")));
+        assertTrue(calls.isEmpty());
+        assertTrue(room.budget.summary(null).contains("累计 0/"));
+    }
+
     @Test void automationCannotOpenThePaidDialogAndCancellingDoesNotDelegate() throws Exception {
         var before = saved();
         var button = coordinates("auto_start", true);
@@ -222,6 +241,10 @@ final class StudioAutoStartTest {
         assertEquals(1, result.used());
         assertEquals(Action.BLOCK, result.history().getLast().action());
         assertTrue(result.gaps().contains("核对原文"));
+        var report = room.budget.report(room.paper.id());
+        assertTrue(report.contains("输入 128，输出 43"));
+        assertFalse(report.contains(QUESTION));
+        assertFalse(report.contains(owner.toString()));
         assertTrue(shown("manual_review"));
         assertFalse(shown("auto_start"));
         assertEquals(1, room.state().path("versions").intValue());

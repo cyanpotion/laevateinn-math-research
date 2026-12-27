@@ -85,6 +85,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private final StudioConsent consent;
     private ResearchPilot pilot;
     StudioSchedule schedule = StudioSchedule.INITIAL;
+    final StudioBudget budget;
     private final java.util.Map<String, String> automationStatus = new java.util.HashMap<>();
     final ZenodoCredentials zenodoCredentials = new ZenodoCredentials();
 
@@ -216,6 +217,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         career = new StudioCareer(this.profile);
         story = new StudioStory(this.profile);
         consent = new StudioConsent(this.profile);
+        budget = new StudioBudget(this.profile);
         ledger = new com.xenoamess.cyan_potion.laevateinn.dispatch.DiscussionLedger(this.profile);
         lean = LeanToolchains.choose(setting("lean", "stable"));
         collection = Path.of(setting("collection", this.home.resolve("researches").toString()));
@@ -842,6 +844,48 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         });
     }
 
+    void switchCollection(Path path, boolean verifiedCopy) throws IOException {
+        if (screen != Screen.SETTINGS || !path.isAbsolute() || !Files.isDirectory(path))
+            throw new IllegalArgumentException();
+        com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths.checkCollection(home, profile, path);
+        if (researchInProgress()) {
+            message = "请先暂停正在研究的论文，等请求结束后再切换论文集合。";
+            return;
+        }
+        var replacement = new Notebook(home, profile, path);
+        replacement.store().list();
+        var previous = collection;
+        store("collection", path.toString());
+        collection = path;
+        helperNote = "";
+        if (pilot != null) pilot.close();
+        pilot = null;
+        automationStatus.clear();
+        notebook = replacement;
+        paper = null;
+        run = null;
+        pdf = null;
+        kind = null;
+        pages = page = edition = 0;
+        refresh();
+        updateCareer();
+        message = "已切换论文集合，旧目录和思维池中的关联保持不变。";
+        if (verifiedCopy) {
+            try {
+                var mark = StudioLibraryMark.load(profile, previous).orElse(null);
+                if (mark != null) {
+                    var copy = notebook.store().open(mark.paperId());
+                    if (mark.edition() > copy.versions().size()
+                            || copy.versions().get(mark.edition() - 1).pdf().isEmpty()) throw new IOException();
+                    StudioLibraryMark.save(profile, collection, mark.paperId(), mark.edition(), mark.page());
+                    message = "新库与原库核对一致。已切换到新库并保留阅读位置。";
+                }
+            } catch (IOException unavailable) {
+                message = "已切换至新库。阅读位置无法核对，请从书架重新打开。";
+            }
+        }
+    }
+
     private void external(String id) throws IOException {
         if (id.startsWith("edit_")) {
             editAssistant(id.substring(5));
@@ -891,6 +935,17 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "zenodo_publish" -> StudioZenodo.request(this, home, profile);
             case "target_rate", "manual_review", "reconcile", "record_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
             case "legacy_preview" -> migration();
+            case "budget_settings" -> {
+                String scope = paper == null || run == null ? null : paper.id();
+                edit("自动研究预算  ·  仅控制后续请求", budget.template(scope), form -> {
+                    budget.save(scope, form);
+                    message = "研究预算已保存，旧记录和已用量保留。";
+                });
+            }
+            case "budget_history" -> {
+                reportFromHere(budget.report(paper == null || run == null ? null : paper.id()));
+                reportTitle = "用量记录";
+            }
             case "schedule" -> {
                 StudioSchedule shown = schedule;
                 edit("研究调度  ·  并行与轮次", shown.template(), value -> {
@@ -915,6 +970,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "excerpt" -> prepareExcerpt();
             case "export_zip" -> StudioExport.request(this);
+            case "rebuild_zip" -> StudioExport.rebuild(this, home);
+            case "verify_zip" -> StudioExport.verify(this, home);
             case "tools_scan" -> inspect(id);
             case "weights" -> {
                 var preferences = new com.xenoamess.cyan_potion.laevateinn.preferences.TopicPreferences(profile);
@@ -952,31 +1009,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             });
             case "folder" -> Desktop.getDesktop().open(notebook.store().open(paper.id()).directory().toFile());
             case "usage" -> Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
+            case "copy_collection" -> StudioTransfer.request(this, home, profile);
             case "collection" -> edit("输入现有论文集合的绝对路径  ·  仅切换，不搬移文件",
-                    collection.toString(), value -> {
-                        Path path = Path.of(value.strip());
-                        if (!path.isAbsolute() || !Files.isDirectory(path)) throw new IllegalArgumentException();
-                        com.xenoamess.cyan_potion.laevateinn.window.DesktopPaths.checkCollection(home, profile, path);
-                        if (pilot != null && pilot.busy()) {
-                            message = "请先暂停正在研究的论文，等请求结束后再切换论文集合。";
-                            return;
-                        }
-                        var replacement = new Notebook(home, profile, path);
-                        replacement.store().list();
-                        store("collection", path.toString());
-                        collection = path;
-                        helperNote = "";
-                        if (pilot != null) pilot.close();
-                        pilot = null;
-                        automationStatus.clear();
-                        notebook = replacement;
-                        paper = null;
-                        run = null;
-                        pdf = null;
-                        pages = page = edition = 0;
-                        refresh();
-                        message = "已切换论文集合，旧目录和思维池中的关联保持不变。";
-                    });
+                    collection.toString(), value -> switchCollection(Path.of(value.strip()), false));
             case "identity" -> {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);
                 edit("本地身份卡  ·  ORCID 仅核对格式  ·  不会自动署名或上传", identity.template(), value -> {
@@ -1237,16 +1272,19 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var id = paper.id();
         var current = Stage.revisionOf(source, id);
         int goal = StudioGoal.target(profile, id);
-        var channel = new StudioChannel(advisor, codex, id, profile, goal);
+        var channel = new StudioChannel(advisor, codex, id, profile, goal, budget);
         var manuscript = source.draft(id).map(d -> d.title() + "\n" + d.body()).orElse("尚未生成初稿");
         var notes = expected.instructions().stream().map(ResearchRun.Instruction::text).toList();
         String preview = """
                 仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。当前每步每组最多 %d 轮。
                 执行方式　%s
+                %s
+                %s
                 将用此账号向 ChatGPT 发送下列题面、英文稿和研究指令，以及本篇后续生成的版本、
                 本步所需的研究记录、审稿与引用资料及每轮重读的公共研究规范。
                 部分轮次需要公开检索。独立审稿和盲核会另开请求，均可能消耗订阅用量。
-                允许在本篇本机 Git 保存英文新稿、编译 PDF、记录研究证据、执行受限的本机证明检查，
+                允许在本篇本机 Git 保存英文新稿、编译 PDF、记录研究证据和 Lean 候选，
+                对经你核定的材料执行受限本机证明检查，
                 在游戏目录更新经验并上架。不向期刊投稿，不发布预印本，不授予任意 Shell 权限。
                 可暂停或插话。撞题、客观阻碍、授权变化或次数用尽会停下，重新启动游戏后须再次授权。
                 要修改资料请取消，回研究桌编辑。原样确认即开始。
@@ -1256,7 +1294,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 %s
 
                 %s""".formatted(expected.step(), goal, expected.limit(), channel.description(),
-                        paper.title(), question, String.join("\n", notes), manuscript);
+                        budget.summary(null), budget.summary(id), paper.title(), question, String.join("\n", notes), manuscript);
         consent.request(this, id, "本篇自动研究授权 · 请核对范围与用量", preview, value -> {
             if (!preview.equals(value) || !channel.valid() || !expected.equals(run)
                     || !current.equals(Stage.revisionOf(source, id))) {

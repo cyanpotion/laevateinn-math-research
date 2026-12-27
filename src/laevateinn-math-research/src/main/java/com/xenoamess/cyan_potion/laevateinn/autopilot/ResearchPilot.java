@@ -29,15 +29,24 @@ public final class ResearchPilot implements AutoCloseable {
     public static final class Unavailable extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
         private final Delivery delivery;
+        private final boolean budget;
         public Unavailable(Delivery delivery) {
+            this(delivery, false);
+        }
+        private Unavailable(Delivery delivery, boolean budget) {
             super("本轮没有取得完整回复。");
             this.delivery = delivery;
+            this.budget = budget;
         }
+
+        public Delivery delivery() { return delivery; }
+
+        public static Unavailable budget() { return new Unavailable(Delivery.REJECTED, true); }
     }
 
     public interface Channel extends AutoCloseable {
         boolean valid();
-        String send(UUID request, Message message, boolean search, boolean independent)
+        String send(UUID request, Message message, boolean search, boolean independent, int step)
                 throws IOException, InterruptedException;
         default void steer(String message) { }
         @Override default void close() { }
@@ -209,7 +218,7 @@ public final class ResearchPilot implements AutoCloseable {
                 check(ctx, round, grant);
                 Instant started = Instant.now();
                 sending = true;
-                String raw = grant.channel.send(request, blind, search, true);
+                String raw = grant.channel.send(request, blind, search, true, run.step());
                 sending = false;
                 accepted = true;
                 Received response = receive(raw, request, started, search, true);
@@ -227,7 +236,7 @@ public final class ResearchPilot implements AutoCloseable {
             check(ctx, round, grant);
             Instant started = Instant.now();
             sending = true;
-            String raw = grant.channel.send(request, principal, search, false);
+            String raw = grant.channel.send(request, principal, search, false, run.step());
             sending = false;
             accepted = true;
             var response = receive(raw, request, started, search, false);
@@ -248,6 +257,10 @@ public final class ResearchPilot implements AutoCloseable {
                     gaps, evidence.receipts());
             return Result.reply(revision, report);
         } catch (Unavailable e) {
+            if (e.budget) {
+                String reason = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
+                return accepted ? Result.interrupted(reason) : Result.rejected(reason);
+            }
             if (e.delivery == Delivery.UNKNOWN) return Result.unknown();
             if (e.delivery == Delivery.ACCEPTED || accepted) {
                 return Result.interrupted("本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。");

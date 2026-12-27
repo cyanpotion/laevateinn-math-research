@@ -199,7 +199,11 @@ final class StudioResourcesTest {
         var schedule = canvas.find("schedule");
         assertEquals(session.progress.isEmpty(), schedule != null);
         if (schedule != null) assertTrue(schedule.nativeOnly());
-        assertEquals(1 + (session.run == null ? 0 : 1) + (schedule == null ? 0 : 1), canvas.controls.size());
+        assertEquals(1 + (session.run == null ? 0 : 1) + (schedule == null ? 0 : 3), canvas.controls.size());
+        if (schedule != null) {
+            assertTrue(canvas.find("budget_settings").nativeOnly());
+            assertTrue(canvas.find("budget_history").nativeOnly());
+        }
         assertEquals(session.run != null, canvas.find("research_record") != null);
         var button = canvas.find("resource_refresh");
         assertNotNull(button);

@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
+import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 
@@ -14,6 +15,7 @@ import java.util.UUID;
 /** Pin a player's delegation to the approved registration, live login, model and manuscript. */
 final class StudioChannel implements ResearchPilot.Channel {
     private final Advisor advisor;
+    private final StudioBudget budget;
     private final Profile owner;
     private final String model, effort, id;
     private final Path profile;
@@ -24,7 +26,8 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile ResearchAgent running;
     private Thread transport;
 
-    StudioChannel(Advisor advisor, CodexRuntime runtime, String id, Path profile, int target) throws IOException {
+    StudioChannel(Advisor advisor, CodexRuntime runtime, String id, Path profile, int target, StudioBudget budget) throws IOException {
+        this.budget = budget;
         this.advisor = advisor;
         this.id = id;
         this.profile = profile;
@@ -51,8 +54,34 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
     }
 
-    @Override public String send(UUID request, Message message, boolean search, boolean independent)
+    @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
             throws IOException, InterruptedException {
+        if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        StudioBudget.Ticket ticket;
+        try {
+            ticket = budget.begin(owner.id(), id, step, independent, model, request);
+        } catch (IOException unavailable) {
+            throw ResearchPilot.Unavailable.budget();
+        }
+        try (ticket) {
+            try {
+                String result = deliver(request, message, search, independent, ticket);
+                if (!search && codex != null) ticket.finish(Outcome.COMPLETED);
+                return result;
+            } catch (ResearchPilot.Unavailable failure) {
+                ticket.finish(switch (failure.delivery()) {
+                    case UNKNOWN -> Outcome.UNKNOWN;
+                    case ACCEPTED -> Outcome.FAILED;
+                    case REJECTED -> Outcome.REJECTED;
+                });
+                throw failure;
+            }
+        }
+    }
+
+    private String deliver(UUID request, Message message, boolean search, boolean independent,
+                           StudioBudget.Ticket ticket) throws IOException, InterruptedException {
+        if (ticket.remaining().isZero()) throw ResearchPilot.Unavailable.budget();
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         if (search || codex == null) {
             synchronized (this) {
@@ -61,7 +90,10 @@ final class StudioChannel implements ResearchPilot.Channel {
             }
             try {
                 if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-                return advisor.executeRound(owner.id(), message, search, ignored -> { });
+                var metered = advisor.executeMeteredRound(owner.id(), message, search, ignored -> { });
+                ticket.finish(new com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage(
+                        Outcome.COMPLETED, metered.inputTokens(), metered.outputTokens()));
+                return metered.text();
             } catch (Advisor.RoundFailure failure) {
                 throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.valueOf(failure.delivery().name()));
             } finally {
@@ -78,7 +110,10 @@ final class StudioChannel implements ResearchPilot.Channel {
             running = agent;
             if (!independent) live = agent;
             if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-            return agent.executeRound(message, Duration.ofMinutes(30), ignored -> { });
+            Duration remaining = ticket.remaining();
+            if (remaining.isZero()) throw ResearchPilot.Unavailable.budget();
+            var timeout = Duration.ofMinutes(30);
+            return agent.executeRound(message, remaining.compareTo(timeout) < 0 ? remaining : timeout, ignored -> { });
         } catch (ResearchAgent.RoundFailure failure) {
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.valueOf(failure.delivery().name()));
         } finally {
