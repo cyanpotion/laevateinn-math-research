@@ -27,6 +27,7 @@ public final class ResearchPilot implements AutoCloseable {
     public enum Delivery { REJECTED, ACCEPTED, UNKNOWN }
 
     public static final class Unavailable extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
         private final Delivery delivery;
         public Unavailable(Delivery delivery) {
             super("本轮没有取得完整回复。");
@@ -108,6 +109,8 @@ public final class ResearchPilot implements AutoCloseable {
 
     public boolean active(String id) { return grants.containsKey(id); }
     public boolean busy() { return !grants.isEmpty(); }
+    public int delegated() { return grants.size(); }
+    public int running() { return Math.min(delegated(), scheduler.running()); }
 
     public ResearchRun change(String id, UnaryOperator<ResearchRun> action) throws IOException {
         return scheduler.change(id, action);
@@ -240,7 +243,8 @@ public final class ResearchPilot implements AutoCloseable {
             if (!round.rules().equals(rules.snapshot(run.step(), RuleLoader.Role.COORDINATOR))) {
                 gaps.add("本轮规范已更新，请用最新资料复核。");
             }
-            var report = new StepReport(evidence.revision(), parsed.summary(), parsed.meaning(), parsed.quote(),
+            var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED : parsed.meaning();
+            var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
                     gaps, evidence.receipts());
             return Result.reply(revision, report);
         } catch (Unavailable e) {

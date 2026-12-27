@@ -24,9 +24,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -80,7 +84,7 @@ final class ResearchPilotFlowTest {
         return new ResearchPilot(notebook, home, profile, 1, stages, progress);
     }
 
-    private final class SyntheticStage implements Stage {
+    private class SyntheticStage implements Stage {
         @Override public String format(boolean independent) {
             return independent ? "data 中提供独立意见。" : "data 中提供本轮材料。";
         }
@@ -335,6 +339,160 @@ final class ResearchPilotFlowTest {
             assertEquals(1, result.history().stream().filter(e -> e.action() == Action.QUARANTINE).count());
             assertEquals(List.of(1, 1), channel.main);
             assertEquals(revision, Stage.revisionOf(notebook, id));
+        }
+    }
+
+    @Test void affirmativeModelReplyWaitsForLocalDecisionAndRecoveryBeforeSendingAgain() throws Exception {
+        String reason = "请先决定是否保留单顶点情形。";
+        String decision = "本篇须保留单顶点情形。";
+        Stage opening = new SyntheticStage() {
+            @Override public Evidence apply(Context context, Answer main, Answer blind) throws IOException {
+                context.ensureCurrent();
+                assertEquals(Meaning.COMPLETE, main.meaning());
+                if (context.run().instructions().stream().noneMatch(i -> decision.equals(i.text()))) {
+                    return Evidence.awaiting(context, reason);
+                }
+                return super.apply(context, main, blind);
+            }
+        };
+        var stages = Map.of(1, opening, 2, new SyntheticStage());
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, stages, ignored -> { })) {
+            var first = new LocalChannel();
+            var stopped = run(pilot, first);
+            assertEquals(List.of(1), first.main);
+            assertEquals(Status.BLOCKED, stopped.status());
+            assertEquals(1, stopped.total());
+            assertTrue(stopped.gaps().contains(reason));
+            var report = stopped.history().getLast().report();
+            assertEquals("本轮核对完成。", report.reply());
+            assertEquals(Meaning.BLOCKED, report.meaning());
+            assertFalse(report.positiveConclusion(1));
+            assertTrue(report.receipts().isEmpty());
+        }
+        notebook = new Notebook(home, profile);
+        try (var pilot = new ResearchPilot(notebook, home, profile, 1, stages, ignored -> { })) {
+            var next = new LocalChannel() {
+                @Override String answer(int step, Message message) {
+                    if (step == 2) return BLOCKED;
+                    assertTrue(message.input().contains(decision));
+                    return completed("{}");
+                }
+            };
+            var reviewed = pilot.instruct(id, decision);
+            assertEquals(Status.BLOCKED, reviewed.status());
+            assertThrows(IOException.class, () -> pilot.start(reviewed, 70, revision, next));
+            assertTrue(next.requests.isEmpty());
+            var ready = pilot.change(id, ResearchRun::recover);
+            assertEquals(Status.READY, ready.status());
+            assertEquals(1, ready.used());
+            var result = run(pilot, next);
+            assertEquals(List.of(1, 2), next.main);
+            assertEquals(2, result.step());
+            assertEquals(3, result.total());
+        }
+    }
+
+    private final class ParkedChannel implements ResearchPilot.Channel {
+        private final CountDownLatch entered = new CountDownLatch(1);
+        private final CountDownLatch release = new CountDownLatch(1);
+        private final AtomicInteger calls = new AtomicInteger();
+        private volatile boolean closed;
+
+        @Override public boolean valid() { return !closed; }
+        @Override public void close() {
+            closed = true;
+            release.countDown();
+        }
+
+        @Override public String send(UUID request, Message message, boolean search, boolean independent)
+                throws IOException, InterruptedException {
+            calls.incrementAndGet();
+            entered.countDown();
+            assertTrue(release.await(90, TimeUnit.SECONDS));
+            if (closed) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.UNKNOWN);
+            return BLOCKED;
+        }
+
+        CompletableFuture<ResearchRun> start(ResearchPilot pilot, String paper) throws IOException {
+            return pilot.start(notebook.run(paper).orElseThrow(), 70, Stage.revisionOf(notebook, paper), this)
+                    .toCompletableFuture();
+        }
+    }
+
+    private String anotherPaper(String title, String question) throws IOException {
+        return notebook.start(notebook.topics().add(title, question).id(), "").id();
+    }
+
+    @Test void reducingCapacityKeepsBothInFlightPapersAndCountsQueuedDelegationsUntilDrained() throws Exception {
+        String second = anotherPaper("Triangles", "Which triangles are isosceles?");
+        String third = anotherPaper("Paths", "Count simple paths between two fixed vertices.");
+        var a = new ParkedChannel();
+        var b = new ParkedChannel();
+        var c = new ParkedChannel();
+        try (var pilot = new ResearchPilot(notebook, home, profile, 2, Map.of(1, new SyntheticStage()), ignored -> { })) {
+            var firstRun = a.start(pilot, id);
+            var secondRun = b.start(pilot, second);
+            assertTrue(a.entered.await(45, TimeUnit.SECONDS));
+            assertTrue(b.entered.await(45, TimeUnit.SECONDS));
+            pilot.capacity(1);
+            var thirdRun = c.start(pilot, third);
+            assertTrue(pilot.busy());
+            assertEquals(3, pilot.delegated());
+            assertEquals(2, pilot.running());
+            assertTrue(pilot.active(third));
+            assertThrows(IOException.class, () -> new ParkedChannel().start(pilot, third));
+            assertEquals(0, c.calls.get());
+            a.release.countDown();
+            assertEquals(Status.BLOCKED, firstRun.get(45, TimeUnit.SECONDS).status());
+            assertFalse(pilot.active(id));
+            assertEquals(2, pilot.delegated());
+            assertFalse(secondRun.isDone());
+            assertEquals(Status.READY, notebook.run(third).orElseThrow().status());
+            assertEquals(0, c.calls.get());
+            b.release.countDown();
+            assertEquals(Status.BLOCKED, secondRun.get(45, TimeUnit.SECONDS).status());
+            assertTrue(c.entered.await(45, TimeUnit.SECONDS));
+            assertTrue(pilot.busy());
+            assertEquals(1, pilot.delegated());
+            assertEquals(1, pilot.running());
+            c.release.countDown();
+            assertEquals(Status.BLOCKED, thirdRun.get(45, TimeUnit.SECONDS).status());
+            assertEquals(0, pilot.running());
+            assertEquals(0, pilot.delegated());
+            assertFalse(pilot.busy());
+            for (var channel : List.of(a, b, c)) {
+                assertTrue(channel.closed);
+                assertEquals(1, channel.calls.get());
+            }
+        }
+    }
+
+    @Test void closeDrainsTheUnsentPaperAndNeverRedispatchesTheInterruptedOne() throws Exception {
+        String second = anotherPaper("Cycles", "How many edges does a simple cycle have?");
+        var waiting = notebook.run(second).orElseThrow();
+        var a = new ParkedChannel();
+        var b = new ParkedChannel();
+        var pilot = pilot(ignored -> { });
+        try {
+            var active = a.start(pilot, id);
+            assertTrue(a.entered.await(45, TimeUnit.SECONDS));
+            var queued = b.start(pilot, second);
+            assertEquals(2, pilot.delegated());
+            pilot.close();
+            pilot.close();
+            var interrupted = active.get(45, TimeUnit.SECONDS);
+            assertEquals(Status.UNKNOWN, interrupted.status());
+            assertEquals(waiting, queued.get(45, TimeUnit.SECONDS));
+            assertTrue(a.closed && b.closed);
+            assertEquals(1, a.calls.get());
+            assertEquals(0, b.calls.get());
+            assertFalse(pilot.busy());
+            assertThrows(IOException.class, () -> new ParkedChannel().start(pilot, second));
+            var restored = new Notebook(home, profile);
+            assertEquals(interrupted, restored.run(id).orElseThrow());
+            assertEquals(waiting, restored.run(second).orElseThrow());
+        } finally {
+            pilot.close();
         }
     }
 

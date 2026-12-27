@@ -46,8 +46,18 @@ public interface Stage {
     }
 
     /** Only checks actually read back locally are included. Never deserialize this from a model reply. */
-    record Evidence(String revision, List<StepReport.Receipt> receipts, List<String> gaps) {
+    record Evidence(String revision, List<StepReport.Receipt> receipts, List<String> gaps, boolean requiresPlayer) {
+        public Evidence(String revision, List<StepReport.Receipt> receipts, List<String> gaps) {
+            this(revision, receipts, gaps, false);
+        }
+
+        /** Repeating the same request cannot supply a local prerequisite or human decision. */
+        public static Evidence awaiting(Context context, String reason) {
+            return new Evidence(context.revision(), List.of(), List.of(reason), true);
+        }
+
         public Evidence {
+            if (requiresPlayer && gaps.isEmpty()) throw new IllegalArgumentException("等待玩家操作时须说明原因。");
             receipts = List.copyOf(receipts);
             gaps = List.copyOf(gaps);
         }

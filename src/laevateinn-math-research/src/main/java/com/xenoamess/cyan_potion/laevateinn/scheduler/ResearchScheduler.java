@@ -257,6 +257,9 @@ public final class ResearchScheduler implements AutoCloseable {
         return true;
     }
 
+    /** Approximate number of workers currently preparing, executing or saving a turn. */
+    public int running() { return pool.getActiveCount(); }
+
     /** Apply the new limit to all papers. Active workers can finish when capacity decreases. */
     public synchronized void capacity(int count) {
         if (closed || count < 1) {
