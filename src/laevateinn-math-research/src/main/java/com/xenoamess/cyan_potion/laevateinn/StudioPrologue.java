@@ -71,8 +71,8 @@ final class StudioPrologue {
         }
         c.g.setPaint(new GradientPaint(320, 0, new Color(5, 28, 28, 144), 730, 0, new Color(5, 28, 28, 0)));
         c.g.fillRect(0, 0, 730, 900);
-        // A second click lands below the room settings and achievement buttons.
-        c.button("prologue_skip", explaining || last() ? "回研究室  Esc" : "跳过序章  Esc", 1252, 152, 146, 48, false, false);
+        // Keep even the right edge clear of the room's season dial on a second click.
+        c.button("prologue_skip", explaining || last() ? "回研究室  Esc" : "跳过序章  Esc", 1213, 152, 146, 48, false, false);
         chapter(c);
         dialogue(c);
     }

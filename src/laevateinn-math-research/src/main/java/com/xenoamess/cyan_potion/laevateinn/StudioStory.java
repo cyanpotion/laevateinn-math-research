@@ -33,9 +33,15 @@ final class StudioStory {
     }
 
     void open(double affection, int completed, boolean spontaneous) throws IOException {
-        journal.open(affection, completed, spontaneous);
-        view = View.INDEX;
-        error = "";
+        try {
+            journal.open(affection, completed, spontaneous);
+        } finally {
+            // A failed read closes the scene. Rejected arguments leave it open.
+            if (journal.scene() == null) {
+                view = View.INDEX;
+                error = "";
+            }
+        }
     }
 
     Map<String, Object> state() {
@@ -217,16 +223,17 @@ final class StudioStory {
         c.g.drawLine(111, 700, 667, 700);
         c.text("初读时逐句保存。重读和跳过均不增加好感。", 111, 739, 19, INK);
         c.text("本机故事，不消耗模型用量，不改变论文进度。", 111, 774, 18, MUTED);
-        c.button("room", "回研究室  Esc", 1212, 43, 173, 48, false, false);
+        // Repeated clicks must not reach the page's close/skip controls or the room settings.
+        c.button("room", "回研究室  Esc", 1186, 168, 173, 48, false, false);
         int x = 780;
         if (journal.invitation() != null) {
-            c.button("story_moment", "翻开夹页", 780, 712, 177, 50, true, false);
+            c.button("story_moment", "翻开夹页", 780, 612, 177, 50, true, false);
         }
         var moments = StoryBook.moments();
         for (int i = 0; i < moments.size(); i++) {
             var moment = moments.get(i);
             if (journal.kept(moment)) {
-                c.button("story_saved_" + (i + 1), moment.title(), x, 777, 190, 48, false, false);
+                c.button("story_saved_" + (i + 1), moment.title(), x, 677, 190, 48, false, false);
                 x += 201;
             }
         }
