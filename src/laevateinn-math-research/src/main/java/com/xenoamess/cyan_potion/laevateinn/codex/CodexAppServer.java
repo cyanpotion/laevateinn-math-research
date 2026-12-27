@@ -26,6 +26,7 @@ public final class CodexAppServer implements AutoCloseable {
     private static final String NAME = "Mathematical Days with Dr. Lævateinn";
     private final CodexStdio rpc;
     private final Path work;
+    private final Path home;
     private final boolean webSearch;
     private String userAgent;
     private String threadId;
@@ -42,9 +43,19 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     CodexAppServer(CodexStdio rpc, Path work, boolean webSearch) {
+        // In-memory transports have no native model catalog or process home.
+        this(rpc, work, webSearch, null);
+    }
+
+    CodexAppServer(CodexStdio rpc, ProcessBuilder process, boolean webSearch) {
+        this(rpc, process.directory().toPath(), webSearch, Path.of(process.environment().get("CODEX_HOME")));
+    }
+
+    private CodexAppServer(CodexStdio rpc, Path work, boolean webSearch, Path home) {
         this.webSearch = webSearch;
         this.rpc = rpc;
         this.work = work;
+        this.home = home;
     }
 
     /** Verify the local handshake and configuration using a placeholder, without requesting inference. */
@@ -78,7 +89,7 @@ public final class CodexAppServer implements AutoCloseable {
         CodexProcess.checkVersion(builder);
         var rpc = new CodexStdio(builder.start());
         try {
-            var server = new CodexAppServer(rpc, builder.directory().toPath(), webSearch);
+            var server = new CodexAppServer(rpc, builder, webSearch);
             String version = Objects.requireNonNullElse(CodexAppServer.class.getPackage().getImplementationVersion(),
                     "0.167.3-SNAPSHOT");
             var init = new HashMap<String, Object>();
@@ -87,7 +98,7 @@ public final class CodexAppServer implements AutoCloseable {
             JsonNode result = rpc.request("initialize", init);
             server.userAgent = required(result, "userAgent");
             verifyUserAgent(server.userAgent);
-            if (!responsePath(result, "codexHome").equals(Path.of(builder.environment().get("CODEX_HOME")))) {
+            if (!responsePath(result, "codexHome").equals(server.home)) {
                 throw new IOException("Codex used a different home");
             }
             rpc.send(Map.of("method", "initialized"));
@@ -144,11 +155,20 @@ public final class CodexAppServer implements AutoCloseable {
         } else if (instructions != null) {
             params.put("baseInstructions", instructions);
             params.put("ephemeral", true);
-            // Avoid a second generated developer message. The native sandbox policy remains enforced and checked.
-            params.put("config", Map.of("include_permissions_instructions", false));
         }
-        JsonNode result = rpc.request(resumeId == null ? "thread/start" : "thread/resume", params);
         try {
+            JsonNode result;
+            // Codex loads this catalog during thread/start. Keep it out of the working directory.
+            try (var catalog = webSearch && home != null ? CodexModelCatalog.create(home, model) : null) {
+                if (instructions != null) {
+                    // Avoid a second developer message. The native sandbox remains enforced and checked.
+                    var config = new HashMap<String, Object>();
+                    config.put("include_permissions_instructions", false);
+                    if (catalog != null) config.put("model_catalog_json", catalog.path().toString());
+                    params.put("config", config);
+                }
+                result = rpc.request(resumeId == null ? "thread/start" : "thread/resume", params);
+            }
             String id = required(result.path("thread"), "id");
             JsonNode sandbox = result.path("sandbox");
             // The read-only policy defaults to false only when this field is omitted.

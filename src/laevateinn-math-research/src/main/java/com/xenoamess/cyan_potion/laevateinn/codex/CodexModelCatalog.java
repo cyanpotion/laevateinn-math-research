@@ -1,0 +1,41 @@
+package com.xenoamess.cyan_potion.laevateinn.codex;
+
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
+import static java.nio.file.StandardOpenOption.WRITE;
+
+/** One thread's native model metadata. Codex 0.180.0 omits hosted web_search in Responses Lite. */
+record CodexModelCatalog(Path path, Object key) implements AutoCloseable {
+    static CodexModelCatalog create(Path home, String model) throws IOException {
+        if (model == null || model.isBlank() || !RecoveryFiles.attributes(home).isDirectory()) {
+            throw new IOException("Expected a model and an isolated Codex home");
+        }
+        var catalog = JsonNodeFactory.instance.objectNode();
+        var entry = catalog.putArray("models").addObject();
+        entry.put("slug", model).put("display_name", model)
+                .put("use_responses_lite", false).put("tool_mode", "direct").put("shell_type", "disabled")
+                .put("visibility", "list").put("supported_in_api", true).put("priority", 0)
+                .put("support_verbosity", false);
+        // Required catalog fields. Actual instructions and effort come from thread/start and turn/start.
+        entry.putObject("model_messages").put("instructions_template", "");
+        entry.putArray("supported_reasoning_levels");
+        entry.putArray("experimental_supported_tools");
+        entry.putObject("truncation_policy").put("mode", "bytes").put("limit", 10_000);
+
+        Path path = home.resolve("research-model.json");
+        Files.writeString(path, catalog.toString(), CREATE_NEW, WRITE, NOFOLLOW_LINKS);
+        return new CodexModelCatalog(path, RecoveryFiles.fileKey(path));
+    }
+
+    @Override public void close() throws IOException {
+        if (!key.equals(RecoveryFiles.fileKey(path))) throw new IOException("Codex model catalog was replaced");
+        Files.delete(path);
+    }
+}

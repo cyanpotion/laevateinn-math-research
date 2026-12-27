@@ -15,6 +15,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
@@ -88,7 +89,7 @@ public class CodexRoundProbeTest {
         assertTrue(process.command().stream().noneMatch(arg -> arg.contains("api.openai.com")));
         CodexProcess.checkVersion(process);
         var rpc = new CodexStdio(process.start());
-        try (var server = new CodexAppServer(rpc, process.directory().toPath(), webSearch)) {
+        try (var server = new CodexAppServer(rpc, process, webSearch)) {
             var client = Map.of("name", NAME, "version", "1");
             var init = rpc.request("initialize", webSearch
                     ? Map.of("clientInfo", client, "capabilities", Map.of("experimentalApi", true))
@@ -128,8 +129,13 @@ public class CodexRoundProbeTest {
     }
 
     static void checkRequest(Path root, JsonNode request, boolean webSearch, String... inputs) {
-        assertEquals("gpt-5.4", request.path("model").textValue());
-        assertEquals("high", request.at("/reasoning/effort").textValue());
+        checkSelectedRequest(root, request, "gpt-5.4", "high", webSearch, inputs);
+    }
+
+    private static void checkSelectedRequest(Path root, JsonNode request, String model, String effort,
+                                             boolean webSearch, String... inputs) {
+        assertEquals(model, request.path("model").textValue());
+        assertEquals(effort, request.at("/reasoning/effort").textValue());
         assertTrue(request.path("stream").booleanValue());
         assertFalse(request.path("store").asBoolean(true));
         var messages = request.path("input");
@@ -155,6 +161,34 @@ public class CodexRoundProbeTest {
             assertEquals("request_user_input", tool.at("/tools/0/name").textValue());
         }
         assertEquals(webSearch ? 1 : 0, searchTools);
+    }
+
+    @Test void astraReceivesHostedSearchWithoutCodeModeOrAdditionalInstructions(@TempDir Path root) throws Exception {
+        String model = "gpt-6.3-astra";
+        String instructions = "Check a public reference.";
+        String input = "Compare HTTP specifications.";
+        var requests = new ConcurrentLinkedQueue<JsonNode>();
+        runLocal(root, true, exchange -> {
+            try (exchange) {
+                requests.add(JSON.readTree(exchange.getRequestBody()));
+                stream(exchange, STREAM);
+            }
+        }, server -> {
+            server.startRoundThread(model, instructions);
+            assertFalse(Files.exists(root.resolve("codex-home/research-model.json")));
+            try (var files = Files.list(root.resolve("work"))) {
+                assertTrue(files.findAny().isEmpty());
+            }
+            server.startTurn(input, "xhigh");
+            var result = server.awaitCompletion(Duration.ofSeconds(15), ignored -> {});
+            assertTrue(result.successful());
+            // The model can still skip an offered tool. Only a confirmed page can supply evidence.
+            assertTrue(result.searchSources().isEmpty());
+        });
+        assertEquals(1, requests.size());
+        var request = requests.remove();
+        assertEquals("auto", request.path("tool_choice").textValue());
+        checkSelectedRequest(root, request, model, "xhigh", true, instructions, input);
     }
 
     public static void stream(HttpExchange exchange, String data) throws IOException {
