@@ -25,9 +25,20 @@ public final class ReviewScorer {
         rules = new RuleLoader(root);
     }
 
+    /** Use the selected review instructions, but always run the scorer from the bundled package. */
+    public ReviewScorer(Path gameHome, Path profile) {
+        root = gameHome.resolve("math_research_public").toAbsolutePath().normalize();
+        rules = RuleLoader.selected(gameHome, profile);
+    }
+
+    /** Read the independent review instructions and check scoring compatibility without starting Python. */
+    public RuleLoader.Snapshot snapshot() throws IOException {
+        return rules.scoringSnapshot(5, RuleLoader.Role.INDEPENDENT);
+    }
+
     /** Check the pinned script and locate the interpreter without launching it or submitting any scores. */
     public String preflight() throws IOException {
-        var snapshot = rules.snapshot(5, RuleLoader.Role.INDEPENDENT);
+        var snapshot = snapshot();
         ReviewTool.checkAvailable(root, snapshot);
         return snapshot.digest();
     }
@@ -97,7 +108,7 @@ public final class ReviewScorer {
      * A changed rubric requires an explicit reassessment of the earlier frozen manuscript.
      */
     public Result evaluate(Input current, Result previous) throws IOException {
-        var snapshot = rules.snapshot(5, RuleLoader.Role.INDEPENDENT);
+        var snapshot = snapshot();
         var differences = new ArrayList<String>();
         if (previous == null) {
             differences.add("缺少上一轮审稿");
@@ -139,7 +150,7 @@ public final class ReviewScorer {
     /** Verify the caller's current frozen manuscript identity and re-read all step 5 dependencies. */
     public boolean isCurrent(Result report, String paperId, String revision) throws IOException {
         return report.input.paperId.equals(paperId) && report.input.revision.equals(revision)
-                && matchesRules(report, rules.snapshot(5, RuleLoader.Role.INDEPENDENT));
+                && matchesRules(report, snapshot());
     }
 
     // Restored records may have an aggregate digest but lack the individual scoring receipts.

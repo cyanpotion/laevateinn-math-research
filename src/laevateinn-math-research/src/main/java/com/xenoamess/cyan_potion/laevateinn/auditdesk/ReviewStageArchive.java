@@ -59,7 +59,7 @@ public final class ReviewStageArchive {
         var result = current.result();
         require(current.edition() == edition && current.comments().equals(form)
                 && reviewId.equals(result.input().reviewId()));
-        var scorer = new ReviewScorer(home.resolve("math_research_public"));
+        var scorer = new ReviewScorer(home, profile);
         require(scorer.isCurrent(result, id, ReviewRevision.current(notebook, id, edition)));
         String location = path(reviewId);
         notebook.store().saveEvidence(id, location, Optional.empty(), bytes(current));
@@ -83,7 +83,7 @@ public final class ReviewStageArchive {
         }
         if (last.edition() != edition || !last.result().input().reviewId().equals(reviewId)
                 || !matches(notebook, id, last)
-                || !new ReviewScorer(home.resolve("math_research_public")).isCurrent(
+                || !new ReviewScorer(home, profile).isCurrent(
                         last.result(), id, ReviewRevision.current(notebook, id, edition))) return false;
         var round = status(notebook, id, history);
         return round.complete() && round.clear() && round.equal() && round.previousId().equals(previousId);

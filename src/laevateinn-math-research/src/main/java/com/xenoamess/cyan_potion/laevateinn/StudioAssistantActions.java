@@ -29,6 +29,9 @@ import static java.util.Map.entry;
 
 /** Dispatches assistant buttons without retaining a paper, notebook or player profile. */
 final class StudioAssistantActions {
+    // A local form attached to the review desk, with no independent report or excerpt action.
+    static final String PREVIOUS_REVIEW = "auditprevious";
+
     @FunctionalInterface
     private interface Read {
         String apply(Notebook notebook, String paperId, int edition, Path gameHome, Path profile) throws IOException;
@@ -132,13 +135,17 @@ final class StudioAssistantActions {
 
     static String template(String key, Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        Desk desk = select(key, notebook, paperId, edition, Access.EDIT);
+        boolean previous = PREVIOUS_REVIEW.equals(key);
+        Desk desk = select(previous ? "auditdesk" : key, notebook, paperId, edition, Access.EDIT);
+        if (previous) return ReviewDesk.previousTemplate(notebook, paperId, edition, gameHome, profile);
         return desk.template().apply(notebook, paperId, edition, gameHome, profile);
     }
 
     static String save(String key, Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
                        String form) throws IOException {
-        Desk desk = select(key, notebook, paperId, edition, Access.EDIT);
+        boolean previous = PREVIOUS_REVIEW.equals(key);
+        Desk desk = select(previous ? "auditdesk" : key, notebook, paperId, edition, Access.EDIT);
+        if (previous) return ReviewDesk.savePrevious(notebook, paperId, edition, gameHome, profile, form);
         return desk.save().apply(notebook, paperId, edition, gameHome, profile, form);
     }
 

@@ -80,8 +80,12 @@ final class StudioAssistants {
             c.g.drawLine(82, y - 17, 833, y - 17);
             if (ready) c.button("helper_" + item.key(), item.name(), 82, y, 184, 49, false, false);
             else c.text(item.name(), 83, y + 32, 20, MUTED);
-            c.lines(item.description(), 294, y + 31, 368, 18, 1, INK);
             String reason = restriction(s, item.key());
+            if (item.key().equals("auditdesk") && reason == null && s.edition > 1 && s.editor != null) {
+                c.lines("当前审稿  第 " + s.edition + " 版\n重评对象  第 " + (s.edition - 1) + " 版",
+                        294, y + 17, 216, 17, 2, INK);
+                c.button("edit_" + StudioAssistantActions.PREVIOUS_REVIEW, "前版重评", 519, y, 144, 49, false, true);
+            } else c.lines(item.description(), 294, y + 31, 368, 18, 1, INK);
             if (reason == null) c.button("edit_" + item.key(), item.action(), 677, y, 156, 49, true, true);
             else c.text(reason, 680, y + 31, 18, MUTED);
         }

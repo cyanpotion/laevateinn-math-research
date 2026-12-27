@@ -33,7 +33,11 @@ final class ScoreForm {
     private ScoreForm() { }
 
     static String template(Path publicRules) throws IOException {
-        var rubric = load(publicRules);
+        return template(publicRules, new RuleLoader(publicRules).snapshot(5, RuleLoader.Role.INDEPENDENT));
+    }
+
+    static String template(Path publicRules, RuleLoader.Snapshot snapshot) throws IOException {
+        var rubric = load(publicRules, snapshot);
         var text = new StringJoiner("\n");
         text.add("# 填 0 至 5 分，允许半分。证据不足请留空。每项依据请记下证据位置、理由、缺口和把握度。");
         text.add("# 证据基准请填两轮共用的外部文献对照编号。保留评分规范行。");
@@ -57,7 +61,13 @@ final class ScoreForm {
 
     static ReviewScorer.Input parse(Path publicRules, String paperId, String revision,
                                     String reviewId, String form) throws IOException {
-        var rubric = load(publicRules);
+        return parse(publicRules, new RuleLoader(publicRules).snapshot(5, RuleLoader.Role.INDEPENDENT),
+                paperId, revision, reviewId, form);
+    }
+
+    static ReviewScorer.Input parse(Path publicRules, RuleLoader.Snapshot snapshot, String paperId, String revision,
+                                    String reviewId, String form) throws IOException {
+        var rubric = load(publicRules, snapshot);
         var values = entries(form);
         if (!rubric.digest().equals(values.remove("评分规范"))) {
             throw new IllegalArgumentException("评分规范已变化或缺失，请重新打开审稿表。");
@@ -89,6 +99,10 @@ final class ScoreForm {
     /** Count omissions in a submitted sheet even after the public rubric changes. */
     static int missingReasons(String form) {
         return missingFields(form).size();
+    }
+
+    static boolean hasReviewNote(String form) {
+        return !evidence(entries(form).getOrDefault("本轮复核", "")).isEmpty();
     }
 
     /** Return known rubric labels only. Do not copy free text into the report. */
@@ -147,8 +161,7 @@ final class ScoreForm {
         return values;
     }
 
-    private static Rubric load(Path root) throws IOException {
-        var snapshot = new RuleLoader(root).snapshot(5, RuleLoader.Role.INDEPENDENT);
+    private static Rubric load(Path root, RuleLoader.Snapshot snapshot) throws IOException {
         Path file = root.resolve(POLICY);
         if (!file.toRealPath().startsWith(root.toRealPath()) || !Files.isRegularFile(file, NOFOLLOW_LINKS)) {
             throw new IOException("审稿量表路径无效。");

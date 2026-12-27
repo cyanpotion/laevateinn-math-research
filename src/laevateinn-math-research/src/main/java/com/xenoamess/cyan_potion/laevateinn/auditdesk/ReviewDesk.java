@@ -3,7 +3,6 @@ package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewHistory.Entry;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
-import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -27,12 +26,41 @@ public final class ReviewDesk {
 
     private ReviewDesk() {}
 
+    /** Only fixed local messages can be shown by the optional reassessment editor. */
+    public static final class Unavailable extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        Unavailable(String message) { super(message); }
+    }
+
+    /** Checks local archives and rules only. Never launches a scoring process. */
+    public static boolean canReassess(Notebook notebook, String id, int edition, Path home, Path profile) {
+        try {
+            ReviewReassessment.open(notebook, id, edition, home, profile);
+            return true;
+        } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    /** Empty scores for the preceding edition. Do not disclose historical scores to a reviewer. */
+    public static String previousTemplate(Notebook notebook, String id, int edition, Path home, Path profile)
+            throws IOException {
+        return ReviewReassessment.open(notebook, id, edition, home, profile).template();
+    }
+
+    /** This side record is neither a review of the current draft nor a workflow receipt. */
+    public static String savePrevious(Notebook notebook, String id, int edition, Path home, Path profile, String form)
+            throws IOException {
+        return ReviewReassessment.open(notebook, id, edition, home, profile).save(form);
+    }
+
     /** Read the last review available at this edition. Never starts a scoring process. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
         if (edition < 1) return "请先保存一版稿件，再登记第 5 步同行评审。";
         String revision = ReviewRevision.revision(notebook, paperId, edition);
-        var history = new ReviewHistory(profile, paperId).read().stream()
+        var archive = new ReviewHistory(profile, paperId).snapshot();
+        var history = archive.entries().stream()
                 .filter(e -> e.edition() <= edition).toList();
         boolean latest = edition == notebook.store().open(paperId).versions().size();
         var out = new StringBuilder("同行评审 · 第 ").append(edition).append(" 版");
@@ -58,7 +86,7 @@ public final class ReviewDesk {
         }
         boolean currentRules;
         try {
-            currentRules = digest(gameHome.resolve("math_research_public")).equals(result.rulesDigest());
+            currentRules = new ReviewScorer(gameHome, profile).snapshot().digest().equals(result.rulesDigest());
         } catch (IOException unavailable) {
             currentRules = false;
         }
@@ -80,7 +108,10 @@ public final class ReviewDesk {
         boolean fresh = false;
         if (history.size() >= 2) {
             var before = history.get(history.size() - 2);
-            if (before.edition() != last.edition()) out.append(CROSS_EDITION);
+            if (before.edition() != last.edition()
+                    && archive.reassessments().stream().noneMatch(r -> r.currentRound() == history.size())) {
+                out.append(CROSS_EDITION);
+            }
             var priorSheet = Sheet.read(before.comments());
             missing += missingReasons(out, "上轮", priorSheet);
             if (pair && reviewed) {
@@ -102,6 +133,9 @@ public final class ReviewDesk {
             } catch (IOException unavailable) {
                 out.append("无法核对两版归档材料，请先检查保存稿。\n");
             }
+        }
+        if (edition > 1) {
+            out.append('\n').append(ReviewReassessment.report(notebook, paperId, edition, revision, archive)).append('\n');
         }
         out.append("\n第 ").append(last.edition()).append(" 版评分\n").append(result.summary());
         if (history.size() > 1) {
@@ -221,10 +255,11 @@ public final class ReviewDesk {
         var snapshot = new ReviewHistory(profile, paperId).snapshot();
         var history = snapshot.entries();
         verifyPrevious(notebook, paperId, edition, history);
-        return binding(profile, paperId, revision, digest(root), snapshot.digest()) + "\n"
+        var rules = new ReviewScorer(gameHome, profile).snapshot();
+        return binding(profile, paperId, revision, rules.digest(), snapshot.digest()) + "\n"
                 + ID + "\n# 每轮填写唯一的本机审稿编号。先独立审阅，再转录意见和依据。\n"
                 + "# 确认后使用本机公共 Python 评分器。档案保留原文，请勿填写账号、密钥或私人路径。\n"
-                + ScoreForm.template(root).stripTrailing() + DIVIDER + ReviewIssues.template(comments(history));
+                + ScoreForm.template(root, rules).stripTrailing() + DIVIDER + ReviewIssues.template(comments(history));
     }
 
     /** Recheck the frozen material and score the submitted sheet using the approved public tool. */
@@ -236,21 +271,23 @@ public final class ReviewDesk {
         var snapshot = store.snapshot();
         var history = snapshot.entries();
         String revision = ReviewRevision.current(notebook, paperId, edition);
-        String rules = digest(root);
-        if (!sheet.binding().equals(binding(profile, paperId, revision, rules, snapshot.digest()))) {
+        var scorer = new ReviewScorer(gameHome, profile);
+        var rules = scorer.snapshot();
+        if (!sheet.binding().equals(binding(profile, paperId, revision, rules.digest(), snapshot.digest()))) {
             throw new IOException("稿件、审稿记录或规范已变化，请重新打开表单。");
         }
-        if (history.stream().anyMatch(e -> e.result().input().reviewId().equals(sheet.id()))) {
+        if (history.stream().anyMatch(e -> e.result().input().reviewId().equals(sheet.id()))
+                || snapshot.reassessments().stream().anyMatch(r -> r.result().input().reviewId().equals(sheet.id()))) {
             throw new IllegalArgumentException("已登记过这个审稿编号。");
         }
         var issues = comments(history);
         issues.add(sheet.comments());
         ReviewIssues.evaluate(issues);
-        var input = ScoreForm.parse(root, paperId, revision, sheet.id(), sheet.scores());
+        var input = ScoreForm.parse(root, rules, paperId, revision, sheet.id(), sheet.scores());
         verifyPrevious(notebook, paperId, edition, history);
         var previous = history.isEmpty() ? null : history.getLast().result();
-        var result = new ReviewScorer(root).evaluate(input, previous);
-        if (!rules.equals(result.rulesDigest()) || !rules.equals(digest(root))
+        var result = scorer.evaluate(input, previous);
+        if (!rules.digest().equals(result.rulesDigest()) || !rules.digest().equals(scorer.snapshot().digest())
                 || !revision.equals(ReviewRevision.current(notebook, paperId, edition))) {
             throw new IOException("评分期间稿件或规范发生变化，请核对后重试。");
         }
@@ -294,11 +331,7 @@ public final class ReviewDesk {
         }
     }
 
-    private static String digest(Path root) throws IOException {
-        return new RuleLoader(root).snapshot(5, RuleLoader.Role.INDEPENDENT).digest();
-    }
-
-    private static String binding(Path profile, String id, String revision, String rules, String historyDigest) {
+    static String binding(Path profile, String id, String revision, String rules, String historyDigest) {
         String material = profile.toAbsolutePath().normalize() + "\0" + id + "\0" + revision + "\0" + rules
                 + "\0" + historyDigest;
         return "表单绑定=" + UUID.nameUUIDFromBytes(material.getBytes(UTF_8));
@@ -349,6 +382,11 @@ public final class ReviewDesk {
                 throw new IllegalArgumentException("请填写审稿编号，限 64 个字母、数字、点、下划线或短横线。");
             }
             return new Sheet(header[0], id, header[2], sections[1]);
+        }
+
+        static Sheet scoresOnly(String form) {
+            if (form == null || form.length() > 65_536) throw new IllegalArgumentException("请核对前版重评表。");
+            return read(form + DIVIDER);
         }
     }
 }

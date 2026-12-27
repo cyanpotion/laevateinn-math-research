@@ -1686,26 +1686,42 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var source = notebook;
         var selectedBook = paper;
         int version = edition;
+        boolean previous = StudioAssistantActions.PREVIOUS_REVIEW.equals(key);
         Supplier<Boolean> visible = () -> screen == Screen.ASSISTANTS && source == notebook
                 && selectedBook == paper && version == edition;
         String label = switch (key) {
             case "auditdesk" -> "登记审稿  ·  确认后用本机公共 Python 评分器复算，最多约 30 秒";
+            case StudioAssistantActions.PREVIOUS_REVIEW -> "前版重评  ·  第 " + version + " 版审稿  ·  重评第 "
+                    + (version - 1) + " 版  ·  确认后用本机评分器复算";
             case "crosspaper" -> "跨文检索  ·  仅在本机查询";
             case "preprints" -> "预印本准备  ·  仅保存本机草稿，不上传，请勿填入令牌";
             default -> "研究助手  ·  第 " + version + " 版  ·  请核对表单，确认后在本机处理";
         };
         async("正在读取本机记录…", () -> {
-            String form = StudioAssistantActions.template(key, source, selectedBook.id(), version, home, profile);
+            String form;
+            try {
+                form = StudioAssistantActions.template(key, source, selectedBook.id(), version, home, profile);
+            } catch (IOException | RuntimeException failure) {
+                if (!previous) throw failure;
+                return previousReviewFailure(visible, failure);
+            }
             return () -> {
                 if (!visible.get()) return;
                 edit(label, form, input -> {
                     if (!visible.get()) throw new IllegalStateException();
                     async("正在处理本机表单…", () -> {
-                        String result = StudioAssistantActions.save(key, source, selectedBook.id(), version, home, profile, input);
+                        String result;
+                        try {
+                            result = StudioAssistantActions.save(key, source, selectedBook.id(), version, home, profile, input);
+                        } catch (IOException | RuntimeException failure) {
+                            if (!previous) throw failure;
+                            return previousReviewFailure(visible, failure);
+                        }
                         return () -> {
                             if (visible.get()) {
                                 reportFromHere(result);
-                                activeHelper = key;
+                                if (previous) reportTitle = "前版重评";
+                                else activeHelper = key;
                             }
                             else message = "已处理原稿件的本机表单，请回到对应版本查看结果。";
                         };
@@ -1713,6 +1729,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             };
         });
+    }
+
+    private Runnable previousReviewFailure(Supplier<Boolean> visible, Exception failure) {
+        String reason = failure instanceof com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewDesk.Unavailable
+                ? failure.getMessage() : "前版重评未核。请核对本机两版稿件、审稿记录和现行评分规范。";
+        return () -> {
+            if (!visible.get()) return;
+            reportFromHere(reason);
+            reportTitle = "前版重评";
+        };
     }
 
     private void migration() {

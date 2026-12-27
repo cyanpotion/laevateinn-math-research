@@ -2,7 +2,11 @@ package com.xenoamess.cyan_potion.laevateinn.auditdesk;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.cfg.CoercionAction;
+import com.fasterxml.jackson.databind.cfg.CoercionInputShape;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.type.LogicalType;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
 
 import java.io.IOException;
@@ -34,13 +38,34 @@ final class ReviewHistory {
     private static final int LIMIT = 16 * 1024 * 1024;
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .withCoercionConfig(LogicalType.Textual, config -> {
+                for (var type : List.of(CoercionInputShape.Boolean, CoercionInputShape.Float, CoercionInputShape.Integer)) {
+                    config.setCoercion(type, CoercionAction.Fail);
+                }
+            })
             .enable(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
     record Entry(int edition, ReviewScorer.Result result, String comments) {}
-    record Snapshot(List<Entry> entries, String digest) {}
-    private record Archive(int schema, List<Entry> entries) {}
+    record Reassessment(int previousRound, int currentRound, ReviewScorer.Result result, String form) {}
+
+    record Snapshot(List<Entry> entries, String digest, List<Reassessment> reassessments) {
+        Snapshot(List<Entry> entries, String digest) {
+            this(entries, digest, List.of());
+        }
+
+        Snapshot {
+            entries = List.copyOf(entries);
+            reassessments = List.copyOf(reassessments);
+        }
+    }
+
+    private record Header(int schema) {}
+    private record LegacyArchive(int schema, List<Entry> entries) {}
+    private record Archive(int schema, List<Entry> entries, List<Reassessment> reassessments) {}
 
     private final String paperId;
     private final Path folder, file, lockFile;
@@ -70,10 +95,17 @@ final class ReviewHistory {
             byte[] expected = input.readNBytes(32);
             byte[] bytes = input.readNBytes(LIMIT + 1);
             if (bytes.length > LIMIT || !MessageDigest.isEqual(expected, checksum(bytes))) throw new IOException();
-            Archive archive = JSON.readValue(bytes, Archive.class);
-            if (archive.schema != 1 || archive.entries.isEmpty()) throw new IOException();
-            validate(archive.entries);
-            return new Snapshot(List.copyOf(archive.entries), HexFormat.of().formatHex(expected));
+            // Select a strict schema before decoding from the original bytes to preserve exact decimals.
+            Header header = JSON.readerFor(Header.class).without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                    .readValue(bytes);
+            Archive archive = switch (header.schema) {
+                case 1 -> new Archive(1, JSON.readValue(bytes, LegacyArchive.class).entries, List.of());
+                case 2 -> JSON.readValue(bytes, Archive.class);
+                default -> throw new IOException();
+            };
+            if (archive.entries.isEmpty()) throw new IOException();
+            validate(archive.entries, archive.reassessments);
+            return new Snapshot(archive.entries, HexFormat.of().formatHex(expected), archive.reassessments);
         } catch (IOException | RuntimeException invalid) {
             // Parser diagnostics can include private review text.
             throw new IOException("审稿记录损坏或不属于本篇，已保留原件。");
@@ -81,14 +113,28 @@ final class ReviewHistory {
     }
 
     void append(int expectedSize, Entry entry) throws IOException {
-        append(expectedSize, null, entry);
+        update(expectedSize, null, (entries, _) -> entries.add(entry));
     }
 
     void append(Snapshot expected, Entry entry) throws IOException {
-        append(expected.entries.size(), expected.digest, entry);
+        update(expected.entries.size(), expected, (entries, _) -> entries.add(entry));
     }
 
-    private void append(int expectedSize, String expectedDigest, Entry entry) throws IOException {
+    void reassess(Snapshot expected, Reassessment value) throws IOException {
+        update(expected.entries.size(), expected, (entries, reassessments) -> {
+            if (value == null || value.currentRound != entries.size()) {
+                throw new IOException("请按最新审稿轮次复评前版。");
+            }
+            reassessments.add(value);
+        });
+    }
+
+    @FunctionalInterface
+    private interface Change {
+        void apply(List<Entry> entries, List<Reassessment> reassessments) throws IOException;
+    }
+
+    private void update(int expectedSize, Snapshot expected, Change change) throws IOException {
         checkFolder();
         Files.createDirectories(folder);
         checkFolder();
@@ -98,14 +144,14 @@ final class ReviewHistory {
              var lock = channel.tryLock()) {
             if (lock == null) throw busy();
             var current = snapshot();
-            if (current.entries.size() != expectedSize
-                    || expectedDigest != null && !expectedDigest.equals(current.digest)) {
+            if (current.entries.size() != expectedSize || expected != null && !current.equals(expected)) {
                 throw new IOException("审稿记录已改变，请重新打开表单。");
             }
             var entries = new ArrayList<>(current.entries);
-            entries.add(entry);
-            validate(entries);
-            byte[] data = JSON.writeValueAsBytes(new Archive(1, entries));
+            var reassessments = new ArrayList<>(current.reassessments);
+            change.apply(entries, reassessments);
+            validate(entries, reassessments);
+            byte[] data = JSON.writeValueAsBytes(new Archive(2, entries, reassessments));
             if (data.length > LIMIT) throw new IOException("本篇审稿记录超过 16 MiB，未保存。");
             Path temp = Files.createTempFile(folder, "review-", ".tmp");
             try {
@@ -128,7 +174,7 @@ final class ReviewHistory {
         return new IOException("本篇正在保存另一份审稿，请刷新后再试。");
     }
 
-    private void validate(List<Entry> entries) throws IOException {
+    private void validate(List<Entry> entries, List<Reassessment> reassessments) throws IOException {
         var reviews = new HashSet<String>();
         int previousEdition = 0;
         for (Entry entry : entries) {
@@ -140,6 +186,33 @@ final class ReviewHistory {
             }
             previousEdition = entry.edition;
         }
+        int lastRound = 0;
+        for (var value : reassessments) {
+            // Only one last round of the previous edition can pair with a given current round.
+            if (value == null || value.previousRound < 1 || value.currentRound <= value.previousRound
+                    || value.currentRound > entries.size() || value.currentRound <= lastRound
+                    || value.form == null || value.form.isBlank() || value.result == null || value.result.input() == null) {
+                throw new IOException("请检查前版复评轮次、原表或重复记录。");
+            }
+            var previous = entries.get(value.previousRound - 1);
+            var current = entries.get(value.currentRound - 1);
+            var result = value.result;
+            var input = result.input();
+            if (previous.edition != current.edition - 1 || entries.get(value.previousRound).edition != current.edition
+                    || !paperId.equals(input.paperId()) || !reviews.add(input.reviewId())
+                    || !previous.result.input().revision().equals(input.revision())
+                    || !matches(result.rulesDigest(), current.result.rulesDigest())
+                    || !matches(result.policyDigest(), current.result.policyDigest())
+                    || !matches(result.toolDigest(), current.result.toolDigest())
+                    || !matches(input.evidenceBasis(), current.result.input().evidenceBasis())) {
+                throw new IOException("请检查前版冻结稿、复评编号及本轮评分口径。");
+            }
+            lastRound = value.currentRound;
+        }
+    }
+
+    private static boolean matches(String value, String expected) {
+        return value != null && !value.isBlank() && value.equals(expected);
     }
 
     private void checkFolder() throws IOException {
