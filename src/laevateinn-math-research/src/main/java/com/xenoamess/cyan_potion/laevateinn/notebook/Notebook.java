@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -157,11 +158,16 @@ public final class Notebook {
         return rules;
     }
 
-    /** Keep the player's original disclosure scope. Archived titles and derived questions never enter a request. */
+    /** Only titles of papers opened for research enter a request. Imported aliases stay local. */
     public TopicDraw.Shelf topicShelf() {
         return new TopicDraw.Shelf() {
             @Override public List<String> titles() throws IOException {
-                return store.list().stream().map(Paper::title).toList();
+                var titles = new ArrayList<String>();
+                for (var paper : store.topicArchives()) {
+                    var state = topicWorkflow(paper);
+                    if (state != null && !state.imported()) titles.add(paper.title());
+                }
+                return List.copyOf(titles);
             }
 
             @Override public Set<String> localExclusions() throws IOException {
@@ -342,18 +348,23 @@ public final class Notebook {
         if (topics.knownOnShelf(card, localTopicsForDeduplication(papers))) throw new DuplicateTopic(false);
     }
 
+    // A PDF filename can already be on the shelf before the import checkpoint is written.
+    // Unknown or damaged records still block local duplicates but cannot authorize disclosure.
+    private static State topicWorkflow(TopicArchive paper) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new IOException("已取消本机选题核对。");
+        try {
+            return decode(paper.id(), paper.workflow()).orElse(null);
+        } catch (IOException unreadable) {
+            return null;
+        }
+    }
+
     /** One pass over the current collection for both draw admission and the final opening lock. */
     private Set<String> localTopicsForDeduplication(List<TopicArchive> papers) throws IOException {
         var exclusions = new HashSet<String>();
         for (var paper : papers) {
-            if (Thread.currentThread().isInterrupted()) throw new IOException("已取消本机选题核对。");
             exclusions.add(paper.title());
-            State existing;
-            try {
-                existing = decode(paper.id(), paper.workflow()).orElse(null);
-            } catch (IOException unreadable) {
-                existing = null;
-            }
+            State existing = topicWorkflow(paper);
             if (existing != null) {
                 if (existing.imported()) continue;
                 exclusions.add(existing.origin().title());
