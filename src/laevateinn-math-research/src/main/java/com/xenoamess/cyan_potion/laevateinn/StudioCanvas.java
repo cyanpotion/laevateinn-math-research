@@ -264,6 +264,7 @@ final class StudioCanvas {
             case ACCOUNTS -> StudioAccounts.paint(this, s.advisor.profiles(), s.accounts.page());
             case CARD -> StudioCard.paint(this, s.cards.get(s.selected), s.detailPage, s.cardSkin);
             case DIFF -> s.diff.paint(this, s.detailPage);
+            case NETWORK -> s.connections.paint(this, s);
             case SETTINGS -> settings(s);
             case CAREER -> s.career.paint(this);
             case PAPER_TOOLS -> StudioPaperTools.paint(this, s);
@@ -311,6 +312,7 @@ final class StudioCanvas {
         }
         text("03    /    ChatGPT 方案", 80, 440, 19, HONEY);
         button("accounts", "账号管理", 307, 414, 144, 38, false, false);
+        button("network", "网络代理", 676, 414, 145, 38, false, false);
         if (ready && ai.planEnabled() && !ai.listModels().isEmpty()) {
             button("step_models", "分步模型", 490, 414, 168, 38, false, true);
         }

@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 
@@ -25,6 +26,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final Path profile;
     private final int target;
     private final CodexRuntime codex;
+    private final NetworkProxy network;
     private volatile boolean closed;
     private volatile ResearchAgent live;
     private volatile ResearchAgent running;
@@ -41,6 +43,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         this.target = target;
         owner = advisor.profiles().stream().filter(Profile::selected).findFirst().orElseThrow(IOException::new);
         codex = room.codex.installed() ? room.codex : null;
+        network = room.network;
     }
 
     String description() {
@@ -63,7 +66,7 @@ final class StudioChannel implements ResearchPilot.Channel {
 
     boolean validWithGoal(int expected) {
         try {
-            return !closed && owner.identity().isPresent() && advisor.planEnabled()
+            return !closed && !network.damaged() && owner.identity().isPresent() && advisor.planEnabled()
                     && sameModels.getAsBoolean()
                     && StudioGoal.target(profile, id) == expected
                     && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
@@ -133,6 +136,11 @@ final class StudioChannel implements ResearchPilot.Channel {
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         }
         try (agent) {
+            try {
+                agent.useNetwork(network);
+            } catch (IOException invalid) {
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+            }
             running = agent;
             if (!independent) live = agent;
             if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);

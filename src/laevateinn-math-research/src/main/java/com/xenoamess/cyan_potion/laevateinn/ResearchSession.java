@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
@@ -33,7 +34,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
+    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, NETWORK, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
@@ -234,6 +235,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     String reply = "", progress = "";
     int replyPage, replyPages;
     final Advisor advisor;
+    final NetworkProxy network;
+    final StudioNetwork connections = new StudioNetwork();
     Notebook notebook;
     Path collection;
     LeanToolchains.Selection lean;
@@ -275,7 +278,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         notebook = new Notebook(this.home, this.profile, collection);
         queue.attach();
         refresh();
-        advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile) : supplied;
+        network = new NetworkProxy(this.profile);
+        advisor = supplied == null ? Advisor.withAccounts(this.home, this.profile, network) : supplied;
         boolean settingsOk = true;
         try {
             cardSkin = StudioCardSkin.load(this.profile);
@@ -529,6 +533,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
             case DESK -> "每篇论文单独保存。博士的建议需要复核。";
+            case NETWORK -> "选择连接方式后立即保存。连接测试不会启动登录。";
             case SETTINGS -> "本地功能无需登录。使用 ChatGPT 方案可能消耗订阅用量或额度。";
             case REPLY -> "本次回复只在研究室暂存。请核对每一条论证与来源。";
         };
@@ -755,6 +760,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case DIFF -> "diff_close";
                 case REPORT -> "report_close";
                 case PAPER_TOOLS, RESEARCH -> "desk";
+                case NETWORK -> "network_back";
                 case GUIDE -> "more";
                 default -> "";
             };
@@ -853,6 +859,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         switch (id) {
             case "resource_refresh" -> navigate(Screen.RESOURCES);
             case "accounts" -> navigate(Screen.ACCOUNTS);
+            case "network" -> navigate(Screen.NETWORK);
+            case "network_back" -> navigate(Screen.SETTINGS);
             case "prologue" -> { prologue.restart(); navigate(Screen.PROLOGUE); }
             case "prologue_next" -> prologue.next();
             case "prologue_explain" -> prologue.explain();
@@ -1220,6 +1228,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "auto_start" -> authorizeResearch();
             case "signed_copy" -> StudioSignature.request(this, profile);
+            case "network_system", "network_direct", "network_manual", "network_test" -> connections.press(this, id);
             case "zenodo_settings" -> StudioZenodo.settings(this, profile);
             case "zenodo_credentials" -> StudioZenodo.credentials(this, profile);
             case "zenodo_publish" -> StudioZenodo.request(this, home, profile);
@@ -1371,7 +1380,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     return;
                 }
                 async("正在核对 Codex 文件与只读配置", () -> {
-                    CodexAppServer.probe(codex.verified(), profile.resolve("probes").resolve(UUID.randomUUID().toString()));
+                    CodexAppServer.probe(codex.verified(), profile.resolve("probes").resolve(UUID.randomUUID().toString()), network);
                     return () -> message = "Codex " + CodexAppServer.REQUIRED_VERSION + " 已就绪。仅验证本机握手，未请求模型。";
                 });
             }
@@ -1739,6 +1748,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 Path executable = codex.verified();
                 UUID request = ledger.begin(owner, paperId);
                 try (var agent = advisor.codex(owner, executable, root, request)) {
+                    agent.useNetwork(network);
                     running = agent;
                     result = agent.run(step, content, java.time.Duration.ofMinutes(30), delta);
                     ledger.resolve(owner, paperId, request);
