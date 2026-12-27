@@ -96,26 +96,48 @@ public final class ProofStage implements Stage {
     @Override public String context(Context c) throws IOException {
         if (c.edition() < 1) return "尚无可核验的英文稿。";
         var notes = ClaimDesk.excerpt(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
-        String previous = lastCorrection(c);
+        String previous = continuation(c, notes.isEmpty());
         if (current(c)) return "本版已回读通过全清单 Lean 和本机 Comparator 的同版交集，官方核验未执行。仍须复核漏项。\n" + previous + notes;
         return (review(c).isPresent() ? "本版已有玩家核对的清单，本轮仅复核漏项。"
                 : "本版清单尚未获玩家核定，请清点结论并给出候选证明。")
                 + "本机核验另行执行。\n" + previous + notes;
     }
 
-    // Only fixed local diagnostics from the same attempt series may be re-sent. Model gaps,
-    // manuscript excerpts, proposed Lean code and verifier output are not instructions.
-    private static String lastCorrection(Context c) throws IOException {
+    // A fresh delegation or a rejected dispatch does not supersede the last settled result.
+    // Never carry model gaps, proposed Lean code or raw verifier output into another request.
+    private static String continuation(Context c, boolean unsaved) throws IOException {
+        if (c.run().step() != 4) return "";
         for (var event : c.run().history().reversed()) {
-            if (event.action() == ResearchRun.Action.DISPATCH) continue;
-            if (event.step() != 4 || event.action() != ResearchRun.Action.RETRY || event.report() == null
-                    || event.attempt() == null || !event.report().revision().equals(c.revision())
-                    || !event.attempt().revision().equals(c.revision()) || !event.attempt().rulesVersion().equals(rules(c))) break;
-            for (String gap : event.report().localGaps()) {
-                if (CONTINUE.contains(gap) || gap.equals(nativeFailureAdvice(gap)) && !gap.isBlank())
-                    return "上轮本机核对发现：" + gap + "\n";
+            if (event.step() != 4) break;
+            switch (event.action()) {
+                case DISPATCH, EXTEND, RECOVER, REJECT, PAUSE, STOP, RESUME -> { continue; }
+                case RETRY, BLOCK -> { }
+                default -> { return ""; }
             }
-            break;
+            var attempt = event.attempt();
+            if (event.report() == null || attempt == null || attempt.step() != 4 || attempt.group() != event.group()
+                    || !attempt.id().startsWith(c.id() + "-attempt-")
+                    || attempt.instructionCount() != c.run().instructions().size()
+                    || !event.report().revision().equals(c.revision()) || !attempt.revision().equals(c.revision())
+                    || !attempt.rulesVersion().equals(rules(c)) || !c.revision().equals(c.currentRevision())) break;
+            String previous = lastCorrection(event.report());
+            if (!unsaved) return previous;
+            try {
+                return previous + ClaimDesk.pendingLocations(c.notebook(), c.id(), c.edition(), c.profile());
+            } catch (IOException | IllegalArgumentException badCandidate) {
+                if (Thread.currentThread().isInterrupted()) throw badCandidate;
+                return previous;
+            }
+        }
+        return "";
+    }
+
+    private static String lastCorrection(StepReport report) {
+        for (String gap : report.localGaps()) {
+            if (CONTINUE.contains(gap) || !nativeFailureAdvice(gap).isEmpty())
+                return "上轮本机核对发现：" + gap + "\n";
+            if (gap.equals("请在研究记录中固定本篇 Lean 版本。"))
+                return "上轮本机未确认本篇 Lean 版本，版本锁由本机另行核对。\n";
         }
         return "";
     }

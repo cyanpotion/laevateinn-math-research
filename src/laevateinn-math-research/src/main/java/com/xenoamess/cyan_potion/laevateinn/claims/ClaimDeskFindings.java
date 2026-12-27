@@ -109,6 +109,13 @@ final class ClaimDeskFindings {
         return missing;
     }
 
+    /** Earlier observations may be rewrites or false positives. Return only matching manuscript lines. */
+    List<Integer> unlistedLines(List<ClaimForm.Entry> entries, List<String> body) {
+        return missing(entries).stream().map(i -> items.get(i - 1))
+                .filter(item -> body.get(item.line - 1).contains(item.statement))
+                .map(Finding::line).toList();
+    }
+
     private String item(int number) {
         var row = items.get(number - 1);
         return "# 补项 " + number + " · 正文第 " + row.line + " 行 · "

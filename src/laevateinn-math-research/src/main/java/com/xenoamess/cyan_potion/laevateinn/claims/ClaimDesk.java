@@ -199,6 +199,53 @@ public final class ClaimDesk {
         return Optional.of(ClaimForm.parse(content, page.lines));
     }
 
+    /** Step four only. Point into the authorized manuscript without sharing the form or any free text. */
+    public static String pendingLocations(Notebook notebook, String id, int edition, Path profile) throws IOException {
+        var page = editable(notebook, id, edition, new ClaimStore(profile));
+        if (page.saved() || page.priorUnavailable
+                || ClaimDeskDraft.read(notebook, profile, id, edition, page.key, page.lines).isPresent()) return "";
+        var rows = proposedRows(profile, page).orElse(List.of());
+        if (rows.isEmpty()) return "";
+        var body = notebook.draft(id, edition).orElseThrow(IOException::new).body().lines().toList();
+        var out = new StringBuilder("本版待审候选共 ").append(rows.size()).append(" 项，未核定，无证明草案。")
+                .append("按清单顺序列出正文行，方括号内为从 1 起的原文字符范围，箭头指向建议的证明起始行。")
+                .append("仅供定位，请复核原文、前提和证据，重交完整清单和证明。\n");
+        var proofLine = java.util.regex.Pattern.compile("正文第 ([1-9][0-9]{0,6}) 行");
+        int shown = 0;
+        for (var row : rows) {
+            if (out.length() > 3800) break;
+            String line = body.get(row.line() - 1);
+            int start = line.indexOf(row.statement());
+            if (row.lines().size() != 1 || row.statement().isBlank() || start < 0) return "";
+            out.append(++shown).append(" L").append(row.line());
+            if (line.indexOf(row.statement(), start + 1) < 0) {
+                int first = line.codePointCount(0, start);
+                out.append('[').append(first + 1).append('-')
+                        .append(first + row.statement().codePointCount(0, row.statement().length())).append(']');
+            }
+            var proof = proofLine.matcher(row.evidence());
+            if (proof.matches()) {
+                int number = Integer.parseInt(proof.group(1));
+                if (number <= body.size() && !body.get(number - 1).isBlank()) out.append("→L").append(number);
+            }
+            out.append('\n');
+        }
+        if (shown < rows.size()) out.append("还有 ").append(rows.size() - shown).append(" 项未列出。\n");
+        var other = ClaimDeskFindings.read(profile, page.key, page.lines).unlistedLines(rows, body);
+        if (!other.isEmpty()) {
+            out.append("此前候选中另有 ").append(other.size()).append(" 项未按原文列入本清单，可能是改写或误报，请核对。");
+            for (int line : other) {
+                if (out.length() > 4050) {
+                    out.append("…其余行号已略。");
+                    break;
+                }
+                out.append(" L").append(line);
+            }
+            out.append('\n');
+        }
+        return out.toString();
+    }
+
     /** Candidates are suggested only when no annotations exist for this edition. */
     public static String template(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
