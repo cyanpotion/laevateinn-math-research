@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexNetwork;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
@@ -480,13 +481,7 @@ public final class ResearchAgent implements AutoCloseable {
                 if (!remaining.isPositive()) throw timeout();
                 stage = Stage.RUNNING;
             }
-            var result = opened.awaitCompletion(remaining, part -> {
-                if (part != null && !part.isEmpty()) round.delivery = Delivery.ACCEPTED;
-                if (running() && !Thread.currentThread().isInterrupted()) {
-                    if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
-                    if (running() && !Thread.currentThread().isInterrupted()) delta.accept(part);
-                }
-            });
+            var result = opened.awaitCompletion(remaining, preview(opened, delta, round));
             // A failed local pause write cannot undo the server's receipt or turn it into a disconnect.
             round.terminal(result);
             if (round.failureKind == CodexAppServer.FailureKind.USAGE_LIMIT) {
@@ -517,6 +512,31 @@ public final class ResearchAgent implements AutoCloseable {
                     ? "Codex 请求可能已送达，未确认完整结果。请核对记录，未自动重投。"
                     : "无法启动只读研究，请检查 ChatGPT 方案授权和 Codex 配置。");
         }
+    }
+
+    private Consumer<String> preview(ResearchSession opened, Consumer<String> delta, RoundState round) {
+        Consumer<String> text = part -> {
+            if (part != null && !part.isEmpty()) round.delivery = Delivery.ACCEPTED;
+            if (previewAllowed(opened)) delta.accept(part);
+        };
+        if (!(delta instanceof ResponseActivity listener)) return text;
+        return new ResponseActivity() {
+            @Override public void accept(String part) { text.accept(part); }
+
+            @Override public void activity(Phase phase) {
+                try {
+                    if (previewAllowed(opened)) listener.activity(phase);
+                } catch (RuntimeException ignored) {
+                    // Optional progress cannot establish acceptance or interrupt collection of the receipt.
+                }
+            }
+        };
+    }
+
+    private boolean previewAllowed(ResearchSession opened) {
+        if (!running() || Thread.currentThread().isInterrupted()) return false;
+        if (!opened.authorized()) throw new IllegalStateException("研究授权已变更。");
+        return running() && !Thread.currentThread().isInterrupted();
     }
 
     /** Send a separately approved instruction to this turn only. Delivery does not imply adoption. */

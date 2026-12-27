@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw;
@@ -17,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -73,6 +76,10 @@ class StudioCodexDrawTest {
     }
 
     private TopicDraw single(String evidence) throws Exception {
+        return single(evidence, output);
+    }
+
+    private TopicDraw single(String evidence, ResponseActivity preview) throws Exception {
         var accounts = SyntheticAccounts.restore(room.profile, id -> SyntheticAccounts.Refresh.OK);
         accounts.select(owner);
         String text = new ObjectMapper().writeValueAsString(ANSWER);
@@ -81,13 +88,46 @@ class StudioCodexDrawTest {
                 {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":%1$s}}}
                 {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
                 """.formatted(text);
-        var search = new StudioCodexDraw(room.advisor, room.network, () -> approved, output, () -> {
+        var search = new StudioCodexDraw(room.advisor, room.network, () -> approved, preview, () -> {
             assertEquals(1, ++launches);
             return server.bindRequest(accounts, owner, home.resolve("unused"), home.resolve("state"), UUID.randomUUID(),
                     room.notebook.rules(), "chosen", "high", true, ignored -> {});
         });
         return new TopicDraw(room.notebook.topics(), owner, room.collection, 1, "图论", Map.of(),
                 room.notebook.topicShelf(), () -> approved, search, 1);
+    }
+
+    @Test void nativeToolActivityReachesTheWaitingPanelBeforeAnyPublicText() throws Exception {
+        var panel = new StudioDrawWait(1, System.nanoTime());
+        var stages = new LinkedHashMap<Phase, String>();
+        String started = """
+                {"method":"turn/started","params":{"threadId":"T","turn":{"id":"A","status":"inProgress"}}}
+                """;
+        var draw = single(started + OPEN.formatted(PAGE), new ResponseActivity() {
+            @Override public void activity(Phase phase) {
+                output.activity(phase);
+                output.drainActivity(panel);
+                if (phase != Phase.HEARTBEAT) stages.putIfAbsent(phase, panel.stage());
+                if (phase == Phase.SEARCHING || phase == Phase.SEARCHED) {
+                    assertEquals("", output.drain());
+                    assertTrue(panel.transcriptHeader(System.nanoTime()).contains("已等待"));
+                    assertTrue(panel.activityDetail(System.nanoTime()).contains("等待公开正文"));
+                }
+            }
+
+            @Override public void accept(String text) { output.accept(text); }
+        });
+        var result = draw.run(draw.preview(), progress -> {
+            panel.progress(progress);
+            output.next(progress);
+        });
+        assertEquals(1, result.batch().cards().size(), result.message());
+        assertEquals(List.of(Phase.CONNECTING, Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING,
+                Phase.SEARCHED, Phase.GENERATING, Phase.COMPLETED), List.copyOf(stages.keySet()));
+        assertEquals("本轮请求已启动", stages.get(Phase.ACCEPTED));
+        assertEquals("网页检索工具正在工作", stages.get(Phase.SEARCHING));
+        assertEquals("网页检索工具已完成一次操作", stages.get(Phase.SEARCHED));
+        assertEquals("\n── " + panel.progress + " ──\n" + ANSWER, output.finishTranscript());
     }
 
     @Test void oneVerifiedPageAndPublicTextReachTheExistingLocalReview() throws Exception {
@@ -114,6 +154,9 @@ class StudioCodexDrawTest {
         var draw = single(page.isEmpty() ? "" : OPEN.formatted(page));
         var result = draw.run(draw.preview(), output::next);
         assertEquals(1, launches);
+        var panel = new StudioDrawWait(1, System.nanoTime());
+        output.drainActivity(panel);
+        assertNotEquals("本轮响应已结束", panel.stage());
         assertTrue(output.drain().endsWith(ANSWER));
         assertTrue(result.message().contains("未收到可核验的网页检索记录"), result.message());
         assertFalse(result.message().contains("private"));

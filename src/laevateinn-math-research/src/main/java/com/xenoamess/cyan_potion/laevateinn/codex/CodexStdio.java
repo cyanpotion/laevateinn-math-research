@@ -36,7 +36,7 @@ final class CodexStdio implements AutoCloseable {
     private static final Frame EOF = new Frame(0, null);
     static final String RATE_LIMITS = "account/rateLimits/updated";
     private static final Set<String> EVENTS = Set.of("item/started", "item/agentMessage/delta", "item/completed",
-            "turn/completed", "error", "item/autoApprovalReview/completed", "item/commandExecution/outputDelta",
+            "turn/started", "turn/completed", "error", "item/autoApprovalReview/completed", "item/commandExecution/outputDelta",
             "item/commandExecution/terminalInteraction", "item/fileChange/outputDelta", "item/fileChange/patchUpdated",
             "item/mcpToolCall/progress", "thread/tokenUsage/updated");
 

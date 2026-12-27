@@ -55,7 +55,7 @@ final class StudioDrawWait {
     }
 
     void activity(Phase next, long nowNanos) {
-        // HTTP response headers and the local timeout are not events from the stream.
+        // Establishing the transport and a local timeout are not progress events.
         if (next == Phase.CONNECTING || next == Phase.CONNECTED) {
             resetActivity();
         } else if (next != Phase.STALLED) {
@@ -85,9 +85,9 @@ final class StudioDrawWait {
             case null -> "正在准备本轮请求";
             case CONNECTING -> "正在连接服务";
             case CONNECTED -> "已连接，等待首个事件";
-            case ACCEPTED -> onlyHeartbeats() ? "已受理 · 保活信号只表示服务有回应" : "服务已受理本轮请求";
-            case SEARCHING -> "网页检索已开始";
-            case SEARCHED -> "收到网页检索完成信号";
+            case ACCEPTED -> onlyHeartbeats() ? "已受理 · 保活信号只表示服务有回应" : "本轮请求已启动";
+            case SEARCHING -> "网页检索工具正在工作";
+            case SEARCHED -> "网页检索工具已完成一次操作";
             case GENERATING -> textAt == null ? "等待公开正文" : "已收到公开正文";
             case COMPLETED -> "本轮响应已结束";
             case HEARTBEAT -> "收到保活信号，等待受理";
@@ -281,9 +281,9 @@ final class StudioDrawWait {
             case CONNECTING, CONNECTED -> "等待服务确认受理后开始计时。";
             case HEARTBEAT -> "收到服务保活信号，仍在等待受理确认。";
             case ACCEPTED -> onlyHeartbeats() ? "受理后只收到保活信号，尚未收到网页检索进度。"
-                    : "服务已受理，正在等待网页检索进度或公开正文。";
-            case SEARCHING -> "已收到网页检索信号，正在等待检索结果。";
-            case SEARCHED -> "已收到检索完成信号，正在等待模型公开的回复。";
+                    : "本轮请求已启动，正在等待网页检索进度或公开正文。";
+            case SEARCHING -> "网页检索工具已启动，正在等待检索结果。";
+            case SEARCHED -> "已收到一次检索操作的完成信号，正在等待公开正文。";
             case GENERATING -> "模型公开的回复会在这里逐段显示。";
             case COMPLETED -> "请以审核后收录的题目为准。";
             case STALLED -> "正在关闭连接，已收录的题目会保留。";

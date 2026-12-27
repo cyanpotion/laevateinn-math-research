@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Reason;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException.Stage;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 
 import java.io.IOException;
@@ -34,7 +36,7 @@ public final class CodexAppServer implements AutoCloseable {
     private long turnStarted;
     private Counts tokenBaseline;
     private volatile String turnId;
-    private long lastSteer;
+    private volatile long lastSteer;
     private CodexStdio.Reply pendingSteer;
     private volatile boolean interruptRequested;
 
@@ -473,10 +475,19 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    private void signal(Consumer<String> onDelta, Phase phase) {
+        if (!interruptRequested && onDelta instanceof ResponseActivity listener) listener.activity(phase);
+    }
+
     private Completion collect(String active, Duration timeout, Consumer<String> onDelta) throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         var usage = new TurnUsage(tokenBaseline);
         var searches = webSearch ? new CodexWebEvidence() : null;
+        var pendingSearches = new HashMap<String, Long>();
+        // The native thread and turn/start replies have been checked. Progress alone never
+        // establishes billable work, completed evidence, or a valid answer.
+        signal(onDelta, Phase.CONNECTED);
+        boolean announced = false;
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
         var starts = new HashMap<String, Long>();
@@ -503,6 +514,15 @@ public final class CodexAppServer implements AutoCloseable {
                 continue;
             }
             if (!threadId.equals(params.path("threadId").textValue())) {
+                continue;
+            }
+            if ("turn/started".equals(method)) {
+                JsonNode turn = params.path("turn");
+                if (!announced && active.equals(turn.path("id").textValue())
+                        && "inProgress".equals(turn.path("status").textValue())) {
+                    signal(onDelta, Phase.ACCEPTED);
+                    announced = true;
+                }
                 continue;
             }
             if ("turn/completed".equals(method)) {
@@ -562,13 +582,23 @@ public final class CodexAppServer implements AutoCloseable {
             }
             if ("rawResponseItem/completed".equals(method)) {
                 if (searches == null) return stopRestricted();
-                searches.observe(params.path("item"), method, frame.sequence());
+                JsonNode item = params.path("item");
+                searches.observe(item, method, frame.sequence());
+                // 0.180.0 also emits item/completed for failed page opens. Only the raw
+                // notification supplies the tool's status. Do not forward its contents.
+                Long started = pendingSearches.remove(item.path("id").textValue());
+                if (started != null && started > lastSteer
+                        && "completed".equals(item.path("status").textValue())
+                        && !item.hasNonNull("error") && !item.hasNonNull("incomplete_details")) {
+                    signal(onDelta, Phase.SEARCHED);
+                }
                 accepted = true;
             } else if ("thread/tokenUsage/updated".equals(method)) {
                 usage.update(params.path("tokenUsage"), frame.sequence());
             } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
                     lastRetry = frame.sequence();
+                    pendingSearches.clear();
                 } else {
                     notification = failed(params.path("error").path("codexErrorInfo"));
                 }
@@ -584,6 +614,13 @@ public final class CodexAppServer implements AutoCloseable {
                 JsonNode item = params.path("item");
                 if (searches != null && "webSearch".equals(item.path("type").textValue())) {
                     searches.observe(item, method, frame.sequence());
+                    String id = item.path("id").textValue();
+                    if (onDelta instanceof ResponseActivity && "item/started".equals(method)
+                            && frame.sequence() > Math.max(turnStarted, Math.max(lastRetry, lastSteer))
+                            && id != null && !id.isBlank() && id.length() <= 256
+                            && pendingSearches.size() < 512 && pendingSearches.putIfAbsent(id, frame.sequence()) == null) {
+                        signal(onDelta, Phase.SEARCHING);
+                    }
                     accepted = true;
                     continue;
                 }

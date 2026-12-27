@@ -80,12 +80,19 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
         if (output instanceof ResponseActivity listener) listener.activity(phase);
     }
 
-    private final class Preview implements Consumer<String> {
+    private final class Preview implements ResponseActivity {
         private boolean visible;
 
+        @Override public void activity(Phase phase) {
+            // Only public text and the verified final reply can establish these two stages.
+            if (phase != Phase.GENERATING && phase != Phase.COMPLETED) StudioCodexDraw.this.activity(phase);
+        }
+
         @Override public void accept(String text) {
-            if (!text.isBlank()) visible = true;
-            activity(Phase.GENERATING);
+            if (!text.isBlank()) {
+                visible = true;
+                StudioCodexDraw.this.activity(Phase.GENERATING);
+            }
             output.accept(text);
         }
     }

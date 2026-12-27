@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.researchagent;
 
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
@@ -23,7 +25,7 @@ class ResearchSearchSessionTest {
     private static final String SOURCE = "https://example.org/verified";
     @TempDir Path home;
 
-    private static final class Session implements ResearchSession {
+    private static class Session implements ResearchSession {
         boolean authorized = true;
         int sends;
         List<String> sources = List.of(SOURCE);
@@ -47,6 +49,96 @@ class ResearchSearchSessionTest {
     private ResearchAgent search(Session session, Runnable release) {
         return new ResearchAgent(home, UUID.randomUUID(), new RuleLoader(home), "chosen", "high",
                 ignored -> release.run(), network -> () -> directory -> session, null, System::nanoTime, true);
+    }
+
+    private static final class Preview implements ResponseActivity {
+        final List<Phase> phases = new ArrayList<>();
+        final List<String> text = new ArrayList<>();
+        @Override public void accept(String part) { text.add(part); }
+        @Override public void activity(Phase phase) { phases.add(phase); }
+    }
+
+    @Test void activityStaysSeparateFromTextAndEndsWithItsOwnSession() throws Exception {
+        var preview = new Preview();
+        var session = new Session() {
+            ResponseActivity stream;
+            @Override public Completion awaitCompletion(Duration timeout, Consumer<String> delta) {
+                stream = assertInstanceOf(ResponseActivity.class, delta);
+                stream.activity(Phase.SEARCHING);
+                stream.activity(Phase.SEARCHED);
+                assertTrue(preview.text.isEmpty());
+                stream.accept("Draft");
+                return super.awaitCompletion(timeout, delta);
+            }
+        };
+        try (var agent = search(session, () -> {})) {
+            var response = agent.executeMeteredRound(QUESTION, LIMIT, preview);
+            assertEquals(new ResearchAgent.MeteredRound(TEXT, 13, 4, List.of(SOURCE)), response);
+        }
+        var next = new Session() {
+            @Override public Completion awaitCompletion(Duration timeout, Consumer<String> delta) {
+                assertFalse(delta instanceof ResponseActivity);
+                session.stream.activity(Phase.HEARTBEAT);
+                session.stream.accept("late");
+                return super.awaitCompletion(timeout, delta);
+            }
+        };
+        try (var agent = search(next, () -> {})) {
+            agent.executeMeteredRound(QUESTION, LIMIT, ignored -> fail());
+        }
+        assertEquals(List.of(Phase.SEARCHING, Phase.SEARCHED), preview.phases);
+        assertEquals(List.of("Draft"), preview.text);
+    }
+
+    @Test void statusNotificationsCannotChangeTheDeliveryReceipt() {
+        for (var kind : List.of(FailureKind.MODEL, FailureKind.TEMPORARY)) {
+            var preview = new Preview();
+            var session = new Session() {
+                @Override public Completion awaitCompletion(Duration timeout, Consumer<String> delta) {
+                    var stream = assertInstanceOf(ResponseActivity.class, delta);
+                    stream.activity(Phase.ACCEPTED);
+                    stream.activity(Phase.SEARCHING);
+                    return new Completion("failed", "", kind, 0);
+                }
+            };
+            try (var agent = search(session, () -> {})) {
+                var failure = assertThrows(ResearchAgent.RoundFailure.class,
+                        () -> agent.executeMeteredRound(QUESTION, LIMIT, preview));
+                assertEquals(kind == FailureKind.MODEL ? ResearchAgent.Delivery.REJECTED
+                        : ResearchAgent.Delivery.UNKNOWN, failure.delivery());
+                assertEquals(List.of(Phase.ACCEPTED, Phase.SEARCHING), preview.phases);
+                assertTrue(preview.text.isEmpty());
+                assertEquals(1, session.sends);
+            }
+        }
+    }
+
+    @Test void failedStatusDisplayAndRevokedGrantDoNotEraseAnAcceptedReceipt() {
+        var session = new Session() {
+            @Override public Completion awaitCompletion(Duration timeout, Consumer<String> delta) {
+                var stream = assertInstanceOf(ResponseActivity.class, delta);
+                stream.activity(Phase.CONNECTED);
+                authorized = false;
+                stream.activity(Phase.SEARCHING);
+                return super.awaitCompletion(timeout, delta);
+            }
+        };
+        var phases = new ArrayList<Phase>();
+        var display = new ResponseActivity() {
+            @Override public void accept(String text) { fail(); }
+            @Override public void activity(Phase phase) {
+                phases.add(phase);
+                throw new IllegalStateException("Display closed");
+            }
+        };
+        try (var agent = search(session, () -> {})) {
+            var failure = assertThrows(ResearchAgent.RoundFailure.class,
+                    () -> agent.executeMeteredRound(QUESTION, LIMIT, display));
+            assertEquals(ResearchAgent.Delivery.ACCEPTED, failure.delivery());
+            assertEquals(13, failure.inputTokens());
+            assertEquals(4, failure.outputTokens());
+            assertEquals(List.of(Phase.CONNECTED), phases);
+        }
     }
 
     @Test void sourcesStayWithOneApprovedTurnAndNeverComeFromProse() throws Exception {

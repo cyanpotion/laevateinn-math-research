@@ -2,12 +2,17 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -166,6 +171,81 @@ final class CodexWebEvidenceTest {
                 assertEquals("revised", result.text());
                 assertEquals(List.of(SECOND), result.searchSources());
             }
+        }
+    }
+
+    private static final String TURN = """
+            {"method":"turn/started","params":{"threadId":"T","turn":{"id":"A","status":"inProgress"}}}
+            """;
+
+    private static final class Progress implements ResponseActivity {
+        final LinkedBlockingQueue<Phase> phases = new LinkedBlockingQueue<>();
+        final StringBuilder text = new StringBuilder();
+
+        @Override public void activity(Phase phase) { phases.add(phase); }
+        @Override public void accept(String value) { text.append(value); }
+    }
+
+    @Test void liveProgressPrecedesTextAndIgnoresOtherThreadsAndTurns(@TempDir Path root) throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+             var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, "", true)) {
+            server.startRoundThread("chosen", "Compare synthetic pages.");
+            server.startTurn("Check the argument.", "high");
+            var progress = new Progress();
+            var result = pool.submit(() -> server.awaitCompletion(Duration.ofSeconds(10), progress));
+            assertEquals(Phase.CONNECTED, progress.phases.poll(3, TimeUnit.SECONDS));
+            var foreign = TURN + frames("other", SECOND);
+            pipe.send(foreign.replace("\"T\"", "\"previous-thread\"")
+                    + foreign.replace("\"A\"", "\"previous-turn\"")
+                    + TURN + TURN + frame(START, start("active")));
+            assertEquals(Phase.ACCEPTED, progress.phases.poll(3, TimeUnit.SECONDS));
+            assertEquals(Phase.SEARCHING, progress.phases.poll(3, TimeUnit.SECONDS));
+            pipe.send(frame(UI, ui("active", FIRST)) + frame(RAW, raw("active", FIRST)));
+            assertEquals(Phase.SEARCHED, progress.phases.poll(3, TimeUnit.SECONDS));
+            assertFalse(result.isDone());
+            assertTrue(progress.text.isEmpty());
+            pipe.send("""
+                    {"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"A","itemId":"answer","delta":"visible"}}
+                    {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"answer","phase":"final_answer","text":"visible"}}}
+                    {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
+                    """);
+            var answer = result.get(3, TimeUnit.SECONDS);
+            assertEquals("visible", answer.text());
+            assertEquals(List.of(FIRST), answer.searchSources());
+            assertEquals("visible", progress.text.toString());
+            assertTrue(progress.phases.isEmpty());
+        }
+    }
+
+    @Test void aLateRawEventAfterRetryCannotFinishAnEarlierSearch(@TempDir Path root) throws Exception {
+        var retry = """
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}
+                """;
+        var events = TURN + frame(START, start("stale")) + retry + frame(RAW, raw("stale", SECOND))
+                + frame(UI, ui("stale", SECOND)) + """
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"interrupted"}}}
+                """;
+        try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, events, true)) {
+            server.startRoundThread("chosen", "Compare synthetic pages.");
+            server.startTurn("Check the argument.", "high");
+            var progress = new Progress();
+            var answer = server.awaitCompletion(Duration.ofSeconds(5), progress);
+            assertFalse(answer.successful());
+            assertTrue(answer.searchSources().isEmpty());
+            assertEquals(List.of(Phase.CONNECTED, Phase.ACCEPTED, Phase.SEARCHING), List.copyOf(progress.phases));
+            assertTrue(progress.text.isEmpty());
+        }
+    }
+
+    @Test void disabledSearchRejectsToolEventsWithoutProgressOrText(@TempDir Path root) throws Exception {
+        try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, TURN + frames("tool", FIRST))) {
+            server.startRoundThread("chosen", "No tools.");
+            server.startTurn("Check the argument.", "high");
+            var progress = new Progress();
+            var answer = server.awaitCompletion(Duration.ofSeconds(5), progress);
+            assertEquals(CodexAppServer.FailureKind.RESTRICTED, answer.failureKind());
+            assertEquals(List.of(Phase.CONNECTED, Phase.ACCEPTED), List.copyOf(progress.phases));
+            assertTrue(progress.text.isEmpty());
         }
     }
 

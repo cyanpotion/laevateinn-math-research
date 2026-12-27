@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.codex;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
@@ -81,7 +83,20 @@ final class CodexWebSearchProbeTest {
             server.startRoundThread("gpt-5.4", INSTRUCTIONS);
             server.startTurn(INPUT, "high");
             var preview = new StringBuilder();
-            completion.set(server.awaitCompletion(Duration.ofSeconds(15), preview::append));
+            var expected = new ArrayList<>(List.of(Phase.CONNECTED, Phase.ACCEPTED));
+            for (var call : calls) {
+                expected.add(Phase.SEARCHING);
+                if (call.status().equals("completed")) expected.add(Phase.SEARCHED);
+            }
+            var phases = new ArrayList<Phase>();
+            completion.set(server.awaitCompletion(Duration.ofSeconds(15), new ResponseActivity() {
+                @Override public void activity(Phase phase) { phases.add(phase); }
+                @Override public void accept(String delta) {
+                    assertEquals(expected, phases);
+                    preview.append(delta);
+                }
+            }));
+            assertEquals(expected, phases);
             assertEquals(ANSWER, preview.toString());
         });
         assertEquals(1, requests.size());
