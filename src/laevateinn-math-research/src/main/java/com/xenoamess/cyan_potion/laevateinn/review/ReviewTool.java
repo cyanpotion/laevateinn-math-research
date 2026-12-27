@@ -65,12 +65,24 @@ final class ReviewTool {
     private record Request(String policy, ReviewScorer.Input current, ReviewScorer.Input previous) {}
     record Output(List<ReviewScorer.Score> scores, List<ReviewScorer.Score> priorScores, boolean sameScores) {}
 
-    static Output run(Path root, RuleLoader.Snapshot snapshot, ReviewScorer.Input current,
-                      ReviewScorer.Input previous) throws IOException {
+    // Preflight and scoring use the same snapshot check and line-ending normalization.
+    // Always re-read at execution time, even if a check succeeded before the remote review.
+    private static String checkedScript(Path root, RuleLoader.Snapshot snapshot) throws IOException {
         String script = read(root, snapshot, SCRIPT).replace("\r\n", "\n");
         if (!SHA256.equals(hash(script.getBytes(UTF_8)))) {
             throw new IOException("审稿工具版本与已核验的公共包不符，已停止评分");
         }
+        return script;
+    }
+
+    static void checkAvailable(Path root, RuleLoader.Snapshot snapshot) throws IOException {
+        checkedScript(root, snapshot);
+        interpreter();
+    }
+
+    static Output run(Path root, RuleLoader.Snapshot snapshot, ReviewScorer.Input current,
+                      ReviewScorer.Input previous) throws IOException {
+        String script = checkedScript(root, snapshot);
         var request = new Request(read(root, snapshot, POLICY), current, previous);
         byte[] input = JSON.writeValueAsBytes(request);
         if (input.length > LIMIT) {
@@ -134,6 +146,10 @@ final class ReviewTool {
         throw new IOException(reason + "，请用 -Dlaevateinn.python 指定受信任的 Python 3.11 或更新版本的绝对路径");
     }
 
+    private static Path interpreter() throws IOException {
+        return python(System.getProperty("laevateinn.python", ""), System.getenv("PATH"));
+    }
+
     private static byte[] execute(String program, byte[] input) throws IOException {
         Path temp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
         // Windows parses the embedded quotes of a multi-line -c argument a second time.
@@ -141,7 +157,7 @@ final class ReviewTool {
             program = program.replace("\"", "\\\"");
         }
         if (Thread.currentThread().isInterrupted()) throw new IOException("已中断审稿评分");
-        Path interpreter = python(System.getProperty("laevateinn.python", ""), System.getenv("PATH"));
+        Path interpreter = interpreter();
         var builder = new ProcessBuilder(interpreter.toString(), "-I", "-S", "-B", "-X", "utf8", "-c", program)
                 .directory(temp.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         var environment = builder.environment();

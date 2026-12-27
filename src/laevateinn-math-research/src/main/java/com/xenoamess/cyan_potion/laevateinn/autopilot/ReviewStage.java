@@ -7,6 +7,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -27,6 +28,31 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Each independent assessment belongs to the pre-edit edition. A revision starts a new pair. */
 public final class ReviewStage implements Stage {
+    static final class Unavailable extends IOException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+
+        Unavailable() {
+            super("审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。");
+        }
+    }
+
+    /** A supplementary review spends step-six attempts but also depends on the step-five policy. */
+    static String dispatchRules(Context c, Stage stage) throws Unavailable {
+        if (!(stage instanceof ReviewStage || stage instanceof ReferenceStage)) return null;
+        try {
+            var root = c.home().resolve("math_research_public");
+            if (stage instanceof ReferenceStage) {
+                if (c.run().skipped().contains(5)) return null;
+                // An ordinary citation audit may reuse a valid pair without a Python installation.
+                var policy = new RuleLoader(root).snapshot(5, RuleLoader.Role.INDEPENDENT);
+                if (current(c)) return policy.digest();
+            }
+            return new ReviewScorer(root).preflight();
+        } catch (IOException | SecurityException invalid) {
+            throw new Unavailable();
+        }
+    }
+
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern PLACEHOLDER = Pattern.compile(
             "(?i)\\b(?:TODO|TBD|FIXME|proof (?:omitted|pending|to follow)|to be (?:completed|proved))\\b|待填|待补");

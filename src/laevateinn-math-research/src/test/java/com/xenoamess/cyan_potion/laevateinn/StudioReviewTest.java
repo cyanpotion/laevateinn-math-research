@@ -201,6 +201,18 @@ class StudioReviewTest {
         }
     }
 
+    @Test void reviewPreparationFailureExplainsHowToRecoverWithoutEchoingDiagnostics() {
+        String failure = "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。";
+        for (int step : List.of(5, 6)) {
+            var pending = ResearchRun.start(SENSITIVE, step, 2).dispatch("v", SENSITIVE);
+            String id = pending.pending().id();
+            for (var run : List.of(pending.reject(id, failure), pending.interrupted(id, failure))) {
+                for (String view : both(run)) assertTrue(view.contains("请核对第 5 步公共规范包和 Python 环境"));
+            }
+            for (String view : both(pending.reject(id, failure + SENSITIVE))) assertFalse(view.contains("Python"));
+        }
+    }
+
     @Test void accountRecoveryOnlyAppliesToAnIdentifiedBlockedPaperAndNeverReplaysIt() {
         String refusal = "本轮未受理，请核对账号、模型、订阅和可用额度。";
         String partial = "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。";

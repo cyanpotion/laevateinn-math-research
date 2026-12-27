@@ -186,11 +186,22 @@ public final class ResearchPilot implements AutoCloseable {
         progress.accept(new Progress(context.id(), run.step(), run.group(), run.used() + 1, activity));
     }
 
-    private void check(Stage.Context context, Round round, Grant grant) throws IOException {
+    private void check(Stage.Context context, Round round, Grant grant, String reviewRules) throws IOException {
         context.ensureCurrent();
-        if (!grant.active() || !rules.snapshot(round.step(), RuleLoader.Role.COORDINATOR).equals(round.rules())) {
-            throw new IOException("委托失效或规范已变化。");
+        if (!grant.active()) throw new IOException("委托失效。");
+        RuleLoader.Snapshot pinned = null;
+        if (reviewRules != null) {
+            try {
+                // Step six has its own digest. Its supplementary reviewer and coordinator must
+                // additionally agree on the scoring tool and rubric used by step five.
+                pinned = rules.requiringDigest(reviewRules).snapshot(5, RuleLoader.Role.COORDINATOR);
+            } catch (IOException | SecurityException invalid) {
+                throw new ReviewStage.Unavailable();
+            }
         }
+        var current = round.step() == 5 && pinned != null ? pinned
+                : rules.snapshot(round.step(), RuleLoader.Role.COORDINATOR);
+        if (!current.equals(round.rules())) throw new IOException("本轮规范已变化。");
     }
 
     static final String INDEPENDENT_INCOMPLETE = "独立复核答复仍有缺口，请继续核对。";
@@ -240,7 +251,8 @@ public final class ResearchPilot implements AutoCloseable {
         boolean sending = false;
         try {
             Stage.Context ctx = context(run, grant);
-            check(ctx, round, grant);
+            String reviewRules = ReviewStage.dispatchRules(ctx, stage);
+            check(ctx, round, grant, reviewRules);
             Stage.Answer second = null;
             List<String> blindGaps = List.of();
             if ((run.step() == 5 || run.step() == 6) && stage.needsIndependent(ctx)) {
@@ -248,7 +260,7 @@ public final class ResearchPilot implements AutoCloseable {
                 update(ctx, "独立只读复核与公开检索");
                 var blind = format(ctx, round.independent().orElseThrow(), stage, true, null);
                 UUID request = UUID.randomUUID();
-                check(ctx, round, grant);
+                check(ctx, round, grant, reviewRules);
                 Instant started = Instant.now();
                 sending = true;
                 // Independent reviewers need their own sourced search, even when the coordinator uses Codex.
@@ -261,14 +273,14 @@ public final class ResearchPilot implements AutoCloseable {
                     var result = response.parsed();
                     blindGaps = result.gaps().isEmpty() ? List.of(result.summary()) : result.gaps();
                 }
-                check(ctx, round, grant);
+                check(ctx, round, grant, reviewRules);
             }
 
             var principal = format(ctx, round.coordinator(), stage, false, second);
             boolean search = run.step() == 1 || run.step() == 2 || run.step() == 3 || run.step() == 6;
             update(ctx, search ? "研究与公开检索" : "正在研究");
             var request = UUID.randomUUID();
-            check(ctx, round, grant);
+            check(ctx, round, grant, reviewRules);
             Instant started = Instant.now();
             sending = true;
             Response raw = grant.channel.sendObserved(request, principal, search, false, run.step());
@@ -282,7 +294,7 @@ public final class ResearchPilot implements AutoCloseable {
                 // The workflow already persists the rules digest. An optional local file list
                 // must not turn a paid answer into a retry, or authorize any evidence.
             }
-            check(ctx, round, grant);
+            check(ctx, round, grant, reviewRules);
             update(ctx, "核对结果并保存本篇证据");
             var parsed = response.parsed();
             Stage.Evidence evidence = stage.apply(ctx, response.answer(), second);
@@ -303,6 +315,8 @@ public final class ResearchPilot implements AutoCloseable {
             var report = new StepReport(evidence.revision(), parsed.summary(), meaning, parsed.quote(),
                     gaps, receipts, gaps.size() - modelGaps);
             return Result.reply(revision, report);
+        } catch (ReviewStage.Unavailable invalid) {
+            return accepted ? Result.interrupted(invalid.getMessage()) : Result.rejected(invalid.getMessage());
         } catch (Unavailable e) {
             if (e.budget) {
                 String reason = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";

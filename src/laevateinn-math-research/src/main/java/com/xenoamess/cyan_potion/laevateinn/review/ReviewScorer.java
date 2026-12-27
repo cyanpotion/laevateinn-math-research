@@ -25,6 +25,13 @@ public final class ReviewScorer {
         rules = new RuleLoader(root);
     }
 
+    /** Check the pinned script and locate the interpreter without launching it or submitting any scores. */
+    public String preflight() throws IOException {
+        var snapshot = rules.snapshot(5, RuleLoader.Role.INDEPENDENT);
+        ReviewTool.checkAvailable(root, snapshot);
+        return snapshot.digest();
+    }
+
     /**
      * Raw scores from a separately recorded review. A missing key or null is unscored.
      * A null applicable set selects all foundation dimensions. The evidence basis identifies
