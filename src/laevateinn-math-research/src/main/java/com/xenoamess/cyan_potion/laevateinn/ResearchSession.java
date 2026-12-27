@@ -281,6 +281,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     List<Paper> papers = List.of();
     List<Notebook.Kind> kinds = List.of();
     boolean trash;
+    boolean discards;
+    int discardCount;
     int selected, shelf, unavailable;
     Paper paper;
     ResearchRun run;
@@ -421,7 +423,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void refreshTopics(StudioTopicFilter filter, boolean keepCard) throws IOException {
         var pool = notebook.topics().inventory();
-        var visible = pool.cards().reversed().stream().filter(c -> c.trashed() == trash).toList();
+        var rejected = pool.discards();
+        discardCount = rejected.size();
+        var visible = discards ? rejected : pool.cards().reversed().stream().filter(c -> c.trashed() == trash).toList();
         var matches = filter.filter(visible, pool.batches());
         int index = 0;
         if (keepCard && selected >= 0 && selected < cards.size()) {
@@ -441,7 +445,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void filterTopics(String input) throws IOException {
-        if (screen != Screen.POOL || queue.showing() || reveal != null) throw new IllegalStateException();
+        if (screen != Screen.POOL || discards || queue.showing() || reveal != null) throw new IllegalStateException();
         refreshTopics(StudioTopicFilter.parse(input), true);
         message = topicFilter.active() ? "当前匹配 " + cards.size() + " 张，范围内共有 " + poolTotal + " 张。"
                 : "已清除筛选。";
@@ -561,6 +565,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         zenodoSettingsVisit = null;
         queue.hide();
         if (next == Screen.DESK && paper == null) next = Screen.LIBRARY;
+        if (next != Screen.POOL && next != Screen.CARD) discards = false;
         if (next == Screen.POOL || next == Screen.LIBRARY) refresh();
         if ((next == Screen.DESK || next == Screen.RESEARCH) && paper != null
                 && automationStatus.containsKey(paper.id())) {
@@ -600,7 +605,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case DAILY -> "今天要不要从桌角的一封信开始？";
             case POST -> "这些话，等你有空的时候再看就好。";
             case LECTURE -> "同一个问题，试着换一种讲法吧。";
-            case POOL -> trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
+            case POOL -> discards ? "这些题目没有自动入池。捞回前，请先读一读落选原因。" : trash ? "丢弃的题目仍可放回思维池。" : "可以手动指定选题，也可以抽取一批方向。开题前，先读一读问题。";
             case LIBRARY -> unavailable > 0 ? "有 " + unavailable + " 条记录无法读取，已暂时隐藏。请从论文工具检查论文库。"
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
@@ -913,7 +918,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public JsonNode state() {
         render();
         var result = JSON.createObjectNode().put("runtime", nativeMode ? "native" : "headless")
-                .put("screen", screen.name()).put("revision", revision).put("trash", trash)
+                .put("screen", screen.name()).put("revision", revision).put("trash", trash).put("discards", discards)
                 .put("revealing", reveal != null).put("cardSkin", cardSkin.key())
                 .put("poolQueueSize", queue.size()).put("poolQueueActive", queue.active())
                 .put("poolQueueOpen", queue.showing())
@@ -1151,6 +1156,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             String close = switch (screen) {
                 case PROLOGUE -> "prologue_skip";
                 case CARD -> "card_close";
+                case POOL -> discards ? "discard_view" : "";
                 case DIFF -> "diff_close";
                 case REPORT -> "report_close";
                 case PAPER_TOOLS, RESEARCH -> "desk";
@@ -1176,9 +1182,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "RIGHT" -> "next";
             case "UP" -> screen == Screen.READER ? "scroll_up" : "previous";
             case "DOWN" -> screen == Screen.READER ? "scroll_down" : "next";
-            case "ENTER", "SPACE" -> screen == Screen.ROOM ? "pool" : screen == Screen.POOL ? "start" : "next";
+            case "ENTER", "SPACE" -> screen == Screen.ROOM ? "pool" : screen == Screen.POOL ? (discards ? "card_detail" : "start") : "next";
             case "CTRL+V" -> screen == Screen.POOL ? "add" : "edit";
-            case "TAB" -> screen == Screen.POOL ? "trash_view" : "pool";
+            case "TAB" -> screen == Screen.POOL ? (discards ? "discard_view" : "trash_view") : "pool";
             default -> "";
         };
         if (id.equals("previous") || id.equals("next")) {
@@ -1203,7 +1209,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private boolean navigation(String id) throws IOException {
         switch (id) {
             case "room" -> navigate(Screen.ROOM);
-            case "pool" -> navigate(Screen.POOL);
+            case "pool" -> { discards = false; navigate(Screen.POOL); }
             case "library" -> navigate(Screen.LIBRARY);
             case "settings" -> navigate(Screen.SETTINGS);
             case "more" -> navigate(Screen.MORE);
@@ -1396,7 +1402,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 } else {
                     var batch = recent.get();
                     playReveal(batch, true);
-                    message = "已重播最近收录的 " + batch.cards().size() + " 张历史题卡。未联网或更改思维池。";
+                    message = batch.discards().isEmpty()
+                            ? "已重播最近收录的 " + batch.cards().size() + " 张历史题卡。未联网或更改思维池。"
+                            : "重播 " + batch.faces().size() + " 张，其中 F 废牌 " + batch.discards().size() + " 张。未更改思维池。";
                 }
             }
             case "card_skins" -> {
@@ -1443,6 +1451,26 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
             }
             case "clear_topic_filter" -> filterTopics("");
+            case "discard_view" -> {
+                discards = !discards;
+                trash = false;
+                selected = 0;
+                topicFilter = StudioTopicFilter.ALL;
+                cards = List.of();
+                navigate(Screen.POOL);
+            }
+            case "discard_rescue" -> {
+                if (!discards || (screen != Screen.POOL && screen != Screen.CARD)) throw new IllegalStateException();
+                try {
+                    notebook.topics().rescue(cards.get(selected).id());
+                } catch (IllegalArgumentException unavailable) {
+                    navigate(Screen.POOL);
+                    message = unavailable.getMessage();
+                    return;
+                }
+                navigate(Screen.POOL);
+                message = "已捞回思维池。题卡仍标为 F，请先核对风险，再手动开题。";
+            }
             case "trash_view" -> { trash = !trash; selected = 0; navigate(Screen.POOL); }
             case "trash", "restore" -> {
                 String cardId = cards.get(selected).id();
@@ -1502,7 +1530,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void add(String title, String text) throws IOException {
-        if (screen != Screen.POOL || trash || queue.showing() || reveal != null) throw new IllegalStateException();
+        if (screen != Screen.POOL || discards || trash || queue.showing() || reveal != null) throw new IllegalStateException();
         notebook.topics().add(title.strip(), text.strip());
         refreshTopics(StudioTopicFilter.ALL, false);
         message = "选题已存入思维池。X 表示手动指定，暂未评级。";
@@ -2349,9 +2377,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var result = drawResult;
         drawResult = null;
         var batch = result.batch();
-        if (batch != null && !batch.cards().isEmpty()) showBatch(batch);
+        if (batch != null && !batch.faces().isEmpty()) showBatch(batch);
         message = result.message();
-        if (batch != null && !batch.cutoff().isBlank() && batch.cards().isEmpty() && canReadDrawTranscript()) {
+        if (batch != null && !batch.discards().isEmpty()) {
+            message = "入池 " + batch.cards().size() + " 张，另有 " + batch.discards().size() + " 张 F 废牌。点「F 废牌」查看和捞回。";
+        } else if (batch != null && !batch.cutoff().isBlank() && batch.cards().isEmpty() && canReadDrawTranscript()) {
             message += batch.registered() == 0 ? "本次没有返回候选题。" :
                     "登记 " + batch.registered() + " 题，点「回看实录」查看未收录原因。";
         }
@@ -2364,14 +2394,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     void showBatch(com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Batch batch) {
         // A search can finish while the player is reading a different card or the trash.
-        if (screen == Screen.POOL && !trash) {
+        if (screen == Screen.POOL && !trash && !discards) {
             try {
                 refresh();
             } catch (IOException e) {
                 message = "审核已保存，请重新打开思维池。";
                 return;
             }
-            if (!batch.cards().isEmpty()) {
+            if (!batch.faces().isEmpty()) {
                 selected = 0;
                 playReveal(batch, false);
             }

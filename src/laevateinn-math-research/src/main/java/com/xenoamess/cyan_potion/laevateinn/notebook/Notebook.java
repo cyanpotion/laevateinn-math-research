@@ -274,6 +274,7 @@ public final class Notebook {
 
     private String unopenedId(Card expected) throws IOException {
         if (expected == null || expected.id() == null || expected.paperId() == null) throw new IOException("缺少待开题的题卡");
+        if ("F".equals(expected.grade())) throw new IOException("捞回的 F 档废牌只能手动开题，请先核对风险。");
         String id = paperId(expected);
         topics.checkUnopened(expected, id);
         return id;

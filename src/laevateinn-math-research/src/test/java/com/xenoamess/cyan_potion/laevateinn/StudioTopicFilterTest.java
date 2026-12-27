@@ -31,6 +31,23 @@ final class StudioTopicFilterTest {
     private final List<Batch> history = List.of(batch("first", initial, card("5", "冻结题", "C", false, "first", "")),
             batch("second", revised, fresh, reassessed), batch("third"));
 
+    @Test void filteringForFSeesOnlyRecoveredCardsInTheCurrentView() {
+        var recovered = card("rescued", "待核", "F", false, "first", "");
+        var pending = card("pending", "尚未捞回", "F", false, "first", "");
+        var started = card("started", "已开题", "F", false, "first", "paper");
+        var pool = List.of(fresh, recovered, started);
+        var original = new Batch("first", 1, "数学", "2026-01-01", 2, List.of(), List.of("T1 待核", "T2 待核"),
+                "", Map.of(), Map.of(), List.of(recovered, pending));
+        var filter = StudioTopicFilter.parse("评级=ｆ\n开题=否\n批次=first\n来源=抽取\n复评=否");
+        assertTrue(filter.template().contains("评级=F"));
+        assertEquals(List.of(recovered), StudioTopicFilter.parse(filter.template()).filter(pool, List.of(original)));
+        assertEquals(List.of(started), StudioTopicFilter.parse("评级=F\n开题=是").filter(pool, history));
+        var checked = card("rescued", "已复评", "B", false, "second", "");
+        var batches = List.of(original, batch("second", checked));
+        assertEquals(List.of(checked), StudioTopicFilter.parse("批次=first\n复评=是").filter(List.of(checked), batches));
+        assertTrue(StudioTopicFilter.parse("评级=F").filter(List.of(checked), batches).isEmpty());
+    }
+
     @Test void combinesSevenFieldsWithoutChangingTheEditorOrTheCards() {
         var query = StudioTopicFilter.parse("""
                 # 如 n=3，保留值内的等号

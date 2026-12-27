@@ -39,7 +39,7 @@ final class StudioTopicFilter {
             }
             if (name.equals("评级")) value = normalize(value).toUpperCase(Locale.ROOT);
             boolean valid = value.isEmpty() || switch (name) {
-                case "评级" -> Set.of("A", "B", "C", "D", "待评", "冻结").contains(value);
+                case "评级" -> Set.of("A", "B", "C", "D", "F", "待评", "冻结").contains(value);
                 case "来源" -> value.equals("手录") || value.equals("抽取");
                 case "复评", "开题" -> value.equals("是") || value.equals("否");
                 default -> true;
@@ -55,7 +55,8 @@ final class StudioTopicFilter {
         var text = new StringBuilder("""
                 # 多项同时生效。留空不限，清空全部条件后确认即可恢复。
                 # 关键词查题名、问题、领域、出处、依据、证据及复评条件。领域填完整主领域。
-                # 评级填 A、B、C、D、待评或冻结。来源填手录或抽取。手录卡复评后仍是手录。
+                # 评级填 A、B、C、D、F、待评或冻结。F 仅查已捞回的废牌。
+                # 来源填手录或抽取。手录卡复评后仍是手录。
                 # 批次填审核编号或前缀，含历史批次，显示当前题卡。复评和开题填是或否。
                 """);
         for (String name : FIELDS) text.append(name).append('=').append(values.getOrDefault(name, "")).append('\n');
@@ -77,7 +78,8 @@ final class StudioTopicFilter {
             var current = new HashMap<String, String>();
             for (var card : visible) current.put(card.id(), card.batchId());
             for (var historic : batches) {
-                for (var snapshot : historic.cards()) {
+                // A rescued F may later be reappraised. Its original batch still lists it as a discard.
+                for (var snapshot : historic.faces()) {
                     String latest = current.get(snapshot.id());
                     if (latest == null) continue;
                     if (!latest.equals(snapshot.batchId())) reviewed.add(snapshot.id());

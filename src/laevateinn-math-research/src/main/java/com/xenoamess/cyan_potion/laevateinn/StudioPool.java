@@ -27,6 +27,107 @@ final class StudioPool {
             StudioQueueView.paint(c, queue);
             return;
         }
+        if (s.discards) {
+            c.title("F 废牌", 87, 143, 34, INK);
+            c.button("discard_view", "回到思维池", 682, 110, 153, 40, false, false);
+            c.text("尚未捞回   ·   " + s.cards.size() + " 张", 89, 183, 18, MUTED);
+            c.g.setColor(new Color(0xEDE4CD));
+            c.g.fillRoundRect(87, 201, 748, 69, 14, 14);
+            c.title("未入池", 108, 244, 22, GOLD);
+            c.lines("这些题目未通过选题审核。捞回后仍保留原判和风险提示，"
+                    + "可以手动开题。", 223, 230, 579, 17, 2, INK);
+        } else {
+            toolbar(c, s);
+        }
+        Graphics2D g = c.g;
+        g.setColor(new Color(0xCFBC94));
+        g.drawLine(88, 621, 834, 621);
+        if (s.cards.isEmpty()) {
+            stack(c, s.cardSkin, null, 198, 448, CARD_SCALE);
+            if (s.discards) {
+                c.title("暂无 F 废牌", 346, 376, 30, INK);
+                c.lines("抽卡时，有完整题名和问题的落选题会留在这里。捞回的题目可在思维池按 F 筛选。",
+                        347, 427, 454, 20, 3, MUTED);
+                c.text("Esc   回到思维池", 89, 670, 17, MUTED);
+                return;
+            }
+            if (s.topicFilter.active() && s.poolTotal > 0) {
+                c.title("没有匹配的题卡", 346, 376, 30, INK);
+                c.lines("调整条件，或点「清除筛选」查看全部题卡。", 347, 427, 454, 20, 2, MUTED);
+            } else if (s.trash) {
+                c.title("暂时没有丢弃的卡片", 346, 376, 30, INK);
+                c.lines("在思维池点「移入垃圾桶」后，可以在这里找回题卡。已开题的卡片留在思维池。",
+                        347, 427, 454, 20, 3, MUTED);
+            } else {
+                c.title("从你的第一个问题开始", 346, 376, 30, INK);
+                c.lines("不用登录也能开题。点「" + MANUAL_TOPIC + "」，首行写题名，换行写下研究问题。",
+                        347, 427, 454, 20, 3, MUTED);
+                String tip;
+                if (s.hasDrawResult()) tip = "点上方「查看结果」，核对本次抽卡的收录情况。";
+                else if (s.drawing()) tip = "抽卡正在后台进行。点上方「查看抽卡」，可以回到等待画面或阅读灵感实录。";
+                else if (!s.progress.isEmpty()) tip = "当前任务结束后，可以在上方选择目标张数。";
+                else tip = "登录授权后，在上方选择目标张数。确认资料后只请求一次。单抽和连抽都按实际合格数收录，可能超过目标，也可能一张都没有。";
+                c.lines(tip, 347, 534, 454, 18, 3, GOLD);
+            }
+            c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   " + MANUAL_TOPIC + "        Tab   查看垃圾桶", 89, 670, 17, MUTED);
+            return;
+        }
+
+        Card card = s.cards.get(s.selected);
+        boolean frozen = card.grade().equals("冻结");
+        stack(c, s.cardSkin, card, 198, 448, CARD_SCALE);
+        String state = s.discards ? "未入池" : status(card);
+        g.setColor(card.started() ? INK : "F".equals(card.grade()) ? GOLD : frozen || s.trash ? MUTED : new Color(0x246B64));
+        g.fillRoundRect(321, 291, 104, 35, 10, 10);
+        c.text(state, 321 + (104 - 18 * state.length()) / 2, 315, 18, Color.WHITE);
+        String origin = card.manual() ? "手录" : "选题审核";
+        String grade = card.grade().length() == 1 ? "评级 " + card.grade() : card.grade();
+        excerpt(g, origin + "  ·  " + grade + (card.field().isBlank() ? "" : "  ·  " + preview(card.field())),
+                438, 316, 222, 17, 1, GOLD, false);
+        c.area("card_detail", 87, 282, 748, 330, false);
+        boolean inspecting = "card_detail".equals(s.hovered);
+        g.setColor(inspecting ? new Color(0x327064) : INK);
+        g.fillRoundRect(681, 289, 154, 39, 14, 14);
+        c.text("查看完整题目  ›", 698, 315, 18, Color.WHITE);
+        excerpt(g, compact(card.title(), Integer.MAX_VALUE), 320, 357, 492, 25, 2, INK, true);
+        c.text("问题", 321, 433, 18, GOLD);
+        excerpt(g, preview(card.question()), 386, 433, 428, 19, 3, INK, false);
+        if (frozen || card.grade().equals("D") || card.grade().equals("F")) {
+            c.text("F".equals(card.grade()) ? "落选原因" : "暂缓原因", 321, 526, 17, GOLD);
+            String reason = "F".equals(card.grade()) ? card.reason() : StudioCard.reviewReason(card);
+            excerpt(g, reason.isBlank() ? "尚未登记" : preview(reason), 407, 526, 407, 17, 2, MUTED, false);
+            c.text("复评条件", 321, 591, 17, GOLD);
+            excerpt(g, card.condition().isBlank() ? "尚未登记" : preview(card.condition()), 407, 591, 407, 17, 1, INK, false);
+        } else {
+            c.text("依据", 321, 526, 18, GOLD);
+            String details = card.evidence().isBlank() && card.reason().isBlank() ? "尚无审核记录。开题前请先核对前作和重合风险。"
+                    : card.reason() + "  " + card.evidence();
+            excerpt(g, preview(details), 386, 526, 428, 17, 2, MUTED, false);
+            c.text("来源", 321, 591, 18, GOLD);
+            excerpt(g, card.source().isBlank() ? origin : preview(card.source()), 386, 591, 428, 16, 1, MUTED, false);
+        }
+
+        if (s.selected > 0) c.button("previous", "上一张", 87, 642, 103, 44, false, false);
+        String number = (s.selected + 1) + " / " + s.cards.size();
+        int size = number.length() > 11 ? 13 : 17;
+        c.text(number, 253 - g.getFontMetrics(g.getFont().deriveFont((float) size)).stringWidth(number) / 2, 671, size, INK);
+        if (s.selected + 1 < s.cards.size()) c.button("next", "下一张", 315, 642, 103, 44, false, false);
+        if (s.discards) {
+            c.button("discard_rescue", "捞回思维池", 682, 642, 153, 44, true, false);
+            c.text("点卡片查看完整题目和依据。捞回只改变当前思维池，历史揭牌保持原样。", 89, 718, 17, MUTED);
+            return;
+        }
+        if (s.trash) {
+            c.button("restore", "放回思维池", 682, 642, 153, 44, true, false);
+        } else {
+            if (!card.started()) c.button("trash", "移入垃圾桶", 526, 642, 144, 44, false, false);
+            if (!frozen) c.button("start", card.started() ? "回到论文" : "F".equals(card.grade()) ? "手动开题" : "写论文", 682, 642, 153, 44, true, false);
+            else c.text("冻结待复评", 711, 671, 17, GOLD);
+        }
+        c.lines(hint(card), 89, 718, 736, 17, 1, MUTED);
+    }
+
+    private static void toolbar(StudioCanvas c, ResearchSession s) {
         boolean drawing = s.drawing();
         boolean result = s.hasDrawResult();
         c.title("思维池", 87, 143, 34, INK);
@@ -45,13 +146,15 @@ final class StudioPool {
 
         boolean filtered = s.topicFilter.active();
         String count = (filtered ? "匹配 " + s.cards.size() + " 张，共 " : "共 ") + s.poolTotal + " 张";
-        if (filtered && s.poolTotal > 9999) count = s.cards.size() + " / " + s.poolTotal + " 张";
+        if (filtered && s.poolTotal > 9) count = s.cards.size() + " / " + s.poolTotal + " 张";
         c.text((s.trash ? "垃圾桶" : "选题簿") + "   ·   " + count, 89, 183,
-                s.poolTotal > 999 ? 15 : 18, filtered ? GOLD : MUTED);
+                filtered || s.poolTotal > 999 ? 15 : 18, filtered ? GOLD : MUTED);
         if (!s.trash) {
+            c.button("discard_view", "F 废牌" + (s.discardCount == 0 ? "" : " " + s.discardCount),
+                    284, 159, 111, 34, false, false);
             if (!s.cards.isEmpty()) {
                 var selected = s.cards.get(s.selected);
-                if (!selected.started() && !selected.grade().equals("冻结")) {
+                if (StudioQueue.available(selected)) {
                     if (s.queue.contains(selected.id())) c.text("已入队", 418, 183, 17, GOLD);
                     else if (!s.queue.active()) c.button("queue_add", "入队", 405, 159, 76, 34, false, false);
                 }
@@ -92,80 +195,6 @@ final class StudioPool {
                 c.lines(s.progress, 453, 242, 362, 17, 1, INK);
             }
         }
-
-        g.setColor(new Color(0xCFBC94));
-        g.drawLine(88, 621, 834, 621);
-        if (s.cards.isEmpty()) {
-            stack(c, s.cardSkin, null, 198, 448, CARD_SCALE);
-            if (filtered && s.poolTotal > 0) {
-                c.title("没有匹配的题卡", 346, 376, 30, INK);
-                c.lines("调整条件，或点「清除筛选」查看全部题卡。", 347, 427, 454, 20, 2, MUTED);
-            } else if (s.trash) {
-                c.title("暂时没有丢弃的卡片", 346, 376, 30, INK);
-                c.lines("在思维池点「移入垃圾桶」后，可以在这里找回题卡。已开题的卡片留在思维池。",
-                        347, 427, 454, 20, 3, MUTED);
-            } else {
-                c.title("从你的第一个问题开始", 346, 376, 30, INK);
-                c.lines("不用登录也能开题。点「" + MANUAL_TOPIC + "」，首行写题名，换行写下研究问题。",
-                        347, 427, 454, 20, 3, MUTED);
-                String tip;
-                if (result) tip = "点上方「查看结果」，核对本次抽卡的收录情况。";
-                else if (drawing) tip = "抽卡正在后台进行。点上方「查看抽卡」，可以回到等待画面或阅读灵感实录。";
-                else if (!s.progress.isEmpty()) tip = "当前任务结束后，可以在上方选择目标张数。";
-                else tip = "登录授权后，在上方选择目标张数。确认资料后只请求一次。单抽和连抽都按实际合格数收录，可能超过目标，也可能一张都没有。";
-                c.lines(tip, 347, 534, 454, 18, 3, GOLD);
-            }
-            c.text(s.trash ? "Tab   回到思维池" : "Ctrl + V   " + MANUAL_TOPIC + "        Tab   查看垃圾桶", 89, 670, 17, MUTED);
-            return;
-        }
-
-        Card card = s.cards.get(s.selected);
-        boolean frozen = card.grade().equals("冻结");
-        stack(c, s.cardSkin, card, 198, 448, CARD_SCALE);
-        String state = status(card);
-        g.setColor(card.started() ? INK : frozen || s.trash ? MUTED : new Color(0x246B64));
-        g.fillRoundRect(321, 291, 104, 35, 10, 10);
-        c.text(state, 321 + (104 - 18 * state.length()) / 2, 315, 18, Color.WHITE);
-        String origin = card.manual() ? "手录" : "选题审核";
-        String grade = card.grade().length() == 1 ? "评级 " + card.grade() : card.grade();
-        excerpt(g, origin + "  ·  " + grade + (card.field().isBlank() ? "" : "  ·  " + preview(card.field())),
-                438, 316, 222, 17, 1, GOLD, false);
-        c.area("card_detail", 87, 282, 748, 330, false);
-        boolean inspecting = "card_detail".equals(s.hovered);
-        g.setColor(inspecting ? new Color(0x327064) : INK);
-        g.fillRoundRect(681, 289, 154, 39, 14, 14);
-        c.text("查看完整题目  ›", 698, 315, 18, Color.WHITE);
-        excerpt(g, compact(card.title(), Integer.MAX_VALUE), 320, 357, 492, 25, 2, INK, true);
-        c.text("问题", 321, 433, 18, GOLD);
-        excerpt(g, preview(card.question()), 386, 433, 428, 19, 3, INK, false);
-        if (frozen || card.grade().equals("D")) {
-            c.text("暂缓原因", 321, 526, 17, GOLD);
-            String reason = StudioCard.reviewReason(card);
-            excerpt(g, reason.isBlank() ? "尚未登记" : preview(reason), 407, 526, 407, 17, 2, MUTED, false);
-            c.text("复评条件", 321, 591, 17, GOLD);
-            excerpt(g, card.condition().isBlank() ? "尚未登记" : preview(card.condition()), 407, 591, 407, 17, 1, INK, false);
-        } else {
-            c.text("依据", 321, 526, 18, GOLD);
-            String details = card.evidence().isBlank() && card.reason().isBlank() ? "尚无审核记录。开题前请先核对前作和重合风险。"
-                    : card.reason() + "  " + card.evidence();
-            excerpt(g, preview(details), 386, 526, 428, 17, 2, MUTED, false);
-            c.text("来源", 321, 591, 18, GOLD);
-            excerpt(g, card.source().isBlank() ? origin : preview(card.source()), 386, 591, 428, 16, 1, MUTED, false);
-        }
-
-        if (s.selected > 0) c.button("previous", "上一张", 87, 642, 103, 44, false, false);
-        String number = (s.selected + 1) + " / " + s.cards.size();
-        int size = number.length() > 11 ? 13 : 17;
-        c.text(number, 253 - g.getFontMetrics(g.getFont().deriveFont((float) size)).stringWidth(number) / 2, 671, size, INK);
-        if (s.selected + 1 < s.cards.size()) c.button("next", "下一张", 315, 642, 103, 44, false, false);
-        if (s.trash) {
-            c.button("restore", "放回思维池", 682, 642, 153, 44, true, false);
-        } else {
-            if (!card.started()) c.button("trash", "移入垃圾桶", 526, 642, 144, 44, false, false);
-            if (!frozen) c.button("start", card.started() ? "回到论文" : "写论文", 682, 642, 153, 44, true, false);
-            else c.text("冻结待复评", 711, 671, 17, GOLD);
-        }
-        c.lines(hint(card), 89, 718, 736, 17, 1, MUTED);
     }
 
     static String status(Card card) {
@@ -174,6 +203,7 @@ final class StudioPool {
         return switch (card.grade()) {
             case "冻结" -> "暂缓开题";
             case "D" -> "建议暂缓";
+            case "F" -> "已捞回";
             default -> "可复用";
         };
     }

@@ -108,7 +108,7 @@ class StudioCardTest {
             // A pasted attribution can include an emoji that neither installed face supports.
             String question = math + "🧑‍🔬";
             String source = "𝔽 " + "https://example.org/study/".repeat(95) + "🧑‍🔬";
-            for (String grade : List.of("A", "B", "C", "D", "待评", "冻结")) {
+            for (String grade : List.of("A", "B", "C", "D", "F", "待评", "冻结")) {
                 var card = new Card("one", "题名", question, "图论", source, grade, grade.equals("待评"), false,
                         "", "查证原文", "与已知结果重合，须核对条件", "核对边界", "batch");
                 var lines = StudioCard.layout(g, body, card);
@@ -191,6 +191,42 @@ class StudioCardTest {
     }
 
     @Test
+    void recoveredFRetainsItsRiskAndOriginalReasonOnTheManualOpeningPath() throws IOException {
+        var canvas = new StudioCanvas();
+        var card = new Card("rescued", "树的高度", "原问题\n".repeat(36), "图论", "文献", "F", false, false,
+                "", "前作原文", "T1 与前作的重合情况待核", "逐条核对假设", "batch");
+        assertTrue(StudioCard.guidance(card).contains("风险"));
+        assertTrue(StudioCard.guidance(card).contains("手动开题"));
+        assertEquals(card.reason(), StudioCard.reviewReason(card));
+        var g = canvas.frame.createGraphics();
+        try {
+            var lines = StudioCard.layout(g, new Font(Font.DIALOG, Font.PLAIN, 20), card);
+            assertEquals(card.reason(), lines.get(2).text());
+            assertEquals(card.condition(), lines.get(3).text());
+            assertWrapped(lines, "证据", card.evidence());
+            assertWrapped(lines, "审核批次", card.batchId());
+        } finally {
+            g.dispose();
+        }
+        int pages = paint(canvas, card, 0, true);
+        assertTrue(pages > 1);
+        for (int page : List.of(0, pages - 1)) {
+            paint(canvas, card, page, true);
+            assertNull(canvas.find("start"));
+            assertNull(canvas.find("trash"));
+            assertFalse(canvas.find("card_close").nativeOnly());
+            assertFalse(canvas.find("discard_rescue").nativeOnly());
+            paint(canvas, card, page);
+            assertNull(canvas.find("discard_rescue"));
+            assertFalse(canvas.find("start").nativeOnly());
+        }
+        var trash = new Card(card.id(), card.title(), card.question(), card.field(), card.source(), "F", false, true,
+                "", card.evidence(), card.reason(), card.condition(), card.batchId());
+        paint(canvas, trash, 0);
+        assertNull(canvas.find("start"));
+    }
+
+    @Test
     void detailOpensTheSameLocalPaperAndTrashCannotStartOne(@TempDir Path home) throws Exception {
         try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
             press(session, "pool");
@@ -230,11 +266,15 @@ class StudioCardTest {
     }
 
     private static int paint(StudioCanvas c, Card card, int page) {
+        return paint(c, card, page, false);
+    }
+
+    private static int paint(StudioCanvas c, Card card, int page, boolean discards) {
         c.controls.clear();
         c.g = c.frame.createGraphics();
         try {
             c.g.clearRect(0, 0, 1440, 900);
-            int pages = StudioCard.paint(c, card, page, StudioCardSkin.CAMPUS);
+            int pages = StudioCard.paint(c, card, page, StudioCardSkin.CAMPUS, discards);
             assertTrue(c.controls.stream().noneMatch(StudioCanvas.Control::nativeOnly));
             checkBounds(c, new Rectangle(48, 100, 1344, 638));
             return pages;

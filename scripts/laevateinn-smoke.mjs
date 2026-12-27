@@ -267,6 +267,7 @@ async function exercise(client, state, tag) {
     await key('RIGHT', { page: 2, edition: 2 });
     await capture('08-reloaded-page');
     await key('ALT+2', { screen: 'POOL', cards: 1, badge: 'X', cardSkin: 'ink' });
+    assert.ok(visible('discard_view'), 'Missing F discard view after reopening the pool');
     await capture('08a-reloaded-card');
     await press('card_skins', { screen: 'CARD_SKINS', cardSkin: 'ink', skinPreview: 'ink', skinView: 'a' });
     await click('skin_cancel', { screen: 'POOL', cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
@@ -358,12 +359,13 @@ async function exercise(client, state, tag) {
   assert.equal(state.shortcuts.F2, 'pool');
   assert.equal(state.shortcuts['ALT+2'], 'pool');
   await key('F2', { screen: 'POOL' });
+  assert.ok(visible('discard_view'), 'Missing F discard view in the empty pool');
   const draws = ['draw_1', 'draw_10', 'draw_30', 'draw_100'];
   await rejectDesktopActions(...draws);
   await click('reveal_replay', { screen: 'POOL', cards: 0, revealing: false });
   passed(runtime + ' 1, 10, 30 and 100 draws require desktop consent and leave no offline reveal');
   const skins = ['campus', 'orbit', 'paper', 'print', 'ink', 'glass', 'folded', 'plan', 'crystal', 'chalk'];
-  const views = ['a', 'b', 'c', 'd', 'x', 'back'];
+  const views = ['a', 'b', 'c', 'd', 'f', 'x', 'back'];
   const gallery = { screen: 'CARD_SKINS', cardSkin: 'campus', cards: 0, papers: 0, status: 'NONE' };
   await click('card_skins', { ...gallery, skinPreview: 'campus', skinView: 'a' });
   assert.deepEqual(state.controls.filter(c => !c.nativeOnly).map(c => c.id).sort(),
@@ -374,6 +376,7 @@ async function exercise(client, state, tag) {
   await capture('01b-skin-faces');
   for (const skinView of views) {
     await press('skin_view_' + skinView, { ...gallery, skinPreview: 'chalk', skinView });
+    if (skinView === 'f') await capture('01b-skin-f');
   }
   await capture('01b-skin-backs');
   await key('ESCAPE', { screen: 'POOL', cardSkin: 'campus', cards: 0, papers: 0 });
@@ -383,7 +386,7 @@ async function exercise(client, state, tag) {
   await key('UP', { ...gallery, skinPreview: 'ink' });
   await key('TAB', { ...gallery, skinPreview: 'ink', skinView: 'b' });
   await key('ENTER', { screen: 'POOL', cardSkin: 'ink', cards: 0, papers: 0 });
-  passed(runtime + ' ten card skins, six sample views, cancellation and keyboard selection without creating cards');
+  passed(runtime + ' ten card skins, seven sample views, cancellation and keyboard selection without creating cards');
   await key('F1', { screen: 'ROOM' });
   await click('more', { screen: 'MORE' });
   await click('resources', { screen: 'RESOURCES' });
@@ -461,6 +464,7 @@ async function exercise(client, state, tag) {
   const handwritten = { screen: 'POOL', cards: 1, badge: 'X', cardSkin: 'ink' };
   await act('add_topic', { title: '三角形座位表', question: '第 n 排有 n 个座位，前 n 排共有多少座位？' },
     { ...handwritten, trash: false });
+  assert.ok(visible('discard_view'), 'Missing F discard view with a handwritten card');
   await capture('03-pool');
   await act('filter_topics', { conditions: '评级=A' },
     { screen: 'POOL', cards: 0, poolTotal: 1, poolFiltered: true });

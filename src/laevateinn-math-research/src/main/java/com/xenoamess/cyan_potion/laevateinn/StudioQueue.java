@@ -69,8 +69,8 @@ final class StudioQueue implements AutoCloseable {
     private List<Entry> entries() { return snapshot == null ? List.of() : snapshot.entries(); }
     int size() { return entries().size(); }
     boolean contains(String id) { return entries().stream().anyMatch(e -> e.cardId().equals(id)); }
-    private static boolean available(Card c) {
-        return c != null && !c.started() && !c.trashed() && !"冻结".equals(c.grade());
+    static boolean available(Card c) {
+        return c != null && !c.started() && !c.trashed() && !"冻结".equals(c.grade()) && !"F".equals(c.grade());
     }
 
     private boolean eligible(Entry e) {
@@ -83,6 +83,7 @@ final class StudioQueue implements AutoCloseable {
         if (c.trashed()) return "已丢弃";
         if (!entry.matches(c)) return "题卡已变化";
         if (c.started()) return room.queuedProgress(c.paperId());
+        if ("F".equals(c.grade())) return "仅可手动开题";
         if (opening != null && opening.grant.entry.equals(entry)) return "正在开题";
         if (waiting.stream().anyMatch(g -> g.entry.equals(entry))) return "等待空位";
         return status.getOrDefault(c.id(), available(c) ? "待授权" : "暂缓");
@@ -126,7 +127,7 @@ final class StudioQueue implements AutoCloseable {
     }
 
     void act(String id) throws IOException {
-        if (room.screen != ResearchSession.Screen.POOL || room.trash) throw new IllegalStateException();
+        if (room.screen != ResearchSession.Screen.POOL || room.trash || room.discards) throw new IllegalStateException();
         if (!showing() && !id.equals("queue_open") && !id.equals("queue_add")) throw new IllegalStateException();
         switch (id) {
             case "queue_open", "queue_refresh" -> {
@@ -161,13 +162,16 @@ final class StudioQueue implements AutoCloseable {
         if (!reloadForEdit()) return;
         var list = new ArrayList<>(entries());
         int before = list.size();
+        int manualOnly = 0;
         for (var item : chosen) {
+            if ("F".equals(item.grade()) && !item.started()) manualOnly++;
             if (available(item) && item.equals(cards.get(item.id())) && !contains(item.id())) {
                 list.add(Entry.of(item, 70));
             }
         }
         if (before < list.size()) snapshot = store.replace(snapshot, list);
-        room.message = "已加入 " + (list.size() - before) + " 张，队列共 " + size() + " 张。未创建论文或发送请求。";
+        room.message = "已加入 " + (list.size() - before) + " 张，队列共 " + size() + " 张。"
+                + (manualOnly == 0 ? "未创建论文或发送请求。" : "已跳过 " + manualOnly + " 张 F 档废牌，仅可手动开题。");
     }
 
     private void edit() throws IOException {
