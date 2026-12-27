@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -119,5 +120,67 @@ class StudioJournalGuidanceTest {
                 label.replace("期刊", "费用"), PRIVATE + label, label + PRIVATE, "期刊或路线标签需先在本机核对。" + PRIVATE)) {
             assertTrue(StudioReview.guidance(finish(2, 1, StepReport.Meaning.COMPLETE, reason, 1)).isEmpty());
         }
+    }
+
+    @Test void bothViewsGiveSpecificRecoveryAdviceWithoutRepeatingPrivateSurveyText() {
+        var examples = Map.of("选刊结果包含异常字段或私人信息。", "逐栏核对",
+                "第 1 条的理由含控制字符。", "单行文字",
+                "第 3 条的同类成果来源含身份或联系信息。", "姓名、邮箱和电话",
+                "第 10 条的费用来源含私人路径。", "公开网页",
+                "第 12 条的AI研究来源含凭据标记。", "密钥、令牌");
+        examples.forEach((warning, advice) -> {
+            var run = finish(2, 1, StepReport.Meaning.COMPLETE, warning, 1);
+            var hints = StudioReview.guidance(run);
+            assertEquals(1, hints.size(), warning);
+            assertFalse(hints.getFirst().contains("重发"));
+            for (String view : List.of(StudioReview.template(run), StudioTimeline.report(run))) {
+                assertTrue(view.contains(warning), view);
+                assertTrue(view.contains(advice), view);
+                assertFalse(view.contains("private"));
+                assertFalse(view.contains("synthetic.invalid"));
+            }
+            assertTrue(StudioReview.guidance(run.extend()).isEmpty());
+        });
+    }
+
+    @Test void fieldWarningsMustBeExactLocalChecksForTheCurrentSurvey() {
+        String warning = "第 1 条的理由含控制字符。";
+        for (String invalid : List.of("选刊结果包含异常字段或私人信息。" + PRIVATE,
+                warning.replace("1", "01"), warning.replace("1", "13"), warning.replace("理由", "其他"),
+                warning.replace("控制字符", "敏感内容"), warning + PRIVATE, PRIVATE + warning,
+                warning + "\n" + PRIVATE, warning.replace("理由", "理由\u200b"))) {
+            var run = finish(2, 1, StepReport.Meaning.COMPLETE, invalid, 1);
+            assertTrue(StudioReview.guidance(run).isEmpty());
+            assertFalse(StudioReview.template(run).contains(PRIVATE));
+            assertFalse(StudioTimeline.report(run).contains(PRIVATE));
+        }
+        for (var run : List.of(finish(2, 1, StepReport.Meaning.COMPLETE, warning, 0),
+                finish(2, 1, StepReport.Meaning.COMPLETE, warning, 2),
+                finish(2, 1, StepReport.Meaning.INCOMPLETE, warning, 1),
+                finish(2, 1, StepReport.Meaning.BLOCKED, warning, 1),
+                finish(3, 1, StepReport.Meaning.COMPLETE, warning, 1))) {
+            assertTrue(StudioReview.guidance(run).isEmpty());
+        }
+    }
+
+    @Test void aWarningInTheModelSlotCannotStandInForAMissingLocalGapOrAnotherRevision() {
+        String warning = "第 2 条的期刊含身份或联系信息。";
+        var pending = ResearchRun.start("paper", 2, 1).dispatch("v1", "rules");
+        var report = new StepReport("v1", PRIVATE, StepReport.Meaning.COMPLETE, PRIVATE,
+                List.of(warning, warning), List.of(), 1);
+        var run = pending.finish(pending.pending().id(), report);
+        assertEquals(1, StudioReview.guidance(run).size());
+
+        var gaps = run.gaps().subList(1, run.gaps().size());
+        var event = new ResearchRun.Event(ResearchRun.Action.RETRY, 2, 1, pending.pending(), null, report, gaps);
+        var mismatched = new ResearchRun("paper", 1, 2, 1, 1, run.phase(), run.hold(), null, gaps,
+                List.of(pending.history().getLast(), event));
+        assertTrue(StudioReview.guidance(mismatched).isEmpty());
+
+        var changed = new StepReport("v2", PRIVATE, StepReport.Meaning.COMPLETE, PRIVATE,
+                List.of(warning), List.of(), 1);
+        var revised = pending.finish(pending.pending().id(), "v2", changed);
+        assertEquals(ResearchRun.Action.RETRY, revised.history().getLast().action());
+        assertTrue(StudioReview.guidance(revised).isEmpty());
     }
 }

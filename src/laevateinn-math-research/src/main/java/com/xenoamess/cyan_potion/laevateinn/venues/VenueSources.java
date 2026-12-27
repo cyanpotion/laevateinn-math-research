@@ -4,25 +4,17 @@ import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Source;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.text.Normalizer;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /** Manually checked sources for one candidate. Parsing never contacts the host or attests the findings. */
 final class VenueSources {
     private static final String DEFAULT = "来源";
     private static final List<String> ITEMS = List.of("分区", "同类成果", "AI研究", "AI写作", "AI披露",
             "AI署名", "AI代投", "费用", "名额", "冷却", "录用估计");
-    private static final Pattern PRIVATE = Pattern.compile(
-            "(?i)[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}\\\\@]|\\b[a-z]:/|file:|/(?:home|users|tmp|root)/|"
-            + "姓名|邮箱|手机号|身份证|账号|帐号|口令|密码|令牌|凭据|密钥|投稿号|(?:机构|单位|地址|人员)(?:\\s|[:=])|"
-            + "orcid|affiliation|(?:\\bname|e-?mail|author|user(?:name)?)\\s*[:=]|"
-            + "password|passwd|bearer\\s|(?:token|secret|api[ _-]?key|session(?:id)?|signature|cookie|"
-            + "authorization|[?&#]key|[?&#]sig)\\s*[:=/]|(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{8,}");
     private final Map<String, Source> entries;
 
     private VenueSources(Map<String, Source> entries) {
@@ -46,7 +38,7 @@ final class VenueSources {
     }
 
     static boolean safe(String input) {
-        return input != null && !PRIVATE.matcher(Normalizer.normalize(input, Normalizer.Form.NFKC)).find();
+        return input != null && VenueFieldIssue.detect(input).isEmpty();
     }
 
     static VenueSources from(Map<String, String> fields) {

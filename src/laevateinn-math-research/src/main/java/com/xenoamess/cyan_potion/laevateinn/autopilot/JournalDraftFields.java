@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueFieldIssue;
 
 import java.io.IOException;
 import java.net.URI;
@@ -17,7 +18,7 @@ final class JournalDraftFields {
     private static final Pattern HIDDEN = Pattern.compile(
             "[\\p{C}\\p{Zl}\\p{Zp}\\uFFFD\\u034F\\u115F\\u1160\\u2800\\u3164\\uFE00-\\uFE0F\\uFFA0\\x{E0100}-\\x{E01EF}]");
     private static final Pattern PRIVATE = Pattern.compile(
-            "(?i)[@\\\\]|姓名|邮箱|手机号|身份证|账号|帐号|口令|密码|令牌|凭据|密钥|私钥|投稿号|orcid|affiliation"
+            "(?i)私钥"
             + "|(?:机构|单位|住址|地址|通讯作者|作者|署名|\\b(?:name|authors?|user(?:name)?|e-?mail|address|phone))\\s*[:=]"
             + "|(?:token|auth(?:orization)?|bearer|secret|passwd|password|credential|api[ _-]?key|cookie|"
             + "session(?:id)?|signature|private[ _-]?key)[\"']?\\s*[:=]"
@@ -119,7 +120,7 @@ final class JournalDraftFields {
 
     private static String checkPrivate(String value) throws IOException {
         String text = Normalizer.normalize(value, Normalizer.Form.NFKC);
-        require(!HIDDEN.matcher(text).find() && !PRIVATE.matcher(text).find());
+        require(!HIDDEN.matcher(text).find() && !PRIVATE.matcher(text).find() && VenueFieldIssue.detect(text).isEmpty());
         return text;
     }
 

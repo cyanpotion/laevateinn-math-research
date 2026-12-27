@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Slot;
 import com.xenoamess.cyan_potion.laevateinn.journal.JournalPlanner.Tier;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.venues.VenueAutomation;
+import com.xenoamess.cyan_potion.laevateinn.venues.VenueFieldIssue;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
@@ -27,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.journalKey;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -46,6 +49,16 @@ public final class JournalStage implements Stage {
             "冷却适用", "触发条件", "开放获取", "费用", "币种", "本稿录用区间", "不确定性");
     static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
             "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
+    private static final Set<String> ROUTE_KEYS = java.util.stream.Stream.of(FIELDS, SOURCES, List.of("别名", "ISSN"))
+            .flatMap(List::stream).collect(Collectors.toUnmodifiableSet());
+    private static final Pattern FIELD_WARNING = Pattern.compile("第 (?:[1-9]|1[0-2]) 条的(?:"
+            + ROUTE_KEYS.stream().map(Pattern::quote).collect(Collectors.joining("|")) + ")含(?:"
+            + Arrays.stream(VenueFieldIssue.values()).map(issue -> Pattern.quote(issue.label()))
+                    .collect(Collectors.joining("|")) + ")。");
+
+    public static boolean isFieldWarning(String text) {
+        return text != null && FIELD_WARNING.matcher(text).matches();
+    }
 
     /** An estimate of -1 means a documented search yielded no supportable manuscript-specific range. */
     public record FirstChoice(String journal, String route, String division, int low, int high, String basis,
@@ -81,6 +94,8 @@ public final class JournalStage implements Stage {
                 另逐项必填以下来源，不得以单个笼统来源替代。
                 %s
                 每项格式为 公开网址 | 条款定位与核查结果 | 核查日 | 有效至。日期用 YYYY-MM-DD，核查日为本机今日。
+                使用公开文章或政策页的原始网址。条款只用单行纯文字概括，不复制网页格式、隐形字符或联系资料。
+                描述作者义务时只写角色与责任，不列个人标识、联系字段、登录信息、投稿编号或本地路径。
                 查无明文时保留检索范围和风险。录用估计来源要解释本稿相对同类论文的依据或无法估计的原因。
                 """.formatted(String.join("、", FIELDS), String.join("、", SOURCES));
     }
@@ -185,10 +200,17 @@ public final class JournalStage implements Stage {
             var fields = new LinkedHashMap<String, String>();
             for (var entry : route.properties()) {
                 String key = entry.getKey();
-                if (!(FIELDS.contains(key) || SOURCES.contains(key) || key.equals("别名") || key.equals("ISSN"))
+                if (!ROUTE_KEYS.contains(key)
                         || !entry.getValue().isTextual() || entry.getValue().textValue().length() > 1_024)
                     throw new IOException("请仅填写模板规定的单行期刊字段。");
-                fields.put(key, entry.getValue().textValue().strip());
+                String raw = entry.getValue().textValue();
+                // New replies must pass before strip() hides trailing controls. Read old records as submitted.
+                if (checked != null) {
+                    var issue = VenueFieldIssue.detect(raw);
+                    if (issue.isPresent())
+                        throw new IOException("第 " + (result.size() + 1) + " 条的" + key + "含" + issue.get().label() + "。");
+                }
+                fields.put(key, raw.strip());
             }
             for (String key : FIELDS) {
                 if (fields.getOrDefault(key, "").isBlank()) throw new IOException("每条路线都需回答" + key + "。");

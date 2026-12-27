@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalDraft;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.JournalStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
@@ -268,6 +269,22 @@ final class StudioReview {
             return reason + "期刊只填正式刊名，路线只填简短路线名，分区只填简短分区标签。"
                     + "网址和依据请另填对应的来源字段。";
         }
+        // Only a completed proposal that failed the local survey check can produce a field warning.
+        var attempt = event.attempt();
+        var unresolved = event.report().unresolved();
+        if (event.action() != ResearchRun.Action.RETRY || event.report().meaning() != StepReport.Meaning.COMPLETE
+                || attempt == null || attempt.step() != 2 || attempt.group() != event.group()
+                || !attempt.revision().equals(event.report().revision()) || event.report().localGapCount() != 1
+                || event.gaps().size() < unresolved.size()
+                || !event.gaps().subList(0, unresolved.size()).equals(unresolved)) return "";
+        if (reason.equals("选刊结果包含异常字段或私人信息。")) {
+            return reason + "请逐栏核对，只保留公开的期刊信息和来源。";
+        }
+        if (!JournalStage.isFieldWarning(reason)) return "";
+        if (reason.endsWith("含控制字符。")) return reason + "请去掉换行、制表符和不可见字符，保留单行文字。";
+        if (reason.endsWith("含身份或联系信息。")) return reason + "请去掉姓名、邮箱和电话，仅保留公开条款。";
+        if (reason.endsWith("含私人路径。")) return reason + "请去掉本机路径，引用资料时改用公开网页。";
+        if (reason.endsWith("含凭据标记。")) return reason + "请移除密钥、令牌等凭据，引用无需登录的公开网页。";
         return "";
     }
 

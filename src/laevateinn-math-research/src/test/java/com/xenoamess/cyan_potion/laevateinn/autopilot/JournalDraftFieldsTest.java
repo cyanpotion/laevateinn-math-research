@@ -47,6 +47,45 @@ final class JournalDraftFieldsTest {
         assertEquals(data.path("routes").get(0), cleaned.path("routes").get(0));
     }
 
+    private static ObjectNode withGuideFinding(String finding) {
+        var data = JournalStageTest.sample();
+        last(data).put("AI署名来源", "https://synthetic.invalid/guide | " + finding + " | 2024-02-29 | 2024-03-01");
+        return data;
+    }
+
+    // Public submission requirements from the four ORCID entries in JOURNAL_POOL.md.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "作者指南要求投稿人提供 ORCID，稿件须含大规模应用与计算结果。",
+            "通讯作者投稿时须提供 ORCID。",
+            "投稿人须提供 ORCID，修回时图表分文件上传。",
+            "全刊仅接受约稿，受邀作者可参考期刊 LaTeX模板准备综述，通讯作者须提供 ORCID。"})
+    void publicOrcidRequirementsSurviveInGuideFindings(String finding) throws IOException {
+        var expected = withGuideFinding(finding);
+        var cleaned = JournalDraftFields.clean(expected.deepCopy());
+        assertEquals(expected, cleaned);
+        assertEquals(expected, JournalDraftFields.clean(cleaned));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "通讯作者投稿时须提供 ORCID 0000-0000-0000-001X。",
+            "通讯作者投稿时须提供 ORCID。0000-0000-0000-001X",
+            "通讯作者投稿时须提供 ORCID，００００－００００－００００－００１Ｘ。",
+            "通讯作者投稿时须提供 ORCID。0000000000000001",
+            "通讯作者投稿时须提供 ORCID。0000 0000 0000 0001",
+            "通讯作者投稿时须提供 ORCID。0000—0000—0000—0001",
+            "通讯作者投稿时须提供 ORCID。署名：sensitive",
+            "通讯作者投稿时须提供 ORCID。https://orcid.org/0000-0000-0000-001X",
+            "通讯作者投稿时须提供 ORCID。https://synthetic.invalid/extra",
+            "通讯作者投稿时须提供 ORCID。ＯＲＣＩＤ ＝ sensitive",
+            "通讯作者投稿时须提供 ORCID。O R C I D：sensitive",
+            "通讯作者投稿时须提供 ORCID。作 者：sensitive",
+            "通讯作者投稿时须提供 ORCID。署 名：sensitive"})
+    void aPublicRequirementCannotHideAnIdentityOrLinkInTheSameFinding(String finding) {
+        rejected(withGuideFinding(finding));
+    }
+
     @Test void theSameTemplateAndThreeTiersAreRequiredWithoutAdditionalFields() {
         rejected(null);
         rejected(JournalStageTest.sample().put("receipts", "sensitive"));

@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -55,14 +56,52 @@ class VenueSourcesTest {
         assertThrows(IllegalArgumentException.class, () -> sources.get("机构"));
     }
 
-    @Test void labelsCanMentionAuthorshipButNotContactDataOrCredentials() {
-        assertTrue(VenueSources.safe("作者指南第 4 条，禁止 AI 署名"));
-        assertTrue(VenueSources.safe("Journal of Synthetic Mathematics"));
+    @Test void publicJournalNamesPoliciesAndSourceLinksRemainUsable() {
         assertFalse(VenueSources.safe(null));
-        assertFalse(VenueSources.safe("机构 样本"));
-        assertFalse(VenueSources.safe("alice＠synthetic.invalid"));
-        assertFalse(VenueSources.safe("Bearer value"));
-        assertFalse(VenueSources.safe("sk-synthetic-key"));
+        for (String value : List.of("作者指南第 4 条，禁止 AI 署名", "机构协议涵盖开放获取费用",
+                "Journal of Synthetic Mathematics", "Geometry & Topology", "Journal of Combinatorial Theory, Series B",
+                "ＡＩ 写作须披露，作者对全文负责。", "https://synthetic.invalid/guidelines-for-authors",
+                "https://synthetic.invalid/author-policy?keyword=proof&signal=2#signatures",
+                "https://synthetic.invalid/journals/0095-8956/submission-guidelines")) {
+            assertEquals(Optional.empty(), VenueFieldIssue.detect(value), value);
+            assertTrue(VenueSources.safe(value), value);
+        }
+    }
+
+    private static void blocked(VenueFieldIssue expected, String... examples) {
+        for (int i = 0; i < examples.length; i++) {
+            String label = expected + " sample " + i;
+            assertEquals(Optional.of(expected), VenueFieldIssue.detect(examples[i]), label);
+            assertFalse(VenueSources.safe(examples[i]), label);
+        }
+    }
+
+    @Test void controlsInvisibleFormattingUnpairedSurrogatesAndLineSeparatorsAreClassified() {
+        blocked(VenueFieldIssue.CONTROL, "A\tB", "A\rB", "A\nB", "A\u0085B", "A\u200bB", "A\u202eB",
+                "A\ud800B", "A\udc00B", "A\u2028B", "A\u2029B");
+    }
+
+    @Test void identityFieldsAndContactDetailsIncludeCompatibilityForms() {
+        blocked(VenueFieldIssue.IDENTITY, "alice@synthetic.invalid", "alice＠synthetic.invalid",
+                "姓名", "邮箱", "手机号", "身份证", "账号", "帐号", "投稿号",
+                "机构 样本", "单位：样本", "地址=样本", "人员　样本", "ORCID", "aﬃliation",
+                "Name = sample", "email:sample", "Ｅ－ｍａｉｌ＝sample", "author:sample",
+                "USER=sample", "username : sample");
+    }
+
+    @Test void privateLocalPathsIncludeBackslashesAndNormalizedDriveLetters() {
+        blocked(VenueFieldIssue.PATH, "draft\\notes", "F:/papers", "Ｆ：／papers", "FILE:notes",
+                "/home/sample", "/Users/sample", "/tmp/sample", "/root/sample");
+    }
+
+    @Test void credentialLabelsUrlParametersAndTokenPrefixesAreClassified() {
+        blocked(VenueFieldIssue.SECRET, "口令", "密码", "令牌", "凭据", "密钥", "Password", "PASSWD",
+                "Bearer value", "token=sample", "secret:sample", "APIKEY/sample", "api_key =sample",
+                "api-key:sample", "ＡＰＩ　ＫＥＹ＝sample", "session=sample", "SessionID:sample",
+                "signature/sample", "cookie=sample", "Authorization : sample",
+                "?key=sample", "&key=sample", "#key=sample", "?sig=sample", "&sig=sample", "#sig=sample",
+                "sk-synthetic-key", "ghp_synthetic", "gho_synthetic", "ghu_synthetic", "ghs_synthetic",
+                "ghr_synthetic", "github_pat_synthetic");
     }
 
     @Test void invalidOverrideCannotFallBackOrLeakItsContent() {
@@ -71,6 +110,8 @@ class VenueSourcesTest {
                 GUIDE.replace("https://", "file://"), GUIDE.replace("https:", ""),
                 GUIDE.replace("https://", "https://person:secret@"),
                 GUIDE.replace("page=1", "access_%74oken=secret"), GUIDE.replace("page=1", "key=secret"),
+                GUIDE.replace("page=1", "page=%E2%80%AEsecret"), GUIDE.replace("page=1", "page=alice%EF%BC%A0secret"),
+                GUIDE.replace("page=1", "page=%2Ftmp%2Fsecret"), GUIDE.replace("page=1", "%73ig=secret"),
                 GUIDE.replace("page=1", "page=%GG"), GUIDE.replace("#ai", "#id_token=secret"),
                 GUIDE.replace("作者指南第 2 条", "姓名＝样本"), GUIDE.replace("作者指南第 2 条", "机构:样本"),
                 GUIDE.replace("作者指南第 2 条", "F:\\local\\secret"))) {
