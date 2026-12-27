@@ -452,16 +452,20 @@ public final class SourceDesk {
     private static String related(Map<String, Source> items, String id, Source next) {
         var doi = DOI.matcher(next.origin);
         String key = doi.matches() ? doi.group(1) : "";
+        String sameFile = "", conflictingDoi = "";
         for (var entry : items.entrySet()) {
             if (id.equals(entry.getKey())) continue;
             Source other = entry.getValue();
-            var previous = DOI.matcher(other.origin);
-            if (next.sha256.equals(other.sha256))
-                return "\n本版 " + entry.getKey() + " 的登记摘要相同。请核对引用页码，两条登记各自保留。";
-            if (!key.isEmpty() && previous.matches() && key.equalsIgnoreCase(previous.group(1)))
-                return "\n本版 " + entry.getKey() + " 的 DOI 相同，登记摘要不同。请核对前作版本和页码。";
+            if (next.sha256.equals(other.sha256)) {
+                if (sameFile.isEmpty()) sameFile = entry.getKey();
+            } else if (!key.isEmpty() && conflictingDoi.isEmpty()) {
+                var previous = DOI.matcher(other.origin);
+                if (previous.matches() && key.equalsIgnoreCase(previous.group(1))) conflictingDoi = entry.getKey();
+            }
+            if (!sameFile.isEmpty() && (key.isEmpty() || !conflictingDoi.isEmpty())) break;
         }
-        return "";
+        return (sameFile.isEmpty() ? "" : "\n本版 " + sameFile + " 的登记摘要相同。请核对引用页码，两条登记各自保留。")
+                + (conflictingDoi.isEmpty() ? "" : "\n本版 " + conflictingDoi + " 的 DOI 相同，登记摘要不同。请核对前作版本和页码。");
     }
 
     private static String lookup(Map<String, Source> items, Map<String, String> fields) {

@@ -10,6 +10,8 @@ import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -293,6 +295,28 @@ class SourceDeskTest {
         assertTrue(result.contains("DOI 相同，登记摘要不同"), result);
         assertFalse(result.contains("10.1234"));
         assertTrue(save("操作=查找\n关键词=10.1234/example").contains("匹配 3 条"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"S1,S2", "S2,S1"})
+    void sameFileAndConflictingDoiBothWarnRegardlessOfIdOrder(String sameFile, String conflict) throws Exception {
+        writeTextPdf("Unregistered theorem", "A path has two endpoints.", "");
+        Path other = home.resolve("another.pdf");
+        createPdf(other, 3);
+        String input = form();
+        save(input.replace("编号=S1", "编号=" + sameFile));
+        save(input.replace("编号=S1", "编号=" + conflict).replace(pdf.toString(), other.toString())
+                .replace("Publisher 2026", "doi:10.1234/Example"));
+        String result = save(input.replace("编号=S1", "编号=S3")
+                .replace("Publisher 2026", "https://doi.org/10.1234/example"));
+        assertTrue(result.contains(sameFile + " 的登记摘要相同"), result);
+        assertTrue(result.contains(conflict + " 的 DOI 相同，登记摘要不同"), result);
+        assertFalse(result.contains("10.1234") || result.contains(home.toString()));
+        assertTrue(save("操作=查找\n关键词=Private title").contains("匹配 3 条"));
+        assertEquals(Availability.AMBIGUOUS, probe("10.1234/example"));
+        String query = "操作=定位\n编号=S3\n关键词=";
+        assertTrue(save(query + "endpoints").contains("匹配 PDF 第 2 页"));
+        assertTrue(save(query + "unregistered").contains("没有匹配"));
     }
 
     @Test void reviewCandidateUsesOnlyCurrentEditionPageNumbersAndStatus() throws Exception {
