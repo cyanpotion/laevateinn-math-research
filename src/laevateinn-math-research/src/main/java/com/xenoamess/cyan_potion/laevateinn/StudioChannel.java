@@ -61,18 +61,35 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     String description() {
-        var text = new StringBuilder(routes.description());
+        var text = new StringBuilder();
+        var coordinator = routes.label(false).orElseThrow();
+        if (firstStep == 7) {
+            text.append(coordinator).append("　第 7 步整理经验，不检索");
+        } else {
+            text.append(routes.description()).append("\n公开检索　")
+                    .append(routes.label(true).map(name -> "直接调用 " + name).orElse("无可用通道")).append("　");
+            if (firstStep <= 3) text.append(steps(firstStep, 3)).append("、");
+            if (firstStep <= 5) text.append("第 5 步独立审稿、");
+            text.append("第 6 步引用核验及按需补审");
+            text.append("\n不检索　").append(coordinator).append("　");
+            if (firstStep <= 4) text.append("第 4 步形式化、");
+            if (firstStep <= 5) text.append("第 5 步协调修稿、");
+            text.append("第 7 步整理经验");
+        }
         text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");
         for (int start = firstStep; start <= 7;) {
             var choice = models.choice(start);
             int end = start;
             while (end < 7 && choice.equals(models.choice(end + 1))) end++;
-            text.append("\n第 ").append(start);
-            if (end != start) text.append(" 至 ").append(end);
-            text.append(" 步　").append(choice.slug()).append(" · ").append(choice.effort());
+            text.append('\n').append(steps(start, end)).append("　")
+                    .append(choice.slug()).append(" · ").append(choice.effort());
             start = end + 1;
         }
         return text.toString();
+    }
+
+    private static String steps(int start, int end) {
+        return "第 " + start + (start == end ? "" : " 至 " + end) + " 步";
     }
 
     @Override public boolean valid() {

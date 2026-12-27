@@ -1,0 +1,85 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class StudioRouteDescriptionTest {
+    private ResearchSession room;
+    private Path profile;
+    private CodexResearchProvider codex;
+    private ResponsesResearchProvider responses;
+
+    @BeforeEach void open(@TempDir Path home) throws Exception {
+        profile = home.resolve("profile");
+        var advisor = SyntheticAdvisor.open(home, profile, (id, browser) -> {});
+        room = new ResearchSession(home, profile, false, advisor);
+        var owner = advisor.addAccount("离线预览");
+        advisor.login(owner);
+        assertTrue(advisor.followPriority());
+        advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("fixture", "Fixture", List.of("high"))));
+        advisor.select("fixture", "high");
+        codex = new CodexResearchProvider(request -> fail("预览不应启动 Codex"), room.network);
+        responses = new ResponsesResearchProvider(advisor, owner);
+    }
+
+    @AfterEach void close() {
+        if (room != null) room.close();
+    }
+
+    private String preview(int step, ResearchRoutes routes) throws IOException {
+        try (var channel = new StudioChannel(room, "trees", profile, 70, step, routes)) {
+            return channel.description();
+        }
+    }
+
+    @Test void searchAndCoordinationUseDifferentProvidersWithinStepFive() throws IOException {
+        var routes = new ResearchRoutes(List.of(codex, responses));
+        String text = preview(2, routes);
+        assertTrue(text.startsWith(routes.description()), text);
+        assertTrue(text.contains("公开检索　直接调用 Responses　第 2 至 3 步、第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
+        assertTrue(text.contains("不检索　" + codex.label() + "　第 4 步形式化、第 5 步协调修稿、第 7 步整理经验"), text);
+        assertTrue(text.contains("第 2 至 7 步　fixture · high"), text);
+        assertFalse(text.contains("第 1"), text);
+    }
+
+    @Test void responsesAloneCoversBothKindsOfRequestsWithoutCodex() throws IOException {
+        String text = preview(5, null);
+        assertFalse(text.contains("Codex"), text);
+        assertTrue(text.contains("公开检索　直接调用 Responses　第 5 步独立审稿、第 6 步引用核验及按需补审"), text);
+        assertTrue(text.contains("不检索　Responses　第 5 步协调修稿、第 7 步整理经验"), text);
+        assertFalse(text.contains("第 4"), text);
+        assertTrue(preview(7, null).startsWith("Responses　第 7 步整理经验，不检索"));
+    }
+
+    @Test void openingSearchRangeShrinksToTheRemainingSteps() throws IOException {
+        assertTrue(preview(1, null).contains("直接调用 Responses　第 1 至 3 步、第 5 步独立审稿"));
+        assertTrue(preview(3, null).contains("直接调用 Responses　第 3 步、第 5 步独立审稿"));
+        assertTrue(preview(4, null).contains("直接调用 Responses　第 5 步独立审稿"));
+    }
+
+    @Test void finalStepOnlyShowsTheRemainingProviderEvenWhenSearchIsUnavailable() throws IOException {
+        for (var routes : List.of(new ResearchRoutes(List.of(codex)), new ResearchRoutes(List.of(codex, responses)))) {
+            String text = preview(7, routes);
+            assertTrue(text.startsWith(codex.label() + "　第 7 步整理经验，不检索"), text);
+            assertFalse(text.contains("Responses") || text.contains("无可用通道") || text.contains("第 6"), text);
+        }
+    }
+
+    @Test void unavailableSearchIsReportedOnlyForUnfinishedSearchSteps() throws IOException {
+        String text = preview(6, new ResearchRoutes(List.of(codex)));
+        assertTrue(text.contains("公开检索　无可用通道　第 6 步引用核验及按需补审"), text);
+        assertTrue(text.contains("不检索　" + codex.label() + "　第 7 步整理经验"), text);
+        assertFalse(text.contains("第 5"), text);
+    }
+}

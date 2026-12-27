@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.provider.ResearchProvider.Session;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -34,17 +35,24 @@ public final class ResearchRoutes {
         return entries.stream().map(Entry::label).collect(Collectors.joining(" 与 "));
     }
 
+    /** Preview the same pinned adapter as dispatch without opening a session. */
+    public Optional<String> label(boolean search) {
+        return select(search).map(Entry::label);
+    }
+
+    private Optional<Entry> select(boolean search) {
+        return entries.stream().filter(entry -> !search || entry.features().contains(Capability.WEB_SEARCH)).findFirst();
+    }
+
     public record Opened(Session session, boolean steerable) implements AutoCloseable {
         public Opened { java.util.Objects.requireNonNull(session); }
         @Override public void close() { session.close(); }
     }
 
     public Opened open(Request request) throws IOException {
-        for (var entry : entries) {
-            if (request.search() && !entry.features().contains(Capability.WEB_SEARCH)) continue;
-            boolean steerable = !request.independent() && entry.features().contains(Capability.LIVE_STEER);
-            return new Opened(entry.provider().open(request), steerable);
-        }
-        throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        var entry = select(request.search())
+                .orElseThrow(() -> new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED));
+        boolean steerable = !request.independent() && entry.features().contains(Capability.LIVE_STEER);
+        return new Opened(entry.provider().open(request), steerable);
     }
 }
