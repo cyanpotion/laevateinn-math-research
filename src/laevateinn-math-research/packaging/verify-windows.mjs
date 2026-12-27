@@ -96,6 +96,7 @@ async function launch(tag, visit) {
 
 function checkResearchDesk(state) {
   assert.equal(state.screen, 'DESK');
+  assert.equal(state.cardSkin, 'folded');
   assert.equal(state.papers, 1);
   assert.equal(state.pages, 1);
   assert.equal(state.edition, 1);
@@ -125,11 +126,81 @@ async function checkEvents(client, expected) {
   }), expected);
 }
 
+async function checkSkinGallery(client, cards, preview, view = 'a', capture) {
+  const state = await client.state();
+  assert.equal(state.screen, 'CARD_SKINS');
+  assert.equal(state.cardSkin, 'campus', 'Preview changed the applied skin');
+  assert.equal(state.skinPreview, preview);
+  assert.equal(state.cards, cards);
+  assert.equal(state.badge, cards ? 'X' : undefined);
+  const samples = ['a', 'b', 'c', 'd', 'x', 'back'];
+  assert.equal(state.skinView, view);
+  const picks = state.controls.filter(c => c.id.startsWith('skin_pick_'));
+  assert.deepEqual(picks.map(c => c.id.slice('skin_pick_'.length)).sort(),
+    ['campus', 'chalk', 'crystal', 'folded', 'glass', 'ink', 'orbit', 'paper', 'plan', 'print']);
+  assert.equal(new Set(picks.map(c => c.x + ',' + c.y)).size, 10, 'Overlapping skin selection targets');
+  for (const c of picks) {
+    assert.equal(c.nativeOnly, false, c.id);
+    assert.ok(c.x >= 0 && c.x < 1440 && c.y >= 0 && c.y < 900, c.id);
+  }
+  for (const id of ['skin_apply', 'skin_cancel', ...samples.map(key => 'skin_view_' + key)]) {
+    assert.equal(state.controls.find(c => c.id === id)?.nativeOnly, false, id);
+  }
+  if (!capture) return;
+
+  // Sample each tile's interior. A changed title or selected button cannot stand in for the artwork.
+  const png = await readFile(await client.screenshot(join(run, 'card-skins-' + capture + '.png')));
+  const points = picks.flatMap(({ x, y }) => Array.from({ length: 81 }, (_, i) => ({
+    x: x + (i % 9 - 4) * 21, y: y + (Math.floor(i / 9) - 4) * 25,
+  })));
+  const shades = sampleScreenshotColors(png, { width: 1440, height: 900 }, points)
+    .map(([r, g, b]) => r + g + b);
+  const tiles = picks.map(({ id }, index) => {
+    const tile = shades.slice(index * 81, (index + 1) * 81);
+    assert.ok(Math.max(...tile) - Math.min(...tile) > 150, 'Blank preview: ' + id + ' / ' + view);
+    return tile.join(',');
+  });
+  assert.equal(new Set(tiles).size, 10, 'Repeated card artwork in ' + capture);
+  return tiles[picks.findIndex(c => c.id === 'skin_pick_' + preview)];
+}
+
+async function checkSkinCancellation(client) {
+  await press(client, 'card_skins');
+  await checkSkinGallery(client, 0, 'campus', 'a', 'all');
+  await press(client, 'skin_pick_orbit');
+  await checkSkinGallery(client, 0, 'orbit');
+  await press(client, 'skin_cancel');
+  const pool = await client.state();
+  assert.equal(pool.screen, 'POOL');
+  assert.equal(pool.cardSkin, 'campus');
+  assert.equal(pool.cards, 0);
+  assert.equal(pool.skinPreview, undefined);
+  assert.equal(pool.skinView, undefined);
+  await assert.rejects(readFile(join(profile, 'studio', 'card-skin.txt')), { code: 'ENOENT' });
+}
+
+async function applyFoldedSkin(client) {
+  await press(client, 'card_skins');
+  await checkSkinGallery(client, 1, 'campus');
+  await press(client, 'skin_pick_folded');
+  await checkSkinGallery(client, 1, 'folded');
+  await press(client, 'skin_view_x');
+  const face = await checkSkinGallery(client, 1, 'folded', 'x', 'folded-x');
+  await press(client, 'skin_view_back');
+  const back = await checkSkinGallery(client, 1, 'folded', 'back', 'folded-back');
+  assert.notEqual(face, back, 'Viewing the card back retained the X preview');
+  await press(client, 'skin_apply');
+  assert.equal(await readFile(join(profile, 'studio', 'card-skin.txt'), 'utf8'), 'folded');
+}
+
 async function checkManualCard(client, tag, papers) {
   async function check(screen) {
     const state = await client.state();
     assert.equal(state.screen, screen);
     assert.equal(state.badge, 'X');
+    assert.equal(state.cardSkin, 'folded');
+    assert.equal(state.skinPreview, undefined);
+    assert.equal(state.skinView, undefined);
     assert.equal(state.cards, 1);
     assert.equal(state.selected, 0);
     assert.equal(state.papers, papers);
@@ -203,12 +274,15 @@ async function checkTimeline(client) {
 
 async function firstVisit(client, state) {
   assert.equal(state.cards + state.papers, 0);
+  assert.equal(state.cardSkin, 'campus');
   await client.screenshot(join(run, 'room.png'));
   for (const id of ['more', 'resources', 'resource_refresh']) await press(client, id);
   assert.equal((await client.state()).screen, 'RESOURCES');
   await client.screenshot(join(run, 'resources.png'));
   await press(client, 'pool');
+  await checkSkinCancellation(client);
   assert.equal((await client.command('add_topic', { title: '棋盘上的三行', question: '每行四格，共有几格？' })).ok, true);
+  await applyFoldedSkin(client);
   await checkManualCard(client, 'first', 0);
   await press(client, 'start');
   assert.equal((await client.command('save_draft', {
@@ -221,7 +295,9 @@ async function firstVisit(client, state) {
   await client.screenshot(join(run, 'desk.png'));
   const pages = await checkTimeline(client);
   const events = [
-    'press more', 'press resources', 'press resource_refresh', 'press pool', 'add_topic',
+    'press more', 'press resources', 'press resource_refresh', 'press pool',
+    'press card_skins', 'press skin_pick_orbit', 'press skin_cancel', 'add_topic',
+    'press card_skins', 'press skin_pick_folded', 'press skin_view_x', 'press skin_view_back', 'press skin_apply',
     'press card_detail', 'press card_close', 'press start', 'save_draft', 'press step_rules',
     'press report_close', 'press research_record', 'press timeline',
     ...Array(pages - 1).fill('press report_next'), 'press report_close', 'press desk',
@@ -239,6 +315,9 @@ async function firstVisit(client, state) {
 async function restart(client, state) {
   assert.equal(state.cards, 1);
   assert.equal(state.badge, 'X');
+  assert.equal(state.cardSkin, 'folded');
+  assert.equal(state.skinPreview, undefined);
+  assert.equal(state.skinView, undefined);
   assert.equal(state.papers, 1);
   assert.equal((await client.command('ui_key', { key: 'F3' })).ok, true);
   assert.equal((await client.state()).screen, 'LIBRARY');
