@@ -31,13 +31,17 @@ public final class ProofStage implements Stage {
     private static final String FORMAT = "请只提交 claims 清单和可选的 declarations 声明草案，不接受模型提供的核验结果。";
     private static final String EMPTY = "本版尚无核定清单。请逐行清点全文数学结论，提交非空 claims 及对应的 Lean 证明。";
     private static final String MISSING = "仅有结论清单，缺少证明。请在下一轮重交完整 claims，为每个目标补齐 declarations 的声明与证明。";
+    // ProofDraft.assemble requires a single draft covering every target in the inventory.
+    private static final int MAX_DRAFT_TARGETS = 1000;
+    private static final String DRAFT_LIMIT = "本版清单超出 Lean 证明候选的 " + MAX_DRAFT_TARGETS
+            + " 项上限。请在「整理结论」核对重复项和误报，保留全部数学结论。";
     private static final String COUNT = "declarations 数量与清单不符。请核对遗漏项，逐项对应全部 target，不得删减结论。";
     private static final String INVALID = "Lean 候选未保存。请检查目标名、声明参数及证明策略是否符合支持的语法。";
     private static final String FIELDS = "清单含非法栏位，请核对正文、前提和目标。";
     private static final String APPROVED = "本版已核定，请仅复核清单，不再提交证明草案。";
     private static final String UNFINISHED = "尚未明确完成全文形式化。请补齐漏项和证明并逐项核对，确实完成后再按指定原句报告。";
     private static final List<String> CONTINUE = List.of(FORMAT, EMPTY, MISSING, COUNT, INVALID, FIELDS, APPROVED, UNFINISHED);
-    private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 ([1-9][0-9]{0,2}|1000) 项");
+    private static final Pattern DECLARATION_NUMBER = Pattern.compile("第 ([1-9][0-9]{0,2}|" + MAX_DRAFT_TARGETS + ") 项");
     private static final String DECLARATION = "未通过检查。请逐项核对 target、statement 和 proof 的语法与策略。";
     private static final int MAX = 8 * 1024 * 1024;
     private static final Pattern INVALID_FIELD = Pattern.compile("[｜\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
@@ -75,9 +79,10 @@ public final class ProofStage implements Stage {
                 evidenceLine 取本项直接论证的起点，勿统一指向章节开头。少量样例不能替代一般证明。
                 请在同一轮给出所有目标的 Lean 声明和证明草案，由本地拼装预览。禁止文件路径、执行指令、
                 回执或通过标志。未能忠实给出全部声明与证明时，标 INCOMPLETE，可暂省 declarations，交回清单并在 gaps 中逐项说明。
-                后续轮次针对本机指出的缺口继续实做，每轮重交完整清单和证明，不能只交修改项或反复列计划。
+                超过 %d 项时，保留完整 claims，省略 declarations，标 INCOMPLETE 并在 gaps 中说明超限，禁止删减结论。
+                后续轮次针对本机指出的缺口继续实做，重交完整清单和可提供的完整证明，不能只交修改项或反复列计划。
                 玩家核定并在本机重放后才判定覆盖。不能宣称已执行官方核验。
-                """ + ProofDraft.instructions();
+                """.formatted(MAX_DRAFT_TARGETS) + ProofDraft.instructions();
     }
 
     @Override public String format(Context c, boolean independent) throws IOException {
@@ -190,6 +195,8 @@ public final class ProofStage implements Stage {
                 return Evidence.missing(c, FIELDS);
             }
         }
+        // Neither a missing draft nor a rejected one can be repaired by retrying an oversized list.
+        if (rows.size() > MAX_DRAFT_TARGETS) return Evidence.awaiting(c, DRAFT_LIMIT);
         var store = c.notebook().store();
         if (store.readEvidence(c.id(), "research/proofs/candidates/v" + c.edition() + ".json", MAX).isPresent()
                 || store.readEvidence(c.id(), "lean/Challenge.lean", MAX).isPresent()
@@ -382,6 +389,7 @@ public final class ProofStage implements Stage {
     /** Render only known local stage failures. Never copy process output into the player guidance. */
     public static String nativeFailureAdvice(String gap) {
         if (gap == null) return "";
+        if (gap.equals(DRAFT_LIMIT)) return DRAFT_LIMIT;
         if (gap.startsWith("declarations ")) {
             var index = DECLARATION_NUMBER.matcher(gap.substring("declarations ".length()));
             return index.lookingAt() && gap.equals("declarations " + index.group() + DECLARATION) ? gap : "";

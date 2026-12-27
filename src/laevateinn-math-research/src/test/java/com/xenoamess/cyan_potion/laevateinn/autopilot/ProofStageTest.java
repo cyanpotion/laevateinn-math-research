@@ -12,6 +12,8 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -445,6 +447,55 @@ class ProofStageTest {
         assertTrue(evidence.gaps().getFirst().contains("非空 claims"));
         assertTrue(evidence.receipts().isEmpty());
         assertFalse(ProofStage.current(c));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1000,true", "1001,true", "1001,false", "4096,false"})
+    void draftCapacityKeepsEveryClaimAndStopsBeforeAnotherRequest(int count, boolean proofs) throws Exception {
+        var book = new Notebook(GAME, home, home.resolve("collection"));
+        String id = book.start(book.topics().add("Identity", "Check equalities.").id(), LOCK, 2).id();
+        book.saveDraft(id, "Identity", BODY);
+        var ready = book.saveRun(id, ResearchRun.start(id, 4, 2).instruct("all", "逐项覆盖全文。"));
+        var reply = JSON.createObjectNode().put("status", proofs ? "COMPLETE" : "INCOMPLETE");
+        String summary = proofs ? COMPLETE : "尚未给出证明。";
+        reply.put("summary", summary).put("quote", summary).putArray("gaps");
+        var data = reply.putObject("data");
+        var claims = data.putArray("claims");
+        var declarations = proofs ? data.putArray("declarations") : null;
+        for (int i = 1; i <= count; i++) {
+            claims.addObject().put("line", 1).put("statement", BODY).put("target", "T" + i)
+                    .put("premises", "无").put("evidenceLine", 1);
+            if (proofs) declarations.addObject().put("target", "T" + i)
+                    .put("statement", ": (1 : Nat) = 1").put("proof", "rfl");
+        }
+        var requests = new ArrayList<UUID>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
+                requests.add(request);
+                return reply.toString();
+            }
+        };
+        try (var pilot = new ResearchPilot(book, GAME, home, 1, Map.of(4, noTools()), ignored -> { })) {
+            pilot.start(ready, 80, Stage.revisionOf(book, id), channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+        }
+        var reopened = new Notebook(GAME, home, home.resolve("collection"));
+        var run = reopened.run(id).orElseThrow();
+        assertEquals(1, requests.size());
+        assertEquals(ResearchRun.Status.BLOCKED, run.status());
+        assertEquals(4, run.step());
+        var report = run.history().getLast().report();
+        assertTrue(report.receipts().isEmpty());
+        assertTrue(ClaimDesk.reviewed(reopened, id, 1, home).isEmpty());
+        String form = ClaimDesk.template(reopened, id, 1, GAME, home);
+        assertEquals(count, form.lines().filter(line -> line.startsWith("V1C")).count());
+        assertEquals(count == 1000, reopened.store().readEvidence(id, CANDIDATE).isPresent());
+        if (count > 1000) {
+            String gap = report.localGaps().getFirst();
+            assertTrue(gap.contains("1000 项") && gap.contains("整理结论"), gap);
+            assertEquals(gap, ProofStage.nativeFailureAdvice(gap));
+            assertEquals("", ProofStage.nativeFailureAdvice(gap + "Private"));
+        }
     }
 
     @Test void repairableSubmissionsCarryOnlyLocalDiagnosticsUntilThePreviewNeedsApproval() throws Exception {
