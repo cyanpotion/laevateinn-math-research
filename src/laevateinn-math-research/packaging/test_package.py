@@ -46,9 +46,17 @@ class PackageTest(unittest.TestCase):
             jar.writestr(package.MAIN.replace(".", "/") + ".class", b"")
         with patch.object(sys, "argv", ["package.py", "--output", str(output), "--platform", "windows",
                                         "--game-jar", str(old)]):
-            with self.assertRaisesRegex(ValueError, "five WAV files"):
+            with self.assertRaisesRegex(ValueError, "six WAV files"):
                 package.main()
         self.assertEqual([old], list(self.root.iterdir()))
+
+    def test_missing_evening_bells_rejected_even_with_the_complete_score(self):
+        legacy = self.root / "legacy.jar"
+        with ZipFile(legacy, "w") as jar:
+            for name in ("theme", "question", "study", "draw", "gold"):
+                jar.writestr(f"laevateinn/music/{name}.wav", b"")
+        with self.assertRaisesRegex(ValueError, "six WAV files"):
+            package.game_jar(legacy, self.root / "stage", "windows")
 
     def test_native_label_requires_an_actual_windows_x64_library(self):
         path = self.root / "lwjgl" / "1" / "lwjgl-1-natives-windows.jar"

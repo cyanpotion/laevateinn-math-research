@@ -26,7 +26,7 @@ MAIN = "com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays"
 FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
 SETTINGS = "settings/LaevateinnSettings.x8l"
 PINS = f"codex-{codex.VERSION}.properties"
-MUSIC = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "study", "draw", "gold")}
+MUSIC = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "study", "draw", "gold", "bells")}
 EXPRESSIONS = {"art/studio-laugh.png", "art/studio-puzzle.png"}
 PUBLIC = {*rules.FILES, "rules.json", "AGENTS.md", "MEMORY.md", "README.md",
           "docs/paper_lessons_learned/README.md", "docs/research/Research_Scouting_Index.md",
@@ -86,7 +86,7 @@ def game_jar(source, stage, platform):
                   metadata + "/pom.xml", "art/studio.png", "story/prologue.json", "log4j.properties", PINS}
         files = [item.filename for item in jar.infolist() if not item.is_dir()]
         if not MUSIC.issubset(files):
-            raise ValueError("Rebuild the desktop game jar with all five WAV files before packaging.")
+            raise ValueError("Rebuild the desktop game jar with all six WAV files before packaging.")
         if not assets.issubset(files) or MAIN.replace(".", "/") + ".class" not in files:
             raise ValueError("Expected the built desktop game jar with its art, story, license and Codex pins.")
         if len(set(files)) != len(files) or any(
