@@ -1,11 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
@@ -16,6 +18,18 @@ import static org.junit.jupiter.api.Assertions.*;
 @Timeout(120)
 class StudioReproductionTest {
     @TempDir Path root;
+
+    /** Give the session's notebook and the portable rebuild the same isolated game installation. */
+    static void installReproductionRules(Path home) throws IOException {
+        Path bundled = Path.of("math_research_public");
+        if (!Files.isDirectory(bundled)) bundled = Path.of("src/laevateinn-math-research").resolve(bundled);
+        var rules = new RuleLoader(bundled).snapshot("reproduction", RuleLoader.Role.COORDINATOR);
+        for (String file : rules.paths()) {
+            Path copy = home.resolve("math_research_public").resolve(file);
+            Files.createDirectories(copy.getParent());
+            Files.copy(bundled.resolve(file), copy);
+        }
+    }
 
     private static final class Editor implements ResearchSession.Prompt {
         private Consumer<String> next;
@@ -41,7 +55,7 @@ class StudioReproductionTest {
     }
 
     @Test void requiresExplicitReviewForEachNewBuildAndRecheck() throws Exception {
-        Path home = Path.of(".");
+        installReproductionRules(root);
         try (var room = new ResearchSession(root, root.resolve("profile"), false)) {
             var editor = new Editor();
             room.editor = editor;
@@ -53,13 +67,13 @@ class StudioReproductionTest {
             room.screen = ResearchSession.Screen.PAPER_TOOLS;
             room.edition = 1;
             Path out = root.resolve("test.zip");
-            StudioExport.rebuild(room, home);
+            StudioExport.rebuild(room, root);
             awaitPreview(room, editor, out);
             assertTrue(editor.text.contains(body));
             assertTrue(editor.text.contains("SHA-256"));
             editor.confirm(room, editor.text + " changed");
             assertFalse(Files.exists(out));
-            StudioExport.rebuild(room, home);
+            StudioExport.rebuild(room, root);
             awaitPreview(room, editor, out);
             editor.confirm(room, editor.text);
             if (!TexCompiler.available()) {
@@ -73,7 +87,7 @@ class StudioReproductionTest {
             assertTrue(room.report.contains("手录笔记"));
             assertFalse(room.report.contains(out.toString()));
             room.screen = ResearchSession.Screen.PAPER_TOOLS;
-            StudioExport.verify(room, home);
+            StudioExport.verify(room, root);
             editor.confirm(room, out.toString());
             assertTrue(editor.text.contains("ZIP SHA-256"));
             editor.confirm(room, editor.text);

@@ -27,6 +27,7 @@ class StudioExportRetryTest {
     private final ArrayDeque<Prompt> prompts = new ArrayDeque<>();
 
     @BeforeAll static void archive() throws IOException {
+        StudioReproductionTest.installReproductionRules(home);
         var book = new Notebook(home, home.resolve("profile"));
         String id = book.start(book.topics().add("Paths", "How long is the path?").id(), "stable").id();
         book.saveDraft(id, "Old paths", "The first path has three edges.");
@@ -101,12 +102,12 @@ class StudioExportRetryTest {
     @Test @Timeout(90)
     void changingEditionBeforeTheFinalRebuildApprovalInvalidatesThePrompt() throws InterruptedException {
         Path target = output.resolve("stale.zip");
-        StudioExport.rebuild(room, Path.of("."));
-        prompts.remove().accept.accept(target.toString());
+        open("rebuild_zip").accept(target.toString());
         while (room.researchInProgress()) {
             room.tick();
             Thread.sleep(10);
         }
+        assertEquals(1, prompts.size(), room.report);
         var preview = prompts.remove();
         assertTrue(preview.text.contains("The first path has three edges."));
         room.execute("press", JSON.createObjectNode().put("id", "newer"));

@@ -34,12 +34,13 @@ class StudioSignatureEditionTest {
             room.tick();
             Thread.sleep(10);
         }
-        assertEquals(1, prompts.size(), room.message);
+        assertEquals(1, prompts.size(), room.screen == ResearchSession.Screen.REPORT ? room.report : room.message);
         return prompts.remove();
     }
 
     @Test void signedAndAnonymousPreviewsFollowTheSelectedEditionAfterRetitling() throws Exception {
         assumeTrue(TexCompiler.available());
+        StudioReproductionTest.installReproductionRules(home);
         Path profile = home.resolve("profile");
         var book = new Notebook(home, profile);
         var card = book.topics().add("Initial topic", "How many edges are there?");
@@ -65,7 +66,7 @@ class StudioSignatureEditionTest {
         assertEquals(edition, room.edition);
         press(room, "paper_tools");
         Path target = home.resolve("edition-" + edition + ".zip");
-        StudioExport.rebuild(room, Path.of("."));
+        StudioExport.rebuild(room, home);
         next(room).accept.accept(target.toString());
         Prompt blind = next(room);
         assertTrue(blind.text.contains("\n" + title + "\n"));
