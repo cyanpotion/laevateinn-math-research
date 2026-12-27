@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
@@ -24,7 +25,23 @@ public final class ShelfResults {
 
     @FunctionalInterface
     interface Source { String read(Notebook book) throws IOException; }
-    record Hit(String label, Source source) {}
+    private record Link(String label, Hit target) {}
+
+    // Assemble one node per exact claim before publishing the search, even in cyclic proofs.
+    static final class Hit {
+        private final String label;
+        private final Source source;
+        private final List<Link> links = new ArrayList<>();
+
+        Hit(String label, Source source) {
+            this.label = label;
+            this.source = source;
+        }
+
+        String label() { return label; }
+
+        void link(String label, Hit target) { links.add(new Link(label, target)); }
+    }
 
     ShelfResults(Notebook book, String report, List<Hit> hits) {
         this.book = book;
@@ -38,12 +55,45 @@ public final class ShelfResults {
 
     /** A row is selected by its original index, never by a possibly shortened title or masked claim ID. */
     public String read(int index) throws IOException {
+        return position(index).read();
+    }
+
+    /** A bookmark retains only the search-local locator, never a copy of the displayed manuscript. */
+    public Position position(int index) throws IOException {
         SearchDesk.checkCancelled();
         if (index < 0 || index >= hits.size()) throw new IOException();
-        var hit = hits.get(index);
-        String content = hit.source().read(book);
-        SearchDesk.checkCancelled();
-        return hit.label() + "\n\n" + content;
+        return new Position(hits.get(index));
+    }
+
+    /** Only links in the original, explicitly approved search can be followed. */
+    public final class Position {
+        private final Hit hit;
+
+        private Position(Hit hit) { this.hit = hit; }
+
+        /** Check whether the desktop can offer navigation without building its menu on every frame. */
+        public boolean hasDependencies() { return !hit.links.isEmpty(); }
+
+        /** Ordered menu labels. Forward and reverse proof edges have distinct prefixes. */
+        public List<String> dependencies() { return hit.links.stream().map(Link::label).toList(); }
+
+        /** Recheck the current row before following a menu item. The destination is verified on read. */
+        public Position follow(int index) throws IOException {
+            SearchDesk.checkCancelled();
+            if (index < 0 || index >= hit.links.size()) throw new IOException();
+            // The use is stored on the consumer. Recheck the departure row as well as the destination.
+            hit.source.read(book);
+            SearchDesk.checkCancelled();
+            return new Position(hit.links.get(index).target());
+        }
+
+        /** Reopen the pinned record, including when returning from another card. */
+        public String read() throws IOException {
+            SearchDesk.checkCancelled();
+            String content = hit.source.read(book);
+            SearchDesk.checkCancelled();
+            return hit.label() + "\n\n" + content;
+        }
     }
 
     static String digest(byte[] bytes) {

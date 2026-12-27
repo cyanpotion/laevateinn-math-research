@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.crosspaper.SearchDesk;
 import com.xenoamess.cyan_potion.laevateinn.crosspaper.ShelfResults;
 
 import java.io.IOException;
+import java.util.ArrayDeque;
 import java.util.concurrent.CancellationException;
 
 /** One read-only query over the visible shelf. No paper is opened or selected for the player. */
@@ -11,10 +12,15 @@ final class StudioKnowledge {
     private static final String RESULTS = "数学知识库", SOURCE = "知识库来源";
     private static final int X = 265, Y = 122, WIDTH = 394, HEIGHT = 42;
     private ShelfResults results;
+    private record Visit(ShelfResults.Position position, int page) {}
+    private final ArrayDeque<Visit> history = new ArrayDeque<>();
+    private ShelfResults.Position source;
     private int returnPage, selected;
 
     void clear() {
         results = null;
+        source = null;
+        history.clear();
         returnPage = selected = 0;
     }
 
@@ -29,17 +35,27 @@ final class StudioKnowledge {
 
     void paint(StudioCanvas c, ResearchSession s) {
         if (results == null || !s.progress.isEmpty()) return;
-        if (reading(s)) c.button("knowledge_source", "回到结果", 492, Y, 166, HEIGHT, false, true);
-        else if (current(s)) c.button("knowledge_source", "查看来源  ·  选择命中位置", X, Y, WIDTH, HEIGHT, false, true);
+        if (reading(s)) {
+            if (source != null && source.hasDependencies())
+                c.button("knowledge_links", "查看依赖", X, Y, 206, HEIGHT, false, true);
+            c.button("knowledge_source", history.isEmpty() ? "回到结果" : "回到来源", 492, Y, 166, HEIGHT, false, true);
+        } else if (current(s)) c.button("knowledge_source", "查看来源  ·  选择命中位置", X, Y, WIDTH, HEIGHT, false, true);
+    }
+
+    void links(ResearchSession s) {
+        if (!reading(s) || source == null || !s.progress.isEmpty()) return;
+        var origin = source;
+        var book = s.notebook;
+        s.picker.open("依赖哪些结论 · 用于哪些论文", origin.dependencies(), 0, X, Y, WIDTH, HEIGHT, index -> {
+            if (source == origin && s.notebook == book && reading(s)) openSource(s, index, null);
+        });
     }
 
     void choose(ResearchSession s) {
         if (results == null || !s.progress.isEmpty()) return;
         if (reading(s)) {
-            s.report = results.report();
-            s.reportTitle = RESULTS;
-            s.reportPage = returnPage;
-            s.message = "已回到原检索页。可继续核对其他命中位置。";
+            if (!history.isEmpty()) openSource(s, selected, history.getFirst());
+            else returnToResults(s);
             return;
         }
         if (!current(s)) return;
@@ -47,25 +63,54 @@ final class StudioKnowledge {
         var book = s.notebook;
         s.picker.open("选择一处查看本机原文", shown.labels(), selected, X, Y, WIDTH, HEIGHT, index -> {
             if (results != shown || s.notebook != book || !current(s)) return;
-            s.async("正在核对来源版本和原文…", () -> {
-                String source;
-                try {
-                    source = shown.read(index);
-                } catch (IOException | SecurityException | CancellationException unavailable) {
-                    return () -> {
-                        if (results == shown && current(s)) s.message = "未打开来源。请核对稿件、结论和规范后重新检索。";
-                    };
-                }
+            openSource(s, index, null);
+        });
+    }
+
+    private void returnToResults(ResearchSession s) {
+        source = null;
+        history.clear();
+        s.report = results.report();
+        s.reportTitle = RESULTS;
+        s.reportPage = returnPage;
+        s.message = "已回到原检索页。可继续核对其他命中位置。";
+    }
+
+    private void openSource(ResearchSession s, int index, Visit back) {
+        var shown = results;
+        var book = s.notebook;
+        var origin = source;
+        var report = s.report;
+        s.async("正在核对来源版本和原文…", () -> {
+            ShelfResults.Position next;
+            String content;
+            try {
+                next = back != null ? back.position : origin == null ? shown.position(index) : origin.follow(index);
+                content = next.read();
+            } catch (IOException | SecurityException | CancellationException unavailable) {
                 return () -> {
-                    if (results != shown || s.notebook != book || !current(s)) return;
+                    if (results != shown || s.notebook != book || s.report != report) return;
+                    if (origin != null) returnToResults(s);
+                    s.message = "来源现不可访问。请核对稿件、结论和规范后重新检索。";
+                };
+            }
+            return () -> {
+                if (results != shown || s.notebook != book || s.report != report) return;
+                if (origin == null) {
                     returnPage = s.reportPage;
                     selected = index;
-                    s.report = source;
-                    s.reportTitle = SOURCE;
-                    s.reportPage = 0;
-                    s.message = "本机只读。点「回到结果」继续查阅，点「收起」返回书架。";
-                };
-            });
+                } else if (back == null) {
+                    history.push(new Visit(origin, s.reportPage));
+                } else {
+                    history.pop();
+                }
+                source = next;
+                s.report = content;
+                s.reportTitle = SOURCE;
+                s.reportPage = back == null ? 0 : back.page;
+                s.message = next.hasDependencies() ? "本机只读。点「查看依赖」核对本次范围内的直接证明关系。"
+                        : "本机只读。点「回到结果」继续查阅，点「收起」返回书架。";
+            };
         });
     }
 

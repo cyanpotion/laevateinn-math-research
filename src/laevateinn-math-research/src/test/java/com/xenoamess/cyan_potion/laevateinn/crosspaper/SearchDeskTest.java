@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -449,6 +451,89 @@ class SearchDeskTest {
         String changed = run(form + "A,B");
         assertTrue(changed.contains("依赖待复核"), changed);
         assertFalse(changed.contains("依赖 书架") || changed.contains("用于 书架"));
+    }
+
+    private KnowledgeIndex.Claim card(String id, String statement, List<KnowledgeIndex.Use> uses) {
+        return new KnowledgeIndex.Claim(id, "", "graph", statement, List.of(), KnowledgeIndex.Status.PROVED,
+                "", List.of(), List.of("p.3"), new KnowledgeIndex.Evidence("notes", "reader", "a".repeat(64)), uses);
+    }
+
+    private KnowledgeIndex.Use dependency(KnowledgeIndex.Pin pin) {
+        return new KnowledgeIndex.Use(pin, KnowledgeIndex.Purpose.RESULT, "private site", Map.of(), "private review");
+    }
+
+    @Test void followsOnlyInScopeProofEdgesBeyondBothThePhraseAndTheThreeItemPreview() throws Exception {
+        var lemmas = new ArrayList<KnowledgeIndex.Claim>();
+        for (int i = 0; i < 7; i++) lemmas.add(card("secret" + i, "Lemma number " + i, List.of()));
+        register("A", SECOND, lemmas);
+        var index = KnowledgeIndex.rebuild(notebook.store(), notebook.rules(), Set.of("A"));
+        var pins = lemmas.stream().map(c -> index.find(new KnowledgeIndex.Key("A", c.id())).orElseThrow().pin()).toList();
+        var uses = new ArrayList<KnowledgeIndex.Use>();
+        for (int i = 0; i < 4; i++) uses.add(dependency(pins.get(i)));
+        uses.add(dependency(pins.getFirst()));
+        uses.add(new KnowledgeIndex.Use(pins.get(4), KnowledgeIndex.Purpose.CITATION, "p.4", Map.of(), ""));
+        uses.add(dependency(new KnowledgeIndex.Pin(pins.get(5).key(), 1, pins.get(5).fingerprint())));
+        uses.add(dependency(new KnowledgeIndex.Pin(pins.get(6).key(), 2, "f".repeat(64))));
+        register("B", "Lemma 3. Path segments.", List.of(card("T4", "Target statement", uses)));
+        var shelf = List.of(notebook.store().open("B"), notebook.store().open("A"));
+        String form = "范围=书架\n类型=结论卡\n词句=Target";
+        var results = SearchDesk.shelfResults(notebook, shelf, form);
+        assertEquals(1, results.labels().size());
+        assertTrue(results.report().contains("等 4 项"), results.report());
+        var target = results.position(0);
+        var dependencies = target.dependencies();
+        assertEquals(4, dependencies.stream().distinct().count());
+        assertEquals(4, dependencies.size());
+        assertTrue(dependencies.stream().allMatch(item -> item.startsWith("依赖 · 书架 2") && item.contains("〔本次 ")));
+        assertFalse(dependencies.toString().contains("private") || dependencies.toString().contains("secret"));
+        var last = target.follow(3);
+        assertTrue(last.read().contains("Lemma number 3"));
+        assertEquals(List.of("用于 · 书架 1 · 第 2 版 · T4"), last.dependencies());
+        assertEquals(target.read(), last.follow(0).read());
+        assertThrows(IOException.class, () -> target.follow(4));
+        assertTrue(SearchDesk.shelfResults(notebook, shelf, form.replace("书架", "B")).position(0)
+                .dependencies().isEmpty());
+        assertTrue(SearchDesk.shelfResults(notebook, shelf.subList(0, 1), form).position(0).dependencies().isEmpty());
+    }
+
+    @Test void rechecksBothEndsOfAJumpEvenWhenTheMathematicalPinIsUnchanged() throws Exception {
+        var lemma = card("L", "First statement", List.of());
+        register("A", SECOND, List.of(lemma));
+        var pin = KnowledgeIndex.rebuild(notebook.store(), notebook.rules(), Set.of("A"))
+                .find(new KnowledgeIndex.Key("A", "L")).orElseThrow().pin();
+        var use = dependency(pin);
+        String body = "Lemma 3. Path segments.";
+        register("B", body, List.of(card("T", "Target statement", List.of(use))));
+        var result = SearchDesk.shelfResults(notebook, notebook.store().list(), "范围=书架\n类型=结论卡\n词句=Target");
+        var consumer = result.position(0);
+        var source = consumer.follow(0);
+        assertTrue(source.read().contains("First statement"));
+        register("B", body, List.of(card("T", "Target statement", List.of())));
+        assertThrows(IOException.class, () -> consumer.follow(0).read());
+        assertThrows(IOException.class, () -> source.follow(0).read());
+        register("B", body, List.of(card("T", "Target statement", List.of(use))));
+        register("A", SECOND, List.of(new KnowledgeIndex.Claim("L", "", "graph", lemma.statement(), List.of(),
+                lemma.status(), "", List.of(), List.of("p.8"), lemma.evidence(), List.of())));
+        assertThrows(IOException.class, () -> consumer.follow(0).read());
+        assertThrows(IOException.class, () -> source.follow(0).read());
+    }
+
+    @Test void aCycleBeyondTheMatchingCardCanBeBrowsedAndStillRequiresReview() throws Exception {
+        var first = card("A1", "Start", List.of());
+        var second = card("A2", "Middle", List.of());
+        var third = card("A3", "End", List.of());
+        register("A", SECOND, List.of(first, second, third));
+        var index = KnowledgeIndex.rebuild(notebook.store(), notebook.rules(), Set.of("A"));
+        var toSecond = dependency(index.find(new KnowledgeIndex.Key("A", "A2")).orElseThrow().pin());
+        var toThird = dependency(index.find(new KnowledgeIndex.Key("A", "A3")).orElseThrow().pin());
+        register("A", SECOND, List.of(card("A1", "Start", List.of(toSecond)), card("A2", "Middle", List.of(toThird)),
+                card("A3", "End", List.of(toSecond))));
+        var results = SearchDesk.shelfResults(notebook, notebook.store().list(), "范围=A\n类型=结论卡\n词句=Start");
+        var middle = results.position(0).follow(0);
+        assertTrue(middle.read().contains("依赖待复核"));
+        var end = middle.follow(0);
+        assertTrue(end.read().contains("End"));
+        assertEquals(middle.read(), end.follow(0).read());
     }
 
     @Test void failsClosedOnBadInputDamageOverlongRowsAndSensitiveHeadings() throws Exception {

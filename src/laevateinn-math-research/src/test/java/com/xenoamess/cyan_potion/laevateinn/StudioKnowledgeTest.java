@@ -13,6 +13,8 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
@@ -163,6 +165,92 @@ final class StudioKnowledgeTest {
         assertTrue(SearchDesk.searchShelf(book, shelf, "词句=edge\n范围=b").contains("命中 0 处"));
         store.saveDraft("a", "A changed edge.", null);
         assertTrue(SearchDesk.searchShelf(book, shelf, form).contains("书架记录已变化"));
+    }
+
+    private static void register(Notebook book, String id, String statement, List<KnowledgeIndex.Use> uses)
+            throws Exception {
+        var paper = book.store().open(id);
+        var source = Files.readAllBytes(paper.versions().getLast().source());
+        var digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source));
+        var claim = new KnowledgeIndex.Claim("L1", "", "graph", statement, List.of(), KnowledgeIndex.Status.PROVED,
+                "", List.of(), List.of("p.4"), new KnowledgeIndex.Evidence("notes", "author", digest), uses);
+        var manifest = new KnowledgeIndex.Manuscript(id, paper.versions().size(), digest, List.of(claim));
+        book.store().saveEvidence(id, "research/claims.json", JSON.writeValueAsBytes(manifest));
+    }
+
+    @Test void privateProofNavigationRestoresEachSourcePageAndPreservesTheOpenEdition() throws Exception {
+        Path game = Files.isDirectory(Path.of("math_research_public")) ? Path.of("") : Path.of("src/laevateinn-math-research");
+        Path profile = Files.createDirectories(home.resolve("profile"));
+        Files.writeString(profile.resolve("collection.txt"), home.resolve("papers").toString());
+        try (var room = new ResearchSession(game, profile, false)) {
+            room.nativeEditor();
+            var book = room.notebook;
+            assertEquals(home.resolve("papers"), book.collection());
+            var store = book.store();
+            store.create("a", "Paths");
+            store.saveDraft("a", "Previous edition.", null);
+            store.saveDraft("a", "A lemma.", null);
+            register(book, "a", "Private lemma.", List.of());
+            var pin = KnowledgeIndex.rebuild(store, book.rules(), Set.of("a"))
+                    .find(new KnowledgeIndex.Key("a", "L1")).orElseThrow().pin();
+            store.create("b", "Paths");
+            store.saveDraft("b", "A theorem.", null);
+            var use = new KnowledgeIndex.Use(pin, KnowledgeIndex.Purpose.RESULT, "p.8", Map.of(), "private");
+            register(book, "b", "Private theorem.\n".repeat(20), List.of(use));
+            click(room, "library");
+            click(room, "book_" + room.papers.indexOf(store.open("a")));
+            click(room, "older");
+            var desk = room.paper;
+            click(room, "library");
+            submit(room, "范围=书架\n类型=结论卡\n词句=theorem");
+            var report = room.report;
+            click(room, "knowledge_source");
+            click(room, "choice_0");
+            await(room);
+            var theorem = room.report;
+            assertTrue(theorem.contains("Private theorem."), theorem);
+            click(room, "report_next");
+            assertEquals(1, room.reportPage);
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("press", JSON.createObjectNode().put("id", "knowledge_links")));
+            click(room, "knowledge_links");
+            click(room, "choice_0");
+            await(room);
+            assertTrue(room.privateDraftReport());
+            assertTrue(room.report.contains("Private lemma."), room.report);
+            assertFalse(room.state().toString().contains("Private lemma."));
+            room.nativeCapture(() -> fail("A dependency source must stay private"));
+            assertTrue(room.screenshot().length > 0);
+            assertEquals(0, room.reportPage);
+            click(room, "knowledge_links");
+            click(room, "choice_0");
+            await(room);
+            assertEquals(theorem, room.report);
+            click(room, "knowledge_source");
+            await(room);
+            assertTrue(room.report.contains("Private lemma."));
+            click(room, "knowledge_source");
+            await(room);
+            assertEquals(theorem, room.report);
+            assertEquals(1, room.reportPage);
+            click(room, "knowledge_source");
+            assertSame(report, room.report);
+            assertFalse(room.privateDraftReport());
+            click(room, "knowledge_source");
+            click(room, "choice_0");
+            await(room);
+            click(room, "knowledge_links");
+            click(room, "choice_0");
+            await(room);
+            register(book, "b", "New statement.", List.of());
+            click(room, "knowledge_source");
+            await(room);
+            assertSame(report, room.report);
+            assertTrue(room.message.contains("来源现不可访问"), room.message);
+            click(room, "report_close");
+            assertSame(desk, room.paper);
+            assertEquals(1, room.edition);
+        }
     }
 
     @Test void shelfFiltersRegisteredClaimsWithoutDisclosingPremisesOrEditingEvidence() throws Exception {

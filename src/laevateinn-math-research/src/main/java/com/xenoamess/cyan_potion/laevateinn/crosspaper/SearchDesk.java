@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -272,6 +273,8 @@ public final class SearchDesk {
         private final List<ShelfResults.Hit> hits = new ArrayList<>();
         private final boolean withLinks;
         private final Map<KnowledgeIndex.Key, Integer> maskedLabels = new HashMap<>();
+        private final Map<KnowledgeIndex.Key, ShelfResults.Hit> cards = new LinkedHashMap<>();
+        private final ArrayDeque<KnowledgeIndex.Key> pendingCards = new ArrayDeque<>();
         private record Scope(int slot, int edition, String prefix, Paper paper) {}
         private final Map<String, Scope> claims = new LinkedHashMap<>();
         private int attempted, skipped, completed, bytes;
@@ -361,15 +364,52 @@ public final class SearchDesk {
                 var claim = hit.entry().claim();
                 // A match may include the full premise or alias. Display only its category.
                 String reason = hit.match().split(" · ", 2)[0];
+                var direct = links(index, pin);
                 add(scope.prefix + " · 结论 " + claimLabel(pin.key()) + " · " + label(claim.locations().getFirst())
                         + " · " + reason + " · 登记为" + STATUSES.get(claim.status())
-                        + (hit.needsReview() ? " · 依赖待复核" : "") + links(index, pin),
+                        + (hit.needsReview() ? " · 依赖待复核" : "")
+                        + positions("依赖", direct.sources) + positions("用于", direct.consumers),
                         withLinks ? ShelfResults.claim(scope.paper, hit.entry(), index.rulesDigest()) : null);
                 if (hitLimitExceeded) break;
+                if (withLinks) cards.put(pin.key(), hits.getLast());
+            }
+            // Filters select starting points. A proof may use a claim that did not match the phrase.
+            if (cards.isEmpty()) return;
+            var review = new HashSet<KnowledgeIndex.Key>();
+            for (var link : index.review().keySet()) review.add(link.consumer());
+            pendingCards.addAll(cards.keySet());
+            while (!pendingCards.isEmpty()) {
+                checkCancelled();
+                var key = pendingCards.removeFirst();
+                var direct = links(index, index.find(key).orElseThrow(IOException::new).pin());
+                connect(index, cards.get(key), "依赖", direct.sources, review);
+                connect(index, cards.get(key), "用于", direct.consumers, review);
             }
         }
 
-        private String links(KnowledgeIndex index, KnowledgeIndex.Pin pin) {
+        private void connect(KnowledgeIndex index, ShelfResults.Hit from, String direction,
+                             Set<KnowledgeIndex.Key> targets, Set<KnowledgeIndex.Key> review) throws IOException {
+            for (var key : targets) {
+                checkCancelled();
+                var scope = claims.get(key.paperId());
+                var target = cards.get(key);
+                if (target == null) {
+                    var entry = index.find(key).orElseThrow(IOException::new);
+                    if (scope == null || scope.edition != entry.pin().edition()) throw new IOException();
+                    target = new ShelfResults.Hit(scope.prefix + " · 结论 " + claimLabel(key)
+                            + " · 登记为" + STATUSES.get(entry.claim().status())
+                            + (review.contains(key) ? " · 依赖待复核" : ""),
+                            ShelfResults.claim(scope.paper, entry, index.rulesDigest()));
+                    cards.put(key, target);
+                    pendingCards.addLast(key);
+                }
+                from.link(direction + " · 书架 " + scope.slot + " · 第 " + scope.edition + " 版 · " + claimLabel(key), target);
+            }
+        }
+
+        private record Relations(Set<KnowledgeIndex.Key> sources, Set<KnowledgeIndex.Key> consumers) {}
+
+        private Relations links(KnowledgeIndex index, KnowledgeIndex.Pin pin) {
             var sources = new LinkedHashSet<KnowledgeIndex.Key>();
             for (var link : index.uses(pin.key())) {
                 var source = link.use().source();
@@ -380,7 +420,7 @@ public final class SearchDesk {
             for (var link : index.usersAt(pin)) {
                 if (link.use().purpose() == KnowledgeIndex.Purpose.RESULT) consumers.add(link.consumer());
             }
-            return positions("依赖", sources) + positions("用于", consumers);
+            return new Relations(sources, consumers);
         }
 
         private String claimLabel(KnowledgeIndex.Key key) {

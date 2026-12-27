@@ -1824,6 +1824,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 edit("自动研究预算  ·  仅控制后续请求", budget.template(scope), form -> {
                     budget.save(scope, form);
                     message = "研究预算已保存，旧记录和已用量保留。";
+            case "knowledge_links" -> knowledge.links(this);
                 });
             }
             case "budget_history" -> {
