@@ -19,7 +19,8 @@ final class ClaimMapping {
 
     private ClaimMapping() {}
 
-    static String report(Notebook notebook, String paperId, int edition, Path gameHome, List<ClaimForm.Entry> entries) {
+    static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile,
+                         List<ClaimForm.Entry> entries) {
         try {
             var store = notebook.store();
             var paper = store.open(paperId);
@@ -33,7 +34,7 @@ final class ClaimMapping {
             } catch (NoSuchFileException absent) {
                 return UNAVAILABLE;
             }
-            var rules = new RuleLoader(gameHome.resolve("math_research_public"));
+            var rules = RuleLoader.selected(gameHome, profile);
             var index = KnowledgeIndex.rebuild(store, rules, Set.of(paperId));
             if (index.unavailable().containsKey(paperId)) return UNAVAILABLE;
             var targets = new HashMap<String, KnowledgeIndex.Claim>();
@@ -73,7 +74,7 @@ final class ClaimMapping {
             return names + differences("结论", statements) + differences("前提", premises)
                     + "\n只按登记原文逐字对照，仍须核对定义、量词和边界。";
         } catch (IOException | IllegalArgumentException unavailable) {
-            return "无法比对登记表，请检查稿件及本机公共研究规范。";
+            return "无法比对登记表，请检查稿件，并按当前选择核对公共研究规范或私人摘录的核准状态。";
         }
     }
 

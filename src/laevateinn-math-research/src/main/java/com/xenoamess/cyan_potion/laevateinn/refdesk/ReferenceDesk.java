@@ -9,7 +9,6 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Inventory;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -19,7 +18,6 @@ import java.util.HexFormat;
 import java.util.Optional;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** Local source evidence for one archived edition. No report or player entry is a review receipt. */
 public final class ReferenceDesk {
@@ -47,7 +45,8 @@ public final class ReferenceDesk {
         var current = source.orElseThrow();
         String saved = ReferenceLedger.read(profile, paperId, edition, current.digest);
         String verified = ReferenceAuditSummary.report(notebook, paperId, edition);
-        String manual = render(notebook, paperId, edition, profile, rules(gameHome), current, saved);
+        var policy = rules(gameHome, profile);
+        String manual = render(notebook, paperId, edition, profile, policy == null ? "" : policy.digest, current, saved);
         return verified.isEmpty() ? manual : verified + "\n\n" + manual;
     }
 
@@ -96,7 +95,7 @@ public final class ReferenceDesk {
             throws IOException {
         var snapshot = selected(notebook, paperId, edition);
         String previous = ReferenceLedger.read(profile, paperId, edition, snapshot.digest);
-        String heading = heading(profile, paperId, edition, snapshot.digest, rules(gameHome), previous);
+        String heading = heading(profile, paperId, edition, snapshot.digest, editableRules(gameHome, profile), previous);
         return heading + "\n" + SourceEvidence.template(snapshot.index, previous);
     }
 
@@ -118,17 +117,18 @@ public final class ReferenceDesk {
         if (form == null || form.length() > 1024 * 1024) throw new IOException("请检查表单长度。");
         var current = selected(notebook, paperId, edition);
         String previous = ReferenceLedger.read(profile, paperId, edition, current.digest);
-        String policy = rules(gameHome);
+        var policy = editableRules(gameHome, profile);
         String marker = heading(profile, paperId, edition, current.digest, policy, previous) + "\n";
         String input = form.replace("\r\n", "\n");
         if (!input.startsWith(marker)) throw new IOException("稿件、规范或证据已变化，请重开表单。");
         String updated = SourceEvidence.parse(current.index, input.substring(marker.length()));
         if (updated.isBlank()) throw new IOException("没有可登记的证据。原有记录已保留。");
-        String preview = render(notebook, paperId, edition, profile, policy, current, updated);
+        String preview = render(notebook, paperId, edition, profile, policy.digest, current, updated);
         // A later edition leaves the old archive and its form marker valid. Recheck after building the preview.
         if (notebook.store().open(paperId).versions().size() != edition) {
             throw new IOException("当前稿件已换版。旧版证据仅供查阅，请打开最新版逐处核对后登记。");
         }
+        if (!policy.equals(rules(gameHome, profile))) throw new IOException("规范已变化，请重开表单。");
         ReferenceLedger.save(profile, paperId, edition, current.digest, previous, updated);
         return "已保存本机证据，未提交核验结论。\n" + preview;
     }
@@ -151,23 +151,36 @@ public final class ReferenceDesk {
         return Optional.of(new Snapshot(BibliographyIndex.scanText(source), hash(archive), draft.isPresent(), source));
     }
 
-    private static String rules(Path home) {
+    private record Policy(String digest, String revision) {}
+
+    private static Policy rules(Path home, Path profile) {
+        var loader = RuleLoader.selected(home, profile);
         try {
-            Path root = home.toRealPath().resolve("math_research_public");
-            if (!Files.isDirectory(root, NOFOLLOW_LINKS) || !root.toRealPath().equals(root)) return "";
-            var loader = new RuleLoader(root);
-            var coordinator = loader.snapshot(6, RuleLoader.Role.COORDINATOR);
-            var independent = loader.snapshot(6, RuleLoader.Role.INDEPENDENT);
-            if (coordinator.digest().equals(independent.digest())) return coordinator.digest();
+            String revision = loader.selectionRevision();
+            String digest = "";
+            try {
+                var coordinator = loader.snapshot(6, RuleLoader.Role.COORDINATOR);
+                loader.requiringDigest(coordinator.digest()).snapshot(6, RuleLoader.Role.INDEPENDENT);
+                digest = coordinator.digest();
+            } catch (IOException | SecurityException unavailable) {
+                // A missing bundle still permits local notes. Never treat missing consent as that case.
+                if (loader.isPrivate()) return null;
+            }
+            return revision.equals(loader.selectionRevision()) ? new Policy(digest, revision) : null;
         } catch (IOException | SecurityException unavailable) {
-            // Offline notes are still useful, but there is no basis for a formal review.
+            return null;
         }
-        return "";
     }
 
-    private static String heading(Path profile, String paperId, int edition, String digest, String rules, String data) {
+    private static Policy editableRules(Path home, Path profile) throws IOException {
+        var policy = rules(home, profile);
+        if (policy == null) throw new IOException("无法核对第 6 步规范，请核对所选规范及两种角色的摘录后重开表单。");
+        return policy;
+    }
+
+    private static String heading(Path profile, String paperId, int edition, String digest, Policy rules, String data) {
         return "# 请保留本行  第 " + edition + " 版  绑定=" + hash(profile.toAbsolutePath().normalize() + "\0"
-                + paperId + "\0" + edition + "\0" + digest + "\0" + rules + "\0" + data);
+                + paperId + "\0" + edition + "\0" + digest + "\0" + rules.digest + "\0" + rules.revision + "\0" + data);
     }
 
     private static String hash(String value) {
@@ -185,7 +198,7 @@ public final class ReferenceDesk {
                 .append(snapshot.notes ? "按英文草稿正文定位，首行从标题下一行算起。命令仅作引文线索。"
                         : "按已归档的 main.tex 定位，行列从 1 开始。")
                 .append("\n手录清单未检查外部文献库、分章、原文和 PDF。手录证据不计入核验率。\n")
-                .append(rules.isEmpty() ? "第 6 步公共规范缺失或两种角色的依赖不一致，请核对规范包。"
+                .append(rules.isEmpty() ? "第 6 步规范未就绪或两种角色的依赖不一致，请核对所选规范及两种角色的摘录。"
                         : "第 6 步规范版本  " + rules.substring(0, 12))
                 .append("  ·  稿源摘要  ").append(snapshot.digest, 0, 12)
                 .append("\n\n").append(SourceEvidence.report(index, saved)).append("\n\n");

@@ -479,7 +479,7 @@ public final class ClaimDesk {
             missing(text, "前提", entries.stream().filter(e -> e.premises().isBlank()).toList());
             missing(text, "证据位置", entries.stream().filter(e -> e.evidence().isBlank()).toList());
             missing(text, "Lean 声明名", entries.stream().filter(e -> e.lean().isBlank()).toList());
-            text.append('\n').append(ClaimMapping.report(notebook, page.id, page.edition, gameHome, entries));
+            text.append('\n').append(ClaimMapping.report(notebook, page.id, page.edition, gameHome, profile, entries));
             if (page.edition > 1 && !page.priorUnavailable) {
                 text.append('\n').append(page.previous.isEmpty() ? "上一版未保存清单，无法对照。"
                         : ClaimChanges.report(page.previous, entries));

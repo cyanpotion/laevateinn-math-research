@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn.refdesk;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -230,5 +232,46 @@ final class ReferenceDeskTest {
         assertTrue(text.contains("仅列部分问题"), text);
         assertTrue(text.length() <= 2_000);
         assertFalse(text.contains("手录:line"));
+    }
+
+    @Test void formBindsBothApprovedPrivateRolesAndRejectsLostConsent() throws IOException {
+        book.store().create("audit", "Euler");
+        book.store().saveDraft("audit", "Plain text.", null);
+        var root = Files.createDirectory(home.resolve("private-rules"));
+        Files.createDirectories(root.resolve("docs/research"));
+        String prompt = "docs/research/REFERENCE_AUDIT_PROMPT.md";
+        String audit = "docs/research/REFERENCE_AUDIT.md";
+        String template = "docs/research/REFERENCE_AUDIT_TEMPLATE.md";
+        Files.writeString(root.resolve("rules.json"), """
+                {"format":1,"common":[],"steps":{"6":["%s","%s","%s"]},
+                 "sections":{"6":{"use":"自动修订并复核至通过","independent":"仅核验"}}}
+                """.formatted(prompt, audit, template));
+        Files.writeString(root.resolve(prompt), "local only\n## 自动修订并复核至通过\nEdit.\n## 仅核验\nInspect.");
+        Files.writeString(root.resolve(audit), "local only\nCheck each citation.");
+        Files.writeString(root.resolve(template), "local only\nRecord the source.\nRecord the page.");
+        var selection = new RuleSelection(home, profile);
+        selection.choosePrivate(root);
+        selection.approve(selection.preview(audit, "2"));
+        selection.approve(selection.preview(template, "2"));
+        selection.approve(selection.preview(prompt, "2-3,4-5"));
+        var snapshot = RuleLoader.selected(home, profile).snapshot(6, RuleLoader.Role.COORDINATOR);
+        assertTrue(snapshot.privateSource());
+        String report = ReferenceDesk.report(book, "audit", 1, home, profile);
+        assertTrue(report.contains(snapshot.digest().substring(0, 12)), report);
+        assertFalse(report.contains("Edit.") || report.contains("Inspect.") || report.contains("local only"));
+        String form = ReferenceDesk.template(book, "audit", 1, home, profile) + ROW;
+        selection.approve(selection.preview(template, "3"));
+        assertThrows(IOException.class, () -> ReferenceDesk.save(book, "audit", 1, home, profile, form));
+        String revised = ReferenceDesk.template(book, "audit", 1, home, profile) + ROW;
+        assertNotEquals(form, revised);
+        selection.approve(selection.preview(prompt, "2-3"));
+        assertTrue(ReferenceDesk.report(book, "audit", 1, home, profile).contains("规范未就绪"));
+        assertThrows(IOException.class, () -> ReferenceDesk.save(book, "audit", 1, home, profile, revised));
+        assertThrows(IOException.class, () -> ReferenceDesk.template(book, "audit", 1, home, profile));
+        selection.approve(selection.preview(prompt, "2-3,4-5"));
+        assertThrows(IOException.class, () -> ReferenceDesk.save(book, "audit", 1, home, profile, revised));
+        String fresh = ReferenceDesk.template(book, "audit", 1, home, profile);
+        assertFalse(fresh.contains(ROW));
+        assertTrue(ReferenceDesk.save(book, "audit", 1, home, profile, fresh + ROW).contains("已保存本机证据"));
     }
 }

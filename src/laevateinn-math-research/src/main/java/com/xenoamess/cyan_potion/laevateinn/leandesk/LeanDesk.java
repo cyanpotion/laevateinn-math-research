@@ -28,7 +28,7 @@ public final class LeanDesk {
     /** Read only the selected paper. The report omits source text, identifiers and machine paths. */
     public static String report(Notebook notebook, String paperId, int edition, Path gameHome, Path profile)
             throws IOException {
-        return open(notebook, paperId, edition).summary(rules(gameHome));
+        return open(notebook, paperId, edition).summary(rules(gameHome, profile));
     }
 
     /**
@@ -49,7 +49,7 @@ public final class LeanDesk {
             store.readVersion(paperId, edition);
             var saved = draft.get();
             return "第 " + edition + " 版 Lean 草稿 · 仅列文本扫描结果，未附源码。\n"
-                    + saved.provenance(lock(paper.directory()), rules(gameHome))
+                    + saved.provenance(lock(paper.directory()), rules(gameHome, profile), false)
                     + "\n" + LeanScan.describe(saved.source) + DISCLAIMER;
         } catch (IOException | IllegalArgumentException invalid) {
             throw new IOException("无法核对本版 Lean 草稿，请检查本地存档。");
@@ -70,7 +70,7 @@ public final class LeanDesk {
         synchronized (notebook) {
             var view = open(notebook, paperId, edition);
             if (!view.editable) throw new IOException("仅能保存最新可编辑稿的 Lean 草稿。请重新选择稿件。");
-            String rules = rules(gameHome);
+            String rules = rules(gameHome, profile);
             // An editor may normalize CRLF on open. Formatting line endings is not a new review.
             Difference change = view.draft.map(previous -> difference(previous.source, form))
                     .orElse(new Difference("首次保存", false));
@@ -127,12 +127,11 @@ public final class LeanDesk {
     }
 
     // Local scratch work remains editable if the package is offline or under repair.
-    private static String rules(Path home) {
-        if (home == null || home.toString().startsWith("\\\\") || home.toString().startsWith("//")) return "";
+    private static String rules(Path home, Path profile) {
+        if (home == null || profile == null || home.toString().startsWith("\\\\")
+                || home.toString().startsWith("//")) return "";
         try {
-            Path root = home.toRealPath().resolve("math_research_public");
-            if (!root.equals(root.toRealPath())) return "";
-            return new RuleLoader(root).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
+            return RuleLoader.selected(home, profile).snapshot(4, RuleLoader.Role.COORDINATOR).digest();
         } catch (IOException | SecurityException unavailable) {
             return "";
         }
@@ -187,14 +186,15 @@ public final class LeanDesk {
             return (HEADER + lock + (rules.isEmpty() ? "" : RULES + rules) + separator + source).getBytes(UTF_8);
         }
 
-        String provenance(String currentLock, String currentRules) {
+        String provenance(String currentLock, String currentRules, boolean showDigest) {
             var text = new StringBuilder("保存时版本锁  ·  ").append(label(lock));
             if (!currentLock.equals(lock)) text.append("\n版本锁有变化，请在当前环境重新核对依赖和证明。");
             if (rules.isEmpty()) text.append("\n草稿未记录第 4 步规范版本，请重新核对。");
             else if (currentRules.isEmpty()) text.append("\n当前无法比对第 4 步规范。");
             else if (!rules.equals(currentRules)) {
-                text.append("\n第 4 步规范已变化。草稿保存于 ").append(rules, 0, 12)
-                        .append("，请按新规范重查结论清单与目标映射。");
+                text.append("\n第 4 步规范已变化。");
+                if (showDigest) text.append("草稿保存于 ").append(rules, 0, 12).append("。");
+                text.append("请按新规范重查结论清单与目标映射。");
             }
             return text.toString();
         }
@@ -210,7 +210,7 @@ public final class LeanDesk {
                         .append(editable ? "请在本机编辑框中手写或粘贴源码后保存。" : "请切换到最新可编辑稿。");
             } else {
                 Draft saved = draft.get();
-                text.append('\n').append(saved.provenance(lock, rules));
+                text.append('\n').append(saved.provenance(lock, rules, true));
                 text.append('\n').append(LeanScan.describe(saved.source, comparison.map(Draft::source).orElse(null)));
                 if (edition > 1) {
                     text.append("\n与上一版草稿比较  ·  ")
@@ -218,7 +218,7 @@ public final class LeanDesk {
                                     .orElse("无可读的上一版草稿"));
                 }
             }
-            if (rules.isEmpty()) text.append("\n第 4 步规范未就绪，请检查 math_research_public。");
+            if (rules.isEmpty()) text.append("\n第 4 步规范未就绪，请检查所选规范及摘录的核准状态。");
             else text.append("\n第 4 步规范  ·  ").append(rules, 0, 12)
                     .append("\n待核对  ·  ").append(StepReport.required(4).stream().sorted()
                             .map(StepReport.Check::description).collect(Collectors.joining("、")));

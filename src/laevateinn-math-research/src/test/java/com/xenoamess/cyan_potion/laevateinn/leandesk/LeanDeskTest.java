@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.leandesk;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -279,5 +280,42 @@ final class LeanDeskTest {
         assertTrue(many.contains("待补标记 100 处"));
         assertTrue(many.contains("仅列前 8 处"));
         assertFalse(many.contains("第 9 行"));
+    }
+
+    @Test void draftPinsApprovedExcerptsAndNeverRelabelsThemWhenConsentChanges() throws IOException {
+        Path draft = paper("proof").resolve("lean/DraftV001.lean");
+        Path library = Files.createDirectory(home.resolve("PRIVATE-library"));
+        Path bundled = Files.createDirectory(home.resolve("math_research_public"));
+        String manifest = """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"4":["MEMORY.md"]}}
+                """;
+        Files.writeString(bundled.resolve("rules.json"), manifest);
+        Files.writeString(bundled.resolve("MEMORY.md"), "Bundled rule.");
+        Files.writeString(library.resolve("rules.json"), manifest);
+        Files.writeString(library.resolve("MEMORY.md"), "PRIVATE notes\nCheck induction.\nCheck the base case.");
+        var selection = new RuleSelection(home, profile);
+        selection.choosePrivate(library);
+        selection.approve(selection.preview("MEMORY.md", "2"));
+        var snapshot = RuleLoader.selected(home, profile).snapshot(4, RuleLoader.Role.COORDINATOR);
+        assertTrue(snapshot.privateSource());
+        String source = "example : True := by trivial";
+        String result = save("proof", 1, source);
+        assertTrue(result.contains(snapshot.digest().substring(0, 12)), result);
+        assertFalse(result.contains("Check induction") || result.contains("PRIVATE"));
+        String saved = Files.readString(draft);
+        assertTrue(saved.contains("Step4 " + snapshot.digest()));
+        selection.approve(selection.preview("MEMORY.md", "3"));
+        assertTrue(report("proof", 1).contains("第 4 步规范已变化"));
+        assertTrue(report("proof", 1).contains(snapshot.digest().substring(0, 12)));
+        String excerpt = LeanDesk.excerpt(notebook, "proof", 1, home, profile);
+        assertTrue(excerpt.contains("第 4 步规范已变化"));
+        assertFalse(excerpt.contains(snapshot.digest().substring(0, 12)));
+        assertTrue(save("proof", 1, source).contains("第 4 步规范已变化"));
+        assertEquals(saved, Files.readString(draft));
+        selection.revoke("MEMORY.md");
+        assertTrue(report("proof", 1).contains("规范未就绪"));
+        assertTrue(LeanDesk.excerpt(notebook, "proof", 1, home, profile).contains("无法比对第 4 步规范"));
+        selection.useBundled();
+        assertTrue(report("proof", 1).contains("第 4 步规范已变化"));
     }
 }
