@@ -353,6 +353,7 @@ final class ResponseTransport implements AutoCloseable {
         // Deltas are previews. Hold the candidate answer and tool calls until a clean EOF.
         JsonNode completed = null;
         var calls = new StreamCalls();
+        var items = new StreamItems();
         boolean done = false;
         boolean accepted = false;
         boolean firstLine = true;
@@ -462,6 +463,7 @@ final class ResponseTransport implements AutoCloseable {
                     case "response.output_item.added", "response.output_item.done" -> {
                         JsonNode item = event.path("item");
                         boolean finished = type.endsWith(".done");
+                        items.observe(event, item, finished, payload.length());
                         if (finished && invalidItem(item)) {
                             throw receipt.failure(Kind.INCOMPLETE, item.path("incomplete_details")
                                     .path("reason").asText("incomplete_output_item"));
@@ -504,7 +506,61 @@ final class ResponseTransport implements AutoCloseable {
         if (completed == null || !data.isEmpty() || !eventType.isEmpty()) {
             throw receipt.failure(Kind.INTERRUPTED, "missing_completion");
         }
+        // Only a successful, cleanly terminated stream can supply a missing item list.
+        // A nonempty terminal list always wins, even when it omits a streamed item.
+        if (completed.path("output").isEmpty()) items.restore(completed);
         return completed;
+    }
+
+    /** Some plans finish a web search with output=[] after sending each full item separately. */
+    private static final class StreamItems {
+        private record Identity(String id, String type) {}
+        private final Map<Integer, Identity> started = new HashMap<>();
+        private final Map<Integer, JsonNode> finished = new HashMap<>();
+        private final Set<String> ids = new HashSet<>();
+        private boolean usable = true;
+        private boolean searched;
+        private int remaining = ResponseBounds.EVENT_CHARS;
+
+        void observe(JsonNode event, JsonNode item, boolean done, int length) {
+            if (!usable) return;
+            JsonNode index = event.path("output_index");
+            String id = item.path("id").textValue();
+            String type = item.path("type").asText("");
+            if (!index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0
+                    || index.intValue() >= 4096 || id == null || id.isBlank() || id.length() > 512
+                    || !("web_search_call".equals(type) || "message".equals(type) || "reasoning".equals(type))) {
+                usable = false;
+                return;
+            }
+            int i = index.intValue();
+            var identity = new Identity(id, type);
+            if (!done) {
+                usable = !finished.containsKey(i) && started.putIfAbsent(i, identity) == null;
+                return;
+            }
+            Identity prior = started.remove(i);
+            if (prior != null && !identity.equals(prior) || !ids.add(id) || finished.containsKey(i)
+                    || (remaining -= length) < 0) {
+                usable = false;
+                return;
+            }
+            // The decoder still validates message roles, phases, text, tool status and sources.
+            // Never keep private reasoning content in the fallback buffer.
+            if ("web_search_call".equals(type)) searched = true;
+            finished.put(i, "reasoning".equals(type) ? JSON.createObjectNode().put("type", type) : item);
+        }
+
+        void restore(JsonNode completed) {
+            if (!usable || !searched || !started.isEmpty() || completed.path("id").asText("").isBlank()) return;
+            var recovered = JSON.createArrayNode();
+            for (int i = 0; i < finished.size(); i++) {
+                var item = finished.get(i);
+                if (item == null) return;
+                recovered.add(item);
+            }
+            ((com.fasterxml.jackson.databind.node.ObjectNode) completed).set("output", recovered);
+        }
     }
 
     private static boolean privateProgress(String type, JsonNode event) {
