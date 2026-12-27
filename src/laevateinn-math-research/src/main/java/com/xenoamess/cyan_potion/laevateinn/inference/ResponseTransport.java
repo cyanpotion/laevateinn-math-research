@@ -5,11 +5,13 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xenoamess.cyan_potion.laevateinn.accounts.UsageWindows;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
 
 import java.io.BufferedReader;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
@@ -38,6 +40,7 @@ final class ResponseTransport implements AutoCloseable {
     private final HttpClient shared;
     private final Set<HttpClient> active = ConcurrentHashMap.newKeySet();
     private final URI base;
+    private final Duration silence;
     private volatile boolean closed;
 
     ResponseTransport(URI base) {
@@ -45,8 +48,13 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     ResponseTransport(URI base, ProxySelector proxy) {
+        this(base, proxy, Duration.ofSeconds(150));
+    }
+
+    ResponseTransport(URI base, ProxySelector proxy, Duration silence) {
         this.base = base;
         this.proxy = proxy;
+        this.silence = silence;
         shared = proxy == null ? builder().build() : null;
     }
 
@@ -86,25 +94,20 @@ final class ResponseTransport implements AutoCloseable {
             throws IOException, InterruptedException {
         HttpRequest request = request(token, "models").timeout(timeout)
                 .header("Accept", "application/json").GET().build();
-        return exchange(request, ignored -> { }, windows, (body, receipt) -> {
+        return exchange(request, null, windows, (body, receipt) -> {
             JsonNode catalog = JSON.readTree(body);
             if (catalog.hasNonNull("error")) throw receipt.serviceFailure(catalog, "error");
             return catalog;
         });
     }
 
-    JsonNode respond(String token, JsonNode body, ResponseBounds delta, Consumer<Progress> progress)
-            throws IOException, InterruptedException {
-        return respond(token, body, delta, progress, null);
-    }
-
-    JsonNode respond(String token, JsonNode body, ResponseBounds delta, Consumer<Progress> progress,
+    JsonNode respond(String token, JsonNode body, Stream stream,
                      Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         HttpRequest request = request(token, "responses").timeout(Duration.ofMinutes(10))
                 .header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(ResponseBounds.encode(body))).build();
-        return exchange(request, progress, windows, (stream, receipt) -> readStream(stream, receipt, delta, progress));
+        return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
     }
 
     private HttpRequest.Builder request(String token, String resource) throws Failure {
@@ -128,15 +131,15 @@ final class ResponseTransport implements AutoCloseable {
         }
     }
 
-    private JsonNode exchange(HttpRequest request, Consumer<Progress> progress, Consumer<UsageWindows> windows,
+    private JsonNode exchange(HttpRequest request, Stream stream, Consumer<UsageWindows> windows,
                               Decoder decoder) throws IOException, InterruptedException {
         checkActive();
-        if (shared != null) return exchange(shared, request, progress, windows, decoder);
+        if (shared != null) return exchange(shared, request, stream, windows, decoder);
         var client = routedClient(request.uri());
         active.add(client);
         try {
             checkActive();
-            return exchange(client, request, progress, windows, decoder);
+            return exchange(client, request, stream, windows, decoder);
         } finally {
             client.shutdownNow();
             active.remove(client);
@@ -156,18 +159,62 @@ final class ResponseTransport implements AutoCloseable {
         });
     }
 
-    private JsonNode exchange(HttpClient client, HttpRequest request, Consumer<Progress> progress,
+    // Refresh on bytes, even if a heartbeat or an unfinished SSE line contains no visible text.
+    private static final class IdleBody extends FilterInputStream {
+        private final long interval;
+        private volatile long deadline;
+        private volatile boolean stalled;
+
+        IdleBody(InputStream input, Duration silence) {
+            super(input);
+            interval = silence.toNanos();
+            deadline = System.nanoTime() + interval;
+        }
+
+        void watch() {
+            try {
+                long remaining;
+                while ((remaining = deadline - System.nanoTime()) > 0) TimeUnit.NANOSECONDS.sleep(remaining);
+                stalled = true;
+                close();
+            } catch (InterruptedException | IOException ignored) {
+                // Only close this request. The caller reports the timeout on its own thread.
+            }
+        }
+
+        @Override public int read(byte[] bytes, int offset, int count) throws IOException {
+            int n = super.read(bytes, offset, count);
+            if (n > 0) deadline = System.nanoTime() + interval;
+            return n;
+        }
+
+        @Override public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) deadline = System.nanoTime() + interval;
+            return b;
+        }
+    }
+
+    private JsonNode exchange(HttpClient client, HttpRequest request, Stream stream,
                               Consumer<UsageWindows> windows, Decoder decoder)
             throws IOException, InterruptedException {
         var handler = HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofInputStream(), 64L << 20);
-        progress.accept(Progress.SENDING);
+        if (stream != null) {
+            stream.sending();
+            checkActive();
+        }
         long start = System.nanoTime();
         HttpResponse<InputStream> response = client.send(request, handler);
         var receipt = new Receipt(response.statusCode(), response.headers().firstValue("x-request-id").orElse(""),
                 response.headers().firstValue("retry-after").orElse(""));
-        Thread timer = "GET".equals(request.method())
-                ? closeAtDeadline(response.body(), start + request.timeout().orElseThrow().toNanos()) : null;
-        try (InputStream body = response.body()) {
+        IdleBody watched = stream != null && stream.listener != null ? new IdleBody(response.body(), silence) : null;
+        Thread timer = null;
+        if (watched != null) timer = Thread.startVirtualThread(watched::watch);
+        else if ("GET".equals(request.method())) {
+            timer = closeAtDeadline(response.body(), start + request.timeout().orElseThrow().toNanos());
+        }
+        try (InputStream body = watched != null ? watched : response.body()) {
+            if (stream != null) stream.signal(Phase.CONNECTED);
             if (windows != null && (receipt.status == 200 || receipt.status == 429)) {
                 try {
                     UsageWindows.fromHeaders(response.headers(), Instant.now()).ifPresent(windows);
@@ -187,12 +234,15 @@ final class ResponseTransport implements AutoCloseable {
             }
             JsonNode result = decoder.read(body, receipt);
             checkActive();
+            if (watched != null && watched.stalled) throw receipt.failure(Kind.INTERRUPTED, "stream_stalled");
             return result;
-        } catch (Failure ex) {
-            throw ex;
-        } catch (JsonProcessingException ex) {
-            throw receipt.failure(Kind.INTERRUPTED, "malformed_json");
         } catch (IOException ex) {
+            if (watched != null && watched.stalled) {
+                stream.signal(Phase.STALLED);
+                throw receipt.failure(Kind.INTERRUPTED, "stream_stalled");
+            }
+            if (ex instanceof Failure failure) throw failure;
+            if (ex instanceof JsonProcessingException) throw receipt.failure(Kind.INTERRUPTED, "malformed_json");
             if (Thread.interrupted()) {
                 throw new InterruptedException();
             }
@@ -208,7 +258,72 @@ final class ResponseTransport implements AutoCloseable {
                 || item.has("status") && !"completed".equals(item.path("status").textValue());
     }
 
-    private JsonNode readStream(InputStream body, Receipt receipt, ResponseBounds delta, Consumer<Progress> progress)
+    /** One turn shares the preview budget across local tool continuations. */
+    static final class Stream {
+        private final ResponseBounds previews;
+        private final Consumer<Progress> progress;
+        private final ResponseActivity listener;
+        private Phase search;
+        private boolean previewed;
+        private int outputIndex;
+        private int contentIndex;
+
+        Stream(Consumer<String> delta, Consumer<Progress> progress) {
+            previews = new ResponseBounds(delta);
+            this.progress = progress;
+            listener = delta instanceof ResponseActivity observer ? observer : null;
+        }
+
+        private void sending() {
+            search = null;
+            previewed = false;
+            progress.accept(Progress.SENDING);
+            signal(Phase.CONNECTING);
+        }
+
+        private void signal(Phase phase) {
+            if (listener != null) listener.activity(phase);
+        }
+
+        private void search(Phase phase) {
+            signal(search == phase ? Phase.HEARTBEAT : phase);
+            search = phase;
+        }
+
+        private void text(String value) throws Failure {
+            if (value.isEmpty()) return;
+            signal(Phase.GENERATING);
+            previewed = true;
+            previews.accept(value);
+        }
+
+        // A done frame may contain the first text of a part. Suppress snapshots of
+        // parts already streamed, including when an endpoint omits both indexes.
+        private void part(JsonNode event, boolean done) throws Failure {
+            int output = event.path("output_index").asInt(0);
+            int content = event.path("content_index").asInt(0);
+            String value = event.path(done ? "text" : "delta").textValue();
+            if (value == null || value.isEmpty()) return;
+            boolean next = output > outputIndex || output == outputIndex && content > contentIndex;
+            if (done && (listener == null || previewed && !next)) return;
+            outputIndex = output;
+            contentIndex = content;
+            text(value);
+        }
+    }
+
+    void finish(Stream stream, String answer, boolean searched) throws Failure, InterruptedException {
+        checkActive();
+        if (stream.listener == null) return;
+        if (searched && stream.search != Phase.SEARCHED) stream.search(Phase.SEARCHED);
+        if (!stream.previewed) stream.text(answer);
+        // A listener may cancel from the terminal preview, just as it may from a delta.
+        checkActive();
+        stream.signal(Phase.COMPLETED);
+        checkActive();
+    }
+
+    private JsonNode readStream(InputStream body, Receipt receipt, Stream stream)
             throws IOException, InterruptedException {
         BufferedReader lines = ResponseBounds.lines(body);
         StringBuilder data = new StringBuilder();
@@ -227,7 +342,9 @@ final class ResponseTransport implements AutoCloseable {
             if (firstLine && line.startsWith("\uFEFF")) line = line.substring(1);
             firstLine = false;
             if (line.equals("data")) line = "data:"; // A bare field has an empty value.
-            if (line.startsWith("event:")) {
+            if (line.startsWith(":")) {
+                stream.signal(Phase.HEARTBEAT);
+            } else if (line.startsWith("event:")) {
                 String next = line.substring(6).strip();
                 if (!eventType.isEmpty() && !next.equals(eventType)) {
                     throw receipt.failure(Kind.INTERRUPTED, "conflicting_event");
@@ -284,14 +401,23 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 // Only a recognized response event establishes admission. Keep empty streams,
                 // proxy errors and unrecognized events unresolved until explicitly reconciled.
-                if (!accepted && acknowledged(type, event)) {
+                boolean admission = !accepted && acknowledged(type, event);
+                if (admission) {
                     accepted = true;
-                    progress.accept(Progress.ACCEPTED);
+                    stream.progress.accept(Progress.ACCEPTED);
+                    stream.signal(Phase.ACCEPTED);
                 }
                 switch (type) {
                     case "response.output_text.delta" -> {
                         if (!event.path("delta").isTextual()) throw receipt.failure(Kind.INCOMPLETE, "invalid_delta");
-                        delta.accept(event.path("delta").textValue());
+                        stream.part(event, false);
+                    }
+                    case "response.output_text.done" -> stream.part(event, true);
+                    case "response.web_search_call.in_progress", "response.web_search_call.searching",
+                            "response.web_search_call.completed" -> {
+                        if (acknowledged(type, event)) {
+                            stream.search(type.endsWith(".completed") ? Phase.SEARCHED : Phase.SEARCHING);
+                        }
                     }
                     case "response.incomplete", "response.cancelled", "response.canceled" ->
                             throw receipt.failure(Kind.INCOMPLETE,
@@ -301,10 +427,14 @@ final class ResponseTransport implements AutoCloseable {
                             throw receipt.failure(Kind.INCOMPLETE, "web_search_unverified");
                     case "response.refusal.delta", "response.refusal.done" ->
                             throw receipt.failure(Kind.RESTRICTED, "refusal");
-                    case "response.content_part.added", "response.content_part.done" ->
-                            receipt.checkPart(event.path("part"), type.endsWith(".done"));
-                    case "response.function_call_arguments.delta", "response.function_call_arguments.done" ->
-                            calls.arguments(event, type.endsWith(".done"), receipt);
+                    case "response.content_part.added", "response.content_part.done" -> {
+                        receipt.checkPart(event.path("part"), type.endsWith(".done"));
+                        if (!admission) stream.signal(Phase.HEARTBEAT);
+                    }
+                    case "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
+                        calls.arguments(event, type.endsWith(".done"), receipt);
+                        stream.signal(Phase.HEARTBEAT);
+                    }
                     case "response.output_item.added", "response.output_item.done" -> {
                         JsonNode item = event.path("item");
                         boolean finished = type.endsWith(".done");
@@ -316,6 +446,15 @@ final class ResponseTransport implements AutoCloseable {
                         if ("function_call".equals(item.path("type").textValue())) {
                             calls.announce(item, finished, receipt);
                         }
+                        if ("web_search_call".equals(item.path("type").textValue())) {
+                            if (finished && "completed".equals(item.path("status").textValue())) {
+                                stream.search(Phase.SEARCHED);
+                            } else if (!finished && "in_progress".equals(item.path("status").textValue())) {
+                                stream.search(Phase.SEARCHING);
+                            }
+                        } else if (!admission) {
+                            stream.signal(Phase.HEARTBEAT);
+                        }
                     }
                     case "response.completed" -> {
                         if (!"completed".equals(response.path("status").textValue())
@@ -326,7 +465,10 @@ final class ResponseTransport implements AutoCloseable {
                         calls.verify(response.path("output"), receipt);
                         completed = response;
                     }
-                    default -> { /* Intermediate items, including tool proposals, have no side effects. */ }
+                    default -> {
+                        // Unknown payloads and private reasoning may show liveness only.
+                        if (!admission) stream.signal(Phase.HEARTBEAT);
+                    }
                 }
             }
         }

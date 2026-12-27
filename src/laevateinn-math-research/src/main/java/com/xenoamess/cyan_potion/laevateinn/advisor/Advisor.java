@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
@@ -910,12 +911,13 @@ public final class Advisor implements AutoCloseable {
             selected = resolveChoice(owner, override);
             snapshot = catalog;
         }
-        Consumer<String> preview = text -> {
-            if (round != null) round.checkOpen();
-            if (currentRequest() == request) delta.accept(text);
-            // A callback may itself have consumed the interrupt. Do not re-enter a blocking read.
-            if (round != null) round.checkOpen();
-        };
+        Consumer<String> textPreview = guarded(request, round, delta);
+        Consumer<String> preview = delta instanceof ResponseActivity listener ? new ResponseActivity() {
+            private final Consumer<Phase> phases = guarded(request, round, listener::activity);
+
+            @Override public void accept(String text) { textPreview.accept(text); }
+            @Override public void activity(Phase phase) { phases.accept(phase); }
+        } : textPreview;
         AdvisorService connection = service.apply(owner);
         try {
             MeteredRound answer;
@@ -951,6 +953,16 @@ public final class Advisor implements AutoCloseable {
             }
             throw failure;
         }
+    }
+
+    // Text and connection updates belong to one request, even if a worker is reused.
+    private <T> Consumer<T> guarded(Request request, RoundState round, Consumer<T> listener) {
+        return value -> {
+            if (round != null) round.checkOpen();
+            if (currentRequest() == request) listener.accept(value);
+            // A callback may itself have consumed the interrupt. Do not re-enter a blocking read.
+            if (round != null) round.checkOpen();
+        };
     }
 
     private static boolean readable(String text) {

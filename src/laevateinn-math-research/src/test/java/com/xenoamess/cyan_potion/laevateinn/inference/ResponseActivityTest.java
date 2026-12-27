@@ -1,0 +1,229 @@
+package com.xenoamess.cyan_potion.laevateinn.inference;
+
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Failure;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+import static com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase.*;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+@Timeout(10)
+class ResponseActivityTest {
+    private static final String CREATED = """
+            data: {"type":"response.created","response":{"id":"r1"}}
+
+            """;
+    private static final String TEXT_DONE = """
+            data: {"type":"response.output_text.done","text":"公开"}
+
+            """;
+    private static final String COMPLETED = """
+            data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[
+            data: {"type":"web_search_call","status":"completed"},
+            data: {"type":"reasoning","encrypted_content":"secret"},
+            data: {"type":"message","role":"assistant","status":"completed","phase":"commentary",
+            data: "content":[{"type":"output_text","text":"aside"}]},
+            data: {"type":"message","role":"assistant","status":"completed","phase":"final_answer",
+            data: "content":[{"type":"output_text","text":"公开"}]}]}}
+
+            data: [DONE]
+
+            """;
+
+    private final AtomicInteger requests = new AtomicInteger();
+    private final CountDownLatch release = new CountDownLatch(1);
+    private final List<Phase> phases = new ArrayList<>();
+    private final List<String> previews = new ArrayList<>();
+    private HttpServer server;
+
+    private final ResponseActivity listener = new ResponseActivity() {
+        private final Thread caller = Thread.currentThread();
+
+        @Override public void activity(Phase phase) {
+            assertSame(caller, Thread.currentThread());
+            phases.add(phase);
+        }
+
+        @Override public void accept(String value) {
+            assertSame(caller, Thread.currentThread());
+            assertEquals(GENERATING, phases.getLast());
+            previews.add(value);
+        }
+    };
+
+    @FunctionalInterface
+    private interface Reply {
+        void send(OutputStream body) throws IOException, InterruptedException;
+    }
+
+    private URI open(Reply reply) throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/responses", exchange -> {
+            requests.incrementAndGet();
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                exchange.sendResponseHeaders(200, 0);
+                reply.send(exchange.getResponseBody());
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        return URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/");
+    }
+
+    @AfterEach void close() {
+        release.countDown();
+        if (server != null) server.stop(0);
+    }
+
+    private String send(String events) throws Exception {
+        try (var client = new ResponsesClient(open(body -> body.write(events.getBytes(UTF_8))))) {
+            return client.respondWithSearch("fixture", "chosen", "high", "rules", "question", listener).text();
+        }
+    }
+
+    @Test void onlyPublicDeltasAreShownWhilePrivateEventsReportLiveness() throws Exception {
+        String events = """
+                : private heartbeat
+
+                data: {"type":"response.reasoning_text.delta","delta":"hidden"}
+
+                data: {"type":"response.web_search_call.in_progress","item_id":"s1"}
+
+                data: {"type":"response.web_search_call.searching","item_id":"s1","query":"private"}
+
+                data: {"type":"response.web_search_call.completed","item_id":"s1"}
+
+                data: {"type":"response.output_text.delta","delta":"公"}
+
+                data: {"type":"response.output_text.delta","delta":"开"}
+
+                """;
+        assertEquals("公开", send(CREATED + events + TEXT_DONE + COMPLETED));
+        assertEquals(List.of(CONNECTING, CONNECTED, ACCEPTED, HEARTBEAT, HEARTBEAT, SEARCHING,
+                HEARTBEAT, SEARCHED, GENERATING, GENERATING, Phase.COMPLETED), phases);
+        assertEquals(List.of("公", "开"), previews);
+        assertEquals(1, requests.get());
+    }
+
+    @Test void completedAlonePreviewsOnlyTheValidatedFinalAnswer() throws Exception {
+        assertEquals("公开", send(COMPLETED));
+        assertEquals(List.of(CONNECTING, CONNECTED, ACCEPTED, SEARCHED, GENERATING, Phase.COMPLETED), phases);
+        assertEquals(List.of("公开"), previews);
+    }
+
+    @Test void textDoneWithoutDeltaShowsOnceEvenWhenTheTerminalAnswerIsIdentical() throws Exception {
+        assertEquals("公开", send(TEXT_DONE + COMPLETED));
+        assertEquals(List.of("公开"), previews);
+        assertEquals(Phase.COMPLETED, phases.getLast());
+    }
+
+    @Test void aPartWithOnlyDoneStillAppearsAfterAnEarlierPartWithDeltas() throws Exception {
+        String events = """
+                data: {"type":"response.output_text.delta","output_index":3,"content_index":0,"delta":"公"}
+
+                data: {"type":"response.output_text.done","output_index":3,"content_index":0,"text":"公"}
+
+                data: {"type":"response.output_text.done","output_index":3,"content_index":1,"text":"开"}
+
+                """;
+        assertEquals("公开", send(events + COMPLETED));
+        assertEquals(List.of("公", "开"), previews);
+    }
+
+    @Test void aPreviewFromDoneDoesNotAuthorizeAnUnfinishedResponse() {
+        assertEquals("missing_completion", assertThrows(Failure.class, () -> send(TEXT_DONE)).code());
+        assertEquals(List.of("公开"), previews);
+        assertFalse(phases.contains(Phase.COMPLETED));
+        assertEquals(1, requests.get());
+    }
+
+    @Test void failedFinalValidationNeverCreatesATerminalPreviewOrSuccessPhase() {
+        String invalid = COMPLETED.replace("\"role\":\"assistant\"", "\"role\":\"user\"");
+        assertThrows(Failure.class, () -> send(invalid));
+        assertTrue(previews.isEmpty());
+        assertFalse(phases.contains(Phase.COMPLETED));
+    }
+
+    @Test void cancellingFromAFallbackPreviewPreventsCompletion() throws Exception {
+        try (var client = new ResponsesClient(open(body -> body.write(COMPLETED.getBytes(UTF_8))))) {
+            var stop = new ResponseActivity() {
+                @Override public void accept(String value) { client.close(); }
+                @Override public void activity(Phase phase) { phases.add(phase); }
+            };
+            assertThrows(Failure.class, () -> client.respondWithSearch(
+                    "fixture", "chosen", "high", "rules", "question", stop));
+            assertTrue(phases.contains(GENERATING));
+            assertFalse(phases.contains(Phase.COMPLETED));
+        }
+    }
+
+    private void post(URI base, Duration silence, Consumer<String> consumer) throws Exception {
+        try (var transport = new ResponseTransport(base, null, silence)) {
+            var stream = new ResponseTransport.Stream(consumer, ignored -> { });
+            transport.respond("fixture", ResponseTransport.JSON.createObjectNode(), stream, null);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void silenceAfterHeadersOrBeforeCleanEofStopsOnlyThisRequest(boolean completed) throws Exception {
+        var base = open(body -> {
+            if (completed) body.write(COMPLETED.getBytes(UTF_8));
+            body.flush();
+            release.await(8, TimeUnit.SECONDS);
+        });
+        var error = assertThrows(Failure.class, () -> post(base, Duration.ofMillis(450), listener));
+        assertEquals(ResponsesClient.Kind.INTERRUPTED, error.kind());
+        assertEquals("stream_stalled", error.code());
+        assertEquals(completed ? List.of(CONNECTING, CONNECTED, ACCEPTED, STALLED)
+                : List.of(CONNECTING, CONNECTED, STALLED), phases);
+        assertTrue(previews.isEmpty());
+        assertEquals(1, requests.get());
+    }
+
+    @Test void aSlowFirstLineRefreshesTheTimerBeforeAnySseEventOrOutput() throws Exception {
+        var base = open(body -> {
+            body.write(':');
+            for (int i = 0; i < 6; i++) {
+                body.write(' ');
+                body.flush();
+                Thread.sleep(200);
+            }
+            body.write(("\n\n" + COMPLETED).getBytes(UTF_8));
+        });
+        post(base, Duration.ofMillis(850), listener);
+        assertEquals(List.of(CONNECTING, CONNECTED, HEARTBEAT, ACCEPTED), phases);
+        assertTrue(previews.isEmpty());
+    }
+
+    @Test void ordinaryPreviewConsumersKeepTheirExistingWaitPolicy() throws Exception {
+        var base = open(body -> {
+            body.flush();
+            Thread.sleep(400);
+            body.write(COMPLETED.getBytes(UTF_8));
+        });
+        post(base, Duration.ofMillis(100), previews::add);
+        assertTrue(previews.isEmpty());
+    }
+}

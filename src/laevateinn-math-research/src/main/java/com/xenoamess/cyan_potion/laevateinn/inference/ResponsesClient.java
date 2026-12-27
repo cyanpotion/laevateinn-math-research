@@ -294,7 +294,7 @@ public final class ResponsesClient implements AutoCloseable {
             throw new IllegalArgumentException("Model, reasoning effort and prompt are required");
         }
         Map<String, String> approved = Map.copyOf(documents);
-        var previews = new ResponseBounds(delta);
+        var stream = new ResponseTransport.Stream(delta, progress);
         ObjectNode request = ResponseTransport.JSON.createObjectNode()
                 .put("model", slug).put("stream", true).put("store", false).put("instructions", instructions);
         request.putObject("reasoning").put("effort", effort);
@@ -321,7 +321,7 @@ public final class ResponsesClient implements AutoCloseable {
         long in = 0;
         long out = 0;
         for (int round = 1; ; round++) {
-            JsonNode response = transport.respond(accessToken, request, previews, progress, windows);
+            JsonNode response = transport.respond(accessToken, request, stream, windows);
             JsonNode usage = response.path("usage");
             in = addTokens(in, usage.path("input_tokens"));
             out = addTokens(out, usage.path("output_tokens"));
@@ -407,7 +407,7 @@ public final class ResponsesClient implements AutoCloseable {
                 }
                 Result result = new Result(answer, response.path("id").asText(""), round, in, out, reads,
                         List.copyOf(sources));
-                transport.checkActive();
+                transport.finish(stream, answer, searched);
                 return result;
             }
             if (round >= maxRequests) {
