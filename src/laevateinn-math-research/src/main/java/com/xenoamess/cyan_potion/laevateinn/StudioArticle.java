@@ -134,27 +134,50 @@ final class StudioArticle {
             s.editor.request(caption, initial, submit);
             return;
         }
-        s.picker.open("本机有待修稿", List.of("继续编辑原稿", "载入待修稿"), 0,
+        var candidate = recovery.orElseThrow();
+        s.picker.open("本机有待修稿", List.of("继续编辑原稿", "载入待修稿", "逐段核对"), 0,
                 anchor.x(), anchor.y(), anchor.w(), anchor.h(), index -> {
-            try {
-                if (!selected.matches(s) || buffers.containsKey(slot) || !original.equals(selected.draft())) {
-                    s.message = CHANGED;
-                    return;
-                }
-                if (index == 1 && !recovery.equals(selected.recovery(s.profile))) {
-                    s.message = "待修稿已变化，请重新打开编辑器选择。";
-                    return;
-                }
-            } catch (IOException | SecurityException unavailable) {
-                s.message = "无法核对底稿，请重新打开编辑器。";
+            if (!valid(s, selected, slot, original, index == 0 ? Optional.empty() : recovery)) return;
+            if (index == 0) {
+                s.editor.request(caption, initial, submit);
                 return;
             }
-            if (index == 1) {
-                String value = editorText(recovery.orElseThrow());
+            Consumer<String> confirm = value -> {
+                if (valid(s, selected, slot, original, recovery)) submit.accept(value);
+                else if (selected.matches(s)) s.editor.request("底稿或待修稿已变化  ·  未保存。请先复制需要的文字，再重新核对。",
+                        value, ignored -> { });
+            };
+            if (index == 2) {
+                StudioRevision.open(s, anchor, initial, editorText(candidate), merged -> {
+                    if (!valid(s, selected, slot, original, recovery)) {
+                        if (selected.matches(s)) s.editor.request("底稿或待修稿已变化  ·  未保存。请先复制核对结果。",
+                                merged, ignored -> { });
+                        return;
+                    }
+                    s.editor.request("核对全文  ·  可继续编辑。确认后在本机排版并另存新版，取消退出本轮。\n"
+                            + StudioArticleComparison.notes(selected.edition, initial, merged) + "\n" + caption,
+                            merged, confirm);
+                });
+            } else {
+                String value = editorText(candidate);
                 s.editor.request("待修稿  ·  上次编译未通过，原稿未改动。\n"
-                        + comparison(selected.edition, initial, value) + caption(true, recovery), value, submit);
-            } else s.editor.request(caption, initial, submit);
+                        + comparison(selected.edition, initial, value) + caption(true, recovery), value, confirm);
+            }
         });
+    }
+
+    private boolean valid(ResearchSession room, Selection selected, Slot slot, Optional<Notebook.Draft> original,
+                          Optional<Notebook.Draft> candidate) {
+        try {
+            if (!selected.matches(room) || buffers.containsKey(slot) || !original.equals(selected.draft())) {
+                room.message = CHANGED;
+            } else if (candidate.isPresent() && !candidate.equals(selected.recovery(room.profile))) {
+                room.message = "待修稿已变化，请重新打开编辑器选择。";
+            } else return true;
+        } catch (IOException | SecurityException unavailable) {
+            room.message = "无法核对底稿，请重新打开编辑器。";
+        }
+        return false;
     }
 
     private static String comparison(int edition, String saved, String pending) {
