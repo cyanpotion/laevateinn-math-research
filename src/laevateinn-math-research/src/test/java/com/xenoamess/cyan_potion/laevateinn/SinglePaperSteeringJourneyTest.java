@@ -101,7 +101,7 @@ class SinglePaperSteeringJourneyTest {
             assertEquals(1, book.store().open(id).versions().size());
             assertFalse(ClaimDesk.template(book, id, 1, home, profile).contains("Example.singleton"));
 
-            // The second HTTP stream still belongs to the original game request.
+            // The corrected stream and its native retries still belong to one game request.
             var receipts = BudgetLog.load(profile).receipts();
             assertEquals(1, receipts.size());
             assertEquals(BudgetLog.request(owner, id, 4, false, "gpt-5.4", binding.requestId()),
@@ -176,12 +176,34 @@ class SinglePaperSteeringJourneyTest {
             assertEquals(List.of(INITIAL, NOTE), amended.instructions().stream().map(ResearchRun.Instruction::text).toList());
 
             // Keep the first stream open. A future workflow round cannot satisfy this assertion.
+            JsonNode previous;
             try (var next = requests.poll(15, TimeUnit.SECONDS)) {
                 var wire = read(next, owner);
                 checkRequest(home, wire, developer, user, NOTE);
                 assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
                 assertFalse(wire.toString().contains("OLD_PREVIEW"));
+                previous = wire.path("input");
                 stream(next, reply(completed));
+            }
+            if (completed) return;
+
+            // Codex 0.180.0 retries a truncated stream five times in the same turn. Each retry
+            // retains the corrected input and the preceding finished item, but not the old preview.
+            for (int retry = 1; retry <= 5; retry++) {
+                try (var next = requests.poll(15, TimeUnit.SECONDS)) {
+                    assertNotNull(next, "Missing native stream retry " + retry);
+                    var wire = read(next, owner);
+                    assertEquals(original.path("prompt_cache_key"), wire.path("prompt_cache_key"));
+                    assertFalse(wire.toString().contains("OLD_PREVIEW"));
+                    var input = wire.path("input");
+                    assertEquals(previous.size() + 1, input.size());
+                    for (int i = 0; i < previous.size(); i++) assertEquals(previous.get(i), input.get(i));
+                    var appended = input.get(previous.size());
+                    assertEquals("assistant", appended.path("role").textValue());
+                    assertEquals(ANSWER, appended.at("/content/0/text").textValue());
+                    previous = input;
+                    stream(next, reply(false));
+                }
             }
         }
     }
