@@ -186,13 +186,29 @@ public final class TexCompiler {
         var bytes = canonical.getBytes(UTF_8);
         Files.write(work.resolve("main.tex"), bytes, CREATE_NEW);
         if (Thread.interrupted()) throw new InterruptedException();
-        Process process = builder.start();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
+        awaitCompletion(builder.start(), work, deadline);
+        verifyBuild(work, installation);
+        byte[] pdf = CompiledPdf.finish(PaperPdf.readValidated(work.resolve("main.pdf")));
+        int pages = PaperPdf.preview(pdf, 0, 128).pageCount();
+        if (Thread.interrupted()) throw new InterruptedException();
+        String log = "engine=" + installation.name() + "\nshellEscape=disabled\nsourceSha256=" + sha256(bytes)
+                + "\npdfSha256=" + sha256(pdf) + "\npages=" + pages + "\nexitCode=0\npasses=1\n";
+        return new Result(pdf, log);
+    }
+
+    static void awaitCompletion(Process process, Path work, long deadline) throws IOException, InterruptedException {
         try {
             process.getOutputStream().close();
-            long start = System.nanoTime();
-            while (!process.waitFor(100, TimeUnit.MILLISECONDS)) {
-                if (System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(45)
-                        || process.descendants().anyMatch(child -> !consoleHost(child) && child.isAlive())
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) throw new IOException(FAILED);
+                boolean exited = process.waitFor(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)),
+                        TimeUnit.NANOSECONDS);
+                // A timed wait can return success after the deadline, including after a scheduling delay.
+                if (System.nanoTime() - deadline >= 0) throw new IOException(FAILED);
+                if (exited) break;
+                if (process.descendants().anyMatch(child -> !consoleHost(child) && child.isAlive())
                         || overLimit(work.resolve("main.log"), 4L << 20)
                         || overLimit(work.resolve("main.pdf"), 32L << 20)) throw new IOException(FAILED);
             }
@@ -203,13 +219,6 @@ public final class TexCompiler {
                 process.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
             }
         }
-        verifyBuild(work, installation);
-        byte[] pdf = CompiledPdf.finish(PaperPdf.readValidated(work.resolve("main.pdf")));
-        int pages = PaperPdf.preview(pdf, 0, 128).pageCount();
-        if (Thread.interrupted()) throw new InterruptedException();
-        String log = "engine=" + installation.name() + "\nshellEscape=disabled\nsourceSha256=" + sha256(bytes)
-                + "\npdfSha256=" + sha256(pdf) + "\npages=" + pages + "\nexitCode=0\npasses=1\n";
-        return new Result(pdf, log);
     }
 
     // Windows can attach its own console host even with all streams redirected.
@@ -235,7 +244,8 @@ public final class TexCompiler {
     static void verifyBuild(Path work, TexInstallation installation) throws IOException {
         String log = read(work.resolve("main.log"));
         if (!log.startsWith("This is pdfTeX") || log.contains("\\write18 enabled")
-                || log.contains("Missing character:") || log.contains("Fatal error")) throw new IOException(FAILED);
+                || log.contains("Missing character:") || log.contains("Fatal error")
+                || log.lines().anyMatch("No pages of output."::equals)) throw new IOException(FAILED);
         Path runtime = work.resolve("data/miktex/log/pdflatex.log");
         if (installation.miktex() && Files.exists(runtime, NOFOLLOW_LINKS)
                 && read(runtime).contains("start process:")) throw new IOException(FAILED);

@@ -51,15 +51,17 @@ record TexInstallation(Path executable, Path tree, Path format, Path fontMap, bo
                 data.resolve("fonts/map/pdftex/updmap/pdftex.map"), false);
     }
 
-    private boolean ready() throws IOException {
+    boolean ready() throws IOException {
         if (!executable.isAbsolute() || executable.toString().startsWith("\\\\")
-                || !Files.isExecutable(executable) || !Files.isRegularFile(executable)) return false;
+                || !Files.isExecutable(executable) || !Files.isRegularFile(executable)
+                || Files.size(executable) == 0) return false;
         // TeX Live dispatches on argv[0] via a pdflatex -> pdftex symlink.
         Path real = executable.toRealPath();
         if (miktex ? !real.equals(executable) : !real.getParent().equals(executable.getParent())
                 || !real.getFileName().toString().matches("pdf(?:la)?tex")) return false;
         for (String name : PACKAGES) {
-            if (!Files.isRegularFile(tree.resolve("tex/latex/" + name))) return false;
+            Path file = tree.resolve("tex/latex/" + name);
+            if (!Files.isRegularFile(file) || !Files.isReadable(file) || Files.size(file) == 0) return false;
         }
         return localFile(format, 128L << 20) && localFile(fontMap, 16L << 20);
     }
@@ -88,6 +90,8 @@ record TexInstallation(Path executable, Path tree, Path format, Path fontMap, bo
     }
 
     ProcessBuilder prepare(Path work) throws IOException {
+        // Only accept a new build directory. Never overwrite or credit an earlier run's output.
+        if (!Files.notExists(work.resolve("main.pdf"), NOFOLLOW_LINKS)) throw new IOException();
         List<String> command = new ArrayList<>(List.of(executable.toString()));
         if (miktex) {
             command.addAll(List.of("--miktex-disable-maintenance", "--miktex-disable-diagnose",
