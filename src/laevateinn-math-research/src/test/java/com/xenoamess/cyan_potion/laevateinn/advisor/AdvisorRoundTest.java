@@ -22,6 +22,9 @@ import java.util.List;
 import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -88,8 +91,13 @@ class AdvisorRoundTest {
     }
 
     private static Reply completed(String items) {
+        return completed(items, null);
+    }
+
+    private static Reply completed(String items, String usage) {
         return new Reply(200, PREVIEW + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\","
-                + "\"output\":[" + items.replace("\n", "") + "]}}\n\n");
+                + "\"output\":[" + items.replace("\n", "") + "]"
+                + (usage == null ? "" : ",\"usage\":" + usage) + "}}\n\n");
     }
 
     private RoundFailure failure(boolean search) {
@@ -122,6 +130,63 @@ class AdvisorRoundTest {
             assertEquals(expected, request.body());
         }
         assertTrue(requests.isEmpty());
+    }
+
+    @Test void overlappingRoundsKeepTokensWithTheirOwnFinalAnswer() throws Exception {
+        replies.add(completed(SEARCH + "," + MESSAGE.replace("result", "first"),
+                "{\"input_tokens\":3000000000,\"output_tokens\":7}"));
+        replies.add(completed(MESSAGE.replace("result", "second"), "{\"input_tokens\":0,\"output_tokens\":23}"));
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = workers.submit(() -> advisor.executeMeteredRound(owner, COORDINATOR, true, text -> {
+                started.countDown();
+                try {
+                    if (!resume.await(10, TimeUnit.SECONDS)) fail("Second round did not finish");
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                var blind = new Message("独立复核", "Frozen tree example");
+                var second = advisor.executeMeteredRound(owner, blind, false, previews::add);
+                assertEquals("{\"second\":1}", second.text());
+                assertEquals(0, second.inputTokens());
+                assertEquals(23, second.outputTokens());
+                assertFalse(second.toString().contains("second"));
+            } finally {
+                resume.countDown();
+            }
+            var result = first.get(5, TimeUnit.SECONDS);
+            assertEquals("{\"first\":1}", result.text());
+            assertEquals(3_000_000_000L, result.inputTokens());
+            assertEquals(7, result.outputTokens());
+        }
+        assertEquals(2, requests.size());
+    }
+
+    @Test void missingUsageIsIndependentOfPriorSuccessFailureAndTheOtherCount() throws Exception {
+        replies.add(completed(MESSAGE, "{\"input_tokens\":1,\"output_tokens\":2}"));
+        replies.add(completed(MESSAGE, "{\"input_tokens\":999,\"output_tokens\":777}"));
+        replies.add(completed(MESSAGE));
+        replies.add(completed(MESSAGE, "{\"input_tokens\":8,\"output_tokens\":-4}"));
+        replies.add(completed(MESSAGE, "{\"input_tokens\":\"17\",\"output_tokens\":6}"));
+        assertEquals("{\"result\":1}", advisor.executeRound(owner, COORDINATOR, false, previews::add));
+        var error = assertThrows(RoundFailure.class,
+                () -> advisor.executeMeteredRound(owner, COORDINATOR, true, previews::add));
+        assertEquals(Delivery.ACCEPTED, error.delivery());
+        assertTrue(error.getMessage().contains("检索"));
+        var unknown = advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add);
+        assertEquals(-1, unknown.inputTokens());
+        assertEquals(-1, unknown.outputTokens());
+        var inputOnly = advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add);
+        assertEquals(8, inputOnly.inputTokens());
+        assertEquals(-1, inputOnly.outputTokens());
+        var outputOnly = advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add);
+        assertEquals(-1, outputOnly.inputTokens());
+        assertEquals(6, outputOnly.outputTokens());
+        assertEquals(5, requests.size());
     }
 
     @Test void aSearchNeedsRealToolOrFinalCitationMetadataEvenWithALinkInTheAnswer() throws Exception {

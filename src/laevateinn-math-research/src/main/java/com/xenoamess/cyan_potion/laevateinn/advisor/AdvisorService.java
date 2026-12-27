@@ -73,11 +73,11 @@ interface AdvisorService extends AutoCloseable {
             return request(responses, accounts.accessToken(owner), slug, effort, instructions, input, search, delta);
         }
 
-        String round(String slug, String effort, String instructions, String input, boolean search,
-                     Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
+        ResponsesClient.Result round(String slug, String effort, String instructions, String input, boolean search,
+                                     Consumer<String> delta, Consumer<ResponsesClient.Progress> progress)
                 throws IOException, InterruptedException {
             return responses.respondRound(accounts.accessToken(owner), slug, effort, instructions, input,
-                    search, delta, progress).text();
+                    search, delta, progress);
         }
 
         @Override public void close() {

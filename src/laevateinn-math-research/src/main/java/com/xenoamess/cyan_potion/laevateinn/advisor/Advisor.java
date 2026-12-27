@@ -492,6 +492,17 @@ public final class Advisor implements AutoCloseable {
      */
     public String executeRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
                                Consumer<String> delta) throws IOException, InterruptedException {
+        return executeMeteredRound(owner, message, requireSearch, delta).text();
+    }
+
+    /** The final answer and its own service-reported token counts. Each unknown count is -1. */
+    public record MeteredRound(String text, long inputTokens, long outputTokens) {
+        @Override public String toString() { return "MeteredRound[research]"; }
+    }
+
+    /** Same authorization and delivery rules as executeRound, with usage from that single response. */
+    public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
+                                            Consumer<String> delta) throws IOException, InterruptedException {
         if (owner == null || message == null || !readable(message.instructions()) || !readable(message.input())
                 || delta == null) {
             throw new RoundFailure(Delivery.REJECTED, false, "本轮缺少注册账号、角色指令、资料或回复接收器。");
@@ -531,7 +542,7 @@ public final class Advisor implements AutoCloseable {
                     throw new Notice(error.getMessage());
                 }
             }
-            String answer = send(owner, instructions, input, search, delta, null);
+            String answer = send(owner, instructions, input, search, delta, null).text();
             if (step > 0 && unfinishedDraft(answer)) {
                 throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
             }
@@ -539,8 +550,8 @@ public final class Advisor implements AutoCloseable {
         });
     }
 
-    private String send(UUID owner, String instructions, String input, boolean search,
-                        Consumer<String> delta, RoundState round) throws IOException, InterruptedException {
+    private MeteredRound send(UUID owner, String instructions, String input, boolean search,
+                              Consumer<String> delta, RoundState round) throws IOException, InterruptedException {
         Choice selected;
         Catalog snapshot;
         Request request;
@@ -554,12 +565,14 @@ public final class Advisor implements AutoCloseable {
         };
         AdvisorService connection = service.apply(owner);
         try {
-            String answer;
+            MeteredRound answer;
             if (round == null) {
-                answer = connection.reply(selected.slug(), selected.effort(), instructions, input, search, preview);
+                String text = connection.reply(selected.slug(), selected.effort(), instructions, input, search, preview);
+                answer = new MeteredRound(text, -1, -1);
             } else if (connection instanceof AdvisorService.Registered registered && owner.equals(registered.owner())) {
-                answer = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
+                var result = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
                         round::progress);
+                answer = new MeteredRound(result.text(), result.inputTokens(), result.outputTokens());
             } else {
                 throw new Notice("请先选择本轮绑定的注册账号。");
             }
@@ -569,7 +582,7 @@ public final class Advisor implements AutoCloseable {
                     throw new Notice("原账号的选择或授权已变化，本轮回复未采用。");
                 }
             }
-            if (!readable(answer)) throw new Notice("未取得可读的回复，本轮结果未采用。");
+            if (!readable(answer.text())) throw new Notice("未取得可读的回复，本轮结果未采用。");
             return answer;
         } catch (Failure failure) {
             if (round != null) round.failed(failure);
