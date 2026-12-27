@@ -105,10 +105,10 @@ final class StudioResources {
     }
 
     static String runtime(boolean present, boolean windows) {
-        String required = "Codex 要求 " + CodexAppServer.REQUIRED_VERSION + "  ·  ";
+        String version = CodexAppServer.REQUIRED_VERSION;
         // A regular file in the expected location is not proof of its version or integrity.
-        if (present) return required + "已找到文件，请在「研究设置」检查 Codex    ·    Shell 关闭";
-        return required + "未找到，请在游戏目录运行 " + (windows ? "python" : "python3")
+        if (present) return "Codex 要求 " + version + "  ·  已找到文件，请在「研究设置」检查 Codex    ·    Shell 关闭";
+        return "缺少 Codex " + version + "。发行包见 README.txt，源码版 " + (windows ? "python" : "python3")
                 + " -I -B tools/install_codex.py";
     }
 

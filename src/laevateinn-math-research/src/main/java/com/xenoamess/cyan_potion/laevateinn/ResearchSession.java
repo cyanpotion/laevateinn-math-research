@@ -1486,7 +1486,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "step_models", "paper_models" -> models.request(this, id.equals("paper_models"));
             case "verify_codex" -> {
                 if (!codex.installed()) {
-                    message = "尚未安装。请在游戏目录运行 python -I -B tools/install_codex.py。";
+                    message = "未安装 Codex。发行包按 README.txt 补装，源码版运行 tools/install_codex.py。";
                     return;
                 }
                 async("正在核对 Codex 文件与只读配置", () -> {
@@ -1503,7 +1503,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 boolean embedded = id.equals("codex");
                 if (embedded && !codex.installed()) {
                     navigate(Screen.SETTINGS);
-                    message = "请先运行 python -I -B tools/install_codex.py，再点「检查 Codex」。";
+                    message = "发行包见 README.txt，源码版用 tools/install_codex.py。装好后点「检查 Codex」。";
                     return;
                 }
                 if (embedded && unresolved()) return;

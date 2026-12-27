@@ -120,7 +120,12 @@ final class StudioResourcesTest {
 
     @Test void codexPresenceDoesNotClaimThatTheRequiredVersionWasVerified() {
         String missing = StudioResources.runtime(false, true);
-        assertTrue(missing.contains("Codex 要求 0.180.0"));
+        assertTrue(missing.contains("缺少 Codex 0.180.0"));
+        for (String message : new String[]{missing, StudioResources.runtime(false, false)}) {
+            assertTrue(message.contains("发行包见 README.txt"));
+            assertTrue(message.contains("源码版"));
+            assertFalse(message.contains("在游戏目录运行"));
+        }
         assertTrue(missing.endsWith("python -I -B tools/install_codex.py"));
         assertTrue(StudioResources.runtime(false, false).endsWith("python3 -I -B tools/install_codex.py"));
         String present = StudioResources.runtime(true, true);
