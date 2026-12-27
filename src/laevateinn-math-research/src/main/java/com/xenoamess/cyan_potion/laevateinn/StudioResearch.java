@@ -119,10 +119,27 @@ final class StudioResearch {
         if (run.status() == ResearchRun.Status.SHELVED) return "";
         var parts = new java.util.StringJoiner("   ·   ");
         if (run.pending() != null) parts.add("第 " + run.pending().number() + " 次已预留，未计次");
+        if (heldReply(run)) parts.add("本轮已计次，提案未采纳");
         if (!run.gaps().isEmpty()) parts.add("本步待核 " + run.gaps().size() + " 项");
         String skipped = skippedSteps(run);
         if (!skipped.isEmpty()) parts.add("跳过第 " + skipped + " 步，仍未核验");
         return parts.toString();
+    }
+
+    private static boolean heldReply(ResearchRun run) {
+        if (run.step() == 0 || run.phase() != ResearchRun.Status.BLOCKED && run.phase() != ResearchRun.Status.LIMIT) {
+            return false;
+        }
+        for (var event : run.history().reversed()) {
+            switch (event.action()) {
+                case PAUSE, STOP, RESUME -> { }
+                case BLOCK -> {
+                    return event.report() != null && event.report().localGaps().contains(StudioReview.HELD_REPLY);
+                }
+                default -> { return false; }
+            }
+        }
+        return false;
     }
 
     private static String skippedSteps(ResearchRun run) {
@@ -155,7 +172,8 @@ final class StudioResearch {
                 case PENDING, UNKNOWN -> "恢复研究后保留原请求，不会重发。请先核对受理情况和回执。";
                 case PAUSED -> run.step() == 7 ? "本步已通过。恢复研究后将上架本篇。"
                         : "本步已通过。恢复研究后将进入下一步。";
-                default -> "进度和计数已保留。点「恢复研究」解除暂停，不会自动发送请求。";
+                default -> "进度和计数已保留。点「恢复研究」解除暂停，不会自动发送请求。\n"
+                        + "如需继续，请在「自动研究」重新授权。";
             };
             default -> readyHint(run);
         };

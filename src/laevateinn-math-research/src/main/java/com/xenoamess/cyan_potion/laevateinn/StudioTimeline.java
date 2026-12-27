@@ -116,8 +116,11 @@ final class StudioTimeline {
 
     private static String status(ResearchRun run) {
         return switch (run.phase()) {
-            case READY -> run.hold() == ResearchRun.Hold.NONE ? "就绪，等待派发。" : "本步尚未结束。";
-            case PENDING -> "已预留请求，正在等待回执。";
+            case READY -> run.hold() != ResearchRun.Hold.NONE ? "本步尚未结束。"
+                    : run.step() == 0 ? "就绪，等待派发。" : "本步已就绪。重启游戏后请在「研究记录 → 自动研究」重新授权。";
+            case PENDING -> run.step() == 0 ? "已预留请求，正在等待回执。"
+                    : "原请求已预留，尚无回执。重启后请先确认其他窗口和后台都已停止处理本篇，"
+                    + "再到「研究记录 → 核对请求」处理，不自动重发。";
             case UNKNOWN -> "尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」处理，不自动重发。";
             case BLOCKED -> "遇到阻碍。核对并解决后到「研究记录 → 处理研究」选择「已解除」。"
                     + (run.used() == run.limit() ? "本组已用完，解除后还须决定续组、停下或跳过。" : "");
@@ -210,7 +213,7 @@ final class StudioTimeline {
             case INSTRUCT -> "记录第 " + instruction + " 条本地指令";
             case QUARANTINE -> "版本或指令已变，隔离旧提案";
             case RETRY -> retryLabel(event) + "，仍有 " + event.gaps().size() + " 项待核";
-            case BLOCK -> "收到结果，需处理阻碍";
+            case BLOCK -> "收到答复，本轮遇到阻碍";
             case PASS -> "本步验收通过";
             case PAUSE -> "暂停研究";
             case STOP -> "停止研究";
