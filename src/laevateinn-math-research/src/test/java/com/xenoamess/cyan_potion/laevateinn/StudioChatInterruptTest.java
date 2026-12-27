@@ -11,6 +11,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -54,6 +56,10 @@ class StudioChatInterruptTest {
     private AutomationBridge bridge;
 
     private void open(Ending ending) throws Exception {
+        open(ending, 2);
+    }
+
+    private void open(Ending ending, int interruptedCall) throws Exception {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/", exchange -> {
             try (exchange) {
@@ -69,8 +75,9 @@ class StudioChatInterruptTest {
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
                 // A short fixed-length body breaks HTTP itself. EOF ends HTTP cleanly but omits
                 // response.completed. Both must leave the assistant's preview out of history.
-                exchange.sendResponseHeaders(200, calls.size() == 2 && ending == Ending.DISCONNECT ? 4096 : 0);
-                if (calls.size() == 2) interrupt(exchange, ending);
+                boolean interrupted = calls.size() == interruptedCall;
+                exchange.sendResponseHeaders(200, interrupted && ending == Ending.DISCONNECT ? 4096 : 0);
+                if (interrupted) interrupt(exchange, ending);
                 else complete(exchange, FINAL);
             }
         });
@@ -174,6 +181,55 @@ class StudioChatInterruptTest {
     @Test void truncatedResponse() throws Exception { verifyInterruptedReply(Ending.DISCONNECT); }
     @Test void serverFailure() throws Exception { verifyInterruptedReply(Ending.FAILED); }
     @Test void explicitStop() throws Exception { verifyInterruptedReply(Ending.STOP); }
+
+    @ParameterizedTest @EnumSource(Ending.class)
+    void interruptedFirstQuestionSurvivesWhitespaceAndAConversationSwitch(Ending ending) throws Exception {
+        open(ending, 1);
+        int first = room.chatInputScope();
+        type(QUESTION);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> room.chat.partial.toString().equals(PARTIAL));
+        type(" \u3000");
+        room.chatKey(GLFW_KEY_ENTER, GLFW_MOD_SHIFT);
+        assertEquals(" \u3000\n", room.chat.input.text());
+        if (ending == Ending.STOP) click("chat_stop");
+        release.countDown();
+        await(() -> !room.chat.busy());
+
+        assertEquals(QUESTION, room.chat.input.text());
+        assertEquals(QUESTION, room.chat.dialogue.draft());
+        click("chat_new");
+        assertTrue(room.chat.input.text().isEmpty());
+        click("chat_history");
+        click("chat_pick_" + first);
+        assertEquals(QUESTION, room.chat.input.text());
+        assertTrue(room.chat.dialogue.turns().isEmpty());
+        assertTrue(room.chat.dialogue.context().isEmpty());
+        assertPrivate(room.state());
+        assertEquals(1, calls.size());
+    }
+
+    @Test void stopKeepsNextDraftAndOffersRetryWhenOnlyANewlineRemains() throws Exception {
+        open(Ending.STOP, 1);
+        type(QUESTION);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> room.chat.partial.toString().equals(PARTIAL));
+        type(NEXT);
+        click("chat_stop");
+        release.countDown();
+        await(() -> !room.chat.busy());
+        assertEquals(NEXT, room.chat.input.text());
+        assertTrue(room.state().path("controls").valueStream()
+                .noneMatch(c -> "chat_retry".equals(c.path("id").asText())));
+        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+        room.chatKey(GLFW_KEY_ENTER, GLFW_MOD_SHIFT);
+        assertEquals("\n", room.chat.input.text());
+        click("chat_retry");
+        assertEquals(QUESTION, room.chat.input.text());
+        assertEquals(QUESTION, room.chat.dialogue.draft());
+        assertTrue(room.chat.dialogue.context().isEmpty());
+        assertEquals(1, calls.size());
+    }
 
     @Test void retryClearsOnlyTheLivePreviewAndStaleCallbacksCannotTouchTheNextTurn() throws Exception {
         foldWithPendingReply();

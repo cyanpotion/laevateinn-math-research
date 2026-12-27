@@ -433,7 +433,7 @@ final class StudioChat {
         ticket = null;
         approved = null;
         hint = stopped ? "已停止。这段回复不会带入后续提问。" : message;
-        if (input.text().isEmpty()) {
+        if (input.text().isBlank()) {
             input.replace(question);
             dialogue.draft(input.text());
         }

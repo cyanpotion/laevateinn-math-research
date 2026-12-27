@@ -200,7 +200,7 @@ final class StudioChatPage {
         String label = chat.dialogue.includeHistory() && count > 0 ? "带上前文 · " + count + " 轮" : "仅发本条";
         if (count > 0 && !chat.busy()) chip("chat_context", label, 63, 647, 165, 36, false, true);
         else c.text(chat.busy() ? "可先写下一问" : label, 77, 672, 18, MUTE);
-        boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isEmpty();
+        boolean retry = !chat.busy() && !chat.question.isEmpty() && chat.input.text().isBlank();
         if (!chat.hint.isEmpty()) c.lines(chat.hint, 244, 672, retry ? 450 : 586, 18, 1, WARM);
         else if (chat.transcript.hasSelection()) c.text("按 Ctrl+C 复制所选回复", 246, 672, 17, MUTE);
         else c.text("对话仅暂存，发送不附论文", 246, 672, 17, MUTE);
