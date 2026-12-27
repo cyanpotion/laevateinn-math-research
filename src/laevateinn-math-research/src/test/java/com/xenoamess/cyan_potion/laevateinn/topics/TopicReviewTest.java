@@ -17,6 +17,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -80,7 +81,10 @@ class TopicReviewTest {
             assertTrue(result.message().contains("Python"), result.message());
             assertFalse(result.message().contains("PRIVATE-MISSING"));
             assertFalse(Files.exists(root.resolve("topics/pool.json")));
-            assertTrue(draw(owner).preview().contains("新批次"));
+            var next = draw(owner);
+            assertNotEquals(draw.requestId(), next.requestId());
+            assertTrue(next.preview().startsWith("请求编号 " + next.requestId()));
+            assertFalse(next.preview().contains("上次请求可能已送达"));
         } finally {
             if (previous == null) System.clearProperty(key);
             else System.setProperty(key, previous);
