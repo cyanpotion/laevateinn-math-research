@@ -406,6 +406,8 @@ public final class ResearchAgent implements AutoCloseable {
                 target.steer(approvedText);
                 if (!running()) throw new IOException();
                 requireGrant(target);
+                // The grant lookup may have waited while the turn was cancelled or expired.
+                if (!running()) throw new IOException();
             } catch (IOException | RuntimeException error) {
                 shutdown();
                 throw new IOException("补充说明送达情况不明，本轮已停止，未自动重投。");
@@ -467,6 +469,9 @@ public final class ResearchAgent implements AutoCloseable {
 
     /** Hard-stop pending work, including startup. Retain the private request directory for reconciliation. */
     @Override public void close() {
+        // The worker sets CLOSED before releasing the process and advisor. A caller closing
+        // during that release must still veto delivery of the completed proposal.
+        cancelRequested = true;
         try {
             shutdown();
         } catch (IOException failed) {

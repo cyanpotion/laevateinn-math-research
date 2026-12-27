@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -197,6 +198,24 @@ class ResearchAgentTest {
         }
     }
 
+    @Test void closingDuringTheGrantCheckAfterSteerCannotConfirmAnActiveTurn() throws Exception {
+        session.waiting = true;
+        var message = new ResearchInstructions.Message("role", "question");
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor(); var agent = bind(request, session)) {
+            var pending = pool.submit(() -> agent.executeMeteredRound(message, LIMIT, IGNORE));
+            assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+            var checks = new AtomicInteger();
+            session.onGrant = () -> {
+                if (checks.incrementAndGet() == 2) agent.close();
+            };
+            assertThrows(IOException.class, () -> agent.steer("correction"));
+            var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            assertEquals(Delivery.ACCEPTED, assertInstanceOf(RoundFailure.class, failure.getCause()).delivery());
+            assertEquals(List.of("round:chosen", "turn:xhigh", "await", "steer:correction", "closed"), session.events);
+            assertEquals(1, session.released);
+        }
+    }
+
     @Test void interruptionDuringReleaseDiscardsEvenACompletedProposal() throws Exception {
         try (var pool = Executors.newVirtualThreadPerTaskExecutor();
              var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "high",
@@ -205,6 +224,41 @@ class ResearchAgentTest {
             var failure = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
             assertInstanceOf(InterruptedException.class, failure.getCause());
             assertEquals(List.of("thread:chosen", "turn:high", "await", "closed"), session.events);
+        }
+    }
+
+    @Test void closingWhileACompletedSteeredRoundIsBeingReleasedWithholdsItsAnswerAndUsage() throws Exception {
+        var releasing = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        session.waiting = true;
+        session.result = new Completion("completed", "private proposal", FailureKind.NONE, 0, 11, 7);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+             var agent = new ResearchAgent(state, request, new RuleLoader(rules), "chosen", "high",
+                     unused -> session, unused -> {
+                         session.released++;
+                         releasing.countDown();
+                         try {
+                             assertTrue(resume.await(5, TimeUnit.SECONDS));
+                         } catch (InterruptedException stopped) {
+                             Thread.currentThread().interrupt();
+                         }
+                     })) {
+            var message = new ResearchInstructions.Message("role", "question");
+            var pending = pool.submit(() -> agent.executeMeteredRound(message, LIMIT, IGNORE));
+            try {
+                assertTrue(session.entered.await(5, TimeUnit.SECONDS));
+                agent.steer("correction");
+                session.finish.countDown();
+                assertTrue(releasing.await(5, TimeUnit.SECONDS));
+                agent.close();
+            } finally {
+                resume.countDown();
+            }
+            var failed = assertThrows(ExecutionException.class, () -> pending.get(5, TimeUnit.SECONDS));
+            var stopped = assertInstanceOf(RoundFailure.class, failed.getCause());
+            assertEquals(Delivery.ACCEPTED, stopped.delivery());
+            assertFalse(stopped.getMessage().contains("private proposal"));
+            assertEquals(1, session.released);
         }
     }
 
@@ -592,10 +646,14 @@ class ResearchAgentTest {
         boolean preview = true;
         boolean waiting;
         volatile boolean allowed = true;
+        Runnable onGrant = () -> { };
         IOException startError;
         Completion result = new Completion("completed", "final");
 
-        @Override public boolean authorized() { return allowed; }
+        @Override public boolean authorized() {
+            onGrant.run();
+            return allowed;
+        }
         @Override public void startThread(String model) { events.add("thread:" + model); }
         @Override public void startRoundThread(String model, String base) {
             events.add("round:" + model);
