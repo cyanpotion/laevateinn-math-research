@@ -6,6 +6,8 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +50,7 @@ final class StudioAccountRefresh implements AutoCloseable {
     private List<Profile> seen = List.of();
     private boolean pending, closed;
     private long nextSweep;
+    private Instant lastDisplayTime, nextDisplayChange;
 
     String status(UUID id) {
         Check check = checks.get(id);
@@ -67,6 +70,10 @@ final class StudioAccountRefresh implements AutoCloseable {
     }
 
     boolean tick(ResearchSession room, long now) {
+        return tick(room, now, InstantSource.system());
+    }
+
+    boolean tick(ResearchSession room, long now, InstantSource clock) {
         if (closed) return false;
         Advisor advisor = room.advisor;
         var rows = advisor.profiles();
@@ -86,7 +93,8 @@ final class StudioAccountRefresh implements AutoCloseable {
             int preferred = StudioAccounts.chatPosition(rows);
             pending = preferred > 0 && !rows.get(preferred - 1).selected();
         }
-        if (!changed && results.isEmpty() && now - nextSweep < 0) return false;
+        boolean redraw = metersChanged(room.screen, rows, clock);
+        if (!changed && results.isEmpty() && now - nextSweep < 0) return redraw;
         seen = rows;
         nextSweep = now + PERIOD;
         if (changed) {
@@ -120,7 +128,26 @@ final class StudioAccountRefresh implements AutoCloseable {
                 changed = true;
             }
         }
-        return changed;
+        return changed || redraw;
+    }
+
+    // Reset times use wall time. Expiring a reading must never move the monotonic catalog deadline.
+    private boolean metersChanged(ResearchSession.Screen screen, List<Profile> rows, InstantSource clock) {
+        if (screen != ResearchSession.Screen.ACCOUNTS && screen != ResearchSession.Screen.RESOURCES
+                && screen != ResearchSession.Screen.SETTINGS) {
+            lastDisplayTime = null;
+            return false;
+        }
+        Instant time = clock.instant();
+        boolean redraw = lastDisplayTime != null
+                && (time.isBefore(lastDisplayTime) || !time.isBefore(nextDisplayChange));
+        if (lastDisplayTime == null || rows != seen || redraw) {
+            nextDisplayChange = rows.stream().flatMap(row -> row.windows().stream())
+                    .flatMap(meter -> meter.nextChangeAfter(time).stream())
+                    .min(Instant::compareTo).orElse(Instant.MAX);
+        }
+        lastDisplayTime = time;
+        return redraw;
     }
 
     private void inspect(Advisor advisor, Check check) {

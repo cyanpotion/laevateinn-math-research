@@ -11,11 +11,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
@@ -143,6 +146,41 @@ class StudioAccountRefreshTest {
     private void selected(UUID owner, String slug) {
         assertEquals(owner, advisor.selectedAccount().orElseThrow());
         assertEquals(slug, advisor.listModels().getFirst().slug());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ResearchSession.Screen.class, names = {"ACCOUNTS", "RESOURCES", "SETTINGS"})
+    void idleMeterPagesRedrawOnlyAtWindowChangesAndKeepTheCatalogDeadline(ResearchSession.Screen page)
+            throws Exception {
+        var owner = login("A");
+        room.screen = page;
+        refresh.tick(room, now);
+        var call = pending(owner).get(owner);
+        var reset = Instant.ofEpochSecond(Instant.now().getEpochSecond() + 90);
+        call.getResponseHeaders().set("x-codex-primary-reset-at", Long.toString(reset.getEpochSecond()));
+        call.getResponseHeaders().set("x-codex-secondary-used-percent", "70");
+        call.getResponseHeaders().set("x-codex-secondary-window-minutes", "10080");
+        catalog(call, "meter", 20);
+        await(() -> !refresh.status(owner).startsWith("正在"));
+        // A reply can be queued just after the frame captured its roster.
+        refresh.tick(room, now);
+        var sample = profile(owner).windows().orElseThrow();
+        var end = sample.observedAt().plusSeconds(300);
+        assertEquals(2, sample.rows(reset.minusNanos(1)).size());
+        assertFalse(refresh.tick(room, now, InstantSource.fixed(reset.minusNanos(1))));
+        assertTrue(refresh.tick(room, now, InstantSource.fixed(reset)));
+        assertEquals("Codex 7天余约30%", sample.summary(reset).orElseThrow());
+        assertFalse(refresh.tick(room, now, InstantSource.fixed(reset)));
+        assertFalse(refresh.tick(room, now, InstantSource.fixed(end.minusNanos(1))));
+        assertTrue(refresh.tick(room, now, InstantSource.fixed(end)));
+        assertTrue(sample.rows(end).isEmpty());
+        assertTrue(refresh.tick(room, now, InstantSource.fixed(sample.observedAt().minusNanos(1))));
+        assertTrue(refresh.tick(room, now, InstantSource.fixed(sample.observedAt())));
+        assertTrue(refresh.tick(room, now, InstantSource.fixed(end)));
+        assertFalse(refresh.tick(room, now + PERIOD - 1, InstantSource.fixed(end)));
+        assertTrue(requests.isEmpty());
+        assertTrue(refresh.tick(room, now + PERIOD, InstantSource.fixed(end)));
+        reply(pending(owner).get(owner), 200, "{\"models\":[]}");
     }
 
     @Test void pollsAtMostTwoEnabledLoginsAndReusesTheirOwnCatalogsAcrossPriorityChanges() throws Exception {

@@ -72,6 +72,21 @@ class UsageWindowsTest {
         }
     }
 
+    @Test void displayDeadlinesFollowBothResetsThenTheExpiredHint() {
+        var primary = NOW.plusSeconds(88);
+        var secondary = NOW.plusSeconds(12);
+        var sample = read(Map.of(USED, List.of("50"), MINUTES, List.of("300"),
+                RESET, List.of(Long.toString(primary.getEpochSecond())),
+                "x-codex-secondary-used-percent", List.of("70"),
+                "x-codex-secondary-window-minutes", List.of("10080"),
+                "x-codex-secondary-reset-at", List.of(Long.toString(secondary.getEpochSecond())))).orElseThrow();
+        assertEquals(NOW, sample.nextChangeAfter(NOW.minusNanos(1)).orElseThrow());
+        assertEquals(secondary, sample.nextChangeAfter(NOW).orElseThrow());
+        assertEquals(primary, sample.nextChangeAfter(secondary).orElseThrow());
+        assertEquals(NOW.plusSeconds(300), sample.nextChangeAfter(primary).orElseThrow());
+        assertTrue(sample.nextChangeAfter(NOW.plusSeconds(300)).isEmpty());
+    }
+
     @Test void hintsExplainMissingAndInvalidReadingsIndependentlyOfSelection() {
         var sample = read(Map.of(USED, List.of("100"), MINUTES, List.of("300"),
                 RESET, List.of(Long.toString(NOW.plusSeconds(90).getEpochSecond()))));

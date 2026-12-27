@@ -97,6 +97,18 @@ public final class UsageWindows {
     /** Time received on this machine, not a promise of continued availability. */
     public Instant observedAt() { return observed; }
 
+    /** Earliest time the visible windows or the reason for a missing reading will change. */
+    public Optional<Instant> nextChangeAfter(Instant now) {
+        if (now.isBefore(observed)) return Optional.of(observed);
+        Instant next = observed.plus(MAX_AGE);
+        if (!now.isBefore(next)) return Optional.empty();
+        for (Window window : windows) {
+            Instant reset = window.reset();
+            if (reset != null && reset.isAfter(now) && reset.isBefore(next)) next = reset;
+        }
+        return Optional.of(next);
+    }
+
     private Stream<Window> current(Instant now) {
         if (now.isBefore(observed) || Duration.between(observed, now).compareTo(MAX_AGE) >= 0) return Stream.empty();
         return windows.stream().filter(w -> w.reset == null || now.isBefore(w.reset));
