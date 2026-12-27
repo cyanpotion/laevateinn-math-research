@@ -73,6 +73,9 @@ final class StudioDrawWaitJourneyTest {
         server.createContext("/", this::respond);
         server.start();
         StudioSchedule.INITIAL.save(home.resolve("player"), new StudioSchedule(1, 2).template());
+        var routes = new StudioExecution(home.resolve("player"));
+        routes.save(StudioExecution.Feature.DRAW, StudioExecution.Mode.DIRECT);
+        routes.save(StudioExecution.Feature.CHAT, StudioExecution.Mode.DIRECT);
         openRoom();
     }
 
