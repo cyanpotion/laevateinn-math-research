@@ -6,11 +6,14 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 
 import java.io.IOException;
 import java.text.Normalizer;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -46,7 +49,62 @@ public final class LessonsStage implements Stage {
         if (!matchesAudit(context)) throw new IOException(AUDIT_GAP);
         return "经验绑定码 " + binding(context) + "\n本篇第 " + context.edition()
                 + " 版。当前研究目标已跳过的步骤 " + context.run().skipped().stream().sorted().toList()
-                + "。跳过的工作不能写作已完成。";
+                + "。跳过的工作不能写作已完成。" + history(context.run());
+    }
+
+    // The coordinator gets at most six rows of counts. Never replay replies, review text, gaps,
+    // earlier manuscripts, receipt locations or the identifiers used to check them.
+    private static String history(ResearchRun run) {
+        var steps = new TreeMap<Integer, Activity>();
+        for (var event : run.history()) {
+            switch (event.action()) {
+                case DERIVE -> steps.clear();
+                case REAUDIT -> steps.remove(6);
+                case PASS, RETRY, BLOCK -> {
+                    int step = event.step();
+                    var attempt = event.attempt();
+                    if (step < 1 || step > 6 || event.report() == null || attempt == null
+                            || attempt.step() != step || !attempt.id().startsWith(run.id() + "-attempt-")) continue;
+                    steps.computeIfAbsent(step, ignored -> new Activity()).add(event);
+                }
+                default -> { }
+            }
+        }
+        if (steps.isEmpty()) return "";
+        var text = new StringBuilder("\n本篇当前目标的历程统计只记录轮次和当时的回执，不能据此推断修改原因、意见内容或本版是否通过。");
+        steps.forEach((step, counts) -> {
+            text.append("\n第 ").append(step).append(" 步记录 ").append(counts.rounds).append(" 轮，退回续查 ")
+                    .append(counts.retries).append(" 轮，受阻 ").append(counts.blocks)
+                    .append(" 轮，稿件版本变化 ").append(counts.changes).append(" 轮");
+            counts.receipts.forEach((check, n) -> text.append("，含").append(check.description())
+                    .append("回执 ").append(n).append(" 轮"));
+        });
+        return text.toString();
+    }
+
+    private static final class Activity {
+        private int rounds, retries, blocks, changes;
+        private final EnumMap<Check, Integer> receipts = new EnumMap<>(Check.class);
+
+        void add(ResearchRun.Event event) {
+            rounds++;
+            if (event.action() == ResearchRun.Action.RETRY) retries++;
+            if (event.action() == ResearchRun.Action.BLOCK) blocks++;
+            var report = event.report();
+            if (!event.attempt().revision().equals(report.revision())) changes++;
+            List<Check> allowed = switch (event.step()) {
+                case 3 -> List.of(Check.REVISIONS);
+                case 5 -> List.of(Check.REVIEW);
+                case 6 -> List.of(Check.REVIEW, Check.INITIAL, Check.BLIND, Check.ALIGNED);
+                default -> List.of();
+            };
+            for (var check : allowed) {
+                var records = report.receipts().stream().filter(r -> r.check() == check).toList();
+                if (records.size() == 1 && records.getFirst().revision().equals(report.revision())) {
+                    receipts.merge(check, 1, Integer::sum);
+                }
+            }
+        }
     }
 
     // The prompt precedes reservation. The added DISPATCH event is the only expected journal change.
