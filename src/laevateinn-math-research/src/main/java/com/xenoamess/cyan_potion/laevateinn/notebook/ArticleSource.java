@@ -67,6 +67,48 @@ public final class ArticleSource {
 
     private ArticleSource() { }
 
+    /** A position in the editable manuscript, counting the title as line one. No source or log text. */
+    public static final class LineError extends IOException {
+        private static final long serialVersionUID = 1L;
+        private final int editorLine;
+
+        private LineError(int editorLine, String reason) {
+            super(reason);
+            this.editorLine = editorLine;
+        }
+
+        public int editorLine() { return editorLine; }
+    }
+
+    private static LineError syntax(String text, int position, boolean body, String reason) {
+        int line = body ? 2 : 1;
+        for (int i = 0; i < position; i++) if (text.charAt(i) == '\n') line++;
+        return new LineError(line, reason);
+    }
+
+    /** Both anonymous templates preserve exactly one source line per input line, including blank lines. */
+    public static Optional<LineError> compilerError(String source, int texLine) {
+        String prefix = source.startsWith(WRAPPED_START) ? WRAPPED_START : LEGACY_START;
+        if (!source.startsWith(prefix)) return Optional.empty();
+        int header = source.indexOf(BODY, prefix.length());
+        int end = source.lastIndexOf(END);
+        // Signed copies have a different header. Never guess a position in them or the encoded trailer.
+        if (header < 0 || end <= header + BODY.length()) return Optional.empty();
+        int title = (int) prefix.lines().count();
+        int firstBody = title + (int) BODY.lines().count();
+        int editorLine;
+        if (texLine == title || texLine == firstBody - 1) { // \maketitle expands the title here.
+            editorLine = 1;
+        } else {
+            if (texLine < firstBody) return Optional.empty();
+            int lastBody = firstBody;
+            for (int i = header + BODY.length(); i < end; i++) if (source.charAt(i) == '\n') lastBody++;
+            if (texLine > lastBody) return Optional.empty();
+            editorLine = texLine - firstBody + 2;
+        }
+        return Optional.of(new LineError(editorLine, "本机排版未通过，请检查报错行附近的公式和文字。"));
+    }
+
     /** Compact formula syntax for authors, derived from the same limits and names as the renderer. */
     public static String formulaSyntax() {
         return """
@@ -187,15 +229,15 @@ public final class ArticleSource {
                 }
                 if (end < 0 || text.substring(start, end).isBlank() || display && (!sections || heading)
                         || (heading || !display) && text.indexOf('\n', start, end) >= 0) {
-                    throw new IOException("请检查数学公式起止符。标题和行内公式不能跨行或放置独立公式。");
+                    throw syntax(text, i, sections, "请检查数学公式起止符。标题和行内公式不能跨行或放置独立公式。");
                 }
                 out.append(display ? "\\[" : "\\(");
-                wrapped |= formula(out, text, start, end, wrap && !display && !heading);
+                wrapped |= formula(out, text, start, end, sections, wrap && !display && !heading);
                 out.append(display ? "\\]" : "\\)");
                 i = end + closing.length();
                 continue;
             }
-            if (c == '\\') throw new IOException("请将数学命令放入公式，正文只允许普通文字和分节标题。");
+            if (c == '\\') throw syntax(text, i, sections, "请将数学命令放入公式，正文只允许普通文字和分节标题。");
             if (wrap && !heading && (c == 'h' || c == 'H') && web.region(i, text.length()).lookingAt()) {
                 int end = web.end();
                 while (".,;:!?".indexOf(text.charAt(end - 1)) >= 0) end--;
@@ -239,7 +281,8 @@ public final class ArticleSource {
         out.append('}');
     }
 
-    private static boolean formula(StringBuilder out, String text, int start, int end, boolean wrap) throws IOException {
+    private static boolean formula(StringBuilder out, String text, int start, int end, boolean body, boolean wrap)
+            throws IOException {
         int depth = 0;
         boolean wrapped = false;
         for (int i = start; i < end;) {
@@ -252,13 +295,15 @@ public final class ArticleSource {
                 int word = i;
                 while (i < end && (text.charAt(i) >= 'a' && text.charAt(i) <= 'z'
                         || text.charAt(i) >= 'A' && text.charAt(i) <= 'Z')) i++;
-                if (!MATH.contains(text.substring(word, i))) throw new IOException("公式含未支持的命令，请使用基础数学语法。");
+                if (!MATH.contains(text.substring(word, i))) {
+                    throw syntax(text, word - 1, body, "公式含未支持的命令，请使用基础数学语法。");
+                }
                 out.append(text, word - 1, i);
                 continue;
             }
             if (c == '{' && ++depth > MAX_MATH_DEPTH || c == '}' && --depth < 0 || MATH_RESERVED.indexOf(c) >= 0
                     || c == '^' && i < end && text.charAt(i) == '^') {
-                throw new IOException("请检查公式分组、特殊字符或过深嵌套。");
+                throw syntax(text, i - 1, body, "请检查公式分组、特殊字符或过深嵌套。");
             }
             String symbol = symbol(c);
             if (symbol != null) out.append('{').append(symbol).append('}');
@@ -268,7 +313,7 @@ public final class ArticleSource {
                 wrapped = true;
             }
         }
-        if (depth != 0) throw new IOException("公式中的花括号不成对。");
+        if (depth != 0) throw syntax(text, start, body, "公式中的花括号不成对。");
         return wrapped;
     }
 

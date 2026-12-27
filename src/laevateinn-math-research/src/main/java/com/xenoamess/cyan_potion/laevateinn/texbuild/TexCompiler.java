@@ -38,6 +38,8 @@ public final class TexCompiler {
     private static final String INVALID_SIGNED =
             "请使用本程序生成的匿名原稿和已选择的英文署名，检查特殊字符、命令、路径和篇幅。";
     private static final String FAILED = "本机排版未通过，请检查公式、宏包、字体及临时目录权限。";
+    private static final Pattern FILE_ERROR = Pattern.compile("(?m)^(?:\\.[/\\\\])?main\\.tex:([1-9][0-9]{0,6}): ");
+    private static final Pattern LINE_CONTEXT = Pattern.compile("(?m)^l\\.([1-9][0-9]{0,6})(?:\\h|$)");
 
     private TexCompiler() { }
 
@@ -168,6 +170,8 @@ public final class TexCompiler {
             } finally {
                 remove(work);
             }
+        } catch (ArticleSource.LineError located) {
+            throw located;
         } catch (IOException | RuntimeException failure) {
             // Native diagnostics may contain local identity, absolute paths or manuscript content.
             throw new IOException(FAILED);
@@ -187,7 +191,16 @@ public final class TexCompiler {
         Files.write(work.resolve("main.tex"), bytes, CREATE_NEW);
         if (Thread.interrupted()) throw new InterruptedException();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45);
-        awaitCompletion(builder.start(), work, deadline);
+        Process process = builder.start();
+        try {
+            awaitCompletion(process, work, deadline);
+        } catch (IOException failure) {
+            if (!process.isAlive() && process.exitValue() == 1) {
+                int line = errorLine(read(work.resolve("main.log")));
+                if (line > 0) throw ArticleSource.compilerError(canonical, line).orElseThrow(() -> failure);
+            }
+            throw failure;
+        }
         verifyBuild(work, installation);
         byte[] pdf = CompiledPdf.finish(PaperPdf.readValidated(work.resolve("main.pdf")));
         int pages = PaperPdf.preview(pdf, 0, 128).pageCount();
@@ -195,6 +208,16 @@ public final class TexCompiler {
         String log = "engine=" + installation.name() + "\nshellEscape=disabled\nsourceSha256=" + sha256(bytes)
                 + "\npdfSha256=" + sha256(pdf) + "\npages=" + pages + "\nexitCode=0\npasses=1\n";
         return new Result(pdf, log);
+    }
+
+    // Retain only a line number corroborated by both pdfTeX diagnostics. Never expose the source excerpt.
+    static int errorLine(String log) {
+        if (!log.startsWith("This is pdfTeX")) return 0;
+        var file = FILE_ERROR.matcher(log);
+        var context = LINE_CONTEXT.matcher(log);
+        if (!file.find() || !context.find() || context.start() <= file.end()
+                || !file.group(1).equals(context.group(1))) return 0;
+        return Integer.parseInt(file.group(1));
     }
 
     static void awaitCompletion(Process process, Path work, long deadline) throws IOException, InterruptedException {

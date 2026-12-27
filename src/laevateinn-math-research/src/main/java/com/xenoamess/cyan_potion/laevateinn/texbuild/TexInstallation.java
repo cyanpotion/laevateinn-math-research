@@ -100,7 +100,7 @@ record TexInstallation(Path executable, Path tree, Path format, Path fontMap, bo
             command.addAll(List.of("-no-shell-escape", "-no-parse-first-line", "-no-mktex=fmt",
                     "-no-mktex=pk", "-no-mktex=tfm", "-no-mktex=mf"));
         }
-        command.addAll(List.of("-halt-on-error", "-interaction=nonstopmode", "-recorder", "main.tex"));
+        command.addAll(List.of("-halt-on-error", "-file-line-error", "-interaction=nonstopmode", "-recorder", "main.tex"));
         var builder = new ProcessBuilder(command).directory(work.toFile())
                 .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
         var env = builder.environment();

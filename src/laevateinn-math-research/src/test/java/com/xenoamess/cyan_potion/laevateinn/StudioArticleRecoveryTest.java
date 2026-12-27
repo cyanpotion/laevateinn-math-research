@@ -150,6 +150,37 @@ final class StudioArticleRecoveryTest {
         unchanged();
     }
 
+    @Test void onlyTheUnchangedFailedManuscriptHasALocalErrorJump() throws Exception {
+        assumeTrue(TexCompiler.available(), "Local pdfLaTeX required");
+        open(true);
+        click("edit");
+        click("choice_0");
+        String prefix = "# Proof\nWe pair the terms.\n";
+        String broken = "Pairing\n" + prefix + "Private $\\frac{1}$.";
+        room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+        room.chatText(broken);
+        confirmAndWait();
+        unchanged();
+        assertTrue(room.message.contains("正文第 3 行") && room.message.contains("编辑正式稿"), () -> room.message);
+        assertFalse(room.message.contains("Private") || room.message.contains(home.toString()));
+        click("edit");
+        assertEquals(broken, initial);
+        assertFalse(room.state().toString().contains("Private"));
+        var jump = point("form_article_error");
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", jump));
+        room.chatKey(GLFW_KEY_HOME, GLFW_MOD_CONTROL);
+        click("form_article_error");
+        room.chatKey(GLFW_KEY_END, GLFW_MOD_SHIFT);
+        String fixed = "One half is $\\frac{1}{2}$.";
+        room.chatText(fixed);
+        assertTrue(room.state().path("controls").valueStream()
+                .noneMatch(c -> c.path("id").asText().equals("form_article_error")));
+        confirmAndWait();
+        assertEquals(2, room.edition, () -> room.message);
+        assertEquals(new Draft("Pairing", prefix + fixed), room.notebook.draft(id, 2).orElseThrow());
+        assertTrue(room.notebook.articleBuildVerified(id, 2));
+    }
+
     @Test void damagedRecoveryStillOpensTheOriginalWithoutChangingEitherFile() throws IOException {
         open(true);
         Path file;

@@ -127,16 +127,18 @@ class StudioArticleTest {
         assertTrue(s.notebook.articleBuildVerified(id, 1), () -> s.message);
         Path head = s.paper.directory().resolve(".git/refs/heads/master");
         String prior = Files.readString(head);
-        String broken = "Pairing\nThe private observation is $\\frac{1}$.";
+        String broken = "Pairing\n# Proof\nWe pair the terms.\nThe private observation is $\\frac{1}$.";
         confirm(request(true), broken);
         assertEquals(1, opened);
         assertEquals(prior, Files.readString(head));
         assertEquals(1, s.notebook.store().open(id).versions().size());
         assertTrue(s.notebook.articleBuildVerified(id, 1));
         assertFalse(s.message.contains("private") || s.message.contains(home.toString()));
+        assertTrue(s.message.contains("正文第 3 行"), () -> s.message);
         var retry = request(true);
         assertEquals(broken, retry.initial);
-        confirm(retry, "Pairing\nOne half is $\\frac{1}{2}$.");
+        assertTrue(retry.caption.contains("正文第 3 行"));
+        confirm(retry, broken.replace("\\frac{1}", "\\frac{1}{2}"));
         assertEquals(2, opened, () -> s.message);
         assertTrue(s.notebook.articleBuildVerified(id, 2));
     }
@@ -184,6 +186,7 @@ class StudioArticleTest {
         assertEquals("Missing body", retry.initial);
         String unsafe = "Test\nCheck $\\input{no}$ now.";
         confirm(retry, unsafe);
+        assertTrue(s.message.contains("正文第 1 行"), () -> s.message);
         assertTrue(request(false).initial.isEmpty());
         assertEquals(unsafe, request(true).initial);
         assertEquals(0, opened);
@@ -191,6 +194,8 @@ class StudioArticleTest {
         var second = s.notebook.topics().add("Paths", "Is there a cycle?");
         display(s.notebook.start(second.id(), null));
         s.run = s.notebook.run(s.paper.id()).orElseThrow();
-        assertTrue(request(true).initial.isEmpty());
+        var other = request(true);
+        assertTrue(other.initial.isEmpty());
+        assertFalse(other.caption.contains("报错位置"));
     }
 }

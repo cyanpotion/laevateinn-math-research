@@ -30,7 +30,7 @@ final class StudioArticle {
 
     // A failed edit belongs to one paper and one operation. Never rebase it onto a newer edition.
     private record Slot(Path directory, String id, boolean formal) { }
-    private record Buffer(int edition, Optional<Notebook.Draft> original, String value) { }
+    private record Buffer(int edition, Optional<Notebook.Draft> original, String value, int errorLine) { }
     private final Map<Slot, Buffer> buffers = new HashMap<>();
 
     // Quick notes saved through save_draft may have a multiline title. The editor reserves one line for it.
@@ -104,7 +104,7 @@ final class StudioArticle {
         }
         // Capture the text before the selection check: even a late callback must be recoverable.
         Consumer<String> submit = value -> {
-            var input = new Buffer(selected.edition, original, value);
+            var input = new Buffer(selected.edition, original, value, 0);
             buffers.put(slot, input);
             if (!selected.matches(s)) {
                 s.message = CHANGED + RETRY;
@@ -115,7 +115,9 @@ final class StudioArticle {
         };
         String caption = caption(formal, original);
         if (pending != null) {
-            s.editor.request("已取回上次未保存的输入。\n" + caption, pending.value, submit);
+            String location = pending.errorLine > 0 ? "报错位置为" + position(pending.errorLine) + "。" : "";
+            s.editor.request("已取回上次未保存的输入。\n" + location + caption, pending.value, submit);
+            if (pending.errorLine > 0) s.form.articleError(submit, pending.errorLine);
             return;
         }
         String initial = original.map(StudioArticle::editorText).orElse("");
@@ -155,6 +157,10 @@ final class StudioArticle {
         return editorTitle(draft) + "\n" + draft.body();
     }
 
+    private static String position(int editorLine) {
+        return editorLine == 1 ? "标题行" : "正文第 " + (editorLine - 1) + " 行";
+    }
+
     private static String caption(boolean formal, Optional<Notebook.Draft> draft) {
         String text = (formal ? FORMAL : QUICK) + "\n只在本机保存新版本，不上传，不推进研究步骤。";
         if (draft.isPresent() && !draft.get().title().equals(editorTitle(draft.get()))) {
@@ -185,6 +191,14 @@ final class StudioArticle {
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             return () -> s.message = "已中止操作，请核对存档。" + RETRY;
+        } catch (ArticleSource.LineError error) {
+            int line = error.editorLine();
+            return () -> {
+                if (!buffers.replace(slot, input, new Buffer(input.edition, input.original, input.value, line))
+                        || !selected.matches(s)) return;
+                String button = s.formalArticle ? "编辑正式稿" : "正式排版";
+                s.message = position(line) + "排版报错。点「" + button + "」定位，输入仅在本次游戏暂存。";
+            };
         } catch (IOException | RuntimeException failure) {
             // Native TeX and filesystem errors may contain paths and private manuscript fragments.
             String hint = slot.formal ? "未确认排版成功，请检查公式、本机 pdfLaTeX 与最新存档。" : "未确认保存成功，请核对最新存档。";

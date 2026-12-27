@@ -13,6 +13,18 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TexBuildEdgeTest {
+    @Test void diagnosticsRequireMatchingMainFileAndContextLines() {
+        String header = "This is pdfTeX\r\n";
+        String context = "\r\nl.16 Private source\r\n";
+        assertEquals(16, TexCompiler.errorLine(header + "main.tex:16: Missing }." + context));
+        assertEquals(16, TexCompiler.errorLine(header + "./main.tex:16: Error" + context));
+        for (String other : new String[]{"main.tex:15: Error", "foo.sty:16: Error", "C:/private/main.tex:16: Error",
+                "main.tex:160000000000: Error", "main.tex:16a: Error", "main.tex:0: Error", "main.tex:16: "}) {
+            assertEquals(0, TexCompiler.errorLine(header + other + (other.endsWith(" ") ? "" : context)));
+        }
+        assertEquals(0, TexCompiler.errorLine("main.tex:16: Error" + context));
+    }
+
     private static TexInstallation installation(Path work) {
         return new TexInstallation(work.resolve("bin/pdflatex"), work.resolve("dist"), work.resolve("fmt"),
                 work.resolve("map"), false);

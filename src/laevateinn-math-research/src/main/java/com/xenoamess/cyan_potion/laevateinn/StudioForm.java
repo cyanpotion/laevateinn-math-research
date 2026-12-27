@@ -19,7 +19,7 @@ final class StudioForm implements ResearchSession.Prompt {
     private StudioChatInput dragging;
     private Consumer<String> submit;
     private Consumer<Consumer<Path>> pdfPicker;
-    private int pendingPick;
+    private int pendingPick, articleLine;
     private String heading, instructions, original, hint;
     private List<String> notes;
     private int generation, page;
@@ -74,6 +74,14 @@ final class StudioForm implements ResearchSession.Prompt {
         pendingPick = 0;
     }
 
+    /** The failed manuscript is restored verbatim. Any later edit invalidates its line number. */
+    void articleError(Consumer<String> owner, int editorLine) {
+        if (!showing() || submit != owner || oversized || pdfPicker != null || !body.jump(editorLine)) return;
+        articleLine = editorLine;
+        skip = true;
+        focusLineNumber(false);
+    }
+
     private void choosePdf() {
         if (pdfPicker == null || pendingPick != 0) return;
         String before = body.text();
@@ -104,6 +112,7 @@ final class StudioForm implements ResearchSession.Prompt {
 
     void clear() {
         submit = null;
+        articleLine = 0;
         pdfPicker = null;
         pendingPick = 0;
         dragging = null;
@@ -173,7 +182,10 @@ final class StudioForm implements ResearchSession.Prompt {
     private void edited(String before) {
         if (!before.equals(focused().text())) {
             hint = "";
-            if (!jumping) discard = false;
+            if (!jumping) {
+                discard = false;
+                articleLine = 0;
+            }
         }
     }
 
@@ -235,6 +247,7 @@ final class StudioForm implements ResearchSession.Prompt {
                 dragging.clickInComposer(x, y);
             }
             case "form_choose_pdf" -> choosePdf();
+            case "form_article_error" -> { if (articleLine > 0) articleError(submit, articleLine); }
             case "form_jump" -> startJump();
             case "form_go" -> jump();
             case "form_return" -> focusLineNumber(false);
@@ -289,9 +302,11 @@ final class StudioForm implements ResearchSession.Prompt {
     }
 
     private void header(StudioCanvas c, int top) {
-        int inset = pdfPicker == null ? 0 : 146;
+        int inset = pdfPicker == null && articleLine == 0 ? 0 : 146;
         c.title(heading, LEFT, top + 54, inset > 0 && pages() > 1 ? 24 : 32, INK);
-        if (pdfPicker != null) {
+        if (articleLine > 0) {
+            c.button("form_article_error", "定位错误", 710, top + 21, 134, 40, false, true);
+        } else if (pdfPicker != null) {
             if (pendingPick == 0) c.button("form_choose_pdf", "选择文件", 710, top + 21, 134, 40, false, true);
             else c.disabledButton("选择中…", 710, top + 21, 134, 40);
         }
