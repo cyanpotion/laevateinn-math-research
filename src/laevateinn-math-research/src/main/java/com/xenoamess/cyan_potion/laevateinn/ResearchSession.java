@@ -1594,6 +1594,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     chat.stop(this, worker);
                     return;
                 }
+                if (drawWait != null && !drawWait.requestCancel()) return;
                 ResearchAgent agent = running;
                 if (agent == null) worker.interrupt();
                 else Thread.startVirtualThread(() -> {

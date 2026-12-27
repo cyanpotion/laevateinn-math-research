@@ -17,7 +17,7 @@ final class StudioDrawWait {
     private final long start;
     private long second = -1;
     private String timing;
-    private boolean observing;
+    private boolean observing, cancelling;
     private final StringBuilder pending = new StringBuilder();
     private final String[] rows = new String[1024];
     private int first, size, width;
@@ -31,6 +31,13 @@ final class StudioDrawWait {
     }
 
     boolean observing() { return observing; }
+
+    /** The worker can spend several frames closing the stream and recording its checkpoint. */
+    boolean requestCancel() {
+        if (cancelling) return false;
+        cancelling = true;
+        return true;
+    }
 
     void press(String id) {
         switch (id) {
@@ -117,7 +124,7 @@ final class StudioDrawWait {
         g.fillRoundRect(35, 91, 852, 652, 25, 25);
         g.setColor(RULE);
         g.drawRoundRect(42, 98, 838, 638, 20, 20);
-        c.title("正在抽卡，请稍候", 74, 150, 36, INK);
+        c.title(cancelling ? "正在取消抽卡" : "正在抽卡，请稍候", 74, 150, 36, INK);
         if (elapsed / 1_000_000_000L != second) {
             second = elapsed / 1_000_000_000L;
             timing = target + "    ·    已用时 " + clock(second);
@@ -180,7 +187,8 @@ final class StudioDrawWait {
         c.g.drawLine(698, 609, 844, 609);
         c.button(observing ? "draw_animation" : "draw_live", observing ? "返回动画" : "灵感实录",
                 244, 584, 200, 50, true, true);
-        c.button("cancel", "取消抽卡", 474, 584, 200, 50, false, true);
+        if (cancelling) c.disabledButton("取消中…", 474, 584, 200, 50);
+        else c.button("cancel", "取消抽卡", 474, 584, 200, 50, false, true);
         centered(c, observing ? "用滚轮回看，滚到底部恢复跟随。按 Esc 返回动画。"
                 : "打开「灵感实录」可查看模型正在输出的文字，题卡以审核结果为准。", 673, 18, MUTED);
         centered(c, "取消无法撤回已发出的请求。", 706, 17, GOLD);
