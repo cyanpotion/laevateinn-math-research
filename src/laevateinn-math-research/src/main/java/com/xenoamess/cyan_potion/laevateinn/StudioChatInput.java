@@ -247,6 +247,13 @@ final class StudioChatInput {
         move(position, shift, position == line.end());
     }
 
+    /** The composer has already accepted the click, including its padding. */
+    void clickInComposer(int x, int y) {
+        if (width > 0 && height > 0) {
+            click(Math.clamp(x, left, left + width - 1), Math.clamp(y, top, top + height - 1));
+        }
+    }
+
     void click(int x, int y) {
         if (x < left || x >= left + width || y < top || y >= top + height) return;
         measure();

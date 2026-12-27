@@ -146,7 +146,7 @@ final class StudioChatPage {
         }
         c.lines(chat.confirm ? "再点一次确认删除，包括这段对话的草稿。" :
                 chat.dialogue.threads().size() == chat.dialogue.limit() ? "已满 8 段，请先删除一段对话。" :
-                "更换登录、模型、论文或版本会清空对话。", 80, 757, 525, 19, 1, MUTE);
+                "更换登录、模型、推理强度、论文或版本会清空对话。", 80, 757, 525, 19, 1, MUTE);
         chip("chat_delete", chat.confirm ? "确认删除" : "删除当前对话", 613, 727, 193, 46, false, true);
         c.text("每段保留最近 32 轮。聊天内容不会写进你的论文。", 80, 827, 18, WARM);
     }
@@ -168,7 +168,7 @@ final class StudioChatPage {
         g.fillRoundRect(61, 698, 766, 118, 36, 36);
         g.setColor(hover.equals("chat_input") ? INK : new Color(0x98ab96));
         g.drawRoundRect(61, 698, 766, 118, 36, 36);
-        c.area("chat_input", 71, 706, 615, 96, false);
+        c.area("chat_input", 71, 706, 615, 99, false);
         if (chat.input.text().isEmpty()) {
             c.text(chat.busy() ? "可以先写下一个问题…" : "给莱雯婷发消息…", 91, 737, 20, MUTE);
         }

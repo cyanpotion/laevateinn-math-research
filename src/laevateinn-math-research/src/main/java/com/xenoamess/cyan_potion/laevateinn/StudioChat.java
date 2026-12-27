@@ -82,7 +82,7 @@ final class StudioChat {
     }
 
     void click(int x, int y) {
-        input.click(x, y);
+        input.clickInComposer(x, y);
         wake();
     }
 

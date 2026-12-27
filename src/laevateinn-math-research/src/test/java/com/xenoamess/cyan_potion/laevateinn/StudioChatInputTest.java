@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.ClipboardOwner;
@@ -8,7 +9,9 @@ import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.StringSelection;
 import java.awt.datatransfer.Transferable;
 import java.io.IOException;
+import java.nio.file.Path;
 
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.lwjgl.glfw.GLFW.*;
 
@@ -161,6 +164,28 @@ final class StudioChatInputTest {
         input.click(X, Y + 12);
         input.type('B');
         assertEquals("B😀A😀😀😀", input.text());
+    }
+
+    @Test void clickingInsideComposerPaddingClearsTheOldSelection(@TempDir Path home) throws IOException {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.chat.open(room);
+            room.chatCodePoint('甲');
+            room.chatCodePoint('乙');
+            assertInsertion(room, 80, 725, "丙甲乙");
+            assertInsertion(room, 87, 706, "丙甲乙");
+            assertInsertion(room, 685, 725, "甲乙丙");
+            assertInsertion(room, 95, 804, "甲乙丙");
+        }
+    }
+
+    private static void assertInsertion(ResearchSession room, int x, int y, String expected) {
+        room.chatKey(GLFW_KEY_A, CTRL);
+        var click = JSON.createObjectNode().put("x", x).put("y", y);
+        assertTrue(room.input("ui_click", click).path("ok").asBoolean());
+        room.chatCodePoint('丙');
+        assertEquals(expected, room.chat.dialogue.draft(), click::toString);
+        room.chatKey(GLFW_KEY_Z, CTRL);
+        assertEquals("甲乙", room.chat.input.text());
     }
 
     @Test void visualEndAndHomeStayOnTheSelectedWrappedLine() throws IOException {
