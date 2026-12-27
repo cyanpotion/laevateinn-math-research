@@ -174,6 +174,8 @@ public final class ResearchAgent implements AutoCloseable {
     private final ChatGptAccounts accounts;
     private CodexNetwork network = CodexNetwork.SYSTEM;
     private Consumer<UsageWindows> windowObserver;
+    private BiConsumer<String, String> turnObserver;
+    private CodexAppServer.PendingTurn pendingTurn;
     private BiConsumer<Delivery, FailureDiagnostic> failureObserver;
     private Runnable approvalCheck;
     private final Consumer<ResearchAgent> release;
@@ -265,6 +267,33 @@ public final class ResearchAgent implements AutoCloseable {
     public synchronized void observeWindows(Consumer<UsageWindows> observer) {
         if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改用量观察器。");
         windowObserver = Objects.requireNonNull(observer);
+    }
+
+    /** Observe this request's native thread and turn IDs once. They do not prove delivery or authorize a retry. */
+    public synchronized void observeTurn(BiConsumer<String, String> observer) {
+        if (stage != Stage.NEW) throw new IllegalStateException("当前研究已启动或关闭，不能更改轮次观察器。");
+        turnObserver = Objects.requireNonNull(observer);
+    }
+
+    /** Local liveness check only. Keep the original result consumer and the caller's own approval checks. */
+    public boolean canAwaitTurn() {
+        ResearchSession opened;
+        CodexAppServer.PendingTurn pending;
+        synchronized (this) {
+            if (!running() || pendingTurn == null) return false;
+            opened = session;
+            pending = pendingTurn;
+        }
+        try {
+            return opened.authorized() && opened.canAwait(pending) && running();
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private static boolean nativeId(String id) {
+        // 0.180.0 assigns UUIDs. Do not pass arbitrary protocol strings to a local observer.
+        return id.length() == 36 && id.matches("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}");
     }
 
     /** Optional nonblocking observer for this agent's automatic round. No diagnostic is persisted. */
@@ -532,13 +561,26 @@ public final class ResearchAgent implements AutoCloseable {
             attempted = true;
             round.delivery = Delivery.UNKNOWN;
             opened.startTurn(text, effort);
+            var pending = opened.pendingTurn().orElse(null);
             Duration remaining;
             synchronized (this) {
                 beforeRequest();
                 if (!automatic) deadline = clock.nanoTime() + timeout.toNanos();
                 remaining = automatic ? Duration.ofNanos(deadline - clock.nanoTime()) : timeout;
                 if (!remaining.isPositive()) throw new RoundTimeout();
+                pendingTurn = pending;
                 stage = Stage.RUNNING;
+            }
+            if (turnObserver != null && pending != null
+                    && nativeId(pending.threadId()) && nativeId(pending.turnId()) && canAwaitTurn()) {
+                try {
+                    turnObserver.accept(pending.threadId(), pending.turnId());
+                } catch (RuntimeException ignored) {
+                    // A local observer cannot alter the delivery decision or trigger a new dispatch.
+                }
+                beforeRequest();
+                remaining = Duration.ofNanos(deadline - clock.nanoTime());
+                if (!remaining.isPositive()) throw new RoundTimeout();
             }
             var result = opened.awaitCompletion(remaining, preview(opened, delta, round));
             // A failed local pause write cannot undo the server's receipt or turn it into a disconnect.
@@ -719,6 +761,7 @@ public final class ResearchAgent implements AutoCloseable {
                 worker.interrupt();
             }
             worker = null;
+            pendingTurn = null;
             target = session;
             session = null;
         }

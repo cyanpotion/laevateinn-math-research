@@ -15,12 +15,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Consumer;
 
 /**
  * One isolated Codex conversation with optional provider-hosted web search. Use a trusted native executable and a dedicated
  * application-owned state root per registration. Close before switching accounts or refreshing
- * a token. Thread history persists under the state root to permit resumption.
+ * a token. An ephemeral research thread can only be observed on its original live connection.
  */
 public final class CodexAppServer implements AutoCloseable {
     /** Exact stable Codex release validated against the app-server protocol and sandbox settings. */
@@ -35,7 +36,8 @@ public final class CodexAppServer implements AutoCloseable {
     private Consumer<JsonNode> rateLimits;
     private long turnStarted;
     private Counts tokenBaseline;
-    private volatile String turnId;
+    private volatile PendingTurn turn;
+    private boolean collecting;
     private volatile long lastSteer;
     private CodexStdio.Reply pendingSteer;
     private volatile boolean interruptRequested;
@@ -192,9 +194,38 @@ public final class CodexAppServer implements AutoCloseable {
         }
     }
 
+    /** In-memory identity of one acknowledged turn. The two native identifiers alone cannot resume it. */
+    public static final class PendingTurn {
+        private final String threadId;
+        private final String turnId;
+
+        private PendingTurn(String threadId, String turnId) {
+            this.threadId = threadId;
+            this.turnId = turnId;
+        }
+
+        public String threadId() { return threadId; }
+        public String turnId() { return turnId; }
+        @Override public String toString() { return "PendingTurn[redacted]"; }
+    }
+
+    /** Returns the current live turn without sending a request or consuming any notifications. */
+    public Optional<PendingTurn> pendingTurn() {
+        var current = turn;
+        return canAwait(current) ? Optional.of(current) : Optional.empty();
+    }
+
+    /**
+     * Whether an observer can keep waiting on this turn's original result. This check is local only.
+     * Callers must also verify the original grant and deadline, and retain the single event consumer.
+     */
+    public boolean canAwait(PendingTurn expected) {
+        return expected != null && expected == turn && !interruptRequested && rpc.connected();
+    }
+
     /** Send text with an explicit reasoning effort. The return value identifies the pending turn. */
     public synchronized String startTurn(String text, String effort) throws IOException {
-        if (threadId == null || turnId != null) {
+        if (threadId == null || turn != null) {
             throw new IllegalStateException("A thread with no pending turn is required");
         }
         interruptRequested = false;
@@ -205,11 +236,12 @@ public final class CodexAppServer implements AutoCloseable {
             lastSteer = 0;
             pendingSteer = null;
             turnStarted = reply.sequence();
-            turnId = required(reply.body().path("turn"), "id");
-            return turnId;
+            collecting = false;
+            turn = new PendingTurn(threadId, required(reply.body().path("turn"), "id"));
+            return turn.turnId();
         } finally {
             // The server may have begun work. Do not issue another turn on an ambiguous acknowledgement.
-            if (turnId == null) close();
+            if (turn == null) close();
         }
     }
 
@@ -259,11 +291,11 @@ public final class CodexAppServer implements AutoCloseable {
     }
 
     private String activeTurn() {
-        String active = turnId;
+        var active = turn;
         if (active == null) {
             throw new IllegalStateException("No turn in progress");
         }
-        return active;
+        return active.turnId();
     }
 
     private static List<Map<String, String>> input(String text) {
@@ -482,6 +514,25 @@ public final class CodexAppServer implements AutoCloseable {
         return "agentMessage".equals(item.path("type").textValue()) && text != null && !text.isEmpty();
     }
 
+    private record MessageStart(long sequence, String phase) {}
+
+    // 0.180.0 includes the last final or unphased message in the successful turn summary.
+    // A summary cannot establish when generation started or turn commentary into an answer.
+    private static String terminalAnswer(JsonNode turn, String pendingId, MessageStart start, boolean phased) {
+        JsonNode items = turn.path("items");
+        if (!"summary".equals(turn.path("itemsView").textValue()) || !items.isArray() || items.size() != 1
+                || pendingId.isBlank() || pendingId.length() > 256 || turn.hasNonNull("error")
+                || start.phase() != null && !"final_answer".equals(start.phase())) return null;
+        JsonNode item = items.get(0);
+        if (phased || start.phase() != null || item.hasNonNull("phase")) {
+            if (!"final_answer".equals(item.path("phase").textValue())) return null;
+        }
+        if (!modelMessage(item) || !pendingId.equals(item.path("id").textValue())
+                || item.hasNonNull("error") || item.hasNonNull("incomplete_details")
+                || item.hasNonNull("status") && !"completed".equals(item.path("status").textValue())) return null;
+        return item.path("text").textValue();
+    }
+
     private Completion stopRestricted() {
         close();
         return new Completion("failed", "", FailureKind.RESTRICTED, 0);
@@ -492,7 +543,13 @@ public final class CodexAppServer implements AutoCloseable {
      * Deltas are previews. Timing out terminates this app-server process.
      */
     public Completion awaitCompletion(Duration timeout, Consumer<String> onDelta) throws IOException {
-        String active = activeTurn();
+        String active;
+        synchronized (this) {
+            active = activeTurn();
+            // A reattached observer must follow the first consumer, never compete for the same frames.
+            if (collecting) throw new IllegalStateException("A consumer already owns this turn");
+            collecting = true;
+        }
         try {
             return collect(active, timeout, onDelta);
         } catch (IOException | RuntimeException aborted) {
@@ -517,7 +574,7 @@ public final class CodexAppServer implements AutoCloseable {
         boolean announced = false;
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
-        var starts = new HashMap<String, Long>();
+        var starts = new HashMap<String, MessageStart>();
         long answerStarted = 0;
         long lastRetry = 0;
         boolean phased = false;
@@ -569,6 +626,15 @@ public final class CodexAppServer implements AutoCloseable {
                 }
                 // Wait for the complete series. A later contradictory snapshot invalidates the receipt.
                 accepted |= usage.confirmedWork(turnStarted);
+                boolean recover = "completed".equals(status) && notification == null
+                        && answerStarted == 0 && starts.size() == 1;
+                if (recover) {
+                    var pending = starts.entrySet().iterator().next();
+                    if (pending.getValue().sequence() > turnStarted) {
+                        finalMessage = terminalAnswer(turn, pending.getKey(), pending.getValue(), phased);
+                        if (finalMessage != null) answerStarted = pending.getValue().sequence();
+                    }
+                }
                 Counts counts;
                 List<String> pages;
                 synchronized (this) {
@@ -577,19 +643,19 @@ public final class CodexAppServer implements AutoCloseable {
                     Counts snapshot = usage.snapshot(after);
                     counts = snapshot == null || tokenBaseline == null ? null : snapshot.minus(tokenBaseline);
                     tokenBaseline = snapshot;
-                    turnId = null;
+                    this.turn = null;
                     if ("completed".equals(status) && interruptRequested) {
                         // Preserve the native status without committing a locally cancelled proposal.
                         return new Completion(status, "", FailureKind.INTERRUPTED, 0).afterWork(accepted);
                     }
-                    if (answerStarted <= after) {
+                    if (answerStarted <= after || recover && searches != null && pages.isEmpty()) {
                         finalMessage = null;
                     }
                 }
                 // A later answer may have started and lost its item/completed. The preceding
                 // answer (even one marked final) cannot stand in for that missing message.
-                for (long pending : starts.values()) {
-                    if (pending > answerStarted) finalMessage = null;
+                for (var pending : starts.values()) {
+                    if (pending.sequence() > answerStarted) finalMessage = null;
                 }
                 if ("interrupted".equals(status)) {
                     return new Completion(status, "").afterWork(accepted);
@@ -635,7 +701,7 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             } else if ("item/agentMessage/delta".equals(method)) {
                 String id = params.path("itemId").textValue();
-                if (id != null) starts.putIfAbsent(id, frame.sequence());
+                if (id != null) starts.putIfAbsent(id, new MessageStart(frame.sequence(), null));
                 String delta = params.path("delta").textValue();
                 if (delta != null && !delta.isEmpty()) {
                     accepted = true;
@@ -659,12 +725,14 @@ public final class CodexAppServer implements AutoCloseable {
                 if ("agentMessage".equals(item.path("type").textValue())) {
                     String id = item.path("id").textValue();
                     if ("item/started".equals(method)) {
-                        if (id != null) starts.putIfAbsent(id, frame.sequence());
+                        if (id != null) {
+                            starts.putIfAbsent(id, new MessageStart(frame.sequence(), item.path("phase").asText(null)));
+                        }
                         continue;
                     }
                     accepted |= modelMessage(item);
-                    Long started = starts.remove(id);
-                    long firstFrame = started == null ? frame.sequence() : started;
+                    var started = starts.remove(id);
+                    long firstFrame = started == null ? frame.sequence() : started.sequence();
                     if (!phased && item.hasNonNull("phase")) {
                         phased = true;
                         finalMessage = null;
@@ -710,7 +778,7 @@ public final class CodexAppServer implements AutoCloseable {
             // Wake a blocked startTurn before taking its monitor. A racing acknowledgement
             // must not leave an active turn on a closed session.
             synchronized (this) {
-                turnId = null;
+                turn = null;
             }
         }
     }

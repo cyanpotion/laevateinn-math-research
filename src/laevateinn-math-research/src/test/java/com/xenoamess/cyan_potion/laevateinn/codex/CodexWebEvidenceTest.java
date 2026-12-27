@@ -217,6 +217,110 @@ final class CodexWebEvidenceTest {
         }
     }
 
+    private static final String PENDING_ANSWER = """
+            {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"message","phase":"final_answer","text":""}}}
+            """;
+    private static final String SUMMARY = """
+            {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","itemsView":"summary",
+            "items":[{"type":"agentMessage","id":"message","phase":"final_answer","text":"verified"}]}}}
+            """.strip().replace("\n", "") + "\n";
+
+    @Test void theOriginalConsumerCanFinishFromTheMatchingNativeSummary(@TempDir Path root) throws Exception {
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor();
+             var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, "", true)) {
+            server.startRoundThread("chosen", "Read a public page.");
+            assertTrue(server.pendingTurn().isEmpty());
+            server.startTurn("Check.", "high");
+            var pending = server.pendingTurn().orElseThrow();
+            assertEquals("T", pending.threadId());
+            assertEquals("A", pending.turnId());
+            assertEquals("PendingTurn[redacted]", pending.toString());
+            var progress = new Progress();
+            var result = pool.submit(() -> server.awaitCompletion(Duration.ofSeconds(10), progress));
+            assertEquals(Phase.CONNECTED, progress.phases.poll(3, TimeUnit.SECONDS));
+            assertTrue(server.canAwait(pending));
+            assertThrows(IllegalStateException.class, () -> server.awaitCompletion(Duration.ofSeconds(2), progress));
+            pipe.send(frames("tool", FIRST) + PENDING_ANSWER + SUMMARY);
+            var answer = result.get(3, TimeUnit.SECONDS);
+            assertEquals("verified", answer.text());
+            assertEquals(List.of(FIRST), answer.searchSources());
+            assertTrue(progress.text.isEmpty());
+            assertFalse(server.canAwait(pending));
+            assertTrue(server.pendingTurn().isEmpty());
+            assertEquals("turn/start", pipe.sent(1).path("method").textValue());
+            assertThrows(IndexOutOfBoundsException.class, () -> pipe.sent(2));
+        }
+    }
+
+    @Test void aCompletelyUnphasedAnswerAlsoHasAnAuthoritativeSummary(@TempDir Path root) throws Exception {
+        String events = frames("tool", FIRST) + (PENDING_ANSWER + SUMMARY).replace("\"final_answer\"", "null");
+        try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, events, true)) {
+            server.startRoundThread("chosen", "Read a public page.");
+            server.startTurn("Check.", "high");
+            var answer = server.awaitCompletion(Duration.ofSeconds(3), ignored -> fail());
+            assertEquals("verified", answer.text());
+            assertEquals(List.of(FIRST), answer.searchSources());
+            assertThrows(IndexOutOfBoundsException.class, () -> pipe.sent(2));
+        }
+    }
+
+    @Test void matchingIdsCannotReviveAnotherConnectionOrACancelledWait(@TempDir Path root) throws Exception {
+        try (var firstPipe = new SyntheticCodexPipe(); var first = firstPipe.open(root, "", true);
+             var nextPipe = new SyntheticCodexPipe(); var next = nextPipe.open(root, "", true)) {
+            for (var server : List.of(first, next)) {
+                server.startRoundThread("chosen", "Read a public page.");
+                server.startTurn("Check.", "high");
+            }
+            var firstTurn = first.pendingTurn().orElseThrow();
+            var nextTurn = next.pendingTurn().orElseThrow();
+            assertEquals(firstTurn.threadId(), nextTurn.threadId());
+            assertEquals(firstTurn.turnId(), nextTurn.turnId());
+            assertFalse(next.canAwait(firstTurn));
+            firstPipe.close();
+            assertFalse(first.canAwait(firstTurn));
+            assertTrue(first.pendingTurn().isEmpty());
+            nextPipe.send("""
+                    {"id":3,"result":{}}
+                    """);
+            next.interrupt();
+            assertFalse(next.canAwait(nextTurn));
+            assertTrue(next.pendingTurn().isEmpty());
+            assertEquals("turn/interrupt", nextPipe.sent(2).path("method").textValue());
+        }
+    }
+
+    @Test void aSummaryCannotReplaceMissingEvidenceOrOverrideAnInterruption(@TempDir Path root) throws Exception {
+        String page = frames("tool", FIRST);
+        String retry = """
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}
+                """;
+        for (String events : List.of(
+                page + SUMMARY,
+                PENDING_ANSWER + page + SUMMARY,
+                frame(START, start("tool")) + frame(UI, ui("tool", FIRST)) + PENDING_ANSWER + SUMMARY,
+                page + PENDING_ANSWER + retry + SUMMARY,
+                page + PENDING_ANSWER.replace("final_answer", "commentary") + SUMMARY,
+                page + PENDING_ANSWER + SUMMARY.replace("\"final_answer\"", "null"),
+                page + PENDING_ANSWER + SUMMARY.replace("\"phase\"", "\"status\":\"incomplete\",\"phase\""),
+                page + PENDING_ANSWER + SUMMARY.replace("\"message\"", "\"other\""),
+                page + PENDING_ANSWER + SUMMARY.replace("final_answer", "commentary"),
+                page + PENDING_ANSWER + SUMMARY.replace("summary", "notLoaded"),
+                page + PENDING_ANSWER + SUMMARY.replace("\"completed\"", "\"interrupted\""),
+                page + PENDING_ANSWER + SUMMARY.replace("\"completed\"", "\"failed\""),
+                page + PENDING_ANSWER + SUMMARY.replace("\"itemsView\"", "\"error\":{},\"itemsView\""))) {
+            try (var pipe = new SyntheticCodexPipe(); var server = pipe.open(root, events, true)) {
+                server.startRoundThread("chosen", "Read a public page.");
+                server.startTurn("Check.", "high");
+                var answer = server.awaitCompletion(Duration.ofSeconds(3), ignored -> fail());
+                assertFalse(answer.successful());
+                assertEquals("", answer.text());
+                assertTrue(answer.searchSources().isEmpty());
+                assertTrue(server.pendingTurn().isEmpty());
+                assertThrows(IndexOutOfBoundsException.class, () -> pipe.sent(2));
+            }
+        }
+    }
+
     @Test void aLateRawEventAfterRetryCannotFinishAnEarlierSearch(@TempDir Path root) throws Exception {
         var retry = """
                 {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true}}

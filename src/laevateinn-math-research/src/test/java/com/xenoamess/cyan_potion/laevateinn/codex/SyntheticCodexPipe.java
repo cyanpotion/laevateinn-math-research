@@ -28,12 +28,18 @@ public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess imp
     }
 
     public CodexAppServer open(Path directory, String events, boolean webSearch) throws IOException {
-        send(new ObjectMapper().writeValueAsString(Map.of("id", 1, "result", Map.of(
-                "thread", Map.of("id", "T", "ephemeral", true), "model", "chosen",
+        return open(directory, events, webSearch, "T", "A");
+    }
+
+    public CodexAppServer open(Path directory, String events, boolean webSearch, String threadId, String turnId)
+            throws IOException {
+        var json = new ObjectMapper();
+        send(json.writeValueAsString(Map.of("id", 1, "result", Map.of(
+                "thread", Map.of("id", threadId, "ephemeral", true), "model", "chosen",
                 "modelProvider", CodexProcess.PROVIDER, "cwd", directory.toString(),
-                "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n" + """
-                {"id":2,"result":{"turn":{"id":"A"}}}
-                """ + events);
+                "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n"
+                + json.writeValueAsString(Map.of("id", 2, "result", Map.of("turn", Map.of("id", turnId))))
+                + "\n" + events);
         return new CodexAppServer(new CodexStdio(this), directory, webSearch);
     }
 

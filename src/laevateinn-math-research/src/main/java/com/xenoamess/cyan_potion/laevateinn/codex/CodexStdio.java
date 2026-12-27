@@ -74,6 +74,10 @@ final class CodexStdio implements AutoCloseable {
         watchRateLimits = true;
     }
 
+    boolean connected() {
+        return disconnected == null && process.isAlive();
+    }
+
     // This optional 0.180.0 notification has only a rateLimits payload and an optional envelope timestamp.
     private boolean rateUpdate(String method, JsonNode message) {
         if (!watchRateLimits || !RATE_LIMITS.equals(method)) return false;

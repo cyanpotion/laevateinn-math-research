@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.Completion;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.ConnectionFailure;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer.FailureKind;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexExchangeException;
+import com.xenoamess.cyan_potion.laevateinn.codex.SyntheticCodexPipe;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent.Delivery;
@@ -33,6 +34,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -465,6 +467,43 @@ class ResearchAgentTest {
             assertThrows(RoundFailure.class, () -> agent.executeRound(message, LIMIT, IGNORE));
             assertEquals(List.of(failure.diagnostic()), events);
             assertEquals(1, session.opens);
+        }
+    }
+
+    @Test void nativeTurnObserverIsBoundToOneLiveGrantAndCannotResendOrOverrideTheResult() throws Exception {
+        String thread = UUID.randomUUID().toString();
+        String turn = UUID.randomUUID().toString();
+        for (String[] ids : List.of(new String[]{thread, turn}, new String[]{"T", "A"},
+                new String[]{"https://private.invalid/", turn}, new String[]{thread, "private@example.org"})) {
+            var observed = new ArrayList<String>();
+            String events = """
+                    {"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"%s","status":"failed","items":[]}}}
+                    """.formatted(ids[0], ids[1]);
+            var allowed = new AtomicBoolean(true);
+            try (var pipe = new SyntheticCodexPipe();
+                 var agent = new ResearchAgent(state, UUID.randomUUID(), new RuleLoader(rules), "chosen", "xhigh",
+                         directory -> new ResearchSession.Native(pipe.open(directory, events, false, ids[0], ids[1]),
+                                 () -> fail("No quota stop"), allowed::get), ignored -> {})) {
+                assertFalse(agent.canAwaitTurn());
+                agent.observeTurn((threadId, turnId) -> {
+                    observed.add(threadId);
+                    observed.add(turnId);
+                    assertTrue(agent.canAwaitTurn());
+                    allowed.set(false);
+                    assertFalse(agent.canAwaitTurn());
+                    allowed.set(true);
+                    assertThrows(IllegalStateException.class, () -> agent.observeTurn((a, b) -> fail()));
+                    throw new IllegalStateException("Observer unavailable");
+                });
+                var failure = assertThrows(RoundFailure.class, () -> agent.executeRound(
+                        new ResearchInstructions.Message("role", "input"), LIMIT, IGNORE));
+                assertEquals(Delivery.UNKNOWN, failure.delivery());
+                assertEquals(new FailureDiagnostic.Turn(FailureKind.FAILED, ConnectionFailure.NONE, 0), failure.diagnostic());
+                assertFalse(agent.canAwaitTurn());
+                assertEquals(thread.equals(ids[0]) && turn.equals(ids[1]) ? List.of(thread, turn) : List.of(), observed);
+                assertEquals("turn/start", pipe.sent(1).path("method").textValue());
+                assertThrows(IndexOutOfBoundsException.class, () -> pipe.sent(2));
+            }
         }
     }
 
