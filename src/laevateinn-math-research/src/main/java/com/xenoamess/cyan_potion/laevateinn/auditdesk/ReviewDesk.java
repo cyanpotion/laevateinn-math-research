@@ -32,14 +32,19 @@ public final class ReviewDesk {
         String revision = ReviewRevision.revision(notebook, paperId, edition);
         var history = new ReviewHistory(profile, paperId).read().stream()
                 .filter(e -> e.edition() <= edition).toList();
-        String title = "同行评审 · 第 " + edition + " 版";
+        boolean latest = edition == notebook.store().open(paperId).versions().size();
+        var out = new StringBuilder("同行评审 · 第 ").append(edition).append(" 版");
+        if (!history.isEmpty()) out.append(" · 已登记 ").append(history.size()).append(" 轮");
+        out.append('\n');
+        if (!latest) out.append("历史版本只读，仅显示截至该版的记录。\n");
         if (history.isEmpty()) {
-            return title + "\n截至此版还没有审稿记录。请先独立审阅最新保存稿，再登记原分、依据和意见。";
+            out.append("截至此版还没有审稿记录。");
+            if (latest) out.append("请先独立审阅最新保存稿，再登记原分、依据和意见。");
+            return out.toString();
         }
         var last = history.getLast();
         var result = last.result();
         var issues = ReviewIssues.evaluate(comments(history));
-        boolean latest = edition == notebook.store().open(paperId).versions().size();
         boolean reviewed = last.edition() == edition && result.input().revision().equals(revision);
         boolean currentWork = latest;
         if (latest) {
@@ -55,8 +60,6 @@ public final class ReviewDesk {
         } catch (IOException unavailable) {
             currentRules = false;
         }
-        var out = new StringBuilder(title).append(" · 已登记 ").append(history.size()).append(" 轮\n");
-        if (!latest) out.append("历史版本只读，仅显示截至该版的记录。\n");
         if (latest && !currentWork) out.append("工作副本与归档不一致或无法核对，请保存并重新审阅。\n");
         if (!reviewed) out.append("选中稿尚无匹配的审稿。下列记录不能用于判定本版已收敛。\n");
         if (!currentRules) out.append("现行第 5 步规范有变或无法读取。请先核对规范并重新评审。\n");
@@ -124,7 +127,9 @@ public final class ReviewDesk {
             int first = 0;
             while (first < history.size() && history.get(first).edition() < edition) first++;
             if (first == history.size() || history.get(first).edition() != edition) return "";
-            String revision = ReviewRevision.revision(notebook, paperId, edition);
+            boolean latest = edition == notebook.store().open(paperId).versions().size();
+            String revision = latest ? ReviewRevision.current(notebook, paperId, edition)
+                    : ReviewRevision.revision(notebook, paperId, edition);
             int end = first;
             while (end < history.size() && history.get(end).edition() == edition) {
                 if (!revision.equals(history.get(end).result().input().revision())) return "";
