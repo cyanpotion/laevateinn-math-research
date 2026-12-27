@@ -363,10 +363,17 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                 List.of("未上架。第 6 步引用核验与当前稿件或规范不符，请在「处理研究」中选择「重核引用」。"), null);
     }
 
+    /** Persisted by the lesson verifier when the audit changes before the shelf transaction. */
+    public static final String LESSON_AUDIT_GAP =
+            "无法确认第 6 步核验与本版稿件和现行规范一致，请核对公共规范包并复核本版引用。";
+
     /** A manual skip of lessons does not revalidate a stale reference receipt. */
     public boolean auditNeedsRecheck() {
         for (var event : history.reversed()) {
             if (event.action == Action.RECHECK) return true;
+            // Only the local suffix can attest to an in-flight change. The model may quote the same text.
+            if (event.step == 7 && event.action == Action.BLOCK && event.report != null
+                    && event.report.localGaps().contains(LESSON_AUDIT_GAP)) return true;
             if (event.action == Action.DERIVE || event.action == Action.REAUDIT
                     || event.step == 7 && event.action == Action.PASS) break;
         }

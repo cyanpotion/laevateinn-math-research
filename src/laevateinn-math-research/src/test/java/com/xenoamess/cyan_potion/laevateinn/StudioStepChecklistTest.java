@@ -79,6 +79,27 @@ class StudioStepChecklistTest {
         }
     }
 
+    @Test void onlyALocalLessonBlockMarksTheAuditStaleUntilReauditOrSuccess() {
+        var ready = settle(ResearchRun.start(PRIVATE, 6, 1), complete(6, "audit"));
+        var gaps = List.of(ResearchRun.LESSON_AUDIT_GAP, "其他缺口");
+        var modelOnly = settle(ready, new StepReport(PRIVATE, PRIVATE, StepReport.Meaning.BLOCKED, PRIVATE,
+                gaps, List.of(), 1));
+        assertFalse(modelOnly.skip().auditNeedsRecheck());
+        var blocked = settle(ready, new StepReport(PRIVATE, PRIVATE, StepReport.Meaning.BLOCKED, PRIVATE,
+                gaps, List.of(), 2));
+        var form = StudioReview.template(blocked);
+        assertTrue(form.contains("重核引用"));
+        assertTrue(StudioStepChecklist.report(blocked).contains("引用待重核"));
+        var skipped = StudioReview.apply(blocked, form.replaceFirst("选择=", "选择=跳过"));
+        assertTrue(StudioStepChecklist.report(skipped).contains("引用待重核"));
+        assertTrue(StudioTimeline.report(skipped).contains("仍适用，待重核"));
+        assertFalse(StudioTimeline.report(skipped).contains("同版已记录初核与独立盲核"));
+        var again = StudioReview.apply(blocked, form.replaceFirst("选择=", "选择=重核引用"));
+        assertEquals(6, again.step());
+        assertFalse(again.auditNeedsRecheck());
+        assertFalse(settle(blocked.extend(), complete(7, "again")).auditNeedsRecheck());
+    }
+
     @Test void independentRoundsAreNeededAndAnInterveningInstructionCancelsAHeldPass() {
         var first = settle(ResearchRun.start(PRIVATE, 5), complete(5, "first"));
         assertFalse(StudioStepChecklist.report(first).contains("已验收"));

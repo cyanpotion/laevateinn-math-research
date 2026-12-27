@@ -21,8 +21,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Step seven. A model proposes a lesson, but only the local book can issue its three receipts. */
 public final class LessonsStage implements Stage {
-    private static final String AUDIT_GAP =
-            "无法确认第 6 步核验与本版稿件和现行规范一致，请核对公共规范包并复核本版引用。";
+    private static final String AUDIT_GAP = ResearchRun.LESSON_AUDIT_GAP;
     private static final List<String> FIELDS = List.of("judgment", "discovery", "scope", "nextCheck");
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?i)姓名|作者|机构|地址|电话|学校|工作单位|导师|联系人|微信|资助|经费|基金|项目号|稿号|审稿人|投稿号|"

@@ -240,15 +240,10 @@ class LessonsStageTest {
         assertTrue(stage.context(ready).contains("经验绑定码"));
     }
 
-    @Test void pilotWillNotShelveOrResendAfterTheAuditTemplateChangesDuringLessonGeneration() throws Exception {
-        var fixture = reserve("Synthetic trees");
+    private ResearchPilot.Channel changingAuditPrompt(Context fixture, AtomicInteger calls) {
         var book = fixture.notebook();
         String id = fixture.id();
-        var ready = fixture.run().finish(fixture.run().pending().id(),
-                StepReport.unverified(fixture.revision(), "请重新整理经验"));
-        book.saveRun(id, ready);
-        var calls = new AtomicInteger();
-        var channel = new ResearchPilot.Channel() {
+        return new ResearchPilot.Channel() {
             @Override public boolean valid() { return true; }
 
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
@@ -268,6 +263,17 @@ class LessonsStageTest {
                         """.formatted(fields);
             }
         };
+    }
+
+    @Test void pilotWillNotShelveOrResendAfterTheAuditTemplateChangesDuringLessonGeneration() throws Exception {
+        var fixture = reserve("Synthetic trees");
+        var book = fixture.notebook();
+        String id = fixture.id();
+        var ready = fixture.run().finish(fixture.run().pending().id(),
+                StepReport.unverified(fixture.revision(), "请重新整理经验"));
+        book.saveRun(id, ready);
+        var calls = new AtomicInteger();
+        var channel = changingAuditPrompt(fixture, calls);
         try (var pilot = new ResearchPilot(book, home, fixture.profile(), 1, Map.of(7, stage), ignored -> {})) {
             var stopped = pilot.start(ready, 50, fixture.revision(), channel).toCompletableFuture()
                     .get(90, TimeUnit.SECONDS);
@@ -281,6 +287,41 @@ class LessonsStageTest {
             assertEquals(1, calls.get());
             assertEquals(retry, book.run(id).orElseThrow());
         }
+    }
+
+    @Test void lastLessonBlockedByAuditChangeKeepsTheWarningOnReopenAndSkip() throws Exception {
+        var fixture = reserve("Synthetic trees");
+        var book = fixture.notebook();
+        String id = fixture.id();
+        var run = fixture.run();
+        do {
+            run = run.finish(run.pending().id(), StepReport.unverified(fixture.revision(), "请重新整理经验"));
+            if (run.used() == run.limit() - 1) break;
+            run = run.dispatch(fixture.revision(), "test-lessons");
+        } while (true);
+        book.saveRun(id, run);
+        var calls = new AtomicInteger();
+        try (var pilot = new ResearchPilot(book, home, fixture.profile(), 1, Map.of(7, stage), ignored -> {})) {
+            var stopped = pilot.start(run, 50, fixture.revision(), changingAuditPrompt(fixture, calls))
+                    .toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.LIMIT, stopped.status());
+            assertEquals(ResearchRun.Action.BLOCK, stopped.history().getLast().action());
+            assertFalse(stopped.history().getLast().report().localGaps().isEmpty());
+            assertEquals(1, calls.get());
+        }
+        var reopened = new Notebook(home, fixture.profile());
+        var blocked = reopened.run(id).orElseThrow();
+        assertTrue(blocked.canReaudit());
+        var again = blocked.reaudit();
+        assertEquals(6, again.step());
+        assertFalse(again.skipBlock().isEmpty());
+        assertFalse(again.auditNeedsRecheck());
+        reopened.saveRun(id, blocked.skip());
+        var shelf = new Notebook(home, fixture.profile()).run(id).orElseThrow();
+        assertEquals(ResearchRun.Status.SHELVED, shelf.status());
+        assertEquals(java.util.Set.of(7), shelf.skipped());
+        assertTrue(shelf.auditNeedsRecheck());
+        assertTrue(blocked.auditNeedsRecheck());
     }
 
     @Test void anExplicitlySkippedAuditRemainsVisibleAndIsNotConvertedIntoAnAuditReceipt() throws Exception {
