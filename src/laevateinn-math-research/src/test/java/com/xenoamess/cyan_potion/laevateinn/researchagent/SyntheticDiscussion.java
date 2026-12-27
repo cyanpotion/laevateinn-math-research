@@ -14,11 +14,16 @@ public final class SyntheticDiscussion {
 
     public static ResearchAgent bind(ChatGptAccounts accounts, UUID owner, Path state, UUID request,
                                      RuleLoader rules, CodexAppServer server) throws IOException {
+        return bind(accounts, owner, state, request, rules, server, false);
+    }
+
+    public static ResearchAgent bind(ChatGptAccounts accounts, UUID owner, Path state, UUID request,
+                                     RuleLoader rules, CodexAppServer server, boolean webSearch) throws IOException {
         var grant = ResearchSession.grant(() -> accounts.profiles().stream()
                 .filter(p -> owner.equals(p.id()) && p.selected() && !p.usageLimited())
                 .findFirst().flatMap(ChatGptAccounts.Profile::identity));
         return new ResearchAgent(state, request, rules, "gpt-5.4", "high", ignored -> {},
                 network -> () -> directory -> new ResearchSession.Native(server,
-                        () -> accounts.markUsageLimited(owner), grant), accounts);
+                        () -> accounts.markUsageLimited(owner), grant), accounts, System::nanoTime, webSearch);
     }
 }

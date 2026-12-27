@@ -65,7 +65,7 @@ public class CodexRoundProbeTest {
         runLocal(root, token, false, responses, round);
     }
 
-    private static void runLocal(Path root, String token, boolean webSearch, HttpHandler responses, Round round)
+    public static void runLocal(Path root, String token, boolean webSearch, HttpHandler responses, Round round)
             throws Exception {
         if (!"unused-loopback-probe".equals(token) && !token.matches("synthetic-[0-9a-f-]{36}")) {
             throw new IllegalArgumentException("Expected a synthetic registration");
