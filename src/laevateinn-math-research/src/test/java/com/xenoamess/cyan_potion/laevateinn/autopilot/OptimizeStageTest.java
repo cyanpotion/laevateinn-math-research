@@ -95,6 +95,25 @@ class OptimizeStageTest {
         assertEquals(draft, ArticleSource.read(source).orElseThrow());
     }
 
+    @Test void distinguishRealProofGapsFromLocalChecksAndAnUnquantifiableTarget() {
+        var prompt = StageReply.instruction(stage.format(false));
+        assertTrue(prompt.contains("未解决的证明漏洞、影响结论的来源疑点、仍可执行的实质改进都必须列入 gaps"));
+        assertTrue(prompt.contains("不把这些后续操作列为本轮缺口"));
+        assertTrue(prompt.contains("数量本身不列为缺口"));
+        assertTrue(prompt.contains("只有 target 或 exhausted 有充分证据且本步确无缺口"));
+        assertTrue(prompt.contains("无可靠估计本身不阻止主线收束"));
+
+        var summary = "主线已讲透，录用估计未知，目标未达标。";
+        var receipts = List.of(Check.REVISIONS, Check.BUILD, Check.EXHAUSTED).stream()
+                .map(check -> new StepReport.Receipt(check, "v3", "same-report", "archived")).toList();
+        var verified = new StepReport("v3", summary, StepReport.Meaning.COMPLETE, summary, List.of(), receipts);
+        assertTrue(verified.gaps(3).isEmpty());
+        assertFalse(new StepReport("v3", summary, StepReport.Meaning.COMPLETE, summary,
+                List.of("缺少奇数双步情形"), receipts).gaps(3).isEmpty());
+        assertFalse(new StepReport("v3", summary, StepReport.Meaning.COMPLETE, summary,
+                List.of(), receipts.subList(0, 2)).gaps(3).isEmpty());
+    }
+
     @Test void verifiesAnActualEditAndTheWholeIntervalAgainstThePlayersGoal() throws IOException {
         var data = sample("bound");
         assertEquals(Check.TARGET, read(data).ending(35));

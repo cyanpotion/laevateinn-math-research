@@ -52,8 +52,11 @@ public final class OptimizeStage implements Stage {
     @Override public String format(boolean independent) {
         return """
                 data 中 binding、journal、route、targetPercent 原样填写本轮绑定码、首投刊名、路线和整数目标。
-                本步聚焦本版数学论证和首投适配。游戏在收到回答后负责保存、编译、Git 归档和回读，勿声称已执行。
-                后续独立审查、证明与引用核验各有专门步骤。已发现的实质性缺口仍须处理，不得因后续会核验而搁置。
+                status、summary、quote 和 gaps 只评价第 3 步的数学论证、首投适配和本次修订或复核。
+                未解决的证明漏洞、影响结论的来源疑点、仍可执行的实质改进都必须列入 gaps，不能报告 COMPLETE。
+                游戏在收到回答后负责保存、编译、Git 归档和回读，随后还会独立审稿、形式化和核验引用。
+                不代报这些结果，也不把这些后续操作列为本轮缺口。summary 直接说明本轮结论及其限制。
+                对照上轮反馈重新检查当前稿。若只看到「本地另有」及数量，不能推断内容或已解决，数量本身不列为缺口。
                 若首投要求不设摘要，内部研究稿仍保留 Abstract，在 assessment 说明投稿前需另排版。
                 玩家跳过选刊且无人工首投时 firstChoice 为 null，journal、route 和 estimate 也填 null，只可继续或按主线收束。
                 先用中文写清主问题 question、暂缓旁支 deferred 和主线最关键的薄弱点 weakness，针对这一处真实改稿。
@@ -73,7 +76,9 @@ public final class OptimizeStage implements Stage {
                 主线已讲透且确实无实质改进时可填 exhausted，此时即使估计未知也须填写 closure 对象，
                 correctness、originality、reproducibility、fit 逐项写中文排查结果，reason 写停止依据，risks 写剩余风险，
                 targetUnmet 和 noActionableChange 均为 true。其余情况 closure 写 null。
-                若只需复核 previous 中已经落盘的修订而无需继续改稿，原样沿用当前整稿、before、after 和 estimate，
+                只有 target 或 exhausted 有充分证据且本步确无缺口时，才报告 COMPLETE 和 gaps=[]。
+                exhausted 时如实记录未达目标，估计未知时写入 assessment 和 closure.risks，无可靠估计本身不阻止主线收束。
+                若只需复核 previous 中已经落盘的修订而无需继续改稿，逐字保留当前 title、body 及 previous 的 before、after 和 estimate，
                 复核发现原估计不再有依据时，可填 null 并说明原因，只能按主线收束。不得为收束而虚构改动或调高数字。
                 除正文与标题外各文字说明不超过 4096 字符。不要声称已构建或投稿。
                 不用文档命令、环境、宏或代码。区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
