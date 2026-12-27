@@ -30,16 +30,38 @@
 ## 自动研究如何写入论文
 
 1. 在「研究桌 → 研究记录 → 自动研究」核对预览，确认从当前步到本篇上架的委托。游戏绑定注册账号、当前登录、模型、推理强度、优化目标和稿件版本。账号到限或授权变化时停止，不能按账号优先级自动换号重发。退出后须重新授权。
-2. [ResearchScheduler](../src/main/java/com/xenoamess/cyan_potion/laevateinn/scheduler/ResearchScheduler.java)按论文预留轮次，同一篇串行处理。默认并行 2 篇，每步每组 10 轮。在「研究设置 → 研究调度」可以调整。每轮可能有多个模型请求，实际用量须另行核对。
+2. [ResearchScheduler](../src/main/java/com/xenoamess/cyan_potion/laevateinn/scheduler/ResearchScheduler.java)按论文预留轮次，同一篇串行处理。默认并行 2 篇，每步每组 10 轮。在「研究设置 → 研究调度」可以调整。每轮可能有多个模型请求，每次发送前另查[本机预算](#本机预算和中断记录)。
 3. [ResearchInstructions](../src/main/java/com/xenoamess/cyan_potion/laevateinn/orchestration/ResearchInstructions.java)按步骤和角色读取随游戏提供的 `math_research_public`，组装题面、授权范围内的本版材料和指令。需要独立评审时，先开单独请求，只给冻结稿与复核要求。评审交表后，协调者才收到该份报告。独立性指上下文隔离，不保证评审来自不同模型或不同账号。
 4. [ResearchAgent](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)为每次 Codex 请求启动独立进程和新会话。自动研究的「插入指令」先记入本篇，有正在运行的主 Codex 会话时尝试 `turn/steer`。其他情况下一轮读取。独立复核人不接收插话。依据旧指令或旧稿作答的结果不能直接推进。
 5. [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)解析主答复、核对独立结论并交给各步验收。游戏依据[本步证据与回复文案](workflow.md)决定推进、继续或停下等待玩家。中断后恢复的是本机研究进度，桌面没有接入 `thread/resume` 自动续接旧会话。原请求是否受理不明时，先在「核对请求」处理，不能直接重发。
 
+## 本机预算和中断记录
+
+[StudioBudget](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioBudget.java)在每次自动研究调用前检查全室和本篇的同时请求数、累计请求数、活跃时间。主请求与独立复核分别计数，两个范围都允许才能发出。每个范围按本机请求区间合计活跃时长，重叠时间只计一次。手动讨论、抽题、本机编译和证明不占这份预算。
+
+[BudgetLog](../src/main/java/com/xenoamess/cyan_potion/laevateinn/budget/BudgetLog.java)把限额和请求记录保存到玩家档案 `research-budget/requests.bin`。调用前先记为结果未知，结束时再写入结果。已登记的未受理、失败或未知请求仍占累计预算。中途退出只计到最后一次保存的时间，重启不清空用量。记录不可安全读写或其他窗口持有写锁时，停止新的派发。
+
+| 本轮中断位置 | 工作流如何记录 |
+| --- | --- |
+| 首次调用就因预算或记录问题被拦下 | 未受理，释放预留轮次，等待玩家处理 |
+| 已收到独立报告，随后协调者调用被拦下 | 受理后中断，消耗一轮。独立报告不能单独推进 |
+| 已发出，无法确定服务是否受理 | 保留待核对请求。预算账中的「结果未知」不足以确定是否受理，须另行核对工作流记录 |
+
+达到上限会拦住后续调用。Codex 完成等待取剩余活跃时间和 30 分钟中的较短值，Responses 在发送前检查剩余时间。运行中的请求可能跨过上限。成功的 Responses 请求按实际返回值记输入和输出 token，未报告的数量保留为未知，当前 Codex 通道也没有写入这两项。到「更多功能 → 研究状态」查看[用量记录和预算设置](automatic-research.md#给自动研究设置本机预算)。本机次数不能用来推算订阅余额。
+
 ## 本机能执行什么
 
 - **写稿和归档**由 [Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java)管理。游戏把英文段落、分节和允许的数学表达式转换为[固定 TeX 稿件](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/ArticleSource.java)，调用[本机 pdfLaTeX](../src/main/java/com/xenoamess/cyan_potion/laevateinn/texbuild/TexCompiler.java)，关闭 Shell escape，保存构建结果和本篇本地 Git 记录。不能提交任意 TeX 工程、命令行或实验脚本让 Codex 执行。
-- **评分和证明**使用指定工具。第 5 步由[本机评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)核验公共脚本后用 Python 复算。第 4 步按[本机形式化要求](local-proof-checks.md)重放已准备好的 Lean 与 Comparator 材料，须玩家核定清单和准备证明环境。第 6 步原文短引要能在本版[已登记来源 PDF](sources-desktop.md)中核对。
+- **第 4 步生成候选。** 未核定时，[ProofStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ProofStage.java)接收与正文行号对应的 `claims` 和可选的 `declarations`。游戏按受限声明与策略格式检查全部目标，在本篇 Git 保存候选数据，由[本机预览](../src/main/java/com/xenoamess/cyan_potion/laevateinn/claims/ClaimDeskDraft.java)组装四份文件。玩家启用后仅补齐缺件，既有不同文件保留。核定后的请求只查漏项。实际通过须在[匹配的隔离环境](local-proof-checks.md)重放 Lean 与 Comparator，回读同版清单、规范、人工核定和逐项目标的交集。
+- **第 5、6 步修订。** [ReviewStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReviewStage.java)使用[本机评分器](../src/main/java/com/xenoamess/cyan_potion/laevateinn/review/ReviewScorer.java)核验公共脚本后用 Python 复算。两步只有协调者可以随修订稿附 `proofDraft`。新版编译和回读成功后，再核对第 4 步规范摘要、修订稿行号和全部声明。未跳过形式化时，无论是否取得新候选，均暂停等待玩家核定新版，在当前步骤补验。旧分数不能计入新版的两轮独立审稿。
+- **第 6 步复核。** [ReferenceStage](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStage.java)需要补审时按第 5 步的两种角色重读规范，占用第 6 步轮次。审稿依据齐备或已明确跳过审稿后，再全量初核、独立盲核和裁决。短引须在本版[已登记的来源 PDF](sources-desktop.md)中核对。若核验失败且能读出书目，[本机来源检查](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ReferenceStageSources.java)按书目编号查登记、权限、原件版本、文字层和歧义。查出缺件时暂停，不把本机路径或原文片段带进操作提示。材料可读取仍需逐条核实引文。
 - **授权边界**不包含任意 Shell、自由读写项目、加载玩家的 MCP 或插件、Palomar 官方核验、投稿、付款或公开预印本。要开放实验代码执行，仍需[单独的进程和文件隔离验收](codex-isolation.md)。
+
+## 从记录查明停下的原因
+
+自动研究进度和判定保存在本篇 `research/workflow/state.json`。模型交回的 `gaps` 排在前面，调度器追加本地核验缺口，并在 [StepReport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/workflow/StepReport.java) 中记录末尾的本机条数 `localGapCount`。旧记录未标明来源时不推断。[研究决策](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioReview.java)和[研究历程](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioTimeline.java)仅将可识别的本机诊断转为具体操作提示。预算、拒绝与中断提示只核对本次新增的已知原因，避免把历史待办或模型原话当作本次系统故障。
+
+核定清单和来源登记在玩家档案中，实际重放记录、独立审稿、引用审计分别存于本篇 `research/proofs/`、`research/reviews/`、`references/`。回执须与当次会话、稿件和材料相符。保留[论文集合和玩家档案](manual/storage-map.md)才能完整核对。
 
 ## 当前验证和启用条件
 
