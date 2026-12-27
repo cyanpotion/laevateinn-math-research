@@ -21,6 +21,8 @@ public final class TexPreflight {
     private static final Set<String> MATH_ENVIRONMENTS = Set.of("math", "displaymath", "equation", "equation*",
             "eqnarray", "eqnarray*", "align", "align*", "alignat", "alignat*", "flalign", "flalign*",
             "gather", "gather*", "multline", "multline*");
+    private static final Set<String> INNER_MATH = Set.of("aligned", "alignedat", "gathered", "split",
+            "cases", "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix", "array");
     private static final Set<String> LISTINGS = Set.of("Verbatim", "Verbatim*", "lstlisting");
     private static final Set<String> EXTERNAL_BLOCKS = Set.of("minted", "luacode", "luacode*", "filecontents",
             "filecontents*", "VerbatimOut");
@@ -107,6 +109,8 @@ public final class TexPreflight {
     private final ArrayDeque<Formula> formulas = new ArrayDeque<>();
     private final ArrayDeque<Delimiter> delimiters = new ArrayDeque<>();
     private At documentEnd;
+    private boolean reviewEnglish;
+    private At firstHan;
     private boolean hasClass, hasDocument, trailingReported, truncated;
     private int remaining = MAX_CHARS;
     private int visits;
@@ -129,6 +133,18 @@ public final class TexPreflight {
     }
 
     /**
+     * Also flag the first Han character in plain body text of a handwritten English manuscript.
+     * This is an editing hint only. Macro arguments and math are deliberately left out.
+     * @param source handwritten manuscript text
+     * @return static diagnostics for the editor
+     */
+    public static Report inspectEnglish(String source) {
+        var scanner = new TexPreflight("main.tex", Map.of("main.tex", source), Set.of(), false);
+        scanner.reviewEnglish = true;
+        return scanner.run("main.tex");
+    }
+
+    /**
      * Inspect only the named TeX sources reachable from main. Keys and asset names are relative to the
      * paper root with forward slashes. Literal includes resolve from the main document's folder.
      * Supply approved text snapshots in an in-memory map.
@@ -148,6 +164,10 @@ public final class TexPreflight {
         At start = new At(main, 1);
         scan(main, start);
         if (inspected.contains(main) && !truncated) finish(start);
+        // An advisory must never consume the last slot needed for a safety finding.
+        if (firstHan != null && issues.size() < MAX_ISSUES) {
+            issue(firstHan, Kind.UNSUPPORTED, "正文中发现汉字，请核对是否需要改为英文。");
+        }
         return new Report(List.copyOf(inspected), issues);
     }
 
@@ -191,6 +211,10 @@ public final class TexPreflight {
         inspected.add(file);
         TexCursor cursor = new TexCursor(text);
         while (cursor.more() && !truncated) {
+            if (reviewEnglish && firstHan == null && hasDocument && documentEnd == null && cursor.startsHan()
+                    && groups.isEmpty() && formulas.isEmpty() && !environments.peek().token.equals("thebibliography")) {
+                firstHan = new At(file, cursor.line());
+            }
             char c = cursor.next();
             if (documentEnd != null && !trailingReported && c != '%' && !Character.isWhitespace(c)) {
                 // Still inspect the entire saved text for file operations and other unsafe commands.
@@ -275,15 +299,21 @@ public final class TexPreflight {
             case "begin", "end" -> environment(cursor, at, name.equals("begin"));
             case "input", "include", "includegraphics" -> include(cursor, at, name);
             case "label" -> {
+                // cleveref accepts a type override before the key. Rescan any computed type normally.
+                if (!cursor.options()) {
+                    issue(at, Kind.UNSUPPORTED, "无法静态读取标签类型。");
+                    return;
+                }
                 String key = literal(cursor, at);
                 if (key == null || documentEnd != null) return;
                 At previous = labels.putIfAbsent(key, at);
                 if (previous != null) issue(at, Kind.DUPLICATE_LABEL, "标签重复，首次定义位于 "
                         + previous.file() + " 第 " + previous.line() + " 行。");
             }
-            case "ref", "eqref", "pageref", "autoref", "nameref", "vref", "Vref", "cref", "Cref",
+            case "ref", "eqref", "pageref", "autoref", "autopageref", "nameref", "vref", "Vref", "cref", "Cref",
                  "cpageref", "Cpageref", "labelcref", "labelcpageref",
                  "crefrange", "Crefrange", "cpagerefrange", "Cpagerefrange" -> {
+                cursor.whitespace();
                 cursor.take('*');
                 int count = name.endsWith("range") ? 2 : 1;
                 boolean list = switch (name) {
@@ -403,6 +433,10 @@ public final class TexPreflight {
             }
             environments.push(new Open(value, at));
             if (MATH_ENVIRONMENTS.contains(value)) openMath(at, value);
+            else if (INNER_MATH.contains(value) && formulas.isEmpty() && groups.isEmpty()) {
+                // A surrounding macro such as \ensuremath can supply math mode to its argument.
+                issue(at, Kind.STRUCTURE, "此环境需要放在公式内，请核对外层数学模式。");
+            }
         } else {
             if (environments.isEmpty()) {
                 issue(at, Kind.STRUCTURE, "环境缺少配对的起点。");

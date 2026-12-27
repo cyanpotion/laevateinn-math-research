@@ -5,12 +5,18 @@ final class TexCursor {
     private final String source;
     private int offset;
     private int line = 1;
+    private boolean atLetter;
 
     TexCursor(String source) {
         this.source = source.replace("\r\n", "\n").replace('\r', '\n');
     }
 
     int line() { return line; }
+
+    boolean startsHan() {
+        return peek() > 127 && Character.UnicodeScript.of(source.codePointAt(offset)) == Character.UnicodeScript.HAN;
+    }
+
     boolean more() { return offset < source.length(); }
     private char peek() { return source.charAt(offset); }
 
@@ -41,12 +47,20 @@ final class TexCursor {
     }
 
     String command() {
+        // In ordinary LaTeX text @ can delimit \verb, even though we also recognize internal command names.
+        if (!atLetter && source.startsWith("verb@", offset)) {
+            offset += "verb".length();
+            return "verb";
+        }
         int start = offset;
         while (more() && (peek() >= 'a' && peek() <= 'z' || peek() >= 'A' && peek() <= 'Z' || peek() == '@')) {
             next();
         }
         if (start == offset && more()) next();
-        return source.substring(start, offset);
+        String name = source.substring(start, offset);
+        if (name.equals("makeatletter")) atLetter = true;
+        if (name.equals("makeatother")) atLetter = false;
+        return name;
     }
 
     /** Return null when a braced value is missing, computed or too long to index. */

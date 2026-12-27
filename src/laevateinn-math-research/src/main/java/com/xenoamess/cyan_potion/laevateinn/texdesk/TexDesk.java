@@ -98,7 +98,7 @@ public final class TexDesk {
             }
         }
         return describe(edition, snapshot.count, snapshot.folder + snapshot.latest, history, snapshot.text,
-                TexPreflight.inspect(snapshot.text)) + workingCopy(notebook, paperId, edition, snapshot);
+                TexPreflight.inspectEnglish(snapshot.text)) + workingCopy(notebook, paperId, edition, snapshot);
     }
 
     /**
@@ -124,7 +124,7 @@ public final class TexDesk {
         if (snapshot.count == 0) return "";
         return "笔记第 " + edition + " 版 · 第 " + snapshot.count + " 份手写 TeX，共 "
                 + snapshot.text.lines().count() + " 行。未附原文，未编译。\n"
-                + diagnostics(TexPreflight.inspect(snapshot.text), true) + "\n" + TexReview.citations(snapshot.text);
+                + diagnostics(TexPreflight.inspectEnglish(snapshot.text), true) + "\n" + TexReview.citations(snapshot.text);
     }
 
     /**
@@ -168,7 +168,7 @@ public final class TexDesk {
         if (PRIVATE.matcher(source).find()) {
             return "未保存。检测到可能的署名、联系方式、私有路径或凭据。请先去除这些内容，另在身份卡中管理署名。";
         }
-        Report check = TexPreflight.inspect(source);
+        Report check = TexPreflight.inspectEnglish(source);
         if (check.issues().stream().anyMatch(TexDesk::blocking)) {
             return "未保存。请先检查外部操作、越界路径或预检上限。\n" + diagnostics(check);
         }
@@ -323,7 +323,7 @@ public final class TexDesk {
                 case INVALID_PATH -> "引用路径异常";
                 case MISSING_FILE -> "当前预检缺少所需文件";
                 case INCLUDE_CYCLE -> "文件循环引用";
-                case UNSUPPORTED -> "预检无法解析";
+                case UNSUPPORTED -> "正文或命令需人工核对";
                 case DUPLICATE_LABEL -> "标签重复";
                 case UNKNOWN_LABEL -> "引用的标签未在本稿定义";
                 case STRUCTURE -> "文档结构或配对符异常";
