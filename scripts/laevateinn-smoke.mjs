@@ -8,8 +8,8 @@ import { EngineMcpClient, root, waitForEngineReady } from './mcp-client.mjs';
 import { runtimeClassPath, spawnRuntimeJava } from './runtime-classpath.mjs';
 import { sampleScreenshotColors } from './screenshot-pixels.mjs';
 
-const { values: { headless = false, 'artifacts-dir': output } } = parseArgs({
-  options: { headless: { type: 'boolean' }, 'artifacts-dir': { type: 'string' } },
+const { values: { headless = false, 'artifacts-dir': output, 'execution-only': executionOnly = false } } = parseArgs({
+  options: { headless: { type: 'boolean' }, 'artifacts-dir': { type: 'string' }, 'execution-only': { type: 'boolean' } },
 });
 const runtime = headless ? 'headless' : 'native';
 const target = resolve(output ?? 'F:/cyan_potion/tmp/laevateinn-smoke');
@@ -110,7 +110,7 @@ async function exercise(client, state, tag) {
     const { screen, cards, trash, papers, kind, step, status, versions, edition, page, pages } = state;
     const { chatTurns, chatContext, chatSessions, chatHistory } = state;
     const { badge, cardSkin, skinPreview, skinView } = state;
-    transitions.push({ tag, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
+    transitions.push({ tag, command, action, screen, cards, trash, papers, kind, step, status, versions, edition, page, pages,
       chatTurns, chatContext, chatSessions, chatHistory, badge, cardSkin, skinPreview, skinView });
   }
   function click(id, expected) {
@@ -142,6 +142,19 @@ async function exercise(client, state, tag) {
       state = await client.state();
       expect(unchanged);
     }
+  }
+  async function checkExecutionSettings() {
+    expect({ screen: 'SETTINGS', drawing: false, autoResearch: false });
+    await rejectDesktopPressAndClick('execution_settings');
+    for (const id of ['execution_research_direct', 'execution_all_direct', 'execution_all_codex']) {
+      assert.ok(!visible(id), 'Private channel selector exposed to MCP');
+      await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
+    }
+    state = await client.state();
+    expect({ screen: 'SETTINGS', busy: false, drawing: false, autoResearch: false });
+    assert.equal(control('execution_settings').nativeOnly, true);
+    await assert.rejects(readFile(resolve(profile, 'execution', 'modes.tsv')), { code: 'ENOENT' });
+    passed(runtime + ' remote actions cannot open or change the local inference settings');
   }
   const watchDesktop = ['watch_settings', 'watch_history', 'watch_check'];
   const ruleDesktop = ['rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled'];
@@ -177,6 +190,19 @@ async function exercise(client, state, tag) {
     assert.ok(!previous?.equals(png), 'Stale frame ' + file);
     previous = png;
     screenshots.push({ file, width, height, screen: state.screen, page: state.page, edition: state.edition });
+    return png;
+  }
+  async function captureResearchRecord(name) {
+    expect({ screen: 'RESEARCH', kind: 'NOTES', status: 'READY', autoResearch: false, drawing: false });
+    const png = await capture(name);
+    // Sample the channel row below the edition and above the title, separated from neighboring controls.
+    const points = Array.from({ length: 142 * 20 }, (_, i) =>
+      ({ x: 256.5 + i % 142, y: 149.5 + Math.floor(i / 142) }));
+    const colors = sampleScreenshotColors(png, { width: 1440, height: 900 }, points);
+    for (const [start, end] of [[0, 67], [88, 142]]) {
+      const ink = colors.filter(([r, g, b], i) => i % 142 >= start && i % 142 < end && r < 160 && g < 175 && b < 150);
+      assert.ok(ink.length > 12, 'Missing paper channel label or value on ' + name);
+    }
   }
 
   expect({ runtime, screen: 'ROOM', shellEnabled: false, busy: false });
@@ -203,6 +229,37 @@ async function exercise(client, state, tag) {
     }
   }
   const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
+  // Narrow offline acceptance path. A handwritten topic never requests a draw or a model response.
+  if (executionOnly) {
+    const desk = { ...reopened, versions: 1, edition: 1, drawing: false, autoResearch: false };
+    if (tag === 'studio') {
+      await click('pool', { screen: 'POOL', cards: 0, papers: 0 });
+      await act('add_topic', { title, question: 'How many seats are there in the first n rows?' },
+        { cards: 1, badge: 'X' });
+      await click('start', { screen: 'DESK', status: 'READY', kind: 'NOTES', versions: 0, papers: 1 });
+      await act('save_draft', { title, body: first }, desk);
+      await click('settings', { screen: 'SETTINGS' });
+      await capture('execution-settings');
+      await checkExecutionSettings();
+      await click('desk', desk);
+    } else {
+      await click('library', { screen: 'LIBRARY', papers: 1 });
+      await click('book_0', desk);
+    }
+    await capture(tag + '-desk');
+    await rejectDesktopPressAndClick('discuss', 'codex');
+    await click('reader', { screen: 'READER', page: 1 });
+    await key('ESCAPE', desk);
+    await click('research_record', { ...desk, screen: 'RESEARCH' });
+    await captureResearchRecord(tag + '-research-record');
+    await rejectDesktopPressAndClick('auto_start');
+    await key('ESCAPE', desk);
+    const events = (await client.tool('engine_events')).structuredContent.data;
+    assert.deepEqual(events.map(e => e.command), transitions.filter(t => t.tag === tag).map(t => t.command));
+    await writeFile(resolve(artifacts, tag + '-events.json'), JSON.stringify(events, null, 2));
+    passed(runtime + ' ' + tag + ' shows the paper channel and rejects remote research authorization');
+    return;
+  }
   if (tag === 'restart') {
     expect({ cards: 1, badge: 'X', papers: 1, cardSkin: 'ink' });
     await key('ALT+3', { screen: 'LIBRARY' });
@@ -473,7 +530,7 @@ async function exercise(client, state, tag) {
   passed(runtime + ' achievements and read-only paper checks');
 
   await click('research_record', { screen: 'RESEARCH', versions: 2, edition: 2 });
-  await capture('04d-research-record');
+  await captureResearchRecord('04d-research-record');
   await rejectDesktopActions('auto_start');
   for (const id of ['timeline', 'step_rules', 'proof_status', 'submissions']) {
     await click(id, { screen: 'REPORT' });
@@ -542,6 +599,7 @@ async function exercise(client, state, tag) {
   await click('book_0', reopened);
   await click('settings', { screen: 'SETTINGS' });
   await capture('07-settings');
+  await checkExecutionSettings();
   for (const id of ['login', 'logout']) {
     assert.ok(!visible(id), 'Obsolete shortcut on SETTINGS: ' + id);
     await assert.rejects(client.command('press', { id }), /Research room action unavailable/);
@@ -574,7 +632,8 @@ async function exercise(client, state, tag) {
     assert.ok(events.some(event => event.command === name && event.result.ok), 'Missing event ' + name);
   }
   assert.ok(!events.some(event => event.arguments.id === 'add' || event.arguments.key === 'CTRL+V'));
-  const rejected = [...watchDesktop, ...ruleDesktop, 'exit_game', 'account_add', 'account_usage', 'login', 'logout', 'usage'];
+  const rejected = [...watchDesktop, ...ruleDesktop, 'exit_game', 'account_add', 'account_usage', 'login', 'logout',
+    'usage', 'execution_settings', 'execution_research_direct', 'execution_all_direct', 'execution_all_codex'];
   assert.ok(!events.some(event => rejected.includes(event.arguments.id)), 'Rejected desktop action recorded');
   const navigation = ['literature_watch', 'watch_back', 'literature_watch', 'watch_back', 'rule_library', 'rule_back'];
   const visits = events.filter(event => event.command === 'press' && navigation.includes(event.arguments.id));
@@ -584,7 +643,7 @@ async function exercise(client, state, tag) {
   passed(runtime + ' successful commands recorded by the MCP bridge');
 }
 
-async function checkArchive() {
+async function checkArchive(tag) {
   const shelf = resolve(home, 'researches');
   const papers = (await readdir(shelf)).filter(name => name.startsWith('paper-'));
   assert.equal(papers.length, 1);
@@ -594,7 +653,10 @@ async function checkArchive() {
   assert.equal(pool.cards.length, 1);
   assert.equal(pool.cards[0].id, saved.origin.id);
   assert.equal(pool.cards[0].paperId, saved.id);
+  assert.equal(saved.harness, 'CODEX', 'New papers should keep the default Codex channel');
+  passed(runtime + ' ' + tag + ' paper has the default Codex channel');
   passed(runtime + ' linked card and paper under separate Chinese, space and æ paths');
+  if (executionOnly) return;
   assert.deepEqual(saved.run.history.map(event => event.action), ['INSTRUCT', 'PAUSE', 'RESUME']);
   assert.equal(saved.run.history[0].instruction.text, instruction);
   for (const [version, body] of [['v001', first], ['v002', second]]) {
@@ -608,6 +670,7 @@ async function checkArchive() {
 }
 
 await runEngine('studio');
+if (executionOnly) await checkArchive('studio');
 await runEngine('restart');
-await checkArchive();
+await checkArchive('restart');
 await writeFile(resolve(artifacts, 'report.json'), JSON.stringify({ runtime, checks, screenshots, transitions }, null, 2));
