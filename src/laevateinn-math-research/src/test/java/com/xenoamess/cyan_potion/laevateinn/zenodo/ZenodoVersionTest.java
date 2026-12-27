@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.zenodo;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -36,6 +37,8 @@ public final class ZenodoVersionTest {
         private boolean extras;
         private boolean switched;
         private boolean edited;
+        private boolean lostVersionReply;
+        private boolean changedSeries;
         private ObjectNode draft;
         private byte[] pdf;
         private int id = 123;
@@ -76,6 +79,8 @@ public final class ZenodoVersionTest {
                     draft.putObject("links").put("bucket", bucket());
                     if (extras) draft.withArray("files").addObject().put("filename", "extra.pdf");
                     if (edited) ((ObjectNode) draft.get("metadata")).put("title", "Concurrent title");
+                    if (changedSeries) old.put("conceptdoi", "10.5072/zenodo.120");
+                    if (lostVersionReply) throw new IOException("Lost new version response");
                     yield json(201, old);
                 }
                 case "PUT /api/deposit/depositions/124" -> {
@@ -135,9 +140,12 @@ public final class ZenodoVersionTest {
     private static Plan plan(ZenodoClient client, Path home, Receipt previous) throws IOException {
         String version = previous == null ? "v1" : "v2";
         var pdf = Files.write(home.resolve(version + ".pdf"), PaperPdf.draft("Trees", version));
-        var metadata = new Metadata("Trees", version, "Editing only.",
+        return client.prepare("paper", version, pdf, metadata(version), previous, () -> {});
+    }
+
+    private static Metadata metadata(String description) {
+        return new Metadata("Trees", description, "Editing only.",
                 List.of(new Author("Test, A", "", "")), List.of(), LocalDate.of(2026, 1, 1), "cc-by-4.0");
-        return client.prepare("paper", version, pdf, metadata, previous, () -> {});
     }
 
     private static Receipt publish(ZenodoClient client, Plan plan) throws IOException {
@@ -158,12 +166,112 @@ public final class ZenodoVersionTest {
         }
     }
 
+    @Test void lostNewVersionReplyCanLocateTheStillInheritedDraftWithoutAdoptingIt(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        Receipt first;
+        PublicationJournal journal;
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            first = publish(client, plan(client, home, null));
+            var next = plan(client, home, first);
+            journal = new PublicationJournal(home.resolve("journal"), "account", Site.SANDBOX, "paper", "v2", next.sha256());
+            server.lostVersionReply = true;
+            assertThrows(IOException.class, () -> journal.publish(client, next,
+                    new Review(next.sha256(), "local", "checked", true), Confirmation.PUBLIC_RELEASE));
+        }
+        var before = journal.history();
+        assertEquals(Stage.CREATING, before.getLast().receipt().stage());
+        int sent = server.requests.size();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var next = client.prepare("paper", "v2", home.resolve("v2.pdf"), metadata("v2"), first, () -> {});
+            String result = client.locateDrafts(next);
+            assertTrue(result.contains("同系列候选草稿编号 [124]"), result);
+            assertFalse(result.contains("Test, A"));
+            assertThrows(IOException.class, () -> journal.publish(client, next,
+                    new Review(next.sha256(), "local", "checked", true), Confirmation.PUBLIC_RELEASE));
+            assertEquals(before, journal.history());
+            assertEquals(List.of("GET /api/deposit/depositions"), server.requests.subList(sent, server.requests.size()));
+            server.draft.put("conceptrecid", "121").put("conceptdoi", "10.5072/zenodo.121");
+            assertFalse(client.locateDrafts(next).contains("124"));
+            server.draft.put("conceptrecid", "122").put("conceptdoi", "10.5072/zenodo.122");
+            server.draft.withArray("files").addObject().put("filename", "extra.pdf");
+            assertFalse(client.locateDrafts(next).contains("124"));
+            assertTrue(server.requests.stream().skip(sent).allMatch("GET /api/deposit/depositions"::equals));
+        }
+    }
+
+    @Test void samePdfCannotTurnTheParentOrSeriesIntoTheNewEditionAfterRestart(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        Receipt first;
+        try (var original = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            first = publish(original, plan(original, home, null));
+        }
+        int sent = server.requests.size();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var next = client.prepare("paper", "v2", home.resolve("v1.pdf"), metadata("v1"), first, () -> {});
+            assertThrows(IOException.class, () -> client.verifyPublic(next, first.depositId()));
+            assertThrows(IOException.class, () -> client.rememberDeposit(next, 122));
+            assertEquals(sent, server.requests.size());
+        }
+    }
+
+    @Test void reservedIdentifierDoesNotProvePublicationAndCannotContradictTheSeries(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            var plan = plan(client, home, null);
+            var journal = new PublicationJournal(home.resolve("journal"), "account", Site.SANDBOX, "paper", "v1", plan.sha256());
+            server.lost = true;
+            assertThrows(IOException.class, () -> journal.publish(client, plan,
+                    new Review(plan.sha256(), "local", "checked", true), Confirmation.PUBLIC_RELEASE));
+            int sent = server.requests.size();
+            var reserved = ((ObjectNode) server.draft.get("metadata")).putObject("prereserve_doi");
+            reserved.put("recid", "123").put("doi", "10.5072/zenodo.123");
+            server.draft.put("submitted", false);
+            assertEquals(Stage.PUBLISHING, journal.verifyPublic(client, plan).stage());
+            assertEquals(List.of("GET /api/records/123"), server.requests.subList(sent, server.requests.size()));
+            server.draft.put("submitted", true).put("conceptrecid", "121");
+            assertThrows(IOException.class, () -> journal.verifyPublic(client, plan));
+            server.draft.put("conceptrecid", "122");
+            reserved.put("recid", 124);
+            assertThrows(IOException.class, () -> journal.verifyPublic(client, plan));
+            var metadata = (ObjectNode) server.draft.get("metadata");
+            metadata.put("prereserve_doi", "10.5072/zenodo.124");
+            assertThrows(IOException.class, () -> journal.verifyPublic(client, plan));
+            assertEquals(Stage.PUBLISHING, journal.history().getLast().receipt().stage());
+            metadata.set("prereserve_doi", reserved);
+            reserved.put("recid", 123);
+            assertEquals(Stage.VERIFIED, journal.verifyPublic(client, plan).stage());
+            assertTrue(server.requests.stream().skip(sent).allMatch(r -> r.startsWith("GET /api/records/123")));
+        }
+    }
+
+    @Test void seriesCannotChangeDuringUploadEvenWhenTheOldReceiptOmittedTheSeriesDoi(@TempDir Path home)
+            throws IOException {
+        var server = new Sandbox();
+        try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+            Receipt old = publish(client, plan(client, home, null));
+            Receipt prior = new Receipt(old.site(), old.paperId(), old.version(), old.sha256(), old.stage(),
+                    old.depositId(), old.doi(), "");
+            var next = plan(client, home, prior);
+            assertThrows(IOException.class, () -> client.publish(next, new Review(next.sha256(), "a", "b", true),
+                    Confirmation.PUBLIC_RELEASE, checkpoint -> {
+                        if (checkpoint.stage() == Stage.UPLOADED) {
+                            server.draft.put("conceptrecid", "121").put("conceptdoi", "10.5072/zenodo.121");
+                        }
+                    }));
+            assertFalse(server.requests.contains("POST /api/deposit/depositions/124/actions/publish"));
+        }
+    }
+
     @Test void mixedSiteAndUnexpectedInheritedFilesBlockAllChangesToTheNewDraft(@TempDir Path home) throws Exception {
-        for (String issue : List.of("site", "attachments", "metadata")) {
+        for (String issue : List.of("site", "attachments", "metadata", "series")) {
             var server = new Sandbox();
             server.unsafe = issue.equals("site");
             server.extras = issue.equals("attachments");
             server.edited = issue.equals("metadata");
+            server.changedSeries = issue.equals("series");
             try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
                 var first = publish(client, plan(client, home, null));
                 assertThrows(IOException.class, () -> publish(client, plan(client, home, first)));

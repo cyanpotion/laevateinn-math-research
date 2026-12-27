@@ -263,19 +263,34 @@ public final class ZenodoClient implements AutoCloseable {
         var rows = api.json("GET", DEPOSITS + "?status=draft&size=100", null, 200);
         if (!rows.isArray()) throw new IOException("无法读取草稿清单。");
         var candidates = new java.util.LinkedHashSet<Long>();
+        var inherited = new java.util.LinkedHashSet<Long>();
         for (var draft : rows) {
             long id = identifier(draft.path("id"));
             if (id <= 0) continue;
+            var files = draft.path("files");
             try {
-                checkDraft(draft, plan, id, draft.path("files").size());
-                if (!draft.path("files").isEmpty()) checkFile(draft, plan);
+                checkDraftIdentity(draft, plan, id, files.size());
+            } catch (IOException mismatch) {
+                continue;
+            }
+            try {
+                DepositMetadata.check(draft.path("metadata"), plan.metadata);
+                if (!files.isEmpty()) checkFile(draft, plan);
                 candidates.add(id);
             } catch (IOException mismatch) {
-                // Ignore unrelated drafts without retaining or revealing their contents.
+                // A lost newversion reply precedes both PUTs. The draft can still contain the
+                // parent's title, description and PDF. Never claim these match the new edition.
+                if (plan.previous != null && !plan.previous.conceptDoi().isEmpty() && files.size() == 1
+                        && matchesFileField(files.get(0), "filename", "key", "main.pdf")) {
+                    inherited.add(id);
+                }
             }
         }
         return "已只读核对本站草稿列表的前 " + rows.size() + " 条。"
-                + (candidates.isEmpty() ? "未找到可匹配项，仍可能已建稿。" : "候选草稿编号 " + candidates + "。")
+                + (candidates.isEmpty() && inherited.isEmpty() ? "未找到可匹配项，仍可能已建稿。" : "")
+                + (candidates.isEmpty() ? "" : "候选草稿编号 " + candidates + "。")
+                + (inherited.isEmpty() ? "" : "同系列候选草稿编号 " + inherited
+                        + "。可能仍沿用旧版字段或附件，尚未确认属于本版。")
                 + "请在原站点人工核对，未接管草稿或重新发布。";
     }
 
@@ -389,6 +404,11 @@ public final class ZenodoClient implements AutoCloseable {
         String path = DEPOSITS + "/" + id;
         JsonNode readback = api.json("GET", path, null, 200);
         checkDraft(readback, plan, id, 1);
+        // Even when the old public response omitted the series DOI, the parent and the
+        // inherited draft supplied a concrete series number before either upload.
+        if (parent != null && identifier(parent.path("conceptrecid")) != identifier(readback.path("conceptrecid"))) {
+            throw new IOException("新版草稿的系列编号在上传期间已变化，未请求公开。");
+        }
         if (!file.equals(api.filePath(readback)) || !draft.path("owner").equals(readback.path("owner"))
                 || !draft.path("metadata").equals(readback.path("metadata"))) {
             throw new IOException("上传期间草稿归属或元数据已更改。");
@@ -436,9 +456,10 @@ public final class ZenodoClient implements AutoCloseable {
         long owner = identifier(parent.path("owner"));
         long series = identifier(parent.path("conceptrecid"));
         var result = api.json("POST", path + "/actions/newversion", null, 201);
+        checkIdentifiers(result, prior.depositId());
         String target = result.at("/links/latest_draft").asText("");
         String prefix = site.origin + DEPOSITS + "/";
-        if (!target.startsWith(prefix) || identifier(result.path("id")) != prior.depositId()
+        if (!target.startsWith(prefix)
                 || identifier(result.path("owner")) != owner || identifier(result.path("conceptrecid")) != series) {
             throw new IOException("Zenodo 新版草稿地址、系列或归属异常。");
         }
@@ -492,9 +513,16 @@ public final class ZenodoClient implements AutoCloseable {
         }
         String doi = optionalDoi(record, "doi");
         String concept = checkIdentifiers(record, depositId);
+        // A pre-reserved DOI can already be visible on a draft. Only an actual publication
+        // can promote the journal. Some anonymous record projections omit submitted entirely.
+        if (record.has("submitted") && !record.path("submitted").isBoolean()) {
+            throw new IOException("Zenodo 公开状态无法确认。");
+        }
+        if (doi.isBlank() || record.has("submitted") && !record.path("submitted").booleanValue()) {
+            return receipt(plan, Stage.PENDING, depositId);
+        }
         if (plan.previous != null && !plan.previous.conceptDoi().isEmpty() && !plan.previous.conceptDoi().equals(concept))
             throw new IOException("新版本与原系列 DOI 不一致。");
-        if (doi.isBlank()) return receipt(plan, Stage.PENDING, depositId);
         DepositMetadata.checkPublic(record.path("metadata"), plan.metadata);
         checkFile(record, plan);
         byte[] published = api.download(path + "/files/main.pdf/content", plan.size);
@@ -513,7 +541,7 @@ public final class ZenodoClient implements AutoCloseable {
      */
     public void rememberDeposit(Plan plan, long depositId) throws IOException {
         checkSession(plan);
-        if (depositId <= 0) throw new IOException("需要已知的 Zenodo 记录编号。");
+        checkDepositId(plan, depositId);
         var binding = new DepositBinding(plan.edition, plan.sha256);
         var previous = deposits.putIfAbsent(depositId, binding);
         if (previous != null && !previous.equals(binding)) {
@@ -522,13 +550,22 @@ public final class ZenodoClient implements AutoCloseable {
         started.add(plan.edition);
     }
 
+    private void checkDepositId(Plan plan, long id) throws IOException {
+        if (id <= 0) throw new IOException("需要已知的 Zenodo 记录编号。");
+        if (plan.previous != null && (id == plan.previous.depositId()
+                || plan.previous.conceptDoi().equals(site.doiPrefix + id))) {
+            throw new IOException("新版记录不能使用上一版或系列编号。");
+        }
+    }
+
     // A new version has its own deposit ID and DOI. The series DOI may be shared
     // with its predecessors, but neither it nor a production DOI identifies a sandbox version.
     private String checkIdentifiers(JsonNode record, long id) throws IOException {
         String expected = site.doiPrefix + id;
         String concept = optionalDoi(record, "conceptdoi");
         var reserved = record.at("/metadata/prereserve_doi");
-        if (reserved.isObject() && (identifier(reserved.path("recid")) != id
+        if (!reserved.isMissingNode() && !reserved.isNull() && !reserved.isBoolean()
+                && (!reserved.isObject() || identifier(reserved.path("recid")) != id
                 || !expected.equals(optionalDoi(reserved, "doi")))) {
             throw new IOException("Zenodo 预留 DOI 与本版编号不匹配。");
         }
@@ -539,6 +576,12 @@ public final class ZenodoClient implements AutoCloseable {
         if (!concept.isEmpty() && (!concept.startsWith(site.doiPrefix) || concept.equals(expected)
                 || !concept.substring(site.doiPrefix.length()).matches("[1-9][0-9]{0,18}"))) {
             throw new IOException("Zenodo 系列 DOI 与站点或版本不符。");
+        }
+        if (record.hasNonNull("conceptrecid")) {
+            long series = identifier(record.path("conceptrecid"));
+            if (series <= 0 || series == id || !concept.isEmpty() && !concept.equals(site.doiPrefix + series)) {
+                throw new IOException("Zenodo 系列编号与记录或系列 DOI 不一致。");
+            }
         }
         return concept;
     }
@@ -577,6 +620,12 @@ public final class ZenodoClient implements AutoCloseable {
     }
 
     private void checkDraft(JsonNode draft, Plan plan, long id, int files) throws IOException {
+        checkDraftIdentity(draft, plan, id, files);
+        DepositMetadata.check(draft.path("metadata"), plan.metadata);
+    }
+
+    private void checkDraftIdentity(JsonNode draft, Plan plan, long id, int files) throws IOException {
+        checkDepositId(plan, id);
         checkIdentifiers(draft, id);
         if (plan.previous != null && !plan.previous.conceptDoi().isEmpty()
                 && !plan.previous.conceptDoi().equals(site.doiPrefix + identifier(draft.path("conceptrecid")))) {
@@ -587,7 +636,6 @@ public final class ZenodoClient implements AutoCloseable {
                 || !draft.path("files").isArray() || draft.path("files").size() != files) {
             throw new IOException("草稿编号、归属、状态或附件数量不符。");
         }
-        DepositMetadata.check(draft.path("metadata"), plan.metadata);
     }
 
     private static void checkFile(JsonNode record, Plan plan) throws IOException {

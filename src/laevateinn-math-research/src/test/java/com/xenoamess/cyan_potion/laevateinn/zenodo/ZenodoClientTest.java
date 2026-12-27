@@ -630,6 +630,8 @@ class ZenodoClientTest {
                     }
                     var record = draft.deepCopy().put("doi", "10.5072/zenodo." + id)
                             .put("conceptdoi", "10.5072/zenodo.122");
+                    // This anonymous projection omits the private draft's submitted flag.
+                    record.remove("submitted");
                     var metadata = (ObjectNode) record.path("metadata");
                     metadata.remove(List.of("upload_type", "publication_type"));
                     metadata.putObject("resource_type").put("type", "publication").put("subtype", "preprint");
