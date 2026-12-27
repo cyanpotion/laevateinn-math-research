@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -296,7 +297,7 @@ public final class ResearchInstructions {
                     """;
             case 3 -> """
                     持续优化论文，原则上达到本篇设定的 %d%% 录用目标前不停，本篇设置优先于规范示例或默认值。
-                    聚焦主线，避免无限扩张，实际修订并重建，比较前后证据和估计变化，不得仅调整报告数字。
+                    聚焦主线，避免无限扩张，实际修订或复核同版修订，交由游戏重建，比较前后证据和估计变化，不得仅调整报告数字。
                     只有同刊且依据充分的估计达到目标才可报达标。没有目标期刊、估计未知或区间横跨目标时不得报达标。
                     主线已讲透且没有实质改进空间时果断停手，即使估计未知也可按此收束。列出排查方向、停止依据、剩余风险和未达标事实。
                     """.formatted(((Paper) material).targetPercent());
@@ -463,7 +464,8 @@ public final class ResearchInstructions {
             default -> throw new IllegalArgumentException("不是待续发的记录");
         });
         if (event.report() != null && event.action() != ResearchRun.Action.QUARANTINE) {
-            result.put("与本轮同版", revision.equals(event.report().revision()));
+            boolean sameRevision = revision.equals(event.report().revision());
+            result.put("与本轮同版", sameRevision);
             result.put("答复判读", switch (event.report().meaning()) {
                 case COMPLETE -> "声称完成";
                 case INCOMPLETE -> "未完成";
@@ -471,8 +473,38 @@ public final class ResearchInstructions {
                 case BLOCKED -> "有阻碍";
                 case COLLISION -> "疑似撞题";
             });
+            if (sameRevision && event.step() == 3 && event.action() == ResearchRun.Action.RETRY) {
+                var facts = optimizationFacts(event);
+                if (!facts.isEmpty()) result.put("本机已核实", facts);
+            }
         }
         return result;
+    }
+
+    // The attempt can start on the previous draft. The local receipts refer to the saved output.
+    private static List<String> optimizationFacts(ResearchRun.Event event) {
+        var attempt = event.attempt();
+        var report = event.report();
+        if (attempt == null || attempt.step() != event.step() || attempt.group() != event.group()
+                || report.meaning() != StepReport.Meaning.COMPLETE && report.meaning() != StepReport.Meaning.INCOMPLETE) {
+            return List.of();
+        }
+        // OptimizeStage issues the edit, build and optional ending against one comparison.
+        var receipts = report.receipts();
+        if (receipts.size() < 2 || receipts.size() > 3) return List.of();
+        var checks = EnumSet.noneOf(Check.class);
+        for (var receipt : receipts) {
+            if (!receipt.revision().equals(report.revision()) || !receipt.source().equals(receipts.getFirst().source())
+                    || !checks.add(receipt.check())) return List.of();
+        }
+        if (!checks.containsAll(StepReport.required(3))) return List.of();
+        String saved = "已保存本版英文修订稿和修订前后对照";
+        String built = "已构建本版 PDF 并核对构建记录";
+        if (checks.size() == 2) return List.of(saved, built);
+        if (report.meaning() != StepReport.Meaning.COMPLETE) return List.of();
+        if (checks.contains(Check.EXHAUSTED)) return List.of(saved, built, "已核实上轮主线收束依据");
+        if (checks.contains(Check.TARGET)) return List.of(saved, built, "已核实上轮同刊录用估计下界达到当时目标的依据");
+        return List.of();
     }
 
     private Optional<Message> review(int step, Material material, RuleLoader.Snapshot coordinator) throws IOException {
