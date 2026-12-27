@@ -1,0 +1,47 @@
+# 从本机文件创建发行目录
+
+[首版范围与验收平台](../docs/release-scope.md) · [桌面使用说明](../docs/desktop.md)
+
+在 Windows 仓库根目录运行。打包需要 Python 3.11 或更新版本及 `py` 启动器。先备好同一次构建的游戏和引擎 jar、运行时依赖及许可、干净的 Temurin 25 x64 运行时。打包阶段不运行 Maven，不下载依赖，也不会启动游戏或 Codex。
+
+```powershell
+$env:TEMP = $env:TMP = $env:TMPDIR = 'F:\cp-audit-tmp\laevateinn-package'
+[void][IO.Directory]::CreateDirectory($env:TEMP)
+$env:JAVA_TOOL_OPTIONS = "-Djava.io.tmpdir=$env:TEMP"
+.\scripts\package-laevateinn.ps1 -Platform windows -OutputDir 'F:\releases\Laevateinn-windows-x64'
+```
+
+输出位置必须是 F 盘上的新目录。脚本在同一卷创建临时目录，校验完成后才将成品放到指定位置。遇到缺件或已有目录会停止，保留原有文件。请使用干净可信的安装介质与构建输入。
+
+| 参数 | 选择的输入 |
+| --- | --- |
+| `-GameJar` | 默认为本模块 `target` 下唯一的游戏 jar。指定时可使用另一份预构建成品。 |
+| `-ClassPathFile` | 默认为本模块 `target/runtime-classpath.txt`，内容为 Windows 上用分号分隔的绝对路径。保留 Maven 仓库目录结构和依赖旁的 POM 文件。 |
+| `-JreDir` | 指向匹配目标系统的 Temurin 25 x64 JRE 或 JDK 根目录，默认用仓库 `.jdk/temurin-25`。 |
+| `-CodexArchive` | 可选。提供与游戏固定版本和目标平台匹配的官方 `codex-package-*.tar.gz`。脚本按[安装器](../tools/install_codex.py)记录核对整个压缩包和原版程序，不读取已登录的安装目录。 |
+
+## Linux 发行目录
+
+```powershell
+.\scripts\package-laevateinn.ps1 -Platform linux -JreDir 'F:\runtimes\temurin-25-linux-x64' -OutputDir 'F:\releases\Laevateinn-linux-x64'
+```
+
+提前在本地 Maven 仓库的相同版本目录准备 `natives-linux` 分类的 LWJGL jar。脚本按目标平台选择原生库，缺少对应文件时停止。复制运行时请保留其目录结构、模块许可及版权声明。Windows 文件系统可能无法保留 Linux 可执行权限，传输后按发行目录内 `README.txt` 恢复权限，在发行目录执行 `bash Laevateinn.sh`。**未在 Linux 测试验收。**
+
+## Windows 验证
+
+```powershell
+$packaging = '.\src\laevateinn-math-research\packaging'
+py -3 -I -B -X utf8 "$packaging\test_package.py" -v
+node "$packaging\verify-windows.mjs" 'F:\releases\Laevateinn-windows-x64'
+node "$packaging\verify-windows.mjs" 'F:\releases\Laevateinn-windows-x64' --headless
+```
+
+验证脚本使用 Node.js 和仓库的引擎 MCP 客户端。在 F 盘临时目录内按 `SHA256SUMS` 校验并另存一份启动文件，只运行该副本。它从其他工作目录启动 `Laevateinn.cmd`，使用含中文、空格和 `æ` 的独立安装路径与测试档案，离线手录一道题并保存第一版，打开本步规范，检查事件、截图与存档。查看 `rules.png` 中规则包的就绪提示。加 `--headless` 时使用英文安装目录，验证无窗口启动路径。
+
+## 交付前核对
+
+- `app/classpath.args` 使用有序相对路径，`lib/` 存放对应依赖。引擎启动需要 `settings/` 中的窗口设置、`resources/` 中的文字、图标与着色器和引擎字体。
+- 游戏 jar 必须包含三张研究室插画、序章和五段双声道 16 位 PCM 配乐。自动化不验证扬声器播放效果。
+- 按 `LICENSE`、`licenses/dependencies.tsv`、Java 的 `NOTICE` 及 `legal/` 核对来源和随附声明。没有内嵌声明的部分依赖使用本地 POM 中的许可名称及可用链接。正式分发前仍须复核第三方许可和源代码交付。
+- 只分发尚未游玩、核对过摘要的发行目录。个人档案、旧安装、桌面设置、日志、论文及研究经验均不作为打包输入。维护公开规范时，先审查具体文件再增补白名单。

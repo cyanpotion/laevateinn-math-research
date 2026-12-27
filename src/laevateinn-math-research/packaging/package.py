@@ -1,0 +1,339 @@
+"""Stage a desktop distribution from local release inputs, without executing the supplied binaries."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+import wave
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
+
+HERE = Path(__file__).absolute().parent
+GAME = HERE.parent
+ROOT = GAME.parents[1]
+ENGINE = ROOT / "engine/cyan_potion"
+sys.path.insert(0, str(GAME / "tools"))
+import install_codex as codex
+import sync_public_rules as rules
+
+MODULE = "laevateinn-math-research"
+MAIN = "com.xenoamess.cyan_potion.laevateinn.window.MathematicalDays"
+FONT = "engine/cyan_potion/resources/www/fonts/SourceHanSans-Normal.ttc"
+SETTINGS = "settings/LaevateinnSettings.x8l"
+PINS = f"codex-{codex.VERSION}.properties"
+MUSIC = {f"laevateinn/music/{track}.wav" for track in ("theme", "question", "study", "draw", "gold")}
+EXPRESSIONS = {"art/studio-laugh.png", "art/studio-puzzle.png"}
+PUBLIC = {*rules.FILES, "rules.json", "AGENTS.md", "MEMORY.md", "README.md",
+          "docs/paper_lessons_learned/README.md", "docs/research/Research_Scouting_Index.md",
+          "papers/INDEX.md", "templates/author-card.example.json",
+          "analysis/test_review_metrics.py", "analysis/test_review_topics.py"}
+
+
+def copy(source, destination):
+    """Only named, ordinary files. Never recurse through an application data directory."""
+    source = codex.checked_path(source, directory=False)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with source.open("rb") as reader, destination.open("xb") as writer:
+        shutil.copyfileobj(reader, writer, 1024 * 1024)
+    return destination
+
+
+def digest(file):
+    with file.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def public_assets(stage):
+    public = stage / "math_research_public"
+    for relative in sorted(PUBLIC):
+        copy(rules.PUBLIC / relative, public / relative)
+    policy = json.loads((public / "rules.json").read_text("utf-8-sig"))
+    if set(policy["steps"]) != set("01234567"):
+        raise ValueError("Expected the public research rules for steps 0 through 7.")
+    for group in (policy["common"], *policy["steps"].values(), *policy["optional"].values()):
+        if not set(group).issubset(PUBLIC):
+            raise ValueError("Review the new public rule paths before adding them to the release list.")
+
+    settings = copy(ROOT / SETTINGS, stage / SETTINGS).read_text("utf-8")
+    copy(HERE / "text.x8l", stage / "resources/text/text.x8l")
+    copy(ROOT / "resources/www/icon/icon.png", stage / "resources/www/icon/icon.png")
+    for shader in ("gui.vs", "gui.fs", "shader.vs", "shader.fs"):
+        copy(ROOT / "resources/shaders" / shader, stage / "resources/shaders" / shader)
+    if FONT not in settings or "runWithSteam=0" not in settings:
+        raise ValueError("Check the game settings and the release font before packaging.")
+    with copy(ROOT / FONT, stage / FONT).open("rb") as font:
+        header = font.read(4)
+    if header != b"ttcf":
+        raise ValueError("Expected the Source Han Sans font collection, not a Git LFS pointer.")
+    copy(ROOT / "LICENSE", stage / "LICENSE")
+    copy(ENGINE / "LICENSE", stage / "licenses/cyan_potion/LICENSE")
+    for path in ("font/source-han-sans/LICENSE", "font/source-han-sans/url.txt",
+                 "script/LWJGL3/LICENSE.md", "script/LWJGL3/url.txt", "script/JOML/LICENSE",
+                 "script/JXINPUT/LICENSE", "script/log4j/LICENSE", "script/slf4j/LICENSE"):
+        copy(ENGINE / "licenses" / path, stage / "licenses" / path)
+
+
+def game_jar(source, stage, platform):
+    name = "app/laevateinn.jar"
+    with ZipFile(copy(source, stage / name)) as jar:
+        metadata = f"META-INF/maven/com.xenoamess.cyan_potion/{MODULE}"
+        assets = {*MUSIC, *EXPRESSIONS, "META-INF/MANIFEST.MF", "META-INF/LICENSE", metadata + "/pom.properties",
+                  metadata + "/pom.xml", "art/studio.png", "story/prologue.json", "log4j.properties", PINS}
+        files = [item.filename for item in jar.infolist() if not item.is_dir()]
+        if not MUSIC.issubset(files):
+            raise ValueError("Rebuild the desktop game jar with all five WAV files before packaging.")
+        if not assets.issubset(files) or MAIN.replace(".", "/") + ".class" not in files:
+            raise ValueError("Expected the built desktop game jar with its art, story, license and Codex pins.")
+        if len(set(files)) != len(files) or any(
+                entry not in assets and not re.fullmatch(r"com/xenoamess/cyan_potion/laevateinn/[\w$/-]+\.class", entry)
+                for entry in files):
+            raise ValueError("Unexpected game jar contents. Rebuild from clean sources.")
+        for track in MUSIC:
+            with jar.open(track) as stream, wave.open(stream, "rb") as audio:
+                if (audio.getnchannels() != 2 or audio.getsampwidth() != 2 or not audio.getnframes()
+                        or not 8000 <= audio.getframerate() <= 192000 or audio.getcomptype() != "NONE"):
+                    raise ValueError(f"Expected stereo 16-bit PCM: {track}")
+        for image in {"art/studio.png", *EXPRESSIONS}:
+            with jar.open(image) as stream:
+                if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                    raise ValueError(f"Missing PNG data in {image}.")
+        if bad := jar.testzip():
+            raise ValueError(f"Invalid file in game jar: {bad}")
+        version = re.search(r"(?m)^version=([\w.+-]+)\r?$", jar.read(metadata + "/pom.properties").decode())
+        if not version:
+            raise ValueError("Game version unavailable.")
+        package = codex.PACKAGES[platform + "-x64"]
+        if f"{platform}-x64={package.executable_sha256}" not in jar.read(PINS).decode().splitlines():
+            raise ValueError("The pinned Codex executable does not match the game jar.")
+        return name, version.group(1)
+
+
+def native_variant(path, platform):
+    """Resolve a different target's classifier only beside the same local artifact version."""
+    name = path.name
+    if "-natives-" not in name:
+        return path
+    if not re.fullmatch(r"lwjgl[\w.-]*-natives-(windows|linux)\.jar", name):
+        raise ValueError(f"Unsupported native artifact: {name}")
+    return path.with_name(name.split("-natives-")[0] + f"-natives-{platform}.jar")
+
+
+def check_binary(stream, platform, name):
+    """Check PE/ELF machine type independently of the archive name and release metadata."""
+    header = stream.read(4096)
+    if platform == "windows":
+        offset = int.from_bytes(header[60:64], "little")
+        match = header.startswith(b"MZ") and header[offset:offset + 6] == b"PE\0\0\x64\x86"
+    else:
+        match = header.startswith(b"\x7fELF\x02\x01") and header[18:20] == b"\x3e\0"
+    if not match:
+        raise ValueError(f"Expected a {platform} x64 binary in {name}.")
+
+
+def license_locations(source, names):
+    """Preserve notices inside jars and index them without exposing local repository paths."""
+    if source.name.startswith("lwjgl-"):
+        return "licenses/script/LWJGL3/LICENSE.md"
+    if source.name.startswith(("engine-mcp-", "base-")):
+        return "licenses/cyan_potion/LICENSE"
+    for prefix, directory in (("joml-", "JOML"), ("JXInput-", "JXINPUT")):
+        if source.name.startswith(prefix):
+            return f"licenses/script/{directory}/LICENSE"
+    notices = sorted(n for n in names if re.fullmatch(
+        r"(?i)(?:META-INF/|license/)?(?:licen[cs]e|notice|copying|copyright)(?:[._-][\w.-]+)?", n))
+    if notices:
+        return ", ".join("jar!/" + item for item in notices)
+    pom = codex.checked_path(source.with_suffix(".pom"), directory=False)
+    metadata = ElementTree.parse(pom)
+    labels = []
+    for value in metadata.findall("./{*}licenses/{*}license"):
+        title = (value.findtext("{*}name") or "").strip()
+        url = (value.findtext("{*}url") or "").strip()
+        if re.fullmatch(r"[\w +.,()/-]{2,100}", title):
+            labels.append(title + (" " + url if re.fullmatch(r"https?://[\w./%+#~-]+", url) else ""))
+    if not labels:
+        raise ValueError(f"No embedded notices or Maven license declarations for {source.name}.")
+    return " / ".join(labels)
+
+
+def dependencies(manifest, stage, platform, version):
+    lines = codex.checked_path(manifest, directory=False).read_text("utf-8-sig").strip()
+    entries = lines.split(os.pathsep)
+    classpath = []
+    licenses = []
+    seen = set()
+    required = {"org/apache/pdfbox/pdmodel/PDDocument.class", "com/auth0/jwt/JWT.class",
+                "com/fasterxml/jackson/databind/ObjectMapper.class", "com/xenoamess/cyan_potion/base/GameManager.class",
+                "com/xenoamess/cyan_potion/mcp/AutomationBridge.class", "org/lwjgl/glfw/GLFW.class"}
+    natives = set()
+    for entry in entries:
+        path = native_variant(Path(entry), platform)
+        if not path.is_absolute() or not re.fullmatch(r"[\w.+-]+\.jar", path.name, re.ASCII):
+            raise ValueError("Classpath must contain absolute paths to individual Maven jars.")
+        expected = path.parent.parent.name + "-" + path.parent.name
+        if (path.name not in {f"base-{version}.jar", f"engine-mcp-{version}.jar"}
+                and path.name not in {expected + ".jar", expected + f"-natives-{platform}.jar"}):
+            raise ValueError(f"Expected a dependency in the local Maven repository: {path.name}")
+        if path.name.lower() in seen:
+            raise ValueError(f"Duplicate jar in runtime classpath: {path.name}")
+        seen.add(path.name.lower())
+        relative = "lib/" + path.name
+        if not path.is_file():
+            raise ValueError(f"Missing local dependency: {path.name}. Supply the target platform's native jars.")
+        with ZipFile(copy(path, stage / relative)) as jar:
+            names = jar.namelist()
+            if any(re.search(r"(?i)(?:^|/)(?:\.git|\.laevateinn|researches|paper_lessons_learned|auth\.json)(?:/|$)",
+                             name) for name in names):
+                raise ValueError(f"Unexpected local data in {path.name}.")
+            required.difference_update(names)
+            if "-natives-" in path.name:
+                ext = ".dll" if platform == "windows" else ".so"
+                libraries = [n for n in names if n.startswith(platform + "/x64/") and n.endswith(ext)]
+                if not libraries:
+                    raise ValueError(f"No matching x64 native library in {path.name}")
+                for library in libraries:
+                    with jar.open(library) as stream:
+                        check_binary(stream, platform, path.name)
+                natives.add(path.name.rsplit("-", 3)[0])
+            licenses.append(f"{relative}\t{license_locations(path, names)}")
+        classpath.append(relative)
+    if required or not {"lwjgl", "lwjgl-glfw", "lwjgl-openal", "lwjgl-opengl", "lwjgl-stb"} <= natives:
+        raise ValueError("Incomplete engine, game or native dependencies. Use target/runtime-classpath.txt.")
+    for artifact in ("base", "engine-mcp"):
+        if f"{artifact}-{version}.jar".lower() not in seen:
+            raise ValueError("Game and Cyan Potion jars must come from the same build version.")
+    (stage / "licenses/dependencies.tsv").write_text("jar\tlicense or notice\n" + "\n".join(licenses) + "\n",
+                                                    encoding="utf-8", newline="\n")
+    return classpath
+
+
+def runtime(source, destination, platform):
+    # The repository's .jdk/temurin-25 is commonly a junction to a centrally installed JDK.
+    source = codex.checked_path(source.resolve(strict=True))
+    release = codex.checked_path(source / "release", directory=False).read_text("utf-8")
+    metadata = dict(re.findall(r'(?m)^(\w+)="([^"\r\n]+)"\r?$', release))
+    if (metadata.get("IMPLEMENTOR") != "Eclipse Adoptium"
+            or metadata.get("JAVA_VERSION", "").split(".")[0] != "25"
+            or metadata.get("OS_NAME", "").lower() != platform
+            or metadata.get("OS_ARCH") not in {"x86_64", "amd64"}
+            or not {"java.base", "java.desktop", "java.management", "java.net.http", "jdk.httpserver",
+                    "jdk.management"} <= set(metadata.get("MODULES", "").split())):
+        raise ValueError(f"Supply an unmodified Eclipse Temurin 25 {platform} x64 runtime or JDK.")
+    windows = platform == "windows"
+    java = "bin/java.exe" if windows else "bin/java"
+    vm = "bin/server/jvm.dll" if windows else "lib/server/libjvm.so"
+    for file in (java, vm):
+        with codex.checked_path(source / file, directory=False).open("rb") as binary:
+            check_binary(binary, platform, file)
+    with codex.checked_path(source / "lib/modules", directory=False).open("rb") as image:
+        if image.read(4) != b"\xda\xda\xfe\xca":
+            raise ValueError("Missing Java runtime module image.")
+
+    # Restrict the copy to distribution components. Never take arbitrary home directories, keys,
+    # management passwords, source archives, JDK build tools or unrelated files next to the JRE.
+    patterns = {
+        "bin": r"(?:javaw?\.exe|(?:server/)?[\w.+-]+\.(?:dll|jsa))" if windows else r"java",
+        "lib": (r"(?:classlist|modules|jvm\.cfg|jrt-fs\.jar|fontconfig[\w.-]*|psfont[\w.-]*|tzdb\.dat|tzmappings|"
+                r"jfr/[\w.-]+\.jfc|security/(?:blocked\.certs|cacerts|public_suffix_list\.dat)|"
+                r"(?:server/)?[\w.+-]+\.(?:so(?:\.\d+)*|jsa)|jspawnhelper|jexec|jvm\.cfg-default)"),
+        "conf": (r"(?:jaxp(?:-strict)?\.properties(?:\.template)?|(?:logging|net|sound)\.properties|"
+                 r"management/(?:jmxremote\.(?:access|password\.template)|management\.properties)|"
+                 r"security/(?:java\.security|policy/(?:README\.txt|\w+/[\w.-]+\.policy)))"),
+        "legal": r"[\w.]+/(?:LICENSE|ADDITIONAL_LICENSE_INFO|ASSEMBLY_EXCEPTION|[\w.+-]+\.md)",
+    }
+    for file in ("release", "NOTICE"):
+        copy(source / file, destination / file)
+    for directory, pattern in patterns.items():
+        base = codex.checked_path(source / directory)
+        for item in base.rglob("*"):
+            if not re.fullmatch(pattern, item.relative_to(base).as_posix(), re.ASCII):
+                continue
+            # Temurin's Linux image may link the per-module license files to java.base.
+            actual = item.resolve(strict=True) if directory == "legal" else item
+            if not actual.is_relative_to(base):
+                raise ValueError("Java legal file points outside the runtime.")
+            target = copy(actual, destination / item.relative_to(source))
+            if not windows and item.name in {"java", "jspawnhelper", "jexec"}:
+                target.chmod(0o755)
+    for required in ("legal/java.base/LICENSE", "conf/security/java.security", "lib/security/cacerts", "lib/jvm.cfg",
+                     "bin/awt.dll" if windows else "lib/libawt.so", "bin/java.dll" if windows else "lib/jspawnhelper"):
+        if not (destination / required).is_file():
+            raise ValueError(f"Incomplete Temurin runtime: missing {required}.")
+    return metadata["JAVA_VERSION"]
+
+
+def build(stage, args):
+    game, version = game_jar(args.game_jar, stage, args.platform)
+    public_assets(stage)
+    dependencies_cp = dependencies(args.classpath, stage, args.platform, version)
+    java_version = runtime(args.jre, stage / "runtime/java", args.platform)
+    if args.codex_archive is not None:
+        # install() checks the exact archive digest, layout, extracted paths and binary digest.
+        codex.install(stage, codex.PACKAGES[args.platform + "-x64"], args.codex_archive)
+        copy(ENGINE / "licenses/script/log4j/LICENSE", stage / "licenses/codex/Apache-2.0.txt")
+    windows = args.platform == "windows"
+    launcher = "Laevateinn.cmd" if windows else "Laevateinn.sh"
+    newline = "\r\n" if windows else "\n"
+    template = codex.checked_path(HERE / launcher, directory=False)
+    (stage / launcher).write_text(template.read_text("utf-8"), encoding="utf-8", newline=newline)
+    if windows:
+        copy(HERE / "launch.ps1", stage / "app/launch.ps1")
+    else:
+        (stage / launcher).chmod(0o755)
+    classpath = (";" if windows else ":").join([game, *dependencies_cp])
+    (stage / "app/classpath.args").write_text(
+        f"--enable-native-access=ALL-UNNAMED\n-cp\n{classpath}\n{MAIN}\n", encoding="ascii", newline="\n")
+    readme = codex.checked_path(HERE / "README-runtime.txt", directory=False).read_text("utf-8").format(
+        launcher=launcher if windows else "bash Laevateinn.sh", version=version, platform=args.platform,
+        java=java_version, codex=codex.VERSION if args.codex_archive else "未随包提供")
+    (stage / "README.txt").write_text(readme, encoding="utf-8", newline=newline)
+    files = sorted(path for path in stage.rglob("*") if path.is_file())
+    inventory = "".join(f"{digest(path)}  {path.relative_to(stage).as_posix()}\n" for path in files)
+    (stage / "SHA256SUMS").write_text(inventory, encoding="utf-8", newline="\n")
+    return version, len(dependencies_cp)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--platform", choices=("windows", "linux"), required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--game-jar", type=Path)
+    parser.add_argument("--jre", type=Path, default=ROOT / ".jdk/temurin-25")
+    parser.add_argument("--classpath", type=Path, default=GAME / "target/runtime-classpath.txt")
+    parser.add_argument("--codex-archive", type=Path)
+    args = parser.parse_args()
+    if sys.version_info < (3, 11):
+        parser.error("Python 3.11 or newer is required.")
+    if args.game_jar is None:
+        candidates = [path for path in (GAME / "target").glob(MODULE + "-*.jar")
+                      if not path.name.endswith(("-sources.jar", "-javadoc.jar", "-tests.jar"))]
+        if len(candidates) != 1:
+            parser.error("Supply -GameJar or build a single game jar in target first.")
+        args.game_jar = candidates[0]
+    output = args.output
+    if (not output.is_absolute() or output.drive.upper() != "F:" or output == output.parent
+            or ".." in output.parts or os.path.lexists(output)):
+        parser.error("Use a new directory on F:. No existing directory will be replaced.")
+    for base in reversed(output.parents):
+        if not os.path.lexists(base):
+            base.mkdir()
+        codex.checked_path(base)
+    with tempfile.TemporaryDirectory(prefix=".laevateinn-package-", dir=output.parent) as directory:
+        stage = Path(directory) / "game"
+        stage.mkdir()
+        version, count = build(stage, args)
+        codex.publish(stage, output)
+    print(f"Prepared {MODULE} {version} {args.platform}-x64 with {count} dependencies: {output}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, BadZipFile, EOFError, ElementTree.ParseError, tarfile.TarError,
+            wave.Error) as failure:
+        sys.exit(f"Offline packaging failed: {failure}")
