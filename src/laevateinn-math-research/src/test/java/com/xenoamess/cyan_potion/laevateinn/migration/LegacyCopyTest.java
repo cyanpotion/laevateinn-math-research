@@ -64,7 +64,7 @@ final class LegacyCopyTest {
             assertEquals(LegacyCopy.copyBytes(selected), bytes);
         }
         String index = Files.readString(history.resolve("history.json"));
-        assertTrue(index.contains("旧") || index.contains("只读历史"));
+        assertTrue(index.contains("只读历史"));
         assertTrue(index.contains("research/claims.json") && index.contains("experiments/test.py"));
         assertFalse(index.contains("private") || index.contains(".git") || index.contains(root.toString()));
         assertEquals("\\input{chapter}\n", Files.readString(original, StandardCharsets.UTF_16));
@@ -72,6 +72,7 @@ final class LegacyCopyTest {
         assertEquals(material.fingerprint(), LegacyCopy.verify(history, "Trees", "\\input{chapter}\n", null));
         assertThrows(IOException.class, () -> LegacyCopy.verify(history, "Trees", "wrong", null));
         assertThrows(IOException.class, () -> LegacyCopy.prepare(workspace(), selected));
+        assertThrows(IOException.class, () -> material.copyTo(history));
         Files.writeString(history.resolve("item-00001.bin"), "edited");
         assertThrows(IOException.class, () -> material.verify(history));
         assertThrows(IOException.class, () -> material.copyTo(history));
@@ -141,5 +142,14 @@ final class LegacyCopyTest {
         Files.createLink(file("notes.txt"), external);
         assertThrows(IOException.class, () -> LegacyCopy.prepare(workspace(), candidate));
         assertEquals("A tree", Files.readString(external));
+    }
+
+    @Test void escapedKeysAndLargeLogChunkBoundariesCannotHideCredentials() throws Exception {
+        Files.writeString(file("main.tex"), "A tree");
+        Path record = Files.writeString(file("research/state.json"), "{\"t\\u006fken\":\"synthetic\"}");
+        assertThrows(IOException.class, () -> LegacyCopy.prepare(workspace(), selected()));
+        Files.writeString(record, "{}");
+        Files.writeString(file("research/notes.md"), "x".repeat(32763) + "\nauthorization=synthetic");
+        assertThrows(IOException.class, () -> LegacyCopy.prepare(workspace(), selected()));
     }
 }

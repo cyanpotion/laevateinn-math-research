@@ -1,7 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.migration;
 
 import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Candidate;
-import com.xenoamess.cyan_potion.laevateinn.migration.LegacyPreview.Kind;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 
 import java.io.IOException;
@@ -149,6 +148,7 @@ public final class LegacyCopy {
                 inventory(history, index, false);
                 var manifest = history.resolve(LegacyCopyIndex.FILE);
                 if (!Files.notExists(manifest, NOFOLLOW_LINKS)) {
+                    require(index.equals(LegacyCopyIndex.from(LegacyPreview.selected(workspace, index.directory()))));
                     verify(history);
                     return null;
                 }
