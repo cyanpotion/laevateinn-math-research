@@ -14,6 +14,7 @@ final class StudioAccountActions {
     final StudioAccountRefresh refresh = new StudioAccountRefresh();
     final StudioAccountInput alias = new StudioAccountInput();
     final StudioLoginChoice login = new StudioLoginChoice();
+    StudioPlanCheck test;
     private int page;
     private StudioAccountDrag drag;
     private Thread writer;
@@ -50,6 +51,18 @@ final class StudioAccountActions {
             return;
         }
         switch (id) {
+            case "account_test" -> {
+                test = StudioPlanCheck.preview(s);
+                return;
+            }
+            case "account_test_send" -> {
+                test.confirm(s);
+                return;
+            }
+            case "account_test_back" -> {
+                test = null;
+                return;
+            }
             case "account_usage" -> {
                 Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
                 return;

@@ -75,11 +75,12 @@ final class StudioSettingsPageTest {
                     """.formatted(slug, effort));
             s.advisor.refreshModels();
             s.advisor.select(slug, effort);
-            actions.addAll(Set.of("step_models", "model", "effort"));
+            actions.addAll(Set.of("step_models", "model", "effort", "account_test"));
             var available = paint(s, actions);
             neighbors(available, "network", "models");
             neighbors(available, "models", "step_models");
             neighbors(available, "model", "effort");
+            neighbors(available, "account_test", "verify_codex");
             s.progress = "测试中";
             var busy = paint(s, NAVIGATION);
             for (String button : NAVIGATION) {

@@ -169,6 +169,8 @@ final class StudioCanvas {
                 s.accounts.alias.paint(this);
             } else if (s.accounts.login.active()) {
                 s.accounts.login.paint(this, s.progress);
+            } else if (s.accounts.test != null) {
+                s.accounts.test.paint(this);
             } else if (s.chatOpen()) {
                 s.chat.paint(this, s, hover);
             } else if (s.screen == ResearchSession.Screen.CARD_SKINS) {

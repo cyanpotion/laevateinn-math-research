@@ -816,7 +816,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var out = new ByteArrayOutputStream();
         boolean privateAccountPage = (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS)
                 && !advisor.profiles().isEmpty() || screen == Screen.REPORT && "用量详情".equals(reportTitle);
-        if (privateAccountPage || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
+        if (privateAccountPage || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
             var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
@@ -896,6 +896,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (accounts.test != null) {
+            if (!local) throw new IllegalStateException();
+            if (key.equals("ESCAPE")) {
+                if (!accounts.test.pending()) accounts.test = null;
+                else if (canvas.find("account_test_stop") != null) press("account_test_stop", true);
+            }
+            return;
+        }
         if (accounts.login.active()) {
             if (!local) throw new IllegalStateException();
             if (key.equals("ESCAPE")) press(progress.isEmpty() ? "account_login_cancel" : "cancel", true);
@@ -999,7 +1007,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return !textOpen() && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
+        return !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -1411,6 +1419,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (id.startsWith("edit_")) {
             editAssistant(id.substring(5));
+            return;
+        }
+        if (id.equals("account_test_stop")) {
+            accounts.test.stop();
+            external("cancel");
             return;
         }
         if (id.equals("account_limits")) {

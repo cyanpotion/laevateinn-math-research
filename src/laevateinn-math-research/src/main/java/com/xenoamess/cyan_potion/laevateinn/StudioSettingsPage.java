@@ -54,7 +54,10 @@ final class StudioSettingsPage {
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);
         c.lines("Codex " + CodexAppServer.REQUIRED_VERSION + "    ·    只读讨论    ·    Shell 关闭",
-                LEFT, 695, FULL - WIDTH - GAP, 18, 1, GOLD);
+                LEFT, 695, HALF, 18, 1, GOLD);
+        if (idle && StudioPlanCheck.available(s)) {
+            action(c, 2, 666, "account_test", "测试方案连接", false, true);
+        }
         if (ready) action(c, 3, 666, "verify_codex", "检查 Codex", false, true);
     }
 
