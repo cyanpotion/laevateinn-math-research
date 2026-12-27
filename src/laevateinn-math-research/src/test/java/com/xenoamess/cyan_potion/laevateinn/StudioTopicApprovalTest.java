@@ -1,0 +1,125 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioTopicApprovalTest {
+    private static final String FOCUS = "随机树的叶子数";
+    private ResearchSession room;
+    private Path bindings;
+    private UUID owner;
+
+    @BeforeEach void open(@TempDir Path home) throws Exception {
+        Path profile = home.resolve("player");
+        bindings = profile.resolve("send-accounts.json");
+        var advisor = SyntheticAdvisor.open(home, profile, 0);
+        room = new ResearchSession(home, profile, false, advisor);
+        owner = advisor.addAccount("合成账号");
+        advisor.login(owner);
+        assertTrue(advisor.followPriority());
+        advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
+        room.execute("press", JSON.createObjectNode().put("id", "pool"));
+    }
+
+    @AfterEach void close() {
+        if (room != null) room.close();
+    }
+
+    private JsonNode control(String id) {
+        return room.state().path("controls").valueStream()
+                .filter(c -> id.equals(c.path("id").textValue())).findFirst().orElse(null);
+    }
+
+    private ObjectNode coordinates(String id) {
+        var button = control(id);
+        assertNotNull(button, () -> id + " " + room.message);
+        assertTrue(button.path("nativeOnly").asBoolean(), id);
+        return JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
+    }
+
+    private void click(String id) {
+        assertTrue(room.input("ui_click", coordinates(id)).path("ok").asBoolean(), () -> id + " " + room.message);
+    }
+
+    private void preview() {
+        // The native text editor handles only the focus. The fixed request stays inside the game.
+        room.approval.bind((title, initial, accept) -> {
+            assertTrue(title.contains("选题方向"), title);
+            accept.accept(FOCUS);
+        });
+        room.editor = room.approval;
+        click("draw_10");
+        assertTrue(room.approval.showing(), () -> room.message);
+        assertFalse(room.researchInProgress());
+        assertNull(control("draw_10"));
+    }
+
+    @Test void topicHistoryStaysLocalWhilePagingAndCancelling() throws Exception {
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Existing tree question")
+                .put("question", "Count the leaves of a labelled tree."));
+        var before = room.notebook.topics().inventory();
+        preview();
+        var state = room.state().toString();
+        assertFalse(state.contains(FOCUS) || state.contains("Existing tree question"));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("add_topic",
+                JSON.createObjectNode().put("title", "New question").put("question", "Count the edges.")));
+        room.nativeCapture(() -> fail("Topic history must stay out of automation screenshots"));
+        assertTrue(room.screenshot().length > 0);
+        click("approval_next");
+        click("approval_back");
+        assertNull(control("approval_back"));
+        assertTrue(room.approval.showing());
+        click("approval_cancel");
+        assertFalse(room.approval.showing());
+        assertNotNull(control("draw_10"));
+        assertFalse(room.researchInProgress());
+        assertTrue(Files.notExists(bindings));
+        assertEquals(before, room.notebook.topics().inventory());
+    }
+
+    @Test void signingInAgainUnderTheSameRegistrationVoidsThePreview() throws Exception {
+        preview();
+        var confirm = coordinates("approval_confirm");
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", confirm));
+        assertTrue(room.approval.showing());
+        room.advisor.login(owner);
+        click("approval_confirm");
+        assertFalse(room.approval.showing());
+        assertTrue(room.message.contains("未发送"), () -> room.message);
+        assertFalse(room.researchInProgress());
+        assertTrue(Files.notExists(bindings));
+    }
+
+    @Test void cancellingTheSecondConfirmationKeepsThePriorTopicOwner() throws Exception {
+        var previous = room.advisor.addAccount("原账号");
+        Files.writeString(bindings, JSON.createObjectNode().put("topics", previous.toString()).toString());
+        var before = Files.readAllBytes(bindings);
+        preview();
+        var first = coordinates("approval_confirm");
+        assertTrue(room.input("ui_click", first).path("ok").asBoolean());
+        assertTrue(room.approval.showing(), () -> room.message);
+        assertNotEquals(first, coordinates("approval_confirm"));
+        // A double click on the first confirmation must not authorize the new account.
+        assertTrue(room.input("ui_click", first).path("ok").asBoolean());
+        assertTrue(room.approval.showing());
+        assertFalse(room.researchInProgress());
+        click("approval_cancel");
+        assertFalse(room.approval.showing());
+        assertFalse(room.researchInProgress());
+        assertArrayEquals(before, Files.readAllBytes(bindings));
+    }
+}

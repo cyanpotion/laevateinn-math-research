@@ -37,11 +37,16 @@ final class StudioConsent {
 
     void request(ResearchSession s, String scope, String dialogTitle, String payload, ResearchSession.Edit onApproved)
             throws IOException {
+        request(s, s::edit, scope, dialogTitle, payload, onApproved);
+    }
+
+    void request(ResearchSession s, Dialog dialog, String scope, String dialogTitle, String payload, ResearchSession.Edit onApproved)
+            throws IOException {
         String key = scopeKey(s.screen, scope);
         String title = "topics".equals(key) ? "选题方向、各领域目标数 · " + dialogTitle
                 : s.run == null ? dialogTitle : "第 " + s.run.step() + " 步 · " + dialogTitle;
         request(() -> StudioAccounts.approvalBlock(s.advisor, false).isEmpty() ? s.advisor.profiles() : List.of(),
-                s::edit, text -> s.message = text, key, title, payload, onApproved);
+                dialog, s.review("改用新账号", true), text -> s.message = text, key, title, payload, onApproved);
     }
 
     // "topics" is a valid PaperStore ID. A colon cannot occur in any real paper ID.
@@ -183,6 +188,11 @@ final class StudioConsent {
 
     void request(Supplier<List<Profile>> accounts, Dialog dialog, Consumer<String> status, String scope,
                  String dialogTitle, String payload, ResearchSession.Edit onApproved) throws IOException {
+        request(accounts, dialog, dialog, status, scope, dialogTitle, payload, onApproved);
+    }
+
+    private void request(Supplier<List<Profile>> accounts, Dialog dialog, Dialog rebind, Consumer<String> status,
+                         String scope, String dialogTitle, String payload, ResearchSession.Edit onApproved) throws IOException {
         long preview = ticket.incrementAndGet();
         if (scope == null || !SCOPE.matcher(scope).matches()) throw new IOException("发送范围无效。");
         Profile selected = previewAccount(accounts.get(), status);
@@ -215,8 +225,8 @@ final class StudioConsent {
                     + "」发送刚核对的内容。仅本次有效。"
                     + "\n\n上一步的发送说明\n" + description
                     + "\n\n本机只记住此范围关联的注册编号。下次发起任务仍须确认。"
-                    + "\n取消或修改本页说明将保留原关联，不发送本次资料。";
-            dialog.show("确认改用新账号发送", notice, answer -> {
+                    + "\n取消将保留原关联，不发送本次资料。";
+            rebind.show("确认改用新账号发送", notice, answer -> {
                 if (notice.equals(answer)) {
                     submit.accept(approved);
                 } else if (ticket.compareAndSet(confirmation, confirmation + 1)) {

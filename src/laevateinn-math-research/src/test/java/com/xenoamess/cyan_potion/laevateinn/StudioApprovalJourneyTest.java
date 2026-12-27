@@ -1,0 +1,228 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.UUID;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Offscreen desktop events with synthetic logins, a local catalog and a zero-request paper budget. */
+@Timeout(60)
+final class StudioApprovalJourneyTest {
+    private static final String QUESTION = "How many edges does a tree have?";
+    private static final String DRAFT = "A singleton tree has no edges.";
+    private static final String FIRST = "Private lab A", SECOND = "Private lab B";
+
+    @TempDir Path home;
+    private ResearchSession room;
+    private UUID owner, other;
+    private ResearchRun initial;
+    private byte[] mask;
+
+    @BeforeEach void openPaper() throws Exception {
+        var profile = home.resolve("profile");
+        var rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"]}}
+                """);
+        Files.writeString(rules.resolve("opening.md"), "Check the opening conditions.");
+        var advisor = SyntheticAdvisor.open(home, profile, 0);
+        room = new ResearchSession(home, profile, true, advisor);
+        room.accounts.refresh.close();
+        owner = advisor.addAccount(FIRST);
+        other = advisor.addAccount(SECOND);
+        advisor.login(owner);
+        advisor.login(other);
+        follow(owner);
+        press("settings");
+        room.nativeCapture(() -> fail("Private previews must stay off the automation framebuffer"));
+        mask = room.screenshot();
+        assertTrue(mask.length > 0);
+        press("pool");
+        room.execute("add_topic", JSON.createObjectNode().put("title", "Trees").put("question", QUESTION));
+        press("start");
+        room.execute("save_draft", JSON.createObjectNode().put("title", "Trees").put("body", DRAFT));
+        press("research_record");
+        initial = room.notebook.run(room.paper.id()).orElseThrow();
+        assertEquals(ResearchRun.Status.READY, initial.status());
+        var paper = initial.id();
+        room.budget.save(paper, room.budget.template(paper).replace("本篇累计请求=不限", "本篇累计请求=0"));
+    }
+
+    @AfterEach void close() {
+        if (room != null) room.close();
+    }
+
+    private void follow(UUID expected) {
+        assertTrue(room.advisor.followPriority());
+        assertEquals(expected, room.advisor.selectedAccount().orElseThrow());
+        room.advisor.seedModels(room.advisor.profiles().getFirst(),
+                List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
+    }
+
+    private void switchAccount() throws IOException {
+        room.advisor.moveAccount(other, 0);
+        follow(other);
+    }
+
+    private void press(String id) {
+        assertTrue(room.execute("press", JSON.createObjectNode().put("id", id)).path("ok").asBoolean(), id);
+    }
+
+    private JsonNode control(String id) {
+        return room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").textValue()))
+                .findFirst().orElse(null);
+    }
+
+    private ObjectNode nativePoint(String id) {
+        var button = control(id);
+        assertNotNull(button, () -> id + " on " + room.screen + " " + room.message);
+        assertTrue(button.path("nativeOnly").asBoolean(), id);
+        var at = JSON.createObjectNode().put("x", button.path("x").intValue()).put("y", button.path("y").intValue());
+        assertThrows(IllegalArgumentException.class, () -> press(id), id);
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at), id);
+        return at;
+    }
+
+    private void click(String id) {
+        assertTrue(room.input("ui_click", nativePoint(id)).path("ok").asBoolean(), () -> id + " " + room.message);
+    }
+
+    private void key(String name) {
+        assertTrue(room.input("ui_key", JSON.createObjectNode().put("key", name)).path("ok").asBoolean(), name);
+    }
+
+    private void privatePreview() throws IOException {
+        assertTrue(room.approval.showing(), () -> room.message);
+        var state = room.state();
+        assertTrue(state.path("shortcuts").isEmpty());
+        assertTrue(state.path("controls").valueStream().allMatch(c ->
+                c.path("nativeOnly").asBoolean() && c.path("id").asText().startsWith("approval_")));
+        assertNotNull(control("approval_cancel"));
+        nativePoint("approval_confirm");
+        for (String text : List.of(FIRST, SECOND, owner.toString(), other.toString(), initial.id(),
+                "same@example.test", "gpt-6-astra", QUESTION, DRAFT)) {
+            assertFalse(state.toString().contains(text), text);
+        }
+        assertArrayEquals(mask, room.screenshot());
+        assertFalse(room.researchInProgress());
+    }
+
+    private void unchanged(UUID bound) throws IOException {
+        assertFalse(room.approval.showing());
+        assertNull(control("approval_confirm"));
+        assertFalse(room.researchInProgress());
+        assertEquals(initial, room.run);
+        assertEquals(initial, room.notebook.run(initial.id()).orElseThrow());
+        assertEquals(DRAFT, room.notebook.draft(initial.id()).orElseThrow().body());
+        assertEquals(bound, room.consent.binding(initial.id()));
+        assertTrue(BudgetLog.load(room.profile).receipts().isEmpty());
+    }
+
+    @Test void deskPreviewLocksAutomationWhileLocalArrowsPageAndEscapeCancels() throws Exception {
+        press("desk");
+        click("auto_start");
+        privatePreview();
+        for (String key : List.of("ENTER", "SPACE", "RIGHT", "ESCAPE")) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("ui_key", JSON.createObjectNode().put("key", key)));
+        }
+        // These commands would normally edit the current paper directly from the desk.
+        assertThrows(IllegalArgumentException.class,
+                () -> room.execute("instruct", JSON.createObjectNode().put("text", "MCP_ONLY")));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("save_draft",
+                JSON.createObjectNode().put("title", "Trees").put("body", "MCP_ONLY")));
+        assertNull(control("approval_back"));
+        assertNotNull(control("approval_next"));
+        key("RIGHT");
+        assertNotNull(control("approval_back"));
+        privatePreview();
+        key("LEFT");
+        assertNull(control("approval_back"));
+        key("DOWN");
+        assertNotNull(control("approval_back"));
+        key("UP");
+        assertNull(control("approval_back"));
+        click("approval_next");
+        click("approval_back");
+        assertNull(control("approval_back"));
+        key("ESCAPE");
+        assertEquals(ResearchSession.Screen.DESK, room.screen);
+        unchanged(null);
+    }
+
+    @Test void changedPriorityCannotInheritAnOpenApproval() throws Exception {
+        click("auto_start");
+        privatePreview();
+        switchAccount();
+        click("approval_confirm");
+        unchanged(null);
+    }
+
+    private void prepareAccountChange() throws IOException {
+        // Establish the previous paper binding through the consent store, without dispatching a turn.
+        var approvals = new ArrayDeque<ResearchSession.Edit>();
+        room.consent.request(room.advisor::profiles, (title, body, accept) -> approvals.add(accept),
+                reason -> fail(reason), initial.id(), "讨论", DRAFT, approved -> assertEquals(DRAFT, approved));
+        approvals.remove().accept(DRAFT);
+        switchAccount();
+        unchanged(owner);
+    }
+
+    private void openSecondConfirmation() throws IOException {
+        click("auto_start");
+        privatePreview();
+        var first = nativePoint("approval_confirm");
+        assertTrue(room.input("ui_click", first).path("ok").asBoolean());
+        privatePreview();
+        // Releasing twice at the original button cannot authorize another account.
+        assertTrue(room.input("ui_click", first).path("ok").asBoolean());
+        privatePreview();
+        assertEquals(owner, room.consent.binding(initial.id()));
+    }
+
+    @Test void replacingTheLoginDuringTheSecondConfirmationPreservesTheOriginalOwner() throws Exception {
+        prepareAccountChange();
+        openSecondConfirmation();
+        room.advisor.login(other);
+        click("approval_confirm");
+        unchanged(owner);
+    }
+
+    @Test void onlyASeparateLocalConfirmationCanRebindAndStartTheScheduler() throws Exception {
+        prepareAccountChange();
+        openSecondConfirmation();
+        click("approval_cancel");
+        unchanged(owner);
+        openSecondConfirmation();
+        click("approval_confirm");
+        assertFalse(room.approval.showing());
+        assertEquals(other, room.consent.binding(initial.id()));
+        while (room.researchInProgress()) {
+            room.tick();
+            Thread.sleep(10);
+        }
+        room.tick();
+        var stopped = room.notebook.run(initial.id()).orElseThrow();
+        assertEquals(ResearchRun.Status.BLOCKED, stopped.status(), () -> room.message);
+        assertTrue(stopped.gaps().stream().anyMatch(gap -> gap.contains("预算")));
+        assertEquals(0, stopped.used());
+        assertTrue(BudgetLog.load(room.profile).receipts().isEmpty());
+    }
+}

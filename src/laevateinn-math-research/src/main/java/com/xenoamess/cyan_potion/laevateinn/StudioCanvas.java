@@ -176,7 +176,9 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
-            if (s.handoff.showing()) {
+            if (s.approval.showing()) {
+                s.approval.paint(this);
+            } else if (s.handoff.showing()) {
                 s.handoff.paint(this);
             } else if (s.accounts.alias.active()) {
                 s.accounts.alias.paint(this);

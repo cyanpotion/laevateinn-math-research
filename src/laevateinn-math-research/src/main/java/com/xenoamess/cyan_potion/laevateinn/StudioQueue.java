@@ -279,9 +279,16 @@ final class StudioQueue implements AutoCloseable {
                 + preview;
         long permission = ++ticket;
         // Check before requestBatch records the account for unopened papers, then again at handoff.
-        StudioConsent.Dialog review = (title, text, accept) -> room.edit(title, text, value -> {
+        var panel = room.review("批量委托", false);
+        StudioConsent.Dialog review = (title, text, accept) -> panel.show(title, text, value -> {
             if (!revision.equals(rules.selectionRevision()) || !policy.equals(policy())) {
                 room.message = "研究规范已变，未关联账号或开始委托。请重新核对。";
+                return;
+            }
+            if (!showing() || permission != ticket || active() || !room.schedule.equals(schedule)
+                    || !store.read().equals(before) || !version().equals(lean)
+                    || list.stream().anyMatch(g -> !g.channel.validWithGoal(g.priorGoal))) {
+                room.message = "账号、队列或研究设置已变。未开始委托，请重新核对。";
                 return;
             }
             accept.accept(value);

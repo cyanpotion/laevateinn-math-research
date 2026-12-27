@@ -1,0 +1,90 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import java.awt.Color;
+import java.awt.GradientPaint;
+import java.util.List;
+
+/** Read-only local authorization. The displayed page never changes the material being approved. */
+final class StudioApprovalPanel {
+    private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
+            MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
+    private static final int LEFT = 78, WIDTH = 766, TEXT = 18, ROWS = 14;
+
+    private final String heading, title, payload;
+    private final boolean rebind;
+    private List<String> notes, rows;
+    private int page, pages = 1;
+
+    StudioApprovalPanel(String heading, String title, String payload, boolean rebind) {
+        this.heading = heading;
+        this.title = title;
+        this.payload = payload;
+        this.rebind = rebind;
+    }
+
+    void turn(int delta) {
+        page = Math.clamp((long) page + delta, 0, pages - 1);
+    }
+
+    void paint(StudioCanvas c) {
+        c.controls.clear();
+        if (rows == null) {
+            var metrics = c.metrics(TEXT);
+            var titleRows = StudioTransferPanel.wrap(metrics, title);
+            int pinned = Math.min(2, titleRows.size());
+            notes = titleRows.subList(0, pinned);
+            rows = StudioTransferPanel.wrap(metrics, payload);
+            if (pinned < titleRows.size()) rows.addAll(0, titleRows.subList(pinned, titleRows.size()));
+            pages = Math.max(1, Math.ceilDiv(rows.size(), ROWS));
+        }
+        var g = c.g;
+        g.setColor(new Color(18, 10, 6, 104));
+        g.fillRoundRect(39, 100, 852, 652, 25, 25);
+        g.setPaint(new GradientPaint(35, 90, new Color(0xFFFBEC), 585, 737, new Color(0xF4E5C8)));
+        g.fillRoundRect(35, 91, 852, 652, 25, 25);
+        g.setColor(new Color(0xC39A62));
+        g.drawRoundRect(42, 98, 838, 638, 20, 20);
+        header(c);
+
+        g.setColor(rebind ? new Color(0xF5DDC4) : new Color(0xE1EADB));
+        g.fillRoundRect(LEFT, 181, WIDTH, 66, 14, 14);
+        for (int i = 0; i < notes.size(); i++) {
+            c.text(notes.get(i), LEFT + 16, (notes.size() == 1 ? 221 : 208) + i * 25, TEXT, rebind ? ALERT : INK);
+        }
+
+        g.setColor(new Color(0xFFFCF2));
+        g.fillRoundRect(LEFT, 264, WIDTH, 367, 14, 14);
+        g.setColor(RULE);
+        g.drawRoundRect(LEFT, 264, WIDTH, 367, 14, 14);
+        int start = page * ROWS;
+        for (int i = 0; i < ROWS && start + i < rows.size(); i++) {
+            c.text(rows.get(start + i), LEFT + 16, 291 + i * 25, TEXT, INK);
+        }
+        footer(c);
+    }
+
+    private void header(StudioCanvas c) {
+        c.title(heading, LEFT, 155, 36, INK);
+        int badge = LEFT + c.g.getFontMetrics().stringWidth(heading) + 18;
+        c.text(rebind ? "再次确认" : "本机预览", badge, 151, 18, rebind ? ALERT : GOLD);
+
+        if (page > 0) c.button("approval_back", "上一页", 432, 121, 108, 44, false, true);
+        if (page + 1 < pages) c.button("approval_next", "下一页", 736, 121, 108, 44, false, true);
+        String position = (page + 1) + "  /  " + pages;
+        int size = 18;
+        while (size > 12 && c.width(position, size) > 176) size--;
+        int width = c.width(position, size);
+        c.text(position, pages == 1 ? LEFT + WIDTH - width : 638 - width / 2, 150, size, MUTED);
+    }
+
+    private void footer(StudioCanvas c) {
+        // Keep the first approval clear of the desk and queue launch buttons. A repeated
+        // click on either approval lands on the other panel's notice, never on an action.
+        c.button("approval_cancel", "取消", LEFT, 659, 138, 50, false, true);
+        c.button("approval_confirm", rebind ? "确认换号并授权" : "确认授权",
+                rebind ? 644 : 236, 659, 200, 50, true, true);
+        int notice = rebind ? 242 : 468;
+        c.text(rebind ? "取消将保留原账号关联。" : "请核对账号和全部材料。", notice, 677, 17, MUTED);
+        c.text("授权后可能消耗 ChatGPT 方案用量。", notice, 703, 18, rebind ? ALERT : GOLD);
+    }
+}

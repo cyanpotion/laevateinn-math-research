@@ -97,7 +97,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @FunctionalInterface
     interface Prompt {
         void request(String title, String initial, Consumer<String> accept);
+
+        default void review(String heading, String title, String payload, boolean rebind, Consumer<String> accept) {
+            request(title, payload, accept);
+        }
     }
+    final StudioApproval approval = new StudioApproval();
     Prompt editor;
     @FunctionalInterface interface FileManager { void open(Path directory) throws IOException; }
     FileManager fileManager = path -> Desktop.getDesktop().open(path.toFile());
@@ -783,7 +788,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     public void nativeCapture(Supplier<BufferedImage> capture) { this.capture = capture; }
 
     /** Register the native text input method. */
-    public void nativeEditor(TextEditor editor) { this.editor = editor::request; }
+    public void nativeEditor(TextEditor editor) {
+        approval.bind(editor::request);
+        this.editor = approval;
+    }
 
     /** Whether an exit request was accepted. */
     public boolean quitting() { return quit; }
@@ -838,7 +846,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var out = new ByteArrayOutputStream();
         boolean privateAccountPage = (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS)
                 && !advisor.profiles().isEmpty() || screen == Screen.REPORT && "用量详情".equals(reportTitle);
-        if (privateAccountPage || handoff.showing() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
+        if (privateAccountPage || approval.showing() || handoff.showing() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
             var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
@@ -875,7 +883,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         StudioCommands.check(command, args);
         render();
         try {
-            if (handoff.showing() && !local && !command.equals("quit")) throw new IllegalStateException();
+            if ((approval.showing() || handoff.showing()) && !local && !command.equals("quit")) throw new IllegalStateException();
             switch (command) {
                 case "ui_click" -> {
                     if (local) accounts.cancelDrag();
@@ -919,6 +927,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (approval.showing()) {
+            if (!local) throw new IllegalStateException();
+            switch (key) {
+                case "ESCAPE" -> approval.press(this, "approval_cancel");
+                case "LEFT", "UP" -> approval.press(this, "approval_back");
+                case "RIGHT", "DOWN" -> approval.press(this, "approval_next");
+                default -> { }
+            }
+            return;
+        }
         if (handoff.showing()) {
             if (!local) throw new IllegalStateException();
             switch (key) {
@@ -1040,7 +1058,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return !handoff.showing() && !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
+        return !approval.showing() && !handoff.showing() && !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -1063,6 +1081,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void press(String id, boolean local) throws IOException {
         var control = canvas.find(id);
         if (control == null || control.nativeOnly() && !local) throw new IllegalStateException();
+        if (approval.showing()) {
+            if (!local) throw new IllegalStateException();
+            approval.press(this, id);
+            return;
+        }
         if (chatOpen()) {
             if (!local && advisor.signedIn()) throw new IllegalStateException();
             if (id.equals("chat_login") || id.equals("chat_settings")) {
@@ -1348,12 +1371,23 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @FunctionalInterface interface Edit { void accept(String value) throws IOException; }
 
+    StudioConsent.Dialog review(String heading, boolean rebind) {
+        return (title, payload, accept) -> {
+            Prompt display = editor == null ? approval : editor;
+            display.review(heading, title, payload, rebind, checkedInput(accept));
+        };
+    }
+
     void edit(String title, String initial, Edit edit) {
+        editor.request(title, initial, checkedInput(edit));
+    }
+
+    private Consumer<String> checkedInput(Edit edit) {
         var origin = screen;
         var book = paper;
         var originalNotebook = notebook;
         int originalEdition = edition;
-        editor.request(title, initial, value -> {
+        return value -> {
             try {
                 if (origin != screen || paper != book || notebook != originalNotebook || edition != originalEdition) {
                     throw new IllegalStateException();
@@ -1363,7 +1397,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 message = "本次输入未能处理，请核对格式、重复项和本地文件。";
             }
             revision++;
-        });
+        };
     }
 
     void switchCollection(Path path, boolean verifiedCopy) throws IOException {
@@ -1390,6 +1424,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         helperNote = "";
         if (pilot != null) pilot.close();
         pilot = null;
+        approval.clear();
         handoff.clear();
         automationStatus.clear();
         cancelWatch();
@@ -1937,7 +1972,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         int goal = StudioGoal.target(profile, id);
         var channel = new StudioChannel(this, id, profile, goal, expected.step());
         String preview = authorizationText(expected, goal, channel);
-        consent.request(this, id, "本篇自动研究授权 · 请核对范围与用量", preview, value -> {
+        consent.request(this, review("委托自动研究", false), id, "本篇自动研究授权 · 请核对范围与用量", preview, value -> {
             if (!preview.equals(value) || !channel.valid() || !expected.equals(run)
                     || !current.equals(Stage.revisionOf(source, id))) {
                 message = "授权内容、账号或稿件已变化，未开始研究。";
@@ -2026,7 +2061,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             message = blocked.getMessage();
             return;
         }
-        consent.request(this, "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与所选规范并检索", draw.preview(),
+        consent.request(this, review("抽取选题", false), "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与所选规范并检索", draw.preview(),
                 approved -> {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();
                     async("正在检索前作并审核候选题", () -> {
@@ -2217,6 +2252,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         zenodoSettingsVisit = null;
         task++;
         accounts.alias.cancel();
+        approval.clear();
         handoff.clear();
         accounts.login.close();
         accounts.close();
