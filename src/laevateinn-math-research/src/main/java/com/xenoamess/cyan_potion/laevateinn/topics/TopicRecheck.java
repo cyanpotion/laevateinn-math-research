@@ -4,7 +4,9 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -52,21 +54,32 @@ final class TopicRecheck {
 
     private static final Pattern ARXIV = Pattern.compile(
             "https://arxiv\\.org/(?:pdf|abs)/(\\d{4}\\.\\d{4,5}(?:v[1-9]\\d*)?)(?:\\.pdf)?");
+    // Keep the entire identifier, including any version or invalid suffix. Never match a prefix.
+    private static final Pattern CITATION = Pattern.compile(
+            "(?i)(?<![a-z0-9_./])arxiv\\s*[:：]\\s*([a-z0-9._/?&=%+#:-]*)");
 
-    // A follow-up may solve a conjecture from the original paper. Keep both references in
-    // the record. An unrelated opened page, or a URL in the bibliography alone, is not enough.
+    // Opening the paper that posed the question cannot establish a result attributed to another paper.
     static boolean supportsExclusion(Card original, TopicReview.Row row, TopicDraw.Sources sources) {
-        if (opened(row, sources)) return true;
-        if (!row.overlap().equals("duplicate") || !page(original.source()).equals(page(row.source()))) return false;
+        String source = page(original.source());
+        if (!row.overlap().equals("duplicate") || !source.equals(page(row.source()))) return opened(row, sources);
+        var pages = TopicReview.references(row.freeze());
+        pages.remove(source);
+        var ids = new HashSet<String>();
+        var citations = CITATION.matcher(row.freeze());
+        while (citations.find()) ids.add(citations.group(1).toLowerCase(Locale.ROOT));
+        var initial = ARXIV.matcher(source);
+        if (initial.matches()) ids.remove(initial.group(1));
+        if (pages.isEmpty() && ids.isEmpty()) return opened(row, sources);
+
+        var evidence = TopicReview.references(row.evidence());
         for (String link : sources.opened()) {
             String work = page(link);
-            if (!TopicReview.references(row.evidence(), work)) continue;
-            if (TopicReview.references(row.freeze(), work)) return true;
+            if (!evidence.contains(work)) continue;
+            pages.remove(work);
             var arxiv = ARXIV.matcher(work);
-            if (arxiv.matches() && Pattern.compile("(?i)(?<![a-z0-9./])arxiv\\s*[:：]\\s*"
-                    + Pattern.quote(arxiv.group(1)) + "(?![a-z0-9._/-])").matcher(row.freeze()).find()) return true;
+            if (arxiv.matches()) ids.remove(arxiv.group(1));
         }
-        return false;
+        return pages.isEmpty() && ids.isEmpty();
     }
 
     private static String page(String url) {

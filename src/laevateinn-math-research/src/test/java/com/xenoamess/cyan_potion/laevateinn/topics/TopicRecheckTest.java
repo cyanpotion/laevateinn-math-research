@@ -228,6 +228,42 @@ class TopicRecheckTest {
         assertTrue(pool().cards().isEmpty());
     }
 
+    @Test void openingTheOriginalDoesNotVerifyAResultAttributedToAnUnopenedFollowUp() throws Exception {
+        var original = seed();
+        var card = original.discards().getFirst();
+        String later = "https://arxiv.org/pdf/2501.12345v2";
+        var solved = row("duplicate", "原文 " + SOURCE + " 只提出问题。后作 " + later + " 第 8 页已解决。")
+                .put("freeze", "原题 " + SOURCE + " 已由后作 " + later + " 覆盖。");
+        var cited = new Sources(List.of(SOURCE + "#question"), List.of(later));
+        var draw = preview(card, reply(solved), cited);
+        assertTrue(draw.run(draw.preview(), ignored -> { }).batch().cutoff().isEmpty());
+        assertEquals(List.of(original), pool().batches());
+        assertEquals(List.of(card), pool().discards());
+        assertEquals(original, pool().latestReveal().orElseThrow());
+
+        var visited = new Sources(List.of(SOURCE, later + "#page=8"), List.of());
+        var batch = confirmed(preview(card, reply(solved), visited), visited);
+        assertEquals(1, batch.rejectedCount());
+        assertEquals(card.id(), batch.discards().getFirst().id());
+        assertEquals(List.of(original, batch), pool().batches());
+    }
+
+    @Test void aFreezeCitationMustIdentifyTheExactVersionEvenWhenBothPapersWereOpened() throws Exception {
+        var card = seed().discards().getFirst();
+        String later = "https://arxiv.org/pdf/2501.12345v2";
+        var both = new Sources(List.of(SOURCE, later + "#page=8"), List.of());
+        var solved = row("duplicate", "后作 " + later + " 第 8 页已覆盖。").put("freeze", "覆盖，arXiv：2501.12345v2。");
+        assertTrue(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", solved), both));
+        assertFalse(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", solved), VISITED));
+        for (String incorrect : List.of("arXiv:2501.12345", "arXiv:2501.12345v20", "arXiv:2501.12345v2extra",
+                later + "?v=2", later + "0", "https://example.org/?target=" + later, later + " arXiv:2501.12345v1")) {
+            var mismatch = solved.deepCopy().put("freeze", "已被覆盖 " + incorrect);
+            assertFalse(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", mismatch), both), incorrect);
+        }
+        var direct = row("duplicate", "经核对原文附录已有推导。").put("freeze", "见 " + SOURCE + "#appendix");
+        assertTrue(TopicRecheck.supportsExclusion(card, TopicReview.parse("T1", direct), VISITED));
+    }
+
     @Test void followUpRequiresAnExactMatchAcrossEvidenceFreezeAndTheCurrentOpenedPages() throws Exception {
         var card = seed().discards().getFirst();
         String next = "https://arxiv.org/pdf/2501.12345";

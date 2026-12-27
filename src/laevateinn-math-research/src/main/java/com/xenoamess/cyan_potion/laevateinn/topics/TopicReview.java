@@ -14,6 +14,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -200,14 +201,15 @@ final class TopicReview {
         return hasSource(row.source()) || hasSource(row.evidence());
     }
 
-    static boolean references(String text, String page) {
+    static Set<String> references(String text) {
+        var pages = new HashSet<String>();
         var links = SOURCE.matcher(text);
         while (links.find()) {
             String url = links.group();
             int hash = url.indexOf('#');
-            if ((hash < 0 ? url : url.substring(0, hash)).equals(page)) return true;
+            pages.add(hash < 0 ? url : url.substring(0, hash));
         }
-        return false;
+        return pages;
     }
 
     private static boolean hasSource(String text) {
