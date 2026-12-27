@@ -214,6 +214,9 @@ final class StudioAccountActionsTest {
                 click(s, point(s, "more"));
                 click(s, point(s, "accounts"));
                 click(s, point(s, "account_login_1"));
+                assertTrue(s.progress.isEmpty());
+                assertFalse(advisor.profiles().get(1).identity().isPresent());
+                click(s, point(s, "account_login_default"));
                 waitForAccount(s);
                 assertFalse(advisor.remembered(team));
                 assertTrue(s.message.contains("仅本次登录") && s.message.contains("选用账号"));

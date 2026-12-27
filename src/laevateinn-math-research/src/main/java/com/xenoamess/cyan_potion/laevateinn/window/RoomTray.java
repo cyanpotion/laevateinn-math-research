@@ -4,6 +4,8 @@ import com.xenoamess.cyan_potion.base.GameWindow;
 import java.awt.AWTException;
 import java.awt.Color;
 import java.awt.EventQueue;
+import java.awt.Font;
+import java.awt.GraphicsEnvironment;
 import java.awt.MenuItem;
 import java.awt.PopupMenu;
 import java.awt.SystemTray;
@@ -13,25 +15,30 @@ import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.beans.PropertyChangeListener;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import static org.lwjgl.glfw.GLFW.GLFW_FALSE;
 import static org.lwjgl.glfw.GLFW.GLFW_FOCUS_ON_SHOW;
 import static org.lwjgl.glfw.GLFW.glfwHideWindow;
+import static org.lwjgl.glfw.GLFW.glfwIconifyWindow;
 import static org.lwjgl.glfw.GLFW.glfwRestoreWindow;
 import static org.lwjgl.glfw.GLFW.glfwSetWindowAttrib;
 
-/** Keeps normal minimization available until the desktop successfully accepts the restore icon. */
+/** Only an explicit close request can park the room. Ordinary minimization stays on the taskbar. */
 final class RoomTray implements AutoCloseable {
+    private enum IconState { NEW, INSTALLING, READY, UNAVAILABLE }
     private final GameWindow window;
     private final Consumer<Runnable> gameQueue;
     private final BooleanSupplier editing;
     private final Runnable revealEditor;
     private final Runnable requestExit;
-    private boolean attempted;
+    private boolean parking;
     private boolean restoring;
     private volatile boolean closed;
-    private volatile boolean available;
+    private volatile IconState state = IconState.NEW;
 
     // AWT owns the icon and its subscriptions. Never query or mutate GLFW state on that thread.
     private SystemTray owner;
@@ -67,29 +74,51 @@ final class RoomTray implements AutoCloseable {
         return true;
     }
 
-    boolean pollMinimize() {
-        if (closed || editing.getAsBoolean() || !window.isShowing()) return false;
-        // The window manager may acknowledge a restore after the tray callback's game frame.
-        if (!restoring) return window.isIconified();
-        finishRestore();
-        return false;
+    void park() {
+        park(this::install);
     }
 
-    void update() {
-        if (!pollMinimize()) return;
-        if (!attempted) {
-            attempted = true;
-            EventQueue.invokeLater(this::install);
-        } else if (available) {
-            // Only an explicit open request should focus this window.
-            glfwSetWindowAttrib(window.getWindow(), GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
-            glfwHideWindow(window.getWindow());
-            window.setShowing(false);
+    void park(BooleanSupplier install) {
+        if (closed) return;
+        parking = !returnToEditor() && window.isShowing();
+        if (!parking) return;
+        restoring = false;
+        if (state == IconState.NEW) {
+            state = IconState.INSTALLING;
+            EventQueue.invokeLater(() -> {
+                if (!closed) state = install.getAsBoolean() ? IconState.READY : IconState.UNAVAILABLE;
+            });
         }
     }
 
+    void update() {
+        if (parking || restoring) update(this::hide, () -> glfwIconifyWindow(window.getWindow()));
+    }
+
+    void update(Runnable hide, Runnable minimize) {
+        if (closed) return;
+        if (restoring && !editing.getAsBoolean() && window.isShowing()) finishRestore();
+        if (!parking) return;
+        if (returnToEditor() || !window.isShowing()) {
+            parking = false;
+            return;
+        }
+        if (state == IconState.INSTALLING) return;
+        parking = false;
+        if (state == IconState.READY) {
+            hide.run();
+            window.setShowing(false);
+        } else if (!window.isIconified()) minimize.run();
+    }
+
+    private void hide() {
+        // Only an explicit open request should focus this window.
+        glfwSetWindowAttrib(window.getWindow(), GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
+        glfwHideWindow(window.getWindow());
+    }
+
     private void uninstall() {
-        available = false;
+        state = IconState.UNAVAILABLE;
         if (owner == null) return;
         owner.removePropertyChangeListener("trayIcons", watch);
         owner.removePropertyChangeListener("systemTray", watch);
@@ -98,18 +127,40 @@ final class RoomTray implements AutoCloseable {
         owner = null;
     }
 
-    private void install() {
-        if (closed) return;
+    record MenuText(Font font, String open, String quit) {}
+
+    static MenuText menuText(String... families) {
+        var installed = Arrays.asList(families);
+        var ordered = new LinkedHashSet<>(List.of("Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "SimHei",
+                "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC"));
+        ordered.retainAll(installed);
+        ordered.addAll(installed);
+        // Java's logical fonts can report full coverage via fallback faces the native menu cannot use.
+        var logical = List.of(Font.DIALOG, Font.DIALOG_INPUT, Font.SERIF, Font.SANS_SERIF, Font.MONOSPACED);
+        String open = "打开研究室", quit = "保存并退出";
+        for (String family : ordered) {
+            var font = new Font(family, Font.PLAIN, 14);
+            if (logical.contains(font.getFamily(Locale.ENGLISH))) continue;
+            if (font.canDisplayUpTo(open + quit) < 0) return new MenuText(font, open, quit);
+        }
+        var latin = new Font(installed.contains("Segoe UI") ? "Segoe UI" : Font.DIALOG, Font.PLAIN, 14);
+        return new MenuText(latin, "Open Research Room", "Save and Exit");
+    }
+
+    private boolean install() {
         try {
             owner = SystemTray.getSystemTray();
+            var text = menuText(GraphicsEnvironment.getLocalGraphicsEnvironment()
+                    .getAvailableFontFamilyNames(Locale.ENGLISH));
             var menu = new PopupMenu();
-            var open = new MenuItem("打开研究室");
+            menu.setFont(text.font());
+            var open = new MenuItem(text.open());
+            open.setFont(text.font());
             open.addActionListener(event -> gameQueue.accept(this::restore));
             menu.add(open);
-            var quit = new MenuItem("保存并退出");
-            quit.addActionListener(event -> gameQueue.accept(() -> {
-                if (!closed && available && !returnToEditor()) requestExit.run();
-            }));
+            var quit = new MenuItem(text.quit());
+            quit.setFont(text.font());
+            quit.addActionListener(event -> gameQueue.accept(this::quit));
             menu.add(quit);
             icon = new TrayIcon(notebook(), "Mathematical Days with Dr. Lævateinn", menu);
             icon.setImageAutoSize(true);
@@ -121,16 +172,24 @@ final class RoomTray implements AutoCloseable {
             owner.addPropertyChangeListener("trayIcons", watch);
             owner.addPropertyChangeListener("systemTray", watch);
             owner.add(icon);
-            available = true;
+            return true;
         } catch (AWTException | UnsupportedOperationException | SecurityException unavailable) {
             uninstall();
             System.err.println("系统托盘不可用，已保留普通最小化窗口。");
+            return false;
         }
     }
 
+    void quit() {
+        if (closed || state != IconState.READY) return;
+        parking = false;
+        if (!returnToEditor()) requestExit.run();
+    }
+
     private void restore() {
-        if (closed || !available || returnToEditor()) return;
-        showRoom(this::unminimize);
+        if (closed || state != IconState.READY) return;
+        parking = false;
+        if (!returnToEditor()) showRoom(this::unminimize);
     }
 
     private void unminimize() {
@@ -143,6 +202,8 @@ final class RoomTray implements AutoCloseable {
 
     // A second launch also works without a tray icon. Leave a visible room in the background.
     void reopen(Runnable unminimize) {
+        // A launch can arrive while AWT is still installing the icon for a close request.
+        parking = false;
         if (closed || returnToEditor()) return;
         if (!window.isShowing() || window.isIconified()) showRoom(unminimize);
     }
@@ -177,6 +238,6 @@ final class RoomTray implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        if (attempted) EventQueue.invokeLater(this::uninstall);
+        if (state != IconState.NEW) EventQueue.invokeLater(this::uninstall);
     }
 }

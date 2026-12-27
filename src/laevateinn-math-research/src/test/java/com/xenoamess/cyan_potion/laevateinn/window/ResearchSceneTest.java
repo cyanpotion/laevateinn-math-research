@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -103,6 +104,41 @@ final class ResearchSceneTest {
         pending.forEach(Runnable::run);
         assertEquals(phrase + "\n粘贴A\u0301", draft.toString());
         assertEquals(List.of(phrase, "A\u0301"), commits);
+    }
+
+    @Test void accountValidatorReceivesTheWholeCommitIncludingInvalidSeparators() {
+        var delivered = new ArrayList<String>();
+        var local = new ResearchScene.LocalInput(() -> true, () -> -1, shortcut -> fail(shortcut),
+                Runnable::run, (key, mods) -> fail(), delivered::add, offset -> fail());
+        local.text(new TextEvent(0, "退\n出"));
+        assertEquals(List.of("退\n出"), delivered);
+    }
+
+    @Test void queuedAliasInputCannotBePastedOrConfirmedInTheNextAccountOrChat() {
+        var scope = new AtomicInteger(-1);
+        var pending = new ArrayList<Runnable>();
+        var delivered = new ArrayList<String>();
+        var local = new ResearchScene.LocalInput(() -> true, scope::get, shortcut -> fail(shortcut),
+                pending::add, (key, mods) -> {
+                    assertEquals(GLFW_KEY_ENTER, key);
+                    delivered.add("confirm");
+                    scope.set(-2);
+                }, delivered::add, offset -> fail("Stale wheel event"));
+        local.text(new TextEvent(0, "莱雯婷𠀀"));
+        local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+        local.text(new TextEvent(0, "未上屏"));
+        local.key(GLFW_KEY_V, GLFW_PRESS, GLFW_MOD_CONTROL);
+        local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+        pending.forEach(Runnable::run);
+        assertEquals(List.of("莱雯婷𠀀", "confirm"), delivered);
+
+        pending.clear();
+        local.text(new TextEvent(0, "本地别名"));
+        local.key(GLFW_KEY_ENTER, GLFW_PRESS, 0);
+        local.wheel(1);
+        scope.set(1);
+        pending.forEach(Runnable::run);
+        assertEquals(List.of("莱雯婷𠀀", "confirm"), delivered);
     }
 
     @Test void queuedInputCannotReachADraftRevealedByClickOrEscape(@TempDir Path home) throws Exception {

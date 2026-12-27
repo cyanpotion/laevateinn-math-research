@@ -1,0 +1,133 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.awt.Rectangle;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StudioSettingsPageTest {
+    private static final Rectangle PANEL = new Rectangle(58, 115, 807, 598);
+    private static final Set<String> NAVIGATION = Set.of("rule_library", "literature_watch", "accounts", "network");
+    private static final Set<String> OFFLINE = Set.of("identity", "collection", "legacy_preview", "copy_collection",
+            "zenodo_settings", "proof_settings", "lean", "releases", "schedule", "verify_codex");
+
+    @Test void inProgressSettingsKeepTheNavigationAndHideOnlyLockedActions(@TempDir Path home) throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.collection = home.resolve("草稿-𝛼-Lævateinn".repeat(12)).resolve("研究论文");
+            s.lean = LeanToolchains.choose("v4.12345678.12345678-rc12345678");
+            var actions = new HashSet<>(OFFLINE);
+            actions.addAll(NAVIGATION);
+            var open = paint(s, actions);
+            // An update remains queued until tick(), so the research lock is deterministic.
+            s.async("", () -> () -> { });
+            actions.removeAll(Set.of("proof_settings", "copy_collection"));
+            var background = paint(s, actions);
+            s.progress = "正在核对资料";
+            var foreground = paint(s, NAVIGATION);
+            for (var id : NAVIGATION) {
+                assertEquals(open.find(id), background.find(id));
+                assertEquals(open.find(id), foreground.find(id));
+            }
+        }
+    }
+
+    @Test @Timeout(30)
+    void modelAvailabilityNeverSeparatesTheAccountAndProxyButtons(@TempDir Path home) throws Exception {
+        var catalog = new AtomicReference<>("{\"models\":[]}");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            try (exchange) {
+                byte[] response = catalog.get().getBytes(UTF_8);
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+        server.start();
+        var profile = home.resolve("profile");
+        try (var s = new ResearchSession(home, profile, false, SyntheticAdvisor.open(home, profile, server.getAddress().getPort()))) {
+            var id = s.advisor.addAccount("研究室 Lævateinn 𝛼");
+            s.advisor.login(id);
+            s.advisor.selectAccount(id);
+            var actions = new HashSet<>(OFFLINE);
+            actions.addAll(NAVIGATION);
+            actions.add("models");
+            var empty = paint(s, actions);
+
+            String slug = "synthetic-研究-𝛼".repeat(20);
+            String effort = "level-推理".repeat(20);
+            catalog.set("""
+                    {"models":[{"slug":"%s","display_name":"Test","visibility":"list",
+                                "supported_reasoning_levels":["%s"]}]}
+                    """.formatted(slug, effort));
+            s.advisor.refreshModels();
+            s.advisor.select(slug, effort);
+            actions.addAll(Set.of("step_models", "model", "effort"));
+            var available = paint(s, actions);
+            neighbors(available, "network", "models");
+            neighbors(available, "models", "step_models");
+            neighbors(available, "model", "effort");
+            s.progress = "测试中";
+            var busy = paint(s, NAVIGATION);
+            for (String button : NAVIGATION) {
+                assertEquals(empty.find(button), available.find(button));
+                assertEquals(empty.find(button), busy.find(button));
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void neighbors(StudioCanvas c, String left, String right) {
+        var a = c.find(left);
+        var b = c.find(right);
+        assertEquals(a.y(), b.y());
+        assertEquals(a.w(), b.w());
+        assertEquals(a.h(), b.h());
+        int gap = b.x() - a.x() - a.w();
+        assertTrue(gap > 0 && gap <= 16, () -> left + " / " + right + " gap " + gap);
+    }
+
+    private static StudioCanvas paint(ResearchSession s, Set<String> expected) throws IOException {
+        var c = new StudioCanvas();
+        c.g = c.frame.createGraphics();
+        try {
+            StudioSettingsPage.draw(c, s);
+        } finally {
+            c.g.dispose();
+        }
+        var controls = new HashSet<String>();
+        var areas = new ArrayList<Rectangle>();
+        for (var button : c.controls) {
+            String id = button.id();
+            assertTrue(controls.add(id), id);
+            assertEquals(!NAVIGATION.contains(id) && !id.equals("model") && !id.equals("effort"), button.nativeOnly(), id);
+            var rect = new Rectangle(button.x(), button.y(), button.w(), button.h());
+            assertTrue(PANEL.contains(rect), id);
+            assertFalse(areas.stream().anyMatch(rect::intersects), id);
+            areas.add(rect);
+            assertEquals(id, c.hit((int) rect.getCenterX(), (int) rect.getCenterY()));
+        }
+        assertEquals(expected, controls);
+        neighbors(c, "accounts", "network");
+        for (int y = 0; y < c.frame.getHeight(); y++) {
+            for (int x = 0; x < c.frame.getWidth(); x++) {
+                if (!PANEL.contains(x, y) && c.frame.getRGB(x, y) >>> 24 != 0) fail("Outside panel at " + x + ", " + y);
+            }
+        }
+        return c;
+    }
+}

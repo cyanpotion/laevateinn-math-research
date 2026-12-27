@@ -36,7 +36,7 @@ import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 
 /** The only UI and automation owner of the active notebook. */
 public final class ResearchSession implements AutomationTarget, AutoCloseable {
-    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
+    enum Screen { ROOM, POOL, CARD_SKINS, LIBRARY, DESK, SETTINGS, RULE_LIBRARY, LITERATURE_WATCH, NETWORK, CHAT, REPLY, READER, MORE, ACCOUNTS, RESOURCES, PROLOGUE, GUIDE, CARD, DIFF, CAREER, PAPER_TOOLS, RESEARCH, ASSISTANTS, REPORT, DAILY, POST, LECTURE, STORY }
     private final boolean nativeMode;
     private final StudioMusic music = new StudioMusic();
     private final StudioBells bells = new StudioBells();
@@ -102,6 +102,12 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @FunctionalInterface interface FileManager { void open(Path directory) throws IOException; }
     FileManager fileManager = path -> Desktop.getDesktop().open(path.toFile());
     private boolean quit;
+    private Runnable exitRequest = () -> quit = true;
+
+    /** Route an explicit desktop exit through the editor and save guards. */
+    public void nativeExit(Runnable requestExit) {
+        exitRequest = java.util.Objects.requireNonNull(requestExit);
+    }
     private long revision, rendered = -1;
     private Thread worker;
     private final ConcurrentLinkedQueue<Runnable> updates = new ConcurrentLinkedQueue<>();
@@ -537,7 +543,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case MORE, GUIDE -> "研究室的工具都在这里。";
             case ACCOUNTS -> "优先级可拖拽调整。切换账号前先核对正在进行的工作。";
             case RESOURCES -> advisor.planEnabled()
-                    ? "刷新只会更新本机读数。查看方案额度，请点「管理用量」。"
+                    ? "刷新只更新本机读数。「用量详情」可查看当前账号的用量窗口。"
                     : "这里可以查看本机资源和研究进度。";
             case PROLOGUE, STORY, CHAT, CARD_SKINS -> "";
             case ROOM -> welcome();
@@ -549,6 +555,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     : "笔记、导入和已完成的论文分别标记。点选一本就能打开。";
             case READER -> "上下滚动，左右翻页。按 Esc 回到研究桌。";
             case DESK -> "每篇论文单独保存。博士的建议需要复核。";
+            case RULE_LIBRARY -> "内置规范可以直接使用。私人规范只会把你核准的段落用于研究请求。";
             case LITERATURE_WATCH -> "你可以随时暂停跟踪，之前的记录仍保存在本机。";
             case NETWORK -> "选择连接方式后立即保存。连接测试不会启动登录。";
             case SETTINGS -> "本地功能无需登录。使用 ChatGPT 方案可能消耗订阅用量或额度。";
@@ -615,6 +622,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         while ((action = updates.poll()) != null) action.run();
         if (!quit && queue.tick()) revision++;
         pollLiterature();
+        if (accounts.login.update(this)) revision++;
+        if (accounts.alias.active() && accounts.alias.blink(attentive)) revision++;
         if (chat.sync(this) || chat.blink(chatOpen() && attentive)) revision++;
         if (rest.expire()) {
             if (screen == Screen.DAILY && progress.isEmpty()) message = "二十分钟到了。桌上的草稿还在等你。";
@@ -663,6 +672,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** Update pointer feedback in logical coordinates. */
     public void hover(int x, int y) {
         render();
+        if (accounts.alias.active() && accounts.alias.drag(x, y)) revision++;
         if (chatOpen() && chat.drag(x, y)) revision++;
         String id = canvas.hit(x, y);
         if (!id.equals(hovered)) {
@@ -673,6 +683,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** End a native drag without exposing account actions to automation. */
     public void nativeRelease(int x, int y) {
+        if (accounts.alias.active()) {
+            if (accounts.alias.drag(x, y)) revision++;
+            accounts.alias.cancelDrag();
+            return;
+        }
         if (chatOpen()) {
             if (chat.drag(x, y)) revision++;
             chat.cancelDrag();
@@ -692,8 +707,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     /** The game window routes committed text only while this page is visible. */
     public boolean chatOpen() { return screen == Screen.CHAT; }
 
+    public void nativeAccountInput(com.xenoamess.cyan_potion.base.GameWindow window) {
+        accounts.alias.bind(window);
+    }
+
+    public boolean textOpen() { return chatOpen() || accounts.alias.active(); }
+    public int textScope() { return accounts.alias.active() ? accounts.alias.scope() : chatInputScope(); }
+
     /** Losing native focus must end a drag even if the button is released in another app. */
-    public void cancelChatDrag() { chat.cancelDrag(); }
+    public void cancelChatDrag() { chat.cancelDrag(); accounts.alias.cancelDrag(); }
 
     /** Identify the editor that owned a queued key, including changes inside the history panel. */
     public int chatInputScope() { return chatOpen() && !chat.history ? chat.dialogue.current() : 0; }
@@ -705,16 +727,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     /** Insert one committed desktop text event as a single edit, independent of key actions. */
     public void chatText(String committed) {
-        if (chatOpen()) {
-            chat.type(this, committed);
+        if (textOpen()) {
+            if (accounts.alias.active()) accounts.alias.type(committed);
+            else chat.type(this, committed);
             revision++;
         }
     }
 
     /** Key actions arrive separately from committed Unicode text. */
     public void chatKey(int key, int mods) {
-        if (chatOpen()) {
-            chat.key(this, key, mods);
+        if (textOpen()) {
+            if (accounts.alias.active()) accounts.alias.key(key, mods);
+            else chat.key(this, key, mods);
             revision++;
         }
     }
@@ -784,7 +808,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     @Override public byte[] screenshot() throws IOException {
         var out = new ByteArrayOutputStream();
-        if (chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
+        if (accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
             var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
@@ -794,7 +818,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 pen.fillRect(0, 0, 1440, 900);
                 pen.setFont(new java.awt.Font("Dialog", java.awt.Font.PLAIN, 30));
                 pen.setColor(new java.awt.Color(0xfff9e9));
-                pen.drawString("对话仅在游戏窗口中显示", 555, 460);
+                pen.drawString("私人内容仅在游戏窗口中显示", 525, 460);
             } finally {
                 pen.dispose();
             }
@@ -825,7 +849,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case "ui_click" -> {
                     if (local) accounts.cancelDrag();
                     String id = canvas.hit(args.get("x").intValue(), args.get("y").intValue());
-                    if (chatOpen() && local && (id.equals("chat_input") || id.isEmpty())) {
+                    if (accounts.alias.active() && local) {
+                        accounts.alias.press(id, args.get("x").intValue(), args.get("y").intValue());
+                    } else if (chatOpen() && local && (id.equals("chat_input") || id.isEmpty())) {
                         chat.click(id.equals("chat_input"), args.get("x").intValue(), args.get("y").intValue());
                     } else if (!id.isEmpty()) press(id, local);
                 }
@@ -857,6 +883,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (accounts.login.active()) {
+            if (!local) throw new IllegalStateException();
+            if (key.equals("ESCAPE")) press(progress.isEmpty() ? "account_login_cancel" : "cancel", true);
+            return;
+        }
+        if (accounts.alias.active()) {
+            if (!local) throw new IllegalStateException();
+            if (key.equals("ESCAPE")) accounts.alias.cancel();
+            return;
+        }
         if (chatOpen()) {
             if (!local && advisor.signedIn()) throw new IllegalStateException();
             switch (key) {
@@ -909,6 +945,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 case REPORT -> "report_close";
                 case PAPER_TOOLS, RESEARCH -> "desk";
                 case NETWORK -> "network_back";
+                case RULE_LIBRARY -> "rule_back";
                 case LITERATURE_WATCH -> "watch_back";
                 case GUIDE -> "more";
                 default -> "";
@@ -949,7 +986,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return !chatOpen() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
+        return !textOpen() && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -1035,7 +1072,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 navigate(Screen.LITERATURE_WATCH);
             }
             case "watch_back" -> navigate(watchOrigin);
-            case "network_back" -> navigate(Screen.SETTINGS);
+            case "rule_library" -> navigate(Screen.RULE_LIBRARY);
+            case "network_back", "rule_back" -> navigate(Screen.SETTINGS);
             case "prologue" -> { prologue.restart(); navigate(Screen.PROLOGUE); }
             case "prologue_next" -> prologue.next();
             case "prologue_explain" -> prologue.explain();
@@ -1345,6 +1383,15 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void external(String id) throws IOException {
+        if (id.equals("exit_game")) {
+            exitRequest.run();
+            return;
+        }
+        if (id.startsWith("rule_")) {
+            if (!nativeMode) throw new IllegalStateException();
+            StudioRuleLibrary.handle(this, home, id);
+            return;
+        }
         if (id.startsWith("edit_")) {
             editAssistant(id.substring(5));
             return;
@@ -1588,11 +1635,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 }
                 String draft = snapshot.map(d -> d.title() + "\n" + d.body()).orElse("");
                 String notes = String.join("\n", run.instructions().stream().map(ResearchRun.Instruction::text).toList());
-                consent.request(this, paper.id(), embedded ? "Codex 只读讨论  ·  发送框内内容和公共规范至 ChatGPT，保留本机会话，不检索"
-                                : "发送框内内容和本步公共规范至 ChatGPT  ·  开题会联网检索，确认前可删改",
+                String rulesAtPreview = notebook.rules().selectionRevision();
+                consent.request(this, paper.id(), embedded ? "Codex 只读讨论  ·  发送框内内容和所选规范至 ChatGPT，保留本机会话，不检索"
+                                : "发送框内内容和本步所选规范至 ChatGPT  ·  开题会联网检索，确认前可删改",
                         paper.title() + "\n" + question + "\n" + (run.step() == 3 ? "优化目标 " + StudioGoal.target(profile, paper.id())
                                 + "%，只作参考，主线充分时停下。\n" : "") + notes + "\n" + draft + selectedExcerpt(), value -> {
                             if (!currentDiscussion()) return;
+                            if (!notebook.rules().selectionRevision().equals(rulesAtPreview)) {
+                                message = "研究规范选择已变化，请重新核对后发送。";
+                                return;
+                            }
                             if (!snapshot.equals(notebook.draft(paper.id()))) {
                                 message = "稿件已被替换，未发送。请重开论文并重新核对。";
                                 return;
@@ -1825,7 +1877,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 %s
                 %s
                 将用此账号向 ChatGPT 发送下列题面、英文稿和研究指令，以及本篇后续生成的版本、
-                本步所需的研究记录、审稿与引用资料及每轮重读的公共研究规范。
+                本步所需的研究记录、审稿与引用资料及每轮重读的所选研究规范。
                 部分轮次需要公开检索。独立审稿和盲核会另开请求，均可能消耗订阅用量。
                 允许在本篇本机 Git 保存英文新稿、编译 PDF、记录研究证据和 Lean 候选，
                 对经你核定的材料执行受限本机证明检查，
@@ -1890,7 +1942,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private void confirmDraw(int n, String focus) throws IOException {
         int attempts = schedule.attempts();
         var draw = StudioDraw.prepare(this, profile, n, focus, attempts);
-        consent.request(this, "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与公共规范并检索", draw.preview(),
+        consent.request(this, "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与所选规范并检索", draw.preview(),
                 approved -> {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();
                     async("正在检索前作并审核候选题", () -> {
@@ -2052,6 +2104,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     @Override public void close() {
         zenodoSettingsVisit = null;
         task++;
+        accounts.alias.cancel();
+        accounts.login.close();
         cancelWatch();
         queue.close();
         if (worker != null) worker.interrupt();

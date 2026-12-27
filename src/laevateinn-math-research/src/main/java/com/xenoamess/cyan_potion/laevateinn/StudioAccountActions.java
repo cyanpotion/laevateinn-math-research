@@ -13,6 +13,8 @@ import java.util.UUID;
 final class StudioAccountActions {
     private record Drag(UUID id, List<Profile> rows, int page) { }
 
+    final StudioAccountInput alias = new StudioAccountInput();
+    final StudioLoginChoice login = new StudioLoginChoice();
     private int page;
     private Drag drag;
 
@@ -22,6 +24,10 @@ final class StudioAccountActions {
 
     void press(ResearchSession s, String id) throws IOException {
         cancelDrag();
+        if (login.active()) {
+            login.press(s, id);
+            return;
+        }
         switch (id) {
             case "account_usage" -> {
                 Desktop.getDesktop().browse(URI.create("https://chatgpt.com/settings/usage"));
@@ -44,7 +50,7 @@ final class StudioAccountActions {
             return;
         }
         if (id.equals("account_add")) {
-            s.edit("添加本机账号别名  ·  请勿填写邮箱、密码或令牌", "", alias -> saveAlias(s, null, alias));
+            alias.open("", value -> saveAlias(s, null, value) ? "" : s.message);
             return;
         }
 
@@ -67,21 +73,12 @@ final class StudioAccountActions {
                 int target = index + (parts[1].equals("up") ? -1 : 1);
                 if (target >= 0 && target < profiles.size()) move(s, owner, target);
             }
-            case "rename" -> s.edit("修改本机账号别名  ·  请勿填写邮箱、密码或令牌", row.alias(), alias -> {
-                if (stillCurrent(s, index, row)) saveAlias(s, owner, alias);
+            case "rename" -> alias.open(row.alias(), value -> {
+                if (!stillCurrent(s, index, row)) return s.message;
+                return saveAlias(s, owner, value) ? "" : s.message;
             });
             case "login" -> {
-                // Advisor blocks dispatch during a browser login, even for another registration.
-                if (researchBusy(s)) return;
-                s.async(profiles.size() > 1 ? StudioAccounts.LOGIN_REMINDER : "请在系统浏览器登录并授权", () -> {
-                    s.advisor.login(owner);
-                    return () -> {
-                        boolean enabled = s.advisor.profiles().stream().filter(p -> p.id().equals(owner))
-                                .anyMatch(p -> p.identity().isPresent() && p.identity().get().planEnabled());
-                        String login = s.advisor.remembered(owner) ? "已记住登录。" : "仅本次登录有效，重开后需重新登录。";
-                        s.message = login + (enabled ? "已授权，请点「选用账号」。" : "请授权使用 ChatGPT 方案。");
-                    };
-                });
+                if (!researchBusy(s)) login.show(index, row);
             }
             case "select", "resume" -> {
                 boolean resume = parts[1].equals("resume");
@@ -102,14 +99,11 @@ final class StudioAccountActions {
                 if (row.identity().isEmpty()) throw new IllegalStateException();
                 if (row.selected() && researchBusy(s)) return;
                 String label = row.selected() ? "当前选中的" : "";
-                s.edit("退出" + label + "第 " + (index + 1) + " 位账号  ·  输入「退出」清除登录，保留本机别名", "", value -> {
-                    if (!stillCurrent(s, index, row)) return;
-                    if (!"退出".equals(value.strip())) {
-                        s.message = "未确认退出，登录状态不变。";
-                        return;
-                    }
+                alias.openLogout("退出" + label + "第 " + (index + 1) + " 位账号", value -> {
+                    if (!stillCurrent(s, index, row)) return s.message;
+                    if (!"退出".equals(value.strip())) return "输入「退出」才能清除此账号的本机登录。";
                     if (row.selected()) {
-                        if (researchBusy(s)) return;
+                        if (researchBusy(s)) return s.message;
                         clearReply(s);
                     }
                     s.async("正在退出此账号", () -> {
@@ -117,16 +111,17 @@ final class StudioAccountActions {
                         boolean revoked = s.advisor.logout(owner);
                         return () -> s.message = revoked ? "此账号已退出。" : "本机已退出，远程撤销尚未确认。";
                     });
+                    return "";
                 });
             }
             default -> throw new IllegalArgumentException();
         }
     }
 
-    void saveAlias(ResearchSession s, UUID owner, String alias) throws IOException {
+    boolean saveAlias(ResearchSession s, UUID owner, String alias) throws IOException {
         // An editor confirmation can arrive after another pointer-down without changing the UUID order.
         cancelDrag();
-        if (busy(s)) return;
+        if (busy(s)) return false;
         try {
             if (owner == null) {
                 s.advisor.addAccount(alias);
@@ -136,8 +131,10 @@ final class StudioAccountActions {
                 s.advisor.renameAccount(owner, alias);
                 s.message = "已更新本机别名。";
             }
+            return true;
         } catch (Advisor.Notice failure) {
             s.message = failure.getMessage();
+            return false;
         }
     }
 

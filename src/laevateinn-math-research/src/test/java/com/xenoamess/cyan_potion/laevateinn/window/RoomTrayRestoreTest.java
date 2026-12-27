@@ -27,7 +27,8 @@ final class RoomTrayRestoreTest {
             tray.reopen(() -> window.iconified = false);
             assertFalse(window.iconified);
             assertEquals(1, window.focuses);
-            assertFalse(tray.pollMinimize());
+            tray.update();
+            assertEquals(1, window.focuses);
         }
     }
 
@@ -51,15 +52,17 @@ final class RoomTrayRestoreTest {
             tray.reopen(() -> window.restores++);
             assertTrue(window.isShowing());
             assertEquals(1, window.restores);
-            assertFalse(tray.pollMinimize(), "Same game frame as the explicit open request");
-            assertFalse(tray.pollMinimize(), "Waiting for the window manager");
+            tray.update();
+            tray.update();
             assertEquals(0, window.focuses);
             window.iconified = false;
-            assertFalse(tray.pollMinimize());
-            assertFalse(tray.pollMinimize());
+            tray.update();
+            tray.update();
             assertEquals(1, window.focuses);
             window.iconified = true;
-            assertTrue(tray.pollMinimize(), "A later minimize must still work");
+            tray.update();
+            assertTrue(window.isShowing());
+            assertEquals(1, window.focuses);
         }
     }
 
@@ -70,7 +73,9 @@ final class RoomTrayRestoreTest {
             assertTrue(window.isShowing());
             assertEquals(1, window.focuses);
             window.iconified = true;
-            assertTrue(tray.pollMinimize());
+            tray.update();
+            assertTrue(window.isShowing());
+            assertEquals(1, window.focuses);
         }
     }
 
@@ -80,11 +85,11 @@ final class RoomTrayRestoreTest {
             tray.showRoom(() -> window.restores++);
             window.editing = true;
             window.iconified = false;
-            assertFalse(tray.pollMinimize());
+            tray.update();
             assertEquals(0, window.focuses);
         }
         window.editing = false;
-        assertFalse(window.tray.pollMinimize());
+        window.tray.update();
         assertEquals(0, window.focuses);
     }
 

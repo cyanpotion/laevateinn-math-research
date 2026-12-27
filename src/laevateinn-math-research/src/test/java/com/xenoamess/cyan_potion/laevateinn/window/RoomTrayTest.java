@@ -2,10 +2,14 @@ package com.xenoamess.cyan_potion.laevateinn.window;
 
 import com.xenoamess.cyan_potion.base.GameWindow;
 import java.awt.EventQueue;
+import java.awt.Font;
+import java.awt.GraphicsEnvironment;
 import java.awt.SystemTray;
 import java.awt.TrayIcon;
 import java.awt.event.ActionEvent;
 import java.util.Arrays;
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
@@ -13,6 +17,27 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class RoomTrayTest {
+    @Test void bothMenuLabelsUseOneInstalledFaceWithCompleteGlyphCoverage() {
+        String[] names = GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames(Locale.ENGLISH);
+        var text = RoomTray.menuText(names);
+        assertEquals(-1, text.font().canDisplayUpTo(text.open() + text.quit()));
+        for (String family : new String[]{"Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "SimHei"}) {
+            if (!Arrays.asList(names).contains(family)) continue;
+            assertEquals(family, text.font().getFamily(Locale.ENGLISH));
+            assertEquals("打开研究室", text.open());
+            assertEquals("保存并退出", text.quit());
+            break;
+        }
+    }
+
+    @Test void logicalFontsAndUnresolvedFamiliesCannotMaskMissingNativeGlyphs() {
+        var text = RoomTray.menuText("No such physical menu face", Font.DIALOG, Font.DIALOG_INPUT,
+                Font.SERIF, Font.SANS_SERIF, Font.MONOSPACED);
+        assertEquals("Open Research Room", text.open());
+        assertEquals("Save and Exit", text.quit());
+        assertEquals(-1, text.font().canDisplayUpTo(text.open() + text.quit()));
+    }
+
     @Test void pendingExitReturnsToTheEditorEvenIfItOpenedAfterTheRequest() throws Exception {
         var window = new TestWindow();
         try (var tray = window.tray) {
@@ -32,23 +57,103 @@ final class RoomTrayTest {
         var window = new TestWindow();
         try (var tray = window.tray) {
             window.editing = true;
+            tray.park();
             tray.update();
+            assertEquals(1, window.editorRequests);
             window.editing = false;
             tray.close();
+            tray.park();
             tray.update();
             assertEquals(0, window.checks);
         }
     }
 
-    @Test
-    @DisabledIf("java.awt.SystemTray#isSupported")
-    void noDesktopKeepsOrdinaryMinimizationAvailable() throws Exception {
+    @Test void onlyAnExplicitCloseParksEvenAfterTheTrayIsInstalled() throws Exception {
         var window = new TestWindow();
         try (var tray = window.tray) {
+            window.iconified = true;
             tray.update();
+            assertEquals(0, window.checks);
+            window.iconified = false;
+            tray.park(() -> true);
             window.drain();
+            window.frame();
+            assertFalse(window.isShowing());
+            assertEquals(1, window.hides);
+            tray.reopen();
+            window.iconified = true;
             tray.update();
+            window.frame();
             assertTrue(window.isShowing());
+            assertTrue(window.iconified);
+            assertEquals(1, window.hides);
+            assertEquals(0, window.minimizes);
+            window.iconified = false;
+            tray.park();
+            window.frame();
+            assertFalse(window.isShowing());
+            assertEquals(2, window.hides);
+        }
+    }
+
+    @Test void reopeningWhileInstallationIsPendingCancelsBothHideAndFallback() throws Exception {
+        for (boolean installed : new boolean[] {true, false}) {
+            var window = new TestWindow();
+            try (var tray = window.tray) {
+                var ready = new CompletableFuture<Boolean>();
+                try {
+                    tray.park(ready::join);
+                    window.frame();
+                    tray.reopen();
+                } finally {
+                    ready.complete(installed);
+                }
+                window.drain();
+                window.frame();
+                assertTrue(window.isShowing());
+                assertEquals(0, window.hides);
+                assertEquals(0, window.minimizes);
+                assertEquals(0, window.focusRequests);
+            }
+        }
+    }
+
+    @Test void anEditorOpenedDuringInstallationCancelsParkingAndReceivesQuitRequests() throws Exception {
+        var window = new TestWindow();
+        try (var tray = window.tray) {
+            tray.quit();
+            assertEquals(0, window.exitRequests);
+            tray.park(() -> true);
+            window.editing = true;
+            window.drain();
+            window.frame();
+            assertEquals(1, window.editorRequests);
+            tray.quit();
+            assertEquals(2, window.editorRequests);
+            assertEquals(0, window.exitRequests);
+            window.editing = false;
+            window.frame();
+            assertTrue(window.isShowing());
+            tray.quit();
+            assertEquals(1, window.exitRequests);
+        }
+        window.tray.quit();
+        assertEquals(1, window.exitRequests);
+    }
+
+    @Test
+    @DisabledIf("java.awt.SystemTray#isSupported")
+    void closingWithoutATrayFallsBackToTheTaskbarOnce() throws Exception {
+        var window = new TestWindow();
+        try (var tray = window.tray) {
+            tray.park();
+            window.drain();
+            window.frame();
+            window.frame();
+            assertTrue(window.isShowing());
+            assertTrue(window.iconified);
+            assertEquals(1, window.minimizes);
+            assertEquals(0, window.hides);
             assertEquals(0, window.focusRequests);
         }
     }
@@ -63,8 +168,18 @@ final class RoomTrayTest {
         var first = new TestWindow();
         var second = new TestWindow();
         try (var a = first.tray; var b = second.tray) {
-            var left = first.minimize(desktop);
-            var right = second.minimize(desktop);
+            var left = first.park(desktop);
+            var right = second.park(desktop);
+            EventQueue.invokeAndWait(() -> {
+                var menu = right.getPopupMenu();
+                var text = RoomTray.menuText(GraphicsEnvironment.getLocalGraphicsEnvironment()
+                        .getAvailableFontFamilyNames(Locale.ENGLISH));
+                assertEquals(text.font(), menu.getFont());
+                assertEquals(text.font(), menu.getItem(0).getFont());
+                assertEquals(text.font(), menu.getItem(1).getFont());
+                assertEquals(text.open(), menu.getItem(0).getLabel());
+                assertEquals(text.quit(), menu.getItem(1).getLabel());
+            });
             EventQueue.invokeAndWait(() -> desktop.remove(left));
             first.drain();
             second.drain();
@@ -120,7 +235,9 @@ final class RoomTrayTest {
     private static final class TestWindow extends GameWindow {
         private final ConcurrentLinkedQueue<Runnable> queue = new ConcurrentLinkedQueue<>();
         private boolean editing;
-        private boolean iconified = true;
+        private boolean iconified;
+        private int hides;
+        private int minimizes;
         private int focusRequests;
         private int checks;
         private int editorRequests;
@@ -133,13 +250,19 @@ final class RoomTrayTest {
             setShowing(true);
         }
 
-        TrayIcon minimize(SystemTray desktop) throws Exception {
+        TrayIcon park(SystemTray desktop) throws Exception {
             var before = Arrays.asList(desktop.getTrayIcons());
-            tray.update();
+            tray.park();
             drain();
-            // Simulate the GLFW hide after installation, without requiring a native game window.
-            setShowing(false);
+            frame();
             return Arrays.stream(desktop.getTrayIcons()).filter(icon -> !before.contains(icon)).findFirst().orElseThrow();
+        }
+
+        void frame() {
+            tray.update(() -> hides++, () -> {
+                minimizes++;
+                iconified = true;
+            });
         }
 
         void drain() throws Exception {

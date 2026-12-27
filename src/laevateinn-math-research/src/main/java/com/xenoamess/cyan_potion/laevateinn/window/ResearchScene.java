@@ -23,6 +23,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.IntSupplier;
+import java.util.function.Predicate;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.glfw.GLFWWindowCloseCallbackI;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
@@ -60,13 +61,11 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         reopen = game.reopen;
         var callbacks = game.getCallbackManager();
         previousClose = callbacks.getWindowCloseCallback();
-        guardedClose = handle -> {
-            if (editor.deferExit(session.researchInProgress(), () -> previousClose.invoke(handle))) {
-                glfwSetWindowShouldClose(handle, false);
-            } else previousClose.invoke(handle);
-        };
-        tray = new RoomTray(window, inputs::add, editor::editing, editor::reveal,
-                () -> guardedClose.invoke(window.getWindow()));
+        var close = new CloseActions(exit -> editor.deferExit(session.researchInProgress(), exit),
+                () -> previousClose.invoke(window.getWindow()));
+        tray = new RoomTray(window, inputs::add, editor::editing, editor::reveal, close::requestExit);
+        guardedClose = handle -> close.windowClose(game.sessionFile != null,
+                () -> glfwSetWindowShouldClose(handle, false), () -> inputs.add(tray::park));
         texture = getResourceManager().fetchResource(Texture.class, Texture.STRING_PURE_COLOR,
                 "laevateinn-room", "1,1,1,1");
         picture.setBindable(texture);
@@ -84,7 +83,8 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
             inputs.add(() -> session.nativeRelease(x, y));
             return null;
         });
-        var local = new LocalInput(session::chatOpen, session::chatInputScope, this::key, this::chatInput,
+        session.nativeAccountInput(window);
+        var local = new LocalInput(session::textOpen, session::textScope, this::key, this::textInput,
                 session::chatKey, session::chatText, session::chatWheel);
         registerOnMouseButtonRightDownCallback(event -> {
             local.key(GLFW_KEY_ESCAPE, GLFW_PRESS, 0);
@@ -92,6 +92,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         });
         local.attach(this);
         session.nativeEditor(editor);
+        session.nativeExit(close::requestExit);
         session.nativeCapture(() -> {
             if (!window.isFramebufferDrawable()) throw new IllegalStateException("Window framebuffer unavailable");
             return window.captureBackBuffer(true);
@@ -100,7 +101,20 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         callbacks.setWindowCloseCallback(guardedClose);
     }
 
-    record LocalInput(BooleanSupplier chatOpen, IntSupplier chatScope, Consumer<String> roomKey,
+    record CloseActions(Predicate<Runnable> deferExit, Runnable exit) {
+        void requestExit() {
+            if (!deferExit.test(exit)) exit.run();
+        }
+
+        void windowClose(boolean automation, Runnable cancelClose, Runnable park) {
+            // GLFW sets this flag before calling us. Only an explicit exit may shut the engine down.
+            cancelClose.run();
+            if (automation) requestExit();
+            else park.run();
+        }
+    }
+
+    record LocalInput(BooleanSupplier textOpen, IntSupplier textScope, Consumer<String> roomKey,
                       Consumer<Runnable> enqueue, BiConsumer<Integer, Integer> edit, Consumer<String> insert,
                       DoubleConsumer scroll) {
         void attach(AbstractGameWindowComponent component) {
@@ -120,7 +134,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         }
 
         void key(int key, int action, int mods) {
-            if (!chatOpen.getAsBoolean()) {
+            if (!textOpen.getAsBoolean()) {
                 String name = action == GLFW_PRESS ? shortcut(key, mods) : null;
                 if (name != null) roomKey.accept(name);
                 return;
@@ -148,17 +162,23 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         }
 
         private void queue(boolean allowHistory, Runnable action) {
-            // A click or Escape ahead of us can expose a different draft in the same poll.
-            int scope = chatScope.getAsInt();
+            // A click or Escape can expose another account field or draft in this same poll.
+            int scope = textScope.getAsInt();
             if (scope == 0 && !allowHistory) return;
             enqueue.accept(() -> {
-                if (chatOpen.getAsBoolean() && scope == chatScope.getAsInt()) action.run();
+                if (textOpen.getAsBoolean() && scope == textScope.getAsInt()) action.run();
             });
         }
 
         void text(TextEvent event) {
-            if (!chatOpen.getAsBoolean()) return;
+            if (!textOpen.getAsBoolean()) return;
             queue(false, () -> {
+                // Account fields reject the entire invalid line. Stripping separators could
+                // otherwise turn two fragments into a valid sign-out confirmation.
+                if (textScope.getAsInt() < 0) {
+                    insert.accept(event.getContentString());
+                    return;
+                }
                 // Keep the engine's committed text together so one undo restores the old selection.
                 var committed = new StringBuilder();
                 event.getContentString().codePoints().filter(TextEvent::isUnicodeScalarValue)
@@ -170,7 +190,7 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         void wheel(double offset) {
             String name = wheelKey(offset);
             if (name == null) return;
-            if (chatOpen.getAsBoolean()) queue(false, () -> scroll.accept(offset));
+            if (textOpen.getAsBoolean()) queue(false, () -> scroll.accept(offset));
             else roomKey.accept(name);
         }
     }
@@ -215,10 +235,10 @@ public final class ResearchScene extends AbstractControllableGameWindowComponent
         return acceptsInput(editor.editing(), getGameWindow().isFramebufferDrawable(), uploadedRevision, session.revision());
     }
 
-    private void chatInput(Runnable edit) {
+    private void textInput(Runnable edit) {
         if (!acceptsInput()) return;
         // One poll can commit multiple text and editing events. A prior edit advances the
-        // revision but the remaining events still belong to the same visible chat.
+        // revision but the remaining events may still belong to the same input field.
         inputs.add(() -> {
             if (editor.editing() || !getGameWindow().isFramebufferDrawable()) return;
             edit.run();

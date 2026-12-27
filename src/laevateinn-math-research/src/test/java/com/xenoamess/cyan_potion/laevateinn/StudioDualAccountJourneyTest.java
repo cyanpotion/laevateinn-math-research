@@ -3,6 +3,8 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.base.GameManager;
+import com.xenoamess.cyan_potion.base.GameWindow;
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ChatTurns.Turn;
@@ -21,7 +23,9 @@ import java.util.concurrent.TimeUnit;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
+import static org.lwjgl.glfw.GLFW.GLFW_MOD_CONTROL;
 
 /** Desktop controls, two synthetic registrations with the same identity label and a loopback-only service. */
 class StudioDualAccountJourneyTest {
@@ -73,10 +77,19 @@ class StudioDualAccountJourneyTest {
         assertTrue(room.progress.isEmpty(), id);
     }
 
-    private static UUID register(ResearchSession room, String alias, int row) throws InterruptedException {
-        room.editor = (title, initial, submit) -> submit.accept(alias);
-        click(room, "account_add");
+    private static void login(ResearchSession room, int row) throws InterruptedException {
         click(room, "account_login_" + row);
+        assertTrue(room.advisor.profiles().get(row).identity().isEmpty());
+        click(room, "account_login_default");
+    }
+
+    private static UUID register(ResearchSession room, String alias, int row) throws InterruptedException {
+        click(room, "account_add");
+        assertTrue(room.accounts.alias.active());
+        room.chatText(alias);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertFalse(room.accounts.alias.active());
+        login(room, row);
         var profile = room.advisor.profiles().get(row);
         assertEquals(alias, profile.alias());
         assertTrue(profile.availableForNewTask());
@@ -105,8 +118,11 @@ class StudioDualAccountJourneyTest {
         server.createContext("/v1/responses", this::reply);
         server.start();
         var profile = home.resolve("profile");
-        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        try (var manager = new GameManager();
+             var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, true, advisor)) {
+            room.nativeAccountInput(new GameWindow(manager));
+            room.editor = (title, initial, submit) -> fail("Account controls must stay in the game");
             click(room, "settings");
             click(room, "accounts");
             UUID a = register(room, "个人", 0);
@@ -126,6 +142,14 @@ class StudioDualAccountJourneyTest {
             click(room, "account_select_0");
             assertEquals(b, advisor.selectedAccount().orElseThrow());
             try (var approval = new StudioChannel(room, "trees", profile, 70, 1)) {
+                assertTrue(approval.valid());
+                click(room, "account_rename_0");
+                assertEquals("实验室", room.accounts.alias.text());
+                room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
+                room.chatText("联合实验室");
+                click(room, "account_alias_save");
+                assertEquals(List.of("联合实验室", "个人"), advisor.profiles().stream().map(Profile::alias).toList());
+                assertEquals(b, advisor.selectedAccount().orElseThrow());
                 assertTrue(approval.valid());
                 click(room, "chat");
                 firstMessage(room, "B only", second, 2);
@@ -158,9 +182,12 @@ class StudioDualAccountJourneyTest {
 
                 // Even a fresh login for the original registration needs explicit recovery and a new approval.
                 click(room, "chat_close");
-                room.editor = (title, initial, submit) -> submit.accept("退出");
                 click(room, "account_logout_0");
-                click(room, "account_login_0");
+                room.chatText("退出");
+                click(room, "account_alias_save");
+                assertEquals("联合实验室", advisor.profiles().getFirst().alias());
+                assertEquals(a, advisor.selectedAccount().orElseThrow());
+                login(room, 0);
                 click(room, "account_select_0");
                 assertTrue(advisor.usageLimited());
                 assertEquals(List.of(first, second, first), catalogs);

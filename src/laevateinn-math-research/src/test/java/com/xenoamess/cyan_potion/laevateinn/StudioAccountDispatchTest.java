@@ -2,6 +2,8 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.xenoamess.cyan_potion.base.GameManager;
+import com.xenoamess.cyan_potion.base.GameWindow;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -23,6 +25,8 @@ import java.util.function.Consumer;
 import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER;
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE;
 
 /** Account changes must respect a background delegation even if the foreground worker is idle. */
 class StudioAccountDispatchTest {
@@ -68,8 +72,15 @@ class StudioAccountDispatchTest {
         settings(room, false);
         press(room, "accounts");
         click(room, "account_add");
-        forms.remove().submit.accept("合成账号");
+        assertTrue(room.accounts.alias.active());
+        assertTrue(forms.isEmpty());
+        room.chatText("合成账号");
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        assertFalse(room.accounts.alias.active());
+        assertEquals("合成账号", room.advisor.profiles().getFirst().alias());
         click(room, "account_login_0");
+        assertTrue(room.advisor.profiles().getFirst().identity().isEmpty());
+        click(room, "account_login_default");
         await(room, () -> room.progress.isEmpty());
         assertTrue(room.advisor.profiles().getFirst().identity().isPresent());
         assertTrue(room.advisor.selectedAccount().isEmpty());
@@ -97,6 +108,48 @@ class StudioAccountDispatchTest {
         }
     }
 
+    @Test void pendingRenameCannotFollowARowAfterReordering(@TempDir Path home) throws IOException {
+        try (var manager = new GameManager();
+             var room = new ResearchSession(home, home.resolve("player"), false)) {
+            room.nativeAccountInput(new GameWindow(manager));
+            room.editor = (title, text, accept) -> fail("Unexpected desktop prompt");
+            room.advisor.addAccount("个人");
+            var other = room.advisor.addAccount("实验室");
+            press(room, "settings", "accounts");
+            click(room, "account_rename_0");
+            assertEquals("个人", room.accounts.alias.text());
+            room.nativeCapture(() -> fail("Account drafts must not use the native framebuffer"));
+            var masked = room.screenshot();
+            assertTrue(masked.length > 0);
+            room.chatText("私人笔记");
+            assertEquals("私人笔记", room.accounts.alias.text());
+            assertFalse(room.state().toString().contains("私人笔记"));
+            assertArrayEquals(masked, room.screenshot());
+            for (String key : List.of("ESCAPE", "ENTER", "CTRL+V", "TAB")) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> room.execute("ui_key", JSON.createObjectNode().put("key", key)));
+                assertEquals("私人笔记", room.accounts.alias.text());
+            }
+
+            // Another operation changes the registration at the displayed index before confirmation.
+            room.advisor.moveAccount(other, 0);
+            var reordered = room.advisor.profiles();
+            assertEquals(other, reordered.getFirst().id());
+            click(room, "account_alias_save");
+            assertEquals(reordered, room.advisor.profiles());
+            assertTrue(room.accounts.alias.active());
+            click(room, "account_alias_cancel");
+            assertFalse(room.accounts.alias.active());
+            click(room, "account_rename_1");
+            assertEquals("个人", room.accounts.alias.text());
+            room.chatText("私人笔记");
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            assertFalse(room.accounts.alias.active());
+            assertEquals(reordered.getFirst(), room.advisor.profiles().getFirst());
+            assertEquals("私人笔记", room.advisor.profiles().getLast().alias());
+        }
+    }
+
     @Test @Timeout(60)
     void onlyReorderingIsAllowedUntilTheOriginalUsageStopSettles(@TempDir Path home) throws Exception {
         Path profile = home.resolve("player");
@@ -119,8 +172,10 @@ class StudioAccountDispatchTest {
                     """);
         });
         server.start();
-        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        try (var manager = new GameManager();
+             var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, true, advisor)) {
+            room.nativeAccountInput(new GameWindow(manager));
             var owner = advisor.addAccount("原账号");
             var other = advisor.addAccount("新账号");
             advisor.login(owner);
@@ -132,17 +187,24 @@ class StudioAccountDispatchTest {
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
             press(room, "accounts");
             click(room, "account_logout_0");
-            var oldLogout = forms.remove();
+            assertTrue(room.accounts.alias.active() && forms.isEmpty());
+            room.chatText("退出");
+            assertThrows(IllegalArgumentException.class, () -> press(room, "pool"));
+            room.chatKey(GLFW_KEY_ESCAPE, 0);
+            assertFalse(room.accounts.alias.active());
             approveOne(room, forms);
             settings(room, true);
             checkModelProtection(room, forms, "暂停递补");
             press(room, "accounts");
             click(room, "account_logout_0");
             assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
+            assertFalse(room.accounts.alias.active());
             assertTrue(forms.isEmpty());
             assertSame(original, advisor.profiles().getFirst().identity().orElseThrow());
             assertTrue(calls.isEmpty());
-            oldLogout.submit.accept("退出");
+            // A late Enter from the dismissed confirmation cannot act on the busy account.
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            assertSame(original, advisor.profiles().getFirst().identity().orElseThrow());
             assertTrue(room.message.contains("暂停递补"), () -> room.message);
             click(room, "account_down_0");
             assertEquals(other, advisor.profiles().getFirst().id());
@@ -154,6 +216,7 @@ class StudioAccountDispatchTest {
             assertFalse(room.queue.active());
             assertTrue(room.researchInProgress() && room.progress.isEmpty());
             click(room, "account_logout_1");
+            assertFalse(room.accounts.alias.active());
             assertTrue(forms.isEmpty());
             assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty(), () -> room.message);
             click(room, "account_select_0");
@@ -197,8 +260,10 @@ class StudioAccountDispatchTest {
             reply(exchange, CATALOG);
         });
         server.start();
-        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        try (var manager = new GameManager();
+             var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, true, advisor)) {
+            room.nativeAccountInput(new GameWindow(manager));
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
             addAndLogin(room, forms);
@@ -322,8 +387,10 @@ class StudioAccountDispatchTest {
             reply(exchange, CATALOG);
         });
         server.start();
-        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        try (var manager = new GameManager();
+             var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, true, advisor)) {
+            room.nativeAccountInput(new GameWindow(manager));
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
             addAndLogin(room, forms);
@@ -332,6 +399,7 @@ class StudioAccountDispatchTest {
             var owner = advisor.selectedAccount().orElseThrow();
             assertTrue(room.state().path("busy").asBoolean());
             click(room, "account_logout_0");
+            assertFalse(room.accounts.alias.active());
             assertTrue(room.message.contains("等待当前请求") && forms.isEmpty());
             release.countDown();
             await(room, () -> room.progress.isEmpty());
@@ -353,6 +421,7 @@ class StudioAccountDispatchTest {
             settings(room, false);
             press(room, "accounts");
             click(room, "account_login_0");
+            click(room, "account_login_default");
             await(room, () -> room.progress.isEmpty());
             click(room, "account_select_0");
             await(room, () -> room.progress.isEmpty());
@@ -362,11 +431,17 @@ class StudioAccountDispatchTest {
             settings(room, true);
             press(room, "accounts");
             click(room, "account_logout_0");
-            forms.remove().submit.accept("取消");
+            room.chatText("取消");
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            assertTrue(room.accounts.alias.active());
             assertEquals(owner, advisor.selectedAccount().orElseThrow());
             assertTrue(room.progress.isEmpty());
+            room.chatKey(GLFW_KEY_ESCAPE, 0);
             click(room, "account_logout_0");
-            forms.remove().submit.accept("退出");
+            room.chatText("退出");
+            room.chatKey(GLFW_KEY_ENTER, 0);
+            assertFalse(room.accounts.alias.active());
+            assertTrue(forms.isEmpty());
             await(room, () -> room.progress.isEmpty());
             assertFalse(advisor.signedIn());
             assertTrue(advisor.selectedAccount().isEmpty());
@@ -393,8 +468,10 @@ class StudioAccountDispatchTest {
             }
         });
         server.start();
-        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+        try (var manager = new GameManager();
+             var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
              var room = new ResearchSession(home, profile, true, advisor)) {
+            room.nativeAccountInput(new GameWindow(manager));
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
             addAndLogin(room, forms);
@@ -407,7 +484,8 @@ class StudioAccountDispatchTest {
             assertEquals(owner, advisor.selectedAccount().orElseThrow());
             assertTrue(advisor.listModels().isEmpty());
             click(room, "account_logout_0");
-            assertEquals(1, forms.size());
+            assertTrue(room.accounts.alias.active());
+            assertTrue(forms.isEmpty());
         } finally {
             finish.countDown();
             server.stop(0);
@@ -420,7 +498,8 @@ class StudioAccountDispatchTest {
 
     private static void click(ResearchSession room, String id) {
         var button = room.state().path("controls").valueStream()
-                .filter(row -> id.equals(row.path("id").textValue())).findFirst().orElseThrow();
+                .filter(row -> id.equals(row.path("id").textValue())).findFirst()
+                .orElseThrow(() -> new AssertionError("Missing " + id + " on " + room.screen));
         assertTrue(button.path("nativeOnly").asBoolean());
         var at = JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
         if (id.startsWith("account_") || id.equals("cancel")) {
