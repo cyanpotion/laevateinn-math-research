@@ -165,6 +165,7 @@ public final class ResearchInstructions {
         String input = coordinatorInput(run, material, snapshot.digest());
         String mandate = instructions + "\n本轮规范原文\n" + snapshot.text();
         if (step == 1) mandate += OPENING_SCOPE;
+        if (step == 2) mandate += JOURNAL_SCOPE;
         return new Round(step, material.revision(), snapshot, digest(input), new Message(mandate, input), reviewer);
     }
 
@@ -206,6 +207,21 @@ public final class ResearchInstructions {
             有缺口不得报告 COMPLETE。检索覆盖的范围和限制另记入 data.limits。核心已被解决时报告 COLLISION。
             游戏收到完整提案后才会在本机保存、编译 PDF 并核对构建记录。不要代替游戏签发回执或声称执行过本机操作。
             这些后续本机操作以及后面步骤的形式化、独立审稿和引用复核，不属于本轮写作的缺口。
+            """;
+
+    private static final String JOURNAL_SCOPE = """
+
+            本轮选刊的分工
+            本轮推荐后续优化的目标期刊。status 和 gaps 只评价公开检索、三档比较及首投建议。
+            逐项核查有据且有可推荐路线，才可报告 COMPLETE，在 summary 和 quote 中明确建议。
+            投稿前的核验和披露等义务写入相应政策和来源，不能声称作者已履行。
+            实际 AI 使用与明文冲突、存在实质合规疑点、缺少必要依据或必付费用上限不明的路线不能推荐。
+            没有可行目标或玩家指定路线有冲突时报告 BLOCKED，列明阻碍和恢复条件。
+            并行上限或冷却期查无明文、录用概率无法估计时，逐项保留检索范围和风险。说明排除其他路线的理由。
+            仅影响其他路线或不妨碍本轮推荐的事项写入路线记录，不列为本轮缺口。影响推荐的疑点必须列入 gaps。
+            游戏在本机核对项目同刊占用、预算和已付金额，优先核对玩家指定路线，在合格候选中自动确定首投期刊并登记计划。
+            不索取本机私有记录。上述本机操作、编译、Git 留档、独立盲核和发送余量不属于本轮选刊缺口。
+            「本地另有」只提示未授权详情的数量，不推断其内容或完成状态，不把数量本身当成新缺口。
             """;
 
     private static boolean derivative(ResearchRun run) {
@@ -259,7 +275,7 @@ public final class ResearchInstructions {
             }
             case 2 -> """
                     比较冲刺、主投和备选期刊，说明分区体系、学科、版本、适配理由，核对费用、路线和名额。
-                    在合格候选中自动确定首投期刊，玩家指定优先。无可行目标或指定目标有冲突时等待玩家决定，不擅自改投。
+                    在合格候选中提出首投建议，玩家指定优先。无可行目标或指定目标有冲突时等待玩家决定，不擅自改投。
                     分别核实 AI 辅助研究、写作、披露、署名、自动代投政策，同时等待上限及冷却期起算点，附官网原文链接和核查日期。
                     区分期刊明文规定与项目上限。给出本稿录用概率依据及不确定性，查不到写未查明，无依据不估计。
                     """;

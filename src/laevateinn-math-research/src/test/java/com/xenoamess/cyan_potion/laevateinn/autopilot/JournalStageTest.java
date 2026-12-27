@@ -210,6 +210,41 @@ class JournalStageTest {
         assertTrue(evidence.gaps().stream().anyMatch(gap -> gap.contains("不同期刊")), evidence.gaps().toString());
     }
 
+    @Test void reportedBlockIsDistinctFromMissingSearchOrIncompleteSurveyAndCannotReserve() throws IOException {
+        var data = sample();
+        var now = Instant.now();
+        var blocked = stage.apply(context, new Stage.Answer(data, "blocked", true, now, now, false,
+                StepReport.Meaning.BLOCKED, List.of("https://synthetic.invalid/evidence")), null);
+        assertTrue(blocked.requiresPlayer());
+        assertTrue(blocked.gaps().getFirst().contains("选刊受阻"));
+        assertFalse(blocked.gaps().getFirst().contains("缺少成功检索"));
+        var absent = stage.apply(context, new Stage.Answer(data, "no-search", false), null);
+        assertTrue(absent.gaps().getFirst().contains("缺少成功检索记录"));
+        var partial = stage.apply(context, new Stage.Answer(data, "partial", true, now, now, false,
+                StepReport.Meaning.INCOMPLETE), null);
+        assertTrue(partial.gaps().getFirst().contains("选刊答复尚未完成"));
+        for (var result : List.of(blocked, absent, partial)) assertTrue(result.receipts().isEmpty());
+        assertTrue(book.store().readEvidence(id, JournalStage.FILE).isEmpty());
+        assertTrue(book.store().readEvidence(id, JournalSearchReport.FILE).isEmpty());
+        assertTrue(new VenueAutomation(book, id, 1, HOME, profile).registered().isEmpty());
+    }
+
+    @Test void aDocumentedRecommendationCanExcludeIncompatibleJournalsWithoutAssumingSubmissionReadiness() throws IOException {
+        var data = sample();
+        first(data).put("名额", "未知").put("冷却天数", "未知").put("冷却适用", "未知")
+                .put("触发条件", "未知").put("AI代投", "未知").put("本稿录用区间", "无法估计")
+                .put("不确定性", "没有同类稿件的独立数据");
+        for (int i : List.of(1, 2)) {
+            ((ObjectNode) data.at("/routes/" + i)).put("AI写作", "禁止").put("费用", "未知");
+        }
+        var evidence = apply(data);
+        assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
+        assertEquals("Example 1", JournalStage.firstChoice(context).journal());
+        var slot = new VenueAutomation(book, id, 1, HOME, profile).registered().orElseThrow();
+        assertFalse(slot.submitted());
+        assertTrue(new SubmissionLedger(profile).timelines().isEmpty());
+    }
+
     @Test void requireAnActualSearchPerClauseSourcesAndCurrentReservation() throws IOException {
         assertFalse(stage.apply(context, new Stage.Answer(sample(), "no-search", false), null).gaps().isEmpty());
         var missing = sample();

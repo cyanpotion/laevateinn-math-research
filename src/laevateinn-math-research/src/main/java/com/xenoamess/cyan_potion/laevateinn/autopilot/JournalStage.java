@@ -91,10 +91,15 @@ public final class JournalStage implements Stage {
                 || !run.pending().revision().equals(context.revision())
                 || run.pending().instructionCount() != run.instructions().size())
             return Evidence.missing(context, "请先确认本版选刊请求和最新指令。");
-        if (independent != null || coordinator == null || coordinator.blindReadOnly() || !coordinator.searched()
-                || coordinator.requestId() == null
-                || coordinator.requestId().isBlank() || coordinator.meaning() != StepReport.Meaning.COMPLETE)
-            return Evidence.missing(context, "本轮缺少成功检索记录或完整答复，请继续逐刊核查。");
+        if (independent != null || coordinator == null || coordinator.blindReadOnly()
+                || coordinator.requestId() == null || coordinator.requestId().isBlank())
+            return Evidence.missing(context, "本轮缺少可核对的选刊主任务答复，请核对请求来源。");
+        if (!coordinator.searched())
+            return Evidence.missing(context, "本轮缺少成功检索记录，请重新检索期刊资料。");
+        if (coordinator.meaning() == StepReport.Meaning.BLOCKED)
+            return Evidence.awaiting(context, "博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。");
+        if (coordinator.meaning() != StepReport.Meaning.COMPLETE)
+            return Evidence.missing(context, "本轮选刊答复尚未完成，请继续逐刊核查。");
         context.ensureCurrent();
         var store = context.notebook().store();
         var prior = store.readEvidence(context.id(), FILE, MAX_RECORD);

@@ -83,6 +83,26 @@ class ResearchInstructionsTest {
     }
 
     @Test
+    void journalScopeDistinguishesPublicAdviceFromLocalChecksAndLaterSubmission() throws Exception {
+        var pending = ResearchRun.start("p", 2, 1).dispatch("rev-1", "rules");
+        var blocked = new StepReport("rev-1", "缺少合规目标", StepReport.Meaning.BLOCKED, "缺少合规目标",
+                List.of("未授权的旧记录内容"), List.of());
+        var next = pending.finish(pending.pending().id(), blocked).extend();
+        var round = assembly.prepare(next, PAPER).coordinator();
+        String instructions = round.instructions();
+        assertTrue(instructions.indexOf("本轮选刊的分工") > instructions.indexOf("本轮规范原文"));
+        assertTrue(instructions.contains("游戏在本机核对项目同刊占用、预算和已付金额"));
+        assertTrue(instructions.contains("投稿前的核验和披露"));
+        assertTrue(instructions.contains("实际 AI 使用与明文冲突"));
+        assertTrue(instructions.contains("没有可行目标或玩家指定路线有冲突"));
+        assertTrue(instructions.contains("本地另有") && instructions.contains("发送余量"));
+        assertTrue(round.input().contains("本地另有 1 项未核实记录"));
+        assertFalse(round.input().contains("未授权的旧记录内容"));
+        assertFalse(assembly.prepare(ResearchRun.start("p", 1), PAPER).coordinator().instructions()
+                .contains("本轮选刊的分工"));
+    }
+
+    @Test
     void collisionRequiresChoiceAndNeverRestartsTheCoveredProblem() throws Exception {
         var journal = early(ResearchRun.start("p", 1, 1).instruct("a", "只适用于旧题")).skip();
         var pending = journal.dispatch("rev-1", "older");
