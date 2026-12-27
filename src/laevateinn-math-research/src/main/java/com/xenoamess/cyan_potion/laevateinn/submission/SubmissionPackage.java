@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PdfDisclosure;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle;
 import com.xenoamess.cyan_potion.laevateinn.reproduce.ReproductionBundle.Material;
+import com.xenoamess.cyan_potion.laevateinn.sources.ReadingPassages;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -25,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -171,25 +173,36 @@ public final class SubmissionPackage {
         check(blind || f.get("主稿去向").equals("编辑专用"), "主稿去向请选编辑专用或匿名审稿。");
         check(!blind || f.get("匿名已核对").equals("是"), "请逐件核对匿名性，再确认匿名已核对。");
         var original = ReproductionBundle.preview(book.store(), id, edition, selection);
+        byte[] tex = selection.contains(Material.SOURCE) ? original.bytes(Material.SOURCE) : null;
+        byte[] pdf = selection.contains(Material.PDF) ? original.bytes(Material.PDF) : null;
         if (blind) {
             var draft = book.draft(id, edition);
             // The snapshot scan has no approved title. Only the title of this exact archived
             // draft can clear the single metadata warning on a plain-text preview PDF.
-            boolean ownTitle = selection.contains(Material.PDF) && draft.isPresent()
+            boolean ownTitle = pdf != null && draft.isPresent()
                     && original.disclosure().equals(ReproductionBundle.DISCLOSURE
                             + "\n请重点核对以下内容  PDF " + PdfDisclosure.Risk.PROPERTIES)
-                    && PdfDisclosure.inspect(original.bytes(Material.PDF), List.of(), draft.get().title(), "", List.of()).isEmpty();
+                    && PdfDisclosure.inspect(pdf, List.of(), draft.get().title(), "", List.of()).isEmpty();
             check(ownTitle || original.disclosure().equals(ReproductionBundle.DISCLOSURE),
                     "原稿预检仍有提示，请在「导出原稿快照」预览中核对后另存符合匿名要求的版本。");
-            if (selection.contains(Material.SOURCE))
-                OutboundMaterial.check(new String(original.bytes(Material.SOURCE), UTF_8), true);
-            if (draft.isPresent()) OutboundMaterial.check(draft.get().title() + "\n" + draft.get().body(), true);
+            if (tex != null) {
+                String source = new String(tex, UTF_8);
+                checkAnonymousText(source, "源码");
+                // Check line-based credits inside comments, including comments after a TeX command.
+                if (source.contains("%")) checkAnonymousText(source.replace('%', '\n'), "源码注释");
+            }
+            if (draft.isPresent()) checkAnonymousText(draft.get().title() + "\n" + draft.get().body(), "正文");
+            if (pdf != null) {
+                var pages = ReadingPassages.extract(pdf);
+                check(pages.unreadablePages().isEmpty(), "匿名稿 PDF 文字层未能完整核对，请检查正文和图像。");
+                checkAnonymousText(pages.passages().stream().map(ReadingPassages.Passage::text)
+                        .collect(Collectors.joining("\n")), "PDF 正文");
+            }
         }
         List<Item> editor = new ArrayList<>(), review = new ArrayList<>();
-        for (var material : Material.values()) {
-            if (selection.contains(material)) (blind ? review : editor).add(new Item(
-                    material == Material.PDF ? "main.pdf" : "main.tex", original.bytes(material)));
-        }
+        var manuscript = blind ? review : editor;
+        if (tex != null) manuscript.add(new Item("main.tex", tex));
+        if (pdf != null) manuscript.add(new Item("main.pdf", pdf));
 
         var pasted = new StringBuilder();
         for (String section : SECTIONS) {
@@ -235,6 +248,14 @@ public final class SubmissionPackage {
         String consent = "仅将下列草稿保存到本机新目录，不投稿，不登记。核对后原样确认。\n" + target
                 + "\n作者自留  author-checklist.txt\n" + guide + pasted;
         return new SubmissionPackage(target, key, packs, expected, guide.toString(), consent);
+    }
+
+    private static void checkAnonymousText(String text, String material) throws Notice {
+        try {
+            OutboundMaterial.check(text, true);
+        } catch (IOException suspect) {
+            throw new Notice("匿名稿" + material + "可能含署名、联系方式或私人资料，请核对后另存符合匿名要求的版本。");
+        }
     }
 
     private static Object destination(Path target) throws IOException {
