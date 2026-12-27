@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn.topics;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
+import com.xenoamess.cyan_potion.laevateinn.toolcheck.ResearchTools;
 
 import java.io.File;
 import java.io.IOException;
@@ -78,18 +80,38 @@ final class TopicReview {
     TopicReview(Path publicRules, Path folder) throws IOException {
         this.folder = folder;
         interpreter = python();
-        // Execute exactly the verified bytes, even if the original file is edited during this batch.
-        byte[] script = Files.readString(publicRules.resolve("analysis/review_topics.py"))
-                .replace("\r\n", "\n").getBytes(UTF_8);
+        // Recheck after the request. Only stage the exact bytes verified here.
+        Files.write(folder.resolve("review_topics.py"), verifiedScript(publicRules, null), StandardOpenOption.CREATE_NEW);
+    }
+
+    static void preflight(Path publicRules, String expectedScriptDigest) throws IOException {
+        if (expectedScriptDigest == null) throw new IOException("第 0 步规范中缺少选题工具，请检查公共包。");
+        verifiedScript(publicRules, expectedScriptDigest);
+        preflight();
+    }
+
+    private static byte[] verifiedScript(Path publicRules, String expectedScriptDigest) throws IOException {
+        byte[] raw;
         try {
-            String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(script));
-            if (!TOOL_SHA256.equals(hash)) {
+            raw = RecoveryFiles.read(publicRules.toAbsolutePath().normalize().resolve("analysis/review_topics.py"),
+                    4 * 1024 * 1024);
+        } catch (IOException e) {
+            throw new IOException("无法读取选题工具，请检查本机公共包。");
+        }
+        try {
+            var sha = MessageDigest.getInstance("SHA-256");
+            // RuleLoader hashes the original file. The trusted tool also permits CRLF checkouts.
+            if (expectedScriptDigest != null && !expectedScriptDigest.equals(HexFormat.of().formatHex(sha.digest(raw)))) {
+                throw new IOException("选题工具与本轮规范快照不符，请重新核对。");
+            }
+            byte[] script = new String(raw, UTF_8).replace("\r\n", "\n").getBytes(UTF_8);
+            if (!TOOL_SHA256.equals(HexFormat.of().formatHex(sha.digest(script)))) {
                 throw new IOException("选题工具版本与已核验的公共包不符，已停止审核");
             }
+            return script;
         } catch (NoSuchAlgorithmException e) {
-            throw new IOException(e);
+            throw new AssertionError(e);
         }
-        Files.write(folder.resolve("review_topics.py"), script, StandardOpenOption.CREATE_NEW);
     }
 
     static Row parse(String key, JsonNode item) {
@@ -227,23 +249,61 @@ final class TopicReview {
     }
 
     private static Path python() throws IOException {
-        String override = System.getProperty("laevateinn.python", "");
+        return python(System.getProperty("laevateinn.python", ""), System.getenv("PATH"));
+    }
+
+    static Path python(String override, String searchPath) throws IOException {
         if (!override.isBlank()) {
-            Path path = Path.of(override);
-            if (!path.isAbsolute() || !Files.isRegularFile(path) || !Files.isExecutable(path)) {
-                throw new IOException("laevateinn.python 须指向可执行的 Python 3 绝对路径");
+            Path path = ResearchTools.searchDirectory(override);
+            if (!executable(path)) {
+                throw new IOException("laevateinn.python 须指向可执行的 Python 3.11 或更高版本的绝对路径。");
             }
             return path;
         }
         String executable = File.separatorChar == '\\' ? "python.exe" : "python3";
-        String searchPath = System.getenv("PATH");
         for (String entry : (searchPath == null ? "" : searchPath).split(File.pathSeparator)) {
-            Path path = Path.of(entry).resolve(executable);
-            if (path.isAbsolute() && Files.isRegularFile(path) && Files.isExecutable(path) && Files.size(path) > 0) {
-                return path;
-            }
+            Path directory = ResearchTools.searchDirectory(entry);
+            if (directory == null) continue;
+            Path path = directory.resolve(executable);
+            if (executable(path)) return path;
         }
-        throw new IOException("未找到 Python 3，可用 -Dlaevateinn.python 指定解释器绝对路径");
+        throw new IOException("未找到 Python 3.11 或更高版本，可用 -Dlaevateinn.python 指定解释器绝对路径。");
+    }
+
+    private static boolean executable(Path path) {
+        try {
+            return path != null && Files.isRegularFile(path) && Files.isExecutable(path) && Files.size(path) > 0;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static ArrayList<String> command(Path interpreter) {
+        return new ArrayList<>(List.of(interpreter.toString(), "-I", "-S", "-B", "-X", "utf8"));
+    }
+
+    // Check the interpreter and the modules used by the grader, without executing the script or writing a batch.
+    static void preflight() throws IOException {
+        var command = command(python());
+        command.add("-c");
+        command.add("import argparse, csv, pathlib, runpy, sys; sys.stdout.write('ready' if sys.version_info >= (3, 11) else '')");
+        Process process = null;
+        try {
+            process = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            if (!process.waitFor(8, TimeUnit.SECONDS)) throw new IOException();
+            try (var output = process.getInputStream()) {
+                if (process.exitValue() != 0 || !"ready".equals(new String(output.readNBytes(6), UTF_8))) {
+                    throw new IOException();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("已中断选题工具预检。");
+        } catch (IOException e) {
+            throw new IOException("选题工具无法启动，请确认 Python 3.11 或更高版本及其标准库可用。");
+        } finally {
+            if (process != null && process.isAlive()) process.destroyForcibly();
+        }
     }
 
     private void run(String... flags) throws IOException {
@@ -253,7 +313,7 @@ final class TopicReview {
     }
 
     private void execute(List<String> arguments) throws IOException {
-        var command = new ArrayList<>(List.of(interpreter.toString(), "-I", "-S", "-B", "-X", "utf8"));
+        var command = command(interpreter);
         command.addAll(arguments);
         Path log = folder.resolve("review.log");
         var builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true)

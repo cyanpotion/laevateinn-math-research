@@ -198,9 +198,14 @@ public final class ResearchTools {
         return plan.collect(chosen, paper, installed);
     }
 
-    // Windows PATH entries may quote a whole directory. Never split on spaces,
-    // interpret arguments, or resolve empty or relative entries against the working directory.
-    static Path searchDirectory(String value) {
+    /**
+     * Parse one local PATH entry without expanding arguments or using the working directory.
+     * Windows permits quotes around the entire directory name.
+     *
+     * @param value one entry after splitting PATH on the platform separator
+     * @return the absolute local path, or null for a malformed or unsafe entry
+     */
+    public static Path searchDirectory(String value) {
         if (value == null || LINE_BREAK.matcher(value).find()) return null;
         if (WINDOWS) {
             value = value.strip();
