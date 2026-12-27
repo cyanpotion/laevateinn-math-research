@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Fault;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Metric;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 
 import java.io.IOException;
 import java.util.HashSet;
@@ -18,8 +19,36 @@ final class ReferenceStageIssues {
     private static final Pattern SUBJECT = Pattern.compile("[RC][1-9][0-9]{0,3}");
     private static final Pattern ISSUE = Pattern.compile("I[1-9][0-9]{0,9}-(" + SUBJECT + ")-([A-Z_]+)");
     private static final Set<String> KINDS = kinds();
+    private static final Pattern ROW_GAP = Pattern.compile(SUBJECT + " (?:缺原文|待核|书目与核验来源不符。|引用来源不符。"
+            + "|请摘录该次引文所在句的原文主张，不能只填编号。|缺少核验项目或适用范围不符。|核验依据不足。"
+            + "|两表摘录的主张不重叠，请对照原句重核。若有多个主张，请拆分引用标记。)");
+    private static final Pattern FIELD_GAP = Pattern.compile("核验表缺少有效字段 "
+            + "(?:mode|id|origin|corrections|quote|locator|ref|claim|use|basis|result|metric|now|title|reason)。");
 
     private ReferenceStageIssues() {}
+
+    // Only the coordinator sees these reminders. Never forward free text from the reply, a
+    // registration or a compiler error. The caller has checked the matching local commit.
+    static String followUp(JsonNode packet, StepReport report) {
+        String prompt = "\n本版上轮未完成点（本机核对）";
+        String gap = packet.path("gap").asText("");
+        if (!gap.isEmpty() && report.localGaps().contains(gap)) {
+            if (ROW_GAP.matcher(gap).matches() || FIELD_GAP.matcher(gap).matches()) return prompt + gap;
+            if ("revise".equals(packet.at("/coordinator/data/mode").asText())) {
+                return prompt + "修订稿未采纳，请核对待修编号、影响说明、完整英文正文、公式和书目格式。";
+            }
+            if (!packet.has("manifest")) return prompt + "引文索引不完整，请核对书目编号、来源和正文引用标记，必要时修稿。";
+            if (!packet.has("blind")) return prompt + "初核表未封存，请逐行补齐全部 R/C 编号、证据、指标与三类错误。";
+        }
+        if (!packet.has("blind")) return "";
+        if (!"COMPLETE".equals(packet.at("/blind/meaning").asText())) {
+            return prompt + "独立盲核未明确完成，请重新初核后另派全量盲核。";
+        }
+        if (!"COMPLETE".equals(packet.at("/coordinator/meaning").asText())) {
+            return prompt + "对照未明确完成，请重新初核和独立盲核，再逐项裁决、复查并明确报告本版结论。";
+        }
+        return prompt + "两表对照或复查未通过。请重核两表的全部分歧、三类错误及旧问题，勿沿用上轮结论。";
+    }
 
     private static Set<String> kinds() {
         var names = new HashSet<>(Set.of("PENDING", "EDIT"));

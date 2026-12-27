@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -55,8 +56,8 @@ final class ProofToCareerFlowTest {
         run = exhaust(run);
         assertEquals(4, run.step());
         assertTrue(StudioTimeline.report(run).contains("缺少核验 · 同版 Lean 和本机 Comparator"));
-        run = run.skip();
-        for (int step = 5; step <= 7; step++) run = exhaust(run).skip();
+        run = LegacySkip.skip(run);
+        for (int step = 5; step <= 7; step++) run = LegacySkip.skip(exhaust(run));
         reopened.saveRun(id, run);
 
         var summary = new Career(profile).refresh(new Notebook(home, profile));

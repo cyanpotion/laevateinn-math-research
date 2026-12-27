@@ -187,7 +187,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
             + "|" + AUDIT + "\\h*(?:本版|本稿|本轮)?(?:仍|还)?" + NOT_REPEATED + "(?=\\s|[，。；！？,.!?;]|$)"
             + "|" + NOT_REPEATED + "(?:独立|全量|只读){0,3}" + AUDIT);
 
-    private String completionConflict(int step) {
+    private String completionConflict(int step, boolean independent) {
         String text = RESOLVED.matcher(reply.replaceAll("[*_~\\p{Cf}]", "")).replaceAll(" ");
         if (step == 2) text = AUTHOR_DISCLAIMER.matcher(text).replaceAll(" ");
         if (step == 3) {
@@ -203,6 +203,9 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         if (step == 5 && OPEN_REVIEW.matcher(text).find()) return "审稿仍有建设性意见或提高空间，须处理后复审";
         if (step == 6 && STALE_AUDIT.matcher(text).find()) return "回复表明核验沿用旧稿或未重做，请对本版重新完成全量初核和独立盲核";
         if (step == 6 && STOPPED_AUDIT.matcher(text).find()) return "核验中途停下，请继续全量初核、独立盲核和修复复核";
+        if ((step == 4 || step == 6) && unresolved.isEmpty()) {
+            return CompletionStatement.conflict(step, independent, reply, quote);
+        }
         return CONTRADICTION.matcher(text).find() ? "回复仍含条件或未完成事项，请核对全文" : null;
     }
 
@@ -233,9 +236,19 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
                 && directSpeech.contains(support);
     }
 
-    /** An independent review can veto completion even though it cannot issue local receipts. */
+    /** Semantic gate only. Advancing the workflow also requires all the local receipts in gaps(). */
     public boolean positiveConclusion(int step) {
-        return meaning == Meaning.COMPLETE && unresolved.isEmpty() && hasQuote() && completionConflict(step) == null;
+        return positiveConclusion(step, false);
+    }
+
+    /** A blind reader reports its own completed audit. Only the coordinator can close all findings. */
+    public boolean positiveIndependentConclusion(int step) {
+        return positiveConclusion(step, true);
+    }
+
+    private boolean positiveConclusion(int step, boolean independent) {
+        return meaning == Meaning.COMPLETE && unresolved.isEmpty() && hasQuote()
+                && completionConflict(step, independent) == null;
     }
 
     /** Return actionable gaps for the next dispatch. Empty only when both gates pass. */
@@ -244,7 +257,7 @@ public record StepReport(String revision, String reply, Meaning meaning, String 
         if (meaning != Meaning.COMPLETE || !hasQuote()) {
             gaps.add("主任务尚无明确完成结论及原句");
         } else {
-            String conflict = completionConflict(step);
+            String conflict = completionConflict(step, false);
             if (conflict != null) gaps.add(conflict);
         }
         var verified = new EnumMap<Check, Receipt>(Check.class);

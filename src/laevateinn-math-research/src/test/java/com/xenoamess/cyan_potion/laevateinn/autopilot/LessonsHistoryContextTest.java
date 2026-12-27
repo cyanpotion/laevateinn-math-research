@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.autopilot;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -41,16 +42,17 @@ class LessonsHistoryContextTest {
         var profile = root.resolve("profile");
         var book = new Notebook(root, profile);
         var other = book.start(book.topics().add("Cycles", "Are cycles simple?").id(), "", 1).id();
-        book.saveRun(other, settle(ResearchRun.start(other, 6, 1), REV, Meaning.INCOMPLETE, record(Check.BLIND)).skip());
+        var otherAudit = settle(ResearchRun.start(other, 6, 1), REV, Meaning.INCOMPLETE, record(Check.BLIND));
+        book.saveRun(other, LegacySkip.skip(otherAudit));
         var id = book.start(book.topics().add("Trees", "Are trees connected?").id(), "", 1).id();
         book.saveDraft(id, 0, "Trees", "An earlier draft " + PRIVATE);
         book.saveDraft(id, 1, "Trees", "Every tree is connected.");
         var run = ResearchRun.start(id, 3, 1);
         run = settle(run, "old", Meaning.BLOCKED, record(Check.REVISIONS)).skip();
-        run = settle(run, REV, Meaning.UNCLEAR).skip();
+        run = LegacySkip.skip(settle(run, REV, Meaning.UNCLEAR));
         run = settle(run, REV, Meaning.INCOMPLETE, record(Check.REVIEW)).skip();
-        run = settle(run, REV, Meaning.INCOMPLETE, record(Check.INITIAL),
-                new Receipt(Check.BLIND, "different", PRIVATE, PRIVATE)).skip();
+        run = LegacySkip.skip(settle(run, REV, Meaning.INCOMPLETE, record(Check.INITIAL),
+                new Receipt(Check.BLIND, "different", PRIVATE, PRIVATE)));
         book.saveRun(id, run);
 
         var sent = new AtomicReference<ResearchInstructions.Message>();
@@ -91,12 +93,12 @@ class LessonsHistoryContextTest {
         var run = settle(ResearchRun.start(id, 5, 1), REV, Meaning.INCOMPLETE, record(Check.REVIEW)).skip();
         run = settle(run, REV, Meaning.COLLISION, record(Check.OVERLAP)).derive();
         run = settle(run, REV, Meaning.INCOMPLETE, record(Check.DERIVATIVE)).skip();
-        for (int step = 2; step < 5; step++) run = settle(run, REV, Meaning.UNCLEAR).skip();
+        for (int step = 2; step < 5; step++) run = LegacySkip.skip(settle(run, REV, Meaning.UNCLEAR));
         var sent = run.dispatch("other", PRIVATE);
         var stale = new StepReport(REV, PRIVATE, Meaning.UNCLEAR, "", List.of(), List.of(record(Check.REVIEW)));
         run = sent.finish(sent.pending().id(), stale).skip();
-        run = settle(run, REV, Meaning.INCOMPLETE, record(Check.BLIND)).skip().reaudit();
-        run = settle(run, REV, Meaning.INCOMPLETE, record(Check.INITIAL), record(Check.INITIAL)).skip();
+        run = LegacySkip.skip(settle(run, REV, Meaning.INCOMPLETE, record(Check.BLIND))).reaudit();
+        run = LegacySkip.skip(settle(run, REV, Meaning.INCOMPLETE, record(Check.INITIAL), record(Check.INITIAL)));
         var stage = new LessonsStage();
         var ctx = new Stage.Context(book, HOME, profile, run, 1, 70, Stage.revisionOf(book, id));
         String notes = stage.context(ctx);

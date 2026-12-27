@@ -15,6 +15,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient;
@@ -87,7 +88,7 @@ final class StudioZenodoTest {
                 run = run.dispatch("draft", "rules");
                 run = run.finish(run.pending().id(), StepReport.unverified("draft", "待核"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         String revision = LessonBook.revision(book.store(), id);
         String rules = RuleLoader.selected(HOME, home.resolve("player")).snapshot(6, RuleLoader.Role.COORDINATOR).digest();
@@ -95,7 +96,7 @@ final class StudioZenodoTest {
         var receipts = StepReport.required(6).stream().map(check -> check == StepReport.Check.FINAL_FILES
                 ? new StepReport.Receipt(check, revision, "reference-files", "sha256:" + expectedPdf)
                 : new StepReport.Receipt(check, revision, "synthetic-" + check, "location-" + check)).toList();
-        String done = "本轮核验通过。";
+        String done = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
         var passed = sent.finish(sent.pending().id(), new StepReport(revision, done, StepReport.Meaning.COMPLETE,
                 done, List.of(), receipts));
         assertEquals(7, passed.step());
@@ -113,8 +114,9 @@ final class StudioZenodoTest {
         var step = ResearchRun.start(id, 4).dispatch(revision, "rules");
         var receipts = StepReport.required(4).stream()
                 .map(check -> new StepReport.Receipt(check, revision, "synthetic", "missing-" + check)).toList();
-        book.saveRun(id, step.finish(step.pending().id(), new StepReport(revision, "本机检查通过。",
-                StepReport.Meaning.COMPLETE, "本机检查通过", List.of(), receipts)));
+        String done = "本版全文所有数学结论均已完成形式化证明。";
+        book.saveRun(id, step.finish(step.pending().id(), new StepReport(revision, done,
+                StepReport.Meaning.COMPLETE, done, List.of(), receipts)));
         assertEquals(5, book.run(id).orElseThrow().step());
     }
 

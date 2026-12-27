@@ -64,8 +64,9 @@ class NotebookRuleSelectionTest {
         var run = ResearchRun.start("paper-one", 6).dispatch(REVISION, digest);
         var receipts = StepReport.required(6).stream().map(check -> new StepReport.Receipt(
                 check, REVISION, "evidence-" + check.name(), "test-record-" + check.name())).toList();
-        return run.finish(run.pending().id(), new StepReport(REVISION, "本版核对完成",
-                StepReport.Meaning.COMPLETE, "本版核对完成", List.of(), receipts));
+        String conclusion = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+        return run.finish(run.pending().id(), new StepReport(REVISION, conclusion,
+                StepReport.Meaning.COMPLETE, conclusion, List.of(), receipts));
     }
 
     private static void writeRules(Path root) throws IOException {

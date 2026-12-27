@@ -167,6 +167,11 @@ final class StudioResearch {
         return run.skipped().stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
     }
 
+    static String limitMessage(ResearchRun run) {
+        return "本组次数已用完。点「处理研究」选择" + StudioReview.limitOptions(run) + "。"
+                + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
+    }
+
     static String guidance(ResearchRun run, boolean historical, boolean editable) {
         String prefix = historical ? "历史稿只读。" : "";
         if (run == null) return prefix + "没有可调整的本机研究任务。";
@@ -180,18 +185,20 @@ final class StudioResearch {
         if (historical) return "历史稿只供查阅，进展显示本篇的当前状态。\n回到研究桌切换到最新版，才能处理当前任务。";
         if (!editable) return "只有进行中的研究笔记可以调整目标。";
         return switch (run.status()) {
-            case LIMIT -> "本组次数已用完。点「处理研究」选择续组、停下或跳过。\n续组可再请求 "
-                    + run.limit() + " 次。跳过的环节仍记为未核验。";
+            case LIMIT -> limitMessage(run) + (run.skipBlock().isEmpty()
+                    ? "\n续组可再请求 " + run.limit() + " 次。跳过的环节仍记为未核验。" : "");
             case BLOCKED -> "请在「研究历程」核对阻碍，再点「处理研究」确认已解除或停下。"
-                    + (run.used() == run.limit() ? "\n本组已达上限。解除后仍需决定续组、停下或跳过。" : "");
+                    + (run.used() == run.limit() ? "\n本组已达上限。解除后仍需决定" + StudioReview.limitOptions(run) + "。" : "");
             case COLLISION -> "点「处理研究」选择 A 另找衍生问题并重新查重，或 C 结束本篇。\n两种选择都保留原稿和记录。";
             case PENDING, UNKNOWN -> "本次请求已预留。暂停只阻止后续派发，原请求的结果仍需核对。";
             case PAUSED, STOPPED -> switch (run.phase()) {
-                case LIMIT -> "本组已达上限。恢复研究后，仍需决定续组、停下或跳过。";
+                case LIMIT -> "本组已达上限。恢复研究后，仍需决定" + StudioReview.limitOptions(run) + "。"
+                        + (run.skipBlock().isEmpty() ? "" : "\n" + run.skipBlock());
                 case BLOCKED -> "恢复研究后，仍须核对阻碍并在「处理研究」中确认。";
                 case COLLISION -> "恢复研究后，仍须在「处理研究」中选择 A 或 C。";
                 case PENDING, UNKNOWN -> "恢复研究后保留原请求，不会重发。请先核对受理情况和回执。";
-                case PAUSED -> run.step() == 7 ? "本步已通过。恢复研究后将上架本篇。"
+                case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。\n" + run.skipBlock()
+                        : run.step() == 7 ? "本步已通过。恢复研究后将上架本篇。"
                         : "本步已通过。恢复研究后将进入下一步。";
                 default -> "进度和计数已保留。点「恢复研究」解除暂停，不会自动发送请求。\n"
                         + "如需继续，请在「自动研究」重新授权。";
@@ -206,8 +213,11 @@ final class StudioResearch {
             if (last == ResearchRun.Action.DERIVE) return "已选 A。请先另存衍生问题，再从第 1 步重新查重。";
             if (last == ResearchRun.Action.EXTEND) return "已续组，未发送请求。请按「研究历程」中的待核项继续本步。";
         }
-        return run.step() == 4 ? "本步核对同版 Lean 和本机 Comparator。Palomar 官方核验未执行。"
-                : "目标录用率只用于指导优化。实际录用由期刊决定。";
+        return switch (run.step()) {
+            case 4 -> run.skipBlock() + "\nPalomar 官方核验未执行。";
+            case 6 -> run.skipBlock();
+            default -> "目标录用率只用于指导优化。实际录用由期刊决定。";
+        };
     }
 
     private static void section(StudioCanvas c, String label, int y) {

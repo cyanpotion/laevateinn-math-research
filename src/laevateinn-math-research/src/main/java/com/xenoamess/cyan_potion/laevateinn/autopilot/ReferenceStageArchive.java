@@ -32,8 +32,12 @@ final class ReferenceStageArchive {
 
     private ReferenceStageArchive() {}
 
-    record Previous(Answer initial, String attempt, String manifest, String digest, JsonNode pages, Set<String> issues) {
-        static Previous empty(Set<String> issues) { return new Previous(null, "", "", "", JSON.createObjectNode(), issues); }
+    record Previous(Answer initial, String attempt, String manifest, String digest, JsonNode pages, Set<String> issues,
+                    String followUp) {
+        static Previous empty(Set<String> issues) { return retry(issues, ""); }
+        static Previous retry(Set<String> issues, String followUp) {
+            return new Previous(null, "", "", "", JSON.createObjectNode(), issues, followUp);
+        }
     }
 
     static ObjectNode packet(Context c, Answer main, Answer blind, Set<String> issues) {
@@ -163,9 +167,14 @@ final class ReferenceStageArchive {
             String attempt = event.attempt().id();
             JsonNode packet = committed(c.notebook(), c.id(), event);
             var issues = ReferenceStageIssues.stored(packet.path("issues"));
-            if (!fresh || !packet.path("sealed").asBoolean() || !c.revision().equals(packet.path("revision").textValue())
+            if (!fresh || event.action() != ResearchRun.Action.RETRY
+                    || !c.revision().equals(event.attempt().revision()) || !c.revision().equals(event.report().revision())
+                    || !c.revision().equals(packet.path("revision").textValue())
                     || !policy.equals(packet.path("rules").textValue())) {
                 return Previous.empty(issues);
+            }
+            if (!packet.path("sealed").asBoolean()) {
+                return Previous.retry(issues, ReferenceStageIssues.followUp(packet, event.report()));
             }
             var main = packet.path("coordinator");
             var answer = new Answer(main.path("data"), main.path("session").asText(), main.path("searched").asBoolean(),
@@ -173,11 +182,12 @@ final class ReferenceStageArchive {
                     main.path("blindReadOnly").asBoolean(), Meaning.valueOf(main.path("meaning").asText()));
             String digest = digest(main);
             var receipt = new Receipt(Check.INITIAL, c.revision(), answer.requestId(), "sha256:" + digest);
-            if (!receipts.contains(receipt)) return Previous.empty(issues);
+            if (!receipts.contains(receipt) || answer.meaning() != Meaning.COMPLETE
+                    && answer.meaning() != Meaning.INCOMPLETE) return Previous.empty(issues);
             var prior = packet.has("issuesBeforeSeal")
                     ? ReferenceStageIssues.stored(packet.path("issuesBeforeSeal")) : issues;
             require(issues.containsAll(prior), "初核记录丢失旧问题。");
-            return new Previous(answer, attempt, packet.path("manifest").asText(), digest, packet.path("sourcePages"), prior);
+            return new Previous(answer, attempt, packet.path("manifest").asText(), digest, packet.path("sourcePages"), prior, "");
         }
         return Previous.empty(Set.of());
     }

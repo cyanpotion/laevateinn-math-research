@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ResearchRunTest {
     private static final StepReport UNVERIFIED = StepReport.unverified("v1", "全部通过。");
+    private static final String PROVED = "本版全文所有数学结论均已完成形式化证明。";
+    private static final String AUDITED = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
 
     private static List<Receipt> verified(int step) {
         return StepReport.required(step).stream()
@@ -29,7 +31,11 @@ class ResearchRunTest {
     }
 
     private static StepReport assessed(String text, List<Receipt> receipts) {
-        return new StepReport("v1", text, Meaning.COMPLETE, text, List.of(), receipts);
+        return assessed(text, "", receipts);
+    }
+
+    private static StepReport assessed(String conclusion, String detail, List<Receipt> receipts) {
+        return new StepReport("v1", conclusion + detail, Meaning.COMPLETE, conclusion, List.of(), receipts);
     }
 
     private static ResearchRun send(ResearchRun run, StepReport report) {
@@ -68,9 +74,9 @@ class ResearchRunTest {
             assertThrows(IllegalStateException.class, () -> capped.dispatch("v1", "rules"));
             assertEquals(Status.LIMIT, capped.stop().resume().status());
             assertEquals(6, capped.extend().step());
-            assertEquals(Set.of(6), capped.skip().skipped());
+            assertThrows(IllegalStateException.class, capped::skip);
         }
-        assertEquals(7, send(run, assessed("全篇复核已完成，没有待核项，无未解决的问题。", verified(6))).step());
+        assertEquals(7, send(run, assessed(AUDITED, "没有待核项，无未解决的问题。", verified(6))).step());
     }
 
     @Test
@@ -103,13 +109,13 @@ class ResearchRunTest {
             assertEquals(Action.RETRY, retry.history().getLast().action());
             assertTrue(retry.gaps().stream().anyMatch(s -> s.contains("盲核")), detail);
             var again = retry.dispatch("v2", "rules");
-            var fresh = new StepReport("v2", "引用已修复。正文修改后重新完成了全量初核和独立盲核。",
-                    Meaning.COMPLETE, "引用已修复", List.of(), receipts);
+            var fresh = new StepReport("v2", AUDITED + "引用已修复。正文修改后重新完成了全量初核和独立盲核。",
+                    Meaning.COMPLETE, AUDITED, List.of(), receipts);
             assertEquals(7, again.finish(again.pending().id(), "v2", fresh).step());
         }
-        assertEquals(7, send(after(6, 0), assessed("独立盲核未沿用旧稿，初核与盲核均已完成。未重跑无关实验。",
+        assertEquals(7, send(after(6, 0), assessed(AUDITED, "独立盲核未沿用旧稿，初核与盲核均已完成。未重跑无关实验。",
                 verified(6))).step());
-        assertEquals(7, send(after(6, 0), assessed("盲核表沿用旧版的格式，已重新完成初核与盲核。", verified(6))).step());
+        assertEquals(7, send(after(6, 0), assessed(AUDITED, "盲核表沿用旧版的格式，已重新完成初核与盲核。", verified(6))).step());
     }
 
     @Test
@@ -127,7 +133,7 @@ class ResearchRunTest {
         assertEquals(2, next.group());
         assertEquals(0, next.used());
         for (int i = 0; i < 9; i++) next = send(next, incomplete);
-        var ready = send(next, assessed("本版全量初核和独立盲核已完成。", verified(6)));
+        var ready = send(next, assessed(AUDITED, verified(6)));
         assertEquals(7, ready.step());
         assertEquals(30, ready.total());
         assertEquals(Set.of(5), ready.skipped());
@@ -150,7 +156,7 @@ class ResearchRunTest {
         var reviewSkipped = send(ResearchRun.start("paper", 5, 1), UNVERIFIED).skip();
         var oldAudit = send(send(reviewSkipped, UNVERIFIED).extend(), UNVERIFIED);
         var oldAttempt = oldAudit.history().getLast().attempt();
-        var lessons = oldAudit.skip().instruct("fix", "重新核对第一个来源");
+        var lessons = LegacySkip.skip(oldAudit).instruct("fix", "重新核对第一个来源");
         var capped = send(lessons, UNVERIFIED);
         assertEquals(Set.of(5, 6), capped.skipped());
         assertEquals(Status.LIMIT, capped.status());
@@ -175,9 +181,9 @@ class ResearchRunTest {
         var fresh = reload(reopened.dispatch("v1", "new-policy"));
         assertEquals(1, fresh.pending().number());
         assertNotEquals(oldAttempt.id(), fresh.pending().id());
-        var report = assessed("已完成全量初核和独立盲核", verified(6));
+        var report = assessed(AUDITED, verified(6));
         assertSame(fresh, fresh.finish(oldAttempt.id(), report));
-        var skippedAgain = fresh.finish(fresh.pending().id(), UNVERIFIED).skip();
+        var skippedAgain = LegacySkip.skip(fresh.finish(fresh.pending().id(), UNVERIFIED));
         assertEquals(Set.of(5, 6), skippedAgain.skipped());
         var next = reload(skippedAgain.reaudit());
         assertEquals(4, next.group());
@@ -190,7 +196,7 @@ class ResearchRunTest {
     @Test
     void reauditRequiresAnIdleUnheldLessonWithAnActualAuditDecision() throws Exception {
         var pending = ResearchRun.start("paper", 6).dispatch("v1", "old-policy");
-        var audit = assessed("已完成全量初核和独立盲核", verified(6));
+        var audit = assessed(AUDITED, verified(6));
         var held = pending.pause().finish(pending.pending().id(), audit);
         var ready = reload(held.resume());
         assertEquals(7, ready.step());
@@ -235,8 +241,8 @@ class ResearchRunTest {
     void optionalOfficialVerificationDoesNotMaskLocalShortfalls() {
         var run = ResearchRun.start("paper", 4, 1);
         String report = "本机两项已完成，尚未进行 Palomar 官方核验。";
-        assertEquals(5, send(run, assessed(report, verified(4))).step());
-        assertEquals(Status.LIMIT, send(run, assessed(report + "有三个本机目标未通过。", verified(4))).status());
+        assertEquals(5, send(run, assessed(PROVED, report, verified(4))).step());
+        assertEquals(Status.LIMIT, send(run, assessed(PROVED, report + "有三个本机目标未通过。", verified(4))).status());
     }
 
     @Test
@@ -250,7 +256,7 @@ class ResearchRunTest {
         assertSame(last, last.recover());
         assertEquals(2, last.total());
         assertEquals(2, last.extend().group());
-        assertEquals(7, last.skip().step());
+        assertThrows(IllegalStateException.class, last::skip);
     }
 
     @Test
@@ -270,24 +276,24 @@ class ResearchRunTest {
     void ninthAndTenthAreAssessedBeforeApplyingLimit() throws Exception {
         var tables = new ArrayList<>(verified(6));
         tables.removeIf(r -> r.check() == Check.BLIND);
-        var ninth = send(after(6, 8), assessed("都改好了。", tables));
+        var ninth = send(after(6, 8), assessed(AUDITED, tables));
         assertEquals(Status.READY, ninth.status());
         assertEquals(9, ninth.used());
         assertTrue(ninth.gaps().stream().anyMatch(s -> s.contains("盲核表")));
 
-        var passed = send(ninth, assessed("都改好了。", verified(6)));
+        var passed = send(ninth, assessed(AUDITED, verified(6)));
         assertEquals(7, passed.step());
         assertEquals(0, passed.used());
         assertEquals(10, passed.total());
 
         tables.add(new Receipt(Check.BLIND, "v0", "blind", "records/old"));
-        var capped = reload(send(ninth, assessed("全部通过。", tables)));
+        var capped = reload(send(ninth, assessed(AUDITED, tables)));
         assertEquals(Status.LIMIT, capped.status());
         assertTrue(capped.gaps().stream().anyMatch(s -> s.contains("版本")));
         assertThrows(IllegalStateException.class, () -> capped.dispatch("v1", "rules-1"));
         assertEquals(Status.LIMIT, capped.stop().resume().status());
-        assertEquals(7, capped.skip().step());
-        assertEquals(Set.of(6), capped.skip().skipped());
+        assertThrows(IllegalStateException.class, capped::skip);
+        assertTrue(capped.skipped().isEmpty());
         var next = capped.extend();
         assertEquals(2, next.group());
         assertEquals(0, next.used());
@@ -301,17 +307,16 @@ class ResearchRunTest {
     @Test
     void citationAuditAcceptsExplicitZeroCountsOnlyWithTheOtherEvidencePresent() {
         var ninth = after(6, 9);
-        String conclusion = "第六步已完成，";
         for (String cleared : List.of(Check.ZERO_ERRORS.description() + "。", "待核项已全部清零。",
                 "待核项为 0。", "未披露二手转引、虚构文献及错误归属、未解决实质性引用错误三类均为零。")) {
-            assertEquals(7, send(ninth, assessed(conclusion + cleared, verified(6))).step(), cleared);
+            assertEquals(7, send(ninth, assessed(AUDITED, cleared, verified(6))).step(), cleared);
         }
         for (String remaining : List.of("待核项尚未清零。", "仍有待核项。", "待核项为 01。",
                 "待核项清零后即可结束。", "待核项清零，但仍有一条待核项。", "目标是待核项清零。")) {
-            assertEquals(Status.LIMIT, send(ninth, assessed(conclusion + remaining, verified(6))).status(), remaining);
+            assertEquals(Status.LIMIT, send(ninth, assessed(AUDITED, remaining, verified(6))).status(), remaining);
         }
         var partial = verified(6).stream().filter(r -> r.check() != Check.ZERO_ERRORS).toList();
-        assertEquals(Status.LIMIT, send(ninth, assessed(conclusion + Check.ZERO_ERRORS.description(), partial)).status());
+        assertEquals(Status.LIMIT, send(ninth, assessed(AUDITED, Check.ZERO_ERRORS.description(), partial)).status());
     }
 
     @Test
@@ -322,7 +327,7 @@ class ResearchRunTest {
         for (var duplicate : List.of(new Receipt(Check.BLIND, "v1", initial.source(), "blind"),
                 new Receipt(Check.BLIND, "v1", "blind", initial.location()))) {
             tables.add(duplicate);
-            var returned = send(after(6, 0), assessed("全部通过。", tables));
+            var returned = send(after(6, 0), assessed(AUDITED, tables));
             assertEquals(6, returned.step());
             assertTrue(returned.gaps().stream().anyMatch(s -> s.contains("独立性")));
             tables.removeLast();
@@ -342,11 +347,11 @@ class ResearchRunTest {
                 new Receipt(Check.BLIND, "v1", "independent", "records/ini\u200btial"),
                 new Receipt(Check.BLIND, "v1", "independent", "\u200b"))) {
             evidence.add(duplicate);
-            assertTrue(assessed("已完成", evidence).gaps(6).stream().anyMatch(s -> s.contains("独立性")));
+            assertTrue(assessed(AUDITED, evidence).gaps(6).stream().anyMatch(s -> s.contains("独立性")));
             evidence.removeLast();
         }
         evidence.add(new Receipt(Check.BLIND, "v1", "independent", "records/blind"));
-        assertTrue(assessed("已完成", evidence).gaps(6).isEmpty());
+        assertTrue(assessed(AUDITED, evidence).gaps(6).isEmpty());
     }
 
     @Test
@@ -358,8 +363,8 @@ class ResearchRunTest {
         assertFalse(assessed("整体进展顺利，但形式化并没有完全做完。", verified(4)).gaps(4).isEmpty());
         assertFalse(assessed("如果下次重放成功就可以结束。", verified(4)).gaps(4).isEmpty());
         assertFalse(assessed("参考文献已修复，仍有两处拿不到全文。", verified(6)).gaps(6).isEmpty());
-        assertTrue(assessed("本机两项已全部通过。未执行官方核验。", verified(4)).gaps(4).isEmpty());
-        var problems = new StepReport("v1", "全部通过", Meaning.COMPLETE, "全部通过", List.of("R2"), verified(6));
+        assertTrue(assessed(PROVED, "本机两项已全部通过。未执行官方核验。", verified(4)).gaps(4).isEmpty());
+        var problems = new StepReport("v1", AUDITED, Meaning.COMPLETE, AUDITED, List.of("R2"), verified(6));
         assertEquals(List.of("R2"), problems.gaps(6));
         var misquoted = new StepReport("v1", "我在写", Meaning.COMPLETE, "已写完", List.of(), verified(1));
         assertEquals(1, send(after(1, 0), misquoted).step());

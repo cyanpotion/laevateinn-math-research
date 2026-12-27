@@ -1,6 +1,8 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewStage;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
@@ -77,7 +79,7 @@ class StudioReviewTest {
         assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(waiting,
                 form(waiting, "已解除").replace("启用候选", "条件满足")));
         for (var stale : List.of(waiting.recover(), waiting.instruct("new", SENSITIVE),
-                verified.extend(), verified.skip(), blocked(4, 2, 0, CANDIDATE, CHECKLIST),
+                verified.extend(), LegacySkip.skip(verified), blocked(4, 2, 0, CANDIDATE, CHECKLIST),
                 blocked(2, 2, 1, CANDIDATE), blocked(4, 2, 1, CANDIDATE + SENSITIVE))) {
             for (String view : both(stale)) assertFalse(view.contains("启用候选") || view.contains("全文核定"));
         }
@@ -233,14 +235,23 @@ class StudioReviewTest {
     }
 
     @Test void reviewPreparationFailureExplainsHowToRecoverWithoutEchoingDiagnostics() {
-        String failure = "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。";
+        String guidance = "请核对第 5 步所选规范和内置量表";
+        assertTrue(ReviewStage.PREPARATION_FAILED.contains(guidance));
+        assertFalse(ReviewStage.PREPARATION_FAILED.contains("Python"));
         for (int step : List.of(5, 6)) {
             var pending = ResearchRun.start(SENSITIVE, step, 2).dispatch("v", SENSITIVE);
             String id = pending.pending().id();
-            for (var run : List.of(pending.reject(id, failure), pending.interrupted(id, failure))) {
-                for (String view : both(run)) assertTrue(view.contains("请核对第 5 步公共规范包和 Python 环境"));
+            for (String failure : List.of(ReviewStage.PREPARATION_FAILED,
+                    "审稿规范已变或评分工具不可用，请核对第 5 步所选规范、内置量表和 Python 环境。",
+                    "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。")) {
+                for (var run : List.of(pending.reject(id, failure), pending.interrupted(id, failure))) {
+                    for (String view : both(run)) {
+                        assertTrue(view.contains(guidance));
+                        assertFalse(view.contains("Python"));
+                    }
+                }
+                for (String view : both(pending.reject(id, failure + SENSITIVE))) assertFalse(view.contains(guidance));
             }
-            for (String view : both(pending.reject(id, failure + SENSITIVE))) assertFalse(view.contains("Python"));
         }
     }
 
@@ -327,7 +338,7 @@ class StudioReviewTest {
     }
 
     @Test void reopeningAuditIsAnExplicitDecisionAndInvalidatesAFormerSkip() {
-        var ready = capped(6).skip();
+        var ready = LegacySkip.skip(capped(6));
         assertTrue(StudioReview.template(ready).contains("重核引用"));
         assertThrows(IllegalArgumentException.class, () -> choose(ready, "跳过"));
         var again = choose(ready, "重核引用");
@@ -390,7 +401,7 @@ class StudioReviewTest {
             assertFalse(form.contains(secret));
         }
         assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(limit,
-                form(limit, "跳过").replace("受理后中断", "未受理")));
+                form(limit, "续组").replace("受理后中断", "未受理")));
         var newGroup = choose(limit, "续组").dispatch("v2", hidden);
         var failed = newGroup.reject(newGroup.pending().id(), hidden);
         String next = StudioReview.template(failed);
@@ -446,8 +457,30 @@ class StudioReviewTest {
     }
 
     @Test
+    void lastReservationAndRecoveryExplainTheMandatoryChecks() {
+        for (int step : List.of(4, 6)) {
+            var pending = ResearchRun.start("paper", step, 1).dispatch("v1", "rules");
+            String receipt = StudioReview.receiptTemplate(pending);
+            var blocked = StudioReview.reconcile(pending, receipt.replaceFirst("选择=", "选择=确认结果丢失"));
+            var run = choose(blocked, "已解除");
+            for (String text : List.of(receipt, StudioReview.template(blocked), StudioReview.template(run),
+                    StudioResearch.limitMessage(run), StudioResearch.guidance(run, false, true),
+                    StudioResearch.guidance(run.stop(), false, true), StudioTimeline.report(blocked),
+                    StudioTimeline.report(run.pause()))) {
+                assertTrue(text.contains(step == 4 ? "全文结论" : "全篇参考文献及引用"), text);
+                assertFalse(text.contains("「跳过」") || text.contains("或跳过"), text);
+            }
+            assertEquals(run.skipBlock(), assertThrows(IllegalArgumentException.class,
+                    () -> choose(run, " 跳过 ")).getMessage());
+            assertEquals(run.pause(), choose(run, "暂停"));
+            assertEquals(run.stop(), choose(run, "停下"));
+            assertEquals(run.extend(), choose(run, "续组"));
+        }
+    }
+
+    @Test
     void limitChoicesUseTheJournalAndCannotReplayOnAnotherGroup() {
-        var run = capped(6);
+        var run = capped(5);
         assertEquals(run.extend(), choose(run, "续组"));
         assertEquals(run.stop(), choose(run, "停下"));
         assertEquals(run.skip(), StudioReview.apply(run, form(run, " 跳过 ").replace("\n", "\r\n")));
@@ -455,7 +488,7 @@ class StudioReviewTest {
         var next = choose(run, "续组").dispatch("v2", "rules");
         var again = next.finish(next.pending().id(), StepReport.unverified("v2", "还未完成"));
         assertEquals(Status.LIMIT, again.status());
-        assertTrue(StudioReview.template(again).contains("先前决定 · 第 6 步第 1 组 · 续组"));
+        assertTrue(StudioReview.template(again).contains("先前决定 · 第 5 步第 1 组 · 续组"));
         String stale = form(run, "跳过");
         assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(again, stale));
         assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(run.instruct("m", "改题"), stale));
@@ -571,13 +604,13 @@ class StudioReviewTest {
         assertFalse(view.contains("选择=跳过") || view.contains("已授权") || view.contains("定理 12"));
         var different = queued.finish(queued.pending().id(), new StepReport("v2", "another",
                 result.meaning(), "", result.unresolved(), result.receipts()));
-        assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(different, form(run, "跳过")));
-        assertEquals(run.skip(), choose(run, "跳过"));
+        assertThrows(IllegalArgumentException.class, () -> StudioReview.apply(different, form(run, "续组")));
+        assertEquals(run.extend(), choose(run, "续组"));
     }
 
     @Test
     void skipsBelongOnlyToTheActiveGoal() {
-        var skipped = capped(4).skip();
+        var skipped = LegacySkip.skip(capped(4));
         assertTrue(StudioReview.template(skipped).contains("本目标已跳过第 4 步，保留未核验"));
         var next = skipped.dispatch("v2", "rules");
         var report = new StepReport("v2", "撞题", StepReport.Meaning.COLLISION, "撞题", List.of(),

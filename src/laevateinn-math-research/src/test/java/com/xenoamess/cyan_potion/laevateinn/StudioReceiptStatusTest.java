@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.CallIds;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -116,7 +117,7 @@ class StudioReceiptStatusTest {
         var run = notebook.run(id).orElseThrow();
         while (run.step() < 6) {
             var previous = run.dispatch("draft", "rules");
-            run = previous.interrupted(previous.pending().id(), "fixture").recover().skip();
+            run = LegacySkip.skip(previous.interrupted(previous.pending().id(), "fixture").recover());
         }
         notebook.saveRun(id, run.dispatch("draft", "rules", calls));
     }

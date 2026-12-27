@@ -81,8 +81,9 @@ class NativeProofStageTest {
         assertFalse(verified.requiresPlayer());
         assertEquals(Set.of(StepReport.Check.INVENTORY, StepReport.Check.LOCAL_PROOFS),
                 verified.receipts().stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
-        var report = new StepReport(verified.revision(), "本机检查通过。官方核验未执行。", StepReport.Meaning.COMPLETE,
-                "本机检查通过", verified.gaps(), verified.receipts());
+        String conclusion = "本版全文所有数学结论均已完成形式化证明。";
+        var report = new StepReport(verified.revision(), conclusion, StepReport.Meaning.COMPLETE,
+                conclusion, verified.gaps(), verified.receipts());
         book.saveRun(id, run.finish(run.pending().id(), report));
 
         var reopened = new Notebook(GAME, profile, papers);

@@ -13,6 +13,7 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -69,7 +70,7 @@ class ReviewStageTest {
             run = run.dispatch("earlier", "previous");
             run = run.finish(run.pending().id(), StepReport.unverified("earlier", "无本机工具"));
         }
-        return reserve(book, run.skip());
+        return reserve(book, LegacySkip.skip(run));
     }
 
     private Context reserve(Notebook book, ResearchRun ready) throws IOException {

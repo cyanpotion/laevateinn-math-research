@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -66,7 +67,7 @@ final class PublicationRevocationFlowTest {
                 run = run.dispatch("v2", "test");
                 run = run.finish(run.pending().id(), StepReport.unverified("v2", "Missing evidence"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         room.saveRun(id, run);
         log(id, "录用", "依据=second edition letter", "已核对=是");

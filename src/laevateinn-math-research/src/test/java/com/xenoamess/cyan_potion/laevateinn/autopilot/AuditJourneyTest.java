@@ -12,6 +12,7 @@ import com.xenoamess.cyan_potion.laevateinn.refdesk.ReferenceDesk;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -87,7 +88,7 @@ final class AuditJourneyTest {
             run = pending.finish(pending.pending().id(), StepReport.unverified(revision, "未做形式化验证。"));
         }
         assertEquals(Status.LIMIT, run.status());
-        run = run.skip();
+        run = LegacySkip.skip(run);
         book.saveRun(id, run);
         assertEquals(Set.of(4), run.skipped());
 
@@ -235,18 +236,18 @@ final class AuditJourneyTest {
                 case "6.1.main" -> {
                     assertFalse(material.contains(BLIND));
                     data = audit(INITIAL);
-                    summary = "本轮初核已完成。";
+                    summary = "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。";
                 }
                 case "6.2.independent" -> {
                     assertFalse(material.contains(INITIAL));
                     assertFalse(message.instructions().contains(INITIAL));
                     data = audit(BLIND);
-                    summary = "本轮独立全量盲核已完成。";
+                    summary = "本版全篇参考文献及引用的独立盲核已完成。";
                 }
                 case "6.2.main" -> {
                     assertTrue(material.contains(INITIAL) && material.contains(BLIND));
                     data = compare();
-                    summary = "已完成逐项对照和引用复核。";
+                    summary = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
                 }
                 case "7.1.main", "7.2.main" -> {
                     if (firstLessonIncomplete && run.used() == 0) {
@@ -260,8 +261,11 @@ final class AuditJourneyTest {
                 }
                 default -> throw new AssertionError(role + "  " + run.gaps());
             }
-            var response = JSON.createObjectNode().put("status", "COMPLETE").put("summary", summary).put("quote", "已完成");
-            response.putArray("gaps");
+            boolean initial = role.equals("6.1.main");
+            var response = JSON.createObjectNode().put("status", initial ? "INCOMPLETE" : "COMPLETE")
+                    .put("summary", summary).put("quote", scheduledStep == 6 ? summary : "已完成");
+            var gaps = response.putArray("gaps");
+            if (initial) gaps.add("仍需独立盲核及对照。");
             response.set("data", data);
             return response.toString();
         }

@@ -5,9 +5,11 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
+import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -22,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.*;
 final class StudioClaimStatusBoundaryTest {
     private static final Path HOME = Path.of(".");
     private static final String PREVIEW = "research/proofs/candidates/v1.json";
+    private static final String COMPLETE = "本版全文所有数学结论均已完成形式化证明。";
+    private static final String PIN = "请在研究记录中固定本篇 Lean 版本。";
 
     @Test void equalCandidateCountsDistinguishExcerptsFromAnInertProofDraft(@TempDir Path profile) throws Exception {
         var book = new Notebook(HOME, profile, profile.resolve("collection"));
@@ -61,9 +65,12 @@ final class StudioClaimStatusBoundaryTest {
             assertEquals(ResearchRun.Status.LIMIT, stopped.status());
             assertEquals(ResearchRun.Action.BLOCK, stopped.history().getLast().action());
             var result = stopped.history().getLast().report();
-            // Eight model gaps, three missing prerequisites, and the conclusion and two required receipts.
-            assertEquals(14, stopped.gaps().size());
-            assertEquals(3, result.localGaps().size());
+            // Without a toolchain lock the first local action is to pin Lean. The model can
+            // still supply the missing proofs once that prerequisite is resolved.
+            assertEquals(StepReport.Meaning.BLOCKED, result.meaning());
+            assertEquals(12, stopped.gaps().size());
+            assertEquals(List.of(PIN), result.localGaps());
+            assertEquals(8, result.unresolved().stream().filter(g -> g.startsWith("PRIVATE_MODEL_GAP_")).count());
             assertTrue(result.receipts().isEmpty());
             assertTrue(book.store().readEvidence(id, PREVIEW).isEmpty());
             String form = ClaimDesk.template(book, id, 1, HOME, profile);
@@ -77,15 +84,33 @@ final class StudioClaimStatusBoundaryTest {
             assertTrue(report.contains("没有 Lean 声明和证明草案"), report);
             assertFalse(report.contains("Example.identity"));
             for (String view : List.of(StudioReview.template(stopped), StudioTimeline.report(stopped))) {
-                int prepare = view.indexOf("准备 Challenge");
-                assertTrue(prepare >= 0 && view.indexOf("「全文核定」改为是") > prepare, view);
+                assertTrue(view.contains("固定 Lean") && view.contains("版本锁不会安装工具"), view);
+                assertFalse(view.contains("准备 Challenge") || view.contains("「全文核定」改为是"));
                 assertFalse(view.contains("启用候选") || view.contains("PRIVATE_MODEL_GAP"));
             }
 
+            LeanToolchains.pinPending(book.store(), id, LeanToolchains.choose("leanprover/lean4:v4.10.0"),
+                    LeanToolchains.offline());
             data.set("declarations", declarations);
             gaps.removeAll();
             var next = book.saveRun(id, stopped.extend());
-            var preview = pilot.start(next, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            var incomplete = pilot.start(next, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.LIMIT, incomplete.status());
+            assertEquals(ResearchRun.Action.RETRY, incomplete.history().getLast().action());
+            var partial = incomplete.history().getLast().report();
+            assertEquals(StepReport.Meaning.INCOMPLETE, partial.meaning());
+            assertTrue(partial.localGaps().stream().anyMatch(g -> g.contains("尚未明确完成全文形式化")));
+            assertTrue(partial.receipts().isEmpty());
+            assertTrue(book.store().readEvidence(id, PREVIEW).isEmpty());
+            assertTrue(ClaimDesk.report(book, id, 1, HOME, profile).contains("没有 Lean 声明和证明草案"));
+            assertFalse(ClaimDesk.template(book, id, 1, HOME, profile).contains("# 启用候选="));
+
+            reply.put("status", "COMPLETE").put("summary", COMPLETE).put("quote", COMPLETE);
+            var resumed = book.saveRun(id, incomplete.extend());
+            var preview = pilot.start(resumed, 70, revision, channel).toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(4, preview.step());
+            assertEquals(ResearchRun.Status.LIMIT, preview.status());
+            assertEquals(ResearchRun.Action.BLOCK, preview.history().getLast().action());
             assertTrue(preview.history().getLast().report().receipts().isEmpty());
             assertTrue(book.store().readCommittedEvidence(id, PREVIEW, 1024 * 1024).isPresent());
             String proposed = ClaimDesk.report(book, id, 1, HOME, profile);
@@ -95,6 +120,26 @@ final class StudioClaimStatusBoundaryTest {
             assertTrue(ClaimDesk.template(book, id, 1, HOME, profile).contains("# 启用候选=否"));
             assertTrue(ClaimDesk.reviewed(book, id, 1, profile).isEmpty());
             assertTrue(book.store().readEvidence(id, "lean/Challenge.lean").isEmpty());
+            assertTrue(book.store().readEvidence(id, "lean/Solution.lean").isEmpty());
+            for (String view : List.of(StudioReview.template(preview), StudioTimeline.report(preview))) {
+                assertTrue(view.contains("「启用候选」改为是") && view.contains("仍需本机重放"), view);
+                assertFalse(view.contains("PRIVATE_MODEL_GAP"));
+            }
+        }
+    }
+
+    @Test void archivedThreePrerequisiteReportsStillExplainTheManualPreparationOrder() {
+        var pending = ResearchRun.start("archived", 4, 1).dispatch("v1", "legacy");
+        var gaps = List.of("PRIVATE_MODEL_GAP",
+                "缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。",
+                "请在「整理结论」逐条核对全文与本篇 Lean 声明，逐项处理补项，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。",
+                PIN);
+        var report = new StepReport("v1", "仍待核定。", StepReport.Meaning.BLOCKED, "仍待核定。", gaps, List.of(), 3);
+        var stopped = pending.finish(pending.pending().id(), report);
+        for (String view : List.of(StudioReview.template(stopped), StudioTimeline.report(stopped))) {
+            int prepare = view.indexOf("准备 Challenge");
+            assertTrue(prepare >= 0 && view.indexOf("「全文核定」改为是") > prepare, view);
+            assertFalse(view.contains("启用候选") || view.contains("PRIVATE_MODEL_GAP"));
         }
     }
 }

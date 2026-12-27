@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.career.Career;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.story.StoryBook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -35,7 +36,7 @@ final class StudioEndingJourneyTest {
                 run = run.finish(run.pending().id(), StepReport.unverified("opening", "Unverified"));
             }
             assertEquals(ResearchRun.Status.LIMIT, run.status());
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         assertEquals(ResearchRun.Status.SHELVED, notebook.saveRun(id, run).status());
     }

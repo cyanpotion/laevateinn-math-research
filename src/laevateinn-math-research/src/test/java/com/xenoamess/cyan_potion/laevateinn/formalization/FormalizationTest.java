@@ -93,8 +93,9 @@ class FormalizationTest {
         assertTrue(result.passed(), result.gaps().toString());
         assertEquals(Set.of("A", "B"), result.both());
         assertTrue(result.summary().contains("官方核验未执行"));
-        var report = new StepReport(REVISION, "本机两项已全部通过。官方核验未执行。",
-                StepReport.Meaning.COMPLETE, "本机两项已全部通过", result.gaps(), result.receipts());
+        String conclusion = "本版全文所有数学结论均已完成形式化证明。";
+        var report = new StepReport(REVISION, conclusion,
+                StepReport.Meaning.COMPLETE, conclusion, result.gaps(), result.receipts());
         assertEquals(List.of(), report.gaps(4));
     }
 

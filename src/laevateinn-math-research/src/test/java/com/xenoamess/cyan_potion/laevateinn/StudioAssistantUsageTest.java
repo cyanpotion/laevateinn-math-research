@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -137,7 +138,7 @@ final class StudioAssistantUsageTest {
         var run = other.run(id).orElseThrow();
         for (int step = 1; step <= 7; step++) {
             run = run.dispatch("v1", "rules");
-            run = run.finish(run.pending().id(), StepReport.unverified("v1", "Open")).skip();
+            run = LegacySkip.skip(run.finish(run.pending().id(), StepReport.unverified("v1", "Open")));
         }
         other.saveRun(id, run);
         assertEquals(Notebook.Kind.COMPLETED, notebook.kind(id));

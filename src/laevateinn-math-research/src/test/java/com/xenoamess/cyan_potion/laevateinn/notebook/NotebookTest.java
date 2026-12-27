@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.notebook;
 
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.apache.pdfbox.Loader;
@@ -176,7 +177,7 @@ class NotebookTest {
                 run = run.dispatch("v1", "test");
                 run = run.finish(run.pending().id(), StepReport.unverified("v1", "Open"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         desk.saveRun(id, run);
         assertEquals(Notebook.Kind.COMPLETED, open().kind(id));

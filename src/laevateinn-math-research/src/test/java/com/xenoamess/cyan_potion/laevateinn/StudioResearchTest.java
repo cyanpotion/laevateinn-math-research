@@ -3,6 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Version;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -50,7 +51,7 @@ final class StudioResearchTest {
             s.edition = 2;
             s.kind = Notebook.Kind.NOTES;
             var sent = ResearchRun.start("p", 6, 1).dispatch("v1", "rules");
-            s.run = sent.finish(sent.pending().id(), StepReport.unverified("v1", "未核验")).skip();
+            s.run = LegacySkip.skip(sent.finish(sent.pending().id(), StepReport.unverified("v1", "未核验")));
             var canvas = new StudioCanvas();
             var actions = paint(canvas, s);
             assertTrue(actions.containsAll(Set.of("manual_review", "pause", "auto_start")));
@@ -290,7 +291,7 @@ final class StudioResearchTest {
 
     @Test void decisionBannerSeparatesCurrentGapsFromEarlierSkippedStepsWithoutQuotingNotes() {
         var sent = ResearchRun.start("p", 4, 1).dispatch("private revision", "private rules");
-        var fifth = sent.finish(sent.pending().id(), StepReport.unverified("private revision", "private")).skip();
+        var fifth = LegacySkip.skip(sent.finish(sent.pending().id(), StepReport.unverified("private revision", "private")));
         var attempt = fifth.dispatch("private revision", "private rules");
         var blocked = attempt.reject(attempt.pending().id(), "private note");
         assertEquals("本步待核 1 项   ·   跳过第 4 步，仍未核验", StudioResearch.notice(blocked));
@@ -339,7 +340,7 @@ final class StudioResearchTest {
         var run = book.run(id).orElseThrow();
         for (int step = 1; step <= 7; step++) {
             var sent = run.dispatch("v1", "rules");
-            run = sent.finish(sent.pending().id(), StepReport.unverified("v1", "No evidence.")).skip();
+            run = LegacySkip.skip(sent.finish(sent.pending().id(), StepReport.unverified("v1", "No evidence.")));
         }
         book.saveRun(id, run);
         assertEquals(Notebook.Kind.COMPLETED, book.kind(id));

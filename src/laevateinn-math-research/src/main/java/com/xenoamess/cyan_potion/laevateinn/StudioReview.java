@@ -64,6 +64,10 @@ final class StudioReview {
                 text.append("解除后本组还剩 ").append(run.limit() - run.used()).append(" 次。\n");
             }
         }
+        if ((run.phase() == ResearchRun.Status.LIMIT || run.phase() == ResearchRun.Status.BLOCKED)
+                && !run.skipBlock().isEmpty()) {
+            text.append("# ").append(run.skipBlock()).append('\n');
+        }
         var hints = guidance(run);
         for (String hint : hints) text.append("# ").append(hint).append('\n');
         for (var choice : choices) {
@@ -182,8 +186,11 @@ final class StudioReview {
             case "暂停前尚未发出请求", "停机前尚未发出请求" -> " · 尚未发出请求";
             case "授权问题" -> " · 请核对授权问题";
             case REFUSAL -> " · 请核对模型、方案授权及可用额度";
-            case "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。" ->
-                    " · 请核对第 5 步公共规范包和 Python 环境后恢复研究";
+            // Historical saves may contain either of the two former interpreter diagnostics.
+            case ReviewStage.PREPARATION_FAILED,
+                    "审稿规范已变或评分工具不可用，请核对第 5 步所选规范、内置量表和 Python 环境。",
+                    "审稿规范已变或评分工具不可用，请核对第 5 步公共规范包和 Python 环境。" ->
+                    " · 请核对第 5 步所选规范和内置量表后恢复研究";
             case "缺少能交给复核人的匿名稿件。" -> " · 请备好同版匿名稿件再独立复核";
             case "本轮规范或核准范围已变化，请重新核对后继续。" -> " · 规范或核准范围已变化，请重新核对并授权";
             case "本轮授权资料或规范已变化，请重新核对", "无法重新核对本轮授权或规范" ->
@@ -598,7 +605,8 @@ final class StudioReview {
                 + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不发送请求。\n"
                 + receiptChoices(run, status)
                 + (run.pending().number() == run.limit()
-                        ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定续组、停下或跳过。\n"
+                        ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定" + limitOptions(run)
+                                + "。" + run.skipBlock() + "\n"
                         : "")
                 + (status.releaseBlock().isEmpty()
                         ? "# 后两项都会进入等待处理状态。核实阻碍消除后，另点「处理研究」。\n"
@@ -628,6 +636,9 @@ final class StudioReview {
         var choices = choices(run);
         if (choices.isEmpty()) throw new IllegalStateException("本次研究已经结束。");
         String selection = selection(form, template(run));
+        if ("跳过".equals(selection) && !run.skipBlock().isEmpty()) {
+            throw new IllegalArgumentException(run.skipBlock());
+        }
         for (var choice : choices) {
             if (choice.key.equals(selection)) return choice.action.apply(run);
         }
@@ -655,17 +666,23 @@ final class StudioReview {
         return choices;
     }
 
+    static String limitOptions(ResearchRun run) {
+        return run.skipBlock().isEmpty() ? "续组、停下或跳过" : "续组、暂停或停下";
+    }
+
     private static List<Choice> standardChoices(ResearchRun run) {
         return switch (run.status()) {
-            case LIMIT -> List.of(
-                    new Choice("续组", "留在本步，保留待核项。第 " + (run.group() + 1) + " 组可用 "
-                            + run.limit() + " 次。", ResearchRun::extend),
-                    new Choice("停下", "保留进度。恢复后仍须处理本组上限。", ResearchRun::stop),
-                    new Choice("跳过", switch (run.step()) {
-                        case 0 -> "按实际合格数收录题卡，进入思维池。";
-                        case 7 -> "保留未核实项，直接上架。";
-                        default -> "保留未核实项，进入第 " + (run.step() + 1) + " 步。";
-                    }, ResearchRun::skip));
+            case LIMIT -> {
+                var extend = new Choice("续组", "留在本步，保留待核项。第 " + (run.group() + 1) + " 组可用 "
+                        + run.limit() + " 次。", ResearchRun::extend);
+                var stop = new Choice("停下", "保留进度。恢复后仍须处理本组上限。", ResearchRun::stop);
+                if (!run.skipBlock().isEmpty()) yield List.of(extend, PAUSE, stop);
+                yield List.of(extend, stop, new Choice("跳过", switch (run.step()) {
+                    case 0 -> "按实际合格数收录题卡，进入思维池。";
+                    case 7 -> "保留未核实项，直接上架。";
+                    default -> "保留未核实项，进入第 " + (run.step() + 1) + " 步。";
+                }, ResearchRun::skip));
+            }
             case BLOCKED -> List.of(new Choice("已解除", "只清除阻碍，已用次数不变。",
                     ResearchRun::recover), STOP);
             case COLLISION -> List.of(
@@ -684,7 +701,8 @@ final class StudioReview {
             case BLOCKED -> "恢复后仍需核对阻碍。";
             case COLLISION -> "恢复后仍需处理撞题。";
             case PENDING, UNKNOWN -> "恢复后继续等待原请求的核对结果。";
-            case PAUSED -> "暂停期间本步已通过，恢复后将按流程推进。";
+            case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。" + run.skipBlock()
+                    : "暂停期间本步已通过，恢复后将按流程推进。";
             default -> "从当前进度恢复，保留已用次数。";
         };
         return new Choice("恢复", effect, ResearchRun::resume);

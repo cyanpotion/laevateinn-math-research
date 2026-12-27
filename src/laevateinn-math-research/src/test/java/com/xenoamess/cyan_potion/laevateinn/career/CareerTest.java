@@ -5,6 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,7 @@ import static com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.T
 import static org.junit.jupiter.api.Assertions.*;
 
 class CareerTest {
+    private static final String PROVED = "本版全文所有数学结论均已完成形式化证明。";
     @TempDir Path root;
 
     @Test
@@ -51,7 +53,7 @@ class CareerTest {
                 run = run.dispatch("v1", "rules");
                 run = run.finish(run.pending().id(), StepReport.unverified("v1", "Open"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         notebook.saveRun(id, run);
         var summary = career.refresh(notebook, reviews);
@@ -89,8 +91,9 @@ class CareerTest {
             if (step == 3) checks.add(StepReport.Check.TARGET);
             var receipts = checks.stream().map(check -> new StepReport.Receipt(check, revision, "session",
                     "sha256:" + "%064x".formatted(check.ordinal()))).toList();
-            run = run.finish(run.pending().id(), new StepReport(revision, "Done", StepReport.Meaning.COMPLETE,
-                    "Done", List.of(), receipts));
+            String conclusion = step == 4 ? PROVED : "Done";
+            run = run.finish(run.pending().id(), new StepReport(revision, conclusion, StepReport.Meaning.COMPLETE,
+                    conclusion, List.of(), receipts));
         }
         notebook.saveRun(id, run);
         var career = new Career(profile);
@@ -149,7 +152,7 @@ class CareerTest {
         var run = ResearchRun.start("p", 7).dispatch("v", "rules").pause();
         var receipts = StepReport.required(7).stream().map(check ->
                 new StepReport.Receipt(check, "v", "test", check.name())).toList();
-        var late = run.finish(run.pending().id(), passed(receipts));
+        var late = run.finish(run.pending().id(), passed("Done", receipts));
         assertFalse(Career.finished(late));
         assertTrue(Career.finished(late.resume()));
         assertFalse(Career.finished(ResearchRun.start("p", 1).stop()));
@@ -229,7 +232,7 @@ class CareerTest {
     void localProofsRequireSameRevisionNonemptyIntersectionAndTrustedPair() {
         var paired = proofReceipts();
         var run = ResearchRun.start("p", 4).dispatch("v", "rules");
-        assertTrue(Evidence.hasLocalProofs(run.finish(run.pending().id(), passed(paired))));
+        assertTrue(Evidence.hasLocalProofs(run.finish(run.pending().id(), passed(PROVED, paired))));
         var known = Set.of("a", "b");
         var full = new Formalization.Result(true, known, known, known, known, List.of(), paired);
         var empty = new Formalization.Result(true, Set.of(), Set.of(), Set.of(), Set.of(), List.of(), paired);
@@ -246,10 +249,10 @@ class CareerTest {
     @Test
     void aLaterRevisionOrSupersededPassCannotKeepTheLocalProofBadge() {
         var pending = ResearchRun.start("p", 4, 1).dispatch("v", "rules").pause();
-        var late = pending.finish(pending.pending().id(), passed(proofReceipts()));
+        var late = pending.finish(pending.pending().id(), passed(PROVED, proofReceipts()));
         var revisedInstructions = late.instruct("new", "Check the changed statement");
         assertFalse(Evidence.hasLocalProofs(revisedInstructions));
-        assertFalse(Evidence.hasLocalProofs(revisedInstructions.resume().skip()));
+        assertFalse(Evidence.hasLocalProofs(LegacySkip.skip(revisedInstructions.resume())));
 
         var review = late.resume().dispatch("v", "rules");
         assertTrue(Evidence.hasLocalProofs(review));
@@ -267,8 +270,8 @@ class CareerTest {
                 new StepReport.Receipt(StepReport.Check.LOCAL_PROOFS, "v", "session", "sha256:" + "2".repeat(64)));
     }
 
-    private static StepReport passed(List<StepReport.Receipt> receipts) {
-        return new StepReport("v", "Done", StepReport.Meaning.COMPLETE, "Done", List.of(), receipts);
+    private static StepReport passed(String conclusion, List<StepReport.Receipt> receipts) {
+        return new StepReport("v", conclusion, StepReport.Meaning.COMPLETE, conclusion, List.of(), receipts);
     }
 
     @Test

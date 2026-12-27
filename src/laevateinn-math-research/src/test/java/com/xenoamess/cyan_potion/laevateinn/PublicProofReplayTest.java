@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.Lesson;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -45,8 +46,9 @@ final class PublicProofReplayTest {
         assertTrue(verified.summary().contains("官方核验未执行"));
 
         var run = skipUntil(desk.run(id).orElseThrow(), 4, initial).dispatch(initial, "rules");
-        run = run.finish(run.pending().id(), new StepReport(initial, "本机检查已通过。官方核验未执行。",
-                StepReport.Meaning.COMPLETE, "本机检查已通过", verified.gaps(), verified.receipts()));
+        String conclusion = "本版全文所有数学结论均已完成形式化证明。";
+        run = run.finish(run.pending().id(), new StepReport(initial, conclusion + "官方核验未执行。",
+                StepReport.Meaning.COMPLETE, conclusion, verified.gaps(), verified.receipts()));
         assertEquals(5, run.step());
         desk.saveRun(id, run);
         assertEquals(Set.of(id), new Career(profile).refresh(desk).localProofs());
@@ -95,7 +97,7 @@ final class PublicProofReplayTest {
                 run = run.dispatch(revision, "rules");
                 run = run.finish(run.pending().id(), StepReport.unverified(revision, "缺少证据。"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         return run;
     }

@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -172,7 +173,7 @@ final class StudioCareerTest {
                 run = run.dispatch("v1", "rules");
                 run = run.finish(run.pending().id(), StepReport.unverified("v1", "Open"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         notebook.saveRun(id, run);
     }

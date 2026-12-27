@@ -62,6 +62,8 @@ final class StudioDecisions {
                     + " 次。未重发。请核对阻碍后点「处理研究」。";
             case EXTEND -> "第 " + next.step() + " 步已续至第 " + next.group() + " 组，可用 "
                     + next.limit() + " 次。未自动发送请求。";
+            case PAUSE -> next.phase() == ResearchRun.Status.LIMIT
+                    ? "研究已暂停。恢复后仍需处理本组上限，未增加次数。" : "研究已暂停，保留当前进度。";
             case STOP -> next.phase() == ResearchRun.Status.LIMIT
                     ? "研究已停下。恢复后仍需处理本组上限，未增加次数。"
                     : "研究已停下。恢复后仍需核对阻碍。";
@@ -165,7 +167,8 @@ final class StudioDecisions {
                             && text.substring(first).equals(template.substring(template.indexOf('\n')));
                     String prompt = !intact ? "已恢复说明，请只在首行等号后重新选择" : switch (run.status()) {
                         case READY -> "如要返回第 6 步，请在首行填「重核引用」";
-                        case LIMIT -> run.canReaudit() ? "请填「续组」「停下」「跳过」或「重核引用」"
+                        case LIMIT -> !run.skipBlock().isEmpty() ? run.skipBlock() + "首行请填「续组」「暂停」或「停下」"
+                                : run.canReaudit() ? "请填「续组」「停下」「跳过」或「重核引用」"
                                 : "首行请填「续组」「停下」或「跳过」其中一项";
                         case BLOCKED -> "阻碍消除后填「已解除」，也可填「停下」" + (run.canReaudit() ? "或「重核引用」" : "");
                         case COLLISION -> "首行只填 A 或 C，取消可保留待决定状态";

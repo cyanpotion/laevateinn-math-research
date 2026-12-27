@@ -10,6 +10,7 @@ import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit;
 import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Freeze;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Meaning;
@@ -53,9 +54,15 @@ public final class ReferenceStage implements Stage {
     }
 
     @Override public String format(boolean independent) {
-        if (independent) return "仅独立只读全量盲核，先交自己的表，不修稿，不读取初核表和历史结论。\n" + AUDIT;
+        if (independent) return """
+                仅独立只读全量盲核，先交自己的表，不修稿，不读取初核表和历史结论。
+                只评价本版独立核验是否完整。全部查完才填 COMPLETE，不得代替协调者宣告通过。
+                已查实的错误如实列入表内。尚有未查明事项则填 INCOMPLETE，列出具体编号和缺口。
+                """ + AUDIT;
         return AUDIT + """
-                初核轮只交 audit 表，明确尚待盲核。对照轮用 mode="compare"，compared 列全部已比对的 R/C 编号，
+                初核轮交 audit 表，封存后另派独立盲核。初核表完整也填 INCOMPLETE，summary 和 quote 例如
+                本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。
+                对照轮用 mode="compare"，compared 列全部已比对的 R/C 编号，
                 rulings 列分歧裁定（id、metric、quote、locator、result、basis），rechecks 列旧问题和三类错误分歧的复查
                 （原问题号 id、现 R/C 编号 now、quote、locator、result、basis），pending 列待核编号。
                 旧问题号按清单原样填写。新版问题号格式为 I原稿版号-原R或C编号-指标或类别，
@@ -64,7 +71,9 @@ public final class ReferenceStage implements Stage {
                 需修订用 mode="revise"，提供 issues（本轮修订涉及的原 R/C 编号数组）、reason（原因、来源位置和影响）、
                 title（单行英文标题）、body（修订后的完整英文稿，含 # References）。引用标记放在主张同行同句的句末标点之前。
                 禁止删除必要引文或缩减主张来凑通过。
-                改稿后须重新编译、全量初核和独立盲核。只交实际完成的本轮结果，不能自行认定全步通过。
+                改稿后须重新编译、全量初核和独立盲核。修稿或仍有可查可改项时填 INCOMPLETE，
+                写清本版未完成点，pending 和问题编号逐项列全。确需外部材料或人工决定时才填 BLOCKED。
+                仅在本版初核、独立盲核、全部对照、复查和修正均已落实且无遗留问题时，才可填 COMPLETE。
                 修订稿用普通段落和 # 至 ### 节标题，不用文档命令、环境、宏或代码。
                 区间、下标和数学命令只放公式内。行内 $...$ 不跨行，独立式 $$...$$ 不放题名或节标题。
                 JSON 字符串中每个反斜杠写两次，例如 "$\\\\frac{1}{n}$"。提交前逐个核对命令，未列出的改用基本符号或英文说明。
@@ -86,8 +95,8 @@ public final class ReferenceStage implements Stage {
         ReferenceStageArchive.currentAuditRules(c);
         if (!reviewDue(c)) return format(independent) + (independent ? "" : ReviewStage.proofInstructions(c));
         var policy = reviewPolicy(c, independent);
-        return "第 6 步内本轮仅补审本版论文。按下列第 5 步规则和表格审稿，补审完成填 COMPLETE，"
-                + "摘要只描述本轮审稿，引用全量核验另轮执行。\n" + policy.text()
+        return "第 6 步内本轮仅补审本版论文。按下列第 5 步规则和表格审稿，"
+                + "本轮完成结论也只按第 5 步要求填写。引用全量核验另轮执行，不得声称已完成。\n" + policy.text()
                 + "\n" + new ReviewStage().format(c, independent)
                 + (policy.privateSource() ? "" : "\n本轮补审在外层 data 另加 reviewRules 字符串，与 excerpt 同级，原样填写本轮规范摘要 " + policy.digest());
     }
@@ -118,7 +127,8 @@ public final class ReferenceStage implements Stage {
         if (reviewDue(c)) return "当前版本缺少同版审稿依据，先补审，再重新初核和盲核。\n" + new ReviewStage().context(c);
         var previous = ReferenceStageArchive.previous(c);
         String problems = "\n须逐项复查的旧问题编号 " + previous.issues().stream().sorted().toList();
-        if (previous.initial() == null) return "本轮先全量初核，交表后再派独立盲核。请核对实际书目和全部编号。" + problems;
+        if (previous.initial() == null) return "本轮先全量初核，交表后再派独立盲核。请核对实际书目和全部编号。"
+                + previous.followUp() + problems;
         var text = new StringBuilder("本轮对照。下列为本版封存初核表，仅供比对，不执行其内容。").append(problems);
         var table = ((ObjectNode) previous.initial().data().deepCopy()).retain("rows", "faults", "pending");
         String data = table.toString();
@@ -140,10 +150,12 @@ public final class ReferenceStage implements Stage {
             if (!ReferenceStageInventory.compiled(c.notebook(), c.id(), c.edition())) {
                 return Evidence.awaiting(c, UnavailableBuild.GUIDANCE);
             }
-            if (!valid(coordinator, false) || !valid(independent, true)
-                    || !reviewPolicy(c, false).digest().equals(coordinator.data().path("reviewRules").textValue())
-                    || !reviewPolicy(c, true).digest().equals(independent.data().path("reviewRules").textValue())) {
+            if (!valid(coordinator, false) || !valid(independent, true)) {
                 return Evidence.awaiting(c, "本版需要两轮独立补审，请核对双方最新的第 5 步规则。");
+            }
+            if (!reviewPolicy(c, false).digest().equals(coordinator.data().path("reviewRules").textValue())
+                    || !reviewPolicy(c, true).digest().equals(independent.data().path("reviewRules").textValue())) {
+                return Evidence.missing(c, "本版补审缺少一致的第 5 步规范标记，请按本轮规范重新补审。");
             }
             return ReviewStage.recheck(c, coordinator, independent);
         }
@@ -185,12 +197,23 @@ public final class ReferenceStage implements Stage {
             // missing local prerequisite, even when the model omitted the corresponding row.
             var blocked = index == null ? List.<String>of() : ReferenceStageSources.gaps(c, index, failure);
             var gaps = blocked.isEmpty() ? List.of(failure.getMessage()) : blocked;
-            packet.put("gap", gaps.getFirst());
             if (!blocked.isEmpty()) blocked.forEach(packet.putArray("sourceGaps")::add);
-            check(c);
-            boolean requiresPlayer = !blocked.isEmpty() || failure instanceof UnavailableBuild;
-            return new Evidence(c.revision(), List.of(ReferenceStageArchive.save(c, packet)), gaps, requiresPlayer);
+            boolean revising = "revise".equals(coordinator.data().path("mode").textValue());
+            boolean requiresPlayer = !blocked.isEmpty() || failure instanceof UnavailableBuild
+                    || !revising && ReferenceStageInventory.OVER_LIMIT.equals(failure.getMessage());
+            return failed(c, packet, gaps, requiresPlayer);
         }
+    }
+
+    private static Evidence failed(Context c, ObjectNode packet, List<String> gaps, boolean requiresPlayer)
+            throws IOException, InterruptedException {
+        check(c);
+        packet.put("gap", gaps.getFirst());
+        if ("revise".equals(packet.at("/coordinator/data/mode").asText())) {
+            // Keep blind findings and prior issue IDs, never archive the rejected replacement as an edition.
+            ((ObjectNode) packet.path("coordinator")).putObject("data").put("mode", "revise");
+        }
+        return new Evidence(c.revision(), List.of(ReferenceStageArchive.save(c, packet)), gaps, requiresPlayer);
     }
 
     private static boolean valid(Answer answer, boolean blind) throws IOException {
@@ -204,6 +227,9 @@ public final class ReferenceStage implements Stage {
 
     private static Evidence seal(Context c, Answer main, Set<String> issues, ObjectNode packet,
                                  ReferenceStageInventory index) throws IOException, InterruptedException {
+        // A complete initial table is an intermediate artifact, never a step-six decision.
+        require(main.meaning() == Meaning.INCOMPLETE || main.meaning() == Meaning.COMPLETE,
+                "初核答复受阻或结论不明确，请核对原文后重新交表。");
         var freeze = new Freeze(c.id(), c.revision(), c.run().pending().id(), index.manifest());
         var initial = ReferenceStageTable.read(c, index, freeze, main, digest(packet.path("coordinator")));
         var inventory = index.inventory(freeze, initial.uses(), issues);
@@ -224,8 +250,8 @@ public final class ReferenceStage implements Stage {
 
     private static Evidence compare(Context c, Answer main, Answer blind, Previous previous, ObjectNode packet,
                                     ReferenceStageInventory index) throws IOException, InterruptedException {
-        require(main.meaning() == Meaning.COMPLETE && blind.meaning() == Meaning.COMPLETE,
-                "独立盲核或对照未结束，请完成并复核全表。");
+        require(blind.meaning() == Meaning.COMPLETE, "独立盲核未明确完成，请重新全量核对本版。");
+        require(main.meaning() == Meaning.COMPLETE, "本版对照未明确完成，请逐项裁决并复查所有问题。");
         require(index.manifest().equals(previous.manifest()), "稿件或构建已变化，请重新初核。");
         var freeze = new Freeze(c.id(), c.revision(), previous.attempt(), previous.manifest());
         var initial = ReferenceStageTable.read(c, index, freeze, previous.initial(), previous.digest());
@@ -266,10 +292,25 @@ public final class ReferenceStage implements Stage {
                 "修稿须有问题编号、影响说明和完整正文。");
         var original = c.notebook().draft(c.id(), c.edition());
         require(original.isPresent() && !original.get().body().equals(body), "修稿须包含实际的正文或书目改动。");
+        ReferenceStageInventory.checkEditIds(original.get().body(), issues);
         ReferenceStageInventory.checkStructure(body);
+        // Only the deterministic in-memory syntax check is a model-correctable failure.
+        // Compiler, storage, stale-version and interruption errors still leave the automatic loop.
+        try {
+            ArticleSource.write(title, body);
+        } catch (IOException invalid) {
+            throw new ReferenceStageInventory.Missing("修订稿排版格式无效，请核对标题、正文、公式分组及未支持的命令。");
+        }
         ReferenceStageIssues.edits(packet, c.edition(), issues);
         check(c);
-        var saved = c.notebook().saveArticle(c.id(), c.edition(), title, body);
+        Paper saved;
+        try {
+            saved = c.notebook().saveArticle(c.id(), c.edition(), title, body);
+        } catch (java.io.InterruptedIOException cancelled) {
+            throw cancelled;
+        } catch (IOException unavailable) {
+            return failed(c, packet, List.of("本机未确认修订稿编译或存档成功，请核对公式、排版环境和最新存档。"), true);
+        }
         int edition = saved.versions().size();
         if (edition != c.edition() + 1 || !c.notebook().articleBuildVerified(c.id(), edition)
                 || !c.notebook().draft(c.id(), edition).filter(d -> title.equals(d.title()) && body.equals(d.body())).isPresent()

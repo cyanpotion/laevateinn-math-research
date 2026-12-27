@@ -86,14 +86,9 @@ final class CodexFullJourneyTest {
         assertTrue(request.message().input().contains(TOTAL));
         if (book.run(id).orElseThrow().used() == 1) {
             assertEquals(2, ClaimDesk.reviewed(book, id, 2, profile).orElseThrow().rows().size());
-            return """
-                    {"status":"COMPLETE","summary":"已完成清单复核。","quote":"已完成清单复核。","gaps":[],"data":{"claims":[]}}
-                    """;
+            return FullJourneyTest.proofReply(JSON.createObjectNode());
         }
-        var reply = JSON.createObjectNode().put("status", "INCOMPLETE")
-                .put("summary", "声明候选已列出，尚待核定。").put("quote", "尚待核定。");
-        reply.putArray("gaps").add("待玩家核定全文并执行本机检查。");
-        var data = reply.putObject("data");
+        var data = JSON.createObjectNode();
         var claims = data.putArray("claims");
         var lines = book.draft(id, 2).orElseThrow().body().lines().toList();
         for (String target : List.of(BASE, ZERO)) {
@@ -108,7 +103,7 @@ final class CodexFullJourneyTest {
                 .put("proof", "rw [Nat.add_mul, Nat.one_mul]");
         proofs.addObject().put("target", ZERO).put("statement", ": (1 + 1) * (0 : Nat) = 0 ∧ (0 : Nat) + 0 = 0")
                 .put("proof", "constructor\nrfl\nrfl");
-        return reply.toString();
+        return FullJourneyTest.proofReply(data);
     }
 
     private ResearchRun run(ResearchPilot pilot, CodexJourney server) throws Exception {

@@ -35,6 +35,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** The editor uses one numbered reference per line and one bracketed marker per occurrence. */
 record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> works, List<String> origins,
                                List<Occurrence> uses, Map<String, Site> sites) {
+    static final String OVER_LIMIT = "单次核验清单过长，请人工复核。";
     private static final String NUMBER = "[1-9][0-9]{0,3}";
     private static final Pattern MARKER = Pattern.compile("\\[(" + NUMBER + ")]");
     private static final Pattern ENTRY = Pattern.compile("^" + MARKER + "\\h++(.+)\\h(https://\\S+)$");
@@ -136,6 +137,18 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
         }
     }
 
+    /** Bind an edit to real pre-edit positions wherever the original has a usable index. */
+    static void checkEditIds(String original, Set<String> ids) throws IOException {
+        ReferenceStageInventory before;
+        try {
+            before = parse("", "", original, Map.of());
+        } catch (Missing legacy) {
+            // The revision may itself be repairing malformed bibliography or citation markers.
+            return;
+        }
+        require(before.sites.keySet().containsAll(ids), "修稿问题编号须来自本版书目或正文引用。");
+    }
+
     /** Revisions must retain an auditable structure once established. Older notes may need several repair passes. */
     static void preserveStructure(String original, String proposed) throws IOException {
         try {
@@ -226,7 +239,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                 int end = breaks.find() ? breaks.end() : lines[index].length();
                 String sentence = null;
                 while (marker.find()) {
-                    require(uses.size() < 1000, "单次核验清单过长，请人工复核。");
+                    require(uses.size() < 1000, OVER_LIMIT);
                     while (marker.start() >= end) {
                         from = end;
                         end = breaks.find() ? breaks.end() : lines[index].length();
@@ -239,7 +252,7 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                     uses.add(new Occurrence(id, Integer.parseInt(marker.group(1)), site.line(), site.column(), sentence));
                 }
             }
-            require(works.size() + uses.size() <= 1000, "单次核验清单过长，请人工复核。");
+            require(works.size() + uses.size() <= 1000, OVER_LIMIT);
         }
         require(!works.isEmpty() && !uses.isEmpty(), "书目或正文引用为空，不能确认全量覆盖。");
         var cited = new HashSet<Integer>();

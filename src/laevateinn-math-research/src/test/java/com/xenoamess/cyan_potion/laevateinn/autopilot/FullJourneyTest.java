@@ -16,6 +16,7 @@ import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Status;
@@ -114,10 +115,7 @@ final class FullJourneyTest {
                 if (run.used() == 0) return declarations(book.draft(id).orElseThrow().body().lines().toList());
                 assertEquals(1, run.used(), run.gaps()::toString);
                 assertTrue(ClaimDesk.reviewed(book, id, 2, profile).isPresent());
-                return """
-                        {"status":"COMPLETE","summary":"已完成本版清单复核。","quote":"已完成本版清单复核。",
-                         "gaps":[],"data":{"claims":[]}}
-                        """;
+                return proofReply(JSON.createObjectNode());
             }
             assertTrue(message.input().contains(CLAIM));
             var lines = book.draft(id).orElseThrow().body().lines().toList();
@@ -135,11 +133,18 @@ final class FullJourneyTest {
         }
     }
 
+    static String proofReply(ObjectNode data) {
+        String conclusion = "本版全文所有数学结论均已完成形式化证明。";
+        var reply = JSON.createObjectNode().put("status", "COMPLETE")
+                .put("summary", conclusion).put("quote", conclusion);
+        reply.putArray("gaps");
+        if (!data.has("claims")) data.putArray("claims");
+        reply.set("data", data);
+        return reply.toString();
+    }
+
     private static String declarations(List<String> lines) {
-        var reply = JSON.createObjectNode().put("status", "INCOMPLETE")
-                .put("summary", "候选已列出，尚待核定。").put("quote", "尚待核定。");
-        reply.putArray("gaps").add("待玩家核定全文并执行本机检查。");
-        var data = reply.putObject("data");
+        var data = JSON.createObjectNode();
         var claims = data.putArray("claims");
         for (String target : List.of(GENERAL, ZERO)) {
             String theorem = target.equals(GENERAL) ? "Theorem 1. " + TOTAL : "Theorem 2. " + AuditJourneyTest.ZERO;
@@ -153,7 +158,7 @@ final class FullJourneyTest {
                 .put("proof", "rw [Nat.add_mul, Nat.one_mul]");
         proofs.addObject().put("target", ZERO).put("statement", ": (0 : Nat) + 0 = 0 ∧ (1 + 1) * (0 : Nat) = 0")
                 .put("proof", "constructor\nrfl\nrfl");
-        return reply.toString();
+        return proofReply(data);
     }
 
     private ResearchRun send(ResearchPilot pilot, ResearchPilot.Channel channel) throws Exception {
@@ -182,13 +187,13 @@ final class FullJourneyTest {
         assertTrue(resumed.skipped().isEmpty());
     }
 
-    private void skip(ResearchPilot pilot, ResearchRun result) throws Exception {
+    private void restoreLegacyProofSkip(ResearchPilot pilot, ResearchRun result) throws Exception {
         for (int attempt = 1; attempt <= result.limit(); attempt++) {
             assertEquals(attempt, result.used());
             assertEquals(attempt, proofRequests.size());
             var report = result.history().getLast().report();
             assertNotNull(report);
-            assertTrue(report.localGaps().stream().anyMatch(g -> g.contains("全文核定")), result.gaps()::toString);
+            assertTrue(report.localGaps().contains("请在研究记录中固定本篇 Lean 版本。"), result.gaps()::toString);
             assertTrue(report.receipts().isEmpty());
             if (attempt == result.limit()) break;
             assertEquals(Status.BLOCKED, result.status());
@@ -200,12 +205,14 @@ final class FullJourneyTest {
         assertTrue(ClaimDesk.template(book, id, 2, home, profile).contains(TARGET));
         assertTrue(ClaimDesk.reviewed(book, id, 2, profile).isEmpty());
         assertEquals(Notebook.Kind.NOTES, book.kind(id));
-        var skipped = pilot.change(id, ResearchRun::skip);
+        assertThrows(IllegalStateException.class, () -> pilot.change(id, ResearchRun::skip));
+        assertEquals(result, book.run(id).orElseThrow());
+        var skipped = book.saveRun(id, LegacySkip.skip(result));
         assertEquals(5, skipped.step());
         assertEquals(Set.of(4), skipped.skipped());
     }
 
-    @Test void fromTopicToReopenedSecondEditionWithAnExplicitUnverifiedProofSkip() throws Exception {
+    @Test void fromTopicToReopenedSecondEditionWithALegacyUnverifiedProofSkip() throws Exception {
         assumeTrue(TexCompiler.available(), "Requires local MiKTeX or TeX Live");
         journey(paths(), "stable", 10);
     }
@@ -311,7 +318,7 @@ final class FullJourneyTest {
             assertEquals(4, result.step(), result.gaps()::toString);
             assertEquals(10, result.limit());
             if (nativeProof) approve(pilot, result);
-            else skip(pilot, result);
+            else restoreLegacyProofSkip(pilot, result);
             AuditJourneyTest.registerSource(book, id, 2, home, profile);
             var continuation = new ThroughProof();
             finished = send(pilot, continuation);

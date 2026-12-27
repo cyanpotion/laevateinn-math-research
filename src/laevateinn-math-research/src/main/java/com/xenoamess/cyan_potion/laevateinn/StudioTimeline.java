@@ -125,12 +125,15 @@ final class StudioTimeline {
                     + "再到「研究记录 → 核对请求」处理，不自动重发。";
             case UNKNOWN -> "尚未确认请求是否受理。确认后台处理已停止后，到「研究记录 → 核对请求」处理，不自动重发。";
             case BLOCKED -> "遇到阻碍。核对并解决后到「研究记录 → 处理研究」选择「已解除」。"
-                    + (run.used() == run.limit() ? "本组已用完，解除后还须决定续组、停下或跳过。" : "");
-            case PAUSED -> "本步结果已通过，恢复后才推进。";
+                    + (run.used() == run.limit() ? "本组已用完，解除后还须决定" + StudioReview.limitOptions(run) + "。" : "")
+                    + run.skipBlock();
+            case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步。" + run.skipBlock()
+                    : "本步结果已通过，恢复后才推进。";
             case STOPPED -> "本步已停止。";
-            case LIMIT -> "本组已达上限，本步未通过。"
+            case LIMIT -> "本组已达上限，本步未通过。" + run.skipBlock()
                     + (run.hold() == ResearchRun.Hold.NONE ? "请选择" : "恢复后可选择")
-                    + "继续一组、停止或跳过本步。请到「研究记录 → 处理研究」决定。";
+                    + (run.skipBlock().isEmpty() ? "继续一组、停止或跳过本步" : StudioReview.limitOptions(run))
+                    + "。请到「研究记录 → 处理研究」决定。";
             case COLLISION -> "遇到撞题。到「研究记录 → 处理研究」决定寻找衍生问题，或保留文件并结束本篇。";
             case SHELVED -> "流程已结束，论文已上架。结论和引用仍以核验记录为准。";
             case POOL -> "本批已结束，仅保留核实的题卡。";

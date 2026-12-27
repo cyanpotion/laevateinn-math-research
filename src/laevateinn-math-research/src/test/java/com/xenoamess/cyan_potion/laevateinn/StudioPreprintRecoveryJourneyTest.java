@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.preprints.PreprintDesk;
 import com.xenoamess.cyan_potion.laevateinn.publication.PublicationJournal;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoClient.Stage;
 import com.xenoamess.cyan_potion.laevateinn.zenodo.ZenodoVersionTest.Sandbox;
@@ -135,7 +136,7 @@ final class StudioPreprintRecoveryJourneyTest {
                 run = run.dispatch("draft", "rules");
                 run = run.finish(run.pending().id(), StepReport.unverified("draft", "待核"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         String revision = LessonBook.revision(book.store(), id);
         String rules = new RuleLoader(RULES_HOME.resolve("math_research_public"))
@@ -144,7 +145,7 @@ final class StudioPreprintRecoveryJourneyTest {
         var receipts = StepReport.required(6).stream().map(check -> check == StepReport.Check.FINAL_FILES
                 ? new StepReport.Receipt(check, revision, "reference-files", "sha256:" + digest)
                 : new StepReport.Receipt(check, revision, "synthetic-" + check, "location-" + check)).toList();
-        String done = "本轮核验通过。";
+        String done = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
         book.saveRun(id, sent.finish(sent.pending().id(), new StepReport(revision, done,
                 StepReport.Meaning.COMPLETE, done, List.of(), receipts)));
     }

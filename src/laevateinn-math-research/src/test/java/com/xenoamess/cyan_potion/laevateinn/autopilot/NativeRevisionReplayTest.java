@@ -134,7 +134,7 @@ class NativeRevisionReplayTest {
 
     private static ResearchRun finish(Stage.Context c, Stage.Evidence evidence) throws IOException {
         var meaning = evidence.requiresPlayer() ? StepReport.Meaning.BLOCKED : StepReport.Meaning.COMPLETE;
-        String answer = evidence.requiresPlayer() ? "新版等待核定" : "本机核对通过";
+        String answer = evidence.requiresPlayer() ? "新版等待核定" : "本版全文所有数学结论均已完成形式化证明。";
         var report = new StepReport(evidence.revision(), answer, meaning, answer, evidence.gaps(), evidence.receipts());
         return c.run().finish(c.run().pending().id(), c.currentRevision(), report);
     }

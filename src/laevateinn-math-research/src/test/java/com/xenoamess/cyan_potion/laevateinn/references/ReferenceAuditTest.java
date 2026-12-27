@@ -72,8 +72,9 @@ class ReferenceAuditTest {
         assertEquals(List.of(2, 2, 3, 5, 3, 2, 2), java.util.Arrays.stream(Metric.values())
                 .map(m -> result.rates().get(m).counted()).toList());
         assertEquals(ZERO, result.openFaults());
-        var report = new StepReport("commit", "已完成全部核验", StepReport.Meaning.COMPLETE,
-                "已完成全部核验", result.gaps(), result.receipts());
+        String conclusion = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+        var report = new StepReport("commit", conclusion, StepReport.Meaning.COMPLETE,
+                conclusion, result.gaps(), result.receipts());
         assertTrue(report.gaps(6).isEmpty());
     }
 

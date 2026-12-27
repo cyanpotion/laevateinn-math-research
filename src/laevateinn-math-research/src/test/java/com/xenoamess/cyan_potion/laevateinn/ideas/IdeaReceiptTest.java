@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.ideas;
 
 import com.xenoamess.cyan_potion.laevateinn.conjecture.ConjectureBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -93,7 +94,7 @@ final class IdeaReceiptTest {
         var run = notebook.run(linked).orElseThrow();
         for (int step = 1; step <= 7; step++) {
             run = run.dispatch("v1", "offline");
-            run = run.finish(run.pending().id(), StepReport.unverified("v1", "Pending")).skip();
+            run = LegacySkip.skip(run.finish(run.pending().id(), StepReport.unverified("v1", "Pending")));
         }
         notebook.saveRun(linked, run);
         var pool = profile.resolve("topics/pool.json");

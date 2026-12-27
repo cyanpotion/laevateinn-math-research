@@ -1,9 +1,11 @@
 package com.xenoamess.cyan_potion.laevateinn.autopilot;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
@@ -14,8 +16,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory.*;
@@ -36,6 +43,7 @@ class ProofStageTest {
             """;
     private static final String MANIFEST = "{\"version\":\"1.2.0\",\"packages\":[]}";
     private static final String BODY = "Theorem 1. One equals one.";
+    private static final String COMPLETE = "本版全文所有数学结论均已完成形式化证明。";
     private static final String PROPOSAL = """
             {"claims":[{"line":1,"statement":"Theorem 1. One equals one.","target":"Example.identity"}]}
             """;
@@ -200,8 +208,8 @@ class ProofStageTest {
         var stage = new ProofStage((_, _) -> { throw new AssertionError("unexpected tools"); });
         var result = stage.apply(c, proposal(PROPOSAL), null);
         assertTrue(result.receipts().isEmpty());
-        assertTrue(result.requiresPlayer());
-        assertTrue(result.gaps().stream().anyMatch(g -> g.contains("全文核定")));
+        assertFalse(result.requiresPlayer());
+        assertTrue(result.gaps().stream().anyMatch(g -> g.contains("premises") && g.contains("declarations")));
         assertTrue(form(c).contains("待审候选"));
         assertTrue(form(c).contains("Example.identity"));
         assertTrue(c.notebook().store().readEvidence(c.id(), CLAIMS).isEmpty());
@@ -265,8 +273,8 @@ class ProofStageTest {
         assertTrue(evidence.gaps().isEmpty(), evidence.gaps().toString());
         assertEquals(Set.of(StepReport.Check.INVENTORY, StepReport.Check.LOCAL_PROOFS), evidence.receipts()
                 .stream().map(StepReport.Receipt::check).collect(Collectors.toSet()));
-        var report = new StepReport(c.revision(), "本机检查通过。官方核验未执行。", StepReport.Meaning.COMPLETE,
-                "本机检查通过", evidence.gaps(), evidence.receipts());
+        var report = new StepReport(c.revision(), COMPLETE, StepReport.Meaning.COMPLETE,
+                COMPLETE, evidence.gaps(), evidence.receipts());
         assertEquals(5, c.run().finish(c.run().pending().id(), report).step());
         assertTrue(ProofStage.current(c));
         assertTrue(ProofStage.currentSummary(c).orElseThrow().contains("已隔离"));
@@ -405,8 +413,8 @@ class ProofStageTest {
         assertEquals(List.of("Example.identity", "Example.playerName"),
                 inventory.claims().stream().map(Claim::target).toList());
         assertTrue(ProofStage.current(c));
-        var report = new StepReport(c.revision(), "结论核定完成。", StepReport.Meaning.COMPLETE,
-                "结论核定完成", evidence.gaps(), evidence.receipts());
+        var report = new StepReport(c.revision(), COMPLETE, StepReport.Meaning.COMPLETE,
+                COMPLETE, evidence.gaps(), evidence.receipts());
         assertEquals(5, c.run().finish(c.run().pending().id(), report).step());
     }
 
@@ -433,8 +441,79 @@ class ProofStageTest {
     @Test void anEmptyListCannotApproveAnUnreviewedManuscript() throws Exception {
         var c = start();
         var evidence = noTools().apply(c, proposal(EMPTY), null);
-        assertTrue(evidence.requiresPlayer());
+        assertFalse(evidence.requiresPlayer());
+        assertTrue(evidence.gaps().getFirst().contains("非空 claims"));
         assertTrue(evidence.receipts().isEmpty());
+        assertFalse(ProofStage.current(c));
+    }
+
+    @Test void repairableSubmissionsCarryOnlyLocalDiagnosticsUntilThePreviewNeedsApproval() throws Exception {
+        var book = new Notebook(GAME, home, home.resolve("collection"));
+        String id = book.start(book.topics().add("Identity", "Check an equality.").id(), LOCK, 6).id();
+        book.saveDraft(id, "Identity", BODY);
+        var ready = book.saveRun(id, ResearchRun.start(id, 4, 6).instruct("all", "逐项覆盖全文。"));
+        var inputs = new ArrayList<String>();
+        var channel = new ResearchPilot.Channel() {
+            @Override public boolean valid() { return true; }
+            @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
+                    throws IOException {
+                assertEquals(4, step);
+                assertTrue(message.instructions().contains(COMPLETE));
+                assertTrue(book.store().readEvidence(id, CANDIDATE).isEmpty());
+                inputs.add(message.input());
+                var data = (ObjectNode) JSON.readTree(WITH_DRAFT);
+                switch (inputs.size()) {
+                    case 1 -> data.remove("declarations");
+                    case 2 -> data.putArray("declarations");
+                    case 3 -> ((ObjectNode) data.get("declarations").get(0)).put("proof", "private-invalid-tactic");
+                    case 4, 5 -> { }
+                    default -> fail("Must wait for human approval");
+                }
+                boolean claimsComplete = inputs.size() >= 4;
+                String summary = switch (inputs.size()) {
+                    case 4 -> "仅完成有限样例的核对。";
+                    case 5 -> COMPLETE;
+                    default -> "本轮尚未完成。";
+                };
+                var reply = JSON.createObjectNode().put("status", claimsComplete ? "COMPLETE" : "INCOMPLETE")
+                        .put("summary", summary).put("quote", summary);
+                var gaps = reply.putArray("gaps");
+                if (!claimsComplete) gaps.add("private-gap");
+                reply.set("data", data);
+                return reply.toString();
+            }
+        };
+        try (var pilot = new ResearchPilot(book, GAME, home, 1, Map.of(4, noTools()), ignored -> { })) {
+            var stopped = pilot.start(ready, 80, Stage.revisionOf(book, id), channel)
+                    .toCompletableFuture().get(90, TimeUnit.SECONDS);
+            assertEquals(ResearchRun.Status.BLOCKED, stopped.status());
+            assertEquals(4, stopped.step());
+            assertEquals(5, stopped.used());
+            assertEquals(ResearchRun.Action.BLOCK, stopped.history().getLast().action());
+            assertTrue(stopped.history().stream().filter(e -> e.report() != null)
+                    .allMatch(e -> e.report().receipts().isEmpty()));
+        }
+        assertEquals(5, inputs.size());
+        assertTrue(inputs.get(1).contains("仅有结论清单"));
+        assertTrue(inputs.get(2).contains("declarations 数量"));
+        assertTrue(inputs.get(3).contains("第 1 项") && inputs.get(3).contains("proof"));
+        assertTrue(inputs.get(4).contains("尚未明确完成全文形式化"));
+        assertTrue(inputs.stream().noneMatch(input -> input.contains("private-")));
+        assertTrue(book.store().readCommittedEvidence(id, CANDIDATE, 1 << 20).isPresent());
+        assertTrue(book.store().readEvidence(id, CLAIMS).isEmpty());
+        assertTrue(ClaimDesk.reviewed(book, id, 1, home).isEmpty());
+    }
+
+    @Test void anIncompleteCoverageCheckCannotStartReplayEvenOnAnApprovedList() throws Exception {
+        var c = start();
+        approve(c);
+        var answer = new Stage.Answer(JSON.readTree(EMPTY), "review", false, Instant.EPOCH, Instant.EPOCH,
+                false, StepReport.Meaning.INCOMPLETE);
+        var result = noTools().apply(c, answer, null);
+        assertFalse(result.requiresPlayer());
+        assertFalse(result.gaps().isEmpty());
+        assertTrue(result.receipts().isEmpty());
+        assertTrue(c.notebook().store().readEvidence(c.id(), CLAIMS).isEmpty());
         assertFalse(ProofStage.current(c));
     }
 

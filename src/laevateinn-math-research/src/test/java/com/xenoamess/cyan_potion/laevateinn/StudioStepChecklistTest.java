@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -16,7 +17,12 @@ class StudioStepChecklistTest {
     private static StepReport complete(int step, String round) {
         var receipts = StepReport.required(step).stream().map(check ->
                 new Receipt(check, PRIVATE, PRIVATE + check + round, "file-" + check + round)).toList();
-        return new StepReport(PRIVATE, "已完成。", StepReport.Meaning.COMPLETE, "已完成", List.of(), receipts);
+        String done = switch (step) {
+            case 4 -> "本版全文所有数学结论均已完成形式化证明。";
+            case 6 -> "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+            default -> "已完成。";
+        };
+        return new StepReport(PRIVATE, done, StepReport.Meaning.COMPLETE, done, List.of(), receipts);
     }
 
     private static ResearchRun settle(ResearchRun run, StepReport report) {
@@ -113,12 +119,13 @@ class StudioStepChecklistTest {
     }
 
     @Test void oldProofReceiptsRequireTheFullIntersectionAndRemainUnverifiedWhenSkipped() {
-        var report = new StepReport(PRIVATE, "已完成。", StepReport.Meaning.COMPLETE, "已完成", List.of(),
+        String done = complete(4, "old").quote();
+        var report = new StepReport(PRIVATE, done, StepReport.Meaning.COMPLETE, done, List.of(),
                 List.of(new Receipt(Check.INVENTORY, PRIVATE, PRIVATE, PRIVATE),
                         new Receipt(Check.LOCAL_PROOFS, "old", PRIVATE, PRIVATE)));
         var limit = settle(ResearchRun.start(PRIVATE, 4, 1), report);
         assertTrue(StudioStepChecklist.report(limit).contains("当前待核 2 项"));
-        String skipped = StudioStepChecklist.report(limit.skip());
+        String skipped = StudioStepChecklist.report(LegacySkip.skip(limit));
         assertTrue(skipped.contains("跳过时待核 2 项"));
         assertTrue(skipped.contains("回执版本不符  " + Check.LOCAL_PROOFS.description()));
         assertTrue(skipped.contains("同一编号两项都通过"));

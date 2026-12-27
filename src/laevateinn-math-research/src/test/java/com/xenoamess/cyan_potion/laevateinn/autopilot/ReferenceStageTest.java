@@ -16,6 +16,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 import com.xenoamess.cyan_potion.laevateinn.texbuild.TexCompiler;
 import com.xenoamess.cyan_potion.laevateinn.texcheck.TexPreflight;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -40,6 +41,9 @@ class ReferenceStageTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String ORIGIN = "https://example.org/trees";
     private static final String QUOTE = "Every tree is connected";
+    private static final String INITIAL = "本版全篇参考文献及引用初核已完成，仍需独立盲核及对照。";
+    private static final String BLIND = "本版全篇参考文献及引用的独立盲核已完成。";
+    private static final String FINISHED = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
     private static final String BODY = "# Introduction\nEvery tree is connected [1].\n\n"
             + "# References\n[1] A. Example. Tree properties. 2025. " + ORIGIN;
     private static final Path HOME = Path.of("").toAbsolutePath();
@@ -88,10 +92,14 @@ class ReferenceStageTest {
     }
 
     private Context ready(boolean formal, String body) throws Exception {
+        return ready(formal, body, 10);
+    }
+
+    private Context ready(boolean formal, String body, int limit) throws Exception {
         assumeTrue(!formal || TexCompiler.available(), "A local TeX engine is needed to exercise actual edition receipts");
         var profile = root.resolve("profile");
         var notebook = new Notebook(root, profile);
-        String id = notebook.start(notebook.topics().add("A tree", "Is it connected?").id(), "").id();
+        String id = notebook.start(notebook.topics().add("A tree", "Is it connected?").id(), "", limit).id();
         if (formal) notebook.saveArticle(id, 0, "Trees", body);
         else notebook.saveDraft(id, 0, "Trees", body);
         var run = notebook.run(id).orElseThrow();
@@ -101,7 +109,7 @@ class ReferenceStageTest {
                 run = run.dispatch(revision, "earlier");
                 run = run.finish(run.pending().id(), StepReport.unverified(revision, "未核实"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         notebook.saveRun(id, run);
         return new Context(notebook, HOME, profile, run, 1, 70, revision);
@@ -173,8 +181,10 @@ class ReferenceStageTest {
     }
 
     private ResearchRun finish(Context c, Evidence checked) {
-        var report = new StepReport(checked.revision(), "本轮核验已完成。",
-                checked.requiresPlayer() ? Meaning.BLOCKED : Meaning.COMPLETE, "已完成",
+        String conclusion = checked.gaps().isEmpty() ? FINISHED : "本版核验仍需继续。";
+        var report = new StepReport(checked.revision(), conclusion,
+                checked.requiresPlayer() ? Meaning.BLOCKED : checked.gaps().isEmpty() ? Meaning.COMPLETE : Meaning.INCOMPLETE,
+                conclusion,
                 checked.gaps(), checked.receipts(), checked.gaps().size());
         return c.run().finish(c.run().pending().id(), checked.revision(), report);
     }
@@ -280,7 +290,7 @@ class ReferenceStageTest {
 
     @Test void blindAndCoordinatorReceiveOnlyFrozenCoordinatesBeforeComparingTheirOwnFindings() throws Exception {
         String body = BODY.replace("# References", "A simple path is finite.\n\n".repeat(90) + "# References");
-        var c = ready(true, body);
+        var c = ready(true, body, 3);
         var pdf = register(c);
         var index = ReferenceStageInventory.read(c);
         String material = index.material();
@@ -300,7 +310,7 @@ class ReferenceStageTest {
             }
             @Override public String send(UUID request, Message message, boolean search, boolean independent, int step) {
                 calls++;
-                assertTrue(calls <= 3);
+                assertTrue(calls <= 4);
                 assertTrue(search);
                 assertEquals(6, step);
                 assertEquals(calls == 2, independent);
@@ -312,15 +322,22 @@ class ReferenceStageTest {
                     assertFalse(message.instructions().contains(secret));
                 }
                 boolean comparing = calls == 3;
+                if (independent) assertTrue(message.instructions().contains(BLIND));
+                if (comparing) assertTrue(message.instructions().contains(FINISHED));
                 assertEquals(comparing, message.input().contains(firstNote));
                 assertEquals(comparing, message.input().contains(secondNote));
                 assertFalse(message.instructions().contains(firstNote));
+                if (calls == 4) {
+                    assertTrue(message.input().contains("对照未明确完成"));
+                    assertFalse(message.input().contains("上轮自由文本"));
+                }
                 var reply = JSON.createObjectNode();
                 if (comparing) {
-                    reply.put("status", "BLOCKED").put("summary", "本轮对照待核。").put("quote", "待核");
+                    reply.put("status", "COMPLETE").put("summary", "本轮对照结束。上轮自由文本。").put("quote", "本轮对照结束。");
                     reply.set("data", compare());
                 } else {
-                    reply.put("status", "COMPLETE").put("summary", "本轮核对已完成。").put("quote", "已完成");
+                    String note = independent ? BLIND : INITIAL;
+                    reply.put("status", independent ? "COMPLETE" : "INCOMPLETE").put("summary", note).put("quote", note);
                     var audit = table();
                     var check = (ObjectNode) audit.at("/rows/0/checks/CORRECTIONS");
                     check.put("basis", independent ? secondNote : firstNote);
@@ -332,15 +349,21 @@ class ReferenceStageTest {
         };
         try (var pilot = new ResearchPilot(c.notebook(), HOME, c.profile(), 1, Map.of(6, stage), ignored -> {})) {
             var result = pilot.start(c.run(), 70, c.revision(), script).toCompletableFuture().get(120, TimeUnit.SECONDS);
-            assertEquals(3, script.calls);
-            assertEquals(2, result.used());
-            assertEquals(ResearchRun.Status.BLOCKED, result.status());
+            assertEquals(4, script.calls);
+            assertEquals(3, result.used());
+            assertEquals(6, result.step());
+            assertEquals(ResearchRun.Status.LIMIT, result.status());
             for (var event : result.history().stream().filter(e -> e.step() == 6 && e.report() != null).toList()) {
                 var packet = ReferenceStageArchive.committed(c.notebook(), c.id(), event);
                 var sites = packet.path("manuscriptSites");
                 assertEquals(index.sites().get("R1").locator(), sites.path("R1").asText());
                 assertEquals(index.sites().get("C1").locator(), sites.path("C1").asText());
                 boolean blind = packet.has("blind");
+                if (blind) {
+                    assertEquals(Meaning.INCOMPLETE, event.report().meaning());
+                    assertEquals(List.of(Check.COMMIT),
+                            event.report().receipts().stream().map(StepReport.Receipt::check).toList());
+                }
                 var search = packet.path(blind ? "blind" : "coordinator").path("correctionSearch");
                 assertEquals(1, search.path("sourceCount").asInt());
                 assertEquals(blind ? 0 : 1, search.path("listed").asInt());
@@ -367,7 +390,7 @@ class ReferenceStageTest {
         String pending = ReferenceAuditSummary.report(c.notebook(), c.id(), 1);
         assertTrue(pending.contains("待核"));
         assertFalse(pending.contains("通过") || pending.contains("100%") || pending.contains("模型自报"));
-        c.notebook().saveRun(c.id(), run.skip());
+        c.notebook().saveRun(c.id(), LegacySkip.skip(run));
         String skipped = ReferenceAuditSummary.report(c.notebook(), c.id(), 1);
         assertTrue(skipped.contains("已跳过，未验证"));
         assertFalse(skipped.contains("通过") || skipped.contains("100%"));
@@ -627,6 +650,47 @@ class ReferenceStageTest {
         assertEquals(6, finish(second, evidence).step());
         assertEquals(ResearchRun.Status.READY, finish(second, evidence).status());
         assertFalse(evidence.receipts().stream().anyMatch(r -> r.check() == Check.BLIND));
+        var retry = pending(c.notebook(), c.profile(), finish(second, evidence));
+        assertFalse(stage.needsIndependent(retry));
+        assertTrue(stage.context(retry).contains("C1 缺原文"));
+        assertFalse(stage.context(retry).contains("Every tree contains a cycle"));
+        assertFalse(stage.material(retry, true).contains("缺原文"));
+    }
+
+    @Test void aFullTableCannotSubstituteForAnUnfinishedBlindAudit() throws Exception {
+        var first = start();
+        register(first);
+        var seal = stage.apply(first, answer(table(), "first", 1, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(first, seal));
+        var blind = new Answer(table(), "unfinished", true, Instant.ofEpochSecond(3), Instant.ofEpochSecond(4),
+                true, Meaning.INCOMPLETE);
+        var failed = stage.apply(second, answer(compare(), "compare", 5, false), blind);
+        assertFalse(failed.requiresPlayer());
+        assertEquals(List.of(Check.COMMIT), failed.receipts().stream().map(StepReport.Receipt::check).toList());
+        var again = pending(first.notebook(), first.profile(), finish(second, failed));
+        assertFalse(stage.needsIndependent(again));
+        assertTrue(stage.context(again).contains("独立盲核未明确完成"));
+        assertFalse(stage.material(again, true).contains("独立盲核未明确完成"));
+        var resealed = stage.apply(again, answer(table(), "again", 7, false), null);
+        var last = pending(first.notebook(), first.profile(), finish(again, resealed));
+        assertTrue(stage.needsIndependent(last));
+        var checked = stage.apply(last, answer(compare(), "decide", 11, false), answer(table(), "reader", 9, true));
+        assertTrue(checked.gaps().isEmpty(), checked.gaps().toString());
+        assertEquals(7, finish(last, checked).step());
+    }
+
+    @Test void repairHintsAllowOnlyLocalRowAndFieldDiagnostics() {
+        var packet = JSON.createObjectNode().put("manifest", "current");
+        for (String gap : List.of("C1 核验依据不足。", "核验表缺少有效字段 claim。")) {
+            packet.put("gap", gap);
+            var local = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(gap), List.of(), 1);
+            assertTrue(ReferenceStageIssues.followUp(packet, local).contains(gap));
+            var model = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(gap), List.of());
+            assertFalse(ReferenceStageIssues.followUp(packet, model).contains(gap));
+        }
+        String secret = "C1 核验依据不足。PrivateSourceOnly";
+        var local = new StepReport("edition", INITIAL, Meaning.INCOMPLETE, INITIAL, List.of(secret), List.of(), 1);
+        assertFalse(ReferenceStageIssues.followUp(packet.put("gap", secret), local).contains("PrivateSourceOnly"));
     }
 
     @Test void legacyIssueIdsSurviveAndNewOnesStayDistinctAcrossEditions() throws Exception {
@@ -732,6 +796,7 @@ class ReferenceStageTest {
         var c = pending(ready.notebook(), ready.profile(), ready.run());
         String prompt = StageReply.instruction(stage.format(c, false));
         String syntax = ArticleSource.formulaSyntax();
+        assertTrue(prompt.contains(INITIAL));
         assertTrue(prompt.contains("mode=\"revise\""));
         assertTrue(prompt.contains(syntax));
         assertEquals(prompt.indexOf(syntax), prompt.lastIndexOf(syntax));
@@ -739,6 +804,7 @@ class ReferenceStageTest {
         assertTrue(prompt.contains(example));
         String blind = StageReply.instruction(stage.format(c, true));
         assertTrue(blind.contains("只读全量盲核"));
+        assertFalse(blind.contains(FINISHED));
         assertFalse(blind.contains("mode=\"revise\""));
         assertFalse(blind.contains(syntax));
         assertFalse(blind.contains(example));
@@ -750,25 +816,40 @@ class ReferenceStageTest {
         assertEquals(body, ArticleSource.read(source).orElseThrow().body());
     }
 
-    @Test void unsupportedRevisionMathCannotReplaceTheManuscriptOrCreateAuditEvidence() throws Exception {
+    @Test void unsupportedRevisionMathReturnsARepairTaskWithoutReplacingTheManuscriptOrCertifyingIt() throws Exception {
         var ready = ready(false);
         var c = pending(ready.notebook(), ready.profile(), ready.run());
         var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
                 .put("body", BODY.replace(QUOTE, "Set the weight to $\\boxed{x}$. " + QUOTE))
                 .put("reason", "根据引文第一段，说明顶点权重的定义。");
         edit.putArray("issues").add("C1");
-        var failure = assertThrows(IOException.class, () -> stage.apply(c, answer(edit, "revision", 10, false), null));
-        assertTrue(failure.getMessage().contains("未支持的命令"), failure.getMessage());
+        var failed = stage.apply(c, answer(edit, "revision", 10, false), null);
+        assertFalse(failed.requiresPlayer());
+        assertTrue(failed.gaps().getFirst().contains("未支持的命令"));
+        assertEquals(List.of(Check.COMMIT), failed.receipts().stream().map(StepReport.Receipt::check).toList());
         assertEquals(c.revision(), c.currentRevision());
         assertEquals(BODY, c.notebook().draft(c.id()).orElseThrow().body());
-        assertTrue(c.notebook().store().readEvidence(c.id(), ReferenceStageArchive.path(c.run().pending().id())).isEmpty());
+        var run = finish(c, failed);
+        assertEquals(ResearchRun.Status.READY, run.status());
+        var saved = ReferenceStageArchive.committed(c.notebook(), c.id(), run.history().getLast());
+        assertFalse(saved.at("/coordinator/data").has("body"));
+        var retry = pending(c.notebook(), c.profile(), run);
+        assertFalse(stage.needsIndependent(retry));
+        assertTrue(stage.context(retry).contains("修订稿未采纳"));
     }
 
     @Test void changesAreCompiledButDoNotReuseEarlierChecks() throws Exception {
-        var c = start();
-        register(c);
+        var first = start();
+        register(first);
         var data = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
                 .put("body", BODY.replace("Every tree", "Each tree")).put("reason", "合成样例中澄清术语，原文来源第一段。");
+        data.putArray("issues").add("R99");
+        var unknown = stage.apply(first, answer(data, "nonexistent", 7, false), null);
+        assertEquals(first.revision(), first.currentRevision());
+        assertFalse(unknown.requiresPlayer());
+        assertTrue(unknown.gaps().getFirst().contains("问题编号"));
+        var c = pending(first.notebook(), first.profile(), finish(first, unknown));
+        assertFalse(stage.context(c).contains("R99"));
         data.putArray("issues").add("C1");
         var edited = stage.apply(c, answer(data, "revision", 10, false), null);
         assertNotEquals(c.revision(), edited.revision());

@@ -4,6 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -162,7 +163,7 @@ final class PreprintDeskTest {
                 run = run.dispatch("r", "rules");
                 run = run.finish(run.pending().id(), StepReport.unverified("r", "Not yet checked"));
             }
-            run = run.skip();
+            run = LegacySkip.skip(run);
         }
         notebook.saveRun(id, run);
         String result = PreprintDesk.report(notebook, id, 1, home, profile);

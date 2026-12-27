@@ -37,7 +37,7 @@ class AttemptCallsTest {
         var run = book.run(id).orElseThrow();
         while (run.step() < step) {
             run = run.dispatch("v1", "rules");
-            run = run.finish(run.pending().id(), StepReport.unverified("v1", "待核对")).skip();
+            run = LegacySkip.skip(run.finish(run.pending().id(), StepReport.unverified("v1", "待核对")));
         }
         return book.saveRun(id, run);
     }

@@ -147,7 +147,8 @@ final class StudioStepChecklist {
             case PENDING -> "已预留请求，等待回执";
             case UNKNOWN -> "送达情况未知，先核对记录";
             case BLOCKED -> "有阻碍待处理";
-            case PAUSED -> passed ? "当时已验收，恢复后推进" : "待核对验收记录";
+            case PAUSED -> run.needsNewPass() ? "原回执须重新核验，恢复后留在本步"
+                    : passed ? "当时已验收，恢复后推进" : "待核对验收记录";
             case STOPPED -> "停止派发";
             case LIMIT -> "已达本组上限，待人工决定";
             case COLLISION -> collision(run, decision);

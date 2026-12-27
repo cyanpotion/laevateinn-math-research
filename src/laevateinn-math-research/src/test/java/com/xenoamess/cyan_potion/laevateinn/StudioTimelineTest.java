@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -59,7 +60,7 @@ class StudioTimelineTest {
                 List.of("缺少核验 · 全文结论清单", "请核对盲核会话和表格的独立性", "回执重复 · 可读 PDF", PRIVATE),
                 List.of(new StepReport.Receipt(StepReport.Check.INVENTORY, "v1", PRIVATE, PRIVATE)));
         var capped = pending.finish(pending.pending().id(), report);
-        for (var run : List.of(capped, capped.pause(), capped.skip(), capped.stop().resume().skip())) {
+        for (var run : List.of(capped, capped.pause(), LegacySkip.skip(capped), LegacySkip.skip(capped.stop().resume()))) {
             String text = StudioTimeline.report(run);
             assertTrue(text.contains("缺少核验 · 同版 Lean"));
             assertFalse(text.contains("全文结论清单") || text.contains("回执重复") || text.contains("盲核会话"));
@@ -135,13 +136,14 @@ class StudioTimelineTest {
         String text = StudioTimeline.report(capped);
         assertTrue(text.contains("有结果 1 次"));
         assertTrue(text.contains("本组已达上限"));
-        assertTrue(text.contains("继续一组、停止或跳过本步"));
+        assertTrue(text.contains("全篇参考文献及引用") && text.contains("续组、暂停或停下"));
+        assertFalse(text.contains("或跳过本步"));
         assertTrue(text.contains("缺少核验 · 独立只读全量盲核表"));
         assertTrue(text.contains("第 1 条本地指令"));
         assertFalse(text.contains(PRIVATE));
         assertFalse(text.contains("全部通过"));
         assertFalse(text.contains("验收通过"));
-        String skipped = StudioTimeline.report(capped.skip());
+        String skipped = StudioTimeline.report(LegacySkip.skip(capped));
         assertTrue(skipped.contains("人工跳过第 6 步，仍未核实"));
         assertTrue(skipped.contains("第 7 步"));
         assertFalse(skipped.contains("验收通过"));
@@ -167,7 +169,7 @@ class StudioTimelineTest {
         var run = ResearchRun.start(PRIVATE, 4, 1);
         for (int step = 4; step <= 5; step++) {
             var attempt = run.dispatch(PRIVATE, PRIVATE);
-            run = attempt.finish(attempt.pending().id(), StepReport.unverified(PRIVATE, PRIVATE)).skip();
+            run = LegacySkip.skip(attempt.finish(attempt.pending().id(), StepReport.unverified(PRIVATE, PRIVATE)));
         }
         for (int i = 0; i < 30; i++) run = run.instruct("note-" + i, PRIVATE);
         String text = StudioTimeline.report(run);
@@ -202,7 +204,7 @@ class StudioTimelineTest {
         assertFalse(resent.contains(PRIVATE));
 
         var limit = retry.interrupted(retry.pending().id(), PRIVATE).recover().stop();
-        assertTrue(StudioTimeline.report(limit).contains("恢复后可选择继续一组、停止或跳过本步"));
+        assertTrue(StudioTimeline.report(limit).contains("恢复后可选择续组、暂停或停下"));
         String extended = StudioTimeline.report(limit.resume().extend().dispatch(PRIVATE, PRIVATE));
         assertTrue(extended.contains("本组已达上限，人工同意续至第 2 组"));
         assertTrue(extended.contains("新一组首次派发"));
@@ -214,8 +216,13 @@ class StudioTimelineTest {
         var sent = run.dispatch(revision, PRIVATE);
         var receipts = StepReport.required(sent.step()).stream()
                 .map(check -> new StepReport.Receipt(check, revision, PRIVATE + check, PRIVATE + check)).toList();
-        var report = complete ? new StepReport(revision, "已完成" + PRIVATE, StepReport.Meaning.COMPLETE,
-                "已完成", List.of(), receipts) : StepReport.unverified(revision, PRIVATE);
+        String done = switch (run.step()) {
+            case 4 -> "本版全文所有数学结论均已完成形式化证明。";
+            case 6 -> "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+            default -> "已完成" + PRIVATE;
+        };
+        var report = complete ? new StepReport(revision, done, StepReport.Meaning.COMPLETE,
+                done, List.of(), receipts) : StepReport.unverified(revision, PRIVATE);
         return sent.finish(sent.pending().id(), report);
     }
 

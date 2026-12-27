@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
+import com.xenoamess.cyan_potion.laevateinn.workflow.LegacySkip;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import org.junit.jupiter.api.Test;
@@ -75,10 +76,11 @@ class LessonsStageTest {
                 if (audit.status() == ResearchRun.Status.LIMIT) break;
                 audit = audit.dispatch(revision, policy);
             } while (true);
-            ready = audit.skip();
+            ready = LegacySkip.skip(audit);
         } else {
-            ready = audit.finish(audit.pending().id(), new StepReport(revision, "本版核对完成",
-                    StepReport.Meaning.COMPLETE, "本版核对完成", List.of(), receipts));
+            String conclusion = "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+            ready = audit.finish(audit.pending().id(), new StepReport(revision, conclusion,
+                    StepReport.Meaning.COMPLETE, conclusion, List.of(), receipts));
         }
         assertEquals(7, ready.step());
         book.saveRun(id, ready);

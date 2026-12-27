@@ -164,11 +164,11 @@ final class ResearchPilotFlowTest {
         }
 
         String review(int step, UUID request) {
-            return completed("{\"study\":\"" + request + "\"}");
+            return completed(step, true, "{\"study\":\"" + request + "\"}");
         }
 
         String answer(int step, Message message) throws IOException {
-            if (step != 7) return completed("{}");
+            if (step != 7) return completed(step, false, "{}");
             var binding = Pattern.compile("经验绑定码 ([0-9a-f-]{36})").matcher(message.input());
             assertTrue(binding.find());
             return completed("""
@@ -179,10 +179,22 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    private static String completed(int step, boolean independent, String data) {
+        if (step != 4 && step != 6) return completed(data);
+        String conclusion = step == 4 ? "本版全文所有数学结论均已完成形式化证明。"
+                : independent ? "本版全篇参考文献及引用的独立盲核已完成。"
+                : "本版全篇参考文献及引用均已核验完成，无遗留问题。";
+        return completed(conclusion, conclusion, data);
+    }
+
     private static String completed(String data) {
+        return completed("本轮核对完成。", "核对完成。", data);
+    }
+
+    private static String completed(String summary, String quote, String data) {
         return """
-                {"status":"COMPLETE","summary":"本轮核对完成。","quote":"核对完成。","gaps":[],"data":%s}
-                """.formatted(data);
+                {"status":"COMPLETE","summary":"%s","quote":"%s","gaps":[],"data":%s}
+                """.formatted(summary, quote, data);
     }
 
     private ResearchRun run(ResearchPilot pilot, LocalChannel channel) throws Exception {
@@ -467,7 +479,8 @@ final class ResearchPilotFlowTest {
                 assertFalse(message.input().contains("example.org/reviewer"));
                 assertFalse(message.instructions().contains("独立定位 R1") || message.instructions().contains("主任务定位 C1"));
                 var urls = new ArrayList<>(List.of(pages.get(independent ? 0 : 1)));
-                var answer = new ResearchPilot.Response(completed("{\"searchSources\":[\"https://example.org/fake\"]}"), urls);
+                var answer = new ResearchPilot.Response(completed(step, independent,
+                        "{\"searchSources\":[\"https://example.org/fake\"]}"), urls);
                 urls.clear();
                 assertFalse(answer.toString().contains("example.org"));
                 return answer;
@@ -519,7 +532,7 @@ final class ResearchPilotFlowTest {
                 if (step == 5 && blind.size() == 5) {
                     return completed("{}").replace("本轮核对完成。", "本轮核对完成。修订稿尚未完成。");
                 }
-                if (step == 6) return BLOCKED;
+                if (step == 6) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
                 return super.answer(step, message);
             }
         };
@@ -561,8 +574,10 @@ final class ResearchPilotFlowTest {
                         .replace("本轮核对完成。", "本轮核对完成。仍有建设性意见。");
             }
 
-            @Override String answer(int step, Message message) {
-                return main.size() == 1 ? completed("{}") : BLOCKED;
+            @Override String answer(int step, Message message) throws IOException {
+                if (main.size() == 1) return completed(step, false, "{}");
+                if (main.size() == 2) return BLOCKED;
+                throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
             }
         };
         try (var pilot = pilot(ignored -> { })) {
@@ -573,6 +588,10 @@ final class ResearchPilotFlowTest {
             assertEquals(Action.RETRY, audit.action());
             assertTrue(audit.report().unresolved().contains("本轮核对完成。仍有建设性意见。"));
             assertEquals(List.of(Check.COMMIT), audit.report().receipts().stream().map(Receipt::check).toList());
+            // The model's BLOCKED reply cannot park a mandatory audit. The next delivery refusal can.
+            assertEquals(Action.RETRY, reports.get(2).action());
+            assertEquals(Meaning.INCOMPLETE, reports.get(2).report().meaning());
+            assertEquals(Action.INTERRUPT, result.history().getLast().action());
         }
     }
 
@@ -586,11 +605,12 @@ final class ResearchPilotFlowTest {
             audit = audit.finish(audit.pending().id(), StepReport.unverified(revision, "缺独立复核。"));
         }
         notebook.saveRun(id, audit);
-        var channel = new LocalChannel() {
+        class RejectedCoordinator extends LocalChannel {
             @Override String answer(int step, Message message) throws IOException {
                 throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
             }
-        };
+        }
+        var channel = new RejectedCoordinator();
         try (var pilot = pilot(ignored -> { })) {
             var stopped = run(pilot, channel);
             assertEquals(List.of(6), channel.blind);
@@ -605,15 +625,14 @@ final class ResearchPilotFlowTest {
             var limit = pilot.change(id, ResearchRun::recover);
             assertEquals(Status.LIMIT, limit.status());
             assertEquals(10, limit.used());
-            var next = new LocalChannel() {
-                @Override String answer(int step, Message message) { return BLOCKED; }
-            };
+            var next = new RejectedCoordinator();
             assertThrows(IOException.class, () -> pilot.start(limit, 70, revision, next));
             assertTrue(next.requests.isEmpty());
             pilot.change(id, ResearchRun::extend);
             var resumed = run(pilot, next);
             assertEquals(List.of(6), next.blind);
             assertEquals(List.of(6), next.main);
+            assertEquals(Action.INTERRUPT, resumed.history().getLast().action());
             assertTrue(next.requests.stream().noneMatch(channel.requests::contains));
             assertEquals(2, resumed.group());
             assertEquals(1, resumed.used());

@@ -270,7 +270,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
                     : change(Action.PASS, Status.PAUSED, count, null, List.of(), report);
         }
         if (report.meaning() == StepReport.Meaning.BLOCKED) {
-            // A settled blocked answer still spent the last request. Expose the three
+            // A settled blocked answer still spent the last request. Expose the
             // end-of-group choices immediately, without forcing a fictitious recovery.
             return change(Action.BLOCK, count == limit ? Status.LIMIT : Status.BLOCKED, count, null, missing, report);
         }
@@ -309,9 +309,26 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Clear only a player hold. A pending decision or transport block remains. */
     public ResearchRun resume() {
         if (phase == Status.PAUSED) {
+            if (needsNewPass()) {
+                return record(Action.RESUME, next(used), Hold.NONE, step, group, used, null,
+                        withGap("原回执未满足现行要求，请重新核验。" + skipBlock()), null, null);
+            }
             return advance(Action.RESUME, null);
         }
         return hold == Hold.NONE ? this : hold(Action.RESUME, Hold.NONE);
+    }
+
+    /** Only an unconsumed late pass needs checking. Already advanced journals stay intact. */
+    public boolean needsNewPass() {
+        if (phase != Status.PAUSED || skipBlock().isEmpty()) return false;
+        for (var event : history.reversed()) {
+            if (event.action == Action.PAUSE || event.action == Action.STOP) continue;
+            return event.action != Action.PASS || event.step != step || event.group != group
+                    || event.attempt == null || event.attempt.step != step || event.attempt.group != group
+                    || event.attempt.number != used || !event.gaps.isEmpty() || event.report == null
+                    || !event.report.gaps(step).isEmpty();
+        }
+        return true;
     }
 
     /** Explicit grant of one more group for the same step. */
@@ -320,9 +337,19 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
         return record(Action.EXTEND, Status.READY, hold, step, group + 1, 0, null, gaps, null, null);
     }
 
-    /** Advance without declaring any missing evidence verified. */
+    /** Reason this step requires a pass even at the group limit, or empty for optional steps. */
+    public String skipBlock() {
+        return switch (step) {
+            case 4 -> "全文结论须逐项通过 Lean 和本机 Comparator 检查，才能进入第 5 步。";
+            case 6 -> "全篇参考文献及引用须通过初核和独立盲核，解决所有问题后才能进入第 7 步。";
+            default -> "";
+        };
+    }
+
+    /** Skip an optional step without declaring any missing evidence verified. */
     public ResearchRun skip() {
         require(Status.LIMIT);
+        if (!skipBlock().isEmpty()) throw new IllegalStateException(skipBlock());
         return advance(Action.SKIP, null);
     }
 

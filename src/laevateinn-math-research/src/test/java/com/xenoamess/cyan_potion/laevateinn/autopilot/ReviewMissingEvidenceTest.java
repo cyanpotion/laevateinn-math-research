@@ -134,13 +134,22 @@ final class ReviewMissingEvidenceTest {
         assertStopped(c, ReviewStage.recheck(c, answer(coordination(), false), bound));
     }
 
-    @Test void citationEntryAlsoStopsWhenOnlyTheReviewerIsBound() throws Exception {
+    @Test void missingCoordinatorBindingForcesAnotherPassAtStepSixWithoutCertification() throws Exception {
         var c = start(6, true);
         var policy = RuleLoader.selected(c.home(), profile).scoringSnapshot(5, RuleLoader.Role.INDEPENDENT).digest();
         var data = review(c).put("reviewRules", policy).put("basis", ReviewBasis.read(c).orElseThrow().receiptId());
         var blind = answer(data, true);
         ReviewStage.checkIndependent(c, blind);
-        assertStopped(c, new ReferenceStage().apply(c, answer(coordination(), false), blind));
+        var evidence = new ReferenceStage().apply(c, answer(coordination(), false), blind);
+        assertFalse(evidence.requiresPlayer());
+        assertTrue(evidence.receipts().isEmpty());
+        assertTrue(evidence.gaps().stream().anyMatch(g -> g.contains("补审")));
+        var retry = finish(c, evidence);
+        assertEquals(ResearchRun.Status.READY, retry.status());
+        assertEquals(6, retry.step());
+        assertEquals(ResearchRun.Action.RETRY, retry.history().getLast().action());
+        assertEquals(1, retry.used());
+        assertFalse(Files.exists(c.profile().resolve("reviews")));
     }
 
     @ParameterizedTest
