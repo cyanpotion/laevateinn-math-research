@@ -37,6 +37,11 @@ Windows 的 Java 无法识别某些安装路径字符。遇到这种路径时，
    打开「预印本预检」，在「配置令牌」中填本人的令牌，核对拟公开版本后单独确认。
    不要把令牌粘贴进对话、论文或作者表单。
 
+同时委托多篇新题时，可以在思维池「筛选」后逐张「入队」，也可以到「研究队列」
+点「加入筛选结果」。用「编辑队列」调整顺序和目标，点「批量授权」核对每篇题面、
+账号和预算。每次最多授权 100 篇，有空位才会建库。暂停递补不停止已委托的论文，
+可以打开论文单独暂停。重启后保留本地清单，不会自动续发请求。
+
 默认论文在本目录的 researches，共享经验在 paper_lessons_learned。
 可在「研究设置」切换论文目录。已有论文不会随设置移动。
 个人档案默认在用户主目录下的 .laevateinn，含个人资料和研究记录。
@@ -50,7 +55,7 @@ SHA256SUMS 列出初始文件摘要，licenses/dependencies.tsv 索引随包依�
 窗口与音频使用 LWJGL 原生库。引擎字体 Source Han Sans 的许可见 licenses/font。
 app/laevateinn.jar 内的 art/ 包含研究室插画 studio.png 和两张表情图
 studio-laugh.png、studio-puzzle.png。序章位于 story/prologue.json。
-laevateinn/music/ 中的 theme.wav、question.wav、study.wav、draw.wav 和 gold.wav
+laevateinn/music/ 中的 theme.wav、question.wav、study.wav、draw.wav、gold.wav 和傍晚钟声 bells.wav
 由 Sound 原创录音剪辑制作。
 本版未另附独立角色模型。Java 许可与声明见 runtime/java/legal 和 runtime/java/NOTICE。
 如附 Codex，原版项目为 https://github.com/openai/codex ，许可见 licenses/codex，
