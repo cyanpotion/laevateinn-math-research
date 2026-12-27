@@ -213,15 +213,26 @@ final class StudioAccounts {
 
     // Preserve distinguishing suffixes when several workspaces share the same long prefix.
     static String alias(String value, FontMetrics metrics) {
+        return alias(value, metrics, 158);
+    }
+
+    static int aliasWidth(String name, FontMetrics metrics) {
+        if (name.isEmpty() || metrics.getFont().canDisplayUpTo(name) < 0) return metrics.stringWidth(name);
+        var styled = StudioCard.styled(metrics.getFont(), name);
+        var layout = new java.awt.font.TextLayout(styled.getIterator(), metrics.getFontRenderContext());
+        return (int) Math.ceil(Math.max(layout.getAdvance(), layout.getBounds().getMaxX()));
+    }
+
+    static String alias(String value, FontMetrics metrics, int width) {
         String name = visibleAlias(value);
-        if (name.length() < 128 && metrics.stringWidth(name) <= 158) return name;
+        if (name.length() < 128 && aliasWidth(name, metrics) <= width) return name;
         int left = 0, right = name.length();
         String shortened = "…";
         while (left < right && left + name.length() - right < 128) {
             if (left <= name.length() - right) left = name.offsetByCodePoints(left, 1);
             else right = name.offsetByCodePoints(right, -1);
             String next = name.substring(0, left) + "…" + name.substring(right);
-            if (metrics.stringWidth(next) > 158) break;
+            if (aliasWidth(next, metrics) > width) break;
             shortened = next;
         }
         return shortened;

@@ -53,6 +53,10 @@ final class StudioChannel implements ResearchPilot.Channel {
         privateRules = rules.isPrivate();
     }
 
+    boolean limited() {
+        return advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.usageLimited());
+    }
+
     String description() {
         var text = new StringBuilder(codex == null ? "Responses" : "原版 Codex 0.180.0 与 Responses");
         text.append(privateRules ? "\n研究规范　仅使用逐段核准的私人摘录" : "\n研究规范　内置公共规范");

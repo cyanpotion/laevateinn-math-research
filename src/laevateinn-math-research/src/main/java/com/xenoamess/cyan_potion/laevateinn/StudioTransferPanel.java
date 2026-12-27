@@ -1,0 +1,143 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import java.awt.Color;
+import java.awt.FontMetrics;
+import java.awt.GradientPaint;
+import java.awt.font.TextMeasurer;
+import java.text.BreakIterator;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/** Fixed local preview. Paging never changes the consent controls or the accounts being compared. */
+final class StudioTransferPanel {
+    private static final Color INK = new Color(0x143E37), GOLD = new Color(0x8A541B),
+            MUTED = new Color(0x51645B), RULE = new Color(0xCCB487), ALERT = new Color(0x963F2A);
+    private static final int LEFT = 78, WIDTH = 766, TEXT_WIDTH = WIDTH - 32, TEXT = 18, ROWS = 10;
+
+    private final String title, from, to, summary, content;
+    private final boolean uncertain;
+    private List<String> notes, rows;
+    private int page, pages = 1;
+
+    StudioTransferPanel(String title, String from, String to, String summary, String content, boolean uncertain) {
+        this.title = title;
+        this.from = from;
+        this.to = to;
+        this.summary = summary;
+        this.content = content;
+        this.uncertain = uncertain;
+    }
+
+    void turn(int delta) {
+        page = Math.clamp((long) page + delta, 0, pages - 1);
+    }
+
+    void paint(StudioCanvas c) {
+        c.controls.clear();
+        if (rows == null) {
+            var metrics = c.metrics(TEXT);
+            var summaryRows = wrap(metrics, summary);
+            int pinned = Math.min(2, summaryRows.size());
+            notes = summaryRows.subList(0, pinned);
+            rows = new ArrayList<>(summaryRows.subList(pinned, summaryRows.size()));
+            rows.addAll(wrap(metrics, content));
+            pages = Math.max(1, Math.ceilDiv(rows.size(), ROWS));
+        }
+        var g = c.g;
+        g.setColor(new Color(18, 10, 6, 104));
+        g.fillRoundRect(39, 100, 852, 652, 25, 25);
+        g.setPaint(new GradientPaint(35, 90, new Color(0xFFFBEC), 585, 737, new Color(0xF4E5C8)));
+        g.fillRoundRect(35, 91, 852, 652, 25, 25);
+        g.setColor(new Color(0xC39A62));
+        g.drawRoundRect(42, 98, 838, 638, 20, 20);
+        c.title(title, LEFT, 155, 36, INK);
+        c.text("本机预览", 768, 151, 19, GOLD);
+        g.setColor(RULE);
+        g.drawLine(LEFT + c.width(title, 36) + 22, 144, 746, 144);
+        g.fillPolygon(new int[]{741, 746, 751, 746}, new int[]{144, 139, 144, 149}, 4);
+
+        account(c, LEFT, "原账号", from, new Color(0xEEE5CF));
+        account(c, 494, "新账号", to, new Color(0xDDE8D9));
+        g.setColor(GOLD);
+        g.fillRect(440, 199, 36, 2);
+        g.fillPolygon(new int[]{473, 483, 473}, new int[]{194, 200, 206}, 3);
+        for (int i = 0; i < notes.size(); i++) {
+            c.text(notes.get(i), LEFT, (notes.size() == 1 ? 267 : 254) + i * 26, TEXT, MUTED);
+        }
+
+        c.title("交接材料与范围", LEFT, 318, 22, GOLD);
+        g.setColor(RULE);
+        g.drawLine(248, 310, LEFT + WIDTH, 310);
+        g.setColor(new Color(0xFFFCF2));
+        g.fillRoundRect(LEFT, 332, WIDTH, 267, 14, 14);
+        g.setColor(RULE);
+        g.drawRoundRect(LEFT, 332, WIDTH, 267, 14, 14);
+        int start = page * ROWS;
+        for (int i = 0; i < ROWS && start + i < rows.size(); i++) {
+            c.text(rows.get(start + i), LEFT + 16, 359 + i * 25, TEXT, INK);
+        }
+        footer(c);
+    }
+
+    private static void account(StudioCanvas c, int x, String label, String name, Color paper) {
+        c.g.setColor(paper);
+        c.g.fillRoundRect(x, 176, 350, 48, 12, 12);
+        c.text(label, x + 14, 206, 17, MUTED);
+        c.g.setColor(RULE);
+        c.g.drawLine(x + 79, 188, x + 79, 212);
+        int size = 20;
+        while (size > 16 && StudioAccounts.aliasWidth(name, c.metrics(size)) > 242) size--;
+        name = StudioAccounts.alias(name, c.metrics(size), 242);
+        c.text(name.isBlank() ? "别名已隐藏" : name, x + 94, 207, size, INK);
+    }
+
+    private void footer(StudioCanvas c) {
+        String usage = "交接会消耗新账号的 ChatGPT 方案用量。";
+        String notice = uncertain ? "原请求可能已执行，请先核对结果。" + usage : usage;
+        c.text(notice, LEFT, 638, 18, uncertain ? ALERT : GOLD);
+
+        c.button("transfer_cancel", "取消", LEFT, 664, 141, 46, false, true);
+        if (page > 0) c.button("transfer_back", "上一页", 253, 664, 106, 46, false, true);
+        String position = (page + 1) + "  /  " + pages;
+        int size = pages > 99999 ? 14 : 18;
+        c.text(position, 440 - c.width(position, size) / 2, 694, size, MUTED);
+        if (page + 1 < pages) c.button("transfer_next", "下一页", 521, 664, 106, 46, false, true);
+        c.button("transfer_confirm", uncertain ? "已核对，交接" : "确认交接", 663, 664, 181, 46, true, true);
+    }
+
+    // The general canvas helper elides overflow. This preview must retain every paragraph and long token.
+    static List<String> wrap(FontMetrics metrics, String text) {
+        var result = new ArrayList<String>();
+        var clusters = BreakIterator.getCharacterInstance(Locale.ROOT);
+        var words = BreakIterator.getLineInstance(Locale.CHINESE);
+        for (String line : text.replace("\t", "    ").split("\\R", -1)) {
+            if (line.isEmpty() || line.length() <= TEXT_WIDTH / TEXT && metrics.getFont().canDisplayUpTo(line) < 0
+                    && metrics.stringWidth(line) <= TEXT_WIDTH) {
+                result.add(line);
+                continue;
+            }
+            clusters.setText(line);
+            var source = StudioCard.styled(metrics.getFont(), line);
+            var measure = new TextMeasurer(source.getIterator(), metrics.getFontRenderContext());
+            // Walk word breaks once. A long unbroken formula must not be rescanned for every row.
+            words.setText(line);
+            int previous = 0, next = words.next();
+            for (int start = 0; start < line.length();) {
+                int end = measure.getLineBreakIndex(start, TEXT_WIDTH);
+                while (next != BreakIterator.DONE && next <= end) {
+                    previous = next;
+                    next = words.next();
+                }
+                if (previous > start && clusters.isBoundary(previous)) end = previous;
+                if (!clusters.isBoundary(end)) end = clusters.preceding(end);
+                if (end <= start) end = clusters.following(start);
+                result.add(line.substring(start, end));
+                start = end;
+            }
+        }
+        // A terminating newline closes the last row without creating a blank continuation page.
+        if (result.getLast().isEmpty()) result.removeLast();
+        return result;
+    }
+}

@@ -53,9 +53,12 @@ final class StudioResearch {
         boolean idle = current && !automating && s.progress.isEmpty();
         boolean canStart = canStart(s, automating);
         boolean reconcile = idle && StudioReview.awaitingReceipt(s.run);
+        boolean transfer = idle && s.handoff.available(s);
         String progress = current && (automating || reconcile) ? automationLine : "";
         if (current && automating && (ready || s.run.status() == ResearchRun.Status.PENDING)) {
             progress = progress.isBlank() ? "自动研究中" : "自动研究中  ·  " + progress;
+        } else if (transfer) {
+            progress = "原账号用量受限，等待你选择是否交接";
         } else if (canStart) {
             progress = "授权后，博士会从当前步骤开始自动研究。你可以随时暂停。";
         }
@@ -73,11 +76,13 @@ final class StudioResearch {
                     83, 305, 19, MUTED);
         }
 
-        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run), canStart || reconcile ? 625 : 833);
+        section(c, "研究决策", 412, s.run == null ? "" : notice(s.run), canStart || reconcile || transfer ? 625 : 833);
         if (idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
             c.button("paper_models", "本篇模型", 479, 123, 158, 48, false, true);
         }
-        if (canStart) c.button("auto_start", "自动研究", 652, 375, 180, 48, true, true);
+        if (transfer) c.button("transfer_open", s.handoff.discussion(s) ? "交接讨论" : "交接研究",
+                652, 375, 180, 48, true, true);
+        else if (canStart) c.button("auto_start", "自动研究", 652, 375, 180, 48, true, true);
         if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
         if (editable) {
             c.button("target_rate", "优化目标", 82, 438, 228, 48, false, true);
@@ -91,7 +96,8 @@ final class StudioResearch {
                 default -> { }
             }
         }
-        String hint = reconcile ? "先确认其他窗口和后台都已停止处理本篇，再点「核对请求」。\n无法判断是否受理时，请保持未知。原编号仍保留，不会重发。"
+        String hint = transfer ? "原账号用量受限。可先核对用量，或预览交接给首选账号的内容。确认前不发送。"
+                : reconcile ? "先确认其他窗口和后台都已停止处理本篇，再点「核对请求」。\n无法判断是否受理时，请保持未知。原编号仍保留，不会重发。"
                 : guidance(s.run, saved && !latest, editable);
         c.lines(hint, 83, editable ? 512 : 462, 743, 18, 2,
                 c.find("manual_review") == null ? MUTED : GOLD);

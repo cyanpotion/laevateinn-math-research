@@ -176,7 +176,9 @@ final class StudioCanvas {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
             g.drawImage(portrait(s.expression()), 0, 0, 1440, 900, null);
-            if (s.accounts.alias.active()) {
+            if (s.handoff.showing()) {
+                s.handoff.paint(this);
+            } else if (s.accounts.alias.active()) {
                 s.accounts.alias.paint(this);
             } else if (s.accounts.login.active()) {
                 s.accounts.login.paint(this, s.progress);
@@ -328,7 +330,10 @@ final class StudioCanvas {
         } else if (s.hasHelper()) button("excerpt", "摘录", 518, 122, 148, 42, true, true);
         button(report ? "report_close" : "back", "收起", 680, 122, 137, 42, false, false);
         if (!report && s.canAdopt()) button("review_draft", "核对英文草稿", 477, 122, 189, 42, true, true);
-        String content = report ? s.report : s.reply;
+        boolean transfer = !report && s.handoff.available(s) && s.handoff.discussion(s);
+        if (transfer) button("transfer_open", "交接讨论", 477, 122, 189, 42, true, true);
+        String content = transfer ? "原账号用量受限。讨论已中止，未自动重发。\n\n点「交接讨论」核对原问题、补充说明和未完成的回复，选择是否让新账号继续。"
+                : report ? s.report : s.reply;
         if (content.isBlank()) content = report ? "还没有检查结果。" : "稍等，我再想一想……";
         int fontSize = report ? 19 : 20;
         var rows = wrap(content, report ? 752 : 727, fontSize, 20000);

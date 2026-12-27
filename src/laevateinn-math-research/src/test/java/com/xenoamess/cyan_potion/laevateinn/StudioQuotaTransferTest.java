@@ -1,0 +1,218 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
+import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.budget.BudgetLog;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
+import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static com.xenoamess.cyan_potion.mcp.AutomationBridge.JSON;
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Headless desktop events with synthetic sign-ins, a seeded catalog and no network traffic. */
+@Timeout(60)
+class StudioQuotaTransferTest {
+    @TempDir Path home;
+    private Path profile;
+    private ResearchSession room;
+    private UUID original, backup;
+    private ResearchRun checkpoint;
+    private BudgetLog budget;
+    private StudioConsent consent;
+
+    @AfterEach void close() {
+        if (room != null) room.close();
+    }
+
+    private void open(Action outcome) throws Exception { open(outcome, 10); }
+
+    private void open(Action outcome, int limit) throws Exception {
+        profile = home.resolve("profile");
+        var rules = Files.createDirectory(home.resolve("math_research_public"));
+        Files.writeString(rules.resolve("rules.json"), """
+                {"format":1,"name":"math_research_public","common":[],"steps":{"1":["opening.md"],"5":["review.md"]}}
+                """);
+        Files.writeString(rules.resolve("opening.md"), "Check the opening conditions.");
+        Files.writeString(rules.resolve("review.md"), "Review the frozen draft.");
+        var book = new Notebook(home, profile);
+        String paper = book.start(book.topics().add("Trees", "How many edges does a tree have?").id(), "", limit).id();
+        String draft = "A singleton tree has no edges.";
+        book.saveDraft(paper, 0, "Trees", draft);
+        var roster = SyntheticAccounts.open(profile);
+        original = roster.add("甲");
+        backup = roster.add("乙");
+        roster.login(original);
+        roster.login(backup);
+        roster.select(original);
+        consent = new StudioConsent(profile);
+        var dialogs = new ArrayDeque<ResearchSession.Edit>();
+        consent.request(roster::profiles, (title, text, accept) -> dialogs.add(accept), reason -> fail(reason),
+                paper, "自动研究", draft, approved -> { });
+        dialogs.remove().accept(draft);
+        var pending = ResearchRun.start(paper, outcome == Action.REJECT ? 1 : 5, limit)
+                .dispatch(Stage.revisionOf(book, paper), "initial-rules");
+        String id = pending.pending().id();
+        checkpoint = book.saveRun(paper, switch (outcome) {
+            case REJECT -> pending.reject(id, "本轮未受理，请核对账号、模型、订阅和可用额度。");
+            case INTERRUPT -> pending.interrupted(id, "本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。");
+            case DISPATCH -> pending;
+            case UNKNOWN -> pending.uncertain(id);
+            default -> throw new IllegalArgumentException();
+        });
+        roster.markUsageLimited(original);
+        roster.disconnect();
+
+        var advisor = SyntheticAdvisor.remembered(home, profile, 0);
+        room = new ResearchSession(home, profile, true, advisor);
+        room.accounts.refresh.close();
+        room.editor = (title, initial, submit) -> fail("The handoff must stay inside the game");
+        assertTrue(advisor.followPriority());
+        assertEquals(backup, advisor.selectedAccount().orElseThrow());
+        advisor.seedModels(advisor.profiles().getLast(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
+        // Let the real scheduler start, but stop at the paper budget before any inference.
+        room.budget.save(paper, room.budget.template(paper).replace("本篇累计请求=不限", "本篇累计请求=0"));
+        budget = BudgetLog.load(profile);
+        for (String action : List.of("library", "book_0", "research_record")) {
+            assertTrue(room.execute("press", JSON.createObjectNode().put("id", action)).path("ok").asBoolean());
+        }
+        assertUnchanged();
+    }
+
+    private JsonNode control(String id) {
+        return room.state().path("controls").valueStream().filter(c -> id.equals(c.path("id").textValue()))
+                .findFirst().orElse(null);
+    }
+
+    private ObjectNode nativeControl(String id) {
+        var button = control(id);
+        assertNotNull(button, () -> id + " on " + room.screen + " " + room.message);
+        ObjectNode at = JSON.createObjectNode().put("x", button.get("x").asInt()).put("y", button.get("y").asInt());
+        assertTrue(button.path("nativeOnly").asBoolean());
+        assertThrows(IllegalArgumentException.class, () -> room.execute("press", JSON.createObjectNode().put("id", id)));
+        assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
+        return at;
+    }
+
+    private void click(String id) {
+        assertTrue(room.input("ui_click", nativeControl(id)).path("ok").asBoolean(), () -> id + " " + room.message);
+    }
+
+    private void assertUnchanged() throws IOException {
+        assertFalse(room.researchInProgress());
+        assertEquals(checkpoint, room.run);
+        assertEquals(checkpoint, room.notebook.run(checkpoint.id()).orElseThrow());
+        assertEquals(original, consent.binding(checkpoint.id()));
+        assertEquals(budget, BudgetLog.load(profile));
+    }
+
+    @ParameterizedTest @EnumSource(value = Action.class, names = {"REJECT", "INTERRUPT"})
+    void onlyNativeConfirmationCanRecoverAndRedelegateTheSameCheckpoint(Action outcome) throws Exception {
+        open(outcome);
+        click("transfer_open");
+        assertUnchanged();
+        room.nativeCapture(() -> fail("The transfer preview is private"));
+        assertTrue(room.screenshot().length > 0);
+        click("transfer_cancel");
+        assertUnchanged();
+        assertNull(control("transfer_confirm"));
+
+        click("transfer_open");
+        click("transfer_confirm");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (room.researchInProgress() && System.nanoTime() < deadline) {
+            room.tick();
+            Thread.sleep(10);
+        }
+        room.tick();
+        assertFalse(room.researchInProgress());
+        assertNull(control("transfer_confirm"));
+        assertEquals(backup, consent.binding(checkpoint.id()));
+        assertTrue(room.advisor.profiles().getFirst().usageLimited());
+        var after = room.notebook.run(checkpoint.id()).orElseThrow();
+        assertEquals(checkpoint.history(), after.history().subList(0, checkpoint.history().size()));
+        assertEquals(Action.RECOVER, after.history().get(checkpoint.history().size()).action());
+        assertEquals(checkpoint.step(), after.step());
+        assertEquals(checkpoint.used(), after.used());
+        if (outcome == Action.REJECT) {
+            assertEquals(Action.REJECT, after.history().getLast().action());
+            assertTrue(after.gaps().stream().anyMatch(gap -> gap.contains("预算")));
+        }
+        assertEquals(budget, BudgetLog.load(profile));
+    }
+
+    @ParameterizedTest @EnumSource(value = Action.class, names = {"DISPATCH", "UNKNOWN"})
+    void aUsageStopCannotTurnAnUnsettledRequestIntoATransfer(Action outcome) throws Exception {
+        open(outcome);
+        assertNotNull(control("reconcile"));
+        assertNull(control("transfer_open"));
+        assertNull(control("transfer_confirm"));
+        assertUnchanged();
+    }
+
+    @Test void anAcceptedLastAttemptStillNeedsAGroupDecision() throws Exception {
+        open(Action.INTERRUPT, 1);
+        assertNotNull(control("manual_review"));
+        assertNull(control("transfer_open"));
+        assertUnchanged();
+    }
+
+    @Test void aDoubleClickOnTheDeskOnlyPreviewsAndAnInstructionKeepsTheInterruptedReceipt() throws Exception {
+        open(Action.INTERRUPT);
+        room.execute("press", JSON.createObjectNode().put("id", "library"));
+        room.execute("press", JSON.createObjectNode().put("id", "book_0"));
+        checkpoint = checkpoint.instruct("author", "Check the base case first.");
+        room.checkpoint(checkpoint);
+        var at = nativeControl("transfer_open");
+        room.input("ui_click", at);
+        assertNotNull(control("transfer_confirm"));
+        assertEquals(Action.INTERRUPT, StudioHandoff.researchStop(room.run));
+        // Repeated release at the same position must not approve sharing.
+        room.input("ui_click", at);
+        assertNotNull(control("transfer_confirm"));
+        assertUnchanged();
+        room.input("ui_key", JSON.createObjectNode().put("key", "ESCAPE"));
+        assertNull(control("transfer_confirm"));
+        assertUnchanged();
+    }
+
+    @Test void anotherWindowPausingTheRecipientVoidsThePreview() throws Exception {
+        open(Action.INTERRUPT);
+        click("transfer_open");
+        var confirm = nativeControl("transfer_confirm");
+        SyntheticAccounts.open(profile).markUsageLimited(backup);
+        room.input("ui_click", confirm);
+        assertUnchanged();
+    }
+
+    @Test void thePreviewCannotOverrideANewerStopFromAnotherWindow() throws Exception {
+        open(Action.REJECT);
+        click("transfer_open");
+        var confirm = nativeControl("transfer_confirm");
+        var other = new Notebook(home, profile);
+        var halted = other.saveRun(checkpoint.id(), checkpoint.stop());
+        room.input("ui_click", confirm);
+        assertFalse(room.researchInProgress());
+        assertEquals(halted, other.run(checkpoint.id()).orElseThrow());
+        assertEquals(original, consent.binding(checkpoint.id()));
+        assertEquals(budget, BudgetLog.load(profile));
+    }
+}

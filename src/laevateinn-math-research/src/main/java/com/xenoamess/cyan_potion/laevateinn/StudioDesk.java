@@ -100,6 +100,18 @@ final class StudioDesk {
         if (status != ResearchRun.Status.FAILED) {
             c.button("note", "留下指令", s.formalArticle ? 945 : 1108, 578, 120, 52, false, true);
         }
+        if (s.handoff.available(s)) {
+            c.button("transfer_open", s.handoff.discussion(s) ? "交接讨论" : "交接研究", 1179, 643, 179, 45, true, true);
+            if (status == ResearchRun.Status.BLOCKED) {
+                c.lines("原账号用量受限。可先核对用量，或预览交接。", 764, 671, 398, 17, 2, INK);
+                c.button("manual_review", "处理研究", 1236, 578, 122, 52, true, true);
+                return;
+            }
+            c.button("discuss", "问博士", 1240, 578, 118, 52, false, true);
+            c.button("codex", "Codex 讨论", 764, 643, 179, 45, false, true);
+            c.text("原账号用量受限。可交接上次讨论，或点「Codex 讨论」另开。", 764, 720, 17, MUTED);
+            return;
+        }
         if (status == ResearchRun.Status.READY && s.progress.isEmpty()) {
             c.button("discuss", "问博士", 1240, 578, 118, 52, false, true);
             c.button("codex", "Codex 讨论", 1179, 643, 179, 45, false, true);

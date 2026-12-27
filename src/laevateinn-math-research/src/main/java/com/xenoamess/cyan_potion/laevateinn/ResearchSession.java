@@ -126,7 +126,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     String report = "", reportTitle = "本机检查";
     final StudioCareer career;
     final StudioStory story;
-    private final StudioConsent consent;
+    final StudioConsent consent;
+    final StudioHandoff handoff = new StudioHandoff();
+    private final StringBuilder supplements = new StringBuilder();
     final StudioQueue queue;
     final StudioModels models = new StudioModels();
     final StudioChat chat = new StudioChat();
@@ -469,6 +471,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         pages = preview == null ? 0 : preview.pageCount();
         readTools.opened(this, bytes == null ? null : StudioReadTools.hash(bytes));
         question = source;
+        handoff.opened(this);
         screen = Screen.DESK;
         message = legacyText ? "旧稿已收录。可在本机核对原稿，旧证明与审稿记录仅作历史参考。"
                 : kind == Notebook.Kind.IMPORTED && preview == null ? "此版缺少归档 PDF，请检查本机目录或重新导入。"
@@ -528,6 +531,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             run = notebook.run(paper.id()).orElse(null);
             kind = notebook.kind(paper.id());
         }
+        if (next == Screen.DESK || next == Screen.RESEARCH) handoff.opened(this);
         if (next == Screen.REPLY && screen != next) returnTo = screen;
         accounts.cancelDrag();
         reaction = StudioTouch.Expression.LISTENING;
@@ -834,7 +838,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var out = new ByteArrayOutputStream();
         boolean privateAccountPage = (screen == Screen.ACCOUNTS || screen == Screen.SETTINGS)
                 && !advisor.profiles().isEmpty() || screen == Screen.REPORT && "用量详情".equals(reportTitle);
-        if (privateAccountPage || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
+        if (privateAccountPage || handoff.showing() || accounts.test != null || accounts.alias.active() || accounts.login.active() || chatOpen() && (advisor.signedIn() || !chat.input.text().isEmpty() || !chat.dialogue.turns().isEmpty()
                 || !chat.question.isEmpty() || !chat.partial.isEmpty())) {
             // A player's actual conversation is visible only in the local window.
             var masked = new BufferedImage(1440, 900, BufferedImage.TYPE_INT_RGB);
@@ -871,6 +875,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         StudioCommands.check(command, args);
         render();
         try {
+            if (handoff.showing() && !local && !command.equals("quit")) throw new IllegalStateException();
             switch (command) {
                 case "ui_click" -> {
                     if (local) accounts.cancelDrag();
@@ -914,6 +919,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void key(String key, boolean local) throws IOException {
+        if (handoff.showing()) {
+            if (!local) throw new IllegalStateException();
+            switch (key) {
+                case "ESCAPE" -> handoff.press(this, "transfer_cancel");
+                case "LEFT", "UP" -> handoff.press(this, "transfer_back");
+                case "RIGHT", "DOWN" -> handoff.press(this, "transfer_next");
+                default -> { }
+            }
+            return;
+        }
         if (accounts.test != null) {
             if (!local) throw new IllegalStateException();
             if (key.equals("ESCAPE")) {
@@ -1025,7 +1040,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private boolean acceptsNavigation() {
-        return !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
+        return !handoff.showing() && !textOpen() && accounts.test == null && !accounts.login.active() && reveal == null && screen != Screen.PROLOGUE && screen != Screen.STORY && screen != Screen.CARD_SKINS;
     }
 
     /** The only actions assignable to shortcuts open a screen. No native dialogs or external effects. */
@@ -1375,6 +1390,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         helperNote = "";
         if (pilot != null) pilot.close();
         pilot = null;
+        handoff.clear();
         automationStatus.clear();
         cancelWatch();
         notebook = replacement;
@@ -1437,6 +1453,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         if (id.startsWith("edit_")) {
             editAssistant(id.substring(5));
+            return;
+        }
+        if (id.startsWith("transfer_")) {
+            handoff.press(this, id);
             return;
         }
         if (id.equals("account_test_stop")) {
@@ -1916,9 +1936,24 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var current = Stage.revisionOf(source, id);
         int goal = StudioGoal.target(profile, id);
         var channel = new StudioChannel(this, id, profile, goal, expected.step());
+        String preview = authorizationText(expected, goal, channel);
+        consent.request(this, id, "本篇自动研究授权 · 请核对范围与用量", preview, value -> {
+            if (!preview.equals(value) || !channel.valid() || !expected.equals(run)
+                    || !current.equals(Stage.revisionOf(source, id))) {
+                message = "授权内容、账号或稿件已变化，未开始研究。";
+                return;
+            }
+            delegate(expected, goal, current, channel);
+            message = "已委托本篇。切换论文或最小化后仍会继续。";
+        });
+    }
+
+    String authorizationText(ResearchRun expected, int goal, StudioChannel channel) throws IOException {
+        var source = notebook;
+        var id = expected.id();
         var manuscript = source.draft(id).map(d -> d.title() + "\n" + d.body()).orElse("尚未生成初稿");
         var notes = expected.instructions().stream().map(ResearchRun.Instruction::text).toList();
-        String preview = """
+        return """
                 仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。当前每步每组最多 %d 轮。
                 执行方式　%s
                 %s
@@ -1938,15 +1973,6 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
                 %s""".formatted(expected.step(), goal, expected.limit(), channel.description(),
                         budget.summary(null), budget.summary(id), paper.title(), question, String.join("\n", notes), manuscript);
-        consent.request(this, id, "本篇自动研究授权 · 请核对范围与用量", preview, value -> {
-            if (!preview.equals(value) || !channel.valid() || !expected.equals(run)
-                    || !current.equals(Stage.revisionOf(source, id))) {
-                message = "授权内容、账号或稿件已变化，未开始研究。";
-                return;
-            }
-            delegate(expected, goal, current, channel);
-            message = "已委托本篇。切换论文或最小化后仍会继续。";
-        });
     }
 
     void openQueued(String id) throws IOException {
@@ -1967,6 +1993,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var id = expected.id();
         if (pilot == null) pilot = createPilot(source);
         var result = pilot.start(expected, goal, current, channel);
+        if (paper != null && paper.id().equals(id)) handoff.opened(this);
         models.track(id, expected.step(), result);
         automationStatus.put(id, "等待调度");
         result.whenComplete((state, failure) -> updates.add(() -> {
@@ -1981,6 +2008,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                         case UNKNOWN, PENDING -> "请求状态不明，未自动重发，请核对。";
                         default -> "自动研究已停下，请查阅研究历程。";
                     };
+            if (state != null && StudioHandoff.researchStop(state) != null && channel.limited()) {
+                outcome = "原账号用量受限。本篇已停下，可到研究记录核对并交接。";
+            }
             automationStatus.put(id, outcome);
             refreshAutomatic(id, true);
         }));
@@ -2047,7 +2077,11 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         });
     }
 
-    private void discuss(String content, boolean embedded) throws IOException {
+    boolean unresolvedForTransfer(UUID owner, String id) throws IOException {
+        return ledger.pending(owner, id).isPresent();
+    }
+
+    void discuss(String content, boolean embedded) throws IOException {
         int step = run.step();
         Notebook sourceNotebook = notebook;
         Paper sourcePaper = paper;
@@ -2060,6 +2094,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         navigate(Screen.REPLY);
         UUID owner = advisor.selectedAccount().orElseThrow();
         String paperId = paper.id();
+        handoff.startingDiscussion(this);
+        supplements.setLength(0);
         async(embedded ? "正在启动只读 Codex 讨论…" : "正在使用 ChatGPT 方案", () -> {
             int token = task;
             Consumer<String> delta = text -> updates.add(() -> {
@@ -2078,6 +2114,18 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     running = agent;
                     result = agent.run(step, content, java.time.Duration.ofMinutes(30), delta);
                     ledger.resolve(owner, paperId, request);
+                } catch (ResearchAgent.RoundFailure failure) {
+                    if (!failure.usageLimited() || failure.delivery() == ResearchAgent.Delivery.UNKNOWN) throw failure;
+                    // Codex returned a terminal usage error. The truncated reply cannot be adopted.
+                    ledger.resolve(owner, paperId, request);
+                    boolean accepted = failure.delivery() == ResearchAgent.Delivery.ACCEPTED;
+                    return () -> {
+                        if (notebook != sourceNotebook || !sourcePaper.equals(paper) || !sourceRun.equals(run)) return;
+                        handoff.stopped(new StudioHandoff.Discussion(owner, sourceNotebook, sourcePaper, sourceRun,
+                                content, supplements.toString(), reply, accepted));
+                        reply = "";
+                        message = "原账号用量受限。可核对后交接讨论，未自动重发。";
+                    };
                 } finally {
                     running = null;
                 }
@@ -2101,6 +2149,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         }
         int ticket = task;
         steering = true;
+        supplements.append(text).append('\n');
         progress = "正在发送补充说明…";
         Thread.startVirtualThread(() -> {
             boolean sent;
@@ -2165,6 +2214,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         zenodoSettingsVisit = null;
         task++;
         accounts.alias.cancel();
+        handoff.clear();
         accounts.login.close();
         accounts.close();
         cancelWatch();
