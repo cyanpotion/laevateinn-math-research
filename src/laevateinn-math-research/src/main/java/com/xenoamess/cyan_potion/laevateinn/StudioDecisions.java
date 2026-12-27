@@ -191,12 +191,20 @@ final class StudioDecisions {
         void pin(Dialog dialog) throws IOException {
             var existing = LeanToolchains.readLock(paper.directory());
             if (existing.isPresent()) {
-                s.message = "本篇已固定 " + existing.get() + "，未更换版本。";
-                return;
+                if (s.automating() || !s.progress.isEmpty() || run.pending() != null) {
+                    s.message = "请先暂停自动研究，等本轮结束并核对未结算的请求。";
+                    return;
+                }
+                if (!notebook.unusedLeanPin(paper, run, existing.get())) {
+                    s.message = "本篇已固定 " + existing.get() + "。已有证明材料或进入后续阶段，须在副本中重放，保留原锁。";
+                    return;
+                }
             }
             var catalog = s.releases;
-            String suggested = LeanToolchains.resolve(s.lean, catalog).orElse("stable");
-            dialog.edit("仅本篇  ·  填写确切 Lean 版本或已联网核对的 stable", suggested, input -> {
+            String suggested = existing.orElseGet(() -> LeanToolchains.resolve(s.lean, catalog).orElse("stable"));
+            String title = existing.isPresent() ? "更正本篇 Lean 版本  ·  填写确切版本或已联网核对的 stable"
+                    : "仅本篇  ·  填写确切 Lean 版本或已联网核对的 stable";
+            dialog.edit(title, suggested, input -> {
                 if (!current()) return;
                 LeanToolchains.Selection selected;
                 try {
@@ -210,12 +218,28 @@ final class StudioDecisions {
                     s.message = "请在设置中联网核对最新正式版，或为本篇填写确切版本。";
                     return;
                 }
+                if (existing.equals(exact)) {
+                    s.message = "本篇已固定 " + exact.get() + "，未更换版本。";
+                    return;
+                }
                 String prompt = (selected.prerelease() ? "注意，本次选择的是预发布版。\n" : "")
-                        + "固定版本  " + exact.get() + "\n写入本篇本地 Git，不安装工具或运行证明。";
+                        + existing.map(old -> "原版本  " + old + "（保留在 Git 历史中）\n").orElse("")
+                        + "固定版本  " + exact.get() + "\n写入本篇本地 Git，不安装工具或运行证明。"
+                        + (selected.version().equals("stable") ? "" : "\n手填版本只核对格式，请确认版本存在并与本机工具兼容。");
                 dialog.edit("确认版本锁  ·  保留以下内容并确认写入，或取消", prompt, confirmed -> {
                     if (!current()) return;
                     if (!prompt.equals(confirmed.replace("\r\n", "\n"))) {
                         s.message = "确认内容已变化，未固定版本。";
+                        return;
+                    }
+                    if (existing.isPresent()) {
+                        if (s.automating() || !s.progress.isEmpty()
+                                || !notebook.unusedLeanPin(paper, run, existing.get())) {
+                            s.message = "版本锁、证明材料或任务状态已变化，请重新核对。";
+                            return;
+                        }
+                        notebook.correctLeanPin(paper, run, existing.get(), selected, catalog);
+                        s.message = "本篇已更正为 " + exact.get() + "。旧锁已保留在 Git 历史中，尚未验证证明。";
                         return;
                     }
                     String pinned = LeanToolchains.pinPending(notebook.store(), paper.id(), selected, catalog);

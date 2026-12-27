@@ -265,6 +265,47 @@ final class StudioDecisionsTest {
         }
     }
 
+    @Test void correctUnusedPinNeedsTwoConfirmationsAndDoesNotOverwriteAnotherWindow() throws IOException {
+        try (var s = open()) {
+            var first = new Dialog();
+            StudioDecisions.handle(s, profile, "pin_lean", first);
+            first.accept.accept("v4.99999999.4");
+            first.accept.accept(first.text);
+            StudioDecisions.handle(s, profile, "pin_lean", first);
+            first.accept.accept("v4.28.0");
+            assertTrue(first.text.contains("v4.99999999.4") && first.text.contains("v4.28.0"));
+            first.accept.accept(first.text + " ");
+            assertTrue(LeanToolchains.readLock(s.paper.directory()).orElseThrow().endsWith("v4.99999999.4"));
+            var second = new Dialog();
+            StudioDecisions.handle(s, profile, "pin_lean", second);
+            second.accept.accept("v4.29.0");
+            second.accept.accept(second.text);
+            assertTrue(s.message.contains("Git 历史"), s.message);
+            first.accept.accept(first.text);
+            assertTrue(s.message.contains("已变化"), s.message);
+            assertEquals("leanprover/lean4:v4.29.0", LeanToolchains.readLock(s.paper.directory()).orElseThrow());
+        }
+    }
+
+    @Test void proofWorkAppearingDuringConfirmationProtectsTheOriginalPin() throws IOException {
+        try (var s = open()) {
+            var d = new Dialog();
+            StudioDecisions.handle(s, profile, "pin_lean", d);
+            d.accept.accept("v4.28.0");
+            d.accept.accept(d.text);
+            StudioDecisions.handle(s, profile, "pin_lean", d);
+            d.accept.accept("v4.29.0");
+            notebook.store().saveEvidence(paper, "lean/DraftV001.lean", new byte[]{1});
+            d.accept.accept(d.text);
+            assertTrue(s.message.contains("已变化"), s.message);
+            StudioDecisions.handle(s, profile, "pin_lean", (title, text, action) -> {
+                throw new AssertionError("A project with proofs must keep its pin");
+            });
+            assertTrue(s.message.contains("保留原锁"), s.message);
+            assertEquals("leanprover/lean4:v4.28.0", LeanToolchains.readLock(s.paper.directory()).orElseThrow());
+        }
+    }
+
     @Test void leanRequiresExactSecondConfirmationAndKeepsExistingPin() throws IOException {
         try (var s = open()) {
             var dialog = new Dialog();
@@ -278,9 +319,9 @@ final class StudioDecisionsTest {
             assertTrue(LeanToolchains.readLock(dir).isEmpty());
             dialog.accept.accept(dialog.text);
             assertEquals("leanprover/lean4:v4.29.0-rc1", LeanToolchains.readLock(dir).orElseThrow());
-            StudioDecisions.handle(s, profile, "pin_lean", (title, text, action) -> {
-                throw new AssertionError("The paper already has a lock");
-            });
+            StudioDecisions.handle(s, profile, "pin_lean", dialog);
+            assertEquals("leanprover/lean4:v4.29.0-rc1", dialog.text);
+            dialog.accept.accept(dialog.text);
             assertTrue(s.message.contains("已固定"));
         }
     }

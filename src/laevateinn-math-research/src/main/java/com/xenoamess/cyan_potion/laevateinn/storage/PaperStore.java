@@ -630,16 +630,29 @@ public final class PaperStore {
 
     /** Record one file under research/, lean/, references/ or experiments/. An identical save is a no-op. */
     public void saveEvidence(String id, String relativePath, byte[] data) throws IOException {
-        writeEvidence(id, relativePath, null, data);
+        writeEvidence(id, relativePath, null, data, () -> true);
     }
 
     /** Compare the previous bytes under the paper lock. An empty expectation requires an absent file. */
     public void saveEvidence(String id, String relativePath, Optional<byte[]> expected, byte[] data) throws IOException {
-        writeEvidence(id, relativePath, expected.map(byte[]::clone), data);
+        saveEvidenceIf(id, relativePath, expected, data, () -> true);
     }
 
-    private void writeEvidence(String id, String relativePath, Optional<byte[]> expected, byte[] data) throws IOException {
+    @FunctionalInterface
+    public interface EvidenceCondition {
+        boolean current() throws IOException;
+    }
+
+    /** Evaluate related read-only preconditions under the same writer lock as the byte comparison. */
+    public void saveEvidenceIf(String id, String relativePath, Optional<byte[]> expected, byte[] data,
+                               EvidenceCondition check) throws IOException {
+        writeEvidence(id, relativePath, expected.map(byte[]::clone), data, check);
+    }
+
+    private void writeEvidence(String id, String relativePath, Optional<byte[]> expected, byte[] data,
+                               EvidenceCondition check) throws IOException {
         write(id, (root, git, manifest) -> {
+            if (!check.current()) throw new IOException("稿件、研究进度或证据已变化，请重新核对。");
             Path file = evidence(root, relativePath);
             var paths = List.of(relativePath);
             git.checkClean(paths);

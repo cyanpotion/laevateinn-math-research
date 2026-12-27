@@ -22,6 +22,7 @@ import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -343,6 +344,37 @@ public final class Notebook {
     /** Read the checkpoint verbatim without dispatching or settling requests. */
     public Optional<ResearchRun> run(String paperId) throws IOException {
         return state(paperId).map(State::run);
+    }
+
+    /** Only a mistaken initial selection can be corrected without staging and replaying a proof project. */
+    public boolean unusedLeanPin(Paper paper, ResearchRun progress, String oldPin) throws IOException {
+        if (!paper.id().equals(progress.id()) || progress.step() > 4 || progress.pending() != null
+                || run(paper.id()).filter(progress::equals).isEmpty()
+                || !store.open(paper.id()).equals(paper)
+                || LeanToolchains.readLock(paper.directory()).filter(oldPin::equals).isEmpty()) return false;
+        Path research = paper.directory().resolve("research");
+        RecoveryFiles.attributes(research);
+        for (String entry : List.of("proofs", "claims.json", "replay.json")) {
+            if (!Files.notExists(research.resolve(entry), LinkOption.NOFOLLOW_LINKS)) return false;
+        }
+        try (var files = Files.list(paper.directory().resolve("lean"))) {
+            return files.allMatch(path -> path.getFileName().toString().equals("lean-toolchain"));
+        } catch (java.io.UncheckedIOException failure) {
+            throw failure.getCause();
+        }
+    }
+
+    /** Re-check the old selection, workflow, edition and absence of proofs at the point of publication. */
+    public String correctLeanPin(Paper paper, ResearchRun progress, String oldPin,
+                                 LeanToolchains.Selection selection, LeanToolchains.Catalog catalog) throws IOException {
+        String next = LeanToolchains.resolve(selection, catalog)
+                .orElseThrow(() -> new IOException("请先联网核对最新正式版，或填写确切版本。"));
+        String file = "lean/lean-toolchain";
+        var before = store.readEvidence(paper.id(), file, 256);
+        if (before.isEmpty()) throw new IOException("原版本锁已不存在，请重新核对。");
+        store.saveEvidenceIf(paper.id(), file, before, (next + "\n").getBytes(StandardCharsets.UTF_8),
+                () -> unusedLeanPin(paper, progress, oldPin));
+        return next;
     }
 
     /** Append trusted workflow transitions, rejecting stale snapshots and foreign IDs. */
