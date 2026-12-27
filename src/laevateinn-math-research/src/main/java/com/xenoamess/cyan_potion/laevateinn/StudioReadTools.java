@@ -1,0 +1,200 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import java.awt.Color;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.List;
+
+/** Session-local reader controls. Rendering uses only the bound page numbers, never the PDF or the profile. */
+final class StudioReadTools {
+    private static final Color INK = new Color(0x143E37);
+    private static final Color GOLD = new Color(0x89591C);
+    private static final int RIGHT = 1276;
+    private record Snapshot(Path collection, String paper, int edition, String hash) {}
+
+    private Snapshot current;
+    private List<Integer> marks = List.of();
+    private boolean marksReady;
+    private StudioReaderIndex.Result result;
+
+    int hitCount() { return result == null ? 0 : result.pages().size(); }
+    int markCount() { return marks.size(); }
+    boolean marked(int page) { return marks.contains(page); }
+
+    static String hash(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new AssertionError(unavailable);
+        }
+    }
+
+    void opened(ResearchSession s, String hash) {
+        var next = s.paper == null || s.pdf == null || hash == null ? null
+                : new Snapshot(s.collection, s.paper.id(), s.edition, hash);
+        if (current != null && current.equals(next)) return;
+        current = next;
+        marksReady = false;
+        marks = List.of();
+        result = null;
+    }
+
+    private boolean reading(ResearchSession s) {
+        return s.screen == ResearchSession.Screen.READER && current != null && s.paper != null && s.pdf != null
+                && s.page >= 0 && s.page < s.pages && s.edition == current.edition()
+                && current.paper().equals(s.paper.id()) && current.collection().equals(s.collection);
+    }
+
+    void enter(ResearchSession s) {
+        if (!reading(s)) return;
+        try {
+            setMarks(s, StudioPageMarks.load(s.profile, s.collection, current.paper(), s.edition, current.hash()));
+        } catch (IOException | SecurityException failed) {
+            marks = List.of();
+            marksReady = false;
+            s.message = "本版书签暂时无法读取。已保留原记录，可继续阅读。";
+        }
+    }
+
+    private void setMarks(ResearchSession s, List<Integer> pages) throws IOException {
+        if (!pages.isEmpty() && pages.getLast() >= s.pages) throw new IOException("书签超出本版页数。");
+        marks = pages;
+        marksReady = true;
+    }
+
+    void paint(StudioCanvas c, ResearchSession s) {
+        if (!reading(s)) return;
+        c.button("reader_jump", "跳至页码", 60, 414, 104, 38, false, true);
+        if (s.progress.isEmpty()) c.button("reader_find", "本篇查找", RIGHT, 172, 104, 38, false, true);
+        else c.text("请稍候", RIGHT + 3, 197, 16, GOLD);
+        if (result == null) {
+            c.text("仅查本版文字", RIGHT + 3, 235, 15, INK);
+            c.text("忽略大小写", RIGHT + 3, 258, 14, GOLD);
+            c.text("不识别图像", RIGHT + 3, 281, 14, GOLD);
+        } else {
+            int at = Collections.binarySearch(result.pages(), s.page);
+            String count = !result.hasText() ? "无可读文字" : hitCount() == 0 ? "未匹配"
+                    : at < 0 ? "匹配 " + hitCount() + " 页" : "匹配 " + (at + 1) + "/" + hitCount();
+            c.text(count, RIGHT + 3, 232, 15, INK);
+            if (result.partial()) c.text(result.hasText() ? "部分可查" : "未识别图像", RIGHT + 3, 250, 13, GOLD);
+            if (hitCount() > 0) {
+                c.button("reader_hit_prev", "上一匹配", RIGHT, 259, 104, 36, false, false);
+                c.button("reader_hit_next", "下一匹配", RIGHT, 304, 104, 36, false, false);
+            }
+        }
+        c.text(marksReady ? "书签 " + markCount() + " 枚" : "书签未载入", RIGHT + 3, 539, 16, GOLD);
+        boolean selected = marked(s.page);
+        c.button("reader_mark", !marksReady ? "重读书签" : selected ? "移除书签" : "加入书签",
+                RIGHT, 554, 104, 38, selected, true);
+        if (!marks.isEmpty()) c.button("reader_mark_next", "下一书签", RIGHT, 602, 104, 38, false, false);
+    }
+
+    void press(ResearchSession s, String id) throws IOException {
+        if (!reading(s)) throw new IllegalStateException();
+        switch (id) {
+            case "reader_jump" -> {
+                var opened = current;
+                s.edit("跳至指定页  ·  输入 1 至 " + s.pages + " 的页码", Integer.toString(s.page + 1), value -> {
+                    if (!reading(s) || opened != current) return;
+                    String input = value.strip();
+                    int page = input.matches("[0-9０-９]{1,3}") ? Integer.parseInt(input) : 0;
+                    if (page < 1 || page > s.pages) {
+                        s.message = "请输入 1 至 " + s.pages + " 之间的整数页码。";
+                        return;
+                    }
+                    show(s, page - 1);
+                });
+            }
+            case "reader_find" -> {
+                var opened = current;
+                s.edit("查找本版 PDF 文字  ·  最多 80 个字符，仅在本机查找", "", query -> {
+                    if (reading(s) && opened == current) search(s, query);
+                });
+            }
+            case "reader_mark" -> toggle(s);
+            case "reader_mark_next" -> show(s, adjacent(marks, s.page, true));
+            case "reader_hit_next", "reader_hit_prev" -> {
+                if (hitCount() == 0) throw new IllegalStateException();
+                show(s, adjacent(result.pages(), s.page, id.equals("reader_hit_next")));
+            }
+            default -> throw new IllegalArgumentException();
+        }
+    }
+
+    private void toggle(ResearchSession s) {
+        if (!marksReady) {
+            enter(s);
+            if (marksReady) s.message = "已重新载入本版书签。";
+            return;
+        }
+        try {
+            setMarks(s, StudioPageMarks.toggle(s.profile, s.collection, current.paper(), s.edition, current.hash(), s.page));
+            s.message = "第 " + (s.page + 1) + " 页" + (marked(s.page) ? "已加入书签。" : "已移除书签。");
+        } catch (IOException | SecurityException failed) {
+            marksReady = false;
+            marks = List.of();
+            s.message = "未能确认本版书签，请重新载入后核对。";
+        }
+    }
+
+    private void search(ResearchSession s, String query) {
+        if (!s.progress.isEmpty()) return;
+        if (query.length() > 160 || query.isBlank() || query.codePointCount(0, query.length()) > 80) {
+            s.message = "请填写 1 至 80 个字符的查找内容。";
+            return;
+        }
+        var key = current;
+        var book = s.notebook;
+        int start = s.page;
+        result = null;
+        s.async("正在本机查找本版 PDF 的文字…", () -> {
+            StudioReaderIndex.Result found;
+            try {
+                var bytes = book.store().readPdf(key.paper(), key.edition(), 32 << 20);
+                if (!key.hash().equals(hash(bytes))) throw new IOException();
+                found = StudioReaderIndex.find(bytes, query);
+            } catch (InterruptedIOException cancelled) {
+                throw new InterruptedException();
+            } catch (IOException | RuntimeException unavailable) {
+                return () -> {
+                    if (reading(s) && current == key && s.notebook == book) {
+                        s.message = "本次查找失败，请核对输入或重新打开这版 PDF。";
+                    }
+                };
+            }
+            return () -> {
+                if (!reading(s) || current != key || s.notebook != book) return;
+                result = found;
+                if (hitCount() > 0 && s.page == start && !found.pages().contains(start)) {
+                    try {
+                        show(s, adjacent(found.pages(), start, true));
+                    } catch (IOException unavailable) {
+                        s.message = "已找到匹配页，但未能跳转，请重新打开这版 PDF。";
+                        return;
+                    }
+                }
+                if (current != key) return;
+                if (!found.hasText()) s.message = "没有提取到可查找的文字。扫描图像需要另行识别。";
+                else s.message = (hitCount() == 0 ? "未找到匹配。" : "共 " + hitCount() + " 页匹配，可循环查看。")
+                        + (found.partial() ? "部分页面无文字或超过读取上限，结果可能不全。" : "");
+            };
+        });
+    }
+
+    private static void show(ResearchSession s, int page) throws IOException {
+        if (page == s.page) s.readOffset = 0;
+        else s.showPage(page);
+    }
+
+    private static int adjacent(List<Integer> pages, int current, boolean forward) {
+        if (pages.isEmpty()) throw new IllegalStateException();
+        int index = Collections.binarySearch(pages, current);
+        int next = index >= 0 ? index + (forward ? 1 : -1) : -index - 1 - (forward ? 0 : 1);
+        return pages.get(Math.floorMod(next, pages.size()));
+    }
+}

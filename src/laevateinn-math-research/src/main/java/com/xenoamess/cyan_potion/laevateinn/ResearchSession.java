@@ -88,7 +88,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         soundtrack();
     }
     private final StudioCanvas canvas = new StudioCanvas();
-    private final Path home, profile;
+    private final Path home;
+    final Path profile;
+    final StudioReadTools readTools = new StudioReadTools();
     private Supplier<BufferedImage> capture;
     @FunctionalInterface
     interface Prompt {
@@ -439,8 +441,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void open(Paper book, int version, int index) throws IOException {
         int v = version == 0 ? book.versions().size() : version;
-        var preview = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null : PaperPdf.preview(
-                notebook.store().readPdf(book.id(), v, 32 * 1024 * 1024), index, 1080);
+        byte[] bytes = v == 0 || book.versions().get(v - 1).pdf().isEmpty() ? null
+                : notebook.store().readPdf(book.id(), v, 32 * 1024 * 1024);
+        var preview = bytes == null ? null : PaperPdf.preview(bytes, index, 1080);
         var state = notebook.run(book.id()).orElse(null);
         var source = notebook.origin(book.id()).map(Card::question).orElse("");
         var selectedKind = notebook.kind(book.id());
@@ -456,6 +459,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         edition = v;
         pdf = preview == null ? null : preview.image();
         pages = preview == null ? 0 : preview.pageCount();
+        readTools.opened(this, bytes == null ? null : StudioReadTools.hash(bytes));
         question = source;
         screen = Screen.DESK;
         message = legacyText ? "旧稿已收录。可在本机核对原稿，旧证明与审稿记录仅作历史参考。"
@@ -470,6 +474,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 message = "页面已打开，但未能保存阅读位置。请检查本机档案。";
             }
         }
+    }
+
+    void showPage(int index) throws IOException {
+        if (screen != Screen.READER || pdf == null || index < 0 || index >= pages) {
+            throw new IllegalStateException();
+        }
+        open(paper, edition, index);
+        navigate(Screen.READER);
     }
 
     private void lastPage() throws IOException {
@@ -537,6 +549,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case SETTINGS -> "本地功能无需登录。使用 ChatGPT 方案可能消耗订阅用量或额度。";
             case REPLY -> "本次回复只在研究室暂存。请核对每一条论证与来源。";
         };
+        if (screen == Screen.READER) readTools.enter(this);
     }
 
     /** Called on the game thread after Swing events or async requests. */
@@ -641,6 +654,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             var current = options.seasonFor(java.time.LocalDate.now());
             result.put("expression", expression().name()).put("season", tour.view(current).name())
                     .put("seasonPreview", tour.touring(current));
+        }
+        if (screen == Screen.READER) {
+            result.put("bookmarkCount", readTools.markCount()).put("bookmarked", readTools.marked(page))
+                    .put("matchingPages", readTools.hitCount());
         }
         if (screen == Screen.STORY) result.set("story", JSON.valueToTree(story.state()));
         if (screen == Screen.CARD_SKINS) {
@@ -842,6 +859,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             return;
         }
+        if (screen == Screen.READER && switch (id) {
+            case "reader_jump", "reader_find", "reader_hit_next", "reader_hit_prev",
+                    "reader_mark", "reader_mark_next" -> true;
+            default -> false;
+        }) {
+            readTools.press(this, id);
+            return;
+        }
         if (id.startsWith("queue_")) {
             queue.act(id);
             return;
@@ -983,10 +1008,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 switch (screen) {
                     case POOL -> selected += shift;
                     case LIBRARY -> shelf += shift;
-                    case READER -> {
-                        open(paper, edition, page + shift);
-                        navigate(Screen.READER);
-                    }
+                    case READER -> showPage(page + shift);
                     case DESK -> open(paper, edition, page + shift);
                     case REPLY -> replyPage += shift;
                     default -> throw new IllegalStateException();

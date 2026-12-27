@@ -180,12 +180,14 @@ final class StudioReaderTest {
             Files.delete(scan);
             for (String action : new String[]{"library", "book_0", "reader"}) press(session, action);
             var canvas = new StudioCanvas();
-            assertEquals(Set.of("reader_close", "folder", "next"), paint(canvas, session));
+            assertEquals(Set.of("reader_close", "folder", "next", "reader_jump", "reader_find", "reader_mark"),
+                    paint(canvas, session));
             assertEquals(Color.RED.getRGB(), canvas.frame.getRGB(720, 419));
             press(session, "next");
             assertEquals(2, session.state().path("page").asInt());
             assertEquals(2, session.state().path("pages").asInt());
-            assertEquals(Set.of("reader_close", "folder", "previous"), paint(canvas, session));
+            assertEquals(Set.of("reader_close", "folder", "previous", "reader_jump", "reader_find", "reader_mark"),
+                    paint(canvas, session));
             assertEquals(Color.BLUE.getRGB(), canvas.frame.getRGB(720, 419));
             assertThrows(IllegalArgumentException.class, () -> press(session, "next"));
             assertEquals(2, session.state().path("page").asInt());
@@ -233,10 +235,13 @@ final class StudioReaderTest {
             canvas.g.dispose();
         }
         for (var button : canvas.controls) {
-            assertEquals(button.id().equals("folder"), button.nativeOnly());
+            assertEquals(Set.of("folder", "reader_jump", "reader_find", "reader_mark").contains(button.id()),
+                    button.nativeOnly());
             var bounds = new Rectangle(button.x(), button.y(), button.w(), button.h());
             assertTrue(new Rectangle(48, 100, 1344, 638).contains(bounds));
             assertFalse(new Rectangle(180, 109, 1080, 620).intersects(bounds));
+            assertTrue(canvas.controls.stream().noneMatch(other -> other != button
+                    && bounds.intersects(other.x(), other.y(), other.w(), other.h())), button.id());
             assertEquals(button.id(), canvas.hit(button.x() + button.w() / 2, button.y() + button.h() / 2));
         }
         return canvas.controls.stream().map(StudioCanvas.Control::id).collect(Collectors.toSet());
