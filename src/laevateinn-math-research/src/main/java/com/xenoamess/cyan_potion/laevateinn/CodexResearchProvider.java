@@ -104,6 +104,9 @@ final class CodexResearchProvider implements ResearchProvider {
                 if (denied != null) throw denied;
                 var delivery = Delivery.valueOf(failure.delivery().name());
                 if (failure.rateLimited()) throw Unavailable.rateLimited(delivery);
+                if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
+                    throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens());
+                }
                 throw new Unavailable(delivery);
             } catch (IOException invalid) {
                 throw new Unavailable(Delivery.REJECTED);

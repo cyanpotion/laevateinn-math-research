@@ -11,12 +11,16 @@ import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Outcome;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Receipt;
 import com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions.Message;
+import com.xenoamess.cyan_potion.laevateinn.provider.ResearchRoutes;
+import com.xenoamess.cyan_potion.laevateinn.researchagent.SyntheticCodexCheck;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -47,7 +51,8 @@ final class StudioChannelAuthorizationTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1/models", exchange -> reply(exchange, """
                 {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
-                "supported_reasoning_levels":["xhigh"]}]}
+                "supported_reasoning_levels":["xhigh"]},{"slug":"chosen","display_name":"Synthetic Codex",
+                "visibility":"list","supported_reasoning_levels":["high"]}]}
                 """));
         server.createContext("/v1/responses", exchange -> {
             requests.incrementAndGet();
@@ -120,6 +125,42 @@ final class StudioChannelAuthorizationTest {
         var receipts = BudgetLog.load(profile).receipts();
         assertEquals(1, receipts.size());
         assertEquals(new Usage(Outcome.COMPLETED, 13, 5), receipts.getFirst().usage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"completed,6,COMPLETED,4,2", "completed,7,FAILED,-1,-1", "failed,6,FAILED,-1,-1"})
+    void codexStopAtReleaseKeepsOnlyVerifiedFinalUsage(String status, int total,
+                                                       Outcome outcome, long input, long output) throws Exception {
+        var accounts = SyntheticAccounts.restore(profile, ignored -> SyntheticAccounts.Refresh.OK);
+        accounts.select(owner);
+        var codex = new SyntheticCodexCheck();
+        String counts = """
+                {"inputTokens":4,"outputTokens":2,"cachedInputTokens":0,"reasoningOutputTokens":1,"totalTokens":%d}"""
+                .formatted(total);
+        codex.events = """
+                {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":%s,"last":%s}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":"PRIVATE_PROPOSAL"}}}
+                {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"%s","items":[]}}}
+                """.formatted(counts, counts, status);
+        // The sibling request reports the stop after this turn completed, before its final grant check.
+        codex.released = () -> assertTrue(assertDoesNotThrow(() -> accounts.markUsageLimited(owner)));
+        var provider = new CodexResearchProvider(request -> codex.bind(accounts, owner, profile.resolve("unused"),
+                profile.resolve("turns"), request.id(), room.notebook.rules(), request.model(), request.effort(),
+                ignored -> {}), room.network);
+        channel.close();
+        room.advisor.select("chosen", "high");
+        channel = new StudioChannel(room, PAPER, profile, 70, 4, new ResearchRoutes(List.of(provider)));
+        var failure = assertThrows(ResearchPilot.Unavailable.class, () -> channel.sendObserved(UUID.randomUUID(),
+                new Message("Test instructions", "Count leaves."), false, false, 4));
+        assertEquals(ResearchPilot.Delivery.ACCEPTED, failure.delivery());
+        assertNull(failure.getCause());
+        assertFalse(failure.getMessage().contains("PRIVATE_PROPOSAL"));
+        assertTrue(room.advisor.refreshUsagePause());
+        assertEquals(ResearchPilot.Delivery.REJECTED, refused());
+        assertEquals(0, requests.get());
+        var receipts = BudgetLog.load(profile).receipts();
+        assertEquals(1, receipts.size());
+        assertEquals(new Usage(outcome, input, output), receipts.getFirst().usage());
     }
 
     @Test void oneNanosecondLeftAtReservationDoesNotStartATransport() throws Exception {

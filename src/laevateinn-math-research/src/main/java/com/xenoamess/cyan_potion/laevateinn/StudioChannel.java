@@ -144,11 +144,12 @@ final class StudioChannel implements ResearchPilot.Channel {
                         search, independent);
                 reply = deliver(input, ticket);
             } catch (ResearchPilot.Unavailable failure) {
-                ticket.finish(switch (failure.delivery()) {
+                var outcome = switch (failure.delivery()) {
                     case UNKNOWN -> Outcome.UNKNOWN;
-                    case ACCEPTED -> Outcome.FAILED;
+                    case ACCEPTED -> failure.inputTokens() >= 0 ? Outcome.COMPLETED : Outcome.FAILED;
                     case REJECTED -> Outcome.REJECTED;
-                });
+                };
+                ticket.finish(new Usage(outcome, failure.inputTokens(), failure.outputTokens()));
                 throw failure;
             }
         }

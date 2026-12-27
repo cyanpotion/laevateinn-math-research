@@ -35,18 +35,36 @@ public final class ResearchPilot implements AutoCloseable {
         private enum Reason { OTHER, BUDGET, RATE_LIMIT }
         private final Delivery delivery;
         private final Reason reason;
+        private final long inputTokens;
+        private final long outputTokens;
 
         public Unavailable(Delivery delivery) {
             this(delivery, Reason.OTHER);
         }
 
         private Unavailable(Delivery delivery, Reason reason) {
+            this(delivery, reason, -1, -1);
+        }
+
+        private Unavailable(Delivery delivery, Reason reason, long inputTokens, long outputTokens) {
             super("本轮没有取得完整回复。");
             this.delivery = delivery;
             this.reason = reason;
+            this.inputTokens = inputTokens;
+            this.outputTokens = outputTokens;
         }
 
         public Delivery delivery() { return delivery; }
+        public long inputTokens() { return inputTokens; }
+        public long outputTokens() { return outputTokens; }
+
+        /** The service completed this request, but the proposal may not enter the workflow. */
+        public static Unavailable withheld(long inputTokens, long outputTokens) {
+            if (inputTokens < 0 || outputTokens < 0 || inputTokens > Long.MAX_VALUE - outputTokens) {
+                throw new IllegalArgumentException("Invalid completed usage");
+            }
+            return new Unavailable(Delivery.ACCEPTED, Reason.OTHER, inputTokens, outputTokens);
+        }
 
         public static Unavailable budget() { return new Unavailable(Delivery.REJECTED, Reason.BUDGET); }
 

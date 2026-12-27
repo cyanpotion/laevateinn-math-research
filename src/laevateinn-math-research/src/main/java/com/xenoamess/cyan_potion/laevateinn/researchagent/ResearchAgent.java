@@ -49,15 +49,22 @@ public final class ResearchAgent implements AutoCloseable {
         @java.io.Serial private static final long serialVersionUID = 1L;
         private final Delivery delivery;
         private final CodexAppServer.FailureKind failureKind;
+        private final long inputTokens;
+        private final long outputTokens;
 
-        private RoundFailure(Delivery delivery, CodexAppServer.FailureKind failureKind, String message) {
+        private RoundFailure(RoundState round, String message) {
             super(message);
-            this.delivery = delivery;
-            this.failureKind = failureKind;
+            delivery = round.delivery;
+            failureKind = round.failureKind;
+            inputTokens = round.inputTokens;
+            outputTokens = round.outputTokens;
         }
 
         public Delivery delivery() { return delivery; }
         public boolean usageLimited() { return failureKind == CodexAppServer.FailureKind.USAGE_LIMIT; }
+        /** Verified per-turn counts from a successful completion, or -1 when unavailable. */
+        public long inputTokens() { return inputTokens; }
+        public long outputTokens() { return outputTokens; }
 
         /** A structured rate limit alone cannot establish that the registration exhausted its quota. */
         public boolean rateLimited() { return failureKind == CodexAppServer.FailureKind.RATE_LIMIT; }
@@ -81,6 +88,7 @@ public final class ResearchAgent implements AutoCloseable {
         volatile boolean interruptedByDeadline;
         Delivery delivery = Delivery.REJECTED;
         CodexAppServer.FailureKind failureKind;
+        long inputTokens = -1, outputTokens = -1;
         boolean pauseWriteFailed;
 
         RoundState(long started) { this.started = started; }
@@ -103,6 +111,12 @@ public final class ResearchAgent implements AutoCloseable {
 
         void terminal(CodexAppServer.Completion result) {
             failureKind = result.failureKind();
+            // A sibling can revoke the grant during shutdown. Retain only the verified counts,
+            // never the completion or its answer, when reporting a subsequent local failure.
+            if (result.successful()) {
+                inputTokens = result.inputTokens();
+                outputTokens = result.outputTokens();
+            }
             if (result.acceptedBeforeFailure()) delivery = Delivery.ACCEPTED;
             if (delivery == Delivery.ACCEPTED) return;
             delivery = switch (result.failureKind()) {
@@ -113,7 +127,7 @@ public final class ResearchAgent implements AutoCloseable {
         }
 
         RoundFailure failure(String localMessage) {
-            return new RoundFailure(delivery, failureKind, delivery == Delivery.UNKNOWN
+            return new RoundFailure(this, delivery == Delivery.UNKNOWN
                     ? "本轮受理状态不明，请先核对原请求，不能直接重发。" : localMessage);
         }
     }
