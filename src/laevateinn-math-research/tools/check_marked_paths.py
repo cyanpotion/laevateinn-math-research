@@ -55,6 +55,30 @@ def coefficient(n):
     return 2 * d(n - 1) - 2 * d(n - 2) - d(n - 3) - n
 
 
+def path_totals(limit):
+    # A path with no double yet may choose either colour. Thereafter the next
+    # double is forced. Track both marked and unmarked paths without dividing
+    # by any colouring multiplicity.
+    states = [{} for _ in range(limit + 1)]
+    states[0][None] = (1, 0, 0)
+    for n, by_colour in enumerate(states):
+        yield sum(total for _, _, total in by_colour.values())
+        for colour, (count, reds, total) in by_colour.items():
+            def add(length, next_colour, extra_reds, extra_weight):
+                if n + length > limit:
+                    return
+                destination = states[n + length]
+                c, r, w = destination.get(next_colour, (0, 0, 0))
+                destination[next_colour] = c + count, r + reds + extra_reds, w + total + extra_weight
+
+            # A new singleton may be the mark on each hitherto unmarked path.
+            add(1, colour, 0, count + reds)
+            if colour != "B":
+                add(2, "B", count, 0)
+            if colour != "R":
+                add(2, "R", 0, 0)
+
+
 if __name__ == "__main__":
     print(" n  marked  enum    sum    ogf  paper")
     for n in range(15):
@@ -65,3 +89,7 @@ if __name__ == "__main__":
         if not weight == formula == series == paper:
             raise ArithmeticError((n, weight, formula, series, paper))
     print("All 15 checks passed.")
+    for n, weight in enumerate(path_totals(100)):
+        if not weight == finite_sum(n) == coefficient(n) == paper_formula(n):
+            raise ArithmeticError((n, weight))
+    print("State counts, sums and generating function agree through n=100.")
