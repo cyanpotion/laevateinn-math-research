@@ -14,13 +14,19 @@ import java.util.function.Consumer;
 /** Native consent binds one draw group to the exact selected registration and live authorization. */
 final class StudioDraw {
     private final TopicDraw draw;
+    private final Advisor.Choice model;
 
-    private StudioDraw(TopicDraw draw) {
+    private StudioDraw(TopicDraw draw, Advisor.Choice model) {
         this.draw = draw;
+        this.model = model;
     }
 
-    static StudioDraw prepare(Notebook notebook, Advisor advisor, Path profile, Path collection, int n, String focus, int attempts)
-            throws IOException {
+    static StudioDraw prepare(ResearchSession room, Path profile, int n, String focus, int attempts) throws IOException {
+        Notebook notebook = room.notebook;
+        Advisor advisor = room.advisor;
+        Path collection = room.collection;
+        var models = room.models.snapshot(room, "", 0);
+        var choice = models.choice(0);
         Profile selected = advisor.profiles().stream().filter(Profile::selected).findFirst()
                 .orElseThrow(() -> new IOException("请先选择已授权的账号。"));
         var identity = selected.identity().filter(account -> account.planEnabled() && !selected.usageLimited())
@@ -29,10 +35,12 @@ final class StudioDraw {
         var weights = new TopicPreferences(profile).weights();
         return new StudioDraw(new TopicDraw(notebook.topics(), owner, collection, n, focus, weights,
                 () -> notebook.store().list().stream().map(Paper::title).toList(),
-                () -> advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
+                () -> models.valid(room) && advisor.profiles().stream().anyMatch(account -> account.selected() && !account.usageLimited()
                         && owner.equals(account.id()) && account.identity().orElse(null) == identity),
-                request -> advisor.draw(owner, request, ignored -> { }), attempts));
+                request -> advisor.draw(owner, request, ignored -> { }, choice), attempts), choice);
     }
+
+    String description() { return model.slug() + " · " + model.effort(); }
 
     String preview() { return draw.preview(); }
 

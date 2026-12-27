@@ -1,0 +1,218 @@
+package com.xenoamess.cyan_potion.laevateinn;
+
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor.Choice;
+import com.xenoamess.cyan_potion.laevateinn.auth.ChatGptAuth.Account;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
+import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** Session preferences only. Resolve on the registration's live catalog without changing its default pin. */
+final class StudioModels {
+    private static final List<String> STEPS = List.of("选题", "开题", "选刊", "迭代优化", "本机形式化",
+            "审计与修稿", "核验参考文献", "梳理经验与上架");
+    private static final List<String> TRIAL = List.of("xhigh", "high", "medium", "low");
+    private static final Choice LATEST = new Choice("", "xhigh");
+    private static final String CHANGED = "账号、模型目录或偏好已变化，请重新打开分步模型设置。";
+    private static final String INVALID = "未保存。请保留每一步，填写「继承」「最新」或目录编号和对应强度。";
+    // Serialize edits with catalog changes and take each multistep snapshot under the same advisor lock.
+    private final Map<UUID, Map<Integer, Choice>> registrations = new HashMap<>();
+    private final Map<Paper, Map<Integer, Choice>> papers = new HashMap<>();
+
+    private record Paper(UUID owner, Path library, String id) { }
+    private record Settings(Paper key, Account login, Map<Integer, Choice> global, Map<Integer, Choice> local) {
+        Choice override(int step) { return local.getOrDefault(step, global.get(step)); }
+    }
+
+    private Settings settings(ResearchSession s, String paperId) throws IOException {
+        Profile selected = s.advisor.profiles().stream().filter(Profile::selected)
+                .filter(p -> s.advisor.selectedAccount().filter(p.id()::equals).isPresent() && !p.usageLimited())
+                .filter(p -> p.identity().filter(Account::planEnabled).isPresent()).findFirst()
+                .orElseThrow(() -> new IOException("请先选择已授权的账号，核对方案用量。"));
+        var key = new Paper(selected.id(), s.collection.toAbsolutePath().normalize(), paperId == null ? "" : paperId);
+        return new Settings(key, selected.identity().orElseThrow(), registrations.getOrDefault(selected.id(), Map.of()),
+                papers.getOrDefault(key, Map.of()));
+    }
+
+    private static void checkStep(String id, int step) {
+        if (step < 0 || step >= STEPS.size() || (step == 0) != (id == null || id.isEmpty())
+                || step > 0 && id.isBlank()) throw new IllegalArgumentException("请核对论文和研究步骤。");
+    }
+
+    Choice resolve(ResearchSession s, String paperId, int step) throws IOException {
+        checkStep(paperId, step);
+        synchronized (s.advisor) {
+            return s.advisor.resolveChoice(settings(s, paperId).override(step));
+        }
+    }
+
+    /** A draw pins only step 0. A paper pins the remaining steps, regardless of which desk is visible. */
+    record Snapshot(Paper key, Account login, int firstStep, List<Choice> choices) {
+        Snapshot { choices = List.copyOf(choices); }
+
+        Choice choice(int step) {
+            if (step < firstStep || step - firstStep >= choices.size()) throw new IllegalArgumentException();
+            return choices.get(step - firstStep);
+        }
+
+        boolean valid(ResearchSession s) {
+            try {
+                Snapshot now = s.models.snapshot(s, key.id(), firstStep);
+                return login == now.login && equals(now);
+            } catch (IOException unavailable) {
+                return false;
+            }
+        }
+
+        @Override public String toString() { return "Model choices for " + choices.size() + " steps"; }
+    }
+
+    Snapshot snapshot(ResearchSession s, String paperId, int firstStep) throws IOException {
+        checkStep(paperId, firstStep);
+        synchronized (s.advisor) {
+            var settings = settings(s, paperId);
+            var choices = new ArrayList<Choice>();
+            int end = firstStep == 0 ? 1 : STEPS.size();
+            for (int step = firstStep; step < end; step++) {
+                choices.add(s.advisor.resolveChoice(settings.override(step)));
+            }
+            return new Snapshot(settings.key(), settings.login(), firstStep, choices);
+        }
+    }
+
+    void request(ResearchSession s, boolean paperOnly) {
+        if (paperOnly && (s.paper == null || s.kind != Notebook.Kind.NOTES || s.edition != s.paper.versions().size())) {
+            s.message = "请先打开本篇最新研究笔记。";
+            return;
+        }
+        String id = paperOnly ? s.paper.id() : "";
+        try {
+            Form form;
+            synchronized (s.advisor) {
+                form = form(s, id);
+            }
+            s.edit(paperOnly ? "本篇分步模型  ·  第 1 到 7 步" : "当前账号的分步模型  ·  第 0 到 7 步",
+                    form.template(), value -> {
+                        synchronized (s.advisor) {
+                            try {
+                                Form now = form(s, id);
+                                if (!now.equals(form) || now.settings.login() != form.settings.login()) {
+                                    s.message = CHANGED;
+                                    return;
+                                }
+                                Map<Integer, Choice> next = form.parse(s.advisor, value);
+                                if (paperOnly) papers.put(form.settings.key(), next);
+                                else registrations.put(form.settings.key().owner(), next);
+                                s.message = "本次游戏的分步偏好已更新。已授权的模型有变化时，需重新核对委托。";
+                            } catch (IOException invalid) {
+                                s.message = invalid.getMessage();
+                            }
+                        }
+                    });
+        } catch (IOException unavailable) {
+            s.message = unavailable.getMessage();
+        }
+    }
+
+    private Form form(ResearchSession s, String id) throws IOException {
+        var current = settings(s, id);
+        var catalog = s.advisor.listModels();
+        if (catalog.isEmpty()) throw new IOException("请先在研究设置刷新当前账号的模型目录。");
+        return new Form(current, catalog, new Choice(s.advisor.model(), s.advisor.effort()));
+    }
+
+    private record Form(Settings settings, List<Model> catalog, Choice preference) {
+        int first() { return settings.key().id().isEmpty() ? 0 : 1; }
+
+        String template() {
+            var text = new StringBuilder();
+            for (int step = first(); step < STEPS.size(); step++) {
+                Choice pin = (first() == 0 ? settings.global() : settings.local()).get(step);
+                text.append(field(step)).append(label(pin)).append('\n');
+            }
+            return text.append(guide()).toString();
+        }
+
+        private String field(int step) { return step + " " + STEPS.get(step) + "="; }
+
+        private String label(Choice choice) {
+            if (choice == null) return "继承";
+            if (choice.equals(LATEST)) return "最新";
+            for (int i = 0; i < catalog.size(); i++) {
+                if (catalog.get(i).slug().equals(choice.slug())) return (i + 1) + " " + safe(choice.effort());
+            }
+            return "已下架，请重选";
+        }
+
+        private String guide() {
+            String example = levels(catalog.getFirst()).getFirst();
+            var text = new StringBuilder("\n# 只改等号右侧。填「继承」「最新」或编号和强度，例如 1 ")
+                    .append(safe(example)).append("。\n# 最新跟随最新 Astra，固定用 xhigh。仅本次游戏有效。\n")
+                    .append("# 账号默认偏好  ").append(safe(preference.slug())).append(" · ")
+                    .append(safe(preference.effort())).append('\n');
+            if (first() == 1) {
+                text.append("# 继承当前账号的分步设置，未设的步骤使用账号默认偏好。\n");
+                for (int step = 1; step < STEPS.size(); step++) {
+                    if (settings.global().containsKey(step)) text.append("# 第 ").append(step).append(" 步继承 ")
+                            .append(label(settings.global().get(step))).append('\n');
+                }
+            } else {
+                text.append("# 继承当前账号的默认偏好。单篇另选的步骤优先。\n");
+            }
+            text.append("# 目录按服务端顺序排列。能否使用以实际请求为准。\n");
+            int index = 0;
+            for (var m : catalog) {
+                text.append("# ").append(++index).append("  ").append(safe(m.displayName())).append("  [")
+                        .append(safe(m.slug())).append("]  ").append(m.efforts().isEmpty() ? "未列强度，可试 " : "")
+                        .append(safe(String.join(" / ", levels(m)))).append('\n');
+            }
+            return text.toString();
+        }
+
+        private static List<String> levels(Model model) {
+            return model.efforts().isEmpty() ? TRIAL : model.efforts();
+        }
+
+        // Catalog descriptions must stay on their own line in the editable document.
+        private static String safe(String text) {
+            return text.replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " ");
+        }
+
+        Map<Integer, Choice> parse(Advisor advisor, String value) throws IOException {
+            String text = value.replace("\r\n", "\n").stripTrailing();
+            String guide = guide().stripTrailing();
+            if (!text.endsWith(guide)) throw new IOException(INVALID);
+            var rows = text.substring(0, text.length() - guide.length()).lines().toList();
+            if (rows.size() != STEPS.size() - first()) throw new IOException(INVALID);
+            var result = new HashMap<Integer, Choice>();
+            for (int step = first(); step < STEPS.size(); step++) {
+                String row = rows.get(step - first());
+                if (!row.startsWith(field(step))) throw new IOException(INVALID);
+                String input = row.substring(field(step).length()).strip();
+                if (input.equals("继承")) continue;
+                Choice choice = input.equals("最新") ? LATEST : numbered(input);
+                advisor.resolveChoice(choice);
+                result.put(step, choice);
+            }
+            return Map.copyOf(result);
+        }
+
+        private Choice numbered(String input) throws IOException {
+            var parts = input.split("\\h+");
+            if (parts.length != 2 || !parts[0].matches("[0-9０-９]{1,8}")) throw new IOException(INVALID);
+            int index = Integer.parseInt(parts[0]);
+            if (index < 1 || index > catalog.size()) throw new IOException(INVALID);
+            var model = catalog.get(index - 1);
+            if (!levels(model).contains(parts[1])) throw new IOException(INVALID);
+            return new Choice(model.slug(), parts[1]);
+        }
+    }
+}

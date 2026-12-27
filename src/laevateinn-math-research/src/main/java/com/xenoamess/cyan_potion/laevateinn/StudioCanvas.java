@@ -303,6 +303,9 @@ final class StudioCanvas {
         }
         text("03    /    ChatGPT 方案", 80, 440, 19, HONEY);
         button("accounts", "账号管理", 307, 414, 144, 38, false, false);
+        if (ready && ai.planEnabled() && !ai.listModels().isEmpty()) {
+            button("step_models", "分步模型", 490, 414, 168, 38, false, true);
+        }
         if (ai.planEnabled()) {
             lines("已授权  ·  " + ai.usageHint(), 83, ai.usageLimited() ? 482 : 493, 384, 18, 2, INK);
         } else {

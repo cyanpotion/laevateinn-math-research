@@ -17,7 +17,10 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final Advisor advisor;
     private final StudioBudget budget;
     private final Profile owner;
-    private final String model, effort, id;
+    private final String id;
+    private final StudioModels.Snapshot models;
+    private final int firstStep;
+    private final java.util.function.BooleanSupplier sameModels;
     private final Path profile;
     private final int target;
     private final CodexRuntime codex;
@@ -26,26 +29,37 @@ final class StudioChannel implements ResearchPilot.Channel {
     private volatile ResearchAgent running;
     private Thread transport;
 
-    StudioChannel(Advisor advisor, CodexRuntime runtime, String id, Path profile, int target, StudioBudget budget) throws IOException {
-        this.budget = budget;
-        this.advisor = advisor;
+    StudioChannel(ResearchSession room, String id, Path profile, int target, int firstStep) throws IOException {
+        budget = room.budget;
+        advisor = room.advisor;
+        this.firstStep = firstStep;
+        models = room.models.snapshot(room, id, firstStep);
+        sameModels = () -> models.valid(room);
         this.id = id;
         this.profile = profile;
         this.target = target;
         owner = advisor.profiles().stream().filter(Profile::selected).findFirst().orElseThrow(IOException::new);
-        model = advisor.model();
-        effort = advisor.effort();
-        codex = runtime.installed() ? runtime : null;
+        codex = room.codex.installed() ? room.codex : null;
     }
 
     String description() {
-        return model + " · " + effort + (codex == null ? " · Responses" : " · 原版 Codex 0.180.0 与 Responses");
+        var text = new StringBuilder(codex == null ? "Responses" : "原版 Codex 0.180.0 与 Responses");
+        for (int start = firstStep; start <= 7;) {
+            var choice = models.choice(start);
+            int end = start;
+            while (end < 7 && choice.equals(models.choice(end + 1))) end++;
+            text.append("\n第 ").append(start);
+            if (end != start) text.append(" 至 ").append(end);
+            text.append(" 步　").append(choice.slug()).append(" · ").append(choice.effort());
+            start = end + 1;
+        }
+        return text.toString();
     }
 
     @Override public boolean valid() {
         try {
             return !closed && owner.identity().isPresent() && advisor.planEnabled()
-                    && model.equals(advisor.model()) && effort.equals(advisor.effort())
+                    && sameModels.getAsBoolean()
                     && StudioGoal.target(profile, id) == target
                     && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
                     && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null));
@@ -57,15 +71,16 @@ final class StudioChannel implements ResearchPilot.Channel {
     @Override public String send(UUID request, Message message, boolean search, boolean independent, int step)
             throws IOException, InterruptedException {
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+        var choice = models.choice(step);
         StudioBudget.Ticket ticket;
         try {
-            ticket = budget.begin(owner.id(), id, step, independent, model, request);
+            ticket = budget.begin(owner.id(), id, step, independent, choice.slug(), request);
         } catch (IOException unavailable) {
             throw ResearchPilot.Unavailable.budget();
         }
         try (ticket) {
             try {
-                String result = deliver(request, message, search, independent, ticket);
+                String result = deliver(request, message, search, independent, ticket, choice);
                 if (!search && codex != null) ticket.finish(Outcome.COMPLETED);
                 return result;
             } catch (ResearchPilot.Unavailable failure) {
@@ -80,7 +95,7 @@ final class StudioChannel implements ResearchPilot.Channel {
     }
 
     private String deliver(UUID request, Message message, boolean search, boolean independent,
-                           StudioBudget.Ticket ticket) throws IOException, InterruptedException {
+                           StudioBudget.Ticket ticket, Advisor.Choice choice) throws IOException, InterruptedException {
         if (ticket.remaining().isZero()) throw ResearchPilot.Unavailable.budget();
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         if (search || codex == null) {
@@ -90,7 +105,7 @@ final class StudioChannel implements ResearchPilot.Channel {
             }
             try {
                 if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
-                var metered = advisor.executeMeteredRound(owner.id(), message, search, ignored -> { });
+                var metered = advisor.executeMeteredRound(owner.id(), message, search, ignored -> { }, choice);
                 ticket.finish(new com.xenoamess.cyan_potion.laevateinn.budget.ResearchBudget.Usage(
                         Outcome.COMPLETED, metered.inputTokens(), metered.outputTokens()));
                 return metered.text();
@@ -102,7 +117,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
         ResearchAgent agent;
         try {
-            agent = advisor.codex(owner.id(), codex.verified(), profile.resolve("research-runs").resolve(id), request);
+            agent = advisor.codex(owner.id(), codex.verified(), profile.resolve("research-runs").resolve(id), request, choice);
         } catch (IOException failure) {
             throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
         }

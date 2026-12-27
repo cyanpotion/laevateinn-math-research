@@ -83,6 +83,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioCareer career;
     final StudioStory story;
     private final StudioConsent consent;
+    final StudioModels models = new StudioModels();
     private final StudioDialogue dialogue = new StudioDialogue();
     private final StudioArticle articles = new StudioArticle();
     boolean formalArticle;
@@ -1057,6 +1058,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     message = revoked ? "已退出。" : "本地已退出，远程撤销尚未确认。";
                 };
             });
+            case "step_models", "paper_models" -> models.request(this, id.equals("paper_models"));
             case "models" -> async("正在获取模型", () -> {
                 int size = advisor.refreshModels().size();
                 return () -> message = "已取得 " + size + " 项模型信息。";
@@ -1280,7 +1282,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var id = paper.id();
         var current = Stage.revisionOf(source, id);
         int goal = StudioGoal.target(profile, id);
-        var channel = new StudioChannel(advisor, codex, id, profile, goal, budget);
+        var channel = new StudioChannel(this, id, profile, goal, expected.step());
         var manuscript = source.draft(id).map(d -> d.title() + "\n" + d.body()).orElse("尚未生成初稿");
         var notes = expected.instructions().stream().map(ResearchRun.Instruction::text).toList();
         String preview = """
@@ -1333,8 +1335,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void confirmDraw(int n, String focus) throws IOException {
         int attempts = schedule.attempts();
-        var draw = StudioDraw.prepare(notebook, advisor, profile, collection, n, focus, attempts);
-        consent.request(this, "topics", "本次含补抽最多 " + attempts + " 轮，发送下列资料与公共规范并检索", draw.preview(),
+        var draw = StudioDraw.prepare(this, profile, n, focus, attempts);
+        consent.request(this, "topics", draw.description() + " · 本次含补抽最多 " + attempts + " 轮，发送下列资料与公共规范并检索", draw.preview(),
                 approved -> {
                     if (!draw.preview().equals(approved)) throw new IllegalArgumentException();
                     async("正在检索前作并审核候选题", () -> {

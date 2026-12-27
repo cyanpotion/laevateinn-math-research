@@ -234,6 +234,27 @@ final class StudioAutoStartTest {
         assertTrue(calls.isEmpty());
     }
 
+    @Test void paperModelPinIsPreviewedAndSentWithoutChangingOtherResearch() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> press("paper_models"));
+        var old = preview("auto_start");
+        var form = preview("paper_models");
+        assertTrue(form.text().contains("1 开题=继承"));
+        form.accept().accept(form.text().replace("1 开题=继承", "1 开题=1 high"));
+        assertEquals("high", room.models.resolve(room, room.paper.id(), 1).effort(), () -> room.message);
+        assertEquals("xhigh", room.models.resolve(room, room.paper.id(), 2).effort());
+        assertEquals("xhigh", room.models.resolve(room, "", 0).effort());
+        old.confirm();
+        assertFalse(room.automating());
+        assertTrue(calls.isEmpty());
+        String approved = preview("auto_start").text();
+        assertTrue(approved.contains("第 1 步　gpt-6-astra · high"));
+        assertTrue(approved.contains("第 2 至 7 步　gpt-6-astra · xhigh"));
+        start();
+        settle(Status.BLOCKED);
+        assertEquals("high", calls.getFirst().body().at("/reasoning/effort").textValue());
+        assertEquals("xhigh", room.advisor.effort());
+    }
+
     @Test void approvedRoundDisplaysProgressThenStopsOnThePersistedBlocker() throws Exception {
         start();
         var result = settle(Status.BLOCKED);

@@ -36,7 +36,7 @@ final class StudioResearch {
                 };
         String version = saved ? "第 " + s.edition + " 版   ·   " + (latest ? "最新版" : "历史版本，只读")
                 : opening ? "尚未保存第一版" : "未选中有效版本";
-        c.lines(version, 256, 156, 380, 18, 1, GOLD);
+        c.lines(version, 256, 156, 217, 18, 1, GOLD);
         if (saved) c.button("assistants", "研究助手", 652, 123, 180, 48, false, false);
         boundedLines(c, s.paper.title(), 81, 194, 738, 19);
 
@@ -66,6 +66,9 @@ final class StudioResearch {
         }
 
         section(c, "研究决策", 412, s.run == null ? "" : notice(s.run), canStart || reconcile ? 625 : 833);
+        if (idle && s.advisor.planEnabled() && !s.advisor.listModels().isEmpty()) {
+            c.button("paper_models", "本篇模型", 479, 123, 158, 48, false, true);
+        }
         if (canStart) c.button("auto_start", "自动研究", 652, 375, 180, 48, true, true);
         if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
         if (editable) {
