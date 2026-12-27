@@ -133,7 +133,8 @@ function room(client, state, tag, actions) {
         assert.equal(width, 1440);
         assert.equal(height, 900);
       }
-      report.frames.push({ file, width, height, screen: state.screen, revision: state.revision });
+      report.frames.push({ file, width, height, screen: state.screen, revision: state.revision,
+        season: state.season, seasonPreview: state.seasonPreview });
       return png;
     },
   };
@@ -173,13 +174,46 @@ async function touchBreak(game) {
   pass('The clip pauses separately, leaves the notebook usable and returns on the running clock');
 }
 
+// Sample the tree through one pane, away from the clock, hover hints and dialogue.
+const panePoints = Array.from({ length: 12 * 12 }, (_, i) => ({ x: 1320 + i % 12 * 4, y: 302 + Math.floor(i / 12) * 4 }));
+async function restingSeasons(game) {
+  const seasons = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
+  // An hour change can alter the lighting or even the local season. Repeat once on the new clock.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const hour = new Date().getHours();
+    const start = seasons.indexOf(game.state.season);
+    assert.ok(start >= 0);
+    const views = [];
+    for (let shift = 0; shift <= seasons.length; shift++) {
+      const restored = shift === seasons.length;
+      if (restored) {
+        await game.press('daily', 'DAILY');
+        await game.key('ESCAPE', 'ROOM');
+      } else if (shift > 0) await game.press('tower', 'ROOM', true);
+      for (const id of ['clip', 'face', 'greenbook', 'bookmark']) assert.ok(!game.visible(id), id);
+      const label = restored ? 'restored' : game.state.season.toLowerCase();
+      const png = await game.capture('rest-window-' + attempt + '-' + label);
+      const colors = sampleScreenshotColors(png, { width: 1440, height: 900 }, panePoints);
+      views.push({ season: game.state.season, preview: game.state.seasonPreview, pane: Buffer.from(colors.flat()) });
+    }
+    if (hour !== new Date().getHours()) continue;
+    for (const [i, view] of views.entries()) {
+      assert.equal(view.season, seasons[(start + i) % seasons.length]);
+      assert.equal(view.preview, i > 0 && i < seasons.length);
+      if (i === seasons.length) assert.ok(view.pane.equals(views[0].pane), 'Window did not return to today');
+      else assert.ok(!views.slice(0, i).some(other => view.pane.equals(other.pane)), 'Repeated window in ' + view.season);
+    }
+    pass('Touches stay off across four seasons during rest and the original view returns on re-entry');
+    return;
+  }
+  assert.fail('Local hour did not stay stable for a season preview');
+}
+
 async function bookmarks(game) {
   await game.press('daily', 'DAILY');
   await game.press('rest', 'DAILY');
   await game.key('ESCAPE', 'ROOM');
-  for (const id of ['clip', 'face', 'greenbook', 'bookmark']) assert.ok(!game.visible(id), id);
-  await game.press('tower', 'ROOM', true);
-  assert.equal(game.state.seasonPreview, true);
+  await restingSeasons(game);
   await game.press('daily', 'DAILY');
   const pages = [];
   // Midnight changes the starting bookmark. Restart the comparison once, using the new local date.
@@ -203,7 +237,7 @@ async function bookmarks(game) {
   await game.key('ESCAPE', 'ROOM');
   assert.equal(game.state.seasonPreview, false);
   for (const id of ['clip', 'face', 'greenbook', 'bookmark']) assert.ok(game.visible(id), id);
-  pass('Rest suppresses touches while ten distinct bookmark stories cycle and the season preview resets');
+  pass('Ten distinct bookmark stories cycle during rest and touches return when rest ends');
 }
 
 let reply;
