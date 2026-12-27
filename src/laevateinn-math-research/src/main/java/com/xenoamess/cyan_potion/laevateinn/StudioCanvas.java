@@ -118,6 +118,17 @@ final class StudioCanvas {
         text(label, x + dx, y + h / 2 + size * 3 / 8, size, gold ? INK : PAPER);
     }
 
+    /** Keeps the button footprint and label without a pointer target or automation action. */
+    void disabledButton(String label, int x, int y, int w, int h) {
+        g.setColor(new Color(0xDADAD2));
+        g.fillRoundRect(x, y, w, h, 14, 14);
+        g.setColor(new Color(0x9FA39A));
+        g.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 14, 14);
+        int size = Math.min(22, h / 2);
+        while (size > 12 && width(label, size) > w - 18) size--;
+        text(label, x + (w - width(label, size)) / 2, y + h / 2 + size * 3 / 8, size, new Color(0x515953));
+    }
+
     private List<String> wrap(String value, int width, int size, int count) {
         var fm = g.getFontMetrics(sans.deriveFont((float) size));
         var rows = new ArrayList<String>();

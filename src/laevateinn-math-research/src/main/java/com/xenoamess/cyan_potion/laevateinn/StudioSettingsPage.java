@@ -1,11 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.codex.CodexAppServer;
 
 import java.awt.Color;
 import java.awt.FontMetrics;
+import java.time.Instant;
 
-/** Settings share four columns. Optional actions follow the controls that stay available. */
+/** Four fixed columns keep unavailable settings in place while a task is running. */
 final class StudioSettingsPage {
     private static final int LEFT = 78, WIDTH = 181, GAP = 14, HEIGHT = 42;
     private static final int HALF = WIDTH * 2 + GAP, FULL = HALF * 2 + GAP;
@@ -15,78 +17,84 @@ final class StudioSettingsPage {
     private StudioSettingsPage() { }
 
     static void draw(StudioCanvas c, ResearchSession s) {
-        boolean ready = s.progress.isEmpty();
+        boolean ready = s.progress.isEmpty() && !s.accounts.saving();
         boolean idle = ready && !s.researchInProgress();
         c.title("研究设置", LEFT, 155, 36, INK);
-        action(c, 1, 120, "rule_library", "研究规范", false, false);
-        action(c, 2, 120, "literature_watch", "文献跟踪", false, false);
-        if (ready) action(c, 3, 120, "zenodo_settings", "Zenodo 令牌", false, true);
+        navigation(c, 1, 120, "rule_library", "研究规范", false);
+        navigation(c, 2, 120, "literature_watch", "文献跟踪", false);
+        action(c, 3, 120, "zenodo_settings", "Zenodo 令牌", false, ready);
 
         section(c, "01", "本机档案", 195);
-        if (ready) {
-            action(c, 0, 209, "identity", "我的身份卡", true, true);
-            action(c, 1, 209, "collection", "切换论文目录", false, true);
-            action(c, 2, 209, "legacy_preview", "旧项目预检", false, true);
-            if (idle) action(c, 3, 209, "copy_collection", "复制论文库", false, true);
-        } else {
-            c.text("当前操作结束后，可编辑身份卡或管理论文目录。", LEFT, 237, 18, MUTED);
-        }
+        action(c, 0, 209, "identity", "我的身份卡", true, ready);
+        action(c, 1, 209, "collection", "切换论文目录", false, ready);
+        action(c, 2, 209, "legacy_preview", "旧项目预检", false, ready);
+        action(c, 3, 209, "copy_collection", "复制论文库", false, idle);
         c.text(fit(c.metrics(17), s.collection.toString(), FULL, true), LEFT, 278, 17, INK);
 
         section(c, "02", "研究环境", 319);
-        if (ready) {
-            action(c, 0, 333, "lean", "选择版本", false, true);
-            action(c, 1, 333, "releases", "联网核对", false, true);
-            action(c, 2, 333, "schedule", "研究调度", false, true);
-            if (idle) action(c, 3, 333, "proof_settings", "证明环境", false, true);
-        } else {
-            c.lines(StudioResources.limits(s.schedule), LEFT, 361, FULL, 18, 1, MUTED);
-        }
+        action(c, 0, 333, "lean", "选择版本", false, ready);
+        action(c, 1, 333, "releases", "联网核对", false, ready);
+        action(c, 2, 333, "schedule", "研究调度", false, ready);
+        action(c, 3, 333, "proof_settings", "证明环境", false, idle);
         String version = s.lean.version().equals("stable")
                 ? "最新正式版 · " + s.releases.latestStable().orElse("待联网核对")
                 : s.lean.version() + (s.lean.prerelease() ? " · 预发行" : "");
         c.lines("新论文的 Lean 版本    " + version, LEFT, 402, FULL, 18, 1, INK);
 
         section(c, "03", "ChatGPT 方案", 443);
-        account(c, s, ready);
+        var models = s.accounts.modelDisplay(s);
+        account(c, s, models, ready);
         c.lines("确认后才发送选中的资料。符合条件的请求会使用 ChatGPT 方案或额度。",
                 LEFT, 639, FULL, 17, 1, MUTED);
         c.g.setColor(RULE);
         c.g.drawLine(LEFT, 654, LEFT + FULL, 654);
         c.lines("Codex " + CodexAppServer.REQUIRED_VERSION + "    ·    只读讨论    ·    Shell 关闭",
                 LEFT, 695, HALF, 18, 1, GOLD);
-        if (idle && StudioPlanCheck.available(s)) {
-            action(c, 2, 666, "account_test", "测试方案连接", false, true);
-        }
-        if (ready) action(c, 3, 666, "verify_codex", "检查 Codex", false, true);
+        if (models.canTest()) action(c, 2, 666, "account_test", "测试方案连接", false, idle);
+        action(c, 3, 666, "verify_codex", "检查 Codex", false, ready);
     }
 
-    private static void account(StudioCanvas c, ResearchSession s, boolean ready) {
+    private static void account(StudioCanvas c, ResearchSession s, StudioAccountActions.ModelDisplay models,
+                                boolean ready) {
         var ai = s.advisor;
         boolean enabled = ai.planEnabled();
-        boolean selectable = ready && !ai.listModels().isEmpty();
-        action(c, 0, 457, "accounts", "账号管理", !enabled, false);
-        action(c, 1, 457, "network", "网络代理", false, false);
-        if (ready && enabled) {
-            action(c, 2, 457, "models", "刷新模型", false, true);
-            if (selectable) action(c, 3, 457, "step_models", "分步模型", false, true);
+        navigation(c, 0, 457, "accounts", "账号管理", !enabled);
+        navigation(c, 1, 457, "network", "网络代理", false);
+        if (enabled) {
+            action(c, 2, 457, "models", s.accounts.refreshingModels() ? "刷新中…" : "刷新模型", false, ready);
+            if (models.selectable()) action(c, 3, 457, "step_models", "分步模型", false, ready);
         }
         String status = StudioAccounts.settingsStatus(ai.profiles(), c.metrics(19));
         c.lines(status, LEFT, enabled ? 526 : 538, FULL, 19, 1, INK);
-        if (enabled) c.lines(ai.usageHint(), LEFT, 551, FULL, 17, 1, MUTED);
-        if (selectable) {
-            preference(c, 0, "model", "模型", ai.model(), true);
-            preference(c, 2, "effort", "推理", ai.effort(), false);
+        if (enabled) c.lines(usageHint(s, Instant.now()), LEFT, 551, FULL, 17, 1, MUTED);
+        if (models.selectable()) {
+            preference(c, 0, "model", "模型", models.model(), true, ready);
+            preference(c, 2, "effort", "推理", models.effort(), false, ready);
         } else {
-            c.lines("模型偏好    " + ai.model(), LEFT, 593, HALF, 19, 1, INK);
-            c.lines("推理强度    " + ai.effort(), LEFT + HALF + GAP, 593, HALF, 19, 1, INK);
+            c.lines("模型偏好    " + models.model(), LEFT, 593, HALF, 19, 1, INK);
+            c.lines("推理强度    " + models.effort(), LEFT + HALF + GAP, 593, HALF, 19, 1, INK);
         }
     }
 
-    private static void preference(StudioCanvas c, int column, String id, String label, String value, boolean gold) {
+    static String usageHint(ResearchSession s, Instant now) {
+        var owner = s.advisor.profiles().stream().filter(Profile::selected).findFirst().orElse(null);
+        if (owner == null || owner.usageLimited()) return s.advisor.usageHint();
+        var reading = owner.windows().flatMap(w -> w.summary(now));
+        if (reading.isPresent()) return reading.get();
+        if (!owner.availableForNewTask()) return StudioAccounts.state(owner, now);
+        String status = s.accounts.refreshingModels() ? "正在刷新模型…" : s.accounts.refresh.status(owner.id());
+        if (status.isBlank()) return StudioAccounts.state(owner, now);
+        return owner.windows().isEmpty() ? status : status + " · " + StudioAccounts.state(owner, now);
+    }
+
+    private static void preference(StudioCanvas c, int column, String id, String label, String value,
+                                   boolean gold, boolean ready) {
         var metrics = c.metrics(17);
         String name = fit(metrics, value, HALF - 18 - metrics.stringWidth(label + "      ›"), false);
-        c.button(id, label + "   " + name + "   ›", LEFT + column * (WIDTH + GAP), 564, HALF, HEIGHT, gold, false);
+        String caption = label + "   " + name + "   ›";
+        int x = LEFT + column * (WIDTH + GAP);
+        if (ready) c.button(id, caption, x, 564, HALF, HEIGHT, gold, false);
+        else c.disabledButton(caption, x, 564, HALF, HEIGHT);
     }
 
     // Keep the directory name at the end of a long path and the leading part of a model choice.
@@ -103,8 +111,14 @@ final class StudioSettingsPage {
         return result;
     }
 
-    private static void action(StudioCanvas c, int column, int y, String id, String label, boolean gold, boolean nativeOnly) {
-        c.button(id, label, LEFT + column * (WIDTH + GAP), y, WIDTH, HEIGHT, gold, nativeOnly);
+    private static void navigation(StudioCanvas c, int column, int y, String id, String label, boolean gold) {
+        c.button(id, label, LEFT + column * (WIDTH + GAP), y, WIDTH, HEIGHT, gold, false);
+    }
+
+    private static void action(StudioCanvas c, int column, int y, String id, String label, boolean gold, boolean ready) {
+        int x = LEFT + column * (WIDTH + GAP);
+        if (ready) c.button(id, label, x, y, WIDTH, HEIGHT, gold, true);
+        else c.disabledButton(label, x, y, WIDTH, HEIGHT);
     }
 
     private static void section(StudioCanvas c, String number, String title, int y) {

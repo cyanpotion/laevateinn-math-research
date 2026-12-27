@@ -25,7 +25,7 @@ final class StudioSettingsPageTest {
     private static final Set<String> OFFLINE = Set.of("identity", "collection", "legacy_preview", "copy_collection",
             "zenodo_settings", "proof_settings", "lean", "releases", "schedule", "verify_codex");
 
-    @Test void inProgressSettingsKeepTheNavigationAndHideOnlyLockedActions(@TempDir Path home) throws IOException {
+    @Test void inProgressSettingsKeepNavigationAndDimLockedActionsInPlace(@TempDir Path home) throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             s.collection = home.resolve("草稿-𝛼-Lævateinn".repeat(12)).resolve("研究论文");
             s.lean = LeanToolchains.choose("v4.12345678.12345678-rc12345678");
@@ -36,8 +36,10 @@ final class StudioSettingsPageTest {
             s.async("", () -> () -> { });
             actions.removeAll(Set.of("proof_settings", "copy_collection"));
             var background = paint(s, actions);
+            for (String id : Set.of("proof_settings", "copy_collection")) disabled(background, open.find(id));
             s.progress = "正在核对资料";
             var foreground = paint(s, NAVIGATION);
+            for (String id : OFFLINE) disabled(foreground, open.find(id));
             for (var id : NAVIGATION) {
                 assertEquals(open.find(id), background.find(id));
                 assertEquals(open.find(id), foreground.find(id));
@@ -83,6 +85,7 @@ final class StudioSettingsPageTest {
             neighbors(available, "account_test", "verify_codex");
             s.progress = "测试中";
             var busy = paint(s, NAVIGATION);
+            for (String action : actions) if (!NAVIGATION.contains(action)) disabled(busy, available.find(action));
             for (String button : NAVIGATION) {
                 assertEquals(empty.find(button), available.find(button));
                 assertEquals(empty.find(button), busy.find(button));
@@ -90,6 +93,20 @@ final class StudioSettingsPageTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    private static void disabled(StudioCanvas busy, StudioCanvas.Control original) {
+        String id = original.id();
+        assertNull(busy.find(id), id);
+        int x = original.x(), y = original.y(), w = original.w(), h = original.h();
+        assertEquals("", busy.hit(x + w / 2, y + h / 2), id);
+        // Offscreen painting starts transparent. A text-only replacement leaves these edges blank.
+        for (int dx : new int[]{8, w - 8}) {
+            for (int dy : new int[]{4, h - 4}) {
+                assertEquals(255, busy.frame.getRGB(x + dx, y + dy) >>> 24, id);
+            }
+        }
+        assertNotEquals(255, busy.frame.getRGB(x + w + 2, y + h / 2) >>> 24, id);
     }
 
     private static void neighbors(StudioCanvas c, String left, String right) {

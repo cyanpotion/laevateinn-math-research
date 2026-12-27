@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.accounts.ChatGptAccounts.Profile;
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 
 import java.awt.Desktop;
 import java.io.IOException;
@@ -18,8 +19,20 @@ final class StudioAccountActions {
     private int page;
     private StudioAccountDrag drag;
     private Thread writer;
+    private ModelDisplay refreshing;
 
     boolean saving() { return writer != null; }
+
+    // Advisor invalidates the catalog as soon as refresh starts. Retain only the labels and layout.
+    record ModelDisplay(String model, String effort, boolean selectable, boolean canTest) {}
+
+    boolean refreshingModels() { return refreshing != null; }
+
+    ModelDisplay modelDisplay(ResearchSession s) {
+        if (refreshing != null) return refreshing;
+        return new ModelDisplay(s.advisor.model(), s.advisor.effort(), !s.advisor.listModels().isEmpty(),
+                StudioPlanCheck.available(s));
+    }
 
     void close() {
         if (writer != null) writer.interrupt();
@@ -77,10 +90,7 @@ final class StudioAccountActions {
         if (!id.startsWith("account_toggle_") && busy(s)) return;
         if (id.equals("models")) {
             if (!s.models.allowRefresh(s)) return;
-            s.async("正在获取模型", () -> {
-                int size = s.advisor.refreshModels().size();
-                return () -> s.message = "已取得 " + size + " 项模型信息。";
-            });
+            refreshModels(s);
             return;
         }
         if (id.equals("account_add")) {
@@ -145,6 +155,26 @@ final class StudioAccountActions {
             }
             default -> throw new IllegalArgumentException();
         }
+    }
+
+    private void refreshModels(ResearchSession s) {
+        var owner = s.advisor.profiles().stream().filter(Profile::selected).findFirst().orElse(null);
+        var before = modelDisplay(s);
+        s.async("正在获取模型", () -> {
+            List<Model> models = null;
+            try {
+                models = s.advisor.refreshModels();
+                int size = models.size();
+                return () -> s.message = "已取得 " + size + " 项模型信息。";
+            } finally {
+                var result = models;
+                s.accountUpdate(() -> {
+                    refreshing = null;
+                    refresh.manualFinished(owner, result);
+                });
+            }
+        });
+        refreshing = before;
     }
 
     boolean saveAlias(ResearchSession s, UUID owner, String alias) throws IOException {
