@@ -893,8 +893,11 @@ public final class PaperStore {
                     verifyFile(inside(root, latest.folder() + "/" + BUILD), latest.buildSha256);
                 }
             }
-            if (!prior.equals(readManifest(draft)) && !committedDraft(root)) {
-                throw new IOException("稿件提交记录已变化，保留中断标记以供核对");
+            // A clean checkout alone cannot confirm the reservation while the branch is locked
+            // or when the saved manifest no longer matches the original Git blob.
+            boolean confirmed = prior.equals(readManifest(draft)) ? previousCommitIntact(root) : committedDraft(root);
+            if (!confirmed) {
+                throw new IOException("无法核对稿件提交记录，保留中断标记以供核对");
             }
             Files.delete(draft);
         } else if (!Files.notExists(evidenceMarker, LinkOption.NOFOLLOW_LINKS)) {
@@ -905,6 +908,9 @@ public final class PaperStore {
             Path backup = inside(root, PRIOR_EVIDENCE);
             if (committedEvidenceDigest(root, record) == null) {
                 // A failed commit can be retried only from the intact prior working copy.
+                if (!previousCommitIntact(root)) {
+                    throw new IOException("无法核对证据提交记录，保留中断标记以供核对");
+                }
                 if (absent) {
                     if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
                         throw new IOException("有未核实的新证据，请先核对本地 Git 历史");
