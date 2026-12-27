@@ -19,7 +19,7 @@
 
 | 入口 | 模型请求 | 能否改变论文 |
 | --- | --- | --- |
-| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。随本次消息发送同一临时对话中最近可用的问答，不附论文，不调用工具 | 只在聊天页显示，不写稿、不改变研究指令 |
+| [和博士聊聊](manual/desk-and-chat.md#让博士接着上一轮回答) | [Responses](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java)。默认带上同一临时对话中最近可用的问答，可切到「仅发本条」。不附论文，不调用工具 | 只在聊天页显示，不写稿、不改变研究指令 |
 | 问博士 | Responses，按预览发送本篇资料，只在第 1 步要求公开检索 | 建议供核对。采纳英文草稿需单独确认，不推进步骤 |
 | Codex 讨论 | 每次确认新开一个只读 App Server 会话，不检索 | 可插话或取消，完整草稿可另行采纳，不计入自动轮次 |
 | 思维池抽题与补抽 | Responses，要求完成公开检索 | 游戏按规则审核并收卡，玩家选卡后才能开题 |
@@ -28,7 +28,11 @@
 
 [安装 Codex](getting-started.md)后可在「研究设置 → 检查 Codex」做本地探测。已选定 Codex 的请求若主程序摘要、版本或配置核验失败，就停下核对。不会调用系统 PATH 中的其他版本，也不会把该请求自动改发到另一个通道。
 
-**普通聊天由游戏在内存中续接。** [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离草稿、可回看的问答和下轮可用的历史。每次发送时，[ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java)把最近可用的完整问答按原顺序逐条列为用户和助手消息，最后加上这次提问。不会把先前组装过的整份请求嵌进下一轮。切换授权、模型或稿件后，迟到的回答不能进入新对话。普通聊天不会启动 Codex 进程，也不写入本机 `discussions/` 讨论目录。
+**普通聊天由游戏在内存中续接。** [StudioDialogue](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDialogue.java)按对话隔离草稿、可回看的问答和下轮可用的历史。开启连续追问时，[ChatTurns](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ChatTurns.java)把最近可用的完整问答按原顺序逐条列为用户和助手消息，最后加上这次提问。普通聊天不会启动 Codex 进程，也不写入本机 `discussions/` 讨论目录。
+
+- **读长回复。** 用滚轮或 `Page Up`、`Page Down` 翻看。向上翻时，[聊天页](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTranscript.java)保留阅读位置。滚回末尾或点右下角的向下箭头，页面继续跟随新文字。回复收齐后，点「复制」取得原文，保留公式标记和反斜线。
+- **停止回复。** 「收起」后仍会接收回复。「停止」会中断本机等待，已显示的片段只供回看。若输入框里已有下一问，先处理草稿再点「取回问题」。游戏不会自动重发。
+- **账号到限。** 游戏发现用量暂停后，保留当前登录的草稿和已完成问答，禁止发送。暂停前还在等待的回复即使恢复后才到，也不会加入历史。换账号、重新登录、更换模型或推理强度、切换论文集合、论文或版本都会清空临时对话。
 
 ## 研究请求如何使用代理
 
@@ -43,8 +47,12 @@
 1. 在「研究桌 → 研究记录 → 自动研究」核对预览，确认从当前步到本篇上架的委托。游戏绑定注册账号、当前登录、模型、推理强度、优化目标和稿件版本。账号到限或授权变化时停止，不能按账号优先级自动换号重发。退出后须重新授权。
 2. [ResearchScheduler](../src/main/java/com/xenoamess/cyan_potion/laevateinn/scheduler/ResearchScheduler.java)按论文预留轮次，同一篇串行处理。默认并行 2 篇，每步每组 10 轮。在「研究设置 → 研究调度」可以调整。每轮可能有多个模型请求，每次发送前另查[本机预算](#本机预算和中断记录)。
 3. [ResearchInstructions](../src/main/java/com/xenoamess/cyan_potion/laevateinn/orchestration/ResearchInstructions.java)按步骤和角色读取随游戏提供的 `math_research_public`，组装题面、授权范围内的本版材料和指令。需要独立评审时，先开单独请求，只给冻结稿与复核要求。评审交表后，协调者才收到该份报告。独立性指上下文隔离，不保证评审来自不同模型或不同账号。
-4. [ResearchAgent](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)为每次 Codex 请求启动独立进程和新会话。自动研究的「插入指令」先记入本篇，有正在运行的主 Codex 会话时尝试 `turn/steer`。其他情况下一轮读取。独立复核人不接收插话。依据旧指令或旧稿作答的结果不能直接推进。
+4. [ResearchAgent](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java)为每次 Codex 请求绑定当时的登录，启动独立进程和新会话。同一注册重新登录后，排队中的旧请求不能借新登录发稿。「插入指令」先记入本篇，只有本篇正在运行的主 Codex 会话会尝试通过 `turn/steer` 即时接收。其他情况由下一轮读取。独立复核人不接收插话。依据旧指令或旧稿作答的结果不能直接推进。
 5. [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)解析主答复、核对独立结论并交给各步验收。游戏依据[本步证据与回复文案](workflow.md)决定推进、继续或停下等待玩家。中断后恢复的是本机研究进度，桌面没有接入 `thread/resume` 自动续接旧会话。原请求是否受理不明时，先在「核对请求」处理，不能直接重发。
+
+**暂停单篇研究**后，若只有暂停、停止或恢复操作，原委托、稿件和规范仍有效，已发主请求返回的完整结论可留作核对。游戏不会自动采纳这份提案，快速暂停再恢复也一样。
+
+**账号用量暂停**会阻止原委托继续执行。游戏在确认队列、派发请求和交回答复时核对同一玩家档案中其他窗口记录的暂停状态。派发前首次核对就发现暂停时，游戏不会预留新的本机预算。若模型已完成请求，交回时才发现暂停，保留已取得的实际用量，本轮按受理后中断处理。
 
 ## 本机预算和中断记录
 
@@ -79,7 +87,8 @@
 当前只接受 [Codex CLI 0.180.0 正式版](https://github.com/openai/codex/releases/tag/rust-v0.180.0)。[CodexAppServer.REQUIRED_VERSION](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java) 统一指定版本。按[协议](https://learn.chatgpt.com/docs/app-server)使用本机标准输入输出 JSONL，不开放监听端口。遵守[订阅工具限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 
 - **手动 Codex 讨论发送前**，桌面先检查同一注册账号和论文是否有待核对记录。玩家确认后，[核对游戏内程序路径与 SHA-256](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntime.java)，通过后才加锁、[重查并登记请求](../src/main/java/com/xenoamess/cyan_potion/laevateinn/dispatch/DiscussionLedger.java)。锁只保护记录更新。随后不带令牌运行 `--version`，再检查 `initialize` 返回的应用名、版本和 `config/read` 回读的配置。检查失败即停止。登记后未收齐结果的请求可能仍需人工核对。
-- **手动讨论中**，「插话」仅补充当前轮，送达不保证采纳。取消或断线留下的片段只能预览。只有从最新可编辑笔记发起并收到完整回信，才能点「核对英文草稿」。玩家编辑确认时[复查稿件和研究记录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProposal.java)，通过后另存新版本，阶段不变。若重新打开讨论时提示上轮送达不明，按[桌面说明](desktop.md)填写 `已核对` 只会解除该讨论的阻塞，不影响自动研究的请求记录。
+- **手动讨论中**，「插话」仅补充当前轮，送达不保证采纳。发送稿件或插话前会重新核对原登录和其他窗口记录的用量暂停状态。点「取消」会尝试中断当前轮并关闭本机进程。若插话还在等待确认，游戏直接关闭该进程，无法确认服务端是否已中断。取消或断线留下的片段只能预览。若重新打开讨论时提示上轮送达不明，按[桌面说明](desktop.md)填写 `已核对` 只会解除该讨论的阻塞，不影响自动研究的请求记录。
+- **采纳手动讨论的草稿。** 只有从最新可编辑笔记发起并收到完整回信，才能点「核对英文草稿」。玩家编辑确认时[复查稿件和研究记录](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioProposal.java)，通过后另存新版本，阶段不变。
 
 2026 年 12 月 27 日在 Windows x64 进行无账号验收。
 

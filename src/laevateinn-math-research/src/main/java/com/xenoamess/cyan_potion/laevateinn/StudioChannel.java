@@ -70,7 +70,9 @@ final class StudioChannel implements ResearchPilot.Channel {
                     && sameModels.getAsBoolean()
                     && StudioGoal.target(profile, id) == expected
                     && advisor.profiles().stream().anyMatch(p -> p.id().equals(owner.id()) && p.selected()
-                    && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null));
+                    && !p.usageLimited() && owner.identity().get() == p.identity().orElse(null))
+                    // A second window may have paused this registration since the preview.
+                    && !advisor.refreshUsagePause() && !closed;
         } catch (IOException invalid) {
             return false;
         }
@@ -92,9 +94,10 @@ final class StudioChannel implements ResearchPilot.Channel {
         } catch (IOException unavailable) {
             throw ResearchPilot.Unavailable.budget();
         }
+        ResearchPilot.Response reply;
         try (ticket) {
             try {
-                return deliver(request, message, search, independent, ticket, choice);
+                reply = deliver(request, message, search, independent, ticket, choice);
             } catch (ResearchPilot.Unavailable failure) {
                 ticket.finish(switch (failure.delivery()) {
                     case UNKNOWN -> Outcome.UNKNOWN;
@@ -104,6 +107,9 @@ final class StudioChannel implements ResearchPilot.Channel {
                 throw failure;
             }
         }
+        // Both transports have recorded the actual usage. A revoked grant cannot submit the answer.
+        if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.ACCEPTED);
+        return reply;
     }
 
     private ResearchPilot.Response deliver(UUID request, Message message, boolean search, boolean independent,
