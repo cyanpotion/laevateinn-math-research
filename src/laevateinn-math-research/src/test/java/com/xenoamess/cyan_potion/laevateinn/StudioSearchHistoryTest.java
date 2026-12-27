@@ -251,7 +251,52 @@ class StudioSearchHistoryTest {
         assertTrue(view.contains("无可用回传"), view);
         assertTrue(view.contains("无可用页面清单"), view);
         assertTrue(view.contains("另有 33 栏需补核"));
+        assertTrue(view.contains("当时首投有 2 个不同的可比对登记页，无可用回传，均需补核。"), view);
+        assertTrue(view.contains("未匹配也不能断定未检索"), view);
+        assertFalse(view.contains("清单列出 0 个"), view);
         assertFalse(view.contains("旧回执"));
+    }
+
+    @Test void fivePagesCanMatchThirteenColumnsWithoutDisclosingSearchOrReplyText() throws Exception {
+        var data = sample();
+        var fields = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源", "AI披露来源",
+                "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
+        for (int i = 0; i < 3; i++) {
+            var row = (ObjectNode) data.at("/routes/" + i);
+            row.put("理由", "不公开的中文正文 English manuscript body");
+            for (int j = 0; j < fields.size(); j++) {
+                String key = fields.get(j);
+                String path = j < (i == 0 ? 5 : 4) ? "listed-" + j : "missing-" + i + "-" + j;
+                row.put(key, "https://synthetic.invalid/" + path + "?catalog=" + i + "#section"
+                        + row.path(key).asText().substring(row.path(key).asText().indexOf(" | ")));
+            }
+        }
+        String view = StudioSearchHistory.report(book, journal(List.of(
+                "https://synthetic.invalid/listed-0", "https://synthetic.invalid/listed-1",
+                "https://synthetic.invalid/listed-2", "https://synthetic.invalid/listed-3",
+                "https://synthetic.invalid/listed-4", "https://synthetic.invalid/listed-4?repeat=y",
+                "http://localhost/internal", "https://viewer@example.org/private",
+                "https://synthetic.invalid/missing-0-5?token=private-value"), data));
+        for (String text : List.of("共列出 5 个可比对页面", "共 33 栏，其中 13 栏的网址在清单中，另有 20 栏需补核",
+                "全表有 25 个不同的可比对登记页，清单列出 5 个，20 个待核。",
+                "当时首投有 11 个不同的可比对登记页，清单列出 5 个，6 个待核。",
+                "投稿前请核对当时首投的AI署名来源、AI代投来源、名额来源、冷却来源、费用来源、录用估计来源，确认原文和适用范围。",
+                "页数不能说明搜索次数")) assertTrue(view.contains(text), view);
+        for (String text : List.of("中文正文", "English manuscript", "合成检索依据", "catalog", "#section", "repeat=",
+                "localhost", "viewer@", "private-value", "journal-request")) assertFalse(view.contains(text), view);
+    }
+
+    @Test void unrelatedPagesAndOtherRoutesCannotTriggerAFirstChoiceWarning() throws Exception {
+        var data = sample();
+        var other = (ObjectNode) data.at("/routes/1");
+        other.put("费用来源", other.path("费用来源").asText().replace("/cost", "/other-cost"));
+        String view = StudioSearchHistory.report(book, journal(List.of("https://synthetic.invalid/evidence",
+                "https://synthetic.invalid/cost", "https://unrelated.invalid/visited"), data));
+        assertTrue(view.contains("共列出 3 个可比对页面"), view);
+        assertTrue(view.contains("全表有 3 个不同的可比对登记页，清单列出 2 个，1 个待核。"), view);
+        assertTrue(view.contains("当时首投有 2 个不同的可比对登记页，清单列出 2 个，0 个待核。"), view);
+        assertFalse(view.contains("投稿前请核对当时首投"), view);
+        assertFalse(view.contains("unrelated.invalid"), view);
     }
 
     @Test void recommittedSelfConsistentReplacementIsRejectedWithoutChangingTheFirstChoice() throws Exception {

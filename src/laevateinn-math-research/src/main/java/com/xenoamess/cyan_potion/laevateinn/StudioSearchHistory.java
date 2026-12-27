@@ -23,9 +23,11 @@ import java.text.Normalizer;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import java.util.StringJoiner;
 import java.util.regex.Pattern;
 
@@ -35,6 +37,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class StudioSearchHistory {
     private static final String CHOICE = "research/journal/first-choice.json";
     private static final String SURVEY = "research/journal/search-sources.md";
+    private static final String LISTED = "列出此页 |";
     private static final List<String> SOURCES = List.of("分区来源", "同类成果来源", "AI研究来源", "AI写作来源",
             "AI披露来源", "AI署名来源", "AI代投来源", "名额来源", "冷却来源", "费用来源", "录用估计来源");
     private static final JsonMapper JSON = JsonMapper.builder()
@@ -268,7 +271,11 @@ final class StudioSearchHistory {
         require(routes.isArray() && routes.size() >= 3 && routes.size() <= 12);
         int matched = 0;
         int selected = 0;
+        int uncomparable = 0;
         var pageStates = new HashMap<String, String>();
+        var listed = new HashSet<String>();
+        var choicePages = new HashSet<String>();
+        var pending = new StringJoiner("、");
         var rows = new StringBuilder();
         String heading = lines.next();
         while (!heading.startsWith("## 第 ")) heading = lines.next();
@@ -297,12 +304,20 @@ final class StudioSearchHistory {
                 var page = ResponsesClient.publicPage(source);
                 String link = page.map(url -> "`" + url + "`").orElse("未显示");
                 String state = value(lines, "| " + field + " | " + link + " | ");
-                if (page.isEmpty()) require(state.equals("登记网址不可比对 |"));
-                else if (!hasPages) require(state.equals("无可用页面清单 |"));
-                else if (state.equals("列出此页 |")) matched++;
-                else require(state.equals("未列出此页 |"));
-                // All routes were compared against one set of pages. Swapped rows can preserve the totals.
-                if (page.isPresent()) require(pageStates.computeIfAbsent(page.get(), unused -> state).equals(state));
+                if (page.isEmpty()) {
+                    require(state.equals("登记网址不可比对 |"));
+                    uncomparable++;
+                } else {
+                    // All routes were compared against one set of pages. Swapped rows can preserve the totals.
+                    require(pageStates.computeIfAbsent(page.get(), unused -> state).equals(state));
+                    if (chosen) choicePages.add(page.get());
+                    if (!hasPages) require(state.equals("无可用页面清单 |"));
+                    else if (state.equals(LISTED)) {
+                        matched++;
+                        listed.add(page.get());
+                    } else require(state.equals("未列出此页 |"));
+                }
+                if (chosen && !state.equals(LISTED)) pending.add(field);
                 rows.append('\n').append(field).append(" · ").append(state, 0, state.length() - 2)
                         .append("  ").append(page.map(StudioSearchHistory::safe).orElse("未显示"));
             }
@@ -310,9 +325,22 @@ final class StudioSearchHistory {
         int total = routes.size() * SOURCES.size();
         String counts = "共 " + total + " 栏，其中 " + matched + " 栏的网址在清单中，另有 " + (total - matched) + " 栏需补核。";
         require(selected == 1 && !lines.hasNext() && summary.contains(counts));
-        if (hasPages) require(pageStates.values().stream().filter("列出此页 |"::equals).count()
-                <= Integer.parseInt(pages.group(1)));
-        return out.append('\n').append(counts).append(rows).toString();
+        if (hasPages) require(listed.size() <= Integer.parseInt(pages.group(1)));
+        // Rebuild the historical summary only from verified states and fixed field names.
+        out.append('\n').append(counts)
+                .append('\n').append(coverage("全表", pageStates.keySet(), listed, hasPages))
+                .append('\n').append(coverage("当时首投", choicePages, listed, hasPages));
+        if (uncomparable > 0) out.append("\n另有 ").append(uncomparable).append(" 栏网址不可比对，未计入页数。");
+        if (pending.length() > 0) out.append("\n投稿前请核对当时首投的").append(pending).append("，确认原文和适用范围。");
+        return out.append("\n同一网址只计一页。页数不能说明搜索次数，未匹配也不能断定未检索。").append(rows).toString();
+    }
+
+    private static String coverage(String label, Set<String> registered, Set<String> listed, boolean hasPages) {
+        if (registered.isEmpty()) return label + "没有可比对的登记页。";
+        String count = label + "有 " + registered.size() + " 个不同的可比对登记页，";
+        if (!hasPages) return count + "无可用回传，均需补核。";
+        long matched = registered.stream().filter(listed::contains).count();
+        return count + "清单列出 " + matched + " 个，" + (registered.size() - matched) + " 个待核。";
     }
 
     private static String digest(byte[] bytes) {
