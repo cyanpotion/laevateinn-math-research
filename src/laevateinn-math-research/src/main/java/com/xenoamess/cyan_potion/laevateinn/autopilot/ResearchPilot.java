@@ -495,7 +495,7 @@ public final class ResearchPilot implements AutoCloseable {
             contract += blind
                     ? "\n全量独立盲核完成时，summary 与 quote 同写「本版全篇参考文献及引用的独立盲核已完成。」。"
                     : prior == null
-                    ? "\n本轮仅初核，填 INCOMPLETE，交完整核验表，说明尚需独立盲核和对照。"
+                    ? "\n本轮填 INCOMPLETE。有漏引或其他可修问题时先用 revise 修稿，否则交初核表，说明尚需独立盲核和对照。"
                     : """
 
                       逐条核对本版全部书目、引用及支持关系。有待核或修订时填 INCOMPLETE，说明剩余问题。

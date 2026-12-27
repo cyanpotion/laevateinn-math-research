@@ -98,6 +98,27 @@ class ReferenceClaimAlignmentTest {
         assertTrue(result.passed(), result.gaps().toString());
     }
 
+    @Test void gapBetweenTwoOccurrencesOfTheExcerptDoesNotBelongToEither() {
+        var gap = assertThrows(ReferenceStageInventory.Missing.class,
+                () -> verify(FIRST + ", " + SECOND + ", and cycles are finite [1].",
+                        List.of("are finite"), List.of(SECOND)));
+        assertTrue(gap.getMessage().startsWith("C1 两表摘录的主张不重叠"));
+    }
+
+    @Test void sharedCitationNumberAloneCannotAlignDifferentClaims() {
+        var gap = assertThrows(ReferenceStageInventory.Missing.class,
+                () -> verify(FIRST + " [1], and " + SECOND + ".",
+                        List.of(FIRST + " [1]"), List.of("[1], and " + SECOND)));
+        assertTrue(gap.getMessage().startsWith("C1 两表摘录的主张不重叠"));
+    }
+
+    @Test void sharedPunctuationAloneCannotAlignDifferentClaims() {
+        var gap = assertThrows(ReferenceStageInventory.Missing.class,
+                () -> verify(FIRST + ", and " + SECOND + " [1].",
+                        List.of(FIRST + ","), List.of(", and " + SECOND)));
+        assertTrue(gap.getMessage().startsWith("C1 两表摘录的主张不重叠"));
+    }
+
     @Test void repeatedSourceAllowsDifferentClaimsAtSeparateMarkersAndDifferentExcerptLengths() throws IOException {
         var result = verify(FIRST + " [1] and " + SECOND + " [1].",
                 List.of(FIRST, SECOND), List.of("are finite", "trees are connected [1]"));

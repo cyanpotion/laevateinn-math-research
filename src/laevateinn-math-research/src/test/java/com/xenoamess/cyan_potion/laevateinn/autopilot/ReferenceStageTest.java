@@ -322,6 +322,8 @@ class ReferenceStageTest {
                     assertFalse(message.instructions().contains(secret));
                 }
                 boolean comparing = calls == 3;
+                assertEquals(!independent && !comparing, message.instructions().contains("先用 revise 修稿"));
+                assertFalse(message.instructions().contains("本轮仅初核"));
                 if (independent) assertTrue(message.instructions().contains(BLIND));
                 if (comparing) assertTrue(message.instructions().contains(FINISHED));
                 assertEquals(comparing, message.input().contains(firstNote));
@@ -740,6 +742,123 @@ class ReferenceStageTest {
         resolution.withArray("rechecks").addObject().put("id", issue).put("now", now)
                 .put("quote", QUOTE).put("locator", "p.1").put("result", "PASS")
                 .put("basis", "已按旧问题与本版原文逐项复查。");
+    }
+
+    @Test void contradictoryPassRequiresAnotherAuditAndARealRecheckEvenAfterTwoCleanTables() throws Exception {
+        var first = start();
+        register(first);
+        var conflict = table();
+        ((ObjectNode) conflict.at("/rows/1/checks/ORIGINAL_TEXT")).put("basis", "仅见摘要，尚未核验原文。");
+        var failed = stage.apply(first, answer(conflict, "first", 1, false), null);
+        assertFalse(failed.requiresPlayer());
+        assertEquals(List.of(Check.COMMIT), failed.receipts().stream().map(StepReport.Receipt::check).toList());
+        var retry = pending(first.notebook(), first.profile(), finish(first, failed));
+        assertFalse(stage.needsIndependent(retry));
+        String problem = "I1-C1-ORIGINAL_TEXT";
+        assertTrue(stage.context(retry).contains("C1 核验依据与通过结论矛盾。"));
+        assertTrue(stage.context(retry).contains(problem));
+        assertFalse(stage.context(retry).contains("仅见摘要"));
+        var sealed = stage.apply(retry, answer(table(), "clean", 3, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(retry, sealed));
+        assertFalse(stage.material(second, true).contains(problem));
+        var contradictory = compare();
+        recheck(contradictory, problem, "C1");
+        ((ObjectNode) contradictory.at("/rechecks/0")).put("basis", "Original text was not checked.");
+        var notFixed = stage.apply(second, answer(contradictory, "decision", 7, false), answer(table(), "blind", 5, true));
+        assertEquals(List.of("C1 核验依据与通过结论矛盾。"), notFixed.gaps());
+        var third = pending(first.notebook(), first.profile(), finish(second, notFixed));
+        var resealed = stage.apply(third, answer(table(), "again", 9, false), null);
+        var last = pending(first.notebook(), first.profile(), finish(third, resealed));
+        var fixed = compare();
+        recheck(fixed, problem, "C1");
+        var checked = stage.apply(last, answer(fixed, "resolved", 13, false), answer(table(), "reader", 11, true));
+        assertTrue(checked.gaps().isEmpty(), checked.gaps()::toString);
+        assertEquals(7, finish(last, checked).step());
+    }
+
+    @Test void unresolvedRulingsAreKeptEvenWhenTheComparisonWasIncomplete() throws IOException {
+        var packet = JSON.createObjectNode();
+        packet.putArray("issues");
+        var data = compare();
+        var rulings = data.withArray("rulings");
+        rulings.addObject().put("id", "C1").put("metric", "MATHEMATICS").put("result", "FAIL");
+        rulings.addObject().put("id", "R2").put("metric", "AUTHENTICITY").put("result", "PENDING");
+        rulings.addObject().put("id", "C1").put("metric", "EDIT").put("result", "PENDING");
+        ReferenceStageIssues.collect(packet, 2, Set.of("R1", "C1"), data);
+        assertEquals(Set.of("I2-C1-MATHEMATICS"), ReferenceStageIssues.stored(packet.path("issues")));
+    }
+
+    @Test void blindOmissionRequiresARevisionAndARecheckAtTheNewCitation() throws Exception {
+        String claim = "Every two vertices in a tree are joined by a path";
+        String old = BODY.replace("[1].", "[1].\n" + claim + ".");
+        var ready = ready(true, old);
+        var first = pending(ready.notebook(), ready.profile(), ready.run());
+        register(first);
+        var sealed = stage.apply(first, answer(table(), "first", 1, false), null);
+        var second = pending(first.notebook(), first.profile(), finish(first, sealed));
+        var blind = table();
+        blind.putArray("omissions").add(3);
+        var failed = stage.apply(second, answer(compare(), "compare", 5, false), answer(blind, "blind", 3, true));
+        assertEquals(List.of(ReferenceOmissions.OPEN), failed.gaps());
+        assertFalse(failed.requiresPlayer());
+        var retry = pending(first.notebook(), first.profile(), finish(second, failed));
+        String problem = "I1-L3-OMISSION1";
+        assertTrue(stage.context(retry).contains(problem));
+        assertTrue(stage.context(retry).contains(ReferenceOmissions.OPEN));
+        assertFalse(stage.material(retry, true).contains(problem));
+        var ignored = stage.apply(retry, answer(table(), "unchanged", 7, false), null);
+        assertEquals(List.of(ReferenceOmissions.OPEN), ignored.gaps());
+        var repair = pending(first.notebook(), first.profile(), finish(retry, ignored));
+        var edit = JSON.createObjectNode().put("mode", "revise").put("title", "Trees")
+                .put("body", old.replace(claim + ".", claim + " [1].")).put("reason", "按原文第一段为路径存在性的论述补引。");
+        edit.putArray("issues");
+        edit.putArray("pending");
+        edit.putArray("omissions").add(3);
+        var revised = stage.apply(repair, answer(edit, "fix", 9, false), null);
+        assertNotEquals(first.revision(), revised.revision());
+        assertTrue(first.notebook().articleBuildVerified(first.id(), 2));
+        var current = pending(first.notebook(), first.profile(), finish(repair, revised));
+        register(current, "S2", ORIGIN);
+        assertFalse(stage.needsIndependent(current));
+        var full = table();
+        full.putArray("omissions");
+        var citation = (ObjectNode) full.at("/rows/1").deepCopy();
+        full.withArray("rows").add(citation.put("id", "C2").put("claim", claim));
+        var clean = stage.apply(current, answer(full, "new-initial", 11, false), null);
+        var last = pending(first.notebook(), first.profile(), finish(current, clean));
+        assertTrue(stage.needsIndependent(last));
+        assertTrue(stage.context(last).contains(problem));
+        assertFalse(stage.material(last, true).contains(problem));
+        var decision = compare();
+        decision.withArray("compared").add("C2");
+        recheck(decision, problem, "C2");
+        var checked = stage.apply(last, answer(decision, "final", 15, false), answer(full, "reader", 13, true));
+        assertTrue(checked.gaps().isEmpty(), checked.gaps()::toString);
+        assertEquals(7, finish(last, checked).step());
+    }
+
+    @Test void unnumberedClaimsAreBoundToTheOldBodyAndRecheckedAtNewCitationSites() throws IOException {
+        var packet = JSON.createObjectNode();
+        packet.putArray("issues");
+        assertFalse(ReferenceOmissions.reported(packet));
+        var lines = packet.putObject("blind").putObject("data").putArray("omissions").add(2).add(2);
+        var main = packet.putObject("coordinator").putObject("data").putArray("omissions").add(2);
+        assertTrue(ReferenceOmissions.reported(packet));
+        String original = BODY.replace("[1].", "[1]. Another claim [citation needed].").replace("\n", "\r\n");
+        ReferenceOmissions.collect(packet, 3, original, true);
+        var expected = Set.of("I3-L2-OMISSION1", "I3-L2-OMISSION2");
+        assertEquals(expected, ReferenceStageIssues.stored(packet.path("issues")));
+        assertFalse(ReferenceStageIssues.matches(3, "I3-L2-OMISSION1", "C1"));
+        assertFalse(ReferenceStageIssues.matches(4, "I3-L2-OMISSION1", "R1"));
+        assertTrue(ReferenceStageIssues.matches(4, "I3-L2-OMISSION1", "C2"));
+        assertThrows(IOException.class, () -> ReferenceStageIssues.stored(packet.withArray("issues").deepCopy()
+                .add("I3-L2-OMISSION0")));
+        lines.removeAll();
+        for (String invalid : List.of("0", "1", "3", "4", "5", "2147483650", "2.0", "\"2\"")) {
+            main.removeAll().add(JSON.readTree(invalid));
+            assertThrows(IOException.class, () -> ReferenceOmissions.collect(packet, 3, original, false), invalid);
+            assertEquals(expected, ReferenceStageIssues.stored(packet.path("issues")));
+        }
     }
 
     @Test void revisionCannotDropInitialOrBlindFindingsOrMergeDifferentProblemsAtOneCitation() throws Exception {

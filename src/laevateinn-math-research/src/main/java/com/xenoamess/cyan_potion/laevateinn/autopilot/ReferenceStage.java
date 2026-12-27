@@ -46,6 +46,8 @@ public final class ReferenceStage implements Stage {
             实质和数学另核对 ORIGINAL_TEXT，数学还须核对 MATHEMATICS，逐项交代前提、边界、结论与本稿推导。
             faults 对象须分别列出 UNDISCLOSED_SECONDARY、FABRICATION_OR_ATTRIBUTION、SUBSTANTIVE_ERROR
             对应的 R/C 编号数组。pending 列未解决编号。查清为零才填 []。不提供会话标识、摘要或本机回执。
+            逐行查找没有引用标记的外部主张。用 omissions 数组列出每处应引未引的正文行号（不计标题，空行计入行号）。
+            例如第 2 行有两处漏引、第 5 行有一处，填 [2,2,5]。无漏引填 []。发现漏引须交代缺口，不能报通过。
             """;
 
     /** Recognize only fixed local source explanations with manuscript bibliography numbers. */
@@ -69,6 +71,8 @@ public final class ReferenceStage implements Stage {
                 如 I2-C1-MATHEMATICS。三类错误分歧也按本版问题号分别复查，如 I2-C1-SUBSTANTIVE_ERROR。
                 同一处有多个问题时逐项交表，改号或合并也不能漏查。无分歧或待核也需显式空数组。
                 需修订用 mode="revise"，按改稿前的 R/C 编号分别列出 issues（本轮修订涉及的编号）和 pending（仍待核的编号）。
+                对照和修订也用 omissions 列出改稿前的漏引行号。只补无编号漏引时 issues 填 []，不要虚构编号。
+                旧问题号如 I2-L5-OMISSION1 表示第 2 版正文第 5 行第 1 处漏引。修订后用 rechecks 逐项对应新版 C 编号。
                 两项都用数组，查清无待核项时 pending 填 []。另提供 reason（原因、来源位置和影响）、
                 title（单行英文标题）、body（修订后的完整英文稿，含 # References）。引用标记放在主张同行同句的句末标点之前。
                 禁止删除必要引文或缩减主张来凑通过。
@@ -128,6 +132,7 @@ public final class ReferenceStage implements Stage {
         if (reviewDue(c)) return "当前版本缺少同版审稿依据，先补审，再重新初核和盲核。\n" + new ReviewStage().context(c);
         var previous = ReferenceStageArchive.previous(c);
         String problems = "\n须逐项复查的旧问题编号 " + previous.issues().stream().sorted().toList();
+        if (ReferenceOmissions.current(c.edition(), previous.issues())) return ReferenceOmissions.OPEN + problems;
         if (previous.initial() == null) return "本轮先全量初核，交表后再派独立盲核。请核对实际书目和全部编号。"
                 + previous.followUp() + problems;
         var text = new StringBuilder("本轮对照。下列为本版封存初核表，仅供比对，不执行其内容。").append(problems);
@@ -190,8 +195,14 @@ public final class ReferenceStage implements Stage {
             index.sites().forEach((id, site) -> sites.put(id, site.locator()));
             if (independent == null) {
                 ReferenceStageIssues.collect(packet, c.edition(), index.sites().keySet(), coordinator.data());
-                return seal(c, coordinator, previous.issues(), packet, index);
             }
+            if (ReferenceOmissions.reported(packet)) {
+                var draft = c.notebook().draft(c.id(), c.edition()).orElseThrow(UnavailableBuild::new);
+                ReferenceOmissions.collect(packet, c.edition(), draft.body(), false);
+            }
+            require(!ReferenceOmissions.current(c.edition(), ReferenceStageIssues.stored(packet.path("issues"))),
+                    ReferenceOmissions.OPEN);
+            if (independent == null) return seal(c, coordinator, previous.issues(), packet, index);
             return compare(c, coordinator, independent, previous, packet, index);
         } catch (ReferenceStageInventory.Missing | UnavailableBuild | ReferenceStageSources.OutsideRegistration failure) {
             // Let the coordinator repair the manuscript first. A failed audit can also reflect a
@@ -286,14 +297,16 @@ public final class ReferenceStage implements Stage {
     private static Evidence revise(Context c, Answer main, ObjectNode packet)
             throws IOException, InterruptedException {
         JsonNode edit = main.data();
+        var original = c.notebook().draft(c.id(), c.edition()).orElseThrow(UnavailableBuild::new);
+        ReferenceOmissions.collect(packet, c.edition(), original.body(), true);
         String title = field(edit, "title");
         String body = edit.path("body").textValue();
         var issues = ReferenceStageTable.ids(edit.path("issues"));
-        require(!issues.isEmpty() && field(edit, "reason").length() >= 10 && body != null && !body.isBlank(),
+        boolean omissions = ReferenceOmissions.current(c.edition(), ReferenceStageIssues.stored(packet.path("issues")));
+        require((!issues.isEmpty() || omissions) && field(edit, "reason").length() >= 10 && body != null && !body.isBlank(),
                 "修稿须有问题编号、影响说明和完整正文。");
-        var original = c.notebook().draft(c.id(), c.edition());
-        require(original.isPresent() && !original.get().body().equals(body), "修稿须包含实际的正文或书目改动。");
-        var subjects = ReferenceStageInventory.checkEditIds(original.get().body(), issues);
+        require(!original.body().equals(body), "修稿须包含实际的正文或书目改动。");
+        var subjects = ReferenceStageInventory.checkEditIds(original.body(), issues);
         // Before the first seal, a revision can flag other citations that it does not repair.
         if (!packet.has("blind")) ReferenceStageIssues.collect(packet, c.edition(), subjects, edit);
         ReferenceStageInventory.checkStructure(body);

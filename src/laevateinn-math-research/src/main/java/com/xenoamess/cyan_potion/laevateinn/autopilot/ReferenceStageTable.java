@@ -15,6 +15,7 @@ import com.xenoamess.cyan_potion.laevateinn.references.ReferenceAudit.Verdict;
 import com.xenoamess.cyan_potion.laevateinn.sources.SourceDesk;
 
 import java.io.IOException;
+import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,17 +27,26 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStageInven
 
 /** Rebuild a table from actual source matches. No path, digest or session comes from a proposed row. */
 record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, String> locations,
-                           Map<String, ClaimSpan> claims) {
-    // Both readers quote the same frozen sentence. Include every possible occurrence of a
-    // repeated excerpt so an ambiguous position alone cannot establish a disagreement.
-    private record ClaimSpan(int start, int end) {
-        static ClaimSpan of(String sentence, String excerpt) {
-            return new ClaimSpan(sentence.indexOf(excerpt), sentence.lastIndexOf(excerpt) + excerpt.length());
-        }
+                           Map<String, String> claims) {
+    @Override public String toString() { return "ReferenceStageTable[private]"; }
 
-        boolean overlaps(ClaimSpan other) {
-            return start < other.end && other.start < end;
+    // Preserve every real occurrence of a repeated excerpt, including overlapping matches.
+    // The gap between two matches is not part of either reader's quotation.
+    private static BitSet positions(String sentence, String excerpt) {
+        var covered = new BitSet();
+        for (int i = sentence.indexOf(excerpt); i >= 0; i = sentence.indexOf(excerpt, i + 1)) {
+            covered.set(i, i + excerpt.length());
         }
+        return covered;
+    }
+
+    private static boolean overlap(String sentence, String first, String second) {
+        var shared = positions(sentence, first);
+        shared.and(positions(sentence, second));
+        // Mask whole markers even if a reader's excerpt begins or ends inside a number.
+        var markers = ReferenceStageInventory.MARKER.matcher(sentence);
+        while (markers.find()) shared.clear(markers.start(), markers.end());
+        return shared.stream().anyMatch(i -> Character.isLetterOrDigit(sentence.codePointAt(i)));
     }
 
     static String field(JsonNode node, String key) throws IOException {
@@ -90,7 +100,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         var locations = new HashMap<String, String>();
         var findings = new HashMap<Cell, Finding>();
         var uses = new HashMap<String, Use>();
-        var claims = new HashMap<String, ClaimSpan>();
+        var claims = new HashMap<String, String>();
         for (int i = 0; i < index.works().size(); i++) {
             var work = index.works().get(i);
             var row = rows.get(work.id());
@@ -109,7 +119,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
             require(row != null && field(row, "ref").equals("R" + site.number()), site.id() + " 引用来源不符。");
             String anchor = field(row, "claim");
             require(site.supportsClaim(anchor), site.id() + " 请摘录该次引文所在句的原文主张，不能只填编号。");
-            claims.put(site.id(), ClaimSpan.of(site.text(), anchor));
+            claims.put(site.id(), anchor);
             Use use = member(Use.class, field(row, "use"));
             uses.put(site.id(), use);
             String location = source(c, index.origins().get(site.number() - 1), row, site.id());
@@ -142,12 +152,19 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         require(checks.isObject() && checks.size() == metrics.size(), id + " 缺少核验项目或适用范围不符。");
         String locator = field(row, "locator");
         for (Metric metric : metrics) {
-            var check = checks.path(metric.name());
-            require(field(check, "basis").length() >= 5, id + " 核验依据不足。");
-            var verdict = member(Verdict.class, field(check, "result"));
+            var verdict = verdict(id, checks.path(metric.name()));
             findings.put(new Cell(metric, metric == Metric.DOI ? id + "#1" : id),
                     finding(verdict, locations.get(id), locator));
         }
+    }
+
+    private static Verdict verdict(String id, JsonNode check) throws IOException {
+        String basis = field(check, "basis");
+        require(basis.length() >= 5, id + " 核验依据不足。");
+        var verdict = member(Verdict.class, field(check, "result"));
+        require(verdict != Verdict.PASS || !ReferenceBasis.contradictsPass(basis),
+                id + " 核验依据与通过结论矛盾。");
+        return verdict;
     }
 
     private static Finding finding(Verdict verdict, String page, String locator) {
@@ -161,7 +178,7 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
         require(uses.equals(blind.uses), "两份清单对引用性质的判断不一致，须对读原文后重核。");
         for (var site : index.uses()) {
             String id = site.id();
-            require(claims.get(id).overlaps(blind.claims.get(id)),
+            require(overlap(site.text(), claims.get(id), blind.claims.get(id)),
                     id + " 两表摘录的主张不重叠，请对照原句重核。若有多个主张，请拆分引用标记。");
         }
         for (var id : locations.keySet()) {
@@ -191,10 +208,11 @@ record ReferenceStageTable(Table table, Map<String, Use> uses, Map<String, Strin
     }
 
     private Finding decide(Context c, ReferenceStageInventory index, JsonNode row, String id) throws IOException {
-        require(locations.containsKey(id) && field(row, "basis").length() >= 5, "裁定缺少可核对的依据或条目。");
+        require(locations.containsKey(id), "裁定缺少可核对的依据或条目。");
+        var verdict = verdict(id, row);
         int number = Integer.parseInt(id.substring(1));
         if (id.startsWith("C")) number = index.uses().get(number - 1).number();
         String page = source(c, index.origins().get(number - 1), row, id);
-        return finding(member(Verdict.class, field(row, "result")), page, field(row, "locator"));
+        return finding(verdict, page, field(row, "locator"));
     }
 }

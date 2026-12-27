@@ -37,11 +37,17 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
                                List<Occurrence> uses, Map<String, Site> sites) {
     static final String OVER_LIMIT = "单次核验清单过长，请人工复核。";
     private static final String NUMBER = "[1-9][0-9]{0,3}";
-    private static final Pattern MARKER = Pattern.compile("\\[(" + NUMBER + ")]");
+    static final Pattern MARKER = Pattern.compile("\\[(" + NUMBER + ")]");
     private static final Pattern ENTRY = Pattern.compile("^" + MARKER + "\\h++(.+)\\h(https://\\S+)$");
     private static final Pattern LINK = Pattern.compile("(?i)https?://");
     private static final Pattern UNKNOWN = Pattern.compile("(?U)(?!" + MARKER + ")[\\[［]\\s*+[-+−]?\\s*+[\\p{Nd}?？]"
             + "|\\[\\h*+" + MARKER + "\\h*+]|\\\\(?i:[a-z]*cite|bibitem)|\\?\\?");
+    // Require an explicit placeholder or an unresolved citation key. Ordinary prose can discuss citations.
+    private static final String CITATION = "(?:cite|citation|ref|reference|source)s?";
+    private static final String MISSING_CITATION = "(?:" + CITATION + "\\s++(?:needed|required|missing)"
+            + "|(?:missing|add)\\s++" + CITATION + "|待补(?:引用|引文|文献))";
+    private static final Pattern OMISSION = Pattern.compile("(?iU)[\\[［]\\s*+(?:-?@|(?:[?？]++|" + MISSING_CITATION
+            + "|(?:todo\\s*+[:：]?\\s*+)?" + CITATION + ")?\\s*+[\\]］])|[(（]\\s*+" + MISSING_CITATION + "\\s*+[)）]");
     private static final Pattern RANGE = Pattern.compile("(?U)" + MARKER + "\\s*+(?:[\\p{Pd}−]++|\\.{2,3}|…)\\s*+" + MARKER);
     private static final Pattern SENTENCE_END = Pattern.compile("(?<!\\b\\p{L})[.!?]\\h++(?=[A-Z·\\[])|;\\h++");
     private static final Pattern DOI = Pattern.compile("(?i)\\b10\\.[0-9]{4,9}/[^\\s]+");
@@ -141,13 +147,38 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
     static Set<String> checkEditIds(String original, Set<String> ids) throws IOException {
         ReferenceStageInventory before;
         try {
-            before = parse("", "", original, Map.of());
+            // An omission has no R/C number of its own. Keep every existing number available
+            // for pending findings while the editor repairs the unnumbered position.
+            String visible = OMISSION.matcher(prose(original)).replaceAll(match ->
+                    match.group().replace('?', '·').replace('？', '·'));
+            before = numbered("", "", original, visible, Map.of());
         } catch (Missing legacy) {
             // The revision may itself be repairing malformed bibliography or citation markers.
             return Set.of();
         }
         require(before.sites.keySet().containsAll(ids), "修稿问题编号须来自本版书目或正文引用。");
         return before.sites.keySet();
+    }
+
+    /** One-based body lines for unresolved citations. Do not count titles, formulas or bibliography entries. */
+    static List<Integer> omissionLines(String body) throws IOException {
+        String visible = prose(body.replace("\r\n", "\n"));
+        var marker = OMISSION.matcher(visible);
+        if (!marker.find()) return List.of();
+        String[] lines = visible.split("\\R");
+        int line = 0;
+        int end = 0;
+        var positions = new ArrayList<Integer>();
+        do {
+            while (end <= marker.start()) {
+                String current = lines[line++];
+                if (current.strip().equalsIgnoreCase("# References")) return List.copyOf(positions);
+                end += current.length() + 1;
+            }
+            require(positions.size() < 1000, OVER_LIMIT);
+            positions.add(line);
+        } while (marker.find());
+        return List.copyOf(positions);
     }
 
     /** Revisions must retain an auditable structure once established. Older notes may need several repair passes. */
@@ -180,7 +211,12 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
             String end = body.startsWith("$$", i) ? "$$" : body.startsWith("$", i) ? "$"
                     : body.startsWith("\\[", i) ? "\\]" : body.startsWith("\\(", i) ? "\\)" : null;
             if (end == null) continue;
-            int close = body.indexOf(end, i + end.length());
+            int start = i + end.length();
+            int close = body.indexOf(end, start);
+            // Follow ArticleSource when an escaped dollar appears before the actual delimiter.
+            while (body.charAt(i) == '$' && close > start && body.charAt(close - 1) == '\\') {
+                close = body.indexOf(end, close + 1);
+            }
             require(close >= 0, "公式未闭合，无法区分数学下标与引文。");
             int stop = close + end.length();
             // Keep each formula distinct from whitespace, including between citation ranges.
@@ -194,8 +230,18 @@ record ReferenceStageInventory(String manifest, String pdfHash, List<Reference> 
 
     private static ReferenceStageInventory parse(String manifest, String pdfHash, String body,
                                                  Map<Integer, Integer> pages) throws IOException {
-        String[] lines = body.split("\\R");
         String visible = prose(body);
+        var omission = OMISSION.matcher(visible);
+        if (omission.find()) {
+            long line = Pattern.compile("\\R").matcher(visible).region(0, omission.start()).results().count() + 1;
+            throw new Missing("正文第 " + line + " 行有待补引用，请核对原文后补齐书目和编号。");
+        }
+        return numbered(manifest, pdfHash, body, visible, pages);
+    }
+
+    private static ReferenceStageInventory numbered(String manifest, String pdfHash, String body, String visible,
+                                                    Map<Integer, Integer> pages) throws IOException {
+        String[] lines = body.split("\\R");
         require(!UNKNOWN.matcher(visible).find(), "含无法清点的引用，请逐条用 [1][2] 标示，将数学区间和下标放入公式。");
         require(!RANGE.matcher(visible).find(), "请将引文编号范围逐条展开，如 [1][2][3]。");
         String[] masked = visible.split("\\R", -1);

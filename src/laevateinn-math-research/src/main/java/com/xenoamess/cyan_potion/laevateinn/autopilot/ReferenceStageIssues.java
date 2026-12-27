@@ -21,6 +21,7 @@ final class ReferenceStageIssues {
     private static final Set<String> KINDS = kinds();
     private static final Pattern ROW_GAP = Pattern.compile(SUBJECT + " (?:缺原文|待核|书目与核验来源不符。|引用来源不符。"
             + "|请摘录该次引文所在句的原文主张，不能只填编号。|缺少核验项目或适用范围不符。|核验依据不足。"
+            + "|核验依据与通过结论矛盾。"
             + "|两表摘录的主张不重叠，请对照原句重核。若有多个主张，请拆分引用标记。)");
     private static final Pattern FIELD_GAP = Pattern.compile("核验表缺少有效字段 "
             + "(?:mode|id|origin|corrections|quote|locator|ref|claim|use|basis|result|metric|now|title|reason)。");
@@ -33,7 +34,8 @@ final class ReferenceStageIssues {
         String prompt = "\n本版上轮未完成点（本机核对）";
         String gap = packet.path("gap").asText("");
         if (!gap.isEmpty() && report.localGaps().contains(gap)) {
-            if (ROW_GAP.matcher(gap).matches() || FIELD_GAP.matcher(gap).matches()) return prompt + gap;
+            if (ROW_GAP.matcher(gap).matches() || FIELD_GAP.matcher(gap).matches()
+                    || ReferenceOmissions.guidance(gap)) return prompt + gap;
             if ("revise".equals(packet.at("/coordinator/data/mode").asText())) {
                 return prompt + "修订稿未采纳，请核对待修编号、影响说明、完整英文正文、公式和书目格式。";
             }
@@ -63,6 +65,7 @@ final class ReferenceStageIssues {
 
     // A remapped row is possible after a revision, but a same-edition dispute still names its row.
     static boolean matches(int edition, String key, String now) {
+        if (ReferenceOmissions.issue(key)) return ReferenceOmissions.mapsTo(edition, key, now);
         var match = ISSUE.matcher(key);
         return !key.startsWith("I" + edition + "-") || match.matches() && match.group(1).equals(now);
     }
@@ -74,7 +77,7 @@ final class ReferenceStageIssues {
         for (var value : array) {
             String key = value.asText("");
             var match = ISSUE.matcher(key);
-            require(value.isTextual() && (SUBJECT.matcher(key).matches()
+            require(value.isTextual() && (SUBJECT.matcher(key).matches() || ReferenceOmissions.issue(key)
                     || match.matches() && KINDS.contains(match.group(2))) && result.add(key),
                     "旧问题编号无效或重复。");
         }
@@ -91,8 +94,7 @@ final class ReferenceStageIssues {
                     String subject = row.path("id").asText("").strip();
                     if (!subjects.contains(subject)) continue;
                     for (var metric : Metric.values()) {
-                        String verdict = row.path("checks").path(metric.name()).path("result").asText("").strip();
-                        if (verdict.equals("FAIL") || verdict.equals("PENDING")) {
+                        if (negative(row.path("checks").path(metric.name()))) {
                             issues.add(id(edition, subject, metric.name()));
                         }
                     }
@@ -100,10 +102,27 @@ final class ReferenceStageIssues {
                 for (var fault : Fault.values()) {
                     add(issues, edition, subjects, data.path("faults").path(fault.name()), fault.name());
                 }
+            } else if (data.path("mode").asText().strip().equals("compare")) {
+                // The coordinator may have discovered a new problem that neither reader listed.
+                for (var ruling : data.path("rulings")) {
+                    String subject = ruling.path("id").asText("").strip();
+                    if (!subjects.contains(subject) || !negative(ruling)) continue;
+                    String name = ruling.path("metric").asText("").strip();
+                    for (var metric : Metric.values()) {
+                        if (metric.name().equals(name)) issues.add(id(edition, subject, name));
+                    }
+                }
             }
             add(issues, edition, subjects, data.path("pending"), "PENDING");
         }
         write(packet, issues);
+    }
+
+    private static boolean negative(JsonNode check) {
+        String verdict = check.path("result").asText("").strip();
+        if (verdict.equals("FAIL") || verdict.equals("PENDING")) return true;
+        String basis = check.path("basis").asText("");
+        return verdict.equals("PASS") && basis.length() <= 2000 && ReferenceBasis.contradictsPass(basis);
     }
 
     private static void add(Set<String> issues, int edition, Set<String> subjects, JsonNode list, String kind) {

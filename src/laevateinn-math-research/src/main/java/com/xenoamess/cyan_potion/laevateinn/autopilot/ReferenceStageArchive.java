@@ -153,8 +153,22 @@ final class ReferenceStageArchive {
     static Previous previous(Context c) throws IOException {
         String policy = currentAuditRules(c);
         boolean fresh = true;
+        boolean reopened = false;
         for (var event : c.run().history().reversed()) {
-            if (event.step() != 6 || event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.action() == ResearchRun.Action.REAUDIT) {
+                // Reopening starts a new initial audit. Only a legacy skip leaves findings
+                // unresolved across the intervening lesson history. Never reuse its seal.
+                fresh = false;
+                reopened = true;
+                continue;
+            }
+            if (reopened) {
+                if (event.step() == 7) continue;
+                if (event.action() != ResearchRun.Action.SKIP) break;
+                reopened = false;
+            }
+            if (event.step() != 6) break;
             if (event.action() == ResearchRun.Action.INSTRUCT || event.action() == ResearchRun.Action.QUARANTINE) {
                 fresh = false;
             }
