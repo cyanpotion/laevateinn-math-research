@@ -6,8 +6,6 @@ import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.api.parallel.Resources;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -433,23 +431,6 @@ class TopicDrawTest {
         assertNotEquals(digests.getFirst(), digests.getLast());
         assertEquals(draw.preview(), requests.getFirst());
         assertEquals(2, pool.batches().size());
-    }
-
-    @Test @ResourceLock(Resources.SYSTEM_PROPERTIES)
-    void unavailablePythonStopsBeforeReservationAndHidesTheLocalPath() throws Exception {
-        String key = "laevateinn.python";
-        String previous = System.setProperty(key, profile.resolve("PRIVATE-MISSING.exe").toString());
-        try {
-            var draw = plan(request -> fail("unavailable scorer must not consume a search"));
-            var result = draw.run(draw.preview(), ignored -> { });
-            assertTrue(result.message().contains("Python"), result.message());
-            assertFalse(result.message().contains("PRIVATE-MISSING"));
-            assertFalse(Files.exists(profile.resolve("topics/pool.json")));
-            assertTrue(plan(request -> EMPTY).preview().contains("新批次"));
-        } finally {
-            if (previous == null) System.clearProperty(key);
-            else System.setProperty(key, previous);
-        }
     }
 
     @Test void changedScorerBlocksTheNextSearchBeforeReservingAnotherSlot() throws Exception {

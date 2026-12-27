@@ -2,8 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.topics;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.io.File;
 import java.io.IOException;
@@ -12,13 +11,17 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
+@Isolated("The synthetic laevateinn.python paths must never reach concurrent scoring or topic draws")
 class TopicReviewTest {
     private static final boolean WINDOWS = File.separatorChar == '\\';
     private static final String TOOL = "analysis/review_topics.py";
@@ -46,7 +49,6 @@ class TopicReviewTest {
     }
 
     @Test
-    @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void anExecutableThatCannotRunThePythonProbeIsRejected() {
         Path java = Path.of(System.getProperty("java.home"), "bin", WINDOWS ? "java.exe" : "java");
         String key = "laevateinn.python";
@@ -55,6 +57,30 @@ class TopicReviewTest {
             var error = assertThrows(IOException.class, TopicReview::preflight);
             assertTrue(error.getMessage().contains("Python 3.11"));
             assertFalse(error.getMessage().contains(java.toString()));
+        } finally {
+            if (previous == null) System.clearProperty(key);
+            else System.setProperty(key, previous);
+        }
+    }
+
+    private TopicDraw draw(UUID owner) throws IOException {
+        return new TopicDraw(new TopicPool(root, Path.of("math_research_public")), owner, root.resolve("shelf"),
+                10, "graphs", Map.of(), List::of, () -> true,
+                request -> fail("unavailable scorer must not consume a search"));
+    }
+
+    @Test
+    void unavailablePythonStopsBeforeReservationAndHidesTheLocalPath() throws Exception {
+        var owner = UUID.randomUUID();
+        String key = "laevateinn.python";
+        String previous = System.setProperty(key, root.resolve("PRIVATE-MISSING.exe").toString());
+        try {
+            var draw = draw(owner);
+            var result = draw.run(draw.preview(), ignored -> { });
+            assertTrue(result.message().contains("Python"), result.message());
+            assertFalse(result.message().contains("PRIVATE-MISSING"));
+            assertFalse(Files.exists(root.resolve("topics/pool.json")));
+            assertTrue(draw(owner).preview().contains("新批次"));
         } finally {
             if (previous == null) System.clearProperty(key);
             else System.setProperty(key, previous);

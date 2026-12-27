@@ -4,8 +4,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -16,6 +15,7 @@ import java.util.Map;
 import static com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader.Role.INDEPENDENT;
 import static org.junit.jupiter.api.Assertions.*;
 
+@Isolated("The missing laevateinn.python test path must never reach concurrent scoring or topic draws")
 class ReviewScorerSelectionTest {
     private static final Path HOME = Path.of("").toAbsolutePath();
     private static final Path BUNDLED = HOME.resolve("math_research_public");
@@ -75,7 +75,6 @@ class ReviewScorerSelectionTest {
     }
 
     @Test
-    @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void readingAnApprovedScorecardDoesNotRequirePython(@TempDir Path temp) throws IOException {
         Path profile = Files.createDirectory(temp.resolve("profile"));
         select(profile, temp.resolve("library"));
