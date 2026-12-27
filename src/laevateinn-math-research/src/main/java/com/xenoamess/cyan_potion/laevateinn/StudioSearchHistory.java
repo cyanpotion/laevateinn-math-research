@@ -113,6 +113,10 @@ final class StudioSearchHistory {
                 String location = receipts.getFirst().location();
                 String details;
                 if (step == 1) {
+                    // A collision or blocked survey archives the comparison without writing a new edition.
+                    if (overlap || report.meaning() == Meaning.BLOCKED) {
+                        require(report.revision().equals(event.attempt().revision()));
+                    }
                     String path = "research/opening/attempt-" + dispatch + "-prior.txt";
                     boolean legacy = location.equals(path);
                     require((legacy || location.startsWith(path + "#")) && (!overlap || event.action() == Action.COLLISION)
