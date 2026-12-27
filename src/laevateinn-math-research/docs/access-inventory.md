@@ -4,7 +4,7 @@
 
 这份清单说明桌面客户端的玩家入口、后台请求和安装工具。真实服务验收另计。
 
-**首版各项推理默认使用原版 Codex。** 要由游戏直接请求 OpenAI Responses，请在「研究设置 → 推理通道」主动选「直连」。可分别设置「和博士聊聊」「选题抽卡」「新论文」「测试方案连接」，也可点「全部直连」或「全部 Codex」。两条通道都使用玩家在游戏里授予该账号的 ChatGPT 方案权限。游戏没有填写 OpenAI 开发者 API Key 的入口。
+**首版发行包自带原版 Codex，各项推理默认使用它。** 要由游戏直接请求 OpenAI Responses，请在[「研究设置 → 推理通道」](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioExecutionPage.java)选「直连」。可分别设置「和博士聊聊」「选题抽卡」「新论文」「测试方案连接」，也可点「全部直连」或「全部 Codex」。两条通道都使用玩家在游戏里授予该账号的 ChatGPT 方案权限。游戏没有填写 OpenAI 开发者 API Key 的入口。
 
 **「新论文」只决定开题时的通道。** 研究桌显示本篇固定的选择。「问博士」「论文讨论」和自动研究共用它，换号交接、重启或改全局设置都不会替换它。尚无通道记录的旧论文首次需要确定通道时，游戏按当时的「新论文」选择写入本篇记录。缺少指定版本或请求失败时会停下，不自动改道。
 
@@ -27,12 +27,12 @@
 
 | 操作 | 实际执行 | 模型、内容与用量 |
 | --- | --- | --- |
-| 和博士聊聊、新对话、追问 | 按「和博士聊聊」，不检索 | 本对话选定的模型与推理强度，未指定时继承账号默认。发送本轮文字和选用的前文，不自动附上当前论文。换登录后要携带旧对话需另行确认 |
-| 思维池单抽、连抽、补抽、续抽 | 按「选题抽卡」，必须检索 | 第 0 步模型。按确认范围发送方向、缺额、领域配比、排除题目和规范等。一次确认可能包含多轮有上限的补缺，每轮是单独请求 |
-| 灵感实录、回看实录、重播揭牌、手动指定方向 | **本机** | 实录读取同一次抽卡的公开输出。重播读取审核结果。手动录题不会自动发起检索 |
+| 和博士聊聊、新对话、追问 | 按「和博士聊聊」，两条通道都不启用工具 | 新建对话不发请求。发送时使用本段对话选定的模型与推理强度，初始继承账号默认。发送本条消息和获准的完整问答，不自动附加论文。换登录后携带旧对话需另行确认 |
+| 思维池单抽、连抽、补抽、续抽 | 按「选题抽卡」，必须检索 | 第 0 步模型。按确认范围发送方向、缺额、领域配比、排除题目和规范等。确认页标明本次最多发起几轮检索，含补抽。每轮单独请求，补齐即停 |
+| 灵感实录、回看实录、重播揭牌、手动指定选题 | **本机** | 实录读取同一次抽卡的公开输出。重播读取审核结果。「手动指定选题」在本机录题。填入抽卡框的方向会随确认后的检索请求发送 |
 | 论文研究桌「问博士」 | 本篇固定通道 | 账号默认。手动第 1 步强制检索，第 2 至 7 步不检索。发送已核准的题目、问题、稿件或所选摘录及本步规范，单次问答不可插话 |
-| 论文研究桌「论文讨论」 | 本篇固定通道，不检索 | 只读讨论已确认材料。仅 Codex 会话可尝试即时插话 |
-| 「交接讨论」 | 保留本篇通道，另开请求 | 显示原问题、获准材料、插话和已收到的未完成片段。玩家确认后才由接手账号重发，可能再次计量 |
+| 论文研究桌「论文讨论」 | 本篇固定通道，不检索 | 使用当前账号的默认模型与强度，发送确认框里的材料和本步规范。两种通道都登记请求，仅 Codex 会话可尝试即时插话 |
+| 「交接讨论」 | 保留本篇通道，另开请求 | 核对接手账号的默认模型与强度、原问题、获准材料、插话和未完成片段。任一方还有本篇待核对的讨论请求时不能交接。确认后重发可能再次计量 |
 | 单篇自动研究、研究队列、交接研究 | 各篇使用自己的固定通道 | 本篇分步设置优先，其次为分步默认和账号默认。每个独立复核与协调请求分别记账 |
 | 「测试方案连接」 | 按同名设置，测试页可作「仅本次」选择 | 确认才发送一次固定的三行四列例题，不附论文、不搜索。两种测试均可能消耗方案用量，只验证所选路径 |
 | 「检查 Codex」 | **本机** | 用占位值核对固定版本、握手、目录和配置。不会用玩家令牌发例题，不能证明订阅可推理 |
@@ -60,7 +60,7 @@
 | 6 引用盲核、裁决及必要补审 | 独立复核与协调请求均检索。补做审稿仍按第 6 步要求 | 对照、复查、重编。改版后按需要补审、重做初核和盲核 |
 | 7 经验与上架 | 不检索 | 查验版本、原文依据、去标识、经验索引及检查表，满足条件后上架 |
 
-**检索证据按入口核对。** [Codex 抽卡](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioCodexDraw.java)要求本轮有可核对的公开页面访问记录。直连抽卡检查网页检索调用是否完成。两者都要另行审核候选。要求检索的自动研究请求还须取得[对应通道的来源证据](research-providers.md#怎样认定检索证据)。正文里写一个网址不能替代工具记录，取得页面记录也不能证明每条引文都准确。
+**检索证据按入口核对。** [Codex 抽卡](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioCodexDraw.java)和[第 1 步通过 Codex 问博士](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioAdvice.java)都要求本轮有网页核验记录。Codex 抽卡还会核对记录中的网址是否指向公开页面。直连抽卡检查网页检索调用是否完成。两种抽卡通道都要另行审核候选。要求检索的自动研究请求还须取得[对应通道的来源证据](research-providers.md#怎样认定检索证据)。正文里写一个网址不能替代工具记录，取得页面记录也不能证明每条引文都准确。
 
 自动研究的插话先保存在本篇记录。仅正在运行的 Codex 协调会话尝试 `turn/steer`。独立复核和直连请求都不会中途收到插话，下轮重新读取。
 
@@ -72,15 +72,17 @@
 | --- | --- | --- |
 | 推理通道偏好 | 记录四项设置，不保存账号或凭据 | [StudioExecution](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioExecution.java) 写入 `execution/modes.tsv`。已开题论文另由 [Notebook](../src/main/java/com/xenoamess/cyan_potion/laevateinn/notebook/Notebook.java) 保留本篇选择 |
 | 本机账号与注册 | 区分账号 UUID、别名、顺序、启停、暂停和绑定的登录主体 | `accounts/roster.json` 与 `accounts/<UUID>/chatgpt-registration.json`。后者含主机、客户端标识和主体摘要。复制这些 JSON 不足以恢复授权 |
-| 登录链接与授权码 | 浏览器选择账号，回调本机随机端口，游戏用授权码和 PKCE 校验值换令牌 | `auth.openai.com` 授权，`127.0.0.1` 接收回调。登录等待最多 10 分钟。仅在本机使用。登录链接和含授权码的回调网址均不应转发 |
+| 登录链接与授权码 | 浏览器完成授权，游戏将授权码和 PKCE 校验值交给授权服务换取令牌 | 游戏只在本机 `127.0.0.1` 的随机端口监听 `/auth/callback`。每次等待最多 10 分钟。登录链接和含授权码的回调网址均不应转发 |
 | 身份令牌 `id_token` | 登录时验证签发方、签名、受众、时效及 nonce，确认主体 | 校验后不作为模型凭据，也不写入续期档案。重登会核对原注册绑定 |
-| 访问令牌 `access_token` | 调模型目录和 Responses，也交给本轮 Codex。方案权限检查实际授予的 `chatgpt.tokens.use.direct` | 游戏会话内存，以及当前 Codex 子进程环境。取用时若距到期不足 60 秒会尝试续期。不会给已运行的进程动态替换令牌 |
-| 刷新令牌 `refresh_token` | 游戏向授权服务续期，接收轮换后的新令牌。退出登录时尝试撤销 | 仅普通桌面开启记住登录。Windows 用当前系统用户的 DPAPI 保护 `accounts/<UUID>/session/renewal.bin`。Linux 用 Secret Service 存凭据，文件只保存关联摘要。无安全存储或无刷新令牌时仅本次有效，不降级存明文 |
-| 任务授权与核对记录 | 记录哪一项登录可接收选题或论文材料，区分每篇、每次请求 | `send-accounts.json` 记关联。`discussions/`、`research-runs/` 下按论文、账号和请求分目录。保留本机材料与核对记录，关闭进程不会清空这些目录。这些记录不能换取访问令牌 |
+| 访问令牌 `access_token` | 调模型目录和 Responses，也交给本轮 Codex。方案权限检查实际授予的 `chatgpt.tokens.use.direct` | 保存在游戏会话内存中，使用 Codex 时还会进入本轮子进程环境。取用时若距到期不足 60 秒且有刷新令牌，游戏会尝试续期。没有刷新令牌时可用至到期。已启动的进程不会动态换令牌 |
+| 刷新令牌 `refresh_token` | 游戏向授权服务续期。服务返回新刷新令牌时替换旧值，未返回时沿用旧值。退出登录时尝试撤销 | 仅普通桌面开启记住登录。Windows 用当前系统用户的 DPAPI 保护 `accounts/<UUID>/session/renewal.bin`。Linux 用 Secret Service 存凭据，文件只保存关联摘要。无安全存储或无刷新令牌时仅本次有效，不降级存明文 |
+| 任务授权与核对记录 | `send-accounts.json` 记录选题或论文与账号的关联。两条通道的「论文讨论」都由 [DiscussionLedger](../src/main/java/com/xenoamess/cyan_potion/laevateinn/dispatch/DiscussionLedger.java) 登记 | `dispatch/<账号 UUID>/paper-<论文编号>.json` 及待核对时的 `.pending` 文件记录请求状态，不保存稿件或凭据。未确认的请求重启后仍需核对 |
+| 论文的 Codex 运行目录 | 「问博士」用 `advice/`，「论文讨论」用 `discussions/`，自动研究用 `research-runs/` | 各目录下再按论文、账号和请求分开。关闭进程不会清空这些目录。「论文讨论」保留本机会话 |
 | 其他 Codex 运行目录 | 隔离普通聊天、抽卡、方案测试和程序探测 | 分别使用档案下的 `chat/`、`codex-draw/`、`codex-checks/`、`probes/`。即使会话是临时的，进程退出后也可能留下数据库、日志和内置资源 |
 
-- **重开与退出**　已记住的注册由 `.renewal.lock` 互斥使用。重开先恢复本地续期信息，后台读取目录时就可能联网续期。关窗收进托盘仍可运行，退出游戏释放占用并保留已记住的登录。在账号行「退出登录」才会尝试远程撤销并清理该项本机续期记录。清理或撤销失败时不能据此断言两端都已失效。
-- **续期失败**　确认授权失效时清除失效会话，要求重新登录。普通断网不等于授权失效。主体或授权范围发生变化时不能沿用原研究委托。重启恢复账号后，仍要核对旧研究并重新授权。
+- **重开游戏**　游戏用 `accounts/<UUID>/.renewal.lock` 防止两个窗口同时使用同一份续期凭据。重开只恢复本地续期信息，首次取用访问令牌时才联网续期，后台刷新模型目录就可能触发。关窗收进托盘仍可运行，退出游戏释放占用并保留已记住的登录。
+- **退出登录**　在账号行「退出登录」时，游戏会清理该项本机续期记录。有刷新令牌时，还会先核对授权服务公布的撤销地址，再尝试远程撤销。清理或撤销失败时不能据此断言两端都已失效。
+- **续期与重新授权**　确认授权失效时清除失效会话，要求重新登录。普通断网不等于授权失效。令牌轮换且授权范围不变时沿用原登录。重新通过浏览器登录或授权范围变化都会产生新的登录授权，即使账号别名和注册 UUID 相同，也不能沿用原委托。重启恢复账号后，仍要核对旧研究并重新授权。
 - **进程边界**　游戏从 `runtime/codex/0.180.0/bin/` 取固定版，核对 SHA-256。清理继承环境后，给每次 Codex 请求分配独立的 `CODEX_HOME`、工作目录与临时目录。固定服务配置用 `env_key='ACCESS_TOKEN'` 和 `requires_openai_auth=false` 读取游戏交付的凭据。令牌不放命令行，不借用玩家的 `~/.codex/auth.json` 或 `OPENAI_API_KEY`。子进程环境里确实有可用的明文访问令牌，排错不要上传环境转储。`--version` 探测会移除令牌。
 
 ## 账号顺序、额度与交接
@@ -111,7 +113,7 @@
 
 | 问题 | 代码入口 |
 | --- | --- |
-| 谁接到玩家操作 | [ResearchSession](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResearchSession.java)、[StudioDraw](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDraw.java)、[StudioPlanCheck](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioPlanCheck.java)、[Advisor](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java) |
+| 谁接到玩家操作 | [ResearchSession](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResearchSession.java)、[StudioChatTransport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChatTransport.java)、[StudioHandoff](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioHandoff.java)、[StudioDraw](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioDraw.java)、[StudioPlanCheck](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioPlanCheck.java)、[Advisor](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/Advisor.java) |
 | 自动研究怎样选路 | [ResearchPilot](../src/main/java/com/xenoamess/cyan_potion/laevateinn/autopilot/ResearchPilot.java)、[StudioChannel](../src/main/java/com/xenoamess/cyan_potion/laevateinn/StudioChannel.java)、[CodexResearchProvider](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexResearchProvider.java)、[ResponsesResearchProvider](../src/main/java/com/xenoamess/cyan_potion/laevateinn/ResponsesResearchProvider.java) |
 | 游戏怎样发 HTTP 请求 | [AdvisorService](../src/main/java/com/xenoamess/cyan_potion/laevateinn/advisor/AdvisorService.java)、[ResponsesClient](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponsesClient.java)、[ResponseTransport](../src/main/java/com/xenoamess/cyan_potion/laevateinn/inference/ResponseTransport.java) |
 | 原版程序怎样启动 | [安装脚本](../tools/install_codex.py)、[CodexRuntime](../src/main/java/com/xenoamess/cyan_potion/laevateinn/CodexRuntime.java)、[CodexProcess](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexProcess.java)、[CodexAppServer](../src/main/java/com/xenoamess/cyan_potion/laevateinn/codex/CodexAppServer.java)、[ResearchAgent](../src/main/java/com/xenoamess/cyan_potion/laevateinn/researchagent/ResearchAgent.java) |
