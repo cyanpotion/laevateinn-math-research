@@ -40,6 +40,7 @@ class CodexResearchProviderTest {
     private final SyntheticCodexCheck server = new SyntheticCodexCheck();
     private final CountDownLatch running = new CountDownLatch(1);
     private final Control control = new Control(() -> true, () -> Duration.ofMinutes(1));
+    private CodexResearchProvider.Binding binding;
     private CodexResearchProvider provider;
     private ChatGptAccounts accounts;
     private int bindings;
@@ -49,13 +50,14 @@ class CodexResearchProviderTest {
         var owner = accounts.add("甲");
         accounts.login(owner);
         accounts.select(owner);
-        provider = new CodexResearchProvider(request -> {
+        binding = request -> {
             bindings++;
-            var agent = server.bind(accounts, owner, home.resolve("unused"), home.resolve("state"), request.id(),
-                    new RuleLoader(home), request.model(), request.effort(), ignored -> {});
+            var agent = server.bindRequest(accounts, owner, home.resolve("unused"), home.resolve("state"), request.id(),
+                    new RuleLoader(home), request.model(), request.effort(), request.search(), ignored -> {});
             agent.observeWindows(windows -> running.countDown());
             return agent;
-        }, new NetworkProxy(home));
+        };
+        provider = new CodexResearchProvider(binding, new NetworkProxy(home));
     }
 
     private static Request request(boolean search, boolean independent) {
@@ -76,14 +78,47 @@ class CodexResearchProviderTest {
         assertEquals(0, bindings);
     }
 
-    @Test void convertsOneCappedTurnToAMeteredResultWithoutSearchSources() throws Exception {
+    private static String completed(String answer) {
         String counts = """
                 {"inputTokens":4,"outputTokens":2,"cachedInputTokens":0,"reasoningOutputTokens":1,"totalTokens":6}""";
-        server.events = """
+        return """
                 {"method":"thread/tokenUsage/updated","params":{"threadId":"T","turnId":"A","tokenUsage":{"total":%s,"last":%s}}}
-                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":"proposal"}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":"%s"}}}
                 {"method":"turn/completed","params":{"threadId":"T","turn":{"id":"A","status":"completed","items":[]}}}
-                """.formatted(counts, counts);
+                """.formatted(counts, counts, answer);
+    }
+
+    @Test void searchIsScopedToOneRequestAndUsesOnlyConfirmedSources() throws Exception {
+        var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+        assertEquals(Set.of(Capability.WEB_SEARCH, Capability.LIVE_STEER), enabled.capabilities());
+        String answer = "See https://example.org/text-only";
+        server.events = """
+                {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"ws_1"}}}
+                {"method":"rawResponseItem/completed","params":{"threadId":"T","turnId":"A","item":{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"open_page","url":"https://example.org/page"}}}}
+                {"method":"item/completed","params":{"threadId":"T","turnId":"A","item":{"type":"webSearch","id":"ws_1","action":{"type":"openPage","url":"https://example.org/page"}}}}
+                """ + completed(answer);
+        try (var session = enabled.open(request(true, false))) {
+            assertEquals(new Result(answer, List.of("https://example.org/page"), 4, 2), session.execute(control));
+            assertTrue(server.pipe.sent(0).at("/params/experimentalRawEvents").booleanValue());
+        }
+        server.events = completed(answer);
+        try (var session = enabled.open(request(false, true))) {
+            assertEquals(new Result(answer, List.of(), 4, 2), session.execute(control));
+            assertTrue(server.pipe.sent(0).at("/params/experimentalRawEvents").isMissingNode());
+        }
+    }
+
+    @Test void searchWithoutEvidenceLeavesVerificationAndMeteringToTheChannel() throws Exception {
+        var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+        String answer = "See https://example.org/text-only";
+        server.events = completed(answer);
+        try (var session = enabled.open(request(true, true))) {
+            assertEquals(new Result(answer, List.of(), 4, 2), session.execute(control));
+        }
+    }
+
+    @Test void convertsOneCappedTurnToAMeteredResultWithoutSearchSources() throws Exception {
+        server.events = completed("proposal");
         try (var session = provider.open(request(false, true))) {
             // An uncapped allowance would overflow the agent's nanosecond clock.
             var large = new Control(() -> true, () -> Duration.ofDays(1_000_000));
@@ -93,11 +128,13 @@ class CodexResearchProviderTest {
         }
     }
 
-    @Test void losingApprovalDuringStartupPreventsTurnStart() throws Exception {
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void losingApprovalDuringStartupPreventsTurnStart(boolean search) throws Exception {
         server.events = "";
         var valid = new AtomicBoolean(true);
         server.beforeTurn = () -> valid.set(false);
-        try (var session = provider.open(request(false, false))) {
+        var enabled = new CodexResearchProvider(binding, new NetworkProxy(home), true);
+        try (var session = enabled.open(request(search, false))) {
             var revoked = new Control(valid::get, control.remaining());
             assertEquals(Delivery.REJECTED, assertThrows(Unavailable.class, () -> session.execute(revoked)).delivery());
             assertEquals("thread/start", server.pipe.sent(0).path("method").textValue());

@@ -19,6 +19,12 @@ public final class SyntheticCodexCheck {
 
     public ResearchAgent bind(ChatGptAccounts accounts, UUID owner, Path executable, Path state, UUID request,
                               RuleLoader rules, String model, String effort, Consumer<ResearchAgent> release) {
+        return bindRequest(accounts, owner, executable, state, request, rules, model, effort, false, release);
+    }
+
+    public ResearchAgent bindRequest(ChatGptAccounts accounts, UUID owner, Path executable, Path state, UUID request,
+                                     RuleLoader rules, String model, String effort, boolean webSearch,
+                                     Consumer<ResearchAgent> release) {
         return new ResearchAgent(state, request, rules, model, effort, release.andThen(agent -> released.run()),
                 network -> () -> directory -> {
                     route = network;
@@ -26,7 +32,8 @@ public final class SyntheticCodexCheck {
                     var grant = ResearchSession.grant(() -> accounts.profiles().stream()
                             .filter(p -> owner.equals(p.id()) && p.selected() && !p.usageLimited())
                             .findFirst().flatMap(ChatGptAccounts.Profile::identity));
-                    return new ResearchSession.Native(pipe.open(directory, events), () -> accounts.markUsageLimited(owner),
+                    return new ResearchSession.Native(pipe.open(directory, events, webSearch),
+                            () -> accounts.markUsageLimited(owner),
                             new java.util.function.BooleanSupplier() {
                                 private int checks;
                                 @Override public boolean getAsBoolean() {
@@ -34,6 +41,6 @@ public final class SyntheticCodexCheck {
                                     return grant.getAsBoolean();
                                 }
                             });
-                }, accounts);
+                }, accounts, System::nanoTime, webSearch);
     }
 }

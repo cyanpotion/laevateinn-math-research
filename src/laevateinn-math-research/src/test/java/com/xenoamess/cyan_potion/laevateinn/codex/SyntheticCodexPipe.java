@@ -24,13 +24,17 @@ public final class SyntheticCodexPipe extends CodexAppServerTest.FakeProcess imp
     }
 
     public CodexAppServer open(Path directory, String events) throws IOException {
+        return open(directory, events, false);
+    }
+
+    public CodexAppServer open(Path directory, String events, boolean webSearch) throws IOException {
         send(new ObjectMapper().writeValueAsString(Map.of("id", 1, "result", Map.of(
                 "thread", Map.of("id", "T", "ephemeral", true), "model", "chosen",
                 "modelProvider", CodexProcess.PROVIDER, "cwd", directory.toString(),
                 "approvalPolicy", "never", "sandbox", Map.of("type", "readOnly")))) + "\n" + """
                 {"id":2,"result":{"turn":{"id":"A"}}}
                 """ + events);
-        return new CodexAppServer(new CodexStdio(this), directory);
+        return new CodexAppServer(new CodexStdio(this), directory, webSearch);
     }
 
     @Override public OutputStream getOutputStream() {

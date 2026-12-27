@@ -27,23 +27,36 @@ final class CodexResearchProvider implements ResearchProvider {
 
     private final Binding binding;
     private final NetworkProxy network;
+    private final boolean webSearch;
 
     CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, Path stateRoot, NetworkProxy network) {
+        this(advisor, owner, runtime, stateRoot, network, false);
+    }
+
+    CodexResearchProvider(Advisor advisor, UUID owner, CodexRuntime runtime, Path stateRoot, NetworkProxy network,
+                          boolean webSearch) {
         this(request -> advisor.codex(owner, runtime.verified(), stateRoot, request.id(),
-                new Advisor.Choice(request.model(), request.effort())), network);
+                new Advisor.Choice(request.model(), request.effort()), request.search()), network, webSearch);
     }
 
     CodexResearchProvider(Binding binding, NetworkProxy network) {
+        this(binding, network, false);
+    }
+
+    CodexResearchProvider(Binding binding, NetworkProxy network, boolean webSearch) {
         this.binding = binding;
         this.network = network;
+        this.webSearch = webSearch;
     }
 
     @Override public String id() { return "openai.codex"; }
     @Override public String label() { return "原版 Codex " + CodexAppServer.REQUIRED_VERSION; }
-    @Override public Set<Capability> capabilities() { return Set.of(Capability.LIVE_STEER); }
+    @Override public Set<Capability> capabilities() {
+        return webSearch ? Set.of(Capability.LIVE_STEER, Capability.WEB_SEARCH) : Set.of(Capability.LIVE_STEER);
+    }
 
     @Override public Session open(Request request) throws Unavailable {
-        if (request.search()) throw new Unavailable(Delivery.REJECTED);
+        if (request.search() && !webSearch) throw new Unavailable(Delivery.REJECTED);
         return new Turn(request);
     }
 
@@ -96,7 +109,8 @@ final class CodexResearchProvider implements ResearchProvider {
                     Duration remaining = check(control);
                     var reply = agent.executeMeteredRound(request.message(),
                             remaining.compareTo(LIMIT) < 0 ? remaining : LIMIT, ignored -> {});
-                    return new Result(reply.text(), List.of(), reply.inputTokens(), reply.outputTokens());
+                    return new Result(reply.text(), request.search() ? reply.searchSources() : List.of(),
+                            reply.inputTokens(), reply.outputTokens());
                 }
             } catch (Unavailable stopped) {
                 throw stopped;
