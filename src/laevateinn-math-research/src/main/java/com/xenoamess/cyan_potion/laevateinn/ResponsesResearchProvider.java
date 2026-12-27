@@ -57,7 +57,11 @@ final class ResponsesResearchProvider implements ResearchProvider {
                         MONITOR, choice, remaining);
                 return new Result(round.text(), round.searchSources(), round.inputTokens(), round.outputTokens());
             } catch (Advisor.RoundFailure failure) {
-                throw new Unavailable(Delivery.valueOf(failure.delivery().name()));
+                var delivery = Delivery.valueOf(failure.delivery().name());
+                if (delivery == Delivery.ACCEPTED && failure.inputTokens() >= 0 && failure.outputTokens() >= 0) {
+                    throw Unavailable.withheld(failure.inputTokens(), failure.outputTokens());
+                }
+                throw new Unavailable(delivery);
             } finally {
                 synchronized (this) {
                     worker = null;

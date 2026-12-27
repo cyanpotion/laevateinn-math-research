@@ -119,6 +119,8 @@ class AdvisorDeadlineTest {
         assertTrue(System.nanoTime() - start < SHORT.plusSeconds(4).toNanos());
         assertEquals(expected, timeout.delivery());
         assertFalse(timeout.usageLimited());
+        assertEquals(-1, timeout.inputTokens());
+        assertEquals(-1, timeout.outputTokens());
         assertTrue(timeout.getMessage().contains("超时"));
         assertFalse(timeout.getMessage().contains("PRIVATE"));
         assertFalse(timeout.getMessage().contains(owner.toString()));

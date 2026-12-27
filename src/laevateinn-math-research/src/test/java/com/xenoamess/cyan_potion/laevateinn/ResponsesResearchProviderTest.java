@@ -105,6 +105,46 @@ class ResponsesResearchProviderTest {
         assertEquals(3, calls.get());
     }
 
+    private void assertWithheld(String body, long input, long output) {
+        answer = body;
+        try (var session = open()) {
+            var failure = assertThrows(Unavailable.class, () -> session.execute(READY));
+            assertEquals(Delivery.ACCEPTED, failure.delivery());
+            assertEquals(input, failure.inputTokens());
+            assertEquals(output, failure.outputTokens());
+            assertNull(failure.getCause());
+            assertFalse(failure.getMessage().contains("PRIVATE"));
+            assertFalse(failure.getMessage().contains("math.example.test"));
+        }
+    }
+
+    @Test void completedButUnusableAnswersKeepOnlyThisRequestsCounts() {
+        String noPage = COMPLETE.replace("https://math.example.test/tree", "file:///PRIVATE");
+        assertWithheld(noPage, 3_000_000_000L, 7);
+        assertWithheld(COMPLETE.replace("\"search\"", "\"open_page\"").replace("Answer", "PRIVATE"),
+                3_000_000_000L, 7);
+        assertWithheld(COMPLETE.replace("Answer", " ").replace("3000000000", "0"), 0, 7);
+        // A zero-width space passes String.isBlank() but fails the Advisor's readability check.
+        assertWithheld(COMPLETE.replace("Answer", "\u200B").replace("3000000000", "16"), 16, 7);
+        assertWithheld(noPage.replace("3000000000", "12").replace("\"usage\":{", "\"usage\":{\"total_tokens\":19,"),
+                12, 7);
+        assertEquals(5, calls.get());
+    }
+
+    @Test void missingContradictoryOrIncompleteReceiptsCannotSupplyUsage() {
+        String withheld = COMPLETE.replace("Answer", "");
+        String counts = "{\"input_tokens\":3000000000,\"output_tokens\":7}";
+        for (String invalid : List.of("null", "{}", "{\"input_tokens\":2}", "{\"output_tokens\":7}",
+                counts.replace("3000000000", "-1"), counts.replace("3000000000", "0.5"),
+                counts.replace("3000000000", "\"2\""), counts.replace("3000000000", Long.toString(Long.MAX_VALUE)),
+                counts.replace("{", "{\"total_tokens\":8,"))) {
+            assertWithheld(withheld.replace(counts, invalid), -1, -1);
+        }
+        assertWithheld(COMPLETE.replace("response.completed", "response.created"), -1, -1);
+        assertWithheld(COMPLETE + COMPLETE, -1, -1);
+        assertEquals(11, calls.get());
+    }
+
     @Test void closingDuringAuthorizationCancelsOnlyThatSessionEvenIfTheCheckConsumesTheInterrupt() throws Exception {
         var reached = new CountDownLatch(1);
         var blocked = new Control(() -> {

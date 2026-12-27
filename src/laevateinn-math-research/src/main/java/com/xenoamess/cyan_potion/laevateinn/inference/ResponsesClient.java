@@ -257,6 +257,11 @@ public final class ResponsesClient implements AutoCloseable {
     /** A request may be in flight without a server acknowledgment. HTTP 200 alone is insufficient. */
     public enum Progress { SENDING, ACCEPTED }
 
+    /** Optional receipt for a single research request, independent of whether its answer can be used. */
+    public interface RoundProgress extends Consumer<Progress> {
+        void usage(long inputTokens, long outputTokens);
+    }
+
     /**
      * One isolated main-task request. When required, search must return a source from the
      * service's tool output or citation metadata. A model-authored URL alone cannot establish
@@ -325,6 +330,12 @@ public final class ResponsesClient implements AutoCloseable {
             JsonNode usage = response.path("usage");
             in = addTokens(in, usage.path("input_tokens"));
             out = addTokens(out, usage.path("output_tokens"));
+            // The transport has verified the completed frame and clean EOF. A later source or
+            // answer check can withhold the proposal without losing this request's service counts.
+            if (progress instanceof RoundProgress observer && in >= 0 && out >= 0 && in <= Long.MAX_VALUE - out
+                    && (!usage.has("total_tokens") || addTokens(0, usage.path("total_tokens")) == in + out)) {
+                observer.usage(in, out);
+            }
             List<Read> pending = new ArrayList<>();
             Set<String> requested = new HashSet<>();
             StringBuilder text = new StringBuilder();

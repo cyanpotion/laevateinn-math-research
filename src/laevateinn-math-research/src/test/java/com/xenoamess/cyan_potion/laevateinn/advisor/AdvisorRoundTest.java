@@ -316,6 +316,8 @@ class AdvisorRoundTest {
                 () -> advisor.executeMeteredRound(owner, COORDINATOR, true, previews::add));
         assertEquals(Delivery.ACCEPTED, error.delivery());
         assertTrue(error.getMessage().contains("检索"));
+        assertEquals(999, error.inputTokens());
+        assertEquals(777, error.outputTokens());
         var unknown = advisor.executeMeteredRound(owner, COORDINATOR, false, previews::add);
         assertEquals(-1, unknown.inputTokens());
         assertEquals(-1, unknown.outputTokens());

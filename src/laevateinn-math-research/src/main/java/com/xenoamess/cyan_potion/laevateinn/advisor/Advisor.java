@@ -742,23 +742,31 @@ public final class Advisor implements AutoCloseable {
         private static final long serialVersionUID = 1L;
         private final Delivery delivery;
         private final boolean usageLimited;
+        private final long inputTokens;
+        private final long outputTokens;
 
-        private RoundFailure(Delivery delivery, boolean usageLimited, String text) {
+        private RoundFailure(RoundState round, String text) {
             super(text);
-            this.delivery = delivery;
-            this.usageLimited = usageLimited;
+            delivery = round.delivery;
+            usageLimited = round.limited;
+            inputTokens = round.inputTokens;
+            outputTokens = round.outputTokens;
         }
 
         public Delivery delivery() { return delivery; }
         public boolean usageLimited() { return usageLimited; }
+        /** Counts from this request's verified completion, or -1 when unavailable. */
+        public long inputTokens() { return inputTokens; }
+        public long outputTokens() { return outputTokens; }
     }
 
-    private static final class RoundState {
+    private static final class RoundState implements ResponsesClient.RoundProgress {
         private final long started = System.nanoTime();
         private final long allowance;
         private volatile boolean cancelled;
         volatile Delivery delivery = Delivery.REJECTED;
         volatile boolean limited;
+        volatile long inputTokens = -1, outputTokens = -1;
 
         RoundState(Duration remaining) {
             allowance = remaining == null ? Long.MAX_VALUE : TimeUnit.NANOSECONDS.convert(remaining);
@@ -773,17 +781,23 @@ public final class Advisor implements AutoCloseable {
         }
 
         RoundFailure timeout() {
-            return new RoundFailure(delivery, limited, switch (delivery) {
+            return new RoundFailure(this, switch (delivery) {
                 case REJECTED -> "本轮时限已到，未发送或已明确拒绝。";
                 case UNKNOWN -> "本轮已超时，受理状态不明，请先核对，不能直接重发。";
                 case ACCEPTED -> "本轮已受理但超时，未采用迟到回复。";
             });
         }
 
-        void progress(ResponsesClient.Progress event) {
+        @Override public void accept(ResponsesClient.Progress event) {
             // SENDING is the last callback before HttpClient.send, including after a token refresh.
             if (event == ResponsesClient.Progress.SENDING) checkOpen();
             delivery = event == ResponsesClient.Progress.SENDING ? Delivery.UNKNOWN : Delivery.ACCEPTED;
+        }
+
+        @Override public void usage(long input, long output) {
+            if (delivery != Delivery.ACCEPTED) return;
+            inputTokens = input;
+            outputTokens = output;
         }
 
         void failed(Failure failure) {
@@ -845,12 +859,12 @@ public final class Advisor implements AutoCloseable {
     public MeteredRound executeMeteredRound(UUID owner, ResearchInstructions.Message message, boolean requireSearch,
                                             Consumer<String> delta, Choice override, Duration remaining)
             throws IOException, InterruptedException {
-        if (remaining == null || !remaining.isPositive()) {
-            throw new RoundFailure(Delivery.REJECTED, false, "本轮没有剩余研究时间，未发送请求。");
-        }
         var round = new RoundState(remaining);
+        if (remaining == null || !remaining.isPositive()) {
+            throw new RoundFailure(round, "本轮没有剩余研究时间，未发送请求。");
+        }
         if (Thread.currentThread().isInterrupted()) {
-            throw new RoundFailure(Delivery.REJECTED, false, "本轮主任务已中断。");
+            throw new RoundFailure(round, "本轮主任务已中断。");
         }
         boolean cancelled = false;
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -865,7 +879,7 @@ public final class Advisor implements AutoCloseable {
                 if (failed.getCause() instanceof RoundFailure failure) throw failure;
                 if (failed.getCause() instanceof InterruptedException stopped) throw stopped;
                 if (failed.getCause() instanceof Error error) throw error;
-                throw new RoundFailure(round.delivery, round.limited, "未取得完整的主任务回复。");
+                throw new RoundFailure(round, "未取得完整的主任务回复。");
             }
             round.cancelled = true;
             result.cancel(true);
@@ -873,7 +887,7 @@ public final class Advisor implements AutoCloseable {
         if (cancelled || Thread.currentThread().isInterrupted()) {
             if (round.delivery == Delivery.UNKNOWN) throw new InterruptedException();
             Thread.currentThread().interrupt();
-            throw new RoundFailure(round.delivery, round.limited, "本轮主任务已中断。");
+            throw new RoundFailure(round, "本轮主任务已中断。");
         }
         throw round.timeout();
     }
@@ -883,7 +897,7 @@ public final class Advisor implements AutoCloseable {
             throws IOException, InterruptedException {
         if (owner == null || message == null || !readable(message.instructions()) || !readable(message.input())
                 || delta == null) {
-            throw new RoundFailure(Delivery.REJECTED, false, "本轮缺少注册账号、角色指令、资料或回复接收器。");
+            throw new RoundFailure(round, "本轮缺少注册账号、角色指令、资料或回复接收器。");
         }
         String fallback = "未取得完整的主任务回复，请先核对本轮受理状态。";
         MeteredRound answer;
@@ -893,14 +907,15 @@ public final class Advisor implements AutoCloseable {
         } catch (InterruptedException cancelled) {
             if (round.delivery == Delivery.UNKNOWN) throw cancelled;
             Thread.currentThread().interrupt();
-            throw new RoundFailure(round.delivery, round.limited, "本轮主任务已中断。");
+            throw new RoundFailure(round, "本轮主任务已中断。");
         } catch (IOException error) {
             if (round.nanosLeft() <= 0 && !round.limited) throw round.timeout();
             boolean limited = round.limited || profiles().stream().anyMatch(p -> owner.equals(p.id()) && p.usageLimited());
             String text = error instanceof Notice ? error.getMessage() : fallback;
             if (round.delivery == Delivery.UNKNOWN) text = "本轮受理状态不明，请先核对，不能直接重发。";
             else if (limited && !round.limited) text = "原账号已暂停请求，请在「管理用量」核对后恢复。";
-            throw new RoundFailure(round.delivery, limited, text);
+            round.limited = limited;
+            throw new RoundFailure(round, text);
         }
         if (round.nanosLeft() <= 0) throw round.timeout();
         return answer;
@@ -966,9 +981,8 @@ public final class Advisor implements AutoCloseable {
                 answer = new MeteredRound(text, -1, -1);
             } else if (connection instanceof AdvisorService.Registered registered && owner.equals(registered.owner())) {
                 var result = registered.round(selected.slug(), selected.effort(), instructions, input, search, preview,
-                        event -> {
+                        round != null ? round : event -> {
                             if (beforeSending != null && event == ResponsesClient.Progress.SENDING) beforeSending.run();
-                            if (round != null) round.progress(event);
                         });
                 answer = new MeteredRound(result.text(), result.inputTokens(), result.outputTokens(), result.searchSources());
             } else {
