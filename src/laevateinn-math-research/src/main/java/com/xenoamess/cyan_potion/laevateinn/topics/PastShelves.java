@@ -54,6 +54,10 @@ final class PastShelves {
         }
     }
 
+    boolean isEmpty() {
+        return entries.isEmpty();
+    }
+
     boolean matches(String key) {
         return !entries.isEmpty() && !key.isEmpty() && entries.contains(fingerprint(key));
     }

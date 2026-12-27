@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** Profile-local thought pool. The caller supplies the current paper index and transports model requests. */
@@ -192,11 +193,35 @@ public final class TopicPool {
         PastShelves.remember(folder.getParent(), exclusions.stream().map(TopicPool::key).toList());
     }
 
-    /** Recheck a handwritten card too, even if it was in the pool before changing collections. */
+    /** Recheck all versions of this card against local fingerprints from previous collections. */
     public boolean knownOnPastShelf(Card card) throws IOException {
         checkFolder();
         var past = PastShelves.read(folder.getParent());
-        return past.matches(key(card.title())) || past.matches(key(card.question()));
+        return !past.isEmpty() && matchesShelf(card, past::matches);
+    }
+
+    /** Compare local paper titles and questions with the same card history used for draw admission. */
+    public boolean knownOnShelf(Card card, Collection<String> exclusions) throws IOException {
+        Set<String> names = new HashSet<>();
+        for (String text : exclusions) if (text != null) names.add(key(text));
+        return !names.isEmpty() && matchesShelf(card, names::contains);
+    }
+
+    private boolean matchesShelf(Card card, Predicate<String> matches) throws IOException {
+        if (matches.test(key(card.title())) || matches.test(key(card.question()))) return true;
+        if (card.batchId().isEmpty()) return false;
+        State state = locked(this::read);
+        // Manual reappraisals keep the original display text. Drawn cards keep old text in batch snapshots.
+        for (String alias : state.aliases.getOrDefault(card.id(), Set.of())) {
+            if (matches.test(alias)) return true;
+        }
+        for (Batch batch : state.batches) {
+            for (Card previous : batch.cards()) {
+                if (previous.id().equals(card.id()) && (matches.test(key(previous.title()))
+                        || matches.test(key(previous.question())))) return true;
+            }
+        }
+        return false;
     }
 
     /** All current cards, including trash and paper links. */
