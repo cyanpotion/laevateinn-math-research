@@ -48,11 +48,17 @@ final class StudioDecisions {
 
     // Report the persisted transition. Clearing a blocker may still leave the group exhausted.
     static String decisionMessage(ResearchRun next) {
-        if (next.status() == ResearchRun.Status.UNKNOWN) return "已保留原请求编号和名额。未计次，未重发。";
+        boolean twoPossible = StudioReview.mayHaveTwoRequests(next);
+        if (next.status() == ResearchRun.Status.UNKNOWN) {
+            return twoPossible ? "已保留本轮编号和名额。未计次，未重发。请逐一核对独立与协调请求。"
+                    : "已保留原请求编号和名额。未计次，未重发。";
+        }
         var decision = next.history().getLast();
         return switch (decision.action()) {
-            case REJECT -> "已确认未受理，释放预留，不计次。未重发。请核对阻碍后点「处理研究」。";
-            case INTERRUPT -> "已记录受理后中断，本组已用 " + next.used() + "/" + next.limit()
+            case REJECT -> (twoPossible ? "已确认本轮全部请求均未受理" : "已确认未受理")
+                    + "，释放预留，不计次。未重发。请核对阻碍后点「处理研究」。";
+            case INTERRUPT -> (twoPossible ? "至少一次请求已受理，本轮中断计 1 次" : "已记录受理后中断")
+                    + "，本组已用 " + next.used() + "/" + next.limit()
                     + " 次。未重发。请核对阻碍后点「处理研究」。";
             case EXTEND -> "第 " + next.step() + " 步已续至第 " + next.group() + " 组，可用 "
                     + next.limit() + " 次。未自动发送请求。";

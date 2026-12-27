@@ -78,7 +78,10 @@ final class StudioReview {
         String skipped = skippedSteps.stream().sorted().map(String::valueOf).collect(Collectors.joining("、"));
         text.append("# 本目标已跳过").append(skipped.isEmpty() ? "  无" : "第 " + skipped + " 步，保留未核验标记。")
                 .append('\n');
-        if (run.pending() != null) {
+        if (awaitingReceipt(run) && mayHaveTwoRequests(run)) {
+            text.append("# 本轮待核对，保留本组第 ").append(run.pending().number()).append(" 个名额，不会重发。\n")
+                    .append(requestOrder(run));
+        } else if (run.pending() != null) {
             text.append("# 第 ").append(run.pending().number()).append(" 次请求待核对，保留本次名额，不会重发。\n");
         }
         if (skippedSteps.contains(run.step())) {
@@ -549,17 +552,36 @@ final class StudioReview {
                 && (run.status() == ResearchRun.Status.PENDING || run.status() == ResearchRun.Status.UNKNOWN);
     }
 
+    static boolean mayHaveTwoRequests(ResearchRun run) {
+        return run.step() == 5 || run.step() == 6;
+    }
+
+    private static String requestOrder(ResearchRun run) {
+        String review = run.step() == 5 ? "独立审稿" : "独立盲核";
+        return "# 本轮可能先发" + review + "请求，再发协调请求。两次请求共用一个名额，请逐一核对。\n";
+    }
+
+    private static String receiptChoices(ResearchRun run) {
+        if (mayHaveTwoRequests(run)) {
+            return "# 「保持未知」 无法判断是否有请求已受理，或结果可能找回。保留原编号和名额，不计次。\n"
+                    + "# 「确认未受理」 仅当已核实本轮全部请求均未受理，才可释放预留，不计次。\n"
+                    + "# 「确认结果丢失」 任一请求已受理且本轮结果无法恢复，按本轮中断计 1 次。即使后一次被拒也一样。\n";
+        }
+        return "# 「保持未知」 无法判断是否受理或结果仍可找回。保留原编号和名额，不计次。\n"
+                + "# 「确认未受理」 已核实请求未送出或在受理前被拒绝。释放预留，不计次。\n"
+                + "# 「确认结果丢失」 已核实请求已受理，且结果无法恢复。计 1 次。\n";
+    }
+
     // Reconciliation never shares choices with the ordinary pause, resume or blocker dialogs.
     static String receiptTemplate(ResearchRun run) {
         if (!awaitingReceipt(run)) throw new IllegalStateException("没有待核对的请求。");
         return FIELD + "\n# 先确认其他窗口和后台都已停止处理这篇论文。若仍在运行或无法确认，请取消。\n"
                 + "# 第 " + run.step() + " 步 · 第 " + run.group() + " 组 · 预留第 " + run.pending().number()
                 + " 次 · 已用 " + run.used() + "/" + run.limit() + " 次\n"
+                + (mayHaveTwoRequests(run) ? requestOrder(run) : "")
                 + "# 核对原请求的受理记录。断线、超时或没收到回复都不能证明未受理。\n"
                 + "# 只在首行填一项，保留其余说明。本次只更新本机记录，不发送请求。\n"
-                + "# 「保持未知」 无法判断是否受理或结果仍可找回。保留原编号和名额，不计次。\n"
-                + "# 「确认未受理」 已核实请求未送出或在受理前被拒绝。释放预留，不计次。\n"
-                + "# 「确认结果丢失」 已核实请求已受理，且结果无法恢复。计 1 次。\n"
+                + receiptChoices(run)
                 + (run.pending().number() == run.limit()
                         ? "# 这是本组最后一个名额。若确认结果丢失，解除阻碍后还须决定续组、停下或跳过。\n"
                         : "")
