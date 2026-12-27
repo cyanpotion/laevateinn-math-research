@@ -445,7 +445,9 @@ public final class TopicPool {
                 title 题名，question 精确问题，field 主领域，source 前作原文 URL，evidence 实读位置、差异、证据、风险与未查范围，
                 overlap 取 clear、duplicate 或 uncertain，points 为问题动机、新增内容、数学后果、适用范围、文献排查、先导证据、
                 证明路线、形式化可行性八项 0–5 整数的数组，缺项用 null。confidence 取高、中、低，freeze 冻结理由或空串，
-                decision 依量表取优先审议、条件预研或未入选，reason 取舍依据，condition 复评条件。不要代算档位。
+                decision 按八项原分自检，优先审议仅限 A，条件预研仅限 A 或 B，未入选适用于所有档。
+                C 档的有限预研也填未入选。冻结、缺项或无法确认推荐条件时填未入选，仍须如实登记候选。
+                不得为凑档抬分。总分、档位和保守复算由本机生成，不在 JSON 中输出。reason 写取舍依据，condition 写复评条件。
                 %s
                 """.formatted(count, scope, JSON.writeValueAsString(context));
     }
