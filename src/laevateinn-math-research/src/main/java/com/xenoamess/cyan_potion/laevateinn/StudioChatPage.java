@@ -16,6 +16,7 @@ final class StudioChatPage {
     private static final Color INK = new Color(0x153f38), LIGHT = new Color(0xfff9e9),
             MUTE = new Color(0x546c61), GOLD = new Color(0xe4c183), RULE = new Color(0xd8c299),
             WARM = new Color(0x94602a), MINT = new Color(0xdce9df);
+    private static final int HEADER_BUTTON_Y = 45;
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
             .withZone(ZoneId.systemDefault());
     private final StudioCanvas c;
@@ -68,10 +69,10 @@ final class StudioChatPage {
         g.setFont(new Font("Serif", Font.ITALIC, 17));
         g.drawString("Dr. Lævateinn", 124, 102);
         if (!chat.busy()) {
-            chip("chat_history", chat.history ? "回到对话" : "历史对话", 446, 56, 132, 44, true, false);
-            chip("chat_new", "＋ 新对话", 590, 56, 131, 44, true, false);
+            chip("chat_history", chat.history ? "回到对话" : "历史对话", 446, HEADER_BUTTON_Y, 132, 44, true, false);
+            chip("chat_new", "＋ 新对话", 590, HEADER_BUTTON_Y, 131, 44, true, false);
         }
-        chip("chat_close", "收起", 733, 56, 93, 44, true, false);
+        chip("chat_close", "收起", 733, HEADER_BUTTON_Y, 93, 44, true, false);
     }
 
     private void star(int x, int y, int r) {
@@ -228,10 +229,14 @@ final class StudioChatPage {
             c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
         }
         if (!chat.busy()) {
-            if (block.isEmpty()) chip("chat_login", "切换账号", 302, 56, 132, 44, true, true);
-            else chip("chat_settings", "研究设置", 302, 56, 132, 44, true, true);
+            if (block.isEmpty()) chip("chat_login", "切换账号", 302, HEADER_BUTTON_Y, 132, 44, true, true);
+            else chip("chat_settings", "研究设置", 302, HEADER_BUTTON_Y, 132, 44, true, true);
         }
-        if (block.isEmpty() || chat.busy()) {
+        boolean viaPlan = block.isEmpty() || chat.busy();
+        String route = viaPlan ? "ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  不联网检索"
+                : "本机预览  ·  可编辑草稿，暂不能发送";
+        c.text(route, 564 - c.width(route, 16) / 2, 113, 16, GOLD);
+        if (viaPlan) {
             choice("chat_model", "模型", chat.modelLabel(s), 62, 279);
             choice("chat_effort", "推理", chat.effortLabel(s), 352, 191);
         } else c.lines(block, 75, 850, 464, 17, 1, WARM);

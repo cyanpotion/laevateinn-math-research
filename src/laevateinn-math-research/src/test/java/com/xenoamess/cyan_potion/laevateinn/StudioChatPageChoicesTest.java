@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Model;
 import org.junit.jupiter.api.AfterEach;
@@ -7,7 +8,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.Color;
 import java.awt.Rectangle;
+import java.awt.image.BufferedImage;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -18,6 +21,7 @@ import static org.lwjgl.glfw.GLFW.GLFW_KEY_END;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_HOME;
 
 final class StudioChatPageChoicesTest {
+    private static final String LONG_MODEL = "long-model-name-".repeat(8) + "preview";
     private ResearchSession room;
     private StudioCanvas canvas;
 
@@ -28,7 +32,9 @@ final class StudioChatPageChoicesTest {
         room.accounts.refresh.close();
         advisor.login(advisor.addAccount("演示账号"));
         advisor.followPriority();
-        advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("gpt-6-astra", "Test", List.of("xhigh"))));
+        advisor.seedModels(advisor.profiles().getFirst(), List.of(
+                new Model("gpt-6-astra", "Test", List.of("xhigh")),
+                new Model(LONG_MODEL, "Long", List.of("xhigh"))));
         room.chat.open(room);
         canvas = new StudioCanvas();
     }
@@ -63,6 +69,48 @@ final class StudioChatPageChoicesTest {
         assertEquals(model, button("chat_model"));
         assertEquals(effort, button("chat_effort"));
         assertEquals("保留这段草稿", room.chat.input.text());
+    }
+
+    @Test void chatRouteStaysVisibleWithLongChoicesAndGivesWayToLocalPreviewAfterLogout() throws Exception {
+        var chat = room.chat;
+        chat.dialogue.choice(room.advisor.resolveChoice(new Advisor.Choice(LONG_MODEL, "xhigh")));
+        chat.type(room, "保留草稿");
+        chat.hint = "已复制所选回复。";
+        assertHeader("ChatGPT 方案  ·  Responses 直连  ·  不经 Codex  ·  不联网检索");
+        assertFalse(button("chat_model").intersects(button("chat_effort")));
+        click("chat_history");
+        assertHeader("");
+        click("chat_history");
+        room.advisor.logout(room.advisor.selectedAccount().orElseThrow());
+        chat.sync(room);
+        assertHeader("本机预览  ·  可编辑草稿，暂不能发送");
+        assertNull(canvas.find("chat_send"));
+        assertNull(canvas.find("chat_model"));
+        assertEquals("保留草稿", chat.input.text());
+    }
+
+    // Compare the rendered text with the local font, without relying on a platform-specific screenshot.
+    private void assertHeader(String expected) {
+        paint();
+        var strip = new Rectangle(302, 92, 524, 32);
+        for (var item : canvas.controls) {
+            assertFalse(strip.intersects(item.x(), item.y(), item.w(), item.h()), item.id());
+        }
+        var mask = new BufferedImage(strip.width, strip.height, BufferedImage.TYPE_INT_ARGB);
+        canvas.g = mask.createGraphics();
+        try {
+            int width = canvas.width(expected, 16);
+            assertTrue(width <= strip.width);
+            canvas.text(expected, (strip.width - width + 1) / 2, 21, 16, Color.WHITE);
+        } finally {
+            canvas.g.dispose();
+        }
+        for (int y = 0; y < strip.height; y++) {
+            for (int x = 0; x < strip.width; x++) {
+                boolean gold = (canvas.frame.getRGB(x + strip.x, y + strip.y) >> 16 & 255) > 130;
+                if (gold != ((mask.getRGB(x, y) >>> 24) > 128)) fail("Header should read " + expected);
+            }
+        }
     }
 
     @Test void fullHistoryShowsBothTimesAndDistinguishesSimilarLongTitles() {
