@@ -6,6 +6,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import com.xenoamess.cyan_potion.laevateinn.accounts.SyntheticAccounts;
 import com.xenoamess.cyan_potion.laevateinn.advisor.SyntheticAdvisor;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.Stage;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.scheduler.ResearchScheduler;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun.Action;
@@ -287,6 +289,32 @@ final class StudioAutoStartTest {
         assertEquals("SETTINGS", room.state().path("screen").textValue());
         assertTrue(prompts.isEmpty());
         assertTrue(calls.isEmpty());
+    }
+
+    @Test void resumingAnOpeningBindsTheExactUnverifiedSummaryToThePreview() throws Exception {
+        String summary = "Previous tree estimate remains to be checked.";
+        var revision = Stage.revisionOf(room.notebook, room.paper.id());
+        var policy = room.notebook.rules().snapshot(1, RuleLoader.Role.COORDINATOR).digest();
+        var pending = saved().dispatch(revision, policy);
+        room.checkpoint(pending.finish(pending.pending().id(), new StepReport(revision, summary,
+                StepReport.Meaning.INCOMPLETE, summary, List.of("private unfinished work"), List.of())));
+        var file = home.resolve("math_research_public/opening.md");
+        Files.writeString(file, "Revised policy");
+        var prior = preview("auto_start");
+        assertFalse(prior.text().contains(summary));
+        Files.writeString(file, "Synthetic opening rule");
+        prior.confirm();
+        assertFalse(room.automating());
+        assertTrue(calls.isEmpty());
+
+        var current = preview("auto_start");
+        assertTrue(current.text().contains("上轮开题线索（未核实）\n" + summary));
+        assertFalse(current.text().contains("private unfinished work"));
+        current.confirm();
+        assertTrue(received.await(15, TimeUnit.SECONDS), () -> room.message);
+        settle(Status.BLOCKED);
+        assertEquals(1, calls.size());
+        assertEquals(summary, JSON.readTree(calls.getFirst().input()).path("上轮开题线索（未核实）").textValue());
     }
 
     @Test void derivativeApprovalShowsOnlyTheInstructionsSentForTheNewTarget() throws Exception {

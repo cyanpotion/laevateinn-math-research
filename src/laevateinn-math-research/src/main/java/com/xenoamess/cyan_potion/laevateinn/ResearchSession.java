@@ -9,6 +9,7 @@ import com.xenoamess.cyan_potion.laevateinn.researchagent.ResearchAgent;
 import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.ResearchInstructions;
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import com.xenoamess.cyan_potion.laevateinn.paperio.PaperPdf;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles.Preference;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
@@ -2114,7 +2115,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         String preview = authorizationText(expected, goal, channel);
         consent.request(this, review("委托自动研究", false), id, "本篇自动研究授权 · 请核对范围与用量", preview, value -> {
             if (!preview.equals(value) || !channel.valid() || !expected.equals(run)
-                    || !current.equals(Stage.revisionOf(source, id))) {
+                    || !current.equals(Stage.revisionOf(source, id))
+                    || !preview.equals(authorizationText(expected, goal, channel))) {
                 message = "授权内容、账号或稿件已变化，未开始研究。";
                 return;
             }
@@ -2128,6 +2130,16 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var id = expected.id();
         var manuscript = source.draft(id).map(d -> d.title() + "\n" + d.body()).orElse("尚未生成初稿");
         var notes = ResearchInstructions.currentTargetInstructions(expected);
+        String continuation = "";
+        if (expected.step() == 1) {
+            continuation = "同题同版继续开题时，可参考本次委托产生的未核实摘要。\n";
+            if (expected.history().stream().anyMatch(event -> event.action() == ResearchRun.Action.RETRY)) {
+                var findings = ResearchInstructions.openingFindings(expected, Stage.revisionOf(source, id),
+                        source.rules().snapshot(1, RuleLoader.Role.COORDINATOR).digest());
+                channel.previewSummary(findings.orElse(null));
+                if (findings.isPresent()) continuation += "上轮开题线索（未核实）\n" + findings.get() + "\n";
+            }
+        }
         return """
                 仅委托本篇，从第 %d 步自动研究到上架。目标 %d%%。当前每步每组最多 %d 轮。
                 执行方式　%s
@@ -2140,14 +2152,14 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 对经你核定的材料执行受限本机证明检查，
                 在游戏目录更新经验并上架。不向期刊投稿，不发布预印本，不授予任意 Shell 权限。
                 可暂停或插话。撞题、客观阻碍、授权变化或次数用尽会停下，重新启动游戏后须再次授权。
-                要修改资料请取消，回研究桌编辑。原样确认即开始。
+                %s要修改资料请取消，回研究桌编辑。原样确认即开始。
 
                 %s
                 %s
                 %s
 
                 %s""".formatted(expected.step(), goal, expected.limit(), channel.description(),
-                        budget.summary(null), budget.summary(id), paper.title(), question, String.join("\n", notes), manuscript);
+                        budget.summary(null), budget.summary(id), continuation, paper.title(), question, String.join("\n", notes), manuscript);
     }
 
     void openQueued(String id) throws IOException {

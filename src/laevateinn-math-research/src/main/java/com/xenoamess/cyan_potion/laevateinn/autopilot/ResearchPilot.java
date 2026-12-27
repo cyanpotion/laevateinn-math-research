@@ -105,6 +105,8 @@ public final class ResearchPilot implements AutoCloseable {
                 throws IOException, InterruptedException {
             return new Response(send(request, message, search, independent, step), List.of());
         }
+        /** Recheck the history excerpt against the approved preview after the scheduler reloads the rules. */
+        default boolean allowsOpeningSummary(String summary) { return true; }
         default void steer(String message) { }
         @Override default void close() { }
     }
@@ -201,7 +203,13 @@ public final class ResearchPilot implements AutoCloseable {
         update(context, "核对本篇资料与所选规范");
         var policies = Policies.prepare(context, stage);
         return instructions.planner(run -> select(run == ready ? context : context(run, grant), stage, grant),
-                (reserved, round) -> execute(reserved, round, stage, grant, policies)).prepare(ready);
+                (reserved, round) -> {
+                    if (ready.step() == 1 && ResearchInstructions.openingFindings(ready, round.revision(), round.rules().digest())
+                            .filter(summary -> !grant.channel.allowsOpeningSummary(summary)).isPresent()) {
+                        return Result.rejected("上轮开题线索与授权预览不一致，请重新核对。");
+                    }
+                    return execute(reserved, round, stage, grant, policies);
+                }).prepare(ready);
     }
 
     private Stage.Context context(ResearchRun run, Grant grant) throws IOException {

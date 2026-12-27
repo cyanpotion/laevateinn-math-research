@@ -31,6 +31,8 @@ final class StudioChannel implements ResearchPilot.Channel {
     private final RuleLoader rules;
     private final String selectionRevision;
     private final boolean privateRules;
+    private volatile String approvedSummary;
+    private volatile boolean receivedOpening;
     private volatile boolean closed;
     private volatile ResearchRoutes.Opened active;
 
@@ -54,6 +56,13 @@ final class StudioChannel implements ResearchPilot.Channel {
         rules = room.notebook.rules();
         selectionRevision = rules.selectionRevision();
         privateRules = rules.isPrivate();
+    }
+
+    void previewSummary(String summary) { approvedSummary = summary; }
+
+    @Override public boolean allowsOpeningSummary(String summary) {
+        // Subsequent retries may only use the latest checked reply produced within this delegation.
+        return receivedOpening || summary.equals(approvedSummary);
     }
 
     boolean limited() {
@@ -145,6 +154,7 @@ final class StudioChannel implements ResearchPilot.Channel {
         }
         // Actual usage has already been recorded. A revoked grant cannot submit the answer.
         if (!valid()) throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.ACCEPTED);
+        if (step == 1) receivedOpening = true;
         return reply;
     }
 
