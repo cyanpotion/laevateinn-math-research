@@ -49,7 +49,9 @@ final class StudioSingleDrawRouteTest {
             try {
                 var rows = StudioTransferPanel.wrap(canvas.metrics(18), preview.title());
                 assertEquals(preview.title(), String.join("", rows));
-                assertTrue(String.join("", rows.subList(0, 2)).contains("Responses 直连 · 必须进行网页检索"));
+                String pinnedTitle = String.join("", rows.subList(0, 2));
+                assertTrue(pinnedTitle.contains("仅发起 1 轮检索，不自动补抽"));
+                assertTrue(pinnedTitle.contains("Responses 直连 · 必须进行网页检索"));
                 var panel = new StudioApprovalPanel("抽取选题", preview.title(), preview.text(), false);
                 panel.paint(canvas);
                 assertNotNull(canvas.find("approval_next"));

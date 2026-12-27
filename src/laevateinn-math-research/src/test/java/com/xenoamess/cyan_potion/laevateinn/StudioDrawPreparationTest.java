@@ -106,6 +106,7 @@ class StudioDrawPreparationTest {
             weights.save("选用==主方案\n方案==主方案\n图论=3\n概率论=2\n方案==备用\n代数");
             var before = room.notebook.topics().inventory();
             var draw = StudioDraw.prepare(room, profile, 10, "随机树", 2);
+            assertTrue(draw.description().startsWith("含补抽最多 2 轮，每轮单独请求，补齐即停"));
             String preview = draw.preview();
             assertTrue(preview.contains("最多再检索 2 次"));
             assertTrue(preview.contains("随机树"));

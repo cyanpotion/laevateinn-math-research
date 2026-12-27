@@ -180,7 +180,7 @@ final class StudioDraw {
             throw new StudioConsent.Unavailable("抽卡推理路径已变化或无法读取，请重新核对设置。");
         }
         if (codex && !room.codex.installed()) {
-            throw new StudioConsent.Unavailable("抽卡已选择原版 Codex，请先安装或在设置中选择直连。");
+            throw new StudioConsent.Unavailable("抽卡需要随游戏提供的 Codex。请核对发行包是否完整，或在「推理通道」选择直连。");
         }
         var weights = new TopicPreferences(profile).weights();
         BooleanSupplier authorized = () -> approved.current() && room.execution.codex(feature) == codex
@@ -207,7 +207,9 @@ final class StudioDraw {
 
     String description() {
         String route = codex ? "原版 Codex · 必须检索并逐一打开公开网页" : "Responses 直连 · 必须进行网页检索";
-        return route + " · " + model.slug() + " · " + model.effort()
+        String calls = allowance() == 1 ? "仅发起 1 轮检索，不自动补抽"
+                : "含补抽最多 " + allowance() + " 轮，每轮单独请求，补齐即停";
+        return calls + " · " + route + " · " + model.slug() + " · " + model.effort()
                 + (draw.usesPrivateRules() ? " · 私人规范已核准摘录" : " · 内置公共规范");
     }
 
