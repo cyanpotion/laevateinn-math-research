@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class StudioArticleTest {
+    private static final StudioCanvas.Control BUTTON = new StudioCanvas.Control("edit", 500, 300, 180, 48, true);
     @TempDir Path home;
     private final StudioArticle editor = new StudioArticle();
     private record Input(String caption, String initial, Consumer<String> accept) { }
@@ -47,7 +48,7 @@ class StudioArticleTest {
     }
 
     private Input request(boolean formal) throws IOException {
-        editor.request(s, formal, paper -> {
+        editor.request(s, formal, BUTTON, paper -> {
             opened++;
             display(paper);
         });
@@ -103,7 +104,7 @@ class StudioArticleTest {
         assertThrows(IOException.class, () -> StudioArticle.checkQuick(s.notebook, s.paper, 2));
         assertThrows(IllegalArgumentException.class, () -> s.execute("save_draft",
                 JSON.createObjectNode().put("title", "Fallback").put("body", "A new note.")));
-        editor.request(s, false, ignored -> fail());
+        editor.request(s, false, BUTTON, ignored -> fail());
         assertTrue(dialogs.isEmpty());
         assertTrue(s.message.contains("正式"));
 
@@ -161,7 +162,7 @@ class StudioArticleTest {
         display(s.notebook.saveDraft(id, 0, "First", "First edition."));
         display(s.notebook.saveDraft(id, 1, "Next", "Second edition."));
         s.edition = 1;
-        editor.request(s, true, ignored -> fail());
+        editor.request(s, true, BUTTON, ignored -> fail());
         assertTrue(dialogs.isEmpty());
         assertThrows(IOException.class, () -> StudioArticle.checkQuick(s.notebook, s.paper, 1));
         s.edition = 2;
@@ -170,7 +171,7 @@ class StudioArticleTest {
         s.notebook.saveRun(id, pending);
         confirm(edit, "Stale\nDo not compile.");
         s.run = pending;
-        editor.request(s, true, ignored -> fail());
+        editor.request(s, true, BUTTON, ignored -> fail());
         assertTrue(dialogs.isEmpty());
         assertThrows(IOException.class, () -> StudioArticle.checkQuick(s.notebook, s.paper, 2));
         assertEquals(0, opened);

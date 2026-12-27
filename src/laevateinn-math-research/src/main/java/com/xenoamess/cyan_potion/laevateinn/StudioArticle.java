@@ -2,14 +2,17 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.storage.PaperStore.Paper;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /** Native manuscript editor. Only the game thread owns the session and uncommitted text. */
@@ -75,9 +78,13 @@ final class StudioArticle {
             if (draft.isPresent() != (edition > 0)) throw new IOException(CHANGED);
             return draft;
         }
+
+        Optional<Notebook.Draft> recovery(Path profile) throws IOException {
+            return RevisionRecovery.load(book, paper.id(), edition, profile);
+        }
     }
 
-    void request(ResearchSession s, boolean formal, Saved saved) throws IOException {
+    void request(ResearchSession s, boolean formal, StudioCanvas.Control anchor, Saved saved) throws IOException {
         if (!editable(s) || s.editor == null) {
             s.message = "只能编辑本篇最新稿，请先结束在途任务并核对未结请求。";
             return;
@@ -95,16 +102,8 @@ final class StudioArticle {
             s.message = KEEP_ARTICLE;
             return;
         }
-        String caption = (pending == null ? "" : "已取回上次未保存的输入。\n")
-                + (formal ? FORMAL : QUICK) + "\n只在本机保存新版本，不上传，不推进研究步骤。";
-        String title = original.map(StudioArticle::editorTitle).orElse("");
-        if (original.isPresent() && !original.get().title().equals(title)) {
-            caption += formal ? "\n原题分行，正式稿将用单行标题，请核对首行。"
-                    : "\n原题合并为一行显示，首行不改会保留原题分行。";
-        }
-        String initial = pending == null ? original.map(d -> title + "\n" + d.body()).orElse("") : pending.value;
         // Capture the text before the selection check: even a late callback must be recoverable.
-        s.editor.request(caption, initial, value -> {
+        Consumer<String> submit = value -> {
             var input = new Buffer(selected.edition, original, value);
             buffers.put(slot, input);
             if (!selected.matches(s)) {
@@ -113,7 +112,56 @@ final class StudioArticle {
             }
             s.async(formal ? "正在本机排版并核对 PDF…" : "正在保存快速笔记…",
                     () -> save(s, selected, slot, input, saved));
+        };
+        String caption = caption(formal, original);
+        if (pending != null) {
+            s.editor.request("已取回上次未保存的输入。\n" + caption, pending.value, submit);
+            return;
+        }
+        String initial = original.map(StudioArticle::editorText).orElse("");
+        Optional<Notebook.Draft> recovery;
+        try {
+            recovery = formal && original.isPresent() ? selected.recovery(s.profile) : Optional.empty();
+        } catch (IOException | SecurityException unavailable) {
+            s.editor.request("编辑原稿  ·  本机待修稿无法读取。\n" + caption, initial, submit);
+            return;
+        }
+        if (recovery.isEmpty()) {
+            s.editor.request(caption, initial, submit);
+            return;
+        }
+        s.picker.open("本机有待修稿", List.of("继续编辑原稿", "载入待修稿"), 0,
+                anchor.x(), anchor.y(), anchor.w(), anchor.h(), index -> {
+            try {
+                if (!selected.matches(s) || buffers.containsKey(slot) || !original.equals(selected.draft())) {
+                    s.message = CHANGED;
+                    return;
+                }
+                if (index == 1 && !recovery.equals(selected.recovery(s.profile))) {
+                    s.message = "待修稿已变化，请重新打开编辑器选择。";
+                    return;
+                }
+            } catch (IOException | SecurityException unavailable) {
+                s.message = "无法核对底稿，请重新打开编辑器。";
+                return;
+            }
+            if (index == 1) s.editor.request("待修稿  ·  上次编译未通过，原稿未改动。\n" + caption(true, recovery),
+                    editorText(recovery.orElseThrow()), submit);
+            else s.editor.request(caption, initial, submit);
         });
+    }
+
+    private static String editorText(Notebook.Draft draft) {
+        return editorTitle(draft) + "\n" + draft.body();
+    }
+
+    private static String caption(boolean formal, Optional<Notebook.Draft> draft) {
+        String text = (formal ? FORMAL : QUICK) + "\n只在本机保存新版本，不上传，不推进研究步骤。";
+        if (draft.isPresent() && !draft.get().title().equals(editorTitle(draft.get()))) {
+            text += formal ? "\n原题分行，正式稿将用单行标题，请核对首行。"
+                    : "\n原题合并为一行显示，首行不改会保留原题分行。";
+        }
+        return text;
     }
 
     private Runnable save(ResearchSession s, Selection selected, Slot slot, Buffer input, Saved saved) {

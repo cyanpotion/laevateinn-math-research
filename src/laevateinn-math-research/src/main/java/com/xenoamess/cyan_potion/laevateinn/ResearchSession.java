@@ -1835,7 +1835,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 String[] parts = value.strip().split("\\R", 2);
                 add(parts[0], parts.length > 1 ? parts[1] : parts[0]);
             });
-            case "edit", "compile_article" -> articles.request(this, formalArticle || id.equals("compile_article"),
+            case "edit", "compile_article" -> articles.request(this, formalArticle || id.equals("compile_article"), canvas.find(id),
                     saved -> {
                         refresh();
                         open(saved, 0, 0);
