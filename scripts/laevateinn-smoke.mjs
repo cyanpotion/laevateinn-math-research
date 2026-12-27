@@ -130,7 +130,21 @@ async function exercise(client, state, tag) {
       expect({ screen, cards, papers, versions, edition, busy: false, shellEnabled: false });
     }
   }
+  async function rejectDesktopPressAndClick(...ids) {
+    const { screen, cards, papers, edition, versions, page, status } = state;
+    const unchanged = { screen, cards, papers, edition, versions, page, status,
+      quitting: false, busy: false, shellEnabled: false };
+    await rejectDesktopActions(...ids);
+    expect(unchanged);
+    for (const id of ids) {
+      const { x, y } = control(id);
+      await assert.rejects(client.command('ui_click', { x, y }), /Research room action unavailable/);
+      state = await client.state();
+      expect(unchanged);
+    }
+  }
   const watchDesktop = ['watch_settings', 'watch_history', 'watch_check'];
+  const ruleDesktop = ['rule_choose', 'rule_preview', 'rule_status', 'rule_revoke', 'rule_bundled'];
   async function checkWatch(origin, frame) {
     const { cards, papers, edition, versions, page, status } = state;
     const paper = { cards, papers, edition, versions, page, status };
@@ -139,13 +153,7 @@ async function exercise(client, state, tag) {
     await press('literature_watch', { screen: 'LITERATURE_WATCH', ...paper });
     assert.equal(control('watch_back').nativeOnly, false);
     await capture(frame);
-    await rejectDesktopActions(...watchDesktop);
-    for (const id of watchDesktop) {
-      const { x, y } = control(id);
-      await assert.rejects(client.command('ui_click', { x, y }), /Research room action unavailable/);
-      state = await client.state();
-      expect({ screen: 'LITERATURE_WATCH', ...paper, busy: false, shellEnabled: false });
-    }
+    await rejectDesktopPressAndClick(...watchDesktop);
     await press('watch_back', { screen: origin, ...paper });
     assert.ok(visible('literature_watch') && !visible('watch_back'));
     passed(runtime + ' literature watch returns to ' + origin + ' and rejects desktop-only actions');
@@ -189,6 +197,9 @@ async function exercise(client, state, tag) {
       for (const term of ['SETTINGS', 'PAPER_TOOLS', 'literature_watch', 'LITERATURE_WATCH', 'watch_back']) {
         assert.ok(command.description.includes(term), 'Missing literature watch guidance for ' + term);
       }
+      for (const term of ['rule_library', 'RULE_LIBRARY', 'rule_back']) {
+        assert.ok(command.description.includes(term), 'Missing rule library guidance for ' + term);
+      }
     }
   }
   const reopened = { screen: 'DESK', kind: 'NOTES', status: 'READY', step: 1, papers: 1, versions: 2, edition: 2, page: 1 };
@@ -212,6 +223,9 @@ async function exercise(client, state, tag) {
   expect({ cards: 0, papers: 0, status: 'NONE' });
   await capture('01-room');
   const emptyRoom = { screen: 'ROOM', cards: 0, papers: 0, status: 'NONE', autoResearch: false, quitting: false };
+  await rejectDesktopPressAndClick('exit_game');
+  expect(emptyRoom);
+  passed(runtime + ' desktop-only exit leaves the room open');
   const chat = { ...emptyRoom, screen: 'CHAT', chatTurns: 0, chatContext: 0, chatHistory: false };
   const initialChat = { ...chat, chatSessions: 1 };
   const newChat = { ...chat, chatSessions: 2 };
@@ -323,7 +337,7 @@ async function exercise(client, state, tag) {
   await click('more', { screen: 'MORE' });
   await click('accounts', { screen: 'ACCOUNTS' });
   await capture('01d-accounts');
-  await rejectDesktopActions('account_add', 'account_usage');
+  await rejectDesktopPressAndClick('account_add', 'account_usage');
   await click('room', { screen: 'ROOM' });
   passed(runtime + ' guide, resource refresh and desktop-only account controls');
 
@@ -536,6 +550,15 @@ async function exercise(client, state, tag) {
   expect({ screen: 'SETTINGS', busy: false, shellEnabled: false, papers: 1, versions: 2 });
   await rejectDesktopActions('proof_settings', 'identity', 'usage', 'collection', 'releases', 'verify_codex', 'schedule', 'copy_collection');
   await checkWatch('SETTINGS', '07a-watch-settings');
+  const settings = { ...reopened, screen: 'SETTINGS', cards: 1 };
+  assert.equal(control('rule_library').nativeOnly, false);
+  await press('rule_library', { ...settings, screen: 'RULE_LIBRARY' });
+  assert.equal(control('rule_back').nativeOnly, false);
+  await capture('07b-rule-library');
+  await rejectDesktopPressAndClick(...ruleDesktop);
+  await press('rule_back', settings);
+  assert.ok(visible('rule_library') && !visible('rule_back'));
+  passed(runtime + ' rule library returns to settings and keeps private inputs on desktop');
   await click('accounts', { screen: 'ACCOUNTS', papers: 1, versions: 2 });
   await click('settings', { screen: 'SETTINGS', papers: 1, versions: 2 });
   passed(runtime + ' two editions, page turning, shelf and settings');
@@ -551,11 +574,12 @@ async function exercise(client, state, tag) {
     assert.ok(events.some(event => event.command === name && event.result.ok), 'Missing event ' + name);
   }
   assert.ok(!events.some(event => event.arguments.id === 'add' || event.arguments.key === 'CTRL+V'));
-  const watchEvents = events.filter(event => event.command === 'press'
-    && ['literature_watch', 'watch_back', ...watchDesktop, 'login', 'logout', 'usage'].includes(event.arguments.id));
-  assert.deepEqual(watchEvents.map(event => event.arguments.id),
-    ['literature_watch', 'watch_back', 'literature_watch', 'watch_back']);
-  assert.ok(watchEvents.every(event => event.result.ok));
+  const rejected = [...watchDesktop, ...ruleDesktop, 'exit_game', 'account_add', 'account_usage', 'login', 'logout', 'usage'];
+  assert.ok(!events.some(event => rejected.includes(event.arguments.id)), 'Rejected desktop action recorded');
+  const navigation = ['literature_watch', 'watch_back', 'literature_watch', 'watch_back', 'rule_library', 'rule_back'];
+  const visits = events.filter(event => event.command === 'press' && navigation.includes(event.arguments.id));
+  assert.deepEqual(visits.map(event => event.arguments.id), navigation);
+  assert.ok(visits.every(event => event.result.ok));
   await writeFile(resolve(artifacts, 'events.json'), JSON.stringify(events, null, 2));
   passed(runtime + ' successful commands recorded by the MCP bridge');
 }
