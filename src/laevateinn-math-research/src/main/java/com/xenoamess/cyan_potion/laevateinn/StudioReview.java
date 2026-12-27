@@ -84,6 +84,7 @@ final class StudioReview {
                 case PAUSE -> "暂停";
                 case RESUME -> "恢复";
                 case RECOVER -> "解除阻碍";
+                case REAUDIT -> "重核引用";
                 case DERIVE -> "A · 寻找衍生问题";
                 case ABANDON -> "C · 结束研究";
                 default -> null;
@@ -460,6 +461,16 @@ final class StudioReview {
     }
 
     private static List<Choice> choices(ResearchRun run) {
+        if (!run.canReaudit()) return standardChoices(run);
+        var again = new Choice("重核引用", "返回第 6 步，按现行规范从初核开始。保留原记录，旧结论不沿用。"
+                + "再次授权自动研究后才会发出请求。", ResearchRun::reaudit);
+        if (run.status() == ResearchRun.Status.READY) return List.of(again);
+        var choices = new java.util.ArrayList<>(standardChoices(run));
+        choices.add(again);
+        return choices;
+    }
+
+    private static List<Choice> standardChoices(ResearchRun run) {
         return switch (run.status()) {
             case LIMIT -> List.of(
                     new Choice("续组", "留在本步，保留待核项。第 " + (run.group() + 1) + " 组可用 "

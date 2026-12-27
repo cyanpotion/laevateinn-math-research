@@ -146,6 +146,71 @@ class ResearchRunTest {
     }
 
     @Test
+    void reopeningACappedLessonStartsANewAuditGroupAndClearsOnlyItsOwnSkip() throws Exception {
+        var reviewSkipped = send(ResearchRun.start("paper", 5, 1), UNVERIFIED).skip();
+        var oldAudit = send(send(reviewSkipped, UNVERIFIED).extend(), UNVERIFIED);
+        var oldAttempt = oldAudit.history().getLast().attempt();
+        var lessons = oldAudit.skip().instruct("fix", "重新核对第一个来源");
+        var capped = send(lessons, UNVERIFIED);
+        assertEquals(Set.of(5, 6), capped.skipped());
+        assertEquals(Status.LIMIT, capped.status());
+        assertTrue(capped.canReaudit());
+
+        var reopened = reload(capped.reaudit());
+        assertEquals(6, reopened.step());
+        assertEquals(3, reopened.group());
+        assertEquals(Status.READY, reopened.status());
+        assertEquals(0, reopened.used());
+        assertEquals(capped.limit(), reopened.limit());
+        assertEquals(capped.total(), reopened.total());
+        assertEquals(capped.instructions(), reopened.instructions());
+        assertEquals(capped.history(), reopened.history().subList(0, capped.history().size()));
+        assertEquals(Action.REAUDIT, reopened.history().getLast().action());
+        assertEquals(7, reopened.history().getLast().step());
+        assertTrue(reopened.gaps().isEmpty());
+        assertEquals(Set.of(5), reopened.skipped());
+        assertFalse(reopened.canReaudit());
+        assertThrows(IllegalStateException.class, reopened::reaudit);
+
+        var fresh = reload(reopened.dispatch("v1", "new-policy"));
+        assertEquals(1, fresh.pending().number());
+        assertNotEquals(oldAttempt.id(), fresh.pending().id());
+        var report = assessed("已完成全量初核和独立盲核", verified(6));
+        assertSame(fresh, fresh.finish(oldAttempt.id(), report));
+        var skippedAgain = fresh.finish(fresh.pending().id(), UNVERIFIED).skip();
+        assertEquals(Set.of(5, 6), skippedAgain.skipped());
+        var next = reload(skippedAgain.reaudit());
+        assertEquals(4, next.group());
+        var passed = send(next, report);
+        assertEquals(7, passed.step());
+        assertEquals(Set.of(5), passed.skipped());
+        assertEquals(Status.SHELVED, send(passed, assessed("已整理经验", verified(7))).status());
+    }
+
+    @Test
+    void reauditRequiresAnIdleUnheldLessonWithAnActualAuditDecision() throws Exception {
+        var pending = ResearchRun.start("paper", 6).dispatch("v1", "old-policy");
+        var audit = assessed("已完成全量初核和独立盲核", verified(6));
+        var held = pending.pause().finish(pending.pending().id(), audit);
+        var ready = reload(held.resume());
+        assertEquals(7, ready.step());
+        assertTrue(ready.canReaudit());
+        assertEquals(2, ready.reaudit().group());
+        var lesson = ready.dispatch("v1", "lessons");
+        var blocked = lesson.reject(lesson.pending().id(), "引用核验规范已变更");
+        assertTrue(blocked.canReaudit());
+        assertEquals(6, reload(blocked.reaudit()).step());
+        var collision = send(ready, new StepReport("v1", "前作已覆盖", Meaning.COLLISION, "已覆盖",
+                List.of(), List.of(new Receipt(Check.OVERLAP, "v1", "reader", "source"))));
+        var shelved = send(ready, assessed("已整理经验", verified(7)));
+        for (var denied : List.of(ResearchRun.start("imported", 7), after(7, 10), held, ready.pause(),
+                ready.stop(), lesson, lesson.recover(), blocked.stop(), collision, collision.abandon(), shelved)) {
+            assertFalse(denied.canReaudit(), denied.status().name());
+            assertThrows(IllegalStateException.class, denied::reaudit);
+        }
+    }
+
+    @Test
     void optionalOfficialVerificationDoesNotMaskLocalShortfalls() {
         var run = ResearchRun.start("paper", 4, 1);
         String report = "本机两项已完成，尚未进行 Palomar 官方核验。";

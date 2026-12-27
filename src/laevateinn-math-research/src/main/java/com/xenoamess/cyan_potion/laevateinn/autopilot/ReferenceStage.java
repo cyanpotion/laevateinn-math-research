@@ -261,7 +261,7 @@ public final class ReferenceStage implements Stage {
         boolean found = false;
         ResearchRun.Event first = null;
         for (var event : run.history().reversed()) {
-            if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
             if (event.step() != 6 || event.report() == null) continue;
             if (!found) {
                 require(passed.equals(event), "第 6 步的结果已更换。");

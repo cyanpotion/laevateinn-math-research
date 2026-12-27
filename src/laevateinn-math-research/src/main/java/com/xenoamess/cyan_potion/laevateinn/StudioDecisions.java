@@ -68,6 +68,7 @@ final class StudioDecisions {
                 default -> "已跳过第 " + decision.step() + " 步，缺口仍未核验。已进入第 " + next.step()
                         + " 步，未自动发送请求。";
             };
+            case REAUDIT -> "已回到第 6 步，从初核重新开始。原记录已保留。请重新授权自动研究。";
             case DERIVE -> "已选 A，保留原稿，回到第 1 步。衍生目标仍需另存并重新查重，未自动发送请求。";
             case ABANDON -> "已选 C，本次研究记为失败。保留原稿和证据，未上架。";
             default -> "已保存本次研究记录。";
@@ -119,6 +120,12 @@ final class StudioDecisions {
         void review(Dialog dialog) {
             switch (run.status()) {
                 case LIMIT, BLOCKED, COLLISION -> { }
+                case READY -> {
+                    if (!run.canReaudit() || s.automating() || !s.progress.isEmpty()) {
+                        s.message = "当前没有等待处理的研究决定。";
+                        return;
+                    }
+                }
                 default -> {
                     s.message = "当前没有等待处理的研究决定。";
                     return;
@@ -145,8 +152,10 @@ final class StudioDecisions {
                     boolean intact = text.startsWith("选择=") && first >= 0
                             && text.substring(first).equals(template.substring(template.indexOf('\n')));
                     String prompt = !intact ? "已恢复说明，请只在首行等号后重新选择" : switch (run.status()) {
-                        case LIMIT -> "首行请填「续组」「停下」或「跳过」其中一项";
-                        case BLOCKED -> "阻碍消除后填「已解除」，也可填「停下」";
+                        case READY -> "如要返回第 6 步，请在首行填「重核引用」";
+                        case LIMIT -> run.canReaudit() ? "请填「续组」「停下」「跳过」或「重核引用」"
+                                : "首行请填「续组」「停下」或「跳过」其中一项";
+                        case BLOCKED -> "阻碍消除后填「已解除」，也可填「停下」" + (run.canReaudit() ? "或「重核引用」" : "");
                         case COLLISION -> "首行只填 A 或 C，取消可保留待决定状态";
                         case PENDING, UNKNOWN -> "首行请填「保持未知」「确认未受理」或「确认结果丢失」";
                         default -> throw new IllegalStateException();
@@ -156,6 +165,11 @@ final class StudioDecisions {
                     return;
                 }
                 if (next != run) {
+                    if (next.history().getLast().action() == ResearchRun.Action.REAUDIT
+                            && (s.automating() || !s.progress.isEmpty())) {
+                        s.message = "请先暂停研究，待本轮结束后再重核引用。";
+                        return;
+                    }
                     s.checkpoint(next);
                     s.kind = notebook.kind(paper.id());
                 }

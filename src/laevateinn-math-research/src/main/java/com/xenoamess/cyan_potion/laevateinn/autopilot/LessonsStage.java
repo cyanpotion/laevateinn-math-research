@@ -114,7 +114,7 @@ public final class LessonsStage implements Stage {
     // Do not carry a successful audit onto a newer manuscript. Preserve an explicit player skip.
     static boolean matchesAudit(Context context) {
         for (var event : context.run().history().reversed()) {
-            if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
             if (event.step() != 6) continue;
             if (event.action() == ResearchRun.Action.SKIP) return true;
             if (event.action() == ResearchRun.Action.PASS) {

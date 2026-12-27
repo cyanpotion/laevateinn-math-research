@@ -18,6 +18,7 @@ final class StudioStepChecklist {
     static String report(ResearchRun run) {
         if (run == null) return "研究步骤清单\n没有可读取的研究记录，无法判断进度。";
         boolean derivative = false;
+        boolean priorAudit = false;
         var passed = new boolean[STEPS.length];
         var lastDecision = new ResearchRun.Event[STEPS.length];
         var skips = new ResearchRun.Event[STEPS.length];
@@ -26,7 +27,9 @@ final class StudioStepChecklist {
                 derivative = true;
                 break;
             }
+            if (event.action() == ResearchRun.Action.REAUDIT) priorAudit = true;
             int step = event.step();
+            if (priorAudit && step >= 6) continue;
             if (step < 0 || step >= STEPS.length) continue;
             if (event.action() == ResearchRun.Action.SKIP) skips[step] = event;
             if (lastDecision[step] != null || event.report() == null) continue;

@@ -81,7 +81,9 @@ final class StudioResearch {
         if (reconcile) c.button("reconcile", "核对请求", 652, 375, 180, 48, true, true);
         if (editable) {
             c.button("target_rate", "优化目标", 82, 438, 228, 48, false, true);
-            c.button("pin_lean", "固定 Lean", 604, 438, 228, 48, false, true);
+            if (ready && idle && s.run.canReaudit()) {
+                c.button("manual_review", "重核引用", 604, 438, 228, 48, false, true);
+            } else c.button("pin_lean", "固定 Lean", 604, 438, 228, 48, false, true);
             switch (s.run.status()) {
                 case LIMIT, BLOCKED, COLLISION -> c.button("manual_review", "处理研究", 343, 438, 228, 48, true, true);
                 case READY, PENDING, UNKNOWN -> c.button("pause", "暂停研究", 343, 438, 228, 48, false, false);

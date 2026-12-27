@@ -23,7 +23,7 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Durable action names for audit and recovery. */
     public enum Action {
         DISPATCH, UNKNOWN, REJECT, INTERRUPT, INSTRUCT, QUARANTINE, RETRY, BLOCK, PASS,
-        PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON
+        PAUSE, STOP, RESUME, RECOVER, EXTEND, SKIP, COLLISION, DERIVE, ABANDON, REAUDIT
     }
 
     /** Request reservation. Number is one-based within the current group. */
@@ -129,12 +129,12 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     /** Only skips on this target. Earlier decisions remain in the history. */
     public Set<Integer> skipped() {
         var steps = new HashSet<Integer>();
-        for (Event event : history.reversed()) {
-            if (event.action == Action.DERIVE) {
-                break;
-            }
-            if (event.action == Action.SKIP) {
-                steps.add(event.step);
+        for (Event event : history) {
+            switch (event.action) {
+                case DERIVE -> steps.clear();
+                case REAUDIT -> steps.remove(6);
+                case SKIP -> steps.add(event.step);
+                default -> { }
             }
         }
         return Set.copyOf(steps);
@@ -282,6 +282,33 @@ public record ResearchRun(String id, int limit, int step, int group, int used, S
     public ResearchRun skip() {
         require(Status.LIMIT);
         return advance(Action.SKIP, null);
+    }
+
+    /** Only the player may reopen a completed or explicitly skipped audit before shelving. */
+    public boolean canReaudit() {
+        return previousAuditGroup() > 0;
+    }
+
+    private int previousAuditGroup() {
+        if (step != 7 || pending != null || hold != Hold.NONE
+                || phase != Status.READY && phase != Status.BLOCKED && phase != Status.LIMIT) return 0;
+        for (var event : history.reversed()) {
+            if (event.action == Action.DERIVE || event.action == Action.REAUDIT) break;
+            if (event.step != 6) continue;
+            // A late pass may have been followed by a hold and an explicit resume.
+            if (event.action == Action.PAUSE || event.action == Action.STOP || event.action == Action.RESUME) continue;
+            if (event.action == Action.SKIP || event.action == Action.PASS && event.attempt != null
+                    && event.report != null && event.gaps.isEmpty()) return event.group;
+            break;
+        }
+        return 0;
+    }
+
+    /** The step-seven boundary keeps old initial and blind checks out of the fresh group. */
+    public ResearchRun reaudit() {
+        int previous = previousAuditGroup();
+        if (previous == 0) throw new IllegalStateException("当前研究状态不能重新核验参考文献");
+        return record(Action.REAUDIT, Status.READY, Hold.NONE, 6, previous + 1, 0, null, List.of(), null, null);
     }
 
     /** Collision option A. Keep the paper ID and require a fresh derivative goal. */

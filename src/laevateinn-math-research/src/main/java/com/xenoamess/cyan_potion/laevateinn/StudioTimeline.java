@@ -138,8 +138,11 @@ final class StudioTimeline {
         String latest = null;
         StepReport proof = null, references = null;
         boolean uncertain = false;
+        boolean priorAudit = false;
         for (var event : run.history().reversed()) {
             if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.action() == ResearchRun.Action.REAUDIT) priorAudit = true;
+            if (priorAudit && event.step() >= 6) continue;
             if (latest == null && (event.action() == ResearchRun.Action.QUARANTINE
                     || event.action() == ResearchRun.Action.INTERRUPT
                     || event.action() == ResearchRun.Action.INSTRUCT)) uncertain = true;
@@ -214,6 +217,7 @@ final class StudioTimeline {
             case EXTEND -> "本组已达上限，人工同意续至第 " + (event.group() + 1) + " 组";
             case SKIP -> "本组已达上限，人工跳过，保留 " + event.gaps().size() + " 项缺口";
             case COLLISION -> "撞题，等候决定";
+            case REAUDIT -> "人工返回第 6 步，从初核重新核验引用，旧审计保留";
             case DERIVE -> "撞题后改找衍生问题，重新开题，原目标的跳过记录不沿用";
             case ABANDON -> "撞题后结束本篇，保留稿件和证据，未上架";
         };

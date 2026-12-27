@@ -242,7 +242,7 @@ final class StudioZenodo {
 
     static ResearchRun.Event reference(ResearchRun run, String revision, String pdf, String rules) throws IOException {
         for (var event : run.history().reversed()) {
-            if (event.action() == ResearchRun.Action.DERIVE) break;
+            if (event.action() == ResearchRun.Action.DERIVE || event.action() == ResearchRun.Action.REAUDIT) break;
             if (event.step() != 6) continue;
             if (event.action() == ResearchRun.Action.SKIP) break;
             var report = event.report();

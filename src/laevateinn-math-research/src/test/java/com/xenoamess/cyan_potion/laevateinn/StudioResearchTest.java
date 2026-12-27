@@ -39,6 +39,23 @@ final class StudioResearchTest {
         }
     }
 
+    @Test void idleStepSevenCanReopenTheAuditWithoutRemovingPauseOrStartingRequests() throws IOException {
+        try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
+            s.paper = paper();
+            s.edition = 2;
+            s.kind = Notebook.Kind.NOTES;
+            var sent = ResearchRun.start("p", 6, 1).dispatch("v1", "rules");
+            s.run = sent.finish(sent.pending().id(), StepReport.unverified("v1", "未核验")).skip();
+            var canvas = new StudioCanvas();
+            var actions = paint(canvas, s);
+            assertTrue(actions.containsAll(Set.of("manual_review", "pause", "auto_start")));
+            assertFalse(actions.contains("pin_lean"));
+            assertNull(s.run.pending());
+            s.run = s.run.dispatch("v1", "rules");
+            assertFalse(paint(canvas, s).contains("manual_review"));
+        }
+    }
+
     @Test void savedPapersHaveAssistantsAndAllowRegistrationOnlyOnLatestRecognizedEdition() throws IOException {
         try (var s = new ResearchSession(home, home.resolve("profile"), false)) {
             var canvas = new StudioCanvas();

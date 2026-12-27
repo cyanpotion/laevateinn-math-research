@@ -310,6 +310,12 @@ public final class ResearchInstructions {
                     rejected = null;
                     data.put("衍生决定", "玩家已选择 A，原题被覆盖，原稿验收结论不继承。");
                 }
+                case REAUDIT -> {
+                    skipped.remove(6);
+                    lastResult = null;
+                    rejected = null;
+                    data.put("重新核验", "玩家已要求从第 6 步初核重新开始，旧引用核验结论不继承。");
+                }
                 case INSTRUCT -> instructions.add(event.instruction().text());
                 case SKIP -> skipped.put(event.step(), OutboundMaterial.gaps(event.gaps()));
                 case REJECT -> {

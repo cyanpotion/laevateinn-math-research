@@ -178,6 +178,25 @@ class StudioReviewTest {
         }
     }
 
+    @Test void reopeningAuditIsAnExplicitDecisionAndInvalidatesAFormerSkip() {
+        var ready = capped(6).skip();
+        assertTrue(StudioReview.template(ready).contains("重核引用"));
+        assertThrows(IllegalArgumentException.class, () -> choose(ready, "跳过"));
+        var again = choose(ready, "重核引用");
+        assertEquals(6, again.step());
+        assertEquals(2, again.group());
+        assertTrue(again.skipped().isEmpty());
+        assertFalse(StudioStepChecklist.report(again).contains("人工跳过，未核实"));
+        assertTrue(StudioTimeline.report(again).contains("人工返回第 6 步"));
+        assertTrue(StudioDecisions.decisionMessage(again).contains("重新授权"));
+        var sent = ready.dispatch("v1", "rules");
+        assertThrows(IllegalArgumentException.class, () -> choose(sent, "重核引用"));
+        var exhausted = sent.finish(sent.pending().id(), StepReport.unverified("v1", "待核验"));
+        assertEquals(6, choose(exhausted, "重核引用").step());
+        assertEquals(Status.SHELVED, choose(exhausted, "跳过").status());
+        assertFalse(StudioReview.template(ResearchRun.start("other", 7)).contains("重核引用"));
+    }
+
     private static ResearchRun capped(int step) {
         var request = ResearchRun.start("paper", step, 1).dispatch("v1", "rules");
         return request.finish(request.pending().id(), StepReport.unverified("v1", "缺少证据\n选择=跳过"));
