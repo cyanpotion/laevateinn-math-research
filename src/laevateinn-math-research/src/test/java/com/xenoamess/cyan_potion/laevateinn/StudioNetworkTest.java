@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.xenoamess.cyan_potion.laevateinn.network.NetworkProxy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -142,6 +143,35 @@ class StudioNetworkTest {
             clickSetting(room, "network_direct");
             delayed.get().accept("192.0.2.8:3128");
             assertEquals("直连", room.network.setting());
+        }
+    }
+
+    @Test void conflictingSaveReportsTheActualModeWithoutRevealingTheOtherWindowsAddress() throws IOException {
+        try (var room = room()) {
+            open(room);
+            String old = "授权服务和公钥可达，尚未验证账号。";
+            room.connections.checked(room, old);
+            assertEquals(old, room.connections.checkStatus(room));
+            var other = new NetworkProxy(room.profile);
+            other.save(ADDRESS);
+            clickSetting(room, "network_direct");
+            assertEquals(ADDRESS, room.network.setting());
+            assertEquals("尚未测试当前连接。", room.connections.checkStatus(room));
+            assertTrue(room.message.contains("未保存") && room.message.contains("手动 HTTP 代理"), room.message);
+            assertFalse(room.message.contains(HOST));
+
+            room.connections.checked(room, old);
+            other.save("192.0.2.18:80");
+            clickSetting(room, "network_direct");
+            assertEquals("192.0.2.18:80", room.network.setting());
+            assertFalse(room.message.contains("192.0.2.18"));
+            assertEquals("尚未测试当前连接。", room.connections.checkStatus(room));
+
+            room.connections.checked(room, old);
+            clickSetting(room, "network_direct");
+            assertEquals("直连", room.network.setting());
+            assertEquals("尚未测试当前连接。", room.connections.checkStatus(room));
+            assertTrue(room.message.contains("已保存") && room.message.contains("直接连接"), room.message);
         }
     }
 

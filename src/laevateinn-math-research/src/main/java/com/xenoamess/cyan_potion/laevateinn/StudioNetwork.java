@@ -40,9 +40,17 @@ final class StudioNetwork {
         if (!busy && !damaged) c.button("network_test", "测试连接", 642, 476, 175, 47, true, true);
         c.lines("仅读取 OpenAI 的公开登录配置和公钥。不会发送账号、论文或提示词，也不消耗推理额度。",
                 82, 554, 723, 18, 2, INK);
-        c.lines(damaged ? "已暂停连接。" : result.isEmpty() ? "尚未测试当前连接。" : result,
-                82, 620, 720, 19, 2, HONEY);
+        c.lines(checkStatus(s), 82, 620, 720, 19, 2, HONEY);
         c.text("浏览器使用自己的网络设置。这里的选择只保存在本机玩家档案中。", 82, 698, 17, INK);
+    }
+
+    String checkStatus(ResearchSession s) {
+        return s.network.damaged() ? "已暂停连接。" : result.isEmpty() ? "尚未测试当前连接。" : result;
+    }
+
+    void checked(ResearchSession s, String report) {
+        result = report;
+        if (s.screen == ResearchSession.Screen.NETWORK) s.message = report;
     }
 
     void press(ResearchSession s, String id) {
@@ -52,11 +60,8 @@ final class StudioNetwork {
                 if (s.network.damaged()) throw new IllegalStateException();
                 result = "";
                 s.async("正在核对 OpenAI 的公开登录配置和公钥…", () -> {
-                    String checked = NetworkCheck.run(s.network);
-                    return () -> {
-                        result = checked;
-                        if (s.screen == ResearchSession.Screen.NETWORK) s.message = checked;
-                    };
+                    String report = NetworkCheck.run(s.network);
+                    return () -> checked(s, report);
                 });
             }
             case "network_system" -> save(s, "系统");
@@ -80,19 +85,37 @@ final class StudioNetwork {
         }
     }
 
+    private static String mode(String setting) {
+        return switch (setting) {
+            case "系统" -> "跟随系统";
+            case "直连" -> "直接连接";
+            default -> "手动 HTTP 代理";
+        };
+    }
+
     private void save(ResearchSession s, String value) {
         if (s.researchInProgress() || !s.progress.isEmpty()) {
             s.message = "请先暂停研究并等待请求结束，连接方式未更改。";
             return;
         }
+        String previous = s.network.damaged() ? null : s.network.setting();
         try {
             s.network.save(value);
             result = "";
-            s.message = "已保存，下一次请求使用新设置。可以先测试连接。";
+            s.message = "已保存「" + mode(s.network.setting()) + "」，下一次请求生效。可以先测试连接。";
         } catch (IllegalArgumentException invalid) {
             s.message = "未保存。请填写主机:端口，端口为 1 至 65535，不要带凭据或路径。";
         } catch (IOException failure) {
-            s.message = "未保存。请核对输入、档案权限及其他窗口中的更改。";
+            // A conflicting write reloads the effective route even though this edit failed.
+            if (s.network.damaged()) {
+                result = "";
+                s.message = "未保存。网络设置不可用，请检查玩家档案后重新选择。";
+            } else if (!s.network.setting().equals(previous)) {
+                result = "";
+                s.message = "本次选择未保存。已重新读取设置，当前为「" + mode(s.network.setting()) + "」。请重新测试连接。";
+            } else {
+                s.message = "未保存。请核对输入、档案权限及其他窗口中的更改。";
+            }
         }
     }
 }
