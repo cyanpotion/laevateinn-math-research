@@ -31,6 +31,7 @@ final class StudioReveal {
     private static final Color INK = new Color(0x133C35), CREAM = new Color(0xFFF6DD);
     private static final Color GOLD = new Color(0xF5D38B), BRASS = new Color(0xAA8042);
     private static final Font STAMP = new Font(Font.SERIF, Font.BOLD, 37);
+    private static final Font TALLY = STAMP.deriveFont(18f);
     private static final BufferedImage BOARD = board(), BACK = back();
     private static final Color SHADOW = new Color(0x58050E0B, true);
     private static final Color FOIL = new Color(0x74FFFFDB, true);
@@ -208,12 +209,17 @@ final class StudioReveal {
     private void distribution(StudioCanvas c, int revealed) {
         int[] counts = totals[revealed];
         int slots = counts[Material.X.ordinal()] == 0 ? 4 : 5;
-        int left = 720 - (80 + slots * 148) / 2;
+        int left = 720 - (60 + slots * 94) / 2;
         c.text("已揭晓", left, 803, 18, CREAM);
         for (int i = 0; i < slots; i++) {
             Material material = MATERIALS[i];
-            String label = material + "  " + material.label + " × " + counts[i];
-            c.text(label, left + 80 + 148 * i, 803, 18, material.paper);
+            int x = left + 94 + i * 94;
+            var g = c.g;
+            g.setColor(material.paper);
+            g.fillOval(x - 14, 782, 28, 28);
+            g.setColor(material.ink);
+            StudioPool.emblem(g, material.name(), TALLY, x, 796);
+            c.text("× " + counts[i], x + 21, 803, 18, CREAM);
         }
     }
 
@@ -440,36 +446,30 @@ final class StudioReveal {
         g.fillRoundRect(-112, -139, 224, 278, 20, 20);
         g.setColor(material == Material.A ? GOLD : new Color(255, 246, 212, 163));
         g.drawRoundRect(-108, -135, 216, 270, 17, 17);
-        switch (material) {
-            case A -> {
-                g.drawRoundRect(-105, -132, 210, 264, 14, 14);
-                star(g, 80, -103, 14);
-                star(g, 91, -89, 6);
-            }
-            case B -> {
-                for (int i = 0; i < 5; i++) g.drawLine(68 + i * 4, -81, 80 + i * 4, -115);
-            }
-            case C -> {
-                for (int i = 0; i < 3; i++) g.drawOval(71 + i * 4, -111, 17, 26);
-            }
-            case D -> {
-                for (int x : new int[]{-101, 101}) for (int y : new int[]{-126, 126}) g.fillOval(x - 3, y - 3, 6, 6);
-            }
-            case X -> {
-                g.setColor(new Color(184, 248, 255, 78));
-                g.fillPolygon(new int[]{54, 96, 96}, new int[]{-126, -126, -64}, 3);
-                g.fillPolygon(new int[]{63, 88, 83}, new int[]{-72, -72, -123}, 3);
+        if (material == Material.A) g.drawRoundRect(-105, -132, 210, 264, 14, 14);
+        if (material == Material.D) {
+            for (int x : new int[]{-101, 101}) for (int y : new int[]{-126, 126}) g.fillOval(x - 3, y - 3, 6, 6);
+        }
+        for (int side : new int[]{-1, 1}) {
+            g.drawLine(36 * side, -98, 55 * side, -98);
+            g.drawLine(75 * side, -98, 89 * side, -98);
+            int x = side * 65;
+            switch (material) {
+                case A -> star(g, x, -98, 9);
+                case B -> g.drawOval(x - 4, -102, 8, 8);
+                case C -> g.fillPolygon(new int[]{x, x + 3, x, x - 3}, new int[]{-104, -98, -92, -98}, 4);
+                case D -> g.fillOval(x - 2, -100, 4, 4);
+                case X -> g.drawPolygon(new int[]{x, x + 5, x, x - 5}, new int[]{-105, -98, -91, -98}, 4);
             }
         }
         g.setPaint(new GradientPaint(0, -64, CREAM, 85, 139, material.paper));
         g.fillRoundRect(-102, -60, 204, 188, 12, 12);
         g.setColor(ink.darker());
-        g.fillOval(-89, -125, 54, 54);
+        g.fillOval(-27, -125, 54, 54);
         g.setColor(CREAM);
-        g.drawOval(-89, -125, 54, 54);
-        g.setFont(STAMP);
-        g.drawString(card.badge(), -62 - g.getFontMetrics().stringWidth(card.badge()) / 2, -85);
-        c.title(material.label, -18, -89, 25, CREAM);
+        g.drawOval(-27, -125, 54, 54);
+        if (material == Material.A) g.drawOval(-30, -128, 60, 60);
+        StudioPool.emblem(g, card.badge(), STAMP, 0, -98);
         divider(g, -81, 81, 77);
         g.clipRect(-93, -56, 186, 182);
         title(c, font, card.title().strip());
@@ -565,16 +565,13 @@ final class StudioReveal {
     }
 
     private enum Material {
-        A("黄金卡", 0x99601A, 0xFFE2A3), B("白银卡", 0x465E75, 0xDCE8EB),
-        C("青铜卡", 0x81452B, 0xECD5BD), D("黑铁卡", 0x30383F, 0xDCDAD2),
-        X("琉璃卡", 0x205D65, 0xBDE6DC);
+        A(0x99601A, 0xFFE2A3), B(0x465E75, 0xDCE8EB), C(0x81452B, 0xECD5BD),
+        D(0x30383F, 0xDCDAD2), X(0x205D65, 0xBDE6DC);
 
-        final String label;
         final Color ink;
         final Color paper;
 
-        Material(String label, int ink, int paper) {
-            this.label = label;
+        Material(int ink, int paper) {
             this.ink = new Color(ink);
             this.paper = new Color(paper);
         }

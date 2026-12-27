@@ -192,6 +192,31 @@ class StudioRevealTest {
     }
 
     @Test
+    void badgesAreCenteredAndTheTallyStaysInsideTheMiddleOfTheBoard() throws IOException {
+        var canvas = new StudioCanvas();
+        var draw = batch(10); // D, C, B, A, X across the first row.
+        var outside = List.of(new Rectangle(0, 780, 420, 32), new Rectangle(1020, 780, 420, 32));
+        for (var strip : outside) {
+            assertEquals(paintHash(canvas, draw, 1500, strip), paintHash(canvas, draw, 5100, strip));
+        }
+        var tally = new Rectangle(420, 780, 600, 32);
+        assertNotEquals(paintHash(canvas, draw, 1500, tally), paintHash(canvas, draw, 5100, tally));
+        var cream = new Color(0xFFF6DD).getRGB();
+        for (int i = 0; i < 5; i++) {
+            int x = 216 + i * 252;
+            var strokes = new Rectangle(0, 0, -1, -1);
+            for (int dx = -18; dx <= 18; dx++) {
+                for (int dy = -18; dy <= 18; dy++) {
+                    if (canvas.frame.getRGB(x + dx, 199 + dy) == cream) strokes.add(dx, dy);
+                }
+            }
+            assertFalse(strokes.isEmpty(), draw.cards().get(i).badge());
+            assertEquals(0, strokes.getCenterX(), 2);
+            assertEquals(0, strokes.getCenterY(), 2);
+        }
+    }
+
+    @Test
     void shortFinalGroupNeverRecentresCardFacesFromAnEarlierGroup() throws IOException {
         var canvas = new StudioCanvas();
         var original = batch(12);

@@ -245,18 +245,16 @@ final class StudioPool {
         };
     }
 
-    /** Shared by the pool and paginated reader. Grade changes never replace the glass of a manual card. */
+    /** Align the visible letter rather than the font's advance box, including the italic X. */
+    static void emblem(Graphics2D g, String badge, Font font, int x, int y) {
+        var glyph = font.createGlyphVector(g.getFontRenderContext(), badge);
+        var bounds = glyph.getVisualBounds();
+        g.drawGlyphVector(glyph, (float) (x - bounds.getCenterX()), (float) (y - bounds.getCenterY()));
+    }
+
+    /** The pool and paginated reader keep the X on manual cards after reassessment. */
     static void plate(StudioCanvas c, Card card, int centerY) {
         String badge = card == null ? "" : card.badge();
-        String material = switch (badge) {
-            case "X" -> "琉璃";
-            case "A" -> "黄金";
-            case "B" -> "白银";
-            case "C" -> "青铜";
-            case "D" -> "黑铁";
-            case "" -> "";
-            default -> "冻结";
-        };
         Color metal = metal(badge);
         Graphics2D g = (Graphics2D) c.g.create();
         try {
@@ -280,7 +278,6 @@ final class StudioPool {
                     g.drawRoundRect(-80, -131, 160, 262, 11, 11);
                     rosette(g, 16, 73);
                     rosette(g, 8, 57);
-                    jewels(g);
                 }
                 case "B" -> {
                     g.setColor(new Color(255, 255, 255, 32));
@@ -303,33 +300,30 @@ final class StudioPool {
                     }
                 }
                 case "X" -> glass(g);
-                default -> {
-                    rosette(g, 12, 71);
-                    jewels(g);
-                }
+                default -> rosette(g, 12, 71);
             }
-            g.translate(0, -9);
-            if (badge.length() == 1) {
+            if (!badge.equals("X")) jewels(g, badge);
+            if (!badge.isEmpty()) {
                 if (badge.equals("A")) {
                     g.setPaint(new GradientPaint(0, -40, Color.WHITE, 0, 42, GOLD));
-                    g.fillOval(-41, -41, 82, 85);
+                    g.fillOval(-41, -41, 82, 82);
                 }
                 g.setColor(INK);
                 g.fillOval(-36, -36, 72, 72);
                 g.setColor(FOIL);
                 g.drawOval(-36, -36, 72, 72);
-                g.setFont(new Font(Font.SERIF, badge.equals("X") ? Font.ITALIC : Font.BOLD, 47));
-                g.drawString(badge, -g.getFontMetrics().stringWidth(badge) / 2, 17);
+                if (badge.length() == 1) {
+                    emblem(g, badge, new Font(Font.SERIF, badge.equals("X") ? Font.ITALIC : Font.BOLD, 47), 0, 0);
+                }
             }
         } finally {
             g.dispose();
         }
-        if (!material.isEmpty()) c.title(material, 173, centerY + 117, 20, FOIL);
+        if (badge.equals("冻结")) c.title("冻结", 173, centerY + 7, 20, FOIL);
     }
 
     private static void rosette(Graphics2D g, int petals, int radius) {
         var transform = g.getTransform();
-        g.translate(0, -9);
         g.setColor(new Color(255, 244, 210, 163));
         var petal = new Ellipse2D.Double(-radius, -34, 2 * radius, 68);
         for (int i = 0; i < petals; i++) {
@@ -339,11 +333,16 @@ final class StudioPool {
         g.setTransform(transform);
     }
 
-    private static void jewels(Graphics2D g) {
+    private static void jewels(Graphics2D g, String badge) {
+        boolean ornate = badge.equals("A");
+        int size = ornate ? 10 : 6;
         g.setColor(FOIL);
-        for (int y : new int[]{-100, 82}) {
-            g.fillPolygon(new int[]{0, 5, 0, -5}, new int[]{y - 13, y, y + 13, y}, 4);
-            g.drawLine(-36, y, 36, y);
+        for (int y : new int[]{-99, 99}) {
+            g.fillPolygon(new int[]{0, size / 2, 0, -size / 2}, new int[]{y - size, y, y + size, y}, 4);
+            for (int side : new int[]{1, -1}) {
+                g.drawLine(9 * side, y, 32 * side, y);
+                if (ornate) g.fillOval(39 * side - 2, y - 2, 4, 4);
+            }
         }
     }
 
@@ -361,10 +360,15 @@ final class StudioPool {
         feather.lineTo(8, -91);
         feather.lineTo(16, -90);
         feather.quadTo(10, -77, -15, -71);
-        g.setColor(INK);
-        g.fill(feather);
+        var transform = g.getTransform();
         g.setStroke(new BasicStroke(2f));
-        g.setColor(FOIL);
-        g.drawLine(-23, -61, 14, -107);
+        for (int i = 0; i < 2; i++) {
+            g.setColor(INK);
+            g.fill(feather);
+            g.setColor(FOIL);
+            g.drawLine(-23, -61, 14, -107);
+            g.rotate(Math.PI);
+        }
+        g.setTransform(transform);
     }
 }

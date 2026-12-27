@@ -4,6 +4,8 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicPool.Card;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.awt.Color;
+import java.awt.Rectangle;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -104,6 +106,33 @@ class StudioPoolTest {
             canvas.paint(s);
             assertFalse(Arrays.equals(glass, canvas.frame.getRGB(100, 310, 190, 275, null, 0, 190)));
             assertFalse(Arrays.equals(condition, canvas.frame.getRGB(407, 565, 407, 40, null, 0, 407)));
+        }
+    }
+
+    @Test void thePoolAndReaderUseTheSameCenteredMarkAndRetainFrozenStatus(@TempDir Path home) throws Exception {
+        try (var session = new ResearchSession(home, home.resolve("profile"), false)) {
+            var canvas = new StudioCanvas();
+            for (String badge : List.of("A", "B", "C", "D", "X", "冻结")) {
+                boolean manual = badge.equals("X");
+                var card = deferred(manual ? "A" : badge, "核对条件", manual);
+                session.cards = List.of(card);
+                session.screen = ResearchSession.Screen.POOL;
+                canvas.paint(session);
+                assertEquals(!badge.equals("冻结"), canvas.find("start") != null);
+                int[] front = canvas.frame.getRGB(193 - 23, 448 - 22, 47, 45, null, 0, 47);
+                var strokes = new Rectangle(0, 0, -1, -1);
+                int foil = new Color(0xF8E3AA).getRGB();
+                for (int i = 0; i < front.length; i++) {
+                    if (front[i] == foil) strokes.add(i % 47 - 23, i / 47 - 22);
+                }
+                assertFalse(strokes.isEmpty(), badge);
+                assertEquals(0, strokes.getCenterX(), 3, badge);
+                assertEquals(0, strokes.getCenterY(), 3, badge);
+                session.screen = ResearchSession.Screen.CARD;
+                canvas.paint(session);
+                assertArrayEquals(front, canvas.frame.getRGB(193 - 23, 349 - 22, 47, 45, null, 0, 47), badge);
+                assertEquals(badge, card.badge());
+            }
         }
     }
 
