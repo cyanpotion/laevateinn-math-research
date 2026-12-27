@@ -99,6 +99,7 @@ final class ProofStageInventory {
             if (!currentApproval(c, approval)) throw new IOException();
             byte[] original = prior.get();
             var existing = JSON.readValue(original, KnowledgeIndex.Manuscript.class);
+            if (existing == null) throw new IOException();
             if (reviewed.equals(existing)) return hash(original);
             // Never replace an independent registration, including one with added claims or dependency pins.
             var owned = ProfileFiles.read(profile, "proof-registrations", marker, 64);

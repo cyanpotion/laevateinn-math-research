@@ -306,6 +306,16 @@ class ProofStageTest {
         return c;
     }
 
+    @Test void aNullRegistrationStopsVerificationWithoutReplacingTheFile() throws Exception {
+        var c = firstOnly("A remark.");
+        save(c, CLAIMS, "null");
+        assertFalse(ProofStage.current(c));
+        var evidence = noTools().apply(c, proposal(EMPTY), null);
+        assertTrue(evidence.requiresPlayer());
+        assertTrue(evidence.receipts().isEmpty());
+        assertEquals("null", new String(c.notebook().store().readEvidence(c.id(), CLAIMS).orElseThrow(), UTF_8));
+    }
+
     private RuleSelection selectPrivateRules(Path library) throws IOException {
         Files.writeString(library.resolve("rules.json"), """
                 {"format":1,"common":[],"steps":{"4":["MEMORY.md"]}}

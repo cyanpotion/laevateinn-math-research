@@ -327,6 +327,7 @@ public final class ProofStage implements Stage {
             var bytes = ProfileFiles.read(profile, "proof-checks", key(c) + ".json", 4096);
             if (bytes.isEmpty()) return Optional.empty();
             var pin = JSON.readValue(bytes.get(), Pin.class);
+            if (pin == null) return Optional.empty();
             var approved = review(c);
             if (approved.isEmpty() || !pin.review().equals(hash(JSON.writeValueAsBytes(approved.get())))) return Optional.empty();
             var inventory = read(c, approved.get(), pin.session(), false);
