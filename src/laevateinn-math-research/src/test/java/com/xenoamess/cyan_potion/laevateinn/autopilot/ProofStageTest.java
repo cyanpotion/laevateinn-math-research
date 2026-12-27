@@ -98,7 +98,13 @@ class ProofStageTest {
     @Test void onePlayerSaveCanEnableAndApproveTheExactPreviewButDoesNotVerifyIt() throws Exception {
         var c = start();
         var stage = noTools();
-        assertTrue(stage.format(c, false).contains("declarations"));
+        String request = stage.format(c, false);
+        assertTrue(request.contains("declarations"));
+        assertTrue(request.contains("每个独立断言单列一项"));
+        assertTrue(request.contains("不要只摘引导语"));
+        assertTrue(request.contains("逐项检查前提能否同时成立"));
+        assertTrue(request.contains("勿将待证的最短性、唯一性或其他结论列作前提"));
+        assertTrue(request.contains("本项直接论证的起点"));
         var evidence = stage.apply(c, proposal(WITH_DRAFT), null);
         assertTrue(evidence.requiresPlayer(), evidence.gaps().toString());
         assertTrue(evidence.receipts().isEmpty());
