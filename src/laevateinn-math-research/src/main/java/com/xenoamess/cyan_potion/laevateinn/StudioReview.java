@@ -8,6 +8,7 @@ import com.xenoamess.cyan_potion.laevateinn.autopilot.OpeningStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ResearchPilot.Unavailable.Issue;
+import com.xenoamess.cyan_potion.laevateinn.autopilot.ReviewStage;
 import com.xenoamess.cyan_potion.laevateinn.workflow.ResearchRun;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport;
 import com.xenoamess.cyan_potion.laevateinn.workflow.StepReport.Check;
@@ -318,6 +319,7 @@ final class StudioReview {
         }
         // Derive available choices exclusively from the saved status, even on a revised edition.
         if (step == 5 || step == 6) {
+            if (ReviewStage.revisionNotice(gap)) return gap;
             switch (gap) {
                 case REVISED + "已解除」并继续自动研究。", REVISED + "续组」并继续自动研究。" -> {
                     return "修订后须重新形式化核验。" + CLAIMS + "重新完成全文核定，保存后再回「处理研究」。";

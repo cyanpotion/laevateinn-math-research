@@ -6,6 +6,7 @@ import com.xenoamess.cyan_potion.laevateinn.auditdesk.ReviewStageArchive;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.ArticleSource;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
+import com.xenoamess.cyan_potion.laevateinn.notebook.RevisionRecovery;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
 import com.xenoamess.cyan_potion.laevateinn.review.ReviewScorer;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -56,6 +57,14 @@ public final class ReviewStage implements Stage {
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
     private static final Pattern PLACEHOLDER = Pattern.compile(
             "(?i)\\b(?:TODO|TBD|FIXME|proof (?:omitted|pending|to follow)|to be (?:completed|proved))\\b|待填|待补");
+
+    private static final String REVISION_FAILED = "审稿表已保存，修订稿未能编译或归档，原稿未变。本轮已暂停，不会自动重发。";
+    private static final String DRAFT_AVAILABLE = "本机已保留待修稿。打开本篇正式稿编辑器，选择「载入待修稿」核对后再编译。";
+    private static final String DRAFT_LOST = "本机未能保留待修稿，请在审稿桌查看已保存的意见。";
+
+    public static boolean revisionNotice(String gap) {
+        return REVISION_FAILED.equals(gap) || DRAFT_AVAILABLE.equals(gap) || DRAFT_LOST.equals(gap);
+    }
 
     @Override public String material(Context c, boolean independent) throws IOException {
         if (!independent) return "";
@@ -167,6 +176,7 @@ public final class ReviewStage implements Stage {
         String template = ReviewDesk.template(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
         ReviewStageArchive.Round round;
         Notebook.Draft replacement;
+        String form;
         boolean clear;
         try {
             var data = main.data();
@@ -174,7 +184,7 @@ public final class ReviewStage implements Stage {
             var edit = data.path("replacement");
             require(edit.isNull() || edit.isObject() && !clear);
             replacement = edit.isNull() ? null : revised(edit, draft.get());
-            String form = sheet(template, reviewer, blind.data(), data, draft.get().body(), c, basis,
+            form = sheet(template, reviewer, blind.data(), data, draft.get().body(), c, basis,
                     ReviewStageArchive.outstanding(c.notebook(), c.id(), c.profile()));
             OutboundMaterial.check(form, true);
             check(c);
@@ -189,7 +199,29 @@ public final class ReviewStage implements Stage {
         if (step == 6 && !boundToReviewRules(c, main, blind)) {
             return Evidence.awaiting(c, "审稿期间规范有变，请重新派审本版。");
         }
-        if (replacement != null) return revise(c, replacement, main.data().path("proofDraft"));
+        if (replacement != null) {
+            try {
+                return revise(c, replacement, main.data().path("proofDraft"));
+            } catch (IOException | IllegalArgumentException failed) {
+                // Once an edition has changed, never attach its predecessor's scores or offer a stale draft.
+                check(c);
+                if ((step == 6 && !boundToReviewRules(c, main, blind))
+                        || !ReviewStageArchive.stillSaved(c.notebook(), c.id(), c.edition(), c.home(), c.profile(),
+                                reviewer, form)) throw failed;
+                String recovery;
+                try {
+                    RevisionRecovery.save(c.notebook(), c.id(), c.edition(), c.profile(), replacement);
+                    recovery = DRAFT_AVAILABLE;
+                } catch (IOException | IllegalArgumentException | SecurityException unavailable) {
+                    recovery = DRAFT_LOST;
+                }
+                check(c);
+                var complete = round.complete() && blind.meaning() == StepReport.Meaning.COMPLETE;
+                return new Evidence(c.revision(), complete
+                        ? List.of(new Receipt(Check.REVIEW, c.revision(), reviewer, round.location())) : List.of(),
+                        List.of(REVISION_FAILED, recovery), true);
+            }
+        }
         if (!round.complete() || blind.meaning() != StepReport.Meaning.COMPLETE) {
             return Evidence.missing(c, "请补齐原分和共同证据基准，核对审阅与修订说明中尚未完成的事项后重新复审。");
         }
@@ -373,7 +405,7 @@ public final class ReviewStage implements Stage {
     // was recorded the exact veto message may appear anywhere in the unresolved list.
     private static boolean unfinishedIndependent(StepReport report) {
         var gaps = report.localGapCount() == 0 ? report.unresolved() : report.localGaps();
-        return gaps.contains(ResearchPilot.INDEPENDENT_INCOMPLETE);
+        return gaps.contains(ResearchPilot.INDEPENDENT_INCOMPLETE) || gaps.contains(REVISION_FAILED);
     }
 
     private static boolean previousMatches(Context c, String previousId) {

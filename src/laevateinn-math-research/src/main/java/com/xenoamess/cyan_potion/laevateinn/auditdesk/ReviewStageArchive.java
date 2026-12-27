@@ -67,6 +67,19 @@ public final class ReviewStageArchive {
         return status(notebook, id, history);
     }
 
+    /** Recheck a single saved sheet if the subsequent revision failed. This never writes another review. */
+    public static boolean stillSaved(Notebook notebook, String id, int edition, Path home, Path profile,
+                                     String reviewId, String form) throws IOException {
+        var archive = new ReviewHistory(profile, id);
+        var snapshot = archive.snapshot();
+        if (snapshot.entries().isEmpty()) return false;
+        var current = snapshot.entries().getLast();
+        return current.edition() == edition && current.comments().equals(form)
+                && current.result().input().reviewId().equals(reviewId)
+                && new ReviewScorer(home, profile).isCurrent(current.result(), id, ReviewRevision.current(notebook, id, edition))
+                && matches(notebook, id, current) && archive.snapshot().digest().equals(snapshot.digest());
+    }
+
     /** Re-read both desk and Git records when another stage wants to reuse a completed audit. */
     public static boolean current(Notebook notebook, String id, int edition, Path home, Path profile,
                                   String reviewId, String previousId, String externalId, String receiptId) throws IOException {
