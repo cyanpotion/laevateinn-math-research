@@ -14,6 +14,7 @@ import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.CancellationException;
+import java.util.function.BiPredicate;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
@@ -31,7 +32,11 @@ final class TextSearch {
     private static final Pattern LAYOUT = Pattern.compile(
             "(?<!\\\\)&(?=\\s*[=+*/\\-<>≤≥≠≈±×÷∈∩∪])|\\\\\\\\(?:\\[[^\\]]{0,24}])?$");
     private final String phrase, type, section;
-    private final Predicate<String> onHit;
+    @FunctionalInterface
+    interface LocatedHit {
+        boolean add(String label, int page, int first, int last);
+    }
+    private final LocatedHit onHit;
     boolean partial;
     private int headingLines, statementLines;
 
@@ -47,6 +52,10 @@ final class TextSearch {
     }
 
     TextSearch(String phrase, String type, String section, Predicate<String> onHit) {
+        this(phrase, type, section, (label, page, first, last) -> onHit.test(label));
+    }
+
+    TextSearch(String phrase, String type, String section, LocatedHit onHit) {
         this.phrase = fold(phrase);
         this.type = type;
         this.section = fold(section);
@@ -59,16 +68,31 @@ final class TextSearch {
     }
 
     void pdf(byte[] bytes) throws IOException {
+        partial |= scanPdf(bytes, (content, page) -> lines(content, page, false));
+    }
+
+    // The viewer must use exactly the same PDF extraction settings and page limits as the lookup.
+    static String readPage(byte[] bytes, int wanted) throws IOException {
+        var selected = new StringBuilder();
+        scanPdf(bytes, (content, page) -> {
+            if (page == wanted) selected.append(content);
+            return page < wanted;
+        });
+        if (selected.isEmpty()) throw new IOException();
+        return selected.toString();
+    }
+
+    private static boolean scanPdf(byte[] bytes, BiPredicate<String, Integer> visit) throws IOException {
         SearchDesk.checkCancelled();
         PaperPdf.validate(bytes);
         try (var buffer = new RandomAccessReadBuffer(bytes);
              var document = new PDFParser(buffer).parse(false)) {
-            var pages = new Pages();
+            var pages = new Pages(visit);
             pages.setEndPage(60);
             pages.setShouldSeparateByBeads(false);
             pages.writeText(document, pages.text);
             if (!pages.searchable) throw new IOException();
-            partial |= document.getNumberOfPages() > 60;
+            return pages.partial || document.getNumberOfPages() > 60;
         } catch (CancellationException cancelled) {
             throw cancelled;
         } catch (RuntimeException malformed) {
@@ -76,10 +100,15 @@ final class TextSearch {
         }
     }
 
-    private final class Pages extends PDFTextStripper {
+    private static final class Pages extends PDFTextStripper {
         private final StringWriter text = new StringWriter();
+        private final BiPredicate<String, Integer> visit;
         private int total;
-        private boolean searchable;
+        private boolean searchable, partial;
+
+        Pages(BiPredicate<String, Integer> visit) {
+            this.visit = visit;
+        }
 
         @Override protected void processTextPosition(TextPosition position) {
             total += Math.max(1, position.getUnicode() == null ? 1 : position.getUnicode().length());
@@ -97,7 +126,7 @@ final class TextSearch {
                 return;
             }
             searchable = true;
-            if (!lines(content, getCurrentPageNo(), false)) setEndPage(getCurrentPageNo());
+            if (!visit.test(content, getCurrentPageNo())) setEndPage(getCurrentPageNo());
         }
     }
 
@@ -164,7 +193,7 @@ final class TextSearch {
                         + "第 " + (first == number ? "" : first + "–") + number + " 行";
                 if (!heading.isBlank()) where += " · " + SearchDesk.label(heading);
                 if (result) where += " · 定理或引理";
-                boolean more = onHit.test(where);
+                boolean more = onHit.add(where, page, first, number);
                 SearchDesk.checkCancelled();
                 if (!more) return false;
             }

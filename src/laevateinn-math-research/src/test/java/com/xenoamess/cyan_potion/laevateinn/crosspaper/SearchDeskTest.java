@@ -196,10 +196,40 @@ class SearchDeskTest {
     }
 
     @Test void reportsImportedPdfByPage() throws Exception {
-        importedPdf();
+        var pdf = importedPdf();
         String result = run("词句=one path\n范围=C");
         assertTrue(result.contains("Imported · 第 1 版 · PDF 第 1 页"), result);
         assertFalse(result.contains("pair"));
+        var view = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=one path\n范围=C");
+        assertEquals(1, view.labels().size());
+        assertFalse(view.report().contains("pair"));
+        assertTrue(view.read(0).contains("One path per pair."));
+        assertThrows(java.io.IOException.class, () -> view.read(1));
+        Files.write(pdf, PaperPdf.draft("Tree", "A different manuscript."));
+        assertThrows(java.io.IOException.class, () -> view.read(0));
+    }
+
+    @Test void sameEditionReplacementCannotRedirectAnOldLinkToNewContent() throws Exception {
+        var view = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=spans two\n范围=A");
+        assertEquals(1, view.labels().size());
+        var text = view.read(0);
+        assertTrue(text.contains("4　The simplex path spans\n5　two rows. Path path."), text);
+        assertFalse(text.contains("outside the lemma"));
+        paper("A", "Trees", FIRST, SECOND.replace("simplex", "altered"));
+        assertThrows(java.io.IOException.class, () -> view.read(0));
+    }
+
+    @Test void sourceBoundsCountSupplementaryMathSymbolsAndMarkOnlyActualTruncation() throws Exception {
+        String note = "% " + "𝑥".repeat(7_000) + "\n";
+        paper("C", "Symbols", "First\n" + note.repeat(2) + "last");
+        var view = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=first last\n范围=C");
+        String complete = view.read(0);
+        assertTrue(complete.endsWith("4　last"));
+        paper("C", "Symbols", "First\n" + note.repeat(4) + "last");
+        view = SearchDesk.shelfResults(notebook, notebook.store().list(), "词句=first last\n范围=C");
+        String shortened = view.read(0);
+        assertTrue(shortened.endsWith("请打开存档核对全文。"));
+        assertFalse(shortened.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE));
     }
 
     @Test void cancelledShelfSearchReportsNeitherSuccessNorDamagedPapersAndCanBeRetried() throws Exception {

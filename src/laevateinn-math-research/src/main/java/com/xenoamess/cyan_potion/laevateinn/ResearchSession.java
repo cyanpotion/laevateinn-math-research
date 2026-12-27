@@ -97,6 +97,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     private final Path home;
     final Path profile;
     final StudioReadTools readTools = new StudioReadTools();
+    final StudioKnowledge knowledge = new StudioKnowledge();
     private Supplier<BufferedImage> capture;
     @FunctionalInterface
     interface Prompt {
@@ -258,7 +259,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             && kind == Notebook.Kind.NOTES && paper != null && edition == paper.versions().size() && worker == null; }
     boolean privateDraftReport() {
         return screen == Screen.REPORT && (StudioOpeningDraft.TITLE.equals(reportTitle)
-                || StudioJournalDraft.TITLE.equals(reportTitle));
+                || StudioJournalDraft.TITLE.equals(reportTitle) || knowledge.reading(this));
     }
     private Screen returnTo = Screen.ROOM;
 
@@ -591,6 +592,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             reportPage = 0;
             reportTitle = "本机检查";
         }
+        if (next != Screen.REPORT) knowledge.clear();
         accounts.cancelDrag();
         reaction = StudioTouch.Expression.LISTENING;
         tour.reset();
@@ -1805,6 +1807,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             case "zenodo_publish" -> StudioZenodo.request(this, home, profile);
             case "target_rate", "manual_review", "reconcile", "record_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
             case "shelf_knowledge" -> StudioKnowledge.open(this);
+            case "knowledge_source" -> knowledge.choose(this);
             case "legacy_preview" -> migration();
             case "budget_settings" -> {
                 String scope = paper == null || run == null ? null : paper.id();

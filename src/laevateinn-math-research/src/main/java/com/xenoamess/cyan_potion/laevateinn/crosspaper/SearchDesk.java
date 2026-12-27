@@ -123,17 +123,25 @@ public final class SearchDesk {
 
     /** Query the explicitly confirmed shelf or paper IDs without changing the desk's selected version. */
     public static String searchShelf(Notebook notebook, List<Paper> visible, String form) {
-        return search(notebook, null, 0, List.copyOf(visible), form);
+        return shelfResults(notebook, visible, form).report();
+    }
+
+    /** Keep the report and its exact source links together until the player leaves this search. */
+    public static ShelfResults shelfResults(Notebook notebook, List<Paper> visible, String form) {
+        var links = new ArrayList<ShelfResults.Hit>();
+        String report = search(notebook, null, 0, List.copyOf(visible), form, links);
+        return new ShelfResults(notebook, report, links);
     }
 
     /** The shared editor's confirmation action executes a single query. It writes no file. */
     public static String save(Notebook notebook, String paperId, int edition, Path gameHome, Path profile, String form)
             throws IOException {
         if (paperId == null) return MISSING;
-        return search(notebook, paperId, edition, null, form);
+        return search(notebook, paperId, edition, null, form, null);
     }
 
-    private static String search(Notebook notebook, String paperId, int edition, List<Paper> visible, String form) {
+    private static String search(Notebook notebook, String paperId, int edition, List<Paper> visible, String form,
+                                 List<ShelfResults.Hit> links) {
         Query query;
         try {
             query = Query.parse(form, paperId);
@@ -156,9 +164,10 @@ public final class SearchDesk {
                 if (!new HashSet<>(papers).containsAll(visible)) return "书架记录已变化，请重新打开书架再查。";
                 papers = visible;
             }
-            Search search = new Search(notebook, query);
+            Search search = new Search(notebook, query, links != null);
             search.run(paperId, edition, papers);
             checkCancelled();
+            if (links != null) links.addAll(search.hits);
             return search.results();
         } catch (CancellationException cancelled) {
             return CANCELLED;
@@ -260,17 +269,19 @@ public final class SearchDesk {
         private final RuleLoader rules;
         // Text positions are unique per edition; the index emits one hit per claim key.
         // Unrelated keys can have identical display text after masking or truncation.
-        private final List<String> hits = new ArrayList<>();
+        private final List<ShelfResults.Hit> hits = new ArrayList<>();
+        private final boolean withLinks;
         private final Map<KnowledgeIndex.Key, Integer> maskedLabels = new HashMap<>();
-        private record Scope(int slot, int edition, String prefix) {}
+        private record Scope(int slot, int edition, String prefix, Paper paper) {}
         private final Map<String, Scope> claims = new LinkedHashMap<>();
         private int attempted, skipped, completed, bytes;
         private boolean partial, hitLimitExceeded, rulesUnavailable;
 
-        Search(Notebook notebook, Query query) {
+        Search(Notebook notebook, Query query, boolean withLinks) {
             this.store = notebook.store();
             this.query = query;
             this.rules = notebook.rules();
+            this.withLinks = withLinks;
         }
 
         void run(String paperId, int edition, List<Paper> papers) throws IOException {
@@ -297,7 +308,7 @@ public final class SearchDesk {
                             if (version.number() != latest) throw new IOException();
                             reserve(version.source(), 2 * MB);
                             reserve(paper.directory().resolve("research/claims.json"), 2 * MB);
-                            claims.put(paper.id(), new Scope(i + 1, latest, prefix));
+                            claims.put(paper.id(), new Scope(i + 1, latest, prefix, paper));
                         } else {
                             inspect(paper, version, prefix);
                             checkCancelled();
@@ -352,7 +363,8 @@ public final class SearchDesk {
                 String reason = hit.match().split(" · ", 2)[0];
                 add(scope.prefix + " · 结论 " + claimLabel(pin.key()) + " · " + label(claim.locations().getFirst())
                         + " · " + reason + " · 登记为" + STATUSES.get(claim.status())
-                        + (hit.needsReview() ? " · 依赖待复核" : "") + links(index, pin));
+                        + (hit.needsReview() ? " · 依赖待复核" : "") + links(index, pin),
+                        withLinks ? ShelfResults.claim(scope.paper, hit.entry(), index.rulesDigest()) : null);
                 if (hitLimitExceeded) break;
             }
         }
@@ -391,33 +403,37 @@ public final class SearchDesk {
 
         private void inspect(Paper paper, PaperStore.Version version, String prefix) throws IOException {
             String source = store.readVersion(paper.id(), version.number(), Math.min(2 * MB, 24 * MB - bytes));
-            bytes += source.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-            var pending = new LinkedHashSet<String>();
-            var scan = new TextSearch(query.phrase, query.type, query.section, where -> {
-                pending.add(prefix + " · " + where);
+            byte[] encoded = source.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            bytes += encoded.length;
+            byte[] pdf = source.startsWith("% Read-only PDF import.")
+                    ? store.readPdf(paper.id(), version.number(), Math.min(8 * MB, 24 * MB - bytes)) : null;
+            if (pdf != null) bytes += pdf.length;
+            String stamp = withLinks ? ShelfResults.digest(pdf == null ? encoded : pdf) : "";
+            var pending = new LinkedHashMap<String, ShelfResults.Source>();
+            var scan = new TextSearch(query.phrase, query.type, query.section, (where, page, first, last) -> {
+                pending.put(prefix + " · " + where, withLinks
+                        ? ShelfResults.text(paper, version.number(), stamp, page, first, last) : null);
                 // Observe one extra position before declaring an exactly full result incomplete.
                 return hits.size() + pending.size() <= MAX_HITS;
             });
-            if (source.startsWith("% Read-only PDF import.")) {
-                byte[] pdf = store.readPdf(paper.id(), version.number(), Math.min(8 * MB, 24 * MB - bytes));
-                bytes += pdf.length;
-                scan.pdf(pdf);
-            } else {
-                scan.tex(source);
-            }
+            if (pdf != null) scan.pdf(pdf);
+            else scan.tex(source);
             pending.forEach(this::add);
             partial |= scan.partial;
         }
 
-        private void add(String result) {
-            if (hits.size() < MAX_HITS) hits.add(result);
+        private void add(String result, ShelfResults.Source source) {
+            if (hits.size() < MAX_HITS) {
+                String number = withLinks ? "〔" + (hits.size() + 1) + "〕" : "";
+                hits.add(new ShelfResults.Hit(number + result, source));
+            }
             else hitLimitExceeded = true;
         }
 
         private String results() {
             String message = "跨文检索 · 本机只读\n已查 " + completed + " 版，命中 " + hits.size() + " 处。";
             if (query.otherPapers) message += " 已排除本篇所有版本。";
-            if (!hits.isEmpty()) message += "\n" + String.join("\n", hits);
+            if (!hits.isEmpty()) message += "\n" + String.join("\n", hits.stream().map(ShelfResults.Hit::label).toList());
             else if (attempted == 0) message += " 所选范围没有可读版本，请核对论文编号和版本。";
             else message += " 可尝试缩短词句或改查全文。";
             if (query.type.equals("结论卡") && !hits.isEmpty()) {

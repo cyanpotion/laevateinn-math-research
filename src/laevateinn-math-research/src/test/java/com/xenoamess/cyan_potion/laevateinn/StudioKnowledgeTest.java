@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -36,13 +37,17 @@ final class StudioKnowledgeTest {
         room.chatKey(GLFW_KEY_A, GLFW_MOD_CONTROL);
         room.chatText(form);
         click(room, "form_confirm");
+        await(room);
+        assertEquals(ResearchSession.Screen.REPORT, room.screen, room.message);
+        assertEquals("数学知识库", room.reportTitle);
+        assertFalse(room.hasHelper());
+    }
+
+    private static void await(ResearchSession room) throws InterruptedException {
         while (!room.progress.isEmpty()) {
             room.tick();
             Thread.sleep(5);
         }
-        assertEquals(ResearchSession.Screen.REPORT, room.screen, room.message);
-        assertEquals("数学知识库", room.reportTitle);
-        assertFalse(room.hasHelper());
     }
 
     @Test void queryFromSecondShelfPageKeepsBothAnEmptyDeskAndAnOpenOldEditionIntact() throws Exception {
@@ -87,10 +92,55 @@ final class StudioKnowledgeTest {
             click(room, "library");
             submit(room, query.replace("版本=最新", "版本=全部"));
             assertTrue(room.report.contains("已查 3 版，命中 3 处"), room.report);
+            click(room, "knowledge_source");
+            click(room, room.report.indexOf("Trees") < room.report.indexOf("Paths") ? "choice_2" : "choice_1");
+            await(room);
+            assertTrue(room.report.contains("Old maximal trail."), room.report);
+            assertTrue(room.privateDraftReport());
             click(room, "report_close");
+            assertFalse(room.report.contains("Old maximal trail."));
             assertSame(original, room.paper);
             assertEquals(1, room.edition);
             assertEquals(original, store.open("paths"));
+        }
+    }
+
+    @Test void numberedLocalSourceIsPrivateAndReturnsToTheSameResultPage() throws Exception {
+        try (var room = new ResearchSession(home, home.resolve("profile"), false)) {
+            room.nativeEditor();
+            var store = room.notebook.store();
+            store.create("tree", "Long paths");
+            var lines = new StringBuilder();
+            for (int i = 1; i <= 25; i++) lines.append("A private trail numbered ").append(i).append(".\n");
+            store.saveDraft("tree", lines.toString(), null);
+            click(room, "library");
+            submit(room, "范围=书架\n词句=trail");
+            String results = room.report;
+            assertFalse(results.contains("private trail"));
+            click(room, "report_next");
+            assertEquals(1, room.reportPage);
+            assertThrows(IllegalArgumentException.class,
+                    () -> room.execute("press", JSON.createObjectNode().put("id", "knowledge_source")));
+            click(room, "knowledge_source");
+            click(room, "choice_next");
+            click(room, "choice_9");
+            await(room);
+            assertTrue(room.report.contains("A private trail numbered 10."), room.report);
+            assertFalse(room.report.contains("A private trail numbered 11."));
+            assertFalse(room.state().toString().contains("private trail"));
+            room.nativeCapture(() -> fail("A local source must not reach the capture device"));
+            assertTrue(room.screenshot().length > 0);
+            assertNull(room.paper);
+            click(room, "knowledge_source");
+            assertSame(results, room.report);
+            assertEquals(1, room.reportPage);
+            assertFalse(room.privateDraftReport());
+            store.saveDraft("tree", "A later revision.", null);
+            click(room, "knowledge_source");
+            click(room, "choice_9");
+            await(room);
+            assertSame(results, room.report);
+            assertTrue(room.message.contains("重新检索"), room.message);
         }
     }
 
@@ -129,10 +179,18 @@ final class StudioKnowledgeTest {
         var original = JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript("a", 1, digest, List.of(claim)));
         store.saveEvidence("a", "research/claims.json", original);
         var form = "范围=书架\n类型=结论卡\n领域=graph\n前提=finite\n状态=猜想，待核";
-        String results = SearchDesk.searchShelf(book, List.of(paper), form);
+        var links = SearchDesk.shelfResults(book, List.of(paper), form);
+        String results = links.report();
         assertTrue(results.contains("结论 L1 · p.4 · 符合筛选条件 · 登记为猜想"), results);
         assertFalse(results.contains("finite tree"));
+        assertTrue(links.read(0).contains("finite tree"));
+        assertTrue(links.read(0).contains("Check the endpoints."));
         assertTrue(SearchDesk.searchShelf(book, List.of(paper), form.replace("猜想，待核", "已证")).contains("命中 0 处"));
         assertArrayEquals(original, store.readEvidence("a", "research/claims.json").orElseThrow());
+        var moved = new KnowledgeIndex.Claim("L1", "", "graph", claim.statement(), claim.premises(),
+                claim.status(), "", List.of(), List.of("p.5"), claim.evidence(), List.of());
+        store.saveEvidence("a", "research/claims.json",
+                JSON.writeValueAsBytes(new KnowledgeIndex.Manuscript("a", 1, digest, List.of(moved))));
+        assertThrows(IOException.class, () -> links.read(0));
     }
 }
