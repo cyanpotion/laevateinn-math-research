@@ -52,6 +52,31 @@ class StudioAccountDispatchTest {
         assertTrue(room.queue.active() && room.progress.isEmpty());
     }
 
+    private static void settings(ResearchSession room, boolean models) {
+        press(room, "settings");
+        var controls = room.state().path("controls").valueStream().map(row -> row.path("id").asText()).toList();
+        assertTrue(controls.contains("accounts"));
+        assertEquals(models, controls.contains("models"));
+        if (models) assertThrows(IllegalArgumentException.class, () -> press(room, "models"));
+        for (String obsolete : List.of("login", "logout")) {
+            assertFalse(controls.contains(obsolete), obsolete);
+            assertThrows(IllegalArgumentException.class, () -> press(room, obsolete));
+        }
+    }
+
+    private static void addAndLogin(ResearchSession room, ArrayDeque<Prompt> forms) throws InterruptedException {
+        settings(room, false);
+        press(room, "accounts");
+        click(room, "account_add");
+        forms.remove().submit.accept("合成账号");
+        click(room, "account_login_0");
+        await(room, () -> room.progress.isEmpty());
+        assertTrue(room.advisor.profiles().getFirst().identity().isPresent());
+        assertTrue(room.advisor.selectedAccount().isEmpty());
+        settings(room, false);
+        press(room, "accounts");
+    }
+
     private static void checkModelProtection(ResearchSession room, ArrayDeque<Prompt> forms, String reason)
             throws IOException {
         var before = room.advisor.resolveChoice(null);
@@ -100,21 +125,23 @@ class StudioAccountDispatchTest {
             var other = advisor.addAccount("新账号");
             advisor.login(owner);
             advisor.login(other);
+            settings(room, false);
             advisor.selectAccount(owner);
             var original = advisor.profiles().getFirst().identity().orElseThrow();
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
-            press(room, "settings", "accounts");
+            press(room, "accounts");
             click(room, "account_logout_0");
             var oldLogout = forms.remove();
             approveOne(room, forms);
-            press(room, "settings");
-            click(room, "logout");
-            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
-            assertSame(original, advisor.profiles().getFirst().identity().orElseThrow());
-            assertTrue(calls.isEmpty());
+            settings(room, true);
             checkModelProtection(room, forms, "暂停递补");
             press(room, "accounts");
+            click(room, "account_logout_0");
+            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
+            assertTrue(forms.isEmpty());
+            assertSame(original, advisor.profiles().getFirst().identity().orElseThrow());
+            assertTrue(calls.isEmpty());
             oldLogout.submit.accept("退出");
             assertTrue(room.message.contains("暂停递补"), () -> room.message);
             click(room, "account_down_0");
@@ -128,13 +155,12 @@ class StudioAccountDispatchTest {
             assertTrue(room.researchInProgress() && room.progress.isEmpty());
             click(room, "account_logout_1");
             assertTrue(forms.isEmpty());
+            assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty(), () -> room.message);
             click(room, "account_select_0");
             assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty());
-            press(room, "settings");
+            settings(room, true);
             assertFalse(room.state().path("busy").asBoolean());
             assertFalse(room.automating(), "No paper was opened in the foreground");
-            click(room, "logout");
-            assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty(), () -> room.message);
             assertSame(original, advisor.profiles().getLast().identity().orElseThrow());
             assertEquals(1, room.delegatedPapers());
             checkModelProtection(room, forms, "暂停自动研究");
@@ -175,9 +201,10 @@ class StudioAccountDispatchTest {
              var room = new ResearchSession(home, profile, true, advisor)) {
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
-            press(room, "settings");
-            click(room, "login");
+            addAndLogin(room, forms);
+            click(room, "account_select_0");
             await(room, () -> room.progress.isEmpty());
+            settings(room, true);
             click(room, "step_models");
             var initial = forms.remove();
             initial.submit.accept(initial.text.replace("=继承", "=1 xhigh"));
@@ -221,7 +248,9 @@ class StudioAccountDispatchTest {
         try {
             try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
                  var room = new ResearchSession(home, profile, true, advisor)) {
-                advisor.login();
+                var owner = advisor.addAccount("合成账号");
+                advisor.login(owner);
+                advisor.selectAccount(owner);
                 var forms = new ArrayDeque<Prompt>();
                 room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
                 press(room, "pool");
@@ -262,7 +291,9 @@ class StudioAccountDispatchTest {
             }
             try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
                  var room = new ResearchSession(home, profile, true, advisor)) {
-                advisor.login();
+                var owner = advisor.profiles().getFirst().id();
+                advisor.login(owner);
+                advisor.selectAccount(owner);
                 press(room, "settings", "model");
                 assertEquals("alternate", advisor.model());
                 assertTrue(room.models.allowRefresh(room));
@@ -295,13 +326,11 @@ class StudioAccountDispatchTest {
              var room = new ResearchSession(home, profile, true, advisor)) {
             var forms = new ArrayDeque<Prompt>();
             room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
-            press(room, "settings");
-            assertThrows(IllegalArgumentException.class, () -> press(room, "login"));
-            click(room, "login");
+            addAndLogin(room, forms);
+            click(room, "account_select_0");
             await(room, () -> !requests.isEmpty());
             var owner = advisor.selectedAccount().orElseThrow();
             assertTrue(room.state().path("busy").asBoolean());
-            press(room, "accounts");
             click(room, "account_logout_0");
             assertTrue(room.message.contains("等待当前请求") && forms.isEmpty());
             release.countDown();
@@ -312,9 +341,7 @@ class StudioAccountDispatchTest {
             // Simulate loss of this live grant outside the UI, before the first queue tick.
             assertTrue(advisor.logout(owner));
             assertFalse(advisor.signedIn());
-            press(room, "settings");
-            click(room, "login");
-            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
+            settings(room, false);
             press(room, "accounts");
             click(room, "account_login_0");
             assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
@@ -322,20 +349,67 @@ class StudioAccountDispatchTest {
             assertTrue(room.queue.active());
             assertEquals(List.of("/v1/models"), requests);
 
-            press(room, "pool", "queue_open", "queue_pause", "settings");
-            click(room, "login");
+            press(room, "pool", "queue_open", "queue_pause");
+            settings(room, false);
+            press(room, "accounts");
+            click(room, "account_login_0");
+            await(room, () -> room.progress.isEmpty());
+            click(room, "account_select_0");
             await(room, () -> room.progress.isEmpty());
             assertEquals(owner, advisor.selectedAccount().orElseThrow());
             assertTrue(advisor.planEnabled());
             assertFalse(room.researchInProgress());
-            assertThrows(IllegalArgumentException.class, () -> press(room, "logout"));
-            click(room, "logout");
+            settings(room, true);
+            press(room, "accounts");
+            click(room, "account_logout_0");
+            forms.remove().submit.accept("取消");
+            assertEquals(owner, advisor.selectedAccount().orElseThrow());
+            assertTrue(room.progress.isEmpty());
+            click(room, "account_logout_0");
+            forms.remove().submit.accept("退出");
             await(room, () -> room.progress.isEmpty());
             assertFalse(advisor.signedIn());
             assertTrue(advisor.selectedAccount().isEmpty());
+            settings(room, false);
             assertEquals(List.of("/v1/models", "/v1/models"), requests);
         } finally {
             release.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test @Timeout(35)
+    void onlyDesktopCancelMayInterruptASelectionCatalogRequest(@TempDir Path home) throws Exception {
+        var profile = home.resolve("player");
+        var started = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> {
+            try (exchange) {
+                started.countDown();
+                finish.await(25, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.start();
+        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+             var room = new ResearchSession(home, profile, true, advisor)) {
+            var forms = new ArrayDeque<Prompt>();
+            room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
+            addAndLogin(room, forms);
+            click(room, "account_select_0");
+            await(room, () -> started.getCount() == 0);
+            var owner = advisor.selectedAccount().orElseThrow();
+            click(room, "cancel");
+            assertTrue(room.progress.contains("正在取消"));
+            await(room, () -> room.progress.isEmpty());
+            assertEquals(owner, advisor.selectedAccount().orElseThrow());
+            assertTrue(advisor.listModels().isEmpty());
+            click(room, "account_logout_0");
+            assertEquals(1, forms.size());
+        } finally {
+            finish.countDown();
             server.stop(0);
         }
     }
@@ -349,6 +423,10 @@ class StudioAccountDispatchTest {
                 .filter(row -> id.equals(row.path("id").textValue())).findFirst().orElseThrow();
         assertTrue(button.path("nativeOnly").asBoolean());
         var at = JSON.createObjectNode().put("x", button.get("x").intValue()).put("y", button.get("y").intValue());
+        if (id.startsWith("account_") || id.equals("cancel")) {
+            assertThrows(IllegalArgumentException.class, () -> press(room, id));
+            assertThrows(IllegalArgumentException.class, () -> room.execute("ui_click", at));
+        }
         assertTrue(room.input("ui_click", at).path("ok").asBoolean(), () -> room.message);
     }
 

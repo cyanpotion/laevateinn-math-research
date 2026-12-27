@@ -383,6 +383,31 @@ class StudioAccountsTest {
         assertTrue(paint(canvas, List.of(stopped), 0).containsAll(Set.of("account_limits", "account_resume_0")));
     }
 
+    @Test void settingsDistinguishSavedSignInFromSelectionAndNeverUseTheBrowserLabel() throws IOException {
+        var c = new StudioCanvas();
+        var g = c.frame.createGraphics();
+        try {
+            var metrics = g.getFontMetrics(g.getFont().deriveFont(19f));
+            var none = profile("备用", null, false, false);
+            var saved = profile("实验室", AUTHORIZED, false, false);
+            var current = profile("个人", AUTHORIZED, true, false);
+            var restricted = profile("暂停", AUTHORIZED, true, true);
+            assertTrue(StudioAccounts.settingsStatus(List.of(), metrics).contains("添加账号"));
+            assertTrue(StudioAccounts.settingsStatus(List.of(none), metrics).contains("尚未登录"));
+            assertEquals("已登录 1 个账号   ·   请在「账号管理」中点「选用账号」",
+                    StudioAccounts.settingsStatus(List.of(none, saved), metrics));
+            var line = StudioAccounts.settingsStatus(List.of(saved, current), metrics);
+            assertTrue(line.contains("个人") && line.contains("第 2 位"));
+            assertFalse(line.contains("实验室") || line.contains(AUTHORIZED.label()));
+            assertTrue(StudioAccounts.settingsStatus(List.of(restricted), metrics).contains("用量暂停"));
+            var hidden = StudioAccounts.settingsStatus(List.of(profile(AUTHORIZED.label(), AUTHORIZED, true, false)), metrics);
+            assertFalse(hidden.contains("@"));
+            assertTrue(hidden.contains("别名已隐藏"));
+        } finally {
+            g.dispose();
+        }
+    }
+
     private static Profile profile(String alias, Account account, boolean active, boolean limited) {
         return new Profile(UUID.randomUUID(), alias, Optional.ofNullable(account),
                 account == null ? Optional.empty() : Optional.of(Instant.EPOCH), active, limited);

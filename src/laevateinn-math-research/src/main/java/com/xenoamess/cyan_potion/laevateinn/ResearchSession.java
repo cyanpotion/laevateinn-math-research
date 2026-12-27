@@ -916,7 +916,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (!local && advisor.signedIn()) throw new IllegalStateException();
             if (id.equals("chat_login") || id.equals("chat_settings")) {
                 chat.deselect();
-                navigate(id.equals("chat_login") && advisor.usageLimited() ? Screen.ACCOUNTS : Screen.SETTINGS);
+                navigate(id.equals("chat_login") ? Screen.ACCOUNTS : Screen.SETTINGS);
             } else if (id.equals("chat_stop")) chat.stop(this, worker);
             else chat.press(this, id);
             return;
@@ -1486,7 +1486,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     };
                 });
             }
-            case "login", "logout", "models" -> accounts.press(this, id);
+            case "models" -> accounts.press(this, id);
             case "step_models", "paper_models" -> models.request(this, id.equals("paper_models"));
             case "verify_codex" -> {
                 if (!codex.installed()) {

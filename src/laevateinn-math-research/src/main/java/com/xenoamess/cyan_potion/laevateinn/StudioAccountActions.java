@@ -43,31 +43,6 @@ final class StudioAccountActions {
             });
             return;
         }
-        // Settings shortcuts can replace the selected login or cancel outstanding requests.
-        if (id.equals("login") || id.equals("logout")) {
-            if (researchBusy(s)) return;
-            if (id.equals("login")) {
-                s.async("请在浏览器内完成登录和授权", () -> {
-                    s.advisor.login();
-                    return () -> {
-                        boolean saved = s.advisor.selectedAccount().filter(s.advisor::remembered).isPresent();
-                        s.message = s.advisor.planEnabled()
-                                ? (saved ? "已授权并记住登录。" : "已授权，仅本次登录。") + "符合条件的请求会使用 ChatGPT 方案或额度。"
-                                : "已登录，尚未启用 ChatGPT 方案。";
-                    };
-                });
-            } else {
-                s.async("正在断开连接", () -> {
-                    if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                    boolean revoked = s.advisor.logout();
-                    return () -> {
-                        clearReply(s);
-                        s.message = revoked ? "已退出。" : "本地已退出，远程撤销尚未确认。";
-                    };
-                });
-            }
-            return;
-        }
         if (id.equals("account_add")) {
             s.edit("添加本机账号别名  ·  请勿填写邮箱、密码或令牌", "", alias -> saveAlias(s, null, alias));
             return;

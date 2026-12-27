@@ -32,6 +32,12 @@ final class StudioChatDesktopTest {
         assertTrue(room.input("ui_click", point).path("ok").asBoolean());
     }
 
+    @Test void signedOutChatGoesStraightToTheSingleAccountPicker() {
+        click(750, 750);
+        assertEquals(ResearchSession.Screen.ACCOUNTS, room.screen);
+        assertTrue(room.advisor.profiles().isEmpty());
+    }
+
     @Test void releaseEndsDraftDragAndAStaleReleaseCannotMoveAnotherDraft() {
         room.chatText("旧题𠀀");
         click(80, 725);

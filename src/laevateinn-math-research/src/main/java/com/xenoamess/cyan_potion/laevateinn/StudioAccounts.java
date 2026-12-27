@@ -150,6 +150,29 @@ final class StudioAccounts {
                 : "从上到下优先级递减。拖动左侧序号调整顺序，跨页可用「上移」「下移」。调序不切换账号。";
     }
 
+    /** A saved login does not automatically select a sender. Only the local alias is displayed here. */
+    static String settingsStatus(List<Profile> accounts, FontMetrics metrics) {
+        int signedIn = 0;
+        for (int i = 0; i < accounts.size(); i++) {
+            Profile profile = accounts.get(i);
+            if (profile.identity().isEmpty()) continue;
+            signedIn++;
+            if (profile.selected()) {
+                String name = display(alias(profile.alias(), metrics));
+                String state = profile.usageLimited() ? "用量暂停"
+                        : profile.identity().get().planEnabled() ? "已授权" : "请在「账号管理」授权方案";
+                return "当前选用   " + name + "   ·   第 " + (i + 1) + " 位   ·   " + state;
+            }
+        }
+        if (signedIn == 0) return accounts.isEmpty()
+                ? "本机模式   ·   在「账号管理」中添加账号即可登录"
+                : "尚未登录   ·   请在「账号管理」中选择要登录的账号";
+        if (accounts.stream().noneMatch(Profile::availableForNewTask)) {
+            return "已登录 " + signedIn + " 个账号   ·   请在「账号管理」中核对授权和用量";
+        }
+        return "已登录 " + signedIn + " 个账号   ·   请在「账号管理」中点「选用账号」";
+    }
+
     private static String display(String alias) {
         return alias.isEmpty() ? "别名已隐藏" : alias;
     }

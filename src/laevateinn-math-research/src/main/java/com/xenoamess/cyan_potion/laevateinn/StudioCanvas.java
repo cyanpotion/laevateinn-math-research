@@ -317,20 +317,19 @@ final class StudioCanvas {
             button("releases", "联网核对", 676, 354, 145, 45, false, true);
         }
         text("03    /    ChatGPT 方案", 80, 440, 19, HONEY);
-        button("accounts", "账号管理", 307, 414, 144, 38, false, false);
+        button("accounts", "账号管理", 307, 414, 144, 38, !ai.planEnabled(), false);
         button("network", "网络代理", 676, 414, 145, 38, false, false);
         if (ready && ai.planEnabled() && !ai.listModels().isEmpty()) {
             button("step_models", "分步模型", 490, 414, 168, 38, false, true);
         }
+        var profiles = ai.profiles();
+        String status = StudioAccounts.settingsStatus(profiles, g.getFontMetrics(sans.deriveFont(19f)));
         if (ai.planEnabled()) {
-            lines("已授权  ·  " + ai.usageHint(), 83, ai.usageLimited() ? 482 : 493, 384, 18, 2, INK);
+            text(status, 82, 478, 19, INK);
+            lines(ai.usageHint(), 82, 503, 565, 16, 1, INK);
+            if (ready) button("models", "刷新模型", 652, 463, 168, 43, false, true);
         } else {
-            text(ai.signedIn() ? "已登录  ·  未授权方案用量" : "本机模式  ·  未登录", 83, 493, 20, INK);
-        }
-        if (ready) {
-            if (!ai.planEnabled()) button("login", "Continue with ChatGPT", 392, 457, 278, 46, false, true);
-            else button("models", "刷新模型", 490, 457, 168, 46, false, true);
-            if (ai.signedIn()) button("logout", "退出", 688, 457, 130, 46, false, true);
+            lines(status, 82, 492, 738, 19, 1, INK);
         }
 
         if (ready && !ai.listModels().isEmpty()) {

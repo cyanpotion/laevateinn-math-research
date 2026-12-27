@@ -185,7 +185,7 @@ final class StudioChatPage {
         }
         chat.input.paint(c, 87, 714, 598, 91, true, chat.caret);
         if (chat.busy()) chip("chat_stop", "停止", 704, 735, 104, 46, false, true);
-        else if (!online) c.button("chat_login", s.advisor.usageLimited() ? "账号管理" : "去登录", 698, 735, 110, 46, true, true);
+        else if (!online) c.button("chat_login", "账号管理", 698, 735, 110, 46, true, true);
         else {
             boolean enabled = !chat.input.text().isBlank();
             if (enabled) c.area("chat_send", 704, 735, 104, 46, true);
@@ -194,7 +194,7 @@ final class StudioChatPage {
             c.text("发送 ↑", 726, 765, 20, enabled ? LIGHT : MUTE);
         }
         String model = online ? s.advisor.model() + "   ·   " + s.advisor.effort()
-                : s.advisor.usageLimited() ? "用量受限，已暂停" : "登录后使用 ChatGPT 方案";
+                : s.advisor.usageLimited() ? "用量受限，已暂停" : "选用账号后使用 ChatGPT 方案";
         if (!chat.busy()) c.area("chat_settings", 69, 824, 319, 39, true);
         c.lines(model, 75, 850, 305, 17, 1, hover.equals("chat_settings") ? WARM : MUTE);
         c.text("Enter 发送    Shift + Enter 换行    Esc 收起", 438, 850, 17, MUTE);
