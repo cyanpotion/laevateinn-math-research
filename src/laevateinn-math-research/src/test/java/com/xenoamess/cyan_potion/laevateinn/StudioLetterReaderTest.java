@@ -33,6 +33,24 @@ class StudioLetterReaderTest {
         assertFalse(Arrays.equals(first, canvas.frame.getRGB(64, 159, 796, 53, null, 0, 796)));
     }
 
+    @Test void longArchivedTitleKeepsItsDateOnEverySheetWithoutMovingTheLetter() throws IOException {
+        var canvas = new StudioCanvas();
+        String subject = "窗边 · 旧笺" + "我把纸条夹在了书里".repeat(5);
+        String body = "\n\n" + "一行旧笔记。\n".repeat(18) + "末行\n\nLævateinn";
+        for (String date : List.of(" · 2028-02-29", " · 2026 年 3 月 14 日")) {
+            String shortSubject = subject.substring(0, 31 - date.length()) + "…";
+            for (int page = 0; page < 2; page++) {
+                String button = page == 0 ? "post_next" : "post_prev";
+                paint(canvas, List.of(shortSubject + date + body), page, button);
+                int[] expected = canvas.frame.getRGB(0, 0, 1440, 900, null, 0, 1440);
+                paint(canvas, List.of(subject + date + body), page, button);
+                assertArrayEquals(expected, canvas.frame.getRGB(0, 0, 1440, 900, null, 0, 1440), date);
+                assertTrue(Arrays.stream(canvas.frame.getRGB(674, 117, 164, 42, null, 0, 164))
+                        .allMatch(pixel -> pixel == 0), "Daily activities button must remain clear");
+            }
+        }
+    }
+
     @Test void entireLongLetterFitsBeforeTheSignatureAndStaysInsidePaper() throws IOException {
         String body = "一行行看下去。".repeat(10);
         String letter = "一张便笺\r\n" + (body + "\r\n\r\n").repeat(4);

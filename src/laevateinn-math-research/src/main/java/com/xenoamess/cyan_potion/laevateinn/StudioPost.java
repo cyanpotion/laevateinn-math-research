@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn;
 
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
@@ -79,13 +80,21 @@ final class StudioPost {
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
     private record Envelope(String event, String delivered, String original) {
+        // Preserve the delivered original when appending mail from another platform.
+        String text() {
+            return original.replace("\r\n", "\n");
+        }
+
         String page() {
-            if (!event.startsWith("letter-")) return original;
-            int end = original.indexOf('\n');
-            return original.substring(0, end) + " · " + delivered + original.substring(end);
+            String text = text();
+            if (!event.startsWith("letter-")) return text;
+            int end = text.indexOf('\n');
+            return text.substring(0, end) + " · " + delivered + text.substring(end);
         }
     }
 
@@ -132,8 +141,9 @@ final class StudioPost {
                         && !key.equals("birthday-" + latestBirthday(day).getYear())) {
                     throw new IOException();
                 }
+                String text = letter.text();
                 if (!keys.add(key)
-                        || letter.original().indexOf('\n') < 1 || !letter.original().endsWith("\n\nLævateinn")
+                        || text.indexOf('\n') < 1 || !text.endsWith("\n\nLævateinn")
                         || letter.original().length() > 2048) throw new IOException();
             }
             return inbox.mail();

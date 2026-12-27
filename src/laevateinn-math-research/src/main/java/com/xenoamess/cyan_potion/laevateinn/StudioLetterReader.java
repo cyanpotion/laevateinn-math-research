@@ -12,12 +12,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /** The sheet index runs through the delivered letters only, including any continuation sheets. */
 final class StudioLetterReader {
     private static final Color INK = new Color(0x143e37), BROWN = new Color(0x834e18);
     private static final int LEFT = 84, RIGHT = 838;
     private static final String SIGNATURE = "Lævateinn";
+    // Delivery dates and anniversary dates use different formats in archived letters.
+    private static final Pattern DATE = Pattern.compile(
+            " · [+-]?[0-9]{1,9}(?:-[0-9]{2}-[0-9]{2}| 年 [0-9]{1,2} 月 [0-9]{1,2} 日)$");
 
     private StudioLetterReader() {}
 
@@ -45,7 +49,11 @@ final class StudioLetterReader {
         page = Math.min(page, sheets - 1);
         String title = layout.title();
         int count = title.codePointCount(0, title.length());
-        if (count > 32) title = title.substring(0, title.offsetByCodePoints(0, 31)) + "…";
+        if (count > 32) {
+            var stamp = DATE.matcher(title);
+            String date = stamp.find() ? stamp.group() : "";
+            title = title.substring(0, title.offsetByCodePoints(0, 31 - date.length())) + "…" + date;
+        }
         int titleSize = Math.clamp((RIGHT - LEFT - 12) / Math.max(1, count), 23, 32);
         c.title(title, LEFT, 199, titleSize, INK);
         g.setColor(new Color(0xc7a878));
