@@ -220,7 +220,7 @@ public final class ResponsesClient implements AutoCloseable {
             throws IOException, InterruptedException {
         return respond(accessToken, slug, effort, instructions, List.of(), prompt,
                 webSearch ? Search.OPTIONAL : Search.DISABLED, documents, maxRequests, delta, onDocumentRead,
-                ignored -> { }, null);
+                ignored -> { }, null, null);
     }
 
     /**
@@ -251,7 +251,28 @@ public final class ResponsesClient implements AutoCloseable {
             throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, history, input,
                 requireSearch ? Search.REQUIRED : Search.DISABLED, Map.of(), 1, delta,
-                ignored -> { }, ignored -> { }, windows);
+                ignored -> { }, ignored -> { }, windows, null);
+    }
+
+    /** A search hit or citation is weaker evidence than a completed open or find on the page. */
+    public record DrawResult(String text, List<String> opened, List<String> references) {
+        public DrawResult {
+            opened = List.copyOf(opened);
+            references = List.copyOf(references);
+        }
+
+        @Override public String toString() { return "DrawResult[research]"; }
+    }
+
+    /** Require the same single completed search as before, preserving whichever metadata it supplied. */
+    public DrawResult respondDraw(String token, String slug, String effort, String instructions, String input,
+                                  Consumer<String> delta, Consumer<UsageWindows> windows)
+            throws IOException, InterruptedException {
+        var opened = new LinkedHashSet<String>();
+        Result result = respond(token, slug, effort, instructions, List.of(), input,
+                Search.REQUIRED, Map.of(), 1, delta, ignored -> { }, ignored -> { }, windows, opened);
+        return new DrawResult(result.text(), List.copyOf(opened),
+                result.searchSources().stream().filter(page -> !opened.contains(page)).toList());
     }
 
     /** A request may be in flight without a server acknowledgment. HTTP 200 alone is insufficient. */
@@ -279,7 +300,7 @@ public final class ResponsesClient implements AutoCloseable {
                                Consumer<UsageWindows> windows) throws IOException, InterruptedException {
         return respond(token, slug, effort, instructions, List.of(), input,
                 requireSearch ? Search.SOURCED : Search.DISABLED, Map.of(), 1, delta,
-                ignored -> { }, Objects.requireNonNull(progress), windows);
+                ignored -> { }, Objects.requireNonNull(progress), windows, null);
     }
 
     private enum Search { DISABLED, OPTIONAL, REQUIRED, SOURCED }
@@ -288,7 +309,7 @@ public final class ResponsesClient implements AutoCloseable {
                            List<ChatTurns.Turn> history, String prompt, Search search,
                            Map<String, String> documents, int maxRequests,
                            Consumer<String> delta, Consumer<String> onDocumentRead, Consumer<Progress> progress,
-                           Consumer<UsageWindows> windows)
+                           Consumer<UsageWindows> windows, Set<String> opened)
             throws IOException, InterruptedException {
         Objects.requireNonNull(delta);
         Objects.requireNonNull(onDocumentRead);
@@ -313,7 +334,7 @@ public final class ResponsesClient implements AutoCloseable {
             if (search == Search.REQUIRED || search == Search.SOURCED) {
                 request.put("tool_choice", "required");
             }
-            if (search == Search.SOURCED) {
+            if (search == Search.SOURCED || opened != null) {
                 request.putArray("include").add("web_search_call.action.sources");
             }
             if (!approved.isEmpty()) {
@@ -373,7 +394,7 @@ public final class ResponsesClient implements AutoCloseable {
                             }
                             // Non-final phases can be replayed during a read, so validate those too.
                             if (phased && !"final_answer".equals(item.path("phase").textValue())) continue;
-                            if (search == Search.SOURCED) {
+                            if (search == Search.SOURCED || opened != null) {
                                 collectPages(sources, part.path("annotations"), "url_citation");
                             }
                             String value = part.path("text").textValue();
@@ -391,6 +412,14 @@ public final class ResponsesClient implements AutoCloseable {
                             throw new Failure(Kind.INCOMPLETE, "web_search_unverified");
                         }
                         JsonNode action = item.path("action");
+                        if (opened != null && text.isEmpty() && !ResponseTransport.invalidItem(action)) {
+                            String type = action.path("type").textValue();
+                            if (("open_page".equals(type) || "find_in_page".equals(type)) && opened.size() < 128) {
+                                publicPage(action.path("url").textValue()).ifPresent(opened::add);
+                            } else if ("search".equals(type)) {
+                                collectPages(sources, action.path("sources"), "url");
+                            }
+                        }
                         if (search != Search.SOURCED || "search".equals(action.path("type").textValue())
                                 && !ResponseTransport.invalidItem(action)) {
                             searched = true;

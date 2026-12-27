@@ -91,6 +91,42 @@ class ResponsesClientTest {
                 + output.replace("\n", "") + "],\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n";
     }
 
+    @Test void drawUsesOnlyCompletedPageActionsBeforeTheAnswerAndKeepsTheTextSeparate() throws Exception {
+        replies.add(new Reply(200, completed("""
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.org/a?x=1"}},
+                {"type":"web_search_call","status":"completed","action":{"type":"find_in_page","url":"https://EXAMPLE.org/a#s"}},
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.org/b?token=redacted"}},
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.org/c","status":"failed"}},
+                {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"https://example.org/self"}]},
+                {"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://example.org/late"}}
+                """)));
+        var result = client.respondDraw(TOKEN, "model", "high", "rules", "one", preview::add, null);
+        assertEquals(List.of("https://example.org/a"), result.opened());
+        assertTrue(result.references().isEmpty());
+        assertEquals("https://example.org/self", result.text());
+        assertFalse(result.toString().contains("example.org"));
+        assertEquals("web_search_call.action.sources", requests.remove().body().at("/include/0").textValue());
+        assertTrue(requests.isEmpty());
+    }
+
+    @Test void drawSearchMetadataAndCitationsCannotStandInForAnOpenedPage() throws Exception {
+        replies.add(new Reply(200, completed("""
+                {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
+                  {"type":"url","url":"https://example.org/a#s"},{"type":"url","url":"https://example.org/a"},
+                  {"type":"url","url":"http://localhost/private"}]}},
+                {"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text",
+                  "text":"https://example.org/claimed","annotations":[{"type":"url_citation","url":"https://example.org/b"}]}]}
+                """)));
+        var result = client.respondDraw(TOKEN, "model", "high", "rules", "one", preview::add, null);
+        assertTrue(result.opened().isEmpty());
+        assertEquals(List.of("https://example.org/a", "https://example.org/b"), result.references());
+        replies.add(new Reply(200, completed(SEARCH + "," + MESSAGE)));
+        var next = client.respondDraw(TOKEN, "model", "high", "rules", "another", preview::add, null);
+        assertTrue(next.opened().isEmpty());
+        assertTrue(next.references().isEmpty());
+        assertEquals(2, requests.size());
+    }
+
     private ResponsesClient.Result ask(int budget) throws IOException, InterruptedException {
         return client.respond(TOKEN, "gpt-6.10-astra", "xhigh", "rules", "question", true,
                 Map.of("lemma", "approved text"), budget, preview::add, reads::add);

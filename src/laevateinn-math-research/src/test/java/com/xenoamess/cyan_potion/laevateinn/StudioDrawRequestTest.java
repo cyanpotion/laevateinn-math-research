@@ -38,6 +38,25 @@ final class StudioDrawRequestTest {
         return List.of(row.lines().findFirst().orElseThrow().split("\t", -1));
     }
 
+    @Test void onlyOneBoundFinalPageListIsKeptOutOfTheStreamAndPersistentReceipt() throws Exception {
+        var request = new StudioDrawRequest(profile, output, false, 1);
+        request.drawSources(List.of("https://example.org/unbound"), List.of());
+        assertTrue(request.searchSources().isEmpty());
+        request.bind(id);
+        request.activity(Phase.CONNECTING);
+        request.drawSources(List.of("https://EXAMPLE.org:443/open?tracking=x#p7", "https://example.org/open",
+                        "http://127.0.0.1/local", "https://example.org/blocked?token=x"),
+                List.of("https://example.org/open", "https://example.org/cited#p2", "https://user@example.org/path"));
+        request.drawSources(List.of("https://example.org/replaced"), List.of());
+        request.finish();
+        request.drawSources(List.of(), List.of("https://example.org/late"));
+        assertEquals(List.of("https://example.org/open"), request.searchSources());
+        assertEquals(List.of("https://example.org/cited"), request.searchReferences());
+        assertThrows(UnsupportedOperationException.class, () -> request.searchSources().clear());
+        assertEquals(List.of(Phase.CONNECTING), events);
+        assertEquals(List.of(id.toString(), "DIRECT", "1", "", "", "-1", "", ""), fields());
+    }
+
     @Test void directForwardsEventsInOrderAndFlushesLastCursorWithoutThePreview() throws Exception {
         var request = new StudioDrawRequest(profile, output, false, 1);
         request.bind(id);

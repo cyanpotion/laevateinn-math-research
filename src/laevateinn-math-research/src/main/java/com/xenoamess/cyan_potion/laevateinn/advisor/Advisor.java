@@ -983,6 +983,7 @@ public final class Advisor implements AutoCloseable {
                 throw new Notice(error.getMessage());
             }
             Lookup lookup = !search ? Lookup.OFF : step == 2 ? Lookup.SOURCED : Lookup.REQUIRED;
+            if (step == 0 && delta instanceof DrawSources) lookup = Lookup.DRAW;
             var answer = send(owner, prompt.instructions(), List.of(), input, lookup, delta, null, override);
             if (step > 0 && unfinishedDraft(answer.text())) {
                 throw new Notice("英文草稿缺少结束标记，本轮片段只供预览。请分节请求或重新核对。");
@@ -991,7 +992,7 @@ public final class Advisor implements AutoCloseable {
         });
     }
 
-    private enum Lookup { OFF, REQUIRED, SOURCED }
+    private enum Lookup { OFF, REQUIRED, SOURCED, DRAW }
 
     private MeteredRound send(UUID owner, String instructions, List<Turn> history, String input, Lookup lookup,
                               Consumer<String> delta, RoundState round, Choice override)
@@ -1025,7 +1026,12 @@ public final class Advisor implements AutoCloseable {
         AdvisorService connection = service.apply(owner);
         try {
             MeteredRound answer;
-            if (round == null && lookup != Lookup.SOURCED
+            ResponsesClient.DrawResult draw = null;
+            if (lookup == Lookup.DRAW) {
+                draw = connection.draw(selected.slug(), selected.effort(), instructions, input, preview);
+                // Keep the candidate JSON byte-for-byte separate from search metadata.
+                answer = new MeteredRound(draw.text(), -1, -1);
+            } else if (round == null && lookup != Lookup.SOURCED
                     && (beforeSending == null || !(connection instanceof AdvisorService.Registered))) {
                 if (beforeSending != null) beforeSending.run();
                 String text = connection.reply(selected.slug(), selected.effort(), instructions, history,
@@ -1052,6 +1058,7 @@ public final class Advisor implements AutoCloseable {
             if (!readable(answer.text())) {
                 throw new Notice("未取得可读的回复，本轮结果未采用。", DrawProblem.NO_ANSWER);
             }
+            if (draw != null && delta instanceof DrawSources trace) trace.drawSources(draw.opened(), draw.references());
             return answer;
         } catch (Failure failure) {
             if (round != null) round.failed(failure);

@@ -47,6 +47,10 @@ class AdvisorDrawReceiptTest {
     };
 
     private String draw(int status, String reply) throws Exception {
+        return draw(status, reply, listener);
+    }
+
+    private String draw(int status, String reply, ResponseActivity output) throws Exception {
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.writeString(rules.resolve("rules.json"), """
                 {"format":1,"name":"math_research_public","common":[],"steps":{"0":["draw.md"]}}
@@ -78,11 +82,36 @@ class AdvisorDrawReceiptTest {
             advisor.login(owner);
             assertTrue(advisor.followPriority());
             advisor.seedModels(advisor.profiles().getFirst(), List.of(new Model("draw", "Draw", List.of("high"))));
-            return advisor.draw(owner, "one topic", listener, new Advisor.Choice("draw", "high"), digest);
+            return advisor.draw(owner, "one topic", output, new Advisor.Choice("draw", "high"), digest);
         } finally {
             server.stop(0);
             assertEquals(List.of("POST /v1/responses " + id), attempts);
         }
+    }
+
+    @Test void verifiedPagesAreSeparateFromTheCandidatesAndOrdinarySearchHits() throws Exception {
+        class Trace implements ResponseActivity, DrawSources {
+            final List<List<String>> pages = new ArrayList<>();
+            @Override public UUID clientRequestId() { return id; }
+            @Override public void accept(String text) { preview.append(text); }
+            @Override public void activity(Phase phase) { phases.add(phase); }
+            @Override public void drawSources(List<String> opened, List<String> references) {
+                pages.add(opened);
+                pages.add(references);
+            }
+        }
+        var trace = new Trace();
+        String tools = """
+                {"type":"web_search_call","status":"completed","action":{"type":"search","sources":[
+                  {"type":"url","url":"https://example.org/hit?q=x"},{"type":"url","url":"https://example.org/page"}]}},
+                {"type":"web_search_call","status":"completed","action":{"type":"find_in_page","url":"https://example.org/page#part"}}
+                """.replace("\n", "");
+        String response = COMPLETED.replace("{\"type\":\"web_search_call\",\"status\":\"completed\"}", tools)
+                .replace("one answer", "https://example.org/claimed");
+        assertEquals("https://example.org/claimed", draw(200, CREATED + response, trace));
+        assertEquals(List.of(List.of("https://example.org/page"), List.of("https://example.org/hit")), trace.pages);
+        assertEquals("https://example.org/claimed", preview.toString());
+        assertTrue(phases.contains(Phase.COMPLETED));
     }
 
     @Test void forwardsTheSameIdAndReceiptsWithoutAddingThemToTheAnswer() throws Exception {

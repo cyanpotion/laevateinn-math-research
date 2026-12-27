@@ -1,10 +1,13 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
+import com.xenoamess.cyan_potion.laevateinn.advisor.DrawSources;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
+import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -12,7 +15,7 @@ import java.util.function.Consumer;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Receipts identify an already authorized draw. No prompts, tokens or retry authority are stored. */
-final class StudioDrawRequest implements ResponseActivity {
+final class StudioDrawRequest implements ResponseActivity, DrawSources {
     private final Path profile;
     private final Consumer<String> output;
     private final boolean codex;
@@ -21,6 +24,7 @@ final class StudioDrawRequest implements ResponseActivity {
     private String request = "", response = "", thread = "", turn = "";
     private long sequence = -1, persisted = -1;
     private boolean finished, saveFailed, started;
+    private List<String> opened, references = List.of();
 
     StudioDrawRequest(Path profile, Consumer<String> output, boolean codex, int count) {
         this.profile = profile;
@@ -37,6 +41,22 @@ final class StudioDrawRequest implements ResponseActivity {
     @Override public UUID clientRequestId() { return id; }
 
     @Override public void accept(String text) { output.accept(text); }
+
+    // Keep page evidence separate from the durable request identifiers and the public text stream.
+    @Override public synchronized void drawSources(List<String> pages, List<String> cited) {
+        if (finished || id == null || opened != null) return;
+        opened = publicPages(pages);
+        references = publicPages(cited).stream().filter(page -> !opened.contains(page)).toList();
+    }
+
+    private static List<String> publicPages(List<String> pages) {
+        return pages.stream().flatMap(page -> ResponsesClient.publicPage(page).stream())
+                .distinct().limit(128).toList();
+    }
+
+    synchronized List<String> searchSources() { return opened == null ? List.of() : opened; }
+
+    synchronized List<String> searchReferences() { return references; }
 
     @Override public void activity(Phase phase) {
         if (phase == Phase.CONNECTING) start();

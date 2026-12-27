@@ -32,6 +32,13 @@ interface AdvisorService extends AutoCloseable {
     String reply(String slug, String effort, String instructions, String input, boolean search,
                  Consumer<String> delta) throws IOException, InterruptedException;
 
+    /** A text-only adapter cannot attest that a specific page was opened. */
+    default ResponsesClient.DrawResult draw(String slug, String effort, String instructions, String input,
+                                            Consumer<String> delta) throws IOException, InterruptedException {
+        return new ResponsesClient.DrawResult(reply(slug, effort, instructions, input, true, delta),
+                List.of(), List.of());
+    }
+
     /** A single-turn adapter must never silently discard history or flatten the speaker roles. */
     default String reply(String slug, String effort, String instructions, List<Turn> history, String input,
                          boolean search, Consumer<String> delta) throws IOException, InterruptedException {
@@ -79,6 +86,12 @@ interface AdvisorService extends AutoCloseable {
                 throws IOException, InterruptedException {
             return responses.respondOnce(auth.accessToken(), slug, effort, instructions, history, input,
                     search, delta, null).text();
+        }
+
+        @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
+                                                         String input, Consumer<String> delta)
+                throws IOException, InterruptedException {
+            return responses.respondDraw(auth.accessToken(), slug, effort, instructions, input, delta, null);
         }
 
         @Override public void close() {
@@ -144,6 +157,13 @@ interface AdvisorService extends AutoCloseable {
             var observer = meter();
             return responses.respondOnce(accounts.accessToken(owner), slug, effort, instructions, history, input,
                     search, delta, observer).text();
+        }
+
+        @Override public ResponsesClient.DrawResult draw(String slug, String effort, String instructions,
+                                                         String input, Consumer<String> delta)
+                throws IOException, InterruptedException {
+            var observer = meter();
+            return responses.respondDraw(accounts.accessToken(owner), slug, effort, instructions, input, delta, observer);
         }
 
         @Override public ResponsesClient.Result round(String slug, String effort, String instructions, String input,

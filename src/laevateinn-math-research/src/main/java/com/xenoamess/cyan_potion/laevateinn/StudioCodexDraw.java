@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.advisor.Advisor;
+import com.xenoamess.cyan_potion.laevateinn.advisor.DrawSources;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponseActivity.Phase;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient;
@@ -13,6 +14,7 @@ import com.xenoamess.cyan_potion.laevateinn.topics.TopicDraw.DrawProblem;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -64,6 +66,7 @@ final class StudioCodexDraw implements TopicDraw.PinnedSearch {
                 throw new SearchFailure(DrawProblem.SEARCH_UNVERIFIED);
             }
             if (!preview.visible) preview.accept(reply.text());
+            if (output instanceof DrawSources trace) trace.drawSources(reply.searchSources(), List.of());
             activity(Phase.COMPLETED);
             return reply.text();
         } catch (ResearchAgent.RoundFailure failure) {

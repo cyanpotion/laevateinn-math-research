@@ -109,6 +109,20 @@ class StudioCodexDrawTest {
                 room.notebook.topicShelf(), () -> approved, search, 2);
     }
 
+    @Test void onlyTheFinalAttemptSuppliesOpenedPagesEvenIfTheAnswerNamesAnotherSource() throws Exception {
+        var trace = new StudioDrawRequest(room.profile, output, true, 1);
+        var draw = draw(1, OPEN.formatted("https://example.org/old") + """
+                {"method":"error","params":{"threadId":"T","turnId":"A","willRetry":true,"error":{"message":"private"}}}
+                """ + OPEN.formatted("https://example.org/open#page"), trace);
+        trace.bind(draw.requestId());
+        var result = draw.run(draw.preview(), ignored -> {});
+        trace.finish();
+        assertEquals(1, result.batch().registered(), result.message());
+        assertEquals(List.of("https://example.org/open"), trace.searchSources());
+        assertTrue(trace.searchReferences().isEmpty());
+        assertEquals(ANSWER, output.finishTranscript());
+    }
+
     @Test void sameTurnReconnectCanRestartTheSameItemWithoutDuplicatingItsPrefix() throws Exception {
         String start = """
                 {"method":"item/started","params":{"threadId":"T","turnId":"A","item":{"type":"agentMessage","id":"m","phase":"final_answer","text":""}}}
