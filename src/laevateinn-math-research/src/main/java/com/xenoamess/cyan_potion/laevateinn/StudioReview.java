@@ -216,7 +216,7 @@ final class StudioReview {
                 }
                 case BLOCK, RETRY -> {
                     if (event.report() == null || !event.gaps().equals(run.gaps())) return List.of();
-                    return event.report().localGaps().stream().map(gap -> advice(event.step(), gap))
+                    return event.report().localGaps().stream().map(gap -> advice(event, gap))
                             .filter(hint -> !hint.isEmpty()).distinct().limit(6).toList();
                 }
                 default -> { return List.of(); }
@@ -225,9 +225,17 @@ final class StudioReview {
         return List.of();
     }
 
-    private static String advice(int step, String gap) {
+    private static String advice(ResearchRun.Event event, String gap) {
+        int step = event.step();
         if (step > 0 && HELD_REPLY.equals(gap)) return HELD_REPLY + "已计入本组次数，不会自动重发。";
         if (step == 1) return OpeningStage.failureAdvice(gap);
+        if (step == 2 && event.action() == ResearchRun.Action.BLOCK
+                && event.report().meaning() == StepReport.Meaning.BLOCKED && event.report().receipts().isEmpty()
+                && gap.equals("博士报告选刊受阻，本轮未登记首投。请查看报告中的原因和恢复条件。")) {
+            return "选刊受阻，本轮未登记首投。请逐刊查阅现行作者指南和收费页，确认本稿必付费用上限。"
+                    + "对照 AI 政策核实研究和写作中的实际用途，并查明分区体系、年份和原始出处。"
+                    + "若原站无法访问，可另查资料公开的其他期刊。不得编造依据，关键证据未核实前不能通过选刊。";
+        }
         if (step < 4 || step > 6) return "";
         String nativeHint = ProofStage.nativeFailureAdvice(gap);
         if (!nativeHint.isEmpty()) return nativeHint;
