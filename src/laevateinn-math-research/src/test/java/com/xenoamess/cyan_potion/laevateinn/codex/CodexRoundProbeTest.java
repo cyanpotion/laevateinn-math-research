@@ -52,8 +52,17 @@ public class CodexRoundProbeTest {
         runLocal(root, "unused-loopback-probe", responses, round);
     }
 
+    static void runLocal(Path root, boolean webSearch, HttpHandler responses, Round round) throws Exception {
+        runLocal(root, "unused-loopback-probe", webSearch, responses, round);
+    }
+
     /** Give each synthetic registration a distinct identity at the local Responses endpoint. */
     public static void runLocal(Path root, String token, HttpHandler responses, Round round) throws Exception {
+        runLocal(root, token, false, responses, round);
+    }
+
+    private static void runLocal(Path root, String token, boolean webSearch, HttpHandler responses, Round round)
+            throws Exception {
         if (!"unused-loopback-probe".equals(token) && !token.matches("synthetic-[0-9a-f-]{36}")) {
             throw new IllegalArgumentException("Expected a synthetic registration");
         }
@@ -61,17 +70,17 @@ public class CodexRoundProbeTest {
         fixture.createContext("/v1/responses", responses);
         fixture.start();
         try {
-            runLoopback(root, fixture.getAddress().getPort(), false, CodexNetwork.DIRECT, token, round);
+            runLoopback(root, fixture.getAddress().getPort(), false, CodexNetwork.DIRECT, token, webSearch, round);
         } finally {
             fixture.stop(0);
         }
     }
 
     private static void runLoopback(Path root, int port, boolean tls, CodexNetwork network, String token,
-                                    Round round) throws Exception {
+                                    boolean webSearch, Round round) throws Exception {
         String loopback = (tls ? "https" : "http") + "://127.0.0.1:" + port + "/v1";
         var executable = Path.of(System.getProperty("laevateinn.codex.executable"));
-        var process = CodexProcess.prepare(executable, root, token, network);
+        var process = CodexProcess.prepare(executable, root, token, network, webSearch);
         String key = "model_providers." + CodexProcess.PROVIDER + ".base_url=";
         int index = process.command().indexOf(key + "'https://api.openai.com/v1'");
         assertTrue(index >= 0);
@@ -79,13 +88,17 @@ public class CodexRoundProbeTest {
         assertTrue(process.command().stream().noneMatch(arg -> arg.contains("api.openai.com")));
         CodexProcess.checkVersion(process);
         var rpc = new CodexStdio(process.start());
-        try (var server = new CodexAppServer(rpc, process.directory().toPath())) {
-            var init = rpc.request("initialize", Map.of("clientInfo", Map.of("name", NAME, "version", "1")));
+        try (var server = new CodexAppServer(rpc, process.directory().toPath(), webSearch)) {
+            var client = Map.of("name", NAME, "version", "1");
+            var init = rpc.request("initialize", webSearch
+                    ? Map.of("clientInfo", client, "capabilities", Map.of("experimentalApi", true))
+                    : Map.of("clientInfo", client));
             CodexAppServer.verifyUserAgent(init.path("userAgent").asText());
             rpc.send(Map.of("method", "initialized"));
             var config = rpc.request("config/read", Map.of("includeLayers", false)).path("config");
             assertEquals(loopback, config.path("model_providers").path(CodexProcess.PROVIDER)
                     .path("base_url").textValue());
+            assertEquals(webSearch ? "live" : "disabled", config.path("web_search").textValue());
             round.run(server);
         }
     }
@@ -94,7 +107,7 @@ public class CodexRoundProbeTest {
         var address = InetAddress.ofLiteral("127.0.0.1");
         try (var proxy = new ServerSocket(0, 1, address); var local = new ServerSocket(0, 1, address)) {
             var network = CodexNetwork.parse("127.0.0.1:" + proxy.getLocalPort());
-            runLoopback(root, local.getLocalPort(), true, network, "unused-loopback-probe", server -> {
+            runLoopback(root, local.getLocalPort(), true, network, "unused-loopback-probe", false, server -> {
                 server.startRoundThread("gpt-5.4", "Local TLS fixture.");
                 server.startTurn("Synthetic sample.", "high");
                 local.setSoTimeout(8000);
@@ -111,6 +124,10 @@ public class CodexRoundProbeTest {
     }
 
     public static void checkRequest(Path root, JsonNode request, String... inputs) {
+        checkRequest(root, request, false, inputs);
+    }
+
+    static void checkRequest(Path root, JsonNode request, boolean webSearch, String... inputs) {
         assertEquals("gpt-5.4", request.path("model").textValue());
         assertEquals("high", request.at("/reasoning/effort").textValue());
         assertTrue(request.path("stream").booleanValue());
@@ -125,12 +142,19 @@ public class CodexRoundProbeTest {
         assertFalse(request.toString().contains("codex-home"));
         assertFalse(request.toString().contains(root.getFileName().toString()));
         assertFalse(request.toString().contains("unused-loopback-probe"));
-        // This release can advertise an interactive question, which CodexStdio declines.
+        int searchTools = 0;
         for (var tool : request.path("tools")) {
+            if ("web_search".equals(tool.path("type").textValue())) {
+                assertTrue(tool.path("external_web_access").booleanValue());
+                searchTools++;
+                continue;
+            }
+            // This release can advertise an interactive question, which CodexStdio declines.
             assertEquals("message_user", tool.path("name").textValue());
             assertEquals(1, tool.path("tools").size());
             assertEquals("request_user_input", tool.at("/tools/0/name").textValue());
         }
+        assertEquals(webSearch ? 1 : 0, searchTools);
     }
 
     public static void stream(HttpExchange exchange, String data) throws IOException {

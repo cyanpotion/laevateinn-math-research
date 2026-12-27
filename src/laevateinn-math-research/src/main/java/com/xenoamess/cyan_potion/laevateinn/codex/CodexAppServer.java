@@ -16,7 +16,7 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
- * One isolated, text-only Codex conversation. Use a trusted native executable and a dedicated
+ * One isolated Codex conversation with optional provider-hosted web search. Use a trusted native executable and a dedicated
  * application-owned state root per registration. Close before switching accounts or refreshing
  * a token. Thread history persists under the state root to permit resumption.
  */
@@ -26,6 +26,7 @@ public final class CodexAppServer implements AutoCloseable {
     private static final String NAME = "Mathematical Days with Dr. Lævateinn";
     private final CodexStdio rpc;
     private final Path work;
+    private final boolean webSearch;
     private String userAgent;
     private String threadId;
     private Consumer<JsonNode> rateLimits;
@@ -37,6 +38,11 @@ public final class CodexAppServer implements AutoCloseable {
     private volatile boolean interruptRequested;
 
     CodexAppServer(CodexStdio rpc, Path work) {
+        this(rpc, work, false);
+    }
+
+    CodexAppServer(CodexStdio rpc, Path work, boolean webSearch) {
+        this.webSearch = webSearch;
         this.rpc = rpc;
         this.work = work;
     }
@@ -63,22 +69,29 @@ public final class CodexAppServer implements AutoCloseable {
 
     public static CodexAppServer open(Path executable, Path stateRoot, String accessToken, CodexNetwork network)
             throws IOException {
-        var builder = CodexProcess.prepare(executable, stateRoot, accessToken, network);
+        return open(executable, stateRoot, accessToken, network, false);
+    }
+
+    public static CodexAppServer open(Path executable, Path stateRoot, String accessToken, CodexNetwork network,
+                                      boolean webSearch) throws IOException {
+        var builder = CodexProcess.prepare(executable, stateRoot, accessToken, network, webSearch);
         CodexProcess.checkVersion(builder);
         var rpc = new CodexStdio(builder.start());
         try {
-            var server = new CodexAppServer(rpc, builder.directory().toPath());
+            var server = new CodexAppServer(rpc, builder.directory().toPath(), webSearch);
             String version = Objects.requireNonNullElse(CodexAppServer.class.getPackage().getImplementationVersion(),
                     "0.167.3-SNAPSHOT");
-            JsonNode result = rpc.request("initialize", Map.of("clientInfo",
-                    Map.of("name", NAME, "title", NAME, "version", version)));
+            var init = new HashMap<String, Object>();
+            init.put("clientInfo", Map.of("name", NAME, "title", NAME, "version", version));
+            if (webSearch) init.put("capabilities", Map.of("experimentalApi", true));
+            JsonNode result = rpc.request("initialize", init);
             server.userAgent = required(result, "userAgent");
             verifyUserAgent(server.userAgent);
             if (!responsePath(result, "codexHome").equals(Path.of(builder.environment().get("CODEX_HOME")))) {
                 throw new IOException("Codex used a different home");
             }
             rpc.send(Map.of("method", "initialized"));
-            CodexProcess.verify(rpc.request("config/read", Map.of("includeLayers", false)).path("config"), network);
+            CodexProcess.verify(rpc.request("config/read", Map.of("includeLayers", false)).path("config"), network, webSearch);
             return server;
         } catch (IOException | RuntimeException failure) {
             rpc.close();
@@ -121,6 +134,10 @@ public final class CodexAppServer implements AutoCloseable {
         }
         var params = new HashMap<String, Object>(Map.of("model", model, "modelProvider", CodexProcess.PROVIDER,
                 "approvalPolicy", "never", "sandbox", "read-only", "cwd", work.toString()));
+        if (webSearch) {
+            if (instructions == null) throw new IOException("Search requires an approved research round");
+            params.put("experimentalRawEvents", true);
+        }
         if (resumeId != null) {
             params.put("threadId", resumeId);
             params.put("excludeTurns", true);
@@ -244,7 +261,12 @@ public final class CodexAppServer implements AutoCloseable {
      * A failure may follow confirmed work even if no text delta reached the caller.
      */
     public record Completion(String status, String text, FailureKind failureKind, int httpStatus,
-                             long inputTokens, long outputTokens, boolean acceptedBeforeFailure) {
+                             long inputTokens, long outputTokens, boolean acceptedBeforeFailure, List<String> searchSources) {
+        public Completion(String status, String text, FailureKind failureKind, int httpStatus,
+                          long inputTokens, long outputTokens, boolean acceptedBeforeFailure) {
+            this(status, text, failureKind, httpStatus, inputTokens, outputTokens, acceptedBeforeFailure, List.of());
+        }
+
         public Completion(String status, String text, FailureKind failureKind, int httpStatus,
                           long inputTokens, long outputTokens) {
             this(status, text, failureKind, httpStatus, inputTokens, outputTokens, false);
@@ -272,6 +294,7 @@ public final class CodexAppServer implements AutoCloseable {
             if (failureKind != FailureKind.NONE) {
                 text = "";
             }
+            searchSources = failureKind == FailureKind.NONE ? List.copyOf(searchSources) : List.of();
             if (failureKind != FailureKind.NONE || inputTokens < 0 || outputTokens < 0
                     || Long.MAX_VALUE - inputTokens < outputTokens) {
                 inputTokens = outputTokens = -1;
@@ -433,6 +456,7 @@ public final class CodexAppServer implements AutoCloseable {
     private Completion collect(String active, Duration timeout, Consumer<String> onDelta) throws IOException {
         long deadline = System.nanoTime() + timeout.toNanos();
         var usage = new TurnUsage(tokenBaseline);
+        var searches = webSearch ? new CodexWebEvidence() : null;
         String finalMessage = null;
         // A streamed answer can finish after a steer or retry even though it began before it.
         var starts = new HashMap<String, Long>();
@@ -467,7 +491,9 @@ public final class CodexAppServer implements AutoCloseable {
                     continue;
                 }
                 for (JsonNode item : turn.path("items")) {
-                    if (!textOnly(item)) return stopRestricted();
+                    if (searches != null && "webSearch".equals(item.path("type").textValue())) {
+                        searches.observe(item, method, frame.sequence());
+                    } else if (!textOnly(item)) return stopRestricted();
                     accepted |= modelMessage(item);
                 }
                 String status = turn.path("status").textValue();
@@ -477,8 +503,10 @@ public final class CodexAppServer implements AutoCloseable {
                 // Wait for the complete series. A later contradictory snapshot invalidates the receipt.
                 accepted |= usage.confirmedWork(turnStarted);
                 Counts counts;
+                List<String> pages;
                 synchronized (this) {
                     long after = Math.max(steerBefore(active, frame.sequence()), lastRetry);
+                    pages = searches == null ? List.of() : searches.pages(Math.max(turnStarted, after), answerStarted);
                     Counts snapshot = usage.snapshot(after);
                     counts = snapshot == null || tokenBaseline == null ? null : snapshot.minus(tokenBaseline);
                     tokenBaseline = snapshot;
@@ -506,13 +534,17 @@ public final class CodexAppServer implements AutoCloseable {
                     return failure.afterWork(accepted);
                 }
                 if (notification != null) return notification.afterWork(accepted);
-                return counts == null ? new Completion(status, finalMessage)
-                        : new Completion(status, finalMessage, FailureKind.NONE, 0, counts.input, counts.output);
+                return new Completion(status, finalMessage, FailureKind.NONE, 0, counts == null ? -1 : counts.input,
+                        counts == null ? -1 : counts.output, false, pages);
             }
             if (!active.equals(params.path("turnId").textValue())) {
                 continue;
             }
-            if ("thread/tokenUsage/updated".equals(method)) {
+            if ("rawResponseItem/completed".equals(method)) {
+                if (searches == null) return stopRestricted();
+                searches.observe(params.path("item"), method, frame.sequence());
+                accepted = true;
+            } else if ("thread/tokenUsage/updated".equals(method)) {
                 usage.update(params.path("tokenUsage"), frame.sequence());
             } else if ("error".equals(method)) {
                 if (params.path("willRetry").booleanValue()) {
@@ -530,6 +562,11 @@ public final class CodexAppServer implements AutoCloseable {
                 }
             } else if ("item/started".equals(method) || "item/completed".equals(method)) {
                 JsonNode item = params.path("item");
+                if (searches != null && "webSearch".equals(item.path("type").textValue())) {
+                    searches.observe(item, method, frame.sequence());
+                    accepted = true;
+                    continue;
+                }
                 if (!textOnly(item)) return stopRestricted();
                 if ("agentMessage".equals(item.path("type").textValue())) {
                     String id = item.path("id").textValue();

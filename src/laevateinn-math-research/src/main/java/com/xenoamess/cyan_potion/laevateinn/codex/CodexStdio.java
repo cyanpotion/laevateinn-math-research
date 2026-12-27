@@ -101,7 +101,9 @@ final class CodexStdio implements AutoCloseable {
                         reason = Reason.MISMATCH;
                         break;
                     }
-                } else if (EVENTS.contains(method) || rateUpdate(method, message)) {
+                } else if (EVENTS.contains(method) || rateUpdate(method, message)
+                        || ("rawResponseItem/completed".equals(method)
+                        && "web_search_call".equals(message.at("/params/item/type").textValue()))) {
                     if (!events.offer(new Frame(++sequence, message))) {
                         reason = Reason.OVERFLOW;
                         break;
