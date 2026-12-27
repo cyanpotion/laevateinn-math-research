@@ -92,7 +92,10 @@ class StudioChatInterruptTest {
             throw new IOException(interrupted);
         }
         // The player can stop before the server attempts to deliver a late completion.
-        if (ending == Ending.STOP) complete(exchange, LATE);
+        if (ending == Ending.STOP) {
+            body.write(("data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + LATE + "\"}\n\n").getBytes(UTF_8));
+            complete(exchange, LATE);
+        }
         if (ending == Ending.FAILED) body.write(("""
                 data: {"type":"response.failed","response":{"error":{"code":"server_error","message":"%s"}}}
 
@@ -167,6 +170,106 @@ class StudioChatInterruptTest {
     @Test void truncatedResponse() throws Exception { verifyInterruptedReply(Ending.DISCONNECT); }
     @Test void serverFailure() throws Exception { verifyInterruptedReply(Ending.FAILED); }
     @Test void explicitStop() throws Exception { verifyInterruptedReply(Ending.STOP); }
+
+    @Test void stopInChatRejectsAnAlreadyQueuedCompletionAndRestoresTheQuestion() throws Exception {
+        open(Ending.STOP);
+        type(FIRST);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> !room.chat.busy());
+        type(QUESTION);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> room.chat.partial.toString().equals(PARTIAL));
+        finishBeforeNextTick();
+        click("chat_stop");
+        click("chat_stop");
+        room.tick();
+
+        assertFalse(room.chat.busy());
+        assertTrue(room.progress.isEmpty());
+        assertEquals(List.of(new Turn(FIRST, FINAL)), room.chat.dialogue.context());
+        assertEquals(QUESTION, room.chat.input.text());
+        assertEquals(PARTIAL, room.chat.partial.toString());
+        assertTrue(room.chat.hint.contains("已停止"));
+        assertEquals(2, calls.size());
+    }
+
+    @Test void cancelAfterFoldingChatAlsoRejectsAnAlreadyQueuedCompletion() throws Exception {
+        foldWithPendingReply();
+        finishBeforeNextTick();
+        click("cancel");
+        click("cancel");
+        room.tick();
+
+        assertFalse(room.chat.busy());
+        assertTrue(room.progress.isEmpty());
+        assertEquals(ResearchSession.Screen.RESOURCES, room.screen);
+        assertPrivate(room.state());
+        click("chat");
+        assertEquals(List.of(new Turn(FIRST, FINAL)), room.chat.dialogue.turns());
+        assertEquals(NEXT, room.chat.input.text());
+        assertTrue(room.chat.hint.contains("已停止"));
+        assertFalse(room.chat.partial.toString().contains(LATE));
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> !room.chat.busy());
+        assertEquals(3, calls.size());
+        assertEquals(List.of(new Turn(FIRST, FINAL), new Turn(NEXT, FINAL)), room.chat.dialogue.context());
+        for (String omitted : List.of(QUESTION, PARTIAL, LATE)) assertFalse(calls.getLast().toString().contains(omitted));
+    }
+
+    @Test void cancelAfterFoldingChatInterruptsTheActiveReaderWithoutWaitingForAnotherChunk() throws Exception {
+        foldWithPendingReply();
+        click("cancel");
+        await(() -> !room.chat.busy());
+        assertTrue(room.progress.isEmpty());
+        release.countDown();
+        click("chat");
+        assertEquals(NEXT, room.chat.input.text());
+        assertTrue(room.chat.hint.contains("已停止"));
+        assertEquals(PARTIAL, room.chat.partial.toString());
+        assertEquals(List.of(new Turn(FIRST, FINAL)), room.chat.dialogue.context());
+        assertEquals(2, calls.size());
+    }
+
+    @Test void switchingPagesWithoutCancellingKeepsTheAnswerAndDraftInTheirChat() throws Exception {
+        foldWithPendingReply();
+        finishBeforeNextTick();
+        room.tick();
+        assertEquals(ResearchSession.Screen.RESOURCES, room.screen);
+        assertFalse(room.chat.busy());
+        assertPrivate(room.state());
+        click("chat");
+        assertEquals(List.of(new Turn(FIRST, FINAL), new Turn(QUESTION, LATE)), room.chat.dialogue.context());
+        assertEquals(NEXT, room.chat.input.text());
+        assertTrue(room.chat.partial.isEmpty());
+        assertEquals(2, calls.size());
+    }
+
+    private void foldWithPendingReply() throws Exception {
+        open(Ending.STOP);
+        type(FIRST);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> !room.chat.busy());
+        type(QUESTION);
+        room.chatKey(GLFW_KEY_ENTER, 0);
+        await(() -> room.chat.partial.toString().equals(PARTIAL));
+        type(NEXT);
+        click("chat_close");
+        click("more");
+        click("resources");
+        assertEquals(ResearchSession.Screen.RESOURCES, room.screen);
+        assertTrue(room.chat.busy());
+        assertPrivate(room.state());
+    }
+
+    private void finishBeforeNextTick() throws Exception {
+        // Wait for the actual HTTP reader to enqueue its result, without draining the UI queue.
+        var worker = ResearchSession.class.getDeclaredField("worker");
+        worker.setAccessible(true);
+        var reading = (Thread) worker.get(room);
+        release.countDown();
+        assertTrue(reading.join(Duration.ofSeconds(10)));
+        assertTrue(room.chat.busy());
+    }
 
     private void verifyInterruptedReply(Ending ending) throws Exception {
         open(ending);

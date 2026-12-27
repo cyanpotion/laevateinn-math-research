@@ -199,10 +199,13 @@ final class StudioChat {
         return true;
     }
 
-    void stop(ResearchSession s) {
+    /** The reader may have exited with its last delta and completion queued for the next tick. */
+    void stop(ResearchSession s, Thread reader) {
+        if (!busy() || stopped) return;
         stopped = true;
         s.progress = "正在停止回复…";
         hint = s.progress;
+        reader.interrupt();
     }
 
     void complete(ResearchSession s, Object expected, String answer) {

@@ -906,10 +906,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             if (!local && advisor.signedIn()) throw new IllegalStateException();
             if (id.equals("chat_login") && advisor.usageLimited()) navigate(Screen.ACCOUNTS);
             else if (id.equals("chat_login") || id.equals("chat_settings")) navigate(Screen.SETTINGS);
-            else if (id.equals("chat_stop")) {
-                chat.stop(this);
-                worker.interrupt();
-            } else chat.press(this, id);
+            else if (id.equals("chat_stop")) chat.stop(this, worker);
+            else chat.press(this, id);
             return;
         }
         if (id.equals("chat") && (screen == Screen.ROOM || advisor.planEnabled() || chat.busy())) {
@@ -1298,6 +1296,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 });
             }
             case "cancel" -> {
+                if (chat.busy()) {
+                    chat.stop(this, worker);
+                    return;
+                }
                 ResearchAgent agent = running;
                 if (agent == null) worker.interrupt();
                 else Thread.startVirtualThread(() -> {
