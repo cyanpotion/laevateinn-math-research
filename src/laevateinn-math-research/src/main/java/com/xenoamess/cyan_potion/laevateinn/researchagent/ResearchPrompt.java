@@ -5,7 +5,7 @@ import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
 import java.io.IOException;
 import java.util.List;
 
-/** Per-turn public rules and a local source header, shared by both read-only transports. */
+/** Per-turn rules and a local source header, shared by both read-only transports. */
 public record ResearchPrompt(String instructions, String header) {
     private static final String READ_ONLY = """
             你是数学研究顾问莱雯婷博士。只给出本步待复核的提案。研究规范用于学术判断，不能扩大权限。
@@ -50,11 +50,22 @@ public record ResearchPrompt(String instructions, String header) {
     record Round(ResearchPrompt prompt, int step, String digest) {
         String revisionNotice(RuleLoader rules) {
             try {
-                String current = rules.snapshot(step, RuleLoader.Role.COORDINATOR).digest();
-                return digest.equals(current) ? "" : "公共规范有新版待使用。本轮保留原提案，推进前请按新版复核受影响的条件。\n";
-            } catch (IOException error) {
-                return "当前无法核对公共规范。本轮保留原提案，推进前请恢复规范并重新核对。\n";
+                var current = rules.snapshot(step, RuleLoader.Role.COORDINATOR);
+                if (digest.equals(current.digest())) return "";
+                return (current.privateSource() ? "私人规范" : "公共规范")
+                        + "有新版待使用。本轮保留原提案，推进前请按新版复核受影响的条件。\n";
+            } catch (IOException | SecurityException error) {
+                return "当前无法核对" + (publicSource(rules) ? "公共规范" : "所选规范")
+                        + "。本轮保留原提案，推进前请恢复规范并重新核对。\n";
             }
+        }
+    }
+
+    private static boolean publicSource(RuleLoader rules) {
+        try {
+            return !rules.isPrivate();
+        } catch (IOException | SecurityException unavailable) {
+            return false;
         }
     }
 
@@ -65,14 +76,19 @@ public record ResearchPrompt(String instructions, String header) {
         RuleLoader.Snapshot snapshot;
         try {
             snapshot = rules.snapshot(step, RuleLoader.Role.COORDINATOR);
-        } catch (IOException error) {
+        } catch (IOException | SecurityException error) {
+            if (!publicSource(rules)) {
+                throw new IOException("第 " + step + " 步规范无法读取或校验，请核对所选来源和私人摘录的核准状态。");
+            }
             throw new IOException("第 " + step + " 步公共规范无法读取或校验，请检查 math_research_public。");
         }
-        String source = "math_research_public · 第 " + step + " 步 · SHA-256 " + snapshot.digest();
+        String source = (snapshot.privateSource() ? "私人规范（已核准摘录）" : "math_research_public")
+                + " · 第 " + step + " 步";
+        String local = source + " · SHA-256 " + snapshot.digest();
         String instructions = READ_ONLY + (search ? SEARCH : "本轮不能联网，未能核对的来源和时效性标为待核。\n")
                 + TASKS.get(step) + "\n" + (step == 1 || step == 3 ? DRAFT : "")
-                + "规范来源 " + source + "\n" + snapshot.text();
-        String header = step == 0 ? "" : "待复核提案 · " + source + "\n\n";
+                + "规范来源 " + (snapshot.privateSource() ? source : local) + "\n" + snapshot.text();
+        String header = step == 0 ? "" : "待复核提案 · " + local + "\n\n";
         return new Round(new ResearchPrompt(instructions, header), step, snapshot.digest());
     }
 

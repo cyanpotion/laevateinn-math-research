@@ -45,21 +45,30 @@ final class StudioRules {
 
     private static String report(Path home, int step, Path profile, ResearchRun run) throws IOException {
         if (step < 0 || step >= STEPS.length) return "公共研究规范  ·  请选择第 0 至 7 步。" + SCOPE;
-        String heading = "公共研究规范  ·  第 " + step + " 步  " + STEPS[step];
+        String heading = "研究规范  ·  第 " + step + " 步  " + STEPS[step];
         Loaded selection;
         try {
-            selection = load(home, step);
-        } catch (IOException failure) {
-            return heading + "\n未就绪。" + problem(failure, step)
+            selection = load(home, profile, step);
+        } catch (IOException | SecurityException failure) {
+            if (profile != null && home != null) {
+                try {
+                    if (RuleLoader.selected(home, profile).isPrivate()) {
+                        return "私人" + heading + "\n未就绪。请核对私人规范目录和本步摘录，重新核准已变化的内容。" + SCOPE;
+                    }
+                } catch (IOException | SecurityException unavailable) {
+                    return heading + "\n未就绪。请重新确认规范来源和摘录核准状态。" + SCOPE;
+                }
+            }
+            String detail = failure instanceof IOException io ? problem(io, step) : "请检查 " + BUNDLE + " 的读取权限。";
+            return "公共" + heading + "\n未就绪。" + detail
                     + "\n保存修正后，重新打开「研究记录 → 本步规范」检查当前版本。" + SCOPE;
-        } catch (SecurityException denied) {
-            return heading + "\n未就绪。请检查 " + BUNDLE + " 的读取权限。" + SCOPE;
         }
         var snapshot = selection.snapshot();
         var paths = snapshot.paths();
         long documents = paths.stream().filter(p -> p.endsWith(".md")).count();
         long scripts = paths.stream().filter(p -> p.endsWith(".py")).count();
-        var report = new StringBuilder(heading).append("\n规则包已就绪。已核对 ")
+        var report = new StringBuilder(snapshot.privateSource() ? "私人" : "公共").append(heading)
+                .append("\n规则包已就绪。已核对 ")
                 .append(documents).append(" 份文档、").append(paths.size() - documents - scripts)
                 .append(" 份清单或配置");
         if (scripts > 0) report.append("、").append(scripts).append(" 份脚本摘要");
@@ -76,12 +85,18 @@ final class StudioRules {
             case 5 -> "analysis/render_review_zh.py";
             default -> null;
         };
-        if (tool != null && !paths.contains(tool)) {
+        if (snapshot.privateSource()) {
+            report.append("\n本步只使用已核准的私人摘录。此处不显示摘录正文和文件名。");
+            if (tool != null || scripts > 0) {
+                report.append("\n私人脚本仅计算摘要，不会执行。评分前仍需核对脚本和量表，只能使用受信任的内置工具。");
+            }
+        } else if (tool != null && !paths.contains(tool)) {
             report.append("\n评分工具未列入本步依赖，请核对 rules.json 中的 ").append(tool).append("。");
         }
         if (run != null) comparison(report, profile, run, snapshot);
-        report.append("\n规则版本  ·  SHA-256\n").append(snapshot.digest()).append(SCOPE)
-                .append("\n\n来源  ·  相对于 ").append(BUNDLE).append(" 的路径与摘要前 12 位");
+        report.append("\n规则版本  ·  SHA-256\n").append(snapshot.digest()).append(SCOPE);
+        if (snapshot.privateSource()) return report.toString();
+        report.append("\n\n来源  ·  相对于 ").append(BUNDLE).append(" 的路径与摘要前 12 位");
         report.append("\n步骤编号仅表示清单的直接引用。其他步骤的链接与正文未在此逐一核对。");
         snapshot.hashes().forEach((path, hash) -> report.append('\n').append(hash, 0, 12).append("  ")
                 .append(source(path)).append("  ·  ").append(selection.origin(path)));
@@ -106,6 +121,10 @@ final class StudioRules {
                 return;
             }
             out.append("\n规范已变化，请重新核对受影响的依据。原版本 ").append(previous, 0, 12);
+            if (current.privateSource()) {
+                out.append("\n私人规范只比较整体版本，请重新核对摘录。\n");
+                return;
+            }
             try {
                 var saved = RuleHistory.sources(profile, run.step(), previous);
                 if (saved.isPresent()) {
@@ -171,19 +190,21 @@ final class StudioRules {
         }
     }
 
-    private static Loaded load(Path home, int step) throws IOException {
+    private static Loaded load(Path home, Path profile, int step) throws IOException {
         if (home == null || home.toString().startsWith("\\\\") || home.toString().startsWith("//")) {
             throw new IOException("请选择本机安装目录");
         }
+        var loader = profile == null ? new RuleLoader(home.toRealPath().resolve(BUNDLE))
+                : RuleLoader.selected(home, profile);
+        var snapshot = loader.snapshot(step, RuleLoader.Role.COORDINATOR);
+        if (step == 6 && !snapshot.digest().equals(loader.snapshot(step, RuleLoader.Role.INDEPENDENT).digest())) {
+            throw new IOException("两种角色的依赖版本不同");
+        }
+        if (snapshot.privateSource()) return new Loaded(snapshot, Map.of());
         Path root = home.toRealPath().resolve(BUNDLE);
         var attributes = Files.readAttributes(root, BasicFileAttributes.class, NOFOLLOW_LINKS);
         if (!attributes.isDirectory() || attributes.isOther() || !root.toRealPath().equals(root)) {
             throw new IOException("公共规范目录不可用");
-        }
-        var loader = new RuleLoader(root);
-        var snapshot = loader.snapshot(step, RuleLoader.Role.COORDINATOR);
-        if (step == 6 && !snapshot.digest().equals(loader.snapshot(step, RuleLoader.Role.INDEPENDENT).digest())) {
-            throw new IOException("两种角色的依赖版本不同");
         }
         return new Loaded(snapshot, entries(root, snapshot));
     }

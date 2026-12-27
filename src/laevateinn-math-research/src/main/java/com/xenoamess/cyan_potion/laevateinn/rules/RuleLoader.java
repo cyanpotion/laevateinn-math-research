@@ -34,7 +34,12 @@ public final class RuleLoader {
      * Immutable one-round view. Only text is intended for the model. Relative filenames and SHA-256
      * hashes are local provenance. Compare digest before reusing evidence or pairing two reviewers.
      */
-    public record Snapshot(String text, String digest, Map<String, String> hashes) {
+    public record Snapshot(String text, String digest, Map<String, String> hashes, boolean privateSource) {
+        /** Compatibility for snapshots of the bundled public library. */
+        public Snapshot(String text, String digest, Map<String, String> hashes) {
+            this(text, digest, hashes, false);
+        }
+
         /** Own the ordered dependency map even if the caller reuses its source. */
         public Snapshot {
             hashes = Collections.unmodifiableMap(new LinkedHashMap<>(hashes));
@@ -57,25 +62,51 @@ public final class RuleLoader {
             "(?i)!?\\[[^\\[\\]\\r\\n]*+\\]\\(\\h*+<?(?:[\\p{L}\\p{N}_./ -]*/)?"
                     + "REFERENCE_AUDIT_PROMPT\\.md#[^\\r\\n)]*+\\)");
     private static final Set<String> TOOLS = Set.of("analysis/review_topics.py", "analysis/render_review_zh.py");
+    // These can be discovered while checking a tool or the legacy index. They are not new
+    // manifest entry points, but the player must be able to review and approve them locally.
+    private static final Set<String> DISCOVERED = Set.of("analysis/AGENTS.md", "analysis/AGENTS.override.md",
+            "papers/AGENTS.md", "papers/AGENTS.override.md");
     private static final String MANIFEST = "rules.json";
     private final Path root;
-    private final Map<String, List<String>> approvals;
+    private final Approvals approvals;
+    private final RuleSelection selection;
     private final String expectedDigest;
+
+    @FunctionalInterface
+    private interface Approvals {
+        List<String> excerpts(String path, String source, String digest, RuleManifest manifest) throws IOException;
+    }
 
     /** For the trusted bundled math_research_public directory only. */
     public RuleLoader(Path publicRoot) {
-        this(publicRoot, null, null);
+        this(publicRoot, null, null, null);
     }
 
-    private RuleLoader(Path root, Map<String, List<String>> approvals, String expectedDigest) {
+    private RuleLoader(Path root, Approvals approvals, RuleSelection selection, String expectedDigest) {
         this.root = root.toAbsolutePath().normalize();
         this.approvals = approvals;
+        this.selection = selection;
         this.expectedDigest = expectedDigest;
+    }
+
+    /** Consult this player's current rule selection on each request, including on a pinned loader. */
+    public static RuleLoader selected(Path home, Path profile) {
+        return new RuleLoader(home.resolve("math_research_public"), null, new RuleSelection(home, profile), null);
+    }
+
+    /** Local setting only. For an already loaded snapshot use its privateSource flag. */
+    public boolean isPrivate() throws IOException {
+        return selection == null ? approvals != null : selection.state().root() != null;
+    }
+
+    /** Local revision for long-lived forms spanning several tasks. Never include it in a prompt. */
+    public String selectionRevision() throws IOException {
+        return selection == null ? "" : selection.state().revision();
     }
 
     /** Enforce a reservation against the very snapshot used to build a request, without changing other readers. */
     public RuleLoader requiringDigest(String digest) {
-        return new RuleLoader(root, approvals, Objects.requireNonNull(digest));
+        return new RuleLoader(root, approvals, selection, Objects.requireNonNull(digest));
     }
 
     /**
@@ -87,7 +118,31 @@ public final class RuleLoader {
     public static RuleLoader privateLibrary(Path root, Map<String, List<String>> approvedExcerpts) {
         var copy = new LinkedHashMap<String, List<String>>();
         approvedExcerpts.forEach((name, excerpts) -> copy.put(name, List.copyOf(excerpts)));
-        return new RuleLoader(root, Map.copyOf(copy), null);
+        var frozen = Map.copyOf(copy);
+        return new RuleLoader(root, (file, source, hash, manifest) -> frozen.getOrDefault(file, List.of()), null, null);
+    }
+
+    /**
+     * The scorer always runs against the trusted bundle. A private task must depend on the
+     * same scoring inputs. The caller still verifies its trusted script allowlist before execution.
+     */
+    public Snapshot scoringSnapshot(int step, Role role) throws IOException {
+        require(step == 0 || step == 5, "仅第 0 和第 5 步使用评分工具。");
+        Snapshot snapshot = snapshot(step, role);
+        if (!snapshot.privateSource()) return snapshot;
+        String message = "私人规范的评分脚本或量表与内置版本不一致或缺失，已暂停评分。请核对后重试。";
+        require(selection != null, message);
+        var required = step == 0 ? List.of("analysis/review_topics.py", "docs/research/TOPIC_REVIEW.md")
+                : List.of("analysis/render_review_zh.py", "docs/research/RESEARCH_REVIEW_V2.json",
+                        "docs/research/REVIEW_RUBRIC.md");
+        try {
+            for (var file : required) {
+                require(sha256(RecoveryFiles.read(root.resolve(file), MAX_BYTES)).equals(snapshot.hashes().get(file)), message);
+            }
+        } catch (IOException | SecurityException invalid) {
+            throw new IOException(message);
+        }
+        return snapshot;
     }
 
     /** Reads fresh bytes for a research step from 0 through 7. */
@@ -104,9 +159,43 @@ public final class RuleLoader {
 
     private Snapshot load(String task, Role role) throws IOException {
         Objects.requireNonNull(role);
-        Snapshot result = stable(() -> new Read().snapshot(task, role));
+        Snapshot result;
+        if (selection == null) {
+            result = stable(() -> new Read().snapshot(task, role));
+        } else {
+            var state = selection.state();
+            RuleLoader active = state.root() == null ? new RuleLoader(root)
+                    : new RuleLoader(state.root(), (file, source, hash, manifest) -> {
+                        var entry = state.approvals().get(file);
+                        require(entry != null && entry.digest().equals(hash), file + " 请核准当前版本的匿名段落。");
+                        return RuleSegments.select(file, source, entry.ranges(), manifest);
+                    }, null, null);
+            result = active.load(task, role);
+            require(state.equals(selection.state()), "规范目录或核准内容已变更，请重试。");
+            if (result.privateSource()) {
+                // An identical copy in another directory is still a different approved source.
+                String revision = sha256((state.identity() + "/" + result.digest()).getBytes(StandardCharsets.UTF_8));
+                result = new Snapshot(result.text(), revision, result.hashes(), true);
+            }
+        }
         require(expectedDigest == null || expectedDigest.equals(result.digest()), "本轮规范已变化，请重新核对。");
         return result;
+    }
+
+    /** Local preview and live requests use the same path, byte and role checks. */
+    record Excerpts(String digest, List<String> blocks) {
+        @Override public String toString() { return "Excerpts[redacted]"; }
+    }
+
+    static Excerpts preview(Path root, String file, String ranges) throws IOException {
+        require(file != null && !TOOLS.contains(file), "请选择允许核准的规范文档。");
+        var loader = privateLibrary(root, Map.of());
+        if (!DISCOVERED.contains(file)) loader.validatePath(file);
+        var read = loader.new Read();
+        String source = read.read(file);
+        if (file.endsWith(".json")) RuleManifest.validatePolicy(source, file);
+        var manifest = isPrompt(file) ? read.manifest("6") : null;
+        return new Excerpts(read.hashes.get(file), RuleSegments.select(file, source, ranges, manifest));
     }
 
     @FunctionalInterface
@@ -166,6 +255,7 @@ public final class RuleLoader {
     private final class Read {
         private final Map<String, String> hashes = new LinkedHashMap<>();
         private final Map<String, String> contents = new LinkedHashMap<>();
+        private final Map<String, List<String>> selected = new HashMap<>();
         private final Map<Path, String> publicPaths = new HashMap<>();
         private int bytes;
 
@@ -174,6 +264,18 @@ public final class RuleLoader {
         private String sourcePath(String path) {
             if (approvals != null) return path;
             return publicPaths.computeIfAbsent(Path.of(path), ignored -> path);
+        }
+
+        RuleManifest manifest(String task) throws IOException {
+            return approvals != null && Files.notExists(root.resolve(MANIFEST), NOFOLLOW_LINKS)
+                    ? RuleManifest.legacy(task) : RuleManifest.parse(read(MANIFEST), task, approvals == null);
+        }
+
+        List<String> excerpts(String file, RuleManifest manifest) throws IOException {
+            if (!selected.containsKey(file)) {
+                selected.put(file, approvals.excerpts(file, contents.get(file), hashes.get(file), manifest));
+            }
+            return selected.get(file);
         }
 
         Snapshot snapshot(String task, Role role) throws IOException {
@@ -193,14 +295,14 @@ public final class RuleLoader {
             hashes.forEach((file, hash) -> version.append('\n').append(file).append('=').append(hash));
             if (!bundled) {
                 for (String file : hashes.keySet()) {
-                    for (String excerpt : approvals.getOrDefault(file, List.of())) {
+                    for (String excerpt : selected.getOrDefault(file, List.of())) {
                         // Moving an approval to a different document changes the scope of consent.
                         version.append('\n').append(file).append("#excerpt=")
                                 .append(sha256(excerpt.getBytes(StandardCharsets.UTF_8)));
                     }
                 }
             }
-            return new Snapshot(text, sha256(version.toString().getBytes(StandardCharsets.UTF_8)), hashes);
+            return new Snapshot(text, sha256(version.toString().getBytes(StandardCharsets.UTF_8)), hashes, !bundled);
         }
 
         private String read(String path) throws IOException {
@@ -234,8 +336,7 @@ public final class RuleLoader {
 
         String text(String task, Role role) throws IOException {
             boolean bundled = approvals == null;
-            RuleManifest manifest = !bundled && Files.notExists(root.resolve(MANIFEST), NOFOLLOW_LINKS)
-                    ? RuleManifest.legacy(task) : RuleManifest.parse(library.read(MANIFEST), task, bundled);
+            RuleManifest manifest = library.manifest(task);
             pending.addAll(manifest.files());
             var text = new StringBuilder(role == Role.INDEPENDENT
                     ? "本次为独立只读复核。只返回报告，不改文件、不派发任务、不查阅历史判断。\n"
@@ -271,13 +372,13 @@ public final class RuleLoader {
                         String independent = markdown.section(manifest.independent(), true);
                         String section = role == Role.INDEPENDENT ? independent : coordinator;
                         if (!bundled) {
-                            require(approvals.getOrDefault(path, List.of()).stream()
+                            require(library.excerpts(path, manifest).stream()
                                     .anyMatch(block -> block.replace("\r\n", "\n").strip().equals(section)),
                                     path + " 请核准本次角色完整章节");
                         }
                         body = bundled ? section : RuleMarkdown.approved(path, source, List.of(section));
                     } else {
-                        body = bundled ? source : RuleMarkdown.approved(path, source, approvals.get(path));
+                        body = bundled ? source : RuleMarkdown.approved(path, source, library.excerpts(path, null));
                     }
                     sources.put(path, body);
                 }
@@ -343,7 +444,8 @@ public final class RuleLoader {
                         source = library.read(regular);
                     }
                     if (!source.isBlank()) {
-                        String body = approvals == null ? source : RuleMarkdown.approved(selected, source, approvals.get(selected));
+                        String body = approvals == null ? source
+                                : RuleMarkdown.approved(selected, source, library.excerpts(selected, null));
                         sources.put(selected, body);
                         add(selected, selected, body);
                     }
@@ -359,6 +461,12 @@ public final class RuleLoader {
 
     private void validatePath(String path) throws IOException {
         String name = path.toLowerCase(Locale.ROOT);
+        if (approvals != null) {
+            require(!name.contains("/papers/") && !name.contains("/researches/")
+                    && !name.contains("author-profile") && !name.contains("author_card")
+                    && !name.contains("acknowledgement") && !name.matches("(?:.*/)?authors?\\.md"),
+                    "不读取私人论文和作者资料。");
+        }
         require((path.endsWith(".md") || path.endsWith("/RESEARCH_REVIEW_V2.json") || TOOLS.contains(path))
                 && (!path.contains("/") || path.startsWith("docs/") || path.equals("papers/INDEX.md") || TOOLS.contains(path))
                 && !name.contains("author_profile") && !name.contains("acknowledgment")
@@ -371,7 +479,7 @@ public final class RuleLoader {
         }
     }
 
-    private static String sha256(byte[] data) {
+    static String sha256(byte[] data) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
         } catch (NoSuchAlgorithmException impossible) {
