@@ -11,6 +11,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -165,7 +166,15 @@ public final class RuleLoader {
     private final class Read {
         private final Map<String, String> hashes = new LinkedHashMap<>();
         private final Map<String, String> contents = new LinkedHashMap<>();
+        private final Map<Path, String> publicPaths = new HashMap<>();
         private int bytes;
+
+        // One spelling per public file across both roles, using the local file system's case rules.
+        // Private consent always requires the exact relative path the player approved.
+        private String sourcePath(String path) {
+            if (approvals != null) return path;
+            return publicPaths.computeIfAbsent(Path.of(path), ignored -> path);
+        }
 
         Snapshot snapshot(String task, Role role) throws IOException {
             boolean bundled = approvals == null;
@@ -215,6 +224,7 @@ public final class RuleLoader {
         private final Map<String, String> sources = new LinkedHashMap<>();
         private final Map<String, String> documents = new LinkedHashMap<>();
         private final Set<String> visitedDirectories = new HashSet<>();
+        private final Set<Path> overridden = new HashSet<>();
         private final ArrayDeque<String> pending = new ArrayDeque<>();
         private final Read library;
 
@@ -233,13 +243,13 @@ public final class RuleLoader {
             while (!pending.isEmpty()) {
                 String reference = pending.removeFirst();
                 int separator = reference.indexOf('#');
-                String path = separator < 0 ? reference : reference.substring(0, separator);
+                String file = separator < 0 ? reference : reference.substring(0, separator);
                 String anchor = separator < 0 ? "" : reference.substring(separator + 1);
-                validatePath(path);
-                discover(path);
-                if (path.endsWith("AGENTS.md") && documents.containsKey(path.replace("AGENTS.md", "AGENTS.override.md"))) {
-                    continue;
-                }
+                validatePath(file);
+                discover(file);
+                if (overridden.contains(Path.of(file))) continue;
+                String path = library.sourcePath(file);
+                reference = path + reference.substring(file.length());
                 if (documents.containsKey(reference)) {
                     continue;
                 }
@@ -302,7 +312,7 @@ public final class RuleLoader {
             if (approvals == null) RuleMarkdown.checkPublic(body);
             documents.put(reference, body);
             // The package index links to every task, optional releases and an identity template.
-            if (!path.endsWith(".md") || path.equals("README.md")) {
+            if (!path.endsWith(".md") || Path.of(path).equals(Path.of("README.md"))) {
                 return;
             }
             for (String target : new RuleMarkdown(path, body).links(sources.get(path))) {
@@ -322,11 +332,13 @@ public final class RuleLoader {
             String prefix = "";
             for (String part : path.split("/")) {
                 if (visitedDirectories.add(prefix)) {
-                    String override = prefix + "AGENTS.override.md";
-                    String regular = prefix + "AGENTS.md";
+                    String override = library.sourcePath(prefix + "AGENTS.override.md");
+                    String regular = library.sourcePath(prefix + "AGENTS.md");
                     String selected = override;
                     String source = Files.notExists(root.resolve(override), NOFOLLOW_LINKS) ? "" : library.read(override);
-                    if (source.isBlank() && !Files.notExists(root.resolve(regular), NOFOLLOW_LINKS)) {
+                    if (!source.isBlank()) {
+                        overridden.add(Path.of(regular));
+                    } else if (!Files.notExists(root.resolve(regular), NOFOLLOW_LINKS)) {
                         selected = regular;
                         source = library.read(regular);
                     }

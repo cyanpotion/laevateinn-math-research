@@ -109,7 +109,8 @@ record RuleManifest(List<String> files, String coordinator, String independent) 
     static void validatePolicy(String content, String file) throws IOException {
         JsonNode policy = parseObject(content, file);
         require(policy.path("schema_version").isInt() && policy.path("schema_version").intValue() == 2
-                && !policy.path("rubric_version").asText("").isBlank(), file + " 量表版本无效");
+                && policy.path("rubric_version").isTextual() && !policy.path("rubric_version").textValue().isBlank(),
+                file + " 量表版本无效");
         Set<String> keys = new HashSet<>();
         Set<String> foundation = new HashSet<>();
         for (String group : List.of("foundation", "composite")) {
@@ -134,7 +135,7 @@ record RuleManifest(List<String> files, String coordinator, String independent) 
                 for (var entry : weights.properties()) {
                     JsonNode value = entry.getValue();
                     require(foundation.contains(entry.getKey()) && value.isNumber()
-                            && value.decimalValue().signum() >= 0 && value.decimalValue().compareTo(BigDecimal.valueOf(100)) <= 0,
+                            && value.decimalValue().signum() > 0 && value.decimalValue().compareTo(BigDecimal.valueOf(100)) <= 0,
                             file + " 权重或维度无效");
                     sum = sum.add(value.decimalValue());
                 }
