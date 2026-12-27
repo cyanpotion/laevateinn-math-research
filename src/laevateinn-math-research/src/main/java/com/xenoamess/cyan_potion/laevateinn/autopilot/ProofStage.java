@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimDesk;
 import com.xenoamess.cyan_potion.laevateinn.formalization.Formalization;
 import com.xenoamess.cyan_potion.laevateinn.formalization.LocalProofVerifier;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.rules.RuleLoader;
@@ -22,7 +23,7 @@ import static com.xenoamess.cyan_potion.laevateinn.autopilot.ProofStageInventory
 
 /** Step 4 accepts only human-reviewed statements and local, source-bound replay artifacts. */
 public final class ProofStage implements Stage {
-    private static final String REVIEW = "请在「结论清单」逐条核对全文与本篇 Lean 声明，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
+    private static final String REVIEW = "请在「整理结论」逐条核对全文与本篇 Lean 声明，补齐前提、证据位置和声明名，再将「全文核定」改为是并保存。";
     private static final int MAX = 8 * 1024 * 1024;
 
     @FunctionalInterface
@@ -40,6 +41,19 @@ public final class ProofStage implements Stage {
 
     @Override public String format(boolean independent) {
         return """
+                data 仅含 claims 和 declarations 两个数组。清点正文、附录、补编中的全部数学结论，
+                含未编号结果、反例与构造。保留假设、量词和边界。每项 claims 只填 line（正文从 1 起的行号）、
+                statement（该行原样摘录的英文结论，单行）、target（Lean 声明名）、premises（单行前提，
+                多条用全角分号分隔，无前提写「无」）、evidenceLine（证明或构造在正文中的起始行号，从 1 起）。
+                请在同一轮给出所有目标的 Lean 声明和证明草案，由本地拼装预览。禁止文件路径、执行指令、
+                回执或通过标志。若无法忠实给出全部声明与证明，省去 declarations，提交清单并在 gaps 说明。
+                玩家核定并在本机重放后才判定覆盖。不能宣称已执行官方核验。
+                """ + ProofDraft.instructions();
+    }
+
+    @Override public String format(Context c, boolean independent) throws IOException {
+        if (c.edition() < 1 || review(c).isEmpty()) return format(independent);
+        return """
                 data 仅含 claims 数组。清点正文、附录、补编中的全部数学结论，含未编号结果、反例与构造。
                 每项只填 line（正文从 1 起的行号）、statement（该行原样摘录的英文结论，单行）、
                 target（拟用的 Lean 声明名，未知填空字符串）。保留假设、量词和边界。存在漏项或不确定性请在 gaps 说明。
@@ -52,24 +66,32 @@ public final class ProofStage implements Stage {
         if (c.edition() < 1) return "尚无可核验的英文稿。";
         var notes = ClaimDesk.excerpt(c.notebook(), c.id(), c.edition(), c.home(), c.profile());
         if (current(c)) return "本版已回读通过全清单 Lean 和本机 Comparator 的同版交集，官方核验未执行。仍须复核漏项。\n" + notes;
-        return (review(c).isPresent() ? "本版已有玩家核对的清单。" : "本版清单尚未获玩家核定。")
-                + "本轮仅清点结论，本机核验另行执行。\n" + notes;
+        return (review(c).isPresent() ? "本版已有玩家核对的清单，本轮仅复核漏项。"
+                : "本版清单尚未获玩家核定，请清点结论并给出候选证明。")
+                + "本机核验另行执行。\n" + notes;
     }
 
     @Override public Evidence apply(Context c, Answer coordinator, Answer independent) throws IOException, InterruptedException {
         guard(c);
         if (c.run().step() != 4 || c.edition() < 1) return Evidence.missing(c, "请先在第 4 步核对本版英文稿。");
-        JsonNode data = coordinator == null ? null : coordinator.data();
-        if (data == null || !data.isObject() || data.size() != 1 || !data.path("claims").isArray())
-            return Evidence.missing(c, "清点答复应只含候选清单，不接受模型提供的核验结果。");
+        if (c.run().pending().instructionCount() != c.run().instructions().size()
+                || !rules(c).equals(c.run().pending().rulesVersion()))
+            return Evidence.missing(c, "第 4 步指令或规范已变更，请重新核对。");
+        JsonNode data = coordinator == null || independent != null || coordinator.blindReadOnly() ? null : coordinator.data();
+        if (data == null || !data.isObject() || !data.path("claims").isArray()
+                || data.size() != 1 && (data.size() != 2 || !data.path("declarations").isArray()))
+            return Evidence.missing(c, "请只提交清单和可选的声明草案，不接受模型提供的核验结果。");
         var rows = candidates(c, data.get("claims"));
         if (rows == null) return Evidence.missing(c, "候选结论与本版正文不符，请逐条核对原句、行号和声明名。");
         var approved = review(c);
         if (approved.isPresent()) {
+            if (data.has("declarations")) return Evidence.missing(c, "本版已核定，请仅复核清单，不再提交证明草案。");
             var covered = new LinkedHashSet<>(approved.get().excluded());
             for (var row : approved.get().rows()) covered.addAll(row.lines());
             if (rows.stream().anyMatch(row -> !covered.containsAll(row.lines())))
-                return Evidence.missing(c, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。");
+                return Evidence.awaiting(c, "本轮发现清单外的候选行，请对照原文复核漏项后重新核定。");
+        } else if (data.has("declarations")) {
+            return propose(c, rows, data.get("declarations"));
         } else if (!rows.isEmpty()) {
             guard(c);
             try {
@@ -81,6 +103,31 @@ public final class ProofStage implements Stage {
         return replay(c);
     }
 
+    private static Evidence propose(Context c, List<ClaimDesk.Row> rows, JsonNode declarations)
+            throws IOException, InterruptedException {
+        ProofDraft draft;
+        try {
+            draft = ProofDraft.assemble(rows.stream().map(ClaimDesk.Row::target).toList(), declarations);
+        } catch (IOException invalid) {
+            return Evidence.missing(c, "Lean 候选未保存。请逐项检查目标、声明及策略。无法忠实表达时仅提交清单并说明缺口。");
+        }
+        guard(c);
+        boolean available;
+        try {
+            available = ClaimDesk.proposeProof(c.notebook(), c.id(), c.edition(), c.profile(), rows, draft);
+        } catch (IllegalArgumentException invalid) {
+            return Evidence.missing(c, "清单含非法栏位，请核对正文、前提和目标。");
+        } catch (IOException unavailable) {
+            guard(c);
+            return Evidence.awaiting(c, "无法新增或回读本版 Lean 候选。请检查本篇 Git 和已有候选，在「整理结论」核对后继续。");
+        }
+        guard(c);
+        return Evidence.awaiting(c, available
+                ? "已将未验证的 Lean 候选保存到本篇 Git。在「整理结论」核对文件后可将「启用候选」改为是。"
+                        + "全文核定可一并确认，保存后继续研究以执行本机重放。"
+                : "本篇已有证明文件或核定记录，已保留原件。请先核对本篇 Lean 输入。" + REVIEW);
+    }
+
     private static List<ClaimDesk.Row> candidates(Context c, JsonNode items) throws IOException {
         if (items.size() > 4096) return null;
         if (items.isEmpty()) return List.of();
@@ -89,7 +136,7 @@ public final class ProofStage implements Stage {
         var lines = draft.get().body().lines().toList();
         var rows = new ArrayList<ClaimDesk.Row>();
         for (var item : items) {
-            if (!item.isObject() || item.size() != 3 || !item.path("line").isInt()) return null;
+            if (!item.isObject() || item.size() != 3 && item.size() != 5 || !item.path("line").isInt()) return null;
             int n = item.get("line").intValue();
             String statement = item.path("statement").textValue();
             String target = item.path("target").textValue();
@@ -97,7 +144,18 @@ public final class ProofStage implements Stage {
                     || !lines.get(n - 1).contains(statement) || target == null || target.length() > 240
                     || !target.isEmpty() && !target.matches("[A-Za-z_][A-Za-z0-9_']*(?:\\.[A-Za-z_][A-Za-z0-9_']*)*"))
                 return null;
-            rows.add(new ClaimDesk.Row("V" + c.edition() + "C" + (rows.size() + 1), List.of(n), statement.strip(), "", "", target));
+            String premises = "";
+            String evidence = "";
+            if (item.size() == 5) {
+                premises = item.path("premises").textValue();
+                int proof = item.path("evidenceLine").intValue();
+                if (premises == null || premises.isBlank() || premises.length() > 1500
+                        || !item.path("evidenceLine").isInt() || proof < 1 || proof > lines.size()
+                        || lines.get(proof - 1).isBlank()) return null;
+                evidence = "正文第 " + proof + " 行";
+            }
+            rows.add(new ClaimDesk.Row("V" + c.edition() + "C" + (rows.size() + 1), List.of(n), statement.strip(),
+                    premises, evidence, target));
         }
         return rows;
     }
@@ -134,7 +192,7 @@ public final class ProofStage implements Stage {
                 gaps.add("缺少本篇 lean/Challenge.lean 独立声明。请按目标准备声明和独立的 Solution.lean。");
             gaps.add(REVIEW);
             if (LeanToolchains.readLock(root).isEmpty()) gaps.add("请在研究记录中固定本篇 Lean 版本。");
-            return new Evidence(c.revision(), List.of(), gaps);
+            return new Evidence(c.revision(), List.of(), gaps, true);
         }
         String policy = rules(c);
         if (c.run().step() == 4 && !policy.equals(c.run().pending().rulesVersion()))
@@ -145,7 +203,7 @@ public final class ProofStage implements Stage {
             inventory = read(c, approved.get(), session, true);
         } catch (IOException | IllegalArgumentException bad) {
             guard(c);
-            return Evidence.missing(c, "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。");
+            return Evidence.awaiting(c, "请核对本版登记清单、前提与 Challenge 中的单行 theorem 声明。已有独立登记不会自动覆盖。");
         }
         guard(c);
         var outcome = verifier.verify(root, inventory);
@@ -173,7 +231,7 @@ public final class ProofStage implements Stage {
                     JSON.writeValueAsBytes(pin));
             if (!current(c)) return Evidence.missing(c, "无法回读本版核验结果，请重新核对。");
         }
-        return new Evidence(c.revision(), checked.receipts(), List.copyOf(gaps));
+        return new Evidence(c.revision(), checked.receipts(), List.copyOf(gaps), !gaps.isEmpty());
     }
 
     private static boolean safe(String gap) {

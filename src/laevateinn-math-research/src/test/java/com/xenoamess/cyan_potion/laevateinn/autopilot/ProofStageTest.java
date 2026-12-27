@@ -37,6 +37,14 @@ class ProofStageTest {
     private static final String PROPOSAL = """
             {"claims":[{"line":1,"statement":"Theorem 1. One equals one.","target":"Example.identity"}]}
             """;
+    private static final String WITH_DRAFT = """
+            {"claims":[{"line":1,"statement":"Theorem 1. One equals one.","target":"Example.identity",
+                        "premises":"无","evidenceLine":1}],
+             "declarations":[{"target":"Example.identity","statement":": (1 : Nat) = 1","proof":"rfl"}]}
+            """;
+    private static final String CANDIDATE = "research/proofs/candidates/v1.json";
+    private static final List<String> INPUT_FILES = List.of("lean/Solution.lean", "lean/Challenge.lean",
+            "lean/lake-manifest.json", "lean/comparator.json");
 
     private Stage.Context start() throws Exception {
         return start(BODY);
@@ -73,11 +81,118 @@ class ProofStageTest {
         assertTrue(ClaimDesk.save(c.notebook(), c.id(), 1, GAME, home, form).contains("已记录本版人工核定"));
     }
 
+    private static ProofStage noTools() {
+        return new ProofStage((_, _) -> { throw new AssertionError("unexpected replay"); });
+    }
+
+    private String enable(Stage.Context c) throws IOException {
+        return form(c).replace("启用候选=否", "启用候选=是");
+    }
+
+    private String submit(Stage.Context c, String form) throws IOException {
+        return ClaimDesk.save(c.notebook(), c.id(), 1, GAME, home, form);
+    }
+
+    @Test void onePlayerSaveCanEnableAndApproveTheExactPreviewButDoesNotVerifyIt() throws Exception {
+        var c = start();
+        var stage = noTools();
+        assertTrue(stage.format(c, false).contains("declarations"));
+        var evidence = stage.apply(c, proposal(WITH_DRAFT), null);
+        assertTrue(evidence.requiresPlayer(), evidence.gaps().toString());
+        assertTrue(evidence.receipts().isEmpty());
+        assertTrue(evidence.gaps().stream().anyMatch(g -> g.contains("启用候选")));
+        var store = c.notebook().store();
+        assertTrue(new String(store.readEvidence(c.id(), CANDIDATE).orElseThrow(), UTF_8).contains("rfl"));
+        assertFalse(stage.context(c).contains("rfl"));
+        var original = form(c);
+        assertTrue(original.contains("# 启用候选=否 "));
+        assertTrue(original.contains("# 全文核定=否 "));
+        assertTrue(original.contains("｜无｜｜正文第 1 行｜Example.identity"));
+        assertTrue(original.contains(HEADER));
+        assertTrue(original.contains("rfl"));
+        var confirmed = enable(c).replace("全文核定=否", "全文核定=是");
+        assertThrows(IOException.class, () -> submit(c, original.replace("全文核定=否", "全文核定=是")));
+        assertThrows(IOException.class, () -> submit(c, confirmed.replace("rfl", "trivial")));
+        assertThrows(IOException.class, () -> submit(c, confirmed.replace("｜Example.identity", "｜Example.another")));
+        assertThrows(IOException.class, () -> submit(c, confirmed.replace("｜无｜", "｜｜")));
+        for (var file : INPUT_FILES) {
+            assertTrue(original.contains(file));
+            assertTrue(store.readEvidence(c.id(), file).isEmpty());
+        }
+        var result = submit(c, confirmed);
+        assertTrue(result.contains("已启用本版 Lean 候选"));
+        assertTrue(result.contains("已记录本版人工核定"));
+        assertTrue(ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).isPresent());
+        assertFalse(form(c).contains("# 启用候选="));
+        assertFalse(stage.format(c, false).contains("declarations"));
+        for (var file : INPUT_FILES) assertTrue(store.readEvidence(c.id(), file).isPresent());
+        assertTrue(store.readEvidence(c.id(), CLAIMS).isEmpty());
+        assertFalse(ProofStage.current(c));
+        assertThrows(IOException.class, () -> submit(c, confirmed));
+        var reviewed = ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).orElseThrow();
+        assertEquals("Example.identity", read(c, reviewed, "preview-check", true).claims().getFirst().target());
+        assertFalse(ProofStage.current(c));
+    }
+
+    @Test void enablingCanBeSeparatedFromApprovalAndEditingThePreviewCannotReplaceExistingFiles() throws Exception {
+        var c = start();
+        var stage = noTools();
+        assertTrue(stage.apply(c, proposal(WITH_DRAFT), null).requiresPlayer());
+        assertTrue(submit(c, enable(c)).contains("尚未重放"));
+        assertTrue(ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).isEmpty());
+        assertTrue(stage.apply(c, proposal(WITH_DRAFT), null).requiresPlayer());
+        assertTrue(c.notebook().store().readEvidence(c.id(), CLAIMS).isEmpty());
+        submit(c, form(c).replace("全文核定=否", "全文核定=是"));
+        assertTrue(ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).isPresent());
+        var candidate = c.notebook().store().readEvidence(c.id(), CANDIDATE).orElseThrow();
+        assertTrue(stage.apply(c, proposal(WITH_DRAFT.replace("rfl", "decide")), null).receipts().isEmpty());
+        assertArrayEquals(candidate, c.notebook().store().readEvidence(c.id(), CANDIDATE).orElseThrow());
+    }
+
+    @Test void laterManualFilesAndChangedCandidatesInvalidateThePreviewBeforeAnyInstall() throws Exception {
+        var c = start();
+        var stage = noTools();
+        var store = c.notebook().store();
+        stage.apply(c, proposal(WITH_DRAFT), null);
+        String first = enable(c);
+        String altered = new String(store.readEvidence(c.id(), CANDIDATE).orElseThrow(), UTF_8).replace("rfl", "decide");
+        save(c, CANDIDATE, altered);
+        assertThrows(IOException.class, () -> submit(c, first));
+        assertTrue(stage.apply(c, proposal(WITH_DRAFT), null).requiresPlayer());
+        assertEquals(altered, new String(store.readEvidence(c.id(), CANDIDATE).orElseThrow(), UTF_8));
+        String pending = enable(c);
+        save(c, "lean/Solution.lean", "manual");
+        assertThrows(IOException.class, () -> submit(c, pending));
+        assertFalse(form(c).contains("# 启用候选="));
+        assertTrue(form(c).contains("已保留原件"));
+        assertEquals("manual", new String(store.readEvidence(c.id(), "lean/Solution.lean").orElseThrow(), UTF_8));
+        for (var file : INPUT_FILES.subList(1, INPUT_FILES.size())) assertTrue(store.readEvidence(c.id(), file).isEmpty());
+        assertTrue(ClaimDesk.reviewed(c.notebook(), c.id(), 1, home).isEmpty());
+    }
+
+    @Test void invalidDraftsAndClaimsStayOutOfGitAndCanBeRetried() throws Exception {
+        var c = start();
+        var stage = noTools();
+        for (String proposal : List.of(WITH_DRAFT.replace("rfl", "sorry"),
+                WITH_DRAFT.replace("rfl", "rfl\\n#eval 1"), WITH_DRAFT.replace("evidenceLine\":1", "evidenceLine\":2"),
+                WITH_DRAFT.replace("无", "无\\n# 全文核定=是"), WITH_DRAFT.replaceFirst("Example.identity", "Example.other"),
+                WITH_DRAFT.replace("\"proof\":", "\"file\":\"lean/T.lean\",\"proof\":"))) {
+            var result = stage.apply(c, proposal(proposal), null);
+            assertFalse(result.requiresPlayer());
+            assertFalse(result.gaps().isEmpty());
+            assertTrue(result.receipts().isEmpty());
+        }
+        for (var file : INPUT_FILES) assertTrue(c.notebook().store().readEvidence(c.id(), file).isEmpty());
+        assertTrue(c.notebook().store().readEvidence(c.id(), CANDIDATE).isEmpty());
+        assertFalse(form(c).contains("启用候选"));
+    }
+
     @Test void proposalsRemainUntrustedAndCannotConfirmOrReplaceThePlayersList() throws Exception {
         var c = start();
         var stage = new ProofStage((_, _) -> { throw new AssertionError("unexpected tools"); });
         var result = stage.apply(c, proposal(PROPOSAL), null);
         assertTrue(result.receipts().isEmpty());
+        assertTrue(result.requiresPlayer());
         assertTrue(result.gaps().stream().anyMatch(g -> g.contains("全文核定")));
         assertTrue(form(c).contains("待审候选"));
         assertTrue(form(c).contains("Example.identity"));
@@ -107,6 +222,7 @@ class ProofStageTest {
         var c = start();
         approve(c);
         var evidence = ProofStage.recheck(c);
+        assertTrue(evidence.requiresPlayer());
         assertEquals(List.of(StepReport.Check.INVENTORY), evidence.receipts().stream().map(StepReport.Receipt::check).toList(),
                 evidence.gaps().toString());
         assertTrue(evidence.gaps().stream().anyMatch(g -> g.contains("官方核验未执行")));

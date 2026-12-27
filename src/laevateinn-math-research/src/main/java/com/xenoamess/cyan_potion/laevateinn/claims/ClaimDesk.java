@@ -2,6 +2,7 @@ package com.xenoamess.cyan_potion.laevateinn.claims;
 
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimForm.Entry;
 import com.xenoamess.cyan_potion.laevateinn.claims.ClaimLocator.Candidate;
+import com.xenoamess.cyan_potion.laevateinn.formalization.ProofDraft;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.recovery.ProfileFiles;
 import com.xenoamess.cyan_potion.laevateinn.recovery.RecoveryFiles;
@@ -65,13 +66,32 @@ public final class ClaimDesk {
             throws IOException {
         var page = editable(notebook, id, edition, new ClaimStore(profile));
         if (page.saved() || rows.isEmpty()) return;
+        String text = candidateRows(page, rows);
+        ProfileFiles.write(profile.toAbsolutePath().normalize(), "claim-candidates", digest(page.key) + ".txt",
+                text.getBytes(UTF_8));
+    }
+
+    /** Save an inert proposal in this paper's Git history. Never enable files or grant approval here. */
+    public static boolean proposeProof(Notebook notebook, String id, int edition, Path profile,
+                                       List<Row> rows, ProofDraft draft) throws IOException {
+        var page = editable(notebook, id, edition, new ClaimStore(profile));
+        if (reviewed(notebook, id, edition, profile).isPresent()) return false;
+        if (!rows.stream().map(Row::target).toList()
+                .equals(draft.declarations().stream().map(ProofDraft.Declaration::target).toList()))
+            throw new IllegalArgumentException("证明候选与目标列表不一致。");
+        ClaimDeskDraft.stage(notebook.store(), id, edition, page.key, candidateRows(page, rows), draft);
+        var proposal = ClaimDeskDraft.read(notebook.store(), id, edition, page.key, page.lines)
+                .orElseThrow(IOException::new);
+        return proposal.state(notebook.store(), id) == ClaimDeskDraft.State.READY;
+    }
+
+    private static String candidateRows(Page page, List<Row> rows) {
         var entries = rows.stream().map(row -> new Entry(row.id(), row.lines(), row.statement(), row.premises(),
-                List.of(), "", row.target())).toList();
+                List.of(), row.evidence(), row.target())).toList();
         String text = ClaimForm.format(entries);
         if (text.getBytes(UTF_8).length > MAX_FORM || !ClaimForm.parse(text, page.lines).equals(entries))
             throw new IllegalArgumentException("候选清单格式无效");
-        ProfileFiles.write(profile.toAbsolutePath().normalize(), "claim-candidates", digest(page.key) + ".txt",
-                text.getBytes(UTF_8));
+        return text;
     }
 
     /** Require explicit review of the exact Challenge and current archived manuscript. */
@@ -170,6 +190,23 @@ public final class ClaimDesk {
         }
         try {
             String sha = challenge(notebook, paperId);
+            try {
+                var candidate = ClaimDeskDraft.read(notebook.store(), paperId, edition, page.key, page.lines);
+                if (candidate.isPresent()) {
+                    var draft = candidate.get();
+                    if (!page.saved() && !page.priorUnavailable) rows = draft.rows();
+                    switch (draft.state(notebook.store(), paperId)) {
+                        case READY -> {
+                            warning += draft.preview(false);
+                            sha = draft.challenge();
+                        }
+                        case ACTIVE -> warning += "# 本机文件与本版候选一致。仍需人工核定及实际重放。\n";
+                        case CONFLICT -> warning += "# 本篇已有不同的 Lean 文件，已保留原件。请手动核对，无法自动启用候选。\n";
+                    }
+                }
+            } catch (IOException unavailable) {
+                warning += "# 无法核对本版 Lean 候选。已保留原件，仍可手动整理清单。\n";
+            }
             if (!sha.isEmpty()) {
                 warning += "# 仅在逐项核对本版正文、附录、补编及 lean/Challenge.lean 的定义、前提和结论无误后，将下一行的否改为是。每次修改须重核。\n"
                         + "# 全文核定=否 " + sha + "\n"
@@ -196,9 +233,15 @@ public final class ClaimDesk {
         var entries = ClaimForm.parse(form, page.lines);
         if (entries.isEmpty()) throw new IOException("请至少填写一项结论。");
         String payload = ClaimForm.format(entries);
+        ClaimDeskDraft requested = null;
+        if (ClaimDeskDraft.requested(form)) {
+            requested = ClaimDeskDraft.read(notebook.store(), paperId, edition, page.key, page.lines)
+                    .orElseThrow(() -> new IOException("本版候选已变化，请重新打开核对。"));
+            requested.validate(form, entries);
+        }
         var decision = form.lines().filter(line -> line.startsWith("# 全文核定=是")).toList();
         if (!decision.isEmpty()) {
-            String sha = challenge(notebook, paperId);
+            String sha = requested == null ? challenge(notebook, paperId) : requested.challenge();
             if (sha.isEmpty() || !decision.equals(List.of(APPROVAL + sha)))
                 throw new IOException("本篇 Lean 声明已变动或核定标记无效，请重新打开核对。");
             if (entries.stream().anyMatch(e -> e.statement().isBlank() || e.premises().isBlank()
@@ -213,8 +256,13 @@ public final class ClaimDesk {
         // A unique generation rejects old dialogs even after reverting to identical annotations.
         String body = UUID.randomUUID() + "\n" + payload;
         String record = digest(page.key + "\n" + body) + "\n" + body;
+        if (requested != null) {
+            if (record.getBytes(UTF_8).length > MAX_FORM) throw new IOException("本版清单过长，请精简后再保存。");
+            requested.install(notebook, paperId, edition);
+        }
         store.write(paperId, edition, page.record, record);
-        return "已保存到玩家本机档案。\n" + (decision.isEmpty() ? "" : "已记录本版人工核定，仍须实际重放并比较。\n")
+        return (requested == null ? "" : "已启用本版 Lean 候选，尚未重放。\n")
+                + "已保存到玩家本机档案。\n" + (decision.isEmpty() ? "" : "已记录本版人工核定，仍须实际重放并比较。\n")
                 + describe(notebook, gameHome,
                 new Page(paperId, edition, page.key, page.lines, page.candidates, entries, page.previous, record,
                         page.priorUnavailable));
