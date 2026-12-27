@@ -46,6 +46,7 @@ final class StudioSingleDrawJourneyTest {
     private final CompletableFuture<Void> second = new CompletableFuture<>();
     private final CompletableFuture<Boolean> finish = new CompletableFuture<>();
     @TempDir Path home;
+    private String answer = ANSWER;
     private ResearchSession room;
     private HttpServer server;
 
@@ -84,13 +85,13 @@ final class StudioSingleDrawJourneyTest {
             }
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
             exchange.sendResponseHeaders(200, 0);
-            int split = ANSWER.indexOf("\"question\"");
+            int split = answer.indexOf("\"question\"");
             first.orTimeout(30, TimeUnit.SECONDS).join();
             event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta")
-                    .put("delta", ANSWER.substring(0, split)));
+                    .put("delta", answer.substring(0, split)));
             second.orTimeout(30, TimeUnit.SECONDS).join();
             event(exchange, JSON.createObjectNode().put("type", "response.output_text.delta")
-                    .put("delta", ANSWER.substring(split)));
+                    .put("delta", answer.substring(split)));
             if (!finish.orTimeout(30, TimeUnit.SECONDS).join()) return;
             var done = JSON.createObjectNode().put("type", "response.completed");
             var output = done.putObject("response").put("status", "completed").putArray("output");
@@ -98,7 +99,7 @@ final class StudioSingleDrawJourneyTest {
                     .putObject("action").put("type", "search").putArray("sources")
                     .addObject().put("type", "url").put("url", SOURCE);
             output.addObject().put("type", "message").put("role", "assistant").put("status", "completed")
-                    .putArray("content").addObject().put("type", "output_text").put("text", ANSWER);
+                    .putArray("content").addObject().put("type", "output_text").put("text", answer);
             event(exchange, done);
         }
     }
@@ -130,7 +131,22 @@ final class StudioSingleDrawJourneyTest {
         return room.render().getRGB(98, 261, 708, height, null, 0, 708);
     }
 
-    @Test void oneConsentStreamsAndRevealsOneCardThatCanBeReplayedAfterRestart() throws Exception {
+    @Test void anUncertainCandidateShowsTheLocalReasonBeforeTheModelText() throws Exception {
+        answer = ANSWER.replace("\"clear\"", "\"uncertain\"");
+        byte[] mask = drawOnce();
+        assertFalse(room.state().path("revealing").asBoolean());
+        assertTrue(room.notebook.topics().cards().isEmpty());
+        click("draw_transcript");
+        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，收录 0 张，缺额 1 张。"));
+        assertTrue(room.report.contains("T1 与前作的重合情况待核\n\n模型公开输出"));
+        assertTrue(room.report.contains(answer));
+        assertArrayEquals(mask, room.screenshot());
+        assertFalse(room.state().toString().contains(TITLE));
+        press("report_close");
+        assertEquals(1, calls.size());
+    }
+
+    private byte[] drawOnce() throws Exception {
         var rules = Files.createDirectory(home.resolve("math_research_public"));
         Files.createDirectory(rules.resolve("analysis"));
         var scorer = "analysis/review_topics.py";
@@ -182,6 +198,11 @@ final class StudioSingleDrawJourneyTest {
 
         finish.complete(true);
         await(() -> !room.drawing());
+        return mask;
+    }
+
+    @Test void oneConsentStreamsAndRevealsOneCardThatCanBeReplayedAfterRestart() throws Exception {
+        byte[] mask = drawOnce();
         assertTrue(room.state().path("revealing").asBoolean(), () -> room.message);
         press("reveal_skip");
         var batch = room.notebook.topics().latestReveal().orElseThrow();
@@ -195,6 +216,7 @@ final class StudioSingleDrawJourneyTest {
         assertTrue(room.canReadDrawTranscript());
         click("draw_transcript");
         assertEquals(ResearchSession.Screen.REPORT, room.screen);
+        assertTrue(room.report.startsWith("本机审核  ·  本批登记 1 题，收录 1 张，缺额 0 张。"));
         assertTrue(room.report.contains(ANSWER));
         assertArrayEquals(mask, room.screenshot());
         assertFalse(room.state().toString().contains(TITLE));

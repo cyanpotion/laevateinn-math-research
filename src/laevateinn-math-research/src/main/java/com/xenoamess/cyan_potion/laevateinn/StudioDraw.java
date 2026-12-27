@@ -80,6 +80,25 @@ final class StudioDraw {
             return read(drained, false);
         }
 
+        String finishTranscript(TopicDraw.Result result) {
+            String text = finishTranscript();
+            if (text.isEmpty()) return "";
+            var batch = result.batch();
+            var review = new StringBuilder("本机审核  ·  ");
+            if (batch == null || batch.cutoff().isBlank()) {
+                review.append("本次没有完整审核记录。");
+            } else {
+                review.append("本批登记 ").append(batch.registered()).append(" 题，收录 ")
+                        .append(batch.cards().size()).append(" 张，缺额 ").append(batch.deficit()).append(" 张。");
+                var issues = batch.issues();
+                for (int i = 0; i < Math.min(5, issues.size()); i++) {
+                    review.append("\n").append(issues.get(i));
+                }
+                if (issues.size() > 5) review.append("\n另有 ").append(issues.size() - 5).append(" 项未收录。");
+            }
+            return review.append("\n\n模型公开输出").append(text.startsWith("\n") ? "" : "\n").append(text).toString();
+        }
+
         synchronized String finishTranscript() {
             String result = visible ? read(0, true) : "";
             finished = true;

@@ -2250,7 +2250,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 drawResult = ready;
                 boolean present = drawVisible();
                 drawWorker = null;
-                if (drawOutput == output) lastDrawTranscript = output.finishTranscript();
+                if (drawOutput == output) lastDrawTranscript = output.finishTranscript(ready);
                 drawOutput = null;
                 drawWait = null;
                 drawBackground = false;
