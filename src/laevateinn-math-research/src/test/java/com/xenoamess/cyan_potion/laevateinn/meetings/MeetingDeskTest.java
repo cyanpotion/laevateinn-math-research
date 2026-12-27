@@ -19,7 +19,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class MeetingDeskTest {
     private static final Path HOME = Path.of(".");
-    private static final String ID = "book-A";
+    private static final Card ORIGIN = new Card("card", "Paths", "Q", "", "", "X", true, false, "", "", "", "", "");
+    private static final String ID = Notebook.paperId(ORIGIN);
     @TempDir Path root;
     private Path profile;
     private Notebook notebook;
@@ -280,9 +281,8 @@ class MeetingDeskTest {
 
     private void checkpoint(ResearchRun run) throws IOException {
         Path folder = Files.createDirectories(paper(ID).resolve("research/workflow"));
-        var card = new Card("card", "Paths", "Q", "", "", "X", true, false, "", "", "", "", "");
         new JsonMapper().writeValue(folder.resolve("state.json").toFile(), java.util.Map.of(
-                "id", ID, "imported", false, "origin", card, "run", run));
+                "id", ID, "imported", false, "origin", ORIGIN, "run", run));
     }
 
     @Test void resumedSummaryCannotApplyOldAgreementToNewInstructions() throws Exception {

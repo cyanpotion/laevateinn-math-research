@@ -57,20 +57,21 @@ class ResearchSchedulerTest {
     @Test
     void openingAnExistingPausedNotebookDoesNotRequireAWritableRepository() throws Exception {
         var notebook = new Notebook(directory, directory.resolve("profile"));
-        var paper = directory.resolve("researches/paper-A");
-        var folder = Files.createDirectories(paper.resolve("research/workflow"));
-        json.writeValue(paper.resolve("paper.json").toFile(),
-                Map.of("schema", 1, "paper_id", "A", "title", "Test", "versions", List.of()));
-        var paused = ResearchRun.start("A", 1).pause();
         var card = new Card("c", "Test", "Question", "", "", "X", true,
                 false, "", "", "", "", "");
+        String id = Notebook.paperId(card);
+        var paper = directory.resolve("researches/paper-" + id);
+        var folder = Files.createDirectories(paper.resolve("research/workflow"));
+        json.writeValue(paper.resolve("paper.json").toFile(),
+                Map.of("schema", 1, "paper_id", id, "title", "Test", "versions", List.of()));
+        var paused = ResearchRun.start(id, 1).pause();
         json.writeValue(folder.resolve("state.json").toFile(),
-                Map.of("id", "A", "imported", false, "origin", card, "run", paused));
+                Map.of("id", id, "imported", false, "origin", card, "run", paused));
         try (var scheduler = new ResearchScheduler(notebook, 1, ready -> {
             throw new IOException("不应触发派发");
         })) {
-            assertEquals(paused, await(scheduler.schedule("A")));
-            assertEquals(paused, notebook.run("A").orElseThrow());
+            assertEquals(paused, await(scheduler.schedule(id)));
+            assertEquals(paused, notebook.run(id).orElseThrow());
             assertThrows(ExecutionException.class, () -> await(scheduler.schedule("missing")));
         }
     }
