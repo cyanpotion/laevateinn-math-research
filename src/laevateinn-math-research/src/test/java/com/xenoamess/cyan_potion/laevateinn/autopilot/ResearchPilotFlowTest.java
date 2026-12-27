@@ -783,6 +783,79 @@ final class ResearchPilotFlowTest {
         }
     }
 
+    private LocalChannel limited(ResearchPilot.Delivery delivery) {
+        return new LocalChannel() {
+            @Override String answer(int step, Message message) throws IOException {
+                assertFalse(message.input().contains(ResearchPilot.RATE_LIMIT_GAP));
+                throw ResearchPilot.Unavailable.rateLimited(delivery);
+            }
+        };
+    }
+
+    @Test void onlyTheCurrentTransportReceiptIdentifiesALimitEvenAfterRepeatedRefusals() throws Exception {
+        try (var pilot = pilot(ignored -> { })) {
+            var rejected = run(pilot, limited(ResearchPilot.Delivery.REJECTED));
+            assertEquals(Action.REJECT, rejected.history().getLast().action());
+            assertEquals(0, rejected.used());
+            assertEquals(List.of(ResearchPilot.RATE_LIMIT_GAP), rejected.gaps());
+            var held = pilot.change(id, run -> run.instruct("late", STEER).pause().stop().resume());
+            assertTrue(ResearchPilot.rateLimited(held));
+            assertFalse(ResearchPilot.rateLimited(pilot.change(id, ResearchRun::recover)));
+
+            var interrupted = run(pilot, limited(ResearchPilot.Delivery.ACCEPTED));
+            assertEquals(Action.INTERRUPT, interrupted.history().getLast().action());
+            assertTrue(ResearchPilot.rateLimited(new Notebook(home, profile).run(id).orElseThrow()));
+            assertEquals(1, interrupted.total());
+            pilot.change(id, ResearchRun::recover);
+            var other = run(pilot, new LocalChannel() {
+                @Override String answer(int step, Message message) throws IOException {
+                    throw new ResearchPilot.Unavailable(ResearchPilot.Delivery.REJECTED);
+                }
+            });
+            assertTrue(other.gaps().contains(ResearchPilot.RATE_LIMIT_GAP));
+            assertFalse(ResearchPilot.rateLimited(other));
+            assertEquals(1, other.used());
+        }
+    }
+
+    @Test void aModelGapCannotGrantHandoffOrHideALaterTransportLimit() throws Exception {
+        try (var pilot = pilot(ignored -> { })) {
+            var model = run(pilot, new LocalChannel() {
+                @Override String answer(int step, Message message) {
+                    return BLOCKED.replace("核对原文", ResearchPilot.RATE_LIMIT_GAP);
+                }
+            });
+            assertTrue(model.gaps().contains(ResearchPilot.RATE_LIMIT_GAP));
+            assertFalse(ResearchPilot.rateLimited(model));
+            var pending = model.recover().dispatch(revision, "rules");
+            assertFalse(ResearchPilot.rateLimited(pending.reject(pending.pending().id(), "其他原因")));
+            pilot.change(id, ResearchRun::recover);
+            assertTrue(ResearchPilot.rateLimited(run(pilot, limited(ResearchPilot.Delivery.REJECTED))));
+        }
+    }
+
+    @Test void rateLimitAfterBlindAcceptanceCountsOnceButUnknownDeliveryStaysReserved() throws Exception {
+        notebook.saveRun(id, ResearchRun.start(id, 6).instruct("private", STEER));
+        try (var pilot = pilot(ignored -> { })) {
+            var pair = limited(ResearchPilot.Delivery.REJECTED);
+            var stopped = run(pilot, pair);
+            assertEquals(List.of(6), pair.blind);
+            assertEquals(List.of(6), pair.main);
+            assertEquals(Action.INTERRUPT, stopped.history().getLast().action());
+            assertEquals(1, stopped.used());
+            assertTrue(ResearchPilot.rateLimited(stopped));
+
+            pilot.change(id, ResearchRun::recover);
+            var unknown = run(pilot, limited(ResearchPilot.Delivery.UNKNOWN));
+            assertEquals(Status.UNKNOWN, unknown.status());
+            assertNotNull(unknown.pending());
+            assertEquals(1, unknown.total());
+            assertEquals(stopped.gaps(), unknown.gaps());
+            assertFalse(ResearchPilot.rateLimited(unknown));
+            assertTrue(applied.isEmpty());
+        }
+    }
+
     @Test void unknownDeliveryIsNotReplayedAfterRestartOrChargedAsACompletedReply() throws Exception {
         var channel = new LocalChannel() {
             @Override String answer(int step, Message message) throws IOException {

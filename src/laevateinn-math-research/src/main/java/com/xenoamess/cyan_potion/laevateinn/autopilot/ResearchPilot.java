@@ -32,20 +32,62 @@ public final class ResearchPilot implements AutoCloseable {
 
     public static final class Unavailable extends IOException {
         @java.io.Serial private static final long serialVersionUID = 1L;
+        private enum Reason { OTHER, BUDGET, RATE_LIMIT }
         private final Delivery delivery;
-        private final boolean budget;
+        private final Reason reason;
+
         public Unavailable(Delivery delivery) {
-            this(delivery, false);
+            this(delivery, Reason.OTHER);
         }
-        private Unavailable(Delivery delivery, boolean budget) {
+
+        private Unavailable(Delivery delivery, Reason reason) {
             super("本轮没有取得完整回复。");
             this.delivery = delivery;
-            this.budget = budget;
+            this.reason = reason;
         }
 
         public Delivery delivery() { return delivery; }
 
-        public static Unavailable budget() { return new Unavailable(Delivery.REJECTED, true); }
+        public static Unavailable budget() { return new Unavailable(Delivery.REJECTED, Reason.BUDGET); }
+
+        public static Unavailable rateLimited(Delivery delivery) {
+            return new Unavailable(delivery, Reason.RATE_LIMIT);
+        }
+    }
+
+    public static final String RATE_LIMIT_GAP =
+            "Codex 限流，尚未确认额度耗尽。请先等待或在「管理用量」核对，确认触限后可禁用原账号再交接。";
+
+    // ResearchRun deduplicates gaps. A repeated limit must still leave a fresh local receipt,
+    // including when an earlier model reply happened to supply exactly the same text.
+    private static String rateLimitGap(List<String> previous) {
+        String gap = RATE_LIMIT_GAP;
+        for (int n = 2; previous.contains(gap); n++) gap = RATE_LIMIT_GAP + "（记录 " + n + "）";
+        return gap;
+    }
+
+    /** Only a new transport gap on the current blocked attempt can identify a rate limit. */
+    public static boolean rateLimited(ResearchRun run) {
+        if (run.phase() != ResearchRun.Status.BLOCKED) return false;
+        var history = run.history();
+        for (int i = history.size() - 1; i > 0; i--) {
+            var event = history.get(i);
+            if (event.step() != run.step() || event.group() != run.group()) return false;
+            switch (event.action()) {
+                case INSTRUCT, PAUSE, STOP, RESUME -> { }
+                case REJECT, INTERRUPT -> {
+                    var prior = history.get(i - 1);
+                    var before = prior.gaps();
+                    var after = event.gaps();
+                    return event.attempt() != null && event.attempt().equals(prior.attempt())
+                            && event.report() == null && after.equals(run.gaps())
+                            && after.size() == before.size() + 1 && after.subList(0, before.size()).equals(before)
+                            && after.getLast().equals(rateLimitGap(before));
+                }
+                default -> { return false; }
+            }
+        }
+        return false;
     }
 
     /** Search metadata is supplied by the transport separately from model-authored JSON. */
@@ -373,11 +415,15 @@ public final class ResearchPilot implements AutoCloseable {
         } catch (ReviewStage.Unavailable | RulesChanged invalid) {
             return accepted ? Result.interrupted(invalid.getMessage()) : Result.rejected(invalid.getMessage());
         } catch (Unavailable e) {
-            if (e.budget) {
+            if (e.reason == Unavailable.Reason.BUDGET) {
                 String reason = "本机预算不足或记录不可用，请在研究状态中核对研究预算。";
                 return accepted ? Result.interrupted(reason) : Result.rejected(reason);
             }
             if (e.delivery == Delivery.UNKNOWN) return Result.unknown();
+            if (e.reason == Unavailable.Reason.RATE_LIMIT) {
+                String reason = rateLimitGap(run.gaps());
+                return e.delivery == Delivery.ACCEPTED || accepted ? Result.interrupted(reason) : Result.rejected(reason);
+            }
             if (e.delivery == Delivery.ACCEPTED || accepted) {
                 return Result.interrupted("本轮已受理但缺完整结果或检索凭据，请检查账号和检索能力。");
             }
