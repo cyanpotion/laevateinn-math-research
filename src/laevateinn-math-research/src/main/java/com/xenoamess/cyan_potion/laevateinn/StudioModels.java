@@ -13,7 +13,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Session preferences only. Resolve on the registration's live catalog without changing its default pin. */
 final class StudioModels {
@@ -26,10 +29,74 @@ final class StudioModels {
     // Serialize edits with catalog changes and take each multistep snapshot under the same advisor lock.
     private final Map<UUID, Map<Integer, Choice>> registrations = new HashMap<>();
     private final Map<Paper, Map<Integer, Choice>> papers = new HashMap<>();
+    private record Delegation(String id, int firstStep) { }
+    private final Map<CompletionStage<?>, Delegation> delegated = new ConcurrentHashMap<>();
 
     private record Paper(UUID owner, Path library, String id) { }
     private record Settings(Paper key, Account login, Map<Integer, Choice> global, Map<Integer, Choice> local) {
         Choice override(int step) { return local.getOrDefault(step, global.get(step)); }
+    }
+
+    // A preview does not bind anything. A new delegation of the same paper owns a different future.
+    void track(String id, int firstStep, CompletionStage<?> result) {
+        delegated.put(result, new Delegation(id, firstStep));
+        result.whenComplete((ignored, failure) -> delegated.remove(result));
+    }
+
+    /** A refresh temporarily clears even explicitly pinned models while waiting for the network. */
+    boolean allowRefresh(ResearchSession s) {
+        if (!s.queue.approvedPapers().isEmpty()) return pauseHint(s, true);
+        if (!delegated.isEmpty()) return pauseHint(s, false);
+        return true;
+    }
+
+    boolean allowDefault(ResearchSession s, ResearchSession.ModelChoice choice) {
+        if (!s.queue.active() && delegated.isEmpty()) return true;
+        synchronized (s.advisor) {
+            try {
+                var current = settings(s, "");
+                return allowChange(s, current, current.global(), new Choice(choice.slug(), choice.effort()));
+            } catch (IOException unavailable) {
+                s.message = unavailable.getMessage();
+                return false;
+            }
+        }
+    }
+
+    // Compare effective choices, so changes to the draw, unrelated papers, and overridden
+    // defaults stay available. Like Snapshot.valid(), compare every step in the approved range.
+    private boolean allowChange(ResearchSession s, Settings edit, Map<Integer, Choice> next, Choice nextDefault)
+            throws IOException {
+        for (String id : s.queue.approvedPapers()) {
+            if (affects(s.advisor, new Delegation(id, 1), edit, next, nextDefault)) return pauseHint(s, true);
+        }
+        for (var grant : delegated.values()) {
+            if (affects(s.advisor, grant, edit, next, nextDefault)) return pauseHint(s, false);
+        }
+        return true;
+    }
+
+    private boolean affects(Advisor advisor, Delegation grant, Settings edit, Map<Integer, Choice> next,
+                            Choice nextDefault) throws IOException {
+        Paper key = edit.key();
+        boolean account = key.id().isEmpty();
+        if (!account && !key.id().equals(grant.id())) return false;
+        var local = account ? papers.getOrDefault(new Paper(key.owner(), key.library(), grant.id()), Map.of())
+                : edit.local();
+        var nextGlobal = account ? next : edit.global();
+        var nextLocal = account ? local : next;
+        for (int step = grant.firstStep(); step < STEPS.size(); step++) {
+            Choice before = local.getOrDefault(step, edit.global().get(step));
+            Choice after = nextLocal.getOrDefault(step, nextGlobal.getOrDefault(step, nextDefault));
+            if (!Objects.equals(before, after)
+                    && !advisor.resolveChoice(before).equals(advisor.resolveChoice(after))) return true;
+        }
+        return false;
+    }
+
+    private static boolean pauseHint(ResearchSession s, boolean queued) {
+        s.message = StudioAccountActions.pauseHint(queued, "调整模型设置");
+        return false;
     }
 
     private Settings settings(ResearchSession s, String paperId) throws IOException {
@@ -118,6 +185,7 @@ final class StudioModels {
                     return;
                 }
                 Map<Integer, Choice> next = original.parse(s.advisor, value);
+                if (!allowChange(s, current.settings, next, null)) return;
                 if (key.id().isEmpty()) registrations.put(key.owner(), next);
                 else if (next.isEmpty()) papers.remove(key);
                 else papers.put(key, next);

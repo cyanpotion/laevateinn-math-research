@@ -35,6 +35,14 @@ final class StudioAccountActions {
             default -> { }
         }
         if (busy(s)) return;
+        if (id.equals("models")) {
+            if (!s.models.allowRefresh(s)) return;
+            s.async("正在获取模型", () -> {
+                int size = s.advisor.refreshModels().size();
+                return () -> s.message = "已取得 " + size + " 项模型信息。";
+            });
+            return;
+        }
         // Settings shortcuts can replace the selected login or cancel outstanding requests.
         if (id.equals("login") || id.equals("logout")) {
             if (researchBusy(s)) return;
@@ -176,9 +184,13 @@ final class StudioAccountActions {
     // Queued grants and background turns can outlive the foreground worker and its progress line.
     private static boolean researchBusy(ResearchSession s) {
         if (!s.researchInProgress()) return false;
-        s.message = s.queue.active() ? "请先在「研究队列」暂停递补，等已委托的研究结束或暂停后再操作账号。"
-                : "请先暂停自动研究，等本轮结束后再操作当前账号。";
+        s.message = pauseHint(s.queue.active(), "操作当前账号");
         return true;
+    }
+
+    static String pauseHint(boolean queued, String action) {
+        return (queued ? "请先在「研究队列」暂停递补，等已委托的研究结束或暂停后再"
+                : "请先暂停自动研究，等本轮结束后再") + action + "。";
     }
 
     private boolean stillCurrent(ResearchSession s, int index, Profile shown) {

@@ -1082,6 +1082,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
 
     private void selectModel(boolean change) {
         var choice = chooseModel(advisor.listModels(), advisor.model(), advisor.effort(), change);
+        if (!models.allowDefault(this, choice)) return;
         advisor.select(choice.slug(), choice.effort());
         message = "已选择 " + choice.slug() + " · " + choice.effort() + "，以实际请求结果为准。";
     }
@@ -1389,12 +1390,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     };
                 });
             }
-            case "login", "logout" -> accounts.press(this, id);
+            case "login", "logout", "models" -> accounts.press(this, id);
             case "step_models", "paper_models" -> models.request(this, id.equals("paper_models"));
-            case "models" -> async("正在获取模型", () -> {
-                int size = advisor.refreshModels().size();
-                return () -> message = "已取得 " + size + " 项模型信息。";
-            });
             case "chat" -> dialogue.request(this, value -> ask(false, value, false));
             case "verify_codex" -> {
                 if (!codex.installed()) {
@@ -1681,6 +1678,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         var id = expected.id();
         if (pilot == null) pilot = createPilot(source);
         var result = pilot.start(expected, goal, current, channel);
+        models.track(id, expected.step(), result);
         automationStatus.put(id, "等待调度");
         result.whenComplete((state, failure) -> updates.add(() -> {
             if (source != notebook) return;

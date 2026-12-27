@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -28,7 +29,9 @@ class StudioAccountDispatchTest {
     private record Prompt(String text, Consumer<String> submit) {}
     private static final String CATALOG = """
             {"models":[{"slug":"gpt-6-astra","display_name":"Test","visibility":"list",
-            "supported_reasoning_levels":["xhigh"]}]}
+            "supported_reasoning_levels":["xhigh","high"]},
+            {"slug":"alternate","display_name":"Other","visibility":"list",
+            "supported_reasoning_levels":["xhigh","high"]}]}
             """;
 
     private static void rules(Path home) throws IOException {
@@ -47,6 +50,26 @@ class StudioAccountDispatchTest {
         var preview = forms.remove();
         preview.submit.accept(preview.text);
         assertTrue(room.queue.active() && room.progress.isEmpty());
+    }
+
+    private static void checkModelProtection(ResearchSession room, ArrayDeque<Prompt> forms, String reason)
+            throws IOException {
+        var before = room.advisor.resolveChoice(null);
+        for (String action : List.of("model", "effort", "models", "step_models")) {
+            switch (action) {
+                case "models" -> click(room, action);
+                case "step_models" -> {
+                    click(room, action);
+                    var form = forms.remove();
+                    form.submit.accept(form.text.replace("1 开题=继承", "1 开题=2 high"));
+                }
+                default -> press(room, action);
+            }
+            assertTrue(room.message.contains(reason) && room.message.contains("模型"), () -> action + room.message);
+            assertTrue(room.progress.isEmpty());
+            assertEquals(before, room.advisor.resolveChoice(null));
+            assertEquals(before, room.models.resolve(room, "other-paper", 1));
+        }
     }
 
     @Test @Timeout(60)
@@ -90,6 +113,7 @@ class StudioAccountDispatchTest {
             assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty(), () -> room.message);
             assertSame(original, advisor.profiles().getFirst().identity().orElseThrow());
             assertTrue(calls.isEmpty());
+            checkModelProtection(room, forms, "暂停递补");
             press(room, "accounts");
             oldLogout.submit.accept("退出");
             assertTrue(room.message.contains("暂停递补"), () -> room.message);
@@ -113,6 +137,7 @@ class StudioAccountDispatchTest {
             assertTrue(room.message.contains("暂停自动研究") && room.progress.isEmpty(), () -> room.message);
             assertSame(original, advisor.profiles().getLast().identity().orElseThrow());
             assertEquals(1, room.delegatedPapers());
+            checkModelProtection(room, forms, "暂停自动研究");
             press(room, "accounts");
             finish.countDown();
             await(room, () -> !room.researchInProgress());
@@ -125,8 +150,124 @@ class StudioAccountDispatchTest {
             assertFalse(advisor.usageLimited());
             assertTrue(advisor.profiles().getLast().usageLimited());
             assertEquals(List.of("Bearer synthetic-" + owner), calls);
+            press(room, "settings", "model", "effort");
+            assertEquals("alternate", advisor.model());
+            assertEquals("high", advisor.effort());
         } finally {
             finish.countDown();
+            server.stop(0);
+        }
+    }
+
+    @Test @Timeout(40)
+    void onlyEffectiveModelChangesAreBlockedAndPausingDuringOpeningReleasesTheQueue(@TempDir Path home)
+            throws Exception {
+        Path profile = home.resolve("player");
+        rules(home);
+        var calls = new CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/", exchange -> {
+            calls.add(exchange.getRequestURI().getPath());
+            reply(exchange, CATALOG);
+        });
+        server.start();
+        try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+             var room = new ResearchSession(home, profile, true, advisor)) {
+            var forms = new ArrayDeque<Prompt>();
+            room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
+            press(room, "settings");
+            click(room, "login");
+            await(room, () -> room.progress.isEmpty());
+            click(room, "step_models");
+            var initial = forms.remove();
+            initial.submit.accept(initial.text.replace("=继承", "=1 xhigh"));
+            approveOne(room, forms);
+            press(room, "settings", "model", "effort");
+            assertEquals("alternate", advisor.model());
+            assertEquals("high", advisor.effort());
+
+            click(room, "step_models");
+            var equivalent = forms.remove();
+            equivalent.submit.accept(equivalent.text.replace("0 选题=1 xhigh", "0 选题=2 high")
+                    .replace("1 开题=1 xhigh", "1 开题=最新"));
+            assertEquals(advisor.resolveChoice(null), room.models.resolve(room, "", 0));
+            assertEquals("gpt-6-astra", room.models.resolve(room, "another", 1).slug());
+            click(room, "models");
+            assertTrue(room.message.contains("暂停递补") && room.progress.isEmpty());
+            room.tick();
+            assertTrue(room.queue.active());
+            click(room, "step_models");
+            var changed = forms.remove();
+            assertTrue(changed.text.contains("1 开题=最新"));
+            changed.submit.accept(changed.text.replace("7 梳理经验与上架=1 xhigh", "7 梳理经验与上架=继承"));
+            assertTrue(room.message.contains("暂停递补"));
+            press(room, "pool", "queue_open", "queue_pause", "settings");
+            assertThrows(IllegalArgumentException.class, () -> press(room, "models"));
+            click(room, "models");
+            await(room, () -> !room.researchInProgress());
+            assertEquals(List.of("/v1/models", "/v1/models"), calls);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test @Timeout(40)
+    void unrelatedPapersAndEarlierStepsRemainEditableAndCancelledGrantsDoNotSurviveRestart(@TempDir Path home)
+            throws Exception {
+        var profile = home.resolve("player");
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/models", exchange -> reply(exchange, CATALOG));
+        server.start();
+        try {
+            try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+                 var room = new ResearchSession(home, profile, true, advisor)) {
+                advisor.login();
+                var forms = new ArrayDeque<Prompt>();
+                room.editor = (title, text, accept) -> forms.add(new Prompt(text, accept));
+                press(room, "pool");
+                room.execute("add_topic", JSON.createObjectNode().put("title", "Graphs").put("question", "How many vertices?"));
+                press(room, "start", "research_record");
+                String id = room.paper.id();
+
+                // Control the lifecycle of the model guard separately from the real dispatch test.
+                var background = new CompletableFuture<Void>();
+                room.models.track("another-paper", 2, background);
+                click(room, "paper_models");
+                var local = forms.remove();
+                local.submit.accept(local.text.replace("2 选刊=继承", "2 选刊=2 high"));
+                assertEquals("alternate", room.models.resolve(room, id, 2).slug());
+                press(room, "settings");
+                click(room, "step_models");
+                var earlier = forms.remove();
+                earlier.submit.accept(earlier.text.replace("1 开题=继承", "1 开题=2 high"));
+                assertEquals("alternate", room.models.resolve(room, "another-paper", 1).slug());
+
+                var current = new CompletableFuture<Void>();
+                room.models.track(id, 2, current);
+                click(room, "step_models");
+                var conflicting = forms.remove();
+                conflicting.submit.accept(conflicting.text.replace("2 选刊=继承", "2 选刊=1 high"));
+                assertTrue(room.message.contains("暂停自动研究"));
+                background.cancel(false);
+                // This paper has a local override, so the same global change is now safe.
+                click(room, "step_models");
+                var safe = forms.remove();
+                safe.submit.accept(safe.text.replace("2 选刊=继承", "2 选刊=1 high"));
+                assertEquals("high", room.models.resolve(room, "another-paper", 2).effort());
+                assertEquals("alternate", room.models.resolve(room, id, 2).slug());
+                assertFalse(room.models.allowRefresh(room));
+                current.completeExceptionally(new IOException());
+                assertTrue(room.models.allowRefresh(room));
+                room.models.track(id, 3, new CompletableFuture<>());
+            }
+            try (var advisor = SyntheticAdvisor.open(home, profile, server.getAddress().getPort());
+                 var room = new ResearchSession(home, profile, true, advisor)) {
+                advisor.login();
+                press(room, "settings", "model");
+                assertEquals("alternate", advisor.model());
+                assertTrue(room.models.allowRefresh(room));
+            }
+        } finally {
             server.stop(0);
         }
     }

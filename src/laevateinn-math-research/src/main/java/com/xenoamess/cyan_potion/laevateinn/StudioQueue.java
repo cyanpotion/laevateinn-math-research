@@ -56,6 +56,15 @@ final class StudioQueue implements AutoCloseable {
     boolean showing() { return page >= 0 && room.screen == ResearchSession.Screen.POOL; }
     void hide() { page = -1; if (!active()) ticket++; }
     boolean active() { return opening != null || !waiting.isEmpty(); }
+
+    /** Only current grants constrain model choices. A cancelled opening may still be creating files. */
+    List<String> approvedPapers() {
+        var ids = new ArrayList<String>();
+        if (opening != null && opening.ticket == ticket) ids.add(Notebook.paperId(opening.grant.card));
+        for (Grant grant : waiting) ids.add(Notebook.paperId(grant.card));
+        return ids;
+    }
+
     private List<Entry> entries() { return snapshot == null ? List.of() : snapshot.entries(); }
     int size() { return entries().size(); }
     boolean contains(String id) { return entries().stream().anyMatch(e -> e.cardId().equals(id)); }
