@@ -1,6 +1,9 @@
 package com.xenoamess.cyan_potion.laevateinn.inference;
 
+import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 /**
  * Receives visible text and payload-free activity updates on the requesting thread.
@@ -12,6 +15,28 @@ public interface ResponseActivity extends Consumer<String> {
     enum Phase {
         CONNECTING, CONNECTED, ACCEPTED, SEARCHING, SEARCHED, GENERATING, COMPLETED, HEARTBEAT, STALLED
     }
+
+    /** Identifiers for one POST. Empty server IDs and a sequence of -1 mean unavailable. */
+    record Receipt(UUID clientRequestId, String requestId, String responseId, long sequenceNumber) {
+        private static final Pattern REQUEST = Pattern.compile(
+                "req_[A-Za-z0-9_-]{1,124}|[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+        private static final Pattern RESPONSE = Pattern.compile("resp_[A-Za-z0-9_-]{1,123}");
+
+        public Receipt {
+            Objects.requireNonNull(clientRequestId);
+            if (requestId == null || !REQUEST.matcher(requestId).matches()) requestId = "";
+            if (responseId == null || !RESPONSE.matcher(responseId).matches()) responseId = "";
+            if (sequenceNumber < -1) throw new IllegalArgumentException("Invalid sequence number");
+        }
+
+        @Override public String toString() { return "Receipt[stream]"; }
+    }
+
+    /** Optional caller-generated ID for the first POST. The transport supplies a fresh UUID by default. */
+    default UUID clientRequestId() { return null; }
+
+    /** A local trace update. Neither an ID nor a sequence number authorizes a retry or proves completion. */
+    default void receipt(Receipt value) { }
 
     /** Text is provisional until COMPLETED, which requires a clean end and a validated result. */
     void activity(Phase phase);

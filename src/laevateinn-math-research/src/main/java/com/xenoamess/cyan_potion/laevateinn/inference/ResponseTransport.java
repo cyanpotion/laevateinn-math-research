@@ -11,6 +11,7 @@ import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Kind;
 import com.xenoamess.cyan_potion.laevateinn.inference.ResponsesClient.Progress;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.FilterInputStream;
 import java.io.IOException;
@@ -32,8 +33,10 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /** HTTP and SSE framing. Failures retain routing diagnostics without keeping payloads. */
@@ -118,8 +121,17 @@ final class ResponseTransport implements AutoCloseable {
         HttpRequest request = request(token, "responses").timeout(Duration.ofMinutes(10))
                 .header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(ResponseBounds.encode(body))).build();
+                .header("X-Client-Request-Id", stream.newRequest().toString())
+                .POST(singleUseBody(ResponseBounds.encode(body))).build();
         return exchange(request, stream, windows, (input, receipt) -> readStream(input, receipt, stream));
+    }
+
+    // A client request ID is for tracing, not deduplication. Even if HttpClient internally
+    // retries an exchange, a second subscription cannot send the generation payload again.
+    static HttpRequest.BodyPublisher singleUseBody(byte[] bytes) {
+        var source = new AtomicReference<>(new ByteArrayInputStream(bytes));
+        var once = HttpRequest.BodyPublishers.ofInputStream(() -> source.getAndSet(null));
+        return HttpRequest.BodyPublishers.fromPublisher(once, bytes.length);
     }
 
     private HttpRequest.Builder request(String token, String resource) throws Failure {
@@ -243,7 +255,10 @@ final class ResponseTransport implements AutoCloseable {
         }
         boolean readingStream = false;
         try (InputStream body = watched != null ? watched : response.body()) {
-            if (stream != null) stream.signal(Phase.CONNECTED);
+            if (stream != null) {
+                stream.checkpoint(receipt.requestId, null, -1);
+                stream.signal(Phase.CONNECTED);
+            }
             if (windows != null && (receipt.status == 200 || receipt.status == 429)) {
                 try {
                     UsageWindows.fromHeaders(response.headers(), Instant.now()).ifPresent(windows);
@@ -334,6 +349,7 @@ final class ResponseTransport implements AutoCloseable {
         private final ResponseBounds deltas;
         private final Consumer<Progress> progress;
         private final ResponseActivity listener;
+        private ResponseActivity.Receipt trace;
         private final Map<Part, Preview> parts = new HashMap<>();
         private final BitSet withheld = new BitSet();
         private final Set<String> withheldIds = new HashSet<>();
@@ -349,6 +365,24 @@ final class ResponseTransport implements AutoCloseable {
             deltas = new ResponseBounds(listener == null ? delta : ignored -> { });
         }
 
+        private UUID newRequest() {
+            // A local tool continuation is a distinct POST and must get its own UUID.
+            UUID id = listener != null && trace == null ? listener.clientRequestId() : null;
+            if (id == null) id = UUID.randomUUID();
+            if (listener != null) trace = new ResponseActivity.Receipt(id, "", "", -1);
+            return id;
+        }
+
+        private void checkpoint(String requestId, String responseId, long sequence) {
+            if (listener == null) return;
+            if (responseId == null) responseId = trace.responseId();
+            var next = new ResponseActivity.Receipt(trace.clientRequestId(), requestId, responseId, sequence);
+            if (!next.equals(trace)) {
+                trace = next;
+                listener.receipt(trace);
+            }
+        }
+
         private void sending() {
             search = null;
             parts.clear();
@@ -357,6 +391,7 @@ final class ResponseTransport implements AutoCloseable {
             outputIndex = 0;
             displayed = new Preview();
             progress.accept(Progress.SENDING);
+            if (listener != null) listener.receipt(trace);
             signal(Phase.CONNECTING);
         }
 
@@ -503,8 +538,14 @@ final class ResponseTransport implements AutoCloseable {
                 }
                 // A completed turn can authorize a document read or a manuscript draft. Reject
                 // contradictory response IDs before displaying a delta or accepting any output.
-                responseId = receipt.bind(responseId, event.path("response_id"));
-                responseId = receipt.bind(responseId, response.path("id"));
+                String bound = receipt.bind(responseId, event.path("response_id"));
+                bound = receipt.bind(bound, response.path("id"));
+                // A keepalive's sequence counts connection traffic, not response events.
+                if ("keepalive".equals(type)) {
+                    stream.signal(Phase.HEARTBEAT);
+                    continue;
+                }
+                responseId = bound;
                 JsonNode number = event.path("sequence_number");
                 if (sequence >= 0 || !number.isMissingNode()) {
                     if (!number.isIntegralNumber() || !number.canConvertToLong() || number.longValue() < 0
@@ -591,6 +632,12 @@ final class ResponseTransport implements AutoCloseable {
                         // Unknown payloads and private reasoning may show liveness only.
                         if (!admission) stream.signal(Phase.HEARTBEAT);
                     }
+                }
+                // ChatGPT plan HTTP streams use store=false and do not support background
+                // retrieval. Keep the last verified position for diagnostics only.
+                if (accepted && type.startsWith("response.")) {
+                    boolean identified = recognized && (event.hasNonNull("response_id") || response.hasNonNull("id"));
+                    stream.checkpoint(receipt.requestId, identified ? responseId : null, sequence);
                 }
                 // Repeated searches and private deltas can be real work despite
                 // showing only a generic heartbeat in the UI. Never expose their data.
@@ -752,6 +799,8 @@ final class ResponseTransport implements AutoCloseable {
     }
 
     private record Receipt(int status, String requestId, String retryAfter) {
+        @Override public String toString() { return "Receipt[HTTP " + status + "]"; }
+
         void checkPart(JsonNode part, boolean finished) throws Failure {
             if ("refusal".equals(part.path("type").textValue())) throw failure(Kind.RESTRICTED, "refusal");
             if (finished && invalidItem(part)) throw failure(Kind.INCOMPLETE, "invalid_text_part");

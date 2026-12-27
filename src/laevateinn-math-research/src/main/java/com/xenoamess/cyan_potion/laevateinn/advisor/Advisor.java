@@ -973,7 +973,12 @@ public final class Advisor implements AutoCloseable {
         Consumer<String> textPreview = guarded(request, round, delta);
         Consumer<String> preview = delta instanceof ResponseActivity listener ? new ResponseActivity() {
             private final Consumer<Phase> phases = guarded(request, round, listener::activity);
+            private final Consumer<Receipt> receipts = guarded(request, round, listener::receipt);
 
+            @Override public UUID clientRequestId() {
+                return currentRequest() == request ? listener.clientRequestId() : null;
+            }
+            @Override public void receipt(Receipt value) { receipts.accept(value); }
             @Override public void accept(String text) { textPreview.accept(text); }
             @Override public void activity(Phase phase) { phases.accept(phase); }
         } : textPreview;
