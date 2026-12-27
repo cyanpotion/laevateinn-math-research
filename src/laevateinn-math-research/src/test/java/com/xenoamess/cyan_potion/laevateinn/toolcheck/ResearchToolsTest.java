@@ -3,8 +3,7 @@ package com.xenoamess.cyan_potion.laevateinn.toolcheck;
 import com.xenoamess.cyan_potion.laevateinn.lean.LeanToolchains;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import java.io.File;
 import java.io.IOException;
@@ -21,6 +20,7 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 import static java.nio.charset.StandardCharsets.UTF_16LE;
 import static org.junit.jupiter.api.Assertions.*;
 
+@Isolated("The synthetic laevateinn.python must never be visible to concurrent scoring or topic tests")
 class ResearchToolsTest {
     private static final boolean WINDOWS = File.separatorChar == '\\';
 
@@ -290,7 +290,6 @@ class ResearchToolsTest {
     }
 
     @Test
-    @ResourceLock(Resources.SYSTEM_PROPERTIES)
     void reviewInterpreterPropertyIsVisibleButCannotOverrideTheCollectionExclusion() throws IOException {
         Path configured = binary(root.resolve("selected tools"), "python");
         Path explicit = binary(root.resolve("another"), "python");
