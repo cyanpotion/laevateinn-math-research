@@ -615,13 +615,31 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
         watchWorker.start();
     }
 
+    private long usageSecond = -1;
+
+    private String usageReport() {
+        return StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now(), accounts.refresh::status);
+    }
+
     /** Called on the game thread after Swing events or async requests. */
     public void tick() {
         refreshClock(Math.floorDiv(System.currentTimeMillis(), 60_000L));
         Runnable action;
         while ((action = updates.poll()) != null) action.run();
         if (!quit && queue.tick()) revision++;
-        if (!quit && !accounts.saving() && accounts.refresh.tick(this, System.nanoTime())) revision++;
+        boolean accountChanged = !quit && !accounts.saving() && accounts.refresh.tick(this, System.nanoTime());
+        if (accountChanged) revision++;
+        if (screen == Screen.REPORT && "用量详情".equals(reportTitle)) {
+            long second = System.currentTimeMillis() / 1000L;
+            if (accountChanged || usageSecond != second) {
+                usageSecond = second;
+                String current = usageReport();
+                if (!current.equals(report)) {
+                    report = current;
+                    revision++;
+                }
+            }
+        }
         pollLiterature();
         if (accounts.login.update(this)) revision++;
         if (accounts.alias.active() && accounts.alias.blink(attentive)) revision++;
@@ -1427,9 +1445,9 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             return;
         }
         if (id.equals("account_limits")) {
-            reportFromHere(StudioAccounts.usageReport(advisor.profiles(), java.time.Instant.now()));
+            reportFromHere(usageReport());
             reportTitle = "用量详情";
-            message = "这里保留打开时的读数。查看详情不会额外发送请求。";
+            message = "这里随账号状态更新。查看详情不会额外发送请求。";
             return;
         }
         if (id.startsWith("account_")) {

@@ -26,6 +26,7 @@ final class StudioAccounts {
     static final String LOGIN_REMINDER = "别名仅作标记。请核对本机浏览器里的账号和工作区。";
     static final String LOGIN_POLICY = "登录后默认启用。「退出登录」清除已记住的登录。";
     static final int LEFT = 78, RIGHT = 844, TOP = 218, STEP = 97, HEIGHT = 89;
+    private static final String NO_READING = "暂无 Codex 窗口读数";
     private static final int BUTTON_HEIGHT = 40, GAP = 8, BUTTON_WIDTH = 102;
     private static final int ACTION_WIDTH = 56, AUTH_WIDTH = 100, LOGOUT_WIDTH = 88;
     private static final int ACTION_LEFT = RIGHT - 4 * ACTION_WIDTH - AUTH_WIDTH - LOGOUT_WIDTH - 6 * GAP;
@@ -241,7 +242,7 @@ final class StudioAccounts {
         if (profile.usageLimited()) return "已暂停 · 核对用量后恢复";
         if (!profile.enabled()) return "已禁用";
         if (!profile.identity().orElseThrow().planEnabled()) return "已登录 · 请授权方案";
-        return UsageWindows.hint(profile.windows(), now);
+        return profile.windows().isEmpty() ? NO_READING : UsageWindows.hint(profile.windows(), now);
     }
 
     static String priorityLabel(Profile profile, boolean preferred) {
@@ -260,10 +261,25 @@ final class StudioAccounts {
                 .orElse(profile.identity().isPresent() ? "未记录验证时间" : "尚未验证");
     }
 
-    private static String usageEntry(Profile profile, Instant now) {
+    // Only eligible accounts refresh. Keep any reason for retiring the last reading alongside that status.
+    private static List<String> missingReading(Profile profile, Instant now, Function<UUID, String> refreshStatus) {
+        if (profile.identity().isEmpty()) return List.of(loginInstruction(profile));
+        String status;
+        if (!profile.identity().orElseThrow().planEnabled()) status = "请先点「授权方案」";
+        else if (profile.usageLimited()) status = "核对用量后再恢复";
+        else if (!profile.enabled()) status = "启用后自动刷新模型";
+        else status = refreshStatus.apply(profile.id());
+
+        if (profile.windows().isEmpty()) return List.of(status.isBlank() ? NO_READING : status);
+        String reason = UsageWindows.hint(profile.windows(), now);
+        return status.isBlank() ? List.of(reason) : List.of(status, reason);
+    }
+
+    private static String usageEntry(Profile profile, Instant now, Function<UUID, String> refreshStatus) {
         var details = profile.windows().map(w -> w.details(now)).orElseGet(List::of);
-        String reading = details.isEmpty() ? UsageWindows.hint(profile.windows(), now) : String.join("\n\n", details);
-        return (profile.usageLimited() ? "此账号已暂停。确认额度可用后，请到账号管理手动恢复。\n" : "") + reading;
+        if (details.isEmpty()) return String.join("  ·  ", missingReading(profile, now, refreshStatus));
+        return (profile.usageLimited() ? "确认额度可用后，请在账号管理点「核对后恢复」。\n" : "")
+                + String.join("\n", details);
     }
 
     static String usageReport(Profile profile, Instant now) {
@@ -271,6 +287,10 @@ final class StudioAccounts {
     }
 
     static String usageReport(List<Profile> accounts, Instant now) {
+        return usageReport(accounts, now, ignored -> "");
+    }
+
+    static String usageReport(List<Profile> accounts, Instant now, Function<UUID, String> refreshStatus) {
         int preferred = chatPosition(accounts);
         var entries = new StringBuilder();
         for (int i = 0; i < accounts.size(); i++) {
@@ -283,16 +303,14 @@ final class StudioAccounts {
                         + name.substring(name.offsetByCodePoints(name.length(), -8));
             }
             entries.append("第 ").append(i + 1).append(" 位  ·  ").append(name).append("  ·  ")
-                    .append(priorityLabel(profile, i + 1 == preferred)).append('\n').append(usageEntry(profile, now));
+                    .append(priorityLabel(profile, i + 1 == preferred)).append('\n')
+                    .append(usageEntry(profile, now, refreshStatus));
         }
         if (entries.isEmpty()) return "尚未登录，暂无账号用量可查看。";
-        return "Codex 窗口参考    ·    本机时间    ·    打开时的读数\n\n"
+        return "Codex 窗口参考    ·    本机时间    ·    最多有效 5 分钟，窗口重置时失效\n\n"
                 + entries
-                + "\n\n刷新模型、聊天或研究时，服务可能随回复提供窗口读数。"
-                + "\n读数最多有效 5 分钟，窗口重置时提前失效。重新打开可更新显示。"
-                + "\n\nChatGPT 方案与本游戏的额度"
-                + "\n上述窗口仅计量 Codex。游戏尚未收到方案和应用的剩余额度。"
-                + "\n「管理用量」可打开官方设置，核对方案用量和应用上限。";
+                + "\n\n模型目录不提供 ChatGPT 方案余额。窗口读数来自响应头或 Codex 通知。"
+                + "\n请在「账号管理」点「管理用量」，核对浏览器账号、方案用量和应用上限。";
     }
 
     static String loginNote(Profile profile, boolean remembered) {
@@ -329,10 +347,9 @@ final class StudioAccounts {
 
         var readings = profile.windows().filter(w -> signedIn).map(w -> w.rows(now)).orElseGet(List::of);
         if (readings.isEmpty()) {
-            String reason = signedIn ? UsageWindows.hint(profile.windows(), now) : loginInstruction(profile);
-            String status = signedIn && profile.enabled() && !limited ? refreshStatus.apply(profile.id()) : "";
-            rowText(c, status.isBlank() ? reason : status, y + 53, MUTED);
-            rowText(c, !status.isBlank() && profile.windows().isPresent() ? reason : timestamp(profile), y + 77, MUTED);
+            var lines = missingReading(profile, now, refreshStatus);
+            rowText(c, lines.getFirst(), y + 53, MUTED);
+            rowText(c, lines.size() == 2 ? lines.getLast() : timestamp(profile), y + 77, MUTED);
         } else {
             rowText(c, readings.getFirst(), y + 53, INK);
             rowText(c, readings.size() == 2 ? readings.getLast() : timestamp(profile), y + 77,

@@ -104,7 +104,7 @@ class StudioUsageTest {
                     assertTrue(entries[0].contains(localReset + " 重置"));
                     if (i == 2) {
                         assertTrue(entries[0].contains("实验室1"));
-                        assertTrue(entries[1].contains("服务未返回用量"));
+                        assertTrue(entries[1].contains("暂无 Codex 窗口读数"));
                         assertFalse(entries[1].contains("%"));
                         assertFalse(entries[1].contains(localReset + " 重置"));
                     }

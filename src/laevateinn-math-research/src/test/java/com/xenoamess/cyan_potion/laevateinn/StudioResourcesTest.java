@@ -87,11 +87,11 @@ final class StudioResourcesTest {
         var disabled = new Profile(preferred.id(), preferred.alias(), preferred.identity(), Optional.empty(),
                 false, false, Optional.empty(), Optional.empty(), false);
         var missing = StudioResources.subscription(List.of(preferred, selected), now, id -> "");
-        assertTrue(missing.contains("首选第 1 位") && missing.contains("服务未返回用量"));
+        assertTrue(missing.contains("首选第 1 位") && missing.contains("暂无 Codex 窗口读数"));
         assertFalse(missing.contains("%"));
         var retry = StudioResources.subscription(List.of(preferred, selected), now,
                 id -> id.equals(preferred.id()) ? "刷新失败，稍后重试" : "");
-        assertTrue(retry.contains("刷新失败") && !retry.contains("服务未返回用量"));
+        assertTrue(retry.contains("刷新失败") && !retry.contains("暂无 Codex 窗口读数"));
         var next = StudioResources.subscription(List.of(disabled, selected), now, id -> "正在刷新");
         assertTrue(next.contains("首选第 2 位") && next.contains("Codex 5小时余约63%"));
         assertTrue(StudioResources.subscription(List.of(disabled, selected), now.plusSeconds(300), id -> "正在刷新")

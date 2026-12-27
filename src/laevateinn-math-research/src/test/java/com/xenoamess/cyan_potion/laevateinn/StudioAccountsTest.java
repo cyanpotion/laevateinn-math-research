@@ -396,7 +396,7 @@ class StudioAccountsTest {
     void missingReadingAndExplicitLimitHaveDifferentNextActions() {
         var enabled = profile("实验室", AUTHORIZED, false, false);
         assertTrue(StudioAccounts.loginNote(enabled, true).contains("已登录"));
-        assertTrue(StudioAccounts.state(enabled).contains("服务未返回用量"));
+        assertEquals("暂无 Codex 窗口读数", StudioAccounts.state(enabled));
         assertEquals(StudioAccounts.state(enabled), StudioAccounts.state(profile("当前", AUTHORIZED, true, false)));
         assertFalse(StudioAccounts.state(enabled).contains("%"));
         assertTrue(StudioAccounts.state(profile("实验室", AUTHORIZED, true, true)).contains("恢复"));
@@ -465,12 +465,77 @@ class StudioAccountsTest {
         assertTrue(report.contains("第 4 位  ·  别名已隐藏  ·  首选"));
         assertTrue(report.contains("第 5 位  ·  第二个账号  ·  已禁用"));
         assertTrue(report.contains("5小时余约63%") && report.contains("5小时余约54%")
-                && report.contains("5小时余约27%") && report.contains("服务未返回用量"));
+                && report.contains("5小时余约27%") && report.contains("暂无 Codex 窗口读数"));
         assertTrue(report.contains("第 6 位  ·  别名已隐藏"));
         assertFalse(report.contains("example.test") || report.contains("test-hidden-alias"));
         for (var row : rows) assertFalse(report.contains(row.id().toString()));
         String stale = StudioAccounts.usageReport(rows, now.plusSeconds(300));
-        assertTrue(stale.contains("已过期") && stale.contains("服务未返回用量"));
+        assertTrue(stale.contains("已过期") && stale.contains("暂无 Codex 窗口读数"));
+        assertFalse(stale.contains("%"));
+    }
+
+    @Test
+    void missingWindowsShowEachLoginsRefreshStatusEvenForLongSimilarAliases() throws IOException {
+        String prefix = "实验室的数论研究工作区".repeat(4);
+        var waiting = profile(prefix + "🔴甲", AUTHORIZED, false, false);
+        var retry = profile(prefix + "🔴乙", AUTHORIZED, false, false);
+        var now = Instant.now();
+        var rows = List.of(waiting, retry);
+        var status = Map.of(waiting.id(), "等待刷新", retry.id(), "刷新失败，稍后重试");
+        String report = StudioAccounts.usageReport(rows, now, status::get);
+        assertTrue(report.contains("🔴甲  ·  首选\n等待刷新") && report.contains("🔴乙  ·  顺序后备\n刷新失败，稍后重试"));
+        assertFalse(report.contains(prefix) || report.contains("服务未返回用量") || report.contains("%"));
+        assertFalse(report.contains("打开时") || report.contains("重新打开"));
+        assertEquals(1, report.lines().filter(line -> line.contains("模型目录不提供 ChatGPT 方案余额")).count());
+        assertTrue(report.contains("「管理用量」"));
+        var updated = Map.of(waiting.id(), "刷新模型中…", retry.id(), "模型已更新 · 无用量数据");
+        String reordered = StudioAccounts.usageReport(rows.reversed(), now, updated::get);
+        assertTrue(reordered.contains("🔴乙  ·  首选\n模型已更新 · 无用量数据"));
+        assertTrue(reordered.contains("🔴甲  ·  顺序后备\n刷新模型中…"));
+        assertFitsReportPage(reordered);
+    }
+
+    @Test
+    void twoAccountsWithBothWindowsAndTheManagementHintFitOnePage() throws IOException {
+        var now = Instant.now();
+        var rows = List.of(twoWindows(now, "0", 1), twoWindows(now, "88", 2));
+        String report = StudioAccounts.usageReport(rows, now);
+        assertTrue(report.contains("5小时余约100%") && report.contains("5小时余约12%"));
+        assertEquals(2, report.lines().filter(line -> line.contains("副窗口")).count());
+        assertFitsReportPage(report);
+    }
+
+    private static void assertFitsReportPage(String report) throws IOException {
+        assertTrue(report.contains("「管理用量」"));
+        assertTrue(report.lines().count() <= 16);
+        var canvas = new StudioCanvas();
+        canvas.g = canvas.frame.createGraphics();
+        try {
+            for (String line : report.lines().toList()) assertTrue(canvas.width(line, 19) <= 746, line);
+        } finally {
+            canvas.g.dispose();
+        }
+    }
+
+    @Test
+    void refreshAppliesOnlyToEligibleMissingOrExpiredWindowsInBothViews() throws IOException {
+        var now = Instant.now();
+        var rows = List.of(disabled(profile("甲", AUTHORIZED, false, false)),
+                profile("乙", new Account("test", false), false, false),
+                profile("丙", AUTHORIZED, false, true), metered(now, false));
+        Function<UUID, String> unexpected = id -> fail("Account needs no refresh status");
+        paint(new StudioCanvas(), rows, 0, ignored -> false, unexpected);
+        String report = StudioAccounts.usageReport(rows, now, unexpected);
+        assertTrue(report.contains("甲  ·  已禁用\n启用后自动刷新模型"));
+        assertTrue(report.contains("乙  ·  待授权\n请先点「授权方案」"));
+        assertTrue(report.contains("丙  ·  已暂停\n核对用量后再恢复"));
+        assertTrue(report.contains("5小时余约63%") && report.contains("来源与接收时间    OpenAI 响应头"));
+        assertFalse(report.contains("服务未返回用量"));
+        String stale = StudioAccounts.usageReport(rows, now.plusSeconds(300), id -> {
+            assertEquals(rows.getLast().id(), id);
+            return "刷新失败，稍后重试";
+        });
+        assertTrue(stale.contains("刷新失败，稍后重试  ·  用量读数已过期"));
         assertFalse(stale.contains("%"));
     }
 

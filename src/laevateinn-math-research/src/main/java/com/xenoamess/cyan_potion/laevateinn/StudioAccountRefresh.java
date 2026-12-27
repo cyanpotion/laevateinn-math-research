@@ -29,6 +29,13 @@ final class StudioAccountRefresh implements AutoCloseable {
             next = now;
         }
 
+        void complete(List<Model> fresh, long now) {
+            worker = null;
+            next = now + PERIOD;
+            status = fresh == null ? "刷新失败，稍后重试" : "模型已更新 · 无用量数据";
+            models = fresh == null ? List.of() : List.copyOf(fresh);
+        }
+
         boolean matches(Profile row) {
             return row.id().equals(owner.id()) && row.availableForNewTask()
                     && row.identity().orElse(null) == owner.identity().orElse(null);
@@ -45,6 +52,18 @@ final class StudioAccountRefresh implements AutoCloseable {
     String status(UUID id) {
         Check check = checks.get(id);
         return check == null ? "" : check.status;
+    }
+
+    // A completed manual lookup supersedes the older poll for this login only.
+    void manualFinished(Profile owner, List<Model> models) {
+        if (closed || owner == null || !owner.availableForNewTask()) return;
+        Check old = checks.get(owner.id());
+        if (old != null && !old.matches(owner)) return;
+        if (old != null && old.worker != null) old.worker.interrupt();
+        long now = System.nanoTime();
+        var next = new Check(owner, now);
+        next.complete(models, now);
+        checks.put(owner.id(), next);
     }
 
     boolean tick(ResearchSession room, long now) {
@@ -79,10 +98,7 @@ final class StudioAccountRefresh implements AutoCloseable {
         while ((result = results.poll()) != null) {
             Check check = result.check();
             if (checks.get(check.owner.id()) != check) continue;
-            check.worker = null;
-            check.next = now + PERIOD;
-            check.status = result.models() == null ? "刷新失败，稍后重试" : "服务未返回用量";
-            check.models = result.models() == null ? List.of() : result.models();
+            check.complete(result.models(), now);
             advisor.seedModels(check.owner, check.models);
             changed = true;
         }
@@ -97,7 +113,7 @@ final class StudioAccountRefresh implements AutoCloseable {
                 if (check.next - nextSweep < 0) nextSweep = check.next;
             } else if (active < PARALLEL) {
                 active++;
-                check.status = "正在刷新用量…";
+                check.status = "正在刷新模型…";
                 check.worker = Thread.ofVirtual().name("Account catalog").start(() -> inspect(advisor, check));
                 changed = true;
             }

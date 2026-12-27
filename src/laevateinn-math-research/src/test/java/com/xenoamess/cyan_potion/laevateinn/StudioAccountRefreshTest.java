@@ -112,6 +112,33 @@ class StudioAccountRefreshTest {
         }
     }
 
+    @Test void anOpenUsageReportFollowsEachLoginWithoutTriggeringMoreRequests() throws Exception {
+        var a = login("Alpha");
+        var b = login("Beta");
+        room.tick();
+        var outstanding = pending(a, b);
+        room.reportFromHere("");
+        room.reportTitle = "用量详情";
+        room.tick();
+        assertTrue(room.report.contains("正在刷新模型"), room.report);
+        catalog(outstanding.get(a), "model-a", 34);
+        reply(outstanding.get(b), 200, "{\"models\":[]}");
+        while (!room.report.contains("66%") || !room.report.contains("模型已更新")) {
+            room.tick();
+            Thread.sleep(5);
+        }
+        assertTrue(room.report.indexOf("66%") < room.report.indexOf("Beta"));
+        assertFalse(room.report.substring(room.report.indexOf("Beta")).contains("%"));
+        refresh.manualFinished(profile(b), null);
+        // A manual result is also visible while the same report stays open.
+        while (!room.report.contains("刷新失败")) {
+            room.tick();
+            Thread.sleep(5);
+        }
+        assertTrue(room.report.contains("66%"));
+        assertTrue(requests.isEmpty());
+    }
+
     private void selected(UUID owner, String slug) {
         assertEquals(owner, advisor.selectedAccount().orElseThrow());
         assertEquals(slug, advisor.listModels().getFirst().slug());
