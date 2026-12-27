@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.net.ProxySelector;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +60,9 @@ public final class ChatGptAccounts {
         Account login() throws IOException, InterruptedException;
         String accessToken() throws IOException, InterruptedException;
         boolean logout();
+        default boolean restore() { return false; }
+        default boolean remembered() { return false; }
+        default void disconnect() { logout(); }
     }
 
     private record OAuth(ChatGptAuth auth) implements Session {
@@ -77,11 +81,23 @@ public final class ChatGptAccounts {
         public boolean logout() {
             return auth.logout();
         }
+
+        public boolean restore() {
+            return auth.restore();
+        }
+
+        public boolean remembered() {
+            return auth.remembered();
+        }
+
+        public void disconnect() {
+            auth.disconnect();
+        }
     }
 
     private static final class Slot {
         final Session session;
-        // A previous verification time, or even a restored session, cannot activate this registration.
+        // Requires a matching registration and a successful login or local restore.
         boolean verified;
         boolean signingIn;
         boolean signingOut;
@@ -109,6 +125,7 @@ public final class ChatGptAccounts {
     private final Function<Path, Session> factory;
     private final Map<UUID, Slot> slots = new HashMap<>();
     private UUID selected;
+    private boolean disconnected;
 
     /** Uses the original ChatGptAuth state directory, importing a previous registration if present. */
     public ChatGptAccounts(Path stateDirectory) throws IOException {
@@ -117,19 +134,45 @@ public final class ChatGptAccounts {
 
     /** Use this session's proxy selector for both restored and newly added registrations. */
     public ChatGptAccounts(Path stateDirectory, ProxySelector proxy) throws IOException {
-        this(stateDirectory, path -> new OAuth(new ChatGptAuth(path, proxy)));
+        this(stateDirectory, proxy, false);
+    }
+
+    /** Local restoration never selects an account or requests a token. */
+    public ChatGptAccounts(Path stateDirectory, ProxySelector proxy, boolean remember) throws IOException {
+        this(stateDirectory, remember, path -> new OAuth(new ChatGptAuth(path, proxy, remember)));
     }
 
     ChatGptAccounts(Path directory, Function<Path, Session> factory) throws IOException {
+        this(directory, false, factory);
+    }
+
+    ChatGptAccounts(Path directory, boolean remember, Function<Path, Session> factory) throws IOException {
         this.factory = factory;
         store = new AccountStore(directory);
         for (var entry : store.entries()) {
-            slots.put(entry.id(), new Slot(factory.apply(store.directory(entry.id())), entry.limited()));
+            var slot = new Slot(factory.apply(store.directory(entry.id())), entry.limited());
+            slots.put(entry.id(), slot);
+            if (remember && entry.verifiedAt() > 0 && entry.client() != null && !entry.client().isBlank()
+                    && entry.subjectHash() != null && !entry.subjectHash().isBlank()) {
+                try {
+                    store.check(entry.id());
+                    slot.verified = slot.session.restore();
+                } catch (IOException ignored) {
+                    // A damaged registration stays signed out without blocking the other accounts.
+                }
+            }
         }
+    }
+
+    /** Whether this registration has a saved sign-in on this device. */
+    public synchronized boolean remembered(UUID id) {
+        Slot slot = slots.get(id);
+        return slot != null && slot.verified && slot.session.remembered();
     }
 
     /** Creates an isolated registration directory. Opening the browser requires a separate login. */
     public synchronized UUID add(String alias) throws IOException {
+        if (disconnected) throw new IOException("研究室已关闭。");
         UUID id = store.add(alias);
         slots.put(id, new Slot(factory.apply(store.directory(id)), false));
         return id;
@@ -186,7 +229,7 @@ public final class ChatGptAccounts {
     public Account login(UUID id) throws IOException, InterruptedException {
         Slot slot;
         synchronized (this) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (disconnected || Thread.currentThread().isInterrupted()) throw new InterruptedException();
             slot = slot(id);
             if (slot.signingIn || slot.signingOut) {
                 throw new IOException("此账号正在登录或退出。");
@@ -201,12 +244,15 @@ public final class ChatGptAccounts {
         }
         try {
             Account account = slot.session.login();
+            boolean closeOnly = false;
             try {
                 synchronized (this) {
                     // The provider may have installed a new session just as the desktop cancelled.
                     // A previous login cannot authorize that session before this check and the local write.
                     slot.verified = false;
-                    if (slot.loginCancelled || Thread.currentThread().isInterrupted()) {
+                    // A previously requested sign-out must still discard a late browser grant.
+                    closeOnly = disconnected && !slot.loginCancelled;
+                    if (disconnected || slot.loginCancelled || Thread.currentThread().isInterrupted()) {
                         throw new InterruptedException();
                     }
                     store.verified(id);
@@ -214,7 +260,8 @@ public final class ChatGptAccounts {
                 }
                 return account;
             } catch (IOException | InterruptedException e) {
-                slot.session.logout();
+                if (closeOnly) slot.session.disconnect();
+                else slot.session.logout();
                 throw e;
             }
         } finally {
@@ -332,6 +379,7 @@ public final class ChatGptAccounts {
         Slot slot;
         synchronized (this) {
             slot = slot(id);
+            if (disconnected) return false;
             if (slot.signingOut) {
                 throw new IllegalStateException("此账号正在退出。");
             }
@@ -352,6 +400,24 @@ public final class ChatGptAccounts {
                 slot.signingOut = false;
             }
         }
+    }
+
+    /** Close this picker without revoking saved sign-ins. Invalidate every task before releasing any session. */
+    public void disconnect() {
+        var sessions = new ArrayList<Session>();
+        synchronized (this) {
+            if (disconnected) return;
+            disconnected = true;
+            selected = null;
+            for (Slot slot : slots.values()) {
+                slot.verified = false;
+                slot.observedLogin = null;
+                slot.windows = null;
+                slot.revision++;
+                if (!slot.signingOut) sessions.add(slot.session);
+            }
+        }
+        sessions.forEach(Session::disconnect);
     }
 
     private Slot slot(UUID id) {
