@@ -16,7 +16,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -51,7 +53,7 @@ final class ProofStageInventory {
         var store = c.notebook().store();
         var bytes = store.readEvidence(c.id(), "lean/Challenge.lean", 4 * 1024 * 1024).orElseThrow(IOException::new);
         if (bytes.length > 100 * 1024 || !review.challengeSha256().equals(hash(bytes))) throw new IOException();
-        var headers = new HashMap<String, String>();
+        var headers = new LinkedHashMap<String, String>();
         for (String line : UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString().lines().toList()) {
             line = line.strip();
             if (line.isEmpty() || line.startsWith("--")) continue;
@@ -61,20 +63,25 @@ final class ProofStageInventory {
             if (!match.matches() || headers.put(match.group(2), hash(match.group(1).strip().getBytes(UTF_8))) != null)
                 throw new IOException();
         }
-        var claims = new ArrayList<Formalization.Claim>();
+        var claimsByTarget = new HashMap<String, Formalization.Claim>();
+        var ids = new HashSet<String>();
         var rows = new ArrayList<KnowledgeIndex.Claim>();
         for (var row : review.rows()) {
-            String head = headers.remove(row.target());
-            if (head == null || row.statement().isBlank() || row.evidence().isBlank() || row.premises().isBlank())
+            String head = headers.get(row.target());
+            if (head == null || !ids.add(row.id()) || claimsByTarget.containsKey(row.target())
+                    || row.statement().isBlank() || row.evidence().isBlank() || row.premises().isBlank())
                 throw new IOException();
-            claims.add(new Formalization.Claim(row.id(), row.target(), head, true));
+            claimsByTarget.put(row.target(), new Formalization.Claim(row.id(), row.target(), head, true));
             var premises = row.premises().equals("无") ? List.<String>of() : List.of(row.premises().split("；", -1));
             // Preserve only manuscript coordinates, never a private path typed in the proof-location field.
             rows.add(new KnowledgeIndex.Claim(row.id(), row.target(), "", row.statement(), premises,
                     KnowledgeIndex.Status.UNCHECKED, "", List.of(), row.lines().stream().map(n -> "L" + n).toList(),
                     new KnowledgeIndex.Evidence("lean/Challenge.lean", "本版声明人工核对", review.challengeSha256()), List.of()));
         }
-        if (claims.isEmpty() || !headers.isEmpty()) throw new IOException();
+        if (headers.isEmpty() || headers.size() != claimsByTarget.size()) throw new IOException();
+        // Keep the player's order in the register. The native audit must follow the declarations
+        // in Challenge and Solution, including when the player reorganizes the same approved rows.
+        var claims = headers.keySet().stream().map(claimsByTarget::get).toList();
         String source = hash(store.readVersion(c.id(), c.edition()).getBytes(UTF_8));
         var manifest = new KnowledgeIndex.Manuscript(c.id(), c.edition(), source, rows);
         String registration = registration(c, manifest, register);
