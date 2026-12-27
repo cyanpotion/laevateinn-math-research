@@ -44,6 +44,10 @@ public final class LeanToolchains {
     private static final String VERSION = "v4\\.(?:0|[1-9]\\d{0,7})\\.(?:0|[1-9]\\d{0,7})";
     private static final Pattern RELEASE = Pattern.compile(VERSION);
     private static final Pattern EXPLICIT = Pattern.compile(VERSION + "(?:-rc[1-9]\\d{0,7})?");
+    private static final Comparator<String> NEWEST_RELEASE_FIRST = Comparator
+            .comparingInt((String v) -> Integer.parseInt(v.substring(3, v.lastIndexOf('.'))))
+            .thenComparingInt(v -> Integer.parseInt(v.substring(v.lastIndexOf('.') + 1)))
+            .reversed();
     private static final URI ELAN = URI.create("https://release.lean-lang.org/");
     private static final URI RELEASES = URI.create("https://api.github.com/repos/leanprover/lean4/releases?per_page=30");
 
@@ -218,12 +222,8 @@ public final class LeanToolchains {
         if (!elan.path("stable").isArray() || !github.isArray()) {
             throw new IOException("无法识别 Lean 发布记录");
         }
-        Comparator<String> newestFirst = Comparator
-                .comparingInt((String v) -> Integer.parseInt(v.substring(3, v.lastIndexOf('.'))))
-                .thenComparingInt(v -> Integer.parseInt(v.substring(v.lastIndexOf('.') + 1)))
-                .reversed();
-        var stable = new TreeSet<>(newestFirst);
-        var published = new TreeSet<>(newestFirst);
+        var stable = new TreeSet<>(NEWEST_RELEASE_FIRST);
+        var published = new TreeSet<>(NEWEST_RELEASE_FIRST);
         // An ambiguous tag remains unusable even when a second record claims it is stable.
         // Keep it in the ranking until the two newest versions have been compared: discarding
         // the head early could silently assign an older compiler to a new paper.
@@ -356,6 +356,18 @@ public final class LeanToolchains {
         Files.writeString(directory.resolve("lean-toolchain"), pin + "\n", CREATE_NEW);
     }
 
+    private static int compareInstalled(String a, String b) {
+        // Dated nightlies sort after every v4 tag, newest date first.
+        if (a.startsWith("nightly-") || b.startsWith("nightly-")) return b.compareTo(a);
+        int left = a.indexOf("-rc"), right = b.indexOf("-rc");
+        if (left < 0 && right < 0) return NEWEST_RELEASE_FIRST.compare(a, b);
+        if (left < 0) return -1;
+        if (right < 0) return 1;
+        int base = NEWEST_RELEASE_FIRST.compare(a.substring(0, left), b.substring(0, right));
+        return base != 0 ? base : Integer.compare(Integer.parseInt(b.substring(right + 3)),
+                Integer.parseInt(a.substring(left + 3)));
+    }
+
     /** Locally discoverable exact Elan installations. No invocation of proxies or project scripts. */
     public static List<Selection> installed() {
         String home = System.getenv("ELAN_HOME");
@@ -369,13 +381,16 @@ public final class LeanToolchains {
             return entries.filter(path -> path.getFileName().toString().startsWith(prefix))
                     .filter(path -> Files.isDirectory(path, NOFOLLOW_LINKS))
                     .filter(path -> LeanEnvironment.binary(path, "lean").isPresent())
-                    .sorted().map(path -> {
+                    .map(path -> {
                         try {
                             return Optional.of(local(path.getFileName().toString().substring(prefix.length()), path));
                         } catch (IllegalArgumentException ignored) {
                             return Optional.<Selection>empty();
                         }
-                    }).flatMap(Optional::stream).toList();
+                    }).flatMap(Optional::stream)
+                    .sorted(Comparator.comparing(Selection::version, LeanToolchains::compareInstalled)
+                            .thenComparing(Selection::localRoot))
+                    .toList();
         } catch (IOException | java.io.UncheckedIOException ignored) {
             return List.of();
         }

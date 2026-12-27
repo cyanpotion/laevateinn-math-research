@@ -42,9 +42,9 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
     }
 
     private static String requestedVersion(Path paperRoot, LeanToolchains.Selection choice) throws IOException {
-        String version = LeanToolchains.resolve(choice, LeanToolchains.offline())
-                .orElseThrow(() -> new IllegalArgumentException("请先确定 Lean 版本"));
         var pin = LeanToolchains.readLock(paperRoot);
+        String version = LeanToolchains.resolve(choice, LeanToolchains.offline()).or(() -> pin)
+                .orElseThrow(() -> new IllegalArgumentException("请先确定 Lean 版本"));
         if (pin.isPresent() && !version.equals(pin.get())) {
             throw new IOException("所选版本与论文锁定的 " + pin.get() + " 不一致");
         }
@@ -60,9 +60,10 @@ public record LeanEnvironment(String requestedVersion, Optional<Path> lean, Opti
     /** Inspect the selected installation without changing the paper's lock or calling Elan. */
     public static LeanEnvironment inspect(Path paperRoot, LeanToolchains.Selection choice) throws IOException {
         String version = requestedVersion(paperRoot, choice);
+        String tag = LeanToolchains.choose(version).version();
         Optional<Path> root = choice.localRoot().isEmpty()
                 ? LeanToolchains.installed().stream()
-                    .filter(entry -> choice.version().equals(entry.version()))
+                    .filter(entry -> tag.equals(entry.version()))
                     .map(entry -> Path.of(entry.localRoot())).findFirst()
                 : Optional.of(Path.of(choice.localRoot()));
         if (root.isPresent()) checkInstallation(root.get(), version);
