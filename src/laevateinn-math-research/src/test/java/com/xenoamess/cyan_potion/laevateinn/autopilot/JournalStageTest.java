@@ -414,6 +414,8 @@ class JournalStageTest {
         assertTrue(prompt.contains("仅允许语言润色，不得推定允许 AI 辅助研究或实质写作"));
         assertTrue(prompt.contains("明文禁止本稿用法填「禁止」，未查明填「未知」"));
         assertTrue(prompt.contains("如何披露、署名限制及人类作者对核实内容和引用承担的责任"));
+        assertTrue(prompt.contains("本轮选刊结论与将来投稿时的作者义务"));
+        assertTrue(prompt.contains("如实报告选刊本身的障碍和缺口"));
         assertTrue(prompt.contains("逐项必填以下来源，不得以单个笼统来源替代"));
     }
 
