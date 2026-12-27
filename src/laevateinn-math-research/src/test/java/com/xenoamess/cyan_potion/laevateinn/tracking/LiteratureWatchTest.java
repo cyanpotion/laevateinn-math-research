@@ -1,5 +1,6 @@
 package com.xenoamess.cyan_potion.laevateinn.tracking;
 
+import com.xenoamess.cyan_potion.laevateinn.rules.RuleSelection;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Article;
 import com.xenoamess.cyan_potion.laevateinn.submission.SubmissionLedger.Delivery;
@@ -16,9 +17,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -26,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -34,6 +38,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class LiteratureWatchTest {
     private static final Instant START = Instant.parse("2026-03-01T10:00:00Z");
+    private static final String POLICY = "docs/research/LITERATURE_MONITORING.md";
     private static final WatchTarget TERM = WatchTarget.active("paper", "Paths in trees");
     private static final WatchSettings ACTIVE = new WatchSettings(Scope.OFF, Set.of(), Set.of(),
             Map.of(TERM.paperId(), TERM.term()), Cadence.WEEKLY, 7, Set.of("crossref", "opencitations"), 10, 0, 0);
@@ -52,6 +57,103 @@ final class LiteratureWatchTest {
     }
 
     private static Result hits(String version) { return new Result(List.of(hit(version))); }
+
+    private RuleSelection privateRules() throws IOException {
+        var choice = new RuleSelection(Path.of("."), profile());
+        Path folder = temp.resolve("synthetic-private-library");
+        Files.createDirectories(folder.resolve(POLICY).getParent());
+        Files.writeString(folder.resolve("rules.json"), """
+                {"format":1,"common":[],"optional":{"publication_watch":["%s"]}}
+                """.formatted(POLICY));
+        Files.writeString(folder.resolve(POLICY), "Hidden local note.\nLook for corrections.\nExamine new proofs.");
+        choice.choosePrivate(folder);
+        return choice;
+    }
+
+    @Test void sameWatcherReadsCurrentSelectionAndRequiresNewConsentAfterEdits() throws Exception {
+        var watcher = watch(0);
+        watcher.save(watcher.settings(), ACTIVE);
+        var choice = privateRules();
+        var refused = assertThrows(IOException.class, () -> watcher.run(List.of(TERM), true, NEVER));
+        assertFalse(refused.getMessage().contains(POLICY));
+        assertTrue(watcher.status().isEmpty());
+        choice.approve(choice.preview(POLICY, "2"));
+        var first = watcher.run(List.of(TERM), true, (query, gate) -> {
+            assertTrue(gate.getAsBoolean());
+            assertTrue(query.rules().privateSource());
+            assertTrue(query.rules().text().contains("Look for corrections."));
+            assertFalse(query.rules().text().contains("Hidden local note."));
+            assertFalse(query.rules().text().contains("Examine new proofs."));
+            return hits("v1");
+        });
+        assertEquals(new Round(1, 1, 0, 0), first);
+        Files.writeString(choice.status().root().resolve(POLICY), "Hidden local note.\nCheck dates.");
+        assertThrows(IOException.class, () -> watcher.run(List.of(TERM), true, NEVER));
+        choice.approve(choice.preview(POLICY, "2"));
+        var next = watcher.run(List.of(TERM), true, (query, gate) -> {
+            assertTrue(query.rules().text().contains("Check dates."));
+            assertFalse(query.rules().text().contains("Look for corrections."));
+            return hits("v2");
+        });
+        assertEquals(new Round(1, 1, 0, 1), next);
+        choice.useBundled();
+        assertEquals(new Round(1, 1, 0, 0), watcher.run(List.of(TERM), true, (query, gate) -> {
+            assertFalse(query.rules().privateSource());
+            assertTrue(query.rules().paths().contains(POLICY));
+            return hits("v2");
+        }));
+        String stored = Files.readString(profile().resolve("tracking/watch.json"));
+        for (String hidden : List.of("Hidden local note", "Look for corrections", "Check dates",
+                "synthetic-private-library", POLICY)) assertFalse(stored.contains(hidden));
+    }
+
+    @Test void withdrawingAnExcerptAbortsQueuedQueriesEvenIfReapprovedWithTheSameText() throws Exception {
+        var watcher = watch(0);
+        var second = WatchTarget.active("second", "Random walks");
+        var both = new WatchSettings(Scope.OFF, Set.of(), Set.of(), Map.of(TERM.paperId(), TERM.term(),
+                second.paperId(), second.term()), Cadence.WEEKLY, 7, Set.of("crossref"), 2, 0, 0);
+        watcher.save(watcher.settings(), both);
+        var choice = privateRules();
+        choice.approve(choice.preview(POLICY, "2"));
+        var round = watcher.run(List.of(TERM, second), true, (query, gate) -> {
+            assertEquals(TERM.term(), query.term());
+            assertTrue(gate.getAsBoolean());
+            choice.revoke(POLICY);
+            assertFalse(gate.getAsBoolean());
+            choice.approve(choice.preview(POLICY, "2"));
+            assertFalse(gate.getAsBoolean());
+            return hits("stale");
+        });
+        assertEquals(new Round(1, 0, 1, 0), round);
+        var items = watcher.status();
+        assertEquals(1, items.size());
+        assertEquals(0, items.getFirst().lastSuccess());
+        assertTrue(items.getFirst().history().isEmpty());
+    }
+
+    @Test void selectedPrivateRulesStayLocalForPublicSearchAndDoiLookups() throws Exception {
+        publish();
+        var watcher = watch(0);
+        var choice = privateRules();
+        choice.approve(choice.preview(POLICY, "2"));
+        watcher.save(watcher.settings(), new WatchSettings(Scope.ALL, Set.of(), Set.of(), ACTIVE.activeTerms(),
+                Cadence.WEEKLY, 7, ACTIVE.sources(), 3, 0, 0));
+        var sent = new ArrayList<String>();
+        var transport = new PublicLiteratureService.Transport((client, request, handler) -> {
+            assertEquals("GET", request.method());
+            assertTrue(request.bodyPublisher().isEmpty());
+            assertEquals(Set.of("Accept", "User-Agent"), request.headers().map().keySet());
+            assertFalse(request.headers().toString().contains("Look for corrections"));
+            sent.add(request.uri().toASCIIString());
+            return CompletableFuture.failedFuture(new IOException("Synthetic offline transport"));
+        }, Duration.ofSeconds(1));
+        assertEquals(new Round(3, 0, 3, 0), watcher.run(List.of(TERM), true,
+                new PublicLiteratureService(HttpClient.Builder.NO_PROXY, transport)));
+        assertEquals(Set.of("https://api.crossref.org/v1/works?query.bibliographic=Paths+in+trees"
+                        + "&rows=50&sort=published&order=desc&select=DOI,title",
+                "https://api.crossref.org/v1/works/10.1234/trees",
+                "https://api.opencitations.net/index/v2/citations/doi:10.1234/trees"), Set.copyOf(sent));
+    }
 
     private UUID publish() throws IOException {
         var ledger = new SubmissionLedger(profile());

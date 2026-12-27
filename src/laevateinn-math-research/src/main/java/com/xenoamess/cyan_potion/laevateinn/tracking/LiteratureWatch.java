@@ -32,7 +32,7 @@ public final class LiteratureWatch {
 
     public LiteratureWatch(Path profile, Path gameHome, Clock clock) {
         this.profile = profile.toAbsolutePath().normalize();
-        this.rules = new RuleLoader(gameHome.resolve("math_research_public"));
+        this.rules = RuleLoader.selected(gameHome, this.profile);
         this.clock = Objects.requireNonNull(clock);
         this.store = new WatchStore(this.profile);
     }
@@ -163,7 +163,7 @@ public final class LiteratureWatch {
             var state = store.read();
             var due = due(state, List.copyOf(active), now);
             if (due.isEmpty()) return new Round(0, 0, 0, 0);
-            var snapshot = rules.snapshot("publication_watch", RuleLoader.Role.COORDINATOR);
+            var policy = watchRules();
             int attempted = 0, succeeded = 0, fresh = 0;
             for (var item : due) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
@@ -175,20 +175,27 @@ public final class LiteratureWatch {
                 if (reservation == null) continue;
                 var open = new AtomicBoolean(true);
                 BooleanSupplier permitted = () -> open.get() && eligible.test(item.target())
-                        && allowed(state.revision(), reservation, now);
+                        && allowed(state.revision(), reservation, now) && current(policy);
                 Result result;
                 try {
-                    if (!permitted.getAsBoolean()) continue;
+                    if (!permitted.getAsBoolean()) {
+                        if (!current(policy)) break;
+                        continue;
+                    }
                     attempted++;
                     result = service.check(new Query(item.target().kind(), item.target().term(), item.source(),
                             item.lastSuccess() == 0 ? null : Instant.ofEpochMilli(item.lastSuccess()),
-                            LIMIT, false, snapshot), permitted);
+                            LIMIT, false, policy.snapshot()), permitted);
                 } catch (IOException | RuntimeException unavailable) {
                     result = null;
                 } finally {
                     open.set(false);
                 }
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+                if (!current(policy)) {
+                    finish(state.revision(), reservation, null);
+                    break;
+                }
                 if (!eligible.test(item.target()) || !confirmed(item)) continue;
                 int count = finish(state.revision(), reservation, result);
                 if (count >= 0) {
@@ -199,6 +206,30 @@ public final class LiteratureWatch {
             return new Round(attempted, succeeded, attempted - succeeded, fresh);
         } finally {
             RUNNING.remove(profile);
+        }
+    }
+
+    private record Policy(String revision, RuleLoader.Snapshot snapshot) {}
+
+    private Policy watchRules() throws IOException {
+        try {
+            String revision = rules.selectionRevision();
+            var snapshot = rules.snapshot("publication_watch", RuleLoader.Role.COORDINATOR);
+            if (!revision.equals(rules.selectionRevision())) throw new IOException();
+            return new Policy(revision, snapshot);
+        } catch (IOException invalid) {
+            throw new IOException("无法核对文献跟踪规范，请检查当前规范来源及核准段落。");
+        }
+    }
+
+    // Index rate limits can delay dispatch. The bundled rules are frozen for one round.
+    // Private excerpts additionally require an unchanged document at each permission check.
+    private boolean current(Policy approved) {
+        try {
+            return approved.snapshot().privateSource() ? approved.equals(watchRules())
+                    : approved.revision().equals(rules.selectionRevision());
+        } catch (IOException invalid) {
+            return false;
         }
     }
 
