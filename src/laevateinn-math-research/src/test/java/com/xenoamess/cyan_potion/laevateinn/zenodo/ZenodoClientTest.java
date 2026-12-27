@@ -519,6 +519,73 @@ class ZenodoClientTest {
     }
 
     @Test
+    void explicitInitialAccessDenialRequiresANewPreviewAndConfirmedSessionWithoutAutomaticPosts() throws IOException {
+        for (int status : List.of(401, 403)) {
+            var server = new MockApi();
+            var directory = folder.resolve("access-" + status);
+            try (var denied = new ZenodoClient(Site.SANDBOX, "mock-no-write".toCharArray(), (request, limit) -> {
+                assertEquals("POST", request.method());
+                assertEquals("/api/deposit/depositions", request.uri().getPath());
+                assertEquals("Bearer mock-no-write", request.headers().firstValue("Authorization").orElseThrow());
+                server.requests.add("denied");
+                return new ZenodoApi.Reply(status, TOKEN.getBytes(StandardCharsets.UTF_8));
+            })) {
+                var plan = preview(denied);
+                var journal = new PublicationJournal(directory, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+                var failure = assertThrows(IOException.class, () -> journal.publish(denied, plan, review(plan), PUBLIC_RELEASE));
+                assertTrue(failure.getMessage().contains("HTTP " + status));
+                assertFalse(failure.getMessage().contains(TOKEN));
+                assertEquals(List.of(Stage.CREATING, Stage.CREATE_REJECTED),
+                        journal.history().stream().map(event -> event.receipt().stage()).toList());
+                assertEquals(0, journal.history().getLast().receipt().depositId());
+                assertThrows(IOException.class, () -> journal.publish(denied, plan, review(plan), PUBLIC_RELEASE,
+                        journal.history()));
+                assertEquals(List.of("denied"), server.requests);
+            }
+            try (var corrected = server.connect()) {
+                var plan = preview(corrected);
+                var journal = new PublicationJournal(directory, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+                assertEquals(PublicationJournal.Recovery.CONFIRM_NEW, journal.recovery());
+                assertThrows(IOException.class, () -> journal.publish(corrected, plan, review(plan), null, journal.history()));
+                assertThrows(IOException.class, () -> journal.publish(corrected, plan, review(plan), PUBLIC_RELEASE));
+                assertThrows(IOException.class, () -> journal.publish(corrected, plan, review(plan), PUBLIC_RELEASE, List.of()));
+                assertEquals(List.of("denied"), server.requests);
+                assertEquals(Stage.VERIFIED,
+                        journal.publish(corrected, plan, review(plan), PUBLIC_RELEASE, journal.history()).stage());
+                assertThrows(IOException.class, () -> journal.publish(corrected, plan, review(plan), PUBLIC_RELEASE));
+                assertEquals(8, journal.history().size());
+                assertEquals(1, server.requests.stream().filter("POST /api/deposit/depositions"::equals).count());
+                assertEquals(1, server.publications);
+            }
+        }
+    }
+
+    @Test
+    void onlyActualInitialAccessDenialCanUnlockCreationAcrossRestarts() throws IOException {
+        for (int status : List.of(-1, 201, 302, 400, 422, 429, 500, 503)) {
+            var attempts = new ArrayList<String>();
+            var directory = folder.resolve("uncertain-" + status);
+            try (var client = new ZenodoClient(Site.SANDBOX, TOKEN.toCharArray(), (request, limit) -> {
+                attempts.add(request.method() + " " + request.uri().getPath());
+                if (status == -1) throw new IOException("Zenodo HTTP 401，令牌无效。");
+                return new ZenodoApi.Reply(status, "HTTP 403".getBytes(StandardCharsets.UTF_8));
+            })) {
+                var plan = preview(client);
+                var journal = new PublicationJournal(directory, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+                assertThrows(IOException.class, () -> journal.publish(client, plan, review(plan), PUBLIC_RELEASE));
+                assertEquals(List.of("POST /api/deposit/depositions"), attempts);
+            }
+            try (var corrected = remote.connect()) {
+                var plan = preview(corrected);
+                var journal = new PublicationJournal(directory, "account", Site.SANDBOX, "private-id", "v1", plan.sha256());
+                assertEquals(PublicationJournal.Recovery.LOCATE_DRAFT, journal.recovery());
+                assertThrows(IOException.class, () -> journal.publish(corrected, plan, review(plan), PUBLIC_RELEASE));
+                assertTrue(remote.requests.isEmpty());
+            }
+        }
+    }
+
+    @Test
     void lostCreationResponseAndClosingCredentialsStopWrites() throws IOException {
         remote.loseCreateReply = true;
         try (var client = remote.connect()) {

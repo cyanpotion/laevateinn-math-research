@@ -27,10 +27,11 @@ class ReleaseHistoryTest {
         Path file = Files.createDirectories(profile.resolve("publications")).resolve(FILE);
         var lines = new StringBuilder();
         for (Stage stage : Stage.values()) {
+            if (last == Stage.CREATE_REJECTED && stage != Stage.CREATING && stage != last) continue;
             boolean verified = stage == Stage.VERIFIED;
             lines.append(String.format(Locale.ROOT, """
                     {"format":1,"millis":1780000000000,"binding":"%s","stage":"%s","depositId":%d,"doi":"%s","conceptDoi":"%s"}
-                    """, BINDING, stage, stage == Stage.CREATING ? 0 : 71,
+                    """, BINDING, stage, stage == Stage.CREATING || stage == Stage.CREATE_REJECTED ? 0 : 71,
                     verified ? "10.5072/zenodo.71" : "", verified ? "10.5072/zenodo.70" : ""));
             if (stage == last) break;
         }
@@ -94,11 +95,17 @@ class ReleaseHistoryTest {
                     .replace(BINDING, binding).replace("10.5072/", "10.5281/"));
             String text = ReleaseHistory.report(profile, "paper", 3, DIGEST, "account", Site.PRODUCTION);
             assertEquals(stage == Stage.VERIFIED, text.contains("正式站公开预印本记录"));
-            assertEquals(stage != Stage.VERIFIED, text.contains("待复核"));
-            assertEquals(stage != Stage.VERIFIED, text.contains("只读恢复"));
+            boolean unresolved = stage != Stage.VERIFIED && stage != Stage.CREATE_REJECTED;
+            assertEquals(unresolved, text.contains("待复核"));
+            assertEquals(unresolved, text.contains("只读恢复"));
+            if (stage == Stage.CREATE_REJECTED) {
+                assertTrue(text.contains("拒绝创建草稿") && text.contains("仅最新版"));
+                assertFalse(text.contains("编号 0"));
+            }
             assertFalse(report().contains("正式站公开预印本记录"));
             if (stage == Stage.DRAFT) assertTrue(text.contains("远端草稿"));
         }
+        checkpoint(Stage.VERIFIED);
         assertTrue(report().contains("不计入正式预印本"));
     }
 

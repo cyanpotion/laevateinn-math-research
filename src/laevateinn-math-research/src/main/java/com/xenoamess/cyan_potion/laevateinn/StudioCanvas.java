@@ -278,6 +278,7 @@ final class StudioCanvas {
         boolean ready = s.progress.isEmpty();
         var ai = s.advisor;
         title("研究设置", 77, 159, 36, INK);
+        if (ready) button("zenodo_settings", "Zenodo 令牌", 261, 120, 172, 45, false, true);
         if (ready && !s.researchInProgress()) {
             button("proof_settings", "证明环境", 449, 120, 178, 45, false, true);
             button("copy_collection", "复制论文库", 643, 120, 178, 45, false, true);

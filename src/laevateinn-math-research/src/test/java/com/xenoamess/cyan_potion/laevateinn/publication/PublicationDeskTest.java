@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.LocalDate;
+import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -33,7 +34,7 @@ class PublicationDeskTest {
         try (var client = new ZenodoClient(Site.SANDBOX, "offline-placeholder".toCharArray())) {
             var first = client.prepare("p", "v1", file, metadata);
             var journal = new PublicationJournal(folder, "account", Site.SANDBOX, "p", "v1", first.sha256());
-            for (Stage stage : Stage.values()) {
+            for (Stage stage : EnumSet.range(Stage.CREATING, Stage.VERIFIED)) {
                 boolean verified = stage == Stage.VERIFIED;
                 journal.checkpoint(new Receipt(Site.SANDBOX, "p", "v1", first.sha256(), stage,
                         stage == Stage.CREATING ? 0 : 71, verified ? "10.5072/zenodo.71" : "", ""));
@@ -63,7 +64,7 @@ class PublicationDeskTest {
                 .replace("站点=沙盒", "站点=正式站").replace("本机账号=", "本机账号=local-only");
         assertTrue(PreprintDesk.save(notebook, id, 1, home, profile, editor).startsWith("已保存"));
         var journal = new PublicationJournal(folder, "local-only", Site.PRODUCTION, id, "v1", digest);
-        for (Stage stage : Stage.values()) {
+        for (Stage stage : EnumSet.range(Stage.CREATING, Stage.VERIFIED)) {
             boolean verified = stage == Stage.VERIFIED;
             journal.checkpoint(new Receipt(Site.PRODUCTION, id, "v1", digest, stage, stage == Stage.CREATING ? 0 : 71,
                     verified ? "10.5281/zenodo.71" : "", verified ? "10.5281/zenodo.70" : ""));

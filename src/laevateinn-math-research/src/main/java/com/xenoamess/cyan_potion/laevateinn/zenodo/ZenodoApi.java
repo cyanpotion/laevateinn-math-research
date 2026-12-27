@@ -23,6 +23,15 @@ final class ZenodoApi implements AutoCloseable {
     record Reply(int status, byte[] body) {
     }
 
+    /** Only an actual access denial from the initial create endpoint can release its reservation. */
+    static final class CreationRejected extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        private CreationRejected(int status) {
+            super("Zenodo HTTP " + status + "，本站已拒绝建稿。请核对令牌及写入权限。");
+        }
+    }
+
     @FunctionalInterface
     interface Transport extends AutoCloseable {
         Reply send(HttpRequest request, int limit) throws IOException, InterruptedException;
@@ -79,6 +88,9 @@ final class ZenodoApi implements AutoCloseable {
 
     JsonNode json(String method, String path, byte[] body, int expected) throws IOException {
         Reply reply = request(method, path, body, JSON_LIMIT);
+        if ("POST".equals(method) && DEPOSITS.equals(path) && (reply.status == 401 || reply.status == 403)) {
+            throw new CreationRejected(reply.status);
+        }
         if (reply.status == 404 && path.startsWith("/api/records/")) {
             return JSON.missingNode();
         }

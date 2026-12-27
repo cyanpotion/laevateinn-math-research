@@ -11,11 +11,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -34,7 +37,8 @@ class PublicationJournalTest {
     }
 
     private static Receipt receipt(Stage stage) {
-        return new Receipt(Site.SANDBOX, PAPER, VERSION, DIGEST, stage, stage == Stage.CREATING ? 0 : 71,
+        return new Receipt(Site.SANDBOX, PAPER, VERSION, DIGEST, stage,
+                stage == Stage.CREATING || stage == Stage.CREATE_REJECTED ? 0 : 71,
                 stage == Stage.VERIFIED ? "10.5072/zenodo.71" : "",
                 stage == Stage.VERIFIED ? "10.5072/zenodo.70" : "");
     }
@@ -53,7 +57,7 @@ class PublicationJournalTest {
         List<Recovery> expected = List.of(Recovery.LOCATE_DRAFT, Recovery.INSPECT_DRAFT, Recovery.INSPECT_UPLOAD,
                 Recovery.CHECK_PUBLICATION, Recovery.CHECK_DOI, Recovery.OPEN_RECORD);
         Receipt result = reopen().publish(DIGEST, save -> {
-            for (Stage stage : Stage.values()) {
+            for (Stage stage : EnumSet.range(Stage.CREATING, Stage.VERIFIED)) {
                 save.accept(receipt(stage));
                 assertEquals(expected.get(stage.ordinal()), reopen().recovery());
                 assertEquals(receipt(stage), reopen().history().getLast().receipt());
@@ -273,11 +277,12 @@ class PublicationJournalTest {
 
     @Test
     void onlyTheOriginalDraftOrRecordMayBeCheckedAfterAnAmbiguousAttempt() throws IOException {
-        for (Stage stage : Stage.values()) {
+        for (Stage stage : EnumSet.range(Stage.CREATING, Stage.VERIFIED)) {
             reopen().checkpoint(receipt(stage));
             IOException blocked = assertThrows(IOException.class, () ->
                     reopen().publish(DIGEST, ignored -> fail("A prior release exists")));
             String action = switch (stage) {
+                case CREATE_REJECTED -> throw new AssertionError("A rejection is not an ambiguous outcome");
                 case CREATING -> "查找草稿";
                 case DRAFT, UPLOADED -> "原草稿";
                 case PUBLISHING -> "只查询";
@@ -375,6 +380,58 @@ class PublicationJournalTest {
 
     @Test
     void concurrentClientsCanReserveAnEditionOnlyOnce() throws Exception {
+        concurrentClients();
+    }
+
+    @Test
+    void aDeniedCreateAllowsExactlyOneNewReservationAndNeverAStaleDenial() throws Exception {
+        var older = deny();
+        assertThrows(IOException.class, () -> reopen().verifyPublic(DIGEST, id -> fail("No draft")));
+        assertThrows(IOException.class, () -> reopen().publish(CHANGED, save -> fail("Changed PDF")));
+        assertThrows(IOException.class, () -> new PublicationJournal(directory, "other", Site.SANDBOX,
+                PAPER, VERSION, DIGEST).publish(DIGEST, save -> fail("Other account")));
+        assertThrows(IOException.class, () -> reopen().publish(DIGEST, save -> {
+            deny();
+            save.accept(receipt(Stage.CREATING));
+            return fail("Confirmation predates another refusal");
+        }));
+        assertEquals(4, reopen().history().size());
+        concurrentClients();
+        assertThrows(java.io.UncheckedIOException.class, () -> older.accept(receipt(Stage.CREATE_REJECTED)));
+        assertThrows(IOException.class, () -> reopen().checkpoint(receipt(Stage.CREATE_REJECTED)));
+        assertEquals(Recovery.LOCATE_DRAFT, reopen().recovery());
+        assertEquals(5, reopen().history().size());
+    }
+
+    @Test
+    void repeatedDenialsCannotExhaustTheJournalAfterTheRemoteWrite() throws IOException {
+        deny();
+        Path log = file();
+        String pair = Files.readString(log);
+        String almostFull = pair.repeat((16 * 1024 - 500) / pair.length());
+        Files.writeString(log, almostFull);
+        assertEquals(Recovery.CONFIRM_NEW, reopen().recovery());
+        assertThrows(IOException.class, () -> reopen().publish(DIGEST, save -> {
+            save.accept(receipt(Stage.CREATING));
+            return fail("Do not send a POST when a complete release cannot be persisted");
+        }));
+        assertEquals(almostFull, Files.readString(log));
+        assertEquals(Recovery.CONFIRM_NEW, reopen().recovery());
+    }
+
+    private Consumer<Receipt> deny() throws IOException {
+        var writer = new AtomicReference<Consumer<Receipt>>();
+        assertThrows(IOException.class, () -> reopen().publish(DIGEST, save -> {
+            writer.set(save);
+            save.accept(receipt(Stage.CREATING));
+            save.accept(receipt(Stage.CREATE_REJECTED));
+            throw new IOException("denied");
+        }));
+        assertEquals(Recovery.CONFIRM_NEW, reopen().recovery());
+        return writer.get();
+    }
+
+    private void concurrentClients() throws Exception {
         CountDownLatch ready = new CountDownLatch(2);
         AtomicInteger requests = new AtomicInteger();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {

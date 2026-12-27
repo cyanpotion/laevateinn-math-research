@@ -1,6 +1,7 @@
 package com.xenoamess.cyan_potion.laevateinn;
 
 import com.xenoamess.cyan_potion.laevateinn.autopilot.ReferenceStage;
+import com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook;
 import com.xenoamess.cyan_potion.laevateinn.lesson.LessonBook;
 import com.xenoamess.cyan_potion.laevateinn.notebook.Notebook;
 import com.xenoamess.cyan_potion.laevateinn.orchestration.OutboundMaterial;
@@ -24,6 +25,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -38,6 +40,78 @@ final class StudioZenodo {
     private static final String RIGHTS = "我已逐页核对正文、图片和作者，取得全体作者授权，确认材料权利、许可、AI 披露与期刊政策，接受已列风险。";
 
     private StudioZenodo() {}
+
+    @FunctionalInterface
+    interface SettingsPrompt {
+        String manage(Site site, String account, ZenodoCredentials.Guard guard) throws IOException;
+    }
+
+    /** A settings visit has no implicit author, paper or publication destination. */
+    static void settings(ResearchSession s, Path profile) throws IOException {
+        if (s.screen != ResearchSession.Screen.SETTINGS || !s.progress.isEmpty()) return;
+        var visit = new Object();
+        s.zenodoSettingsVisit = visit;
+        var identity = new IdentityBook(profile);
+        // Hold only a fingerprint. A second window can change the active card during a connection test.
+        String stamp = identityStamp(identity);
+        ZenodoCredentials.Guard guard = () -> {
+            if (!stamp.equals(identityStamp(identity)) || s.zenodoSettingsVisit != visit) {
+                throw new Notice("已切换页面或身份，请重新打开 Zenodo 令牌设置。");
+            }
+        };
+        s.edit("Zenodo 站点与本机账号  ·  请勿在这里输入令牌", """
+                # 站点填「沙盒」或「正式站」。两站的令牌分别管理，仅在本次游戏中有效。
+                # 本机账号填自定标识，如 lab01。预印本表单也要填相同的站点与标识。
+                # 确认后，在独立密码框中管理令牌。这里不会上传论文或授权发布。
+                站点=沙盒
+                本机账号=""", form -> {
+            if (!s.progress.isEmpty()) return;
+            PreprintDesk.Destination target;
+            try {
+                guard.check();
+                target = settingsTarget(form);
+                s.zenodoCredentials.revision(target.site(), target.account());
+            } catch (IOException invalid) {
+                s.message = safe(invalid, "请核对本机身份和账号标识，勿填令牌。");
+                return;
+            }
+            s.async("请在独立密码框中核对 Zenodo 站点和账号…", () -> {
+                String message;
+                try {
+                    message = s.zenodoSettingsPrompt.manage(target.site(), target.account(), guard);
+                } catch (IOException failure) {
+                    message = failure.getMessage();
+                }
+                String result = message;
+                return () -> {
+                    if (s.zenodoSettingsVisit != visit) return;
+                    s.zenodoSettingsVisit = null;
+                    s.message = result;
+                };
+            });
+        });
+    }
+
+    private static String identityStamp(IdentityBook identity) throws IOException {
+        try {
+            return digest(identity.template().getBytes(UTF_8));
+        } catch (IOException failure) {
+            throw new Notice("无法核对当前身份，请检查本机身份卡后重新打开。");
+        }
+    }
+
+    private static PreprintDesk.Destination settingsTarget(String form) throws IOException {
+        var rows = form.lines().filter(row -> !row.startsWith("#") && !row.isBlank()).toList();
+        if (rows.size() != 2 || !rows.getLast().startsWith("本机账号=")) {
+            throw new Notice("请依次填写站点与本机账号，令牌只填在下一步的密码框。");
+        }
+        var site = switch (rows.getFirst().strip()) {
+            case "站点=沙盒" -> Site.SANDBOX;
+            case "站点=正式站" -> Site.PRODUCTION;
+            default -> throw new Notice("站点请填沙盒或正式站。");
+        };
+        return new PreprintDesk.Destination(site, rows.getLast().substring("本机账号=".length()).strip());
+    }
 
     static void credentials(ResearchSession s, Path profile) throws IOException {
         var book = s.notebook;
@@ -176,6 +250,7 @@ final class StudioZenodo {
                 var history = journal(pub, n, hash).history();
                 if (history.isEmpty()) continue;
                 var prior = history.getLast().receipt();
+                if (prior.stage() == Stage.CREATE_REJECTED) continue;
                 if (prior.stage() != Stage.VERIFIED) throw new Notice("前一版发布状态未确认，请先核对已有草稿或公开记录。");
                 return prior;
             }
@@ -198,8 +273,12 @@ final class StudioZenodo {
                 throw new Notice("历史稿件仅可核对已有发布记录。未找到本版日志，请勿重复提交。");
             }
             var current = history.isEmpty() ? null : history.getLast().receipt();
+            if (current != null && current.stage() == Stage.CREATE_REJECTED) {
+                if (historical) throw new Notice("历史稿件仅可核对已有发布记录。本版建稿被拒，不能重新提交历史稿。");
+                current = null;
+            }
             boolean verified = current != null && current.stage() == Stage.VERIFIED;
-            return new Preview(this, pub, verified ? 0 : token(pub), journal, current,
+            return new Preview(this, pub, verified ? 0 : token(pub), journal, history, current,
                     verified ? null : previous(pub), current == null ? evidence(pub) : null);
         }
 
@@ -264,17 +343,19 @@ final class StudioZenodo {
         private final Publication pub;
         private final long token;
         private final PublicationJournal journal;
+        private final List<PublicationJournal.Checkpoint> confirmedHistory;
         private final Receipt current;
         private final Receipt prior;
         private final Evidence evidence;
         private final AtomicBoolean used = new AtomicBoolean();
 
-        private Preview(Selection selection, Publication pub, long token, PublicationJournal journal, Receipt current,
-                        Receipt prior, Evidence evidence) {
+        private Preview(Selection selection, Publication pub, long token, PublicationJournal journal,
+                        List<PublicationJournal.Checkpoint> confirmedHistory, Receipt current, Receipt prior, Evidence evidence) {
             this.selection = selection;
             this.pub = pub;
             this.token = token;
             this.journal = journal;
+            this.confirmedHistory = confirmedHistory;
             this.current = current;
             this.prior = prior;
             this.evidence = evidence;
@@ -311,6 +392,7 @@ final class StudioZenodo {
                         + "请在最后一行填「" + challenge() + "」。\n确认=";
             }
             var metadata = pub.metadata();
+            if (!confirmedHistory.isEmpty()) heading += "上次建稿被拒。请先核对本站令牌及写入权限，再重新授权。\n";
             var text = new StringBuilder(heading)
                     .append(prior == null ? "新建公开预印本" : "发布新版本，继承并替换上一版 main.pdf。" + previousRecord())
                     .append("\n将公开主 PDF 和下列元数据，发布后不保证能撤回。")
@@ -377,6 +459,9 @@ final class StudioZenodo {
             String note = safe(cause, INTERRUPTED);
             try {
                 var history = journal.history();
+                if (!history.isEmpty() && history.getLast().receipt().stage() == Stage.CREATE_REJECTED) {
+                    note = safe(cause, "");
+                }
                 return history.isEmpty() ? note : note + "\n最近一次本机记录\n" + outcome(history.getLast().receipt());
             } catch (IOException unreadable) {
                 return note + "\n本机日志无法核对，请保留原日志并在原站点核对。";
@@ -412,7 +497,8 @@ final class StudioZenodo {
                     return outcome(status);
                 }
                 var review = new ZenodoClient.Review(pub.sha256(), contribution, evidence.audit, true);
-                return outcome(journal.publish(client, plan, review, ZenodoClient.Confirmation.PUBLIC_RELEASE));
+                return outcome(journal.publish(client, plan, review, ZenodoClient.Confirmation.PUBLIC_RELEASE,
+                        confirmedHistory));
             }
         }
 
@@ -434,8 +520,9 @@ final class StudioZenodo {
     private static String outcome(Receipt receipt) {
         String label = receipt.site() == Site.SANDBOX ? "Zenodo 沙盒 · 仅测试" : "Zenodo 正式站";
         String target = receipt.depositId() > 0 ? " · 编号 " + receipt.depositId() : "";
-        String state = receipt.stage() == Stage.VERIFIED ? "" : " · 待复核";
+        String state = receipt.stage() == Stage.VERIFIED || receipt.stage() == Stage.CREATE_REJECTED ? "" : " · 待复核";
         return label + target + state + "\n" + switch (receipt.stage()) {
+            case CREATE_REJECTED -> "本站拒绝创建草稿。请为原账号更正令牌和写入权限，再核对最新版并重新授权。";
             case CREATING -> "创建结果未知，请核对原账号草稿，勿重复创建。";
             case DRAFT, UPLOADED -> "请到原站点核对已有草稿和附件。暂未确认公开。";
             case PUBLISHING -> "发布结果待确认，请稍后只读核对原记录。";

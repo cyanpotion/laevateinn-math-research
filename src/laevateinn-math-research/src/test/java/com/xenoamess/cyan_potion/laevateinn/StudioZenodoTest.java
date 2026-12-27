@@ -311,6 +311,61 @@ final class StudioZenodoTest {
         }
     }
 
+    @Test void aDeniedCreationNeedsACompletelyNewConfirmationBeforeWritingAgain() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var selection = setup(credentials);
+            signIn(credentials);
+            book.saveRun(id, pass(sha));
+            var stale = selection.preview();
+            var first = selection.preview();
+            String create = "POST /api/deposit/depositions";
+            server.forbidden = create;
+            var denied = assertThrows(IOException.class, () -> first.execute(confirm(first)));
+            var notice = first.failure(denied);
+            assertTrue(notice.contains("403") && notice.contains("更正令牌"), notice);
+            assertFalse(notice.contains("创建结果未知") || notice.contains("勿重复提交"));
+            server.forbidden = null;
+            assertThrows(IOException.class, () -> first.execute(confirm(first)));
+            assertThrows(IOException.class, () -> stale.execute(confirm(stale)));
+            var oldToken = selection.preview();
+            credentials.apply(SANDBOX, "local", credentials.revision(SANDBOX, "local"),
+                    ZenodoCredentialDialog.Choice.SAVE, "mock-corrected".toCharArray());
+            assertThrows(IOException.class, () -> oldToken.execute(confirm(oldToken)));
+            var unconfirmed = selection.preview();
+            assertThrows(IOException.class, () -> unconfirmed.execute(unconfirmed.form()));
+            assertEquals(List.of(create), server.requests);
+            var retry = selection.preview();
+            assertTrue(retry.fresh() && retry.form().contains("上次建稿被拒"));
+            assertTrue(retry.execute(confirm(retry)).contains("10.5072/zenodo.123"));
+            assertEquals(2, server.requests.stream().filter(create::equals).count());
+            assertTrue(selection.preview().verified());
+        }
+    }
+
+    @Test void deniedHistoricalCreationCanNeitherBeResentNorBlockTheNextFreshEdition() throws Exception {
+        try (var credentials = new ZenodoCredentials(server)) {
+            var old = setup(credentials);
+            signIn(credentials);
+            var profile = home.resolve("player");
+            var original = PreprintDesk.publication(book, id, 1, profile);
+            var journal = new PublicationJournal(profile.resolve("publications"), "local", SANDBOX, id, "v1", sha);
+            server.forbidden = "POST /api/deposit/depositions";
+            try (var client = credentials.open(SANDBOX, "local", credentials.revision(SANDBOX, "local"))) {
+                var plan = client.prepare(id, "v1", original.pdf(), original.metadata());
+                var review = new ZenodoClient.Review(sha, "local-check", "local-audit", true);
+                assertThrows(IOException.class, () -> journal.publish(client, plan, review,
+                        ZenodoClient.Confirmation.PUBLIC_RELEASE));
+            }
+            assertThrows(IOException.class, old::preview);
+            book.store().saveDraft(id, STATEMENT, PaperPdf.draft("Trees", "Later"));
+            var next = prepareEdition(credentials, 2);
+            book.saveRun(id, pass(sha));
+            assertTrue(assertThrows(IOException.class, old::preview).getMessage().contains("历史稿件仅可核对"));
+            assertTrue(next.preview().form().contains("新建公开预印本"));
+            assertEquals(List.of(server.forbidden), server.requests);
+        }
+    }
+
     @Test void lostDraftCreationReceiptListsCandidatesWithoutTakingOwnership() throws Exception {
         try (var credentials = new ZenodoCredentials(server)) {
             var selection = setup(credentials);

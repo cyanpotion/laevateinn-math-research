@@ -41,7 +41,7 @@ import java.util.function.Consumer;
 public final class PublicationJournal {
     /** Safe next action inferred from the last durable checkpoint. */
     public enum Recovery {
-        /** No attempt recorded. Requires the author's explicit confirmation. */
+        /** No attempt or the last creation was explicitly denied. Requires a fresh confirmation. */
         CONFIRM_NEW,
         /** Unknown creation result. Locate the draft on Zenodo before proceeding. */
         LOCATE_DRAFT,
@@ -82,6 +82,8 @@ public final class PublicationJournal {
             .build();
     private static final String CHECK_ORIGINAL = "发布日志无法核对。请保留日志，在原账号核查草稿与公开记录，勿重复提交。";
     private static final int MAX_BYTES = 16 * 1024;
+    // Format 1 has six rows of at most 300 bytes even with 19-digit IDs and both DOIs.
+    private static final int RELEASE_BYTES = 2 * 1024;
     private final Path file;
     private final Object directoryKey;
     private final Site site;
@@ -147,11 +149,15 @@ public final class PublicationJournal {
      * @throws IOException if prior attempts cannot be safely established
      */
     public Recovery recovery() throws IOException {
-        List<Checkpoint> records = history();
+        return recovery(history());
+    }
+
+    private static Recovery recovery(List<Checkpoint> records) {
         if (records.isEmpty()) {
             return Recovery.CONFIRM_NEW;
         }
         return switch (records.getLast().receipt.stage()) {
+            case CREATE_REJECTED -> Recovery.CONFIRM_NEW;
             case CREATING -> Recovery.LOCATE_DRAFT;
             case DRAFT -> Recovery.INSPECT_DRAFT;
             case UPLOADED -> Recovery.INSPECT_UPLOAD;
@@ -185,18 +191,35 @@ public final class PublicationJournal {
     }
 
     /**
-     * Performs one newly confirmed release. Checkpoints are forced to disk before control returns
+     * Performs an initial release without a prior attempt. A fresh confirmation after access denial
+     * must include the reviewed journal history. Checkpoints are forced to disk before control returns
      * to the client, including the reservations before both non-repeatable requests.
      * @param client session for the selected account and site
      * @param plan reviewed preview
      * @param review local evidence for that version
      * @param confirmation explicit public release action
      * @return publication receipt
-     * @throws IOException if this edition has been attempted, persistence fails or the client stops
+     * @throws IOException if an earlier attempt is unresolved or published, persistence fails or the client stops
      */
     public Receipt publish(ZenodoClient client, Plan plan, Review review, Confirmation confirmation) throws IOException {
+        return publish(client, plan, review, confirmation, List.of());
+    }
+
+    /**
+     * Rejects an outdated consent form even when a different attempt has since been explicitly denied.
+     * @param client session for the selected account and site
+     * @param plan reviewed preview
+     * @param review evidence for the confirmed edition
+     * @param confirmation explicit public release action
+     * @param confirmedHistory journal as observed when displaying the confirmation form
+     * @return publication receipt
+     * @throws IOException if the authorization is stale or publication does not complete
+     */
+    public Receipt publish(ZenodoClient client, Plan plan, Review review, Confirmation confirmation,
+                           List<Checkpoint> confirmedHistory) throws IOException {
         client.checkPreview(plan, site, paperId, version);
-        return publish(plan.sha256(), save -> client.publish(plan, review, confirmation, save));
+        return publish(plan.sha256(), save -> client.publish(plan, review, confirmation, save),
+                List.copyOf(confirmedHistory));
     }
 
     @FunctionalInterface
@@ -205,20 +228,28 @@ public final class PublicationJournal {
     }
 
     Receipt publish(String planDigest, Release release) throws IOException {
-        switch (recovery()) {
+        return publish(planDigest, release, null);
+    }
+
+    private Receipt publish(String planDigest, Release release, List<Checkpoint> confirmed) throws IOException {
+        var observedHistory = new ArrayList<>(history());
+        switch (recovery(observedHistory)) {
             case LOCATE_DRAFT -> throw new IOException("创建结果未知。请在原账号查找草稿，勿重复创建。");
             case INSPECT_DRAFT, INSPECT_UPLOAD -> throw new IOException("本版已有原草稿。请核对草稿编号、文件及元数据。");
             case CHECK_PUBLICATION -> throw new IOException("发布结果未知。请只查询原编号的公开记录，勿重复发布。");
             case CHECK_DOI -> throw new IOException("发布请求已受理。请只查询原记录的 DOI，勿重复发布。");
             case OPEN_RECORD -> throw new IOException("本版已核验，请打开原 DOI 记录。");
             case CONFIRM_NEW -> {
+                if (confirmed != null && !confirmed.equals(observedHistory)) {
+                    throw new IOException("发布记录已有变化，请重新核对。");
+                }
                 if (!sha256.equals(planDigest)) throw new IOException("PDF 已变化，请重新核对发布预览。");
             }
         }
         try {
             Receipt result = release.send(receipt -> {
                 try {
-                    checkpoint(receipt);
+                    observedHistory.add(checkpoint(receipt, observedHistory));
                 } catch (IOException failed) {
                     throw new UncheckedIOException(failed);
                 }
@@ -295,12 +326,13 @@ public final class PublicationJournal {
         checkpoint(receipt, List.of());
     }
 
-    private void checkpoint(Receipt receipt, List<Checkpoint> prior) throws IOException {
+    private Checkpoint checkpoint(Receipt receipt, List<Checkpoint> prior) throws IOException {
         validate(receipt);
-        boolean first = receipt.stage() == Stage.CREATING;
+        boolean first = receipt.stage() == Stage.CREATING && prior.isEmpty();
         if (first && observed) throw new IOException(CHECK_ORIGINAL);
         checkStorage(!first);
-        // CREATE_NEW is the cross-process reservation. Never reopen or replace an existing reservation.
+        // CREATE_NEW reserves a fresh edition. A retry after an explicit denial can only append
+        // to the same complete history observed at confirmation, under the same exclusive lock.
         try (FileChannel channel = first
                 ? FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
                 : FileChannel.open(file, StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
@@ -311,9 +343,12 @@ public final class PublicationJournal {
             }
             checkStorage(true);
             if (!first) {
-                Receipt last = latestSince(prior, read(channel));
+                List<Checkpoint> saved = read(channel);
+                if ((receipt.stage() == Stage.CREATING || receipt.stage() == Stage.CREATE_REJECTED)
+                        && !saved.equals(prior)) throw new IOException(CHECK_ORIGINAL);
+                Receipt last = latestSince(prior, saved);
                 if (receipt.stage() == Stage.VERIFIED && receipt.equals(last)) {
-                    return;
+                    return saved.getLast();
                 }
                 transition(last, receipt);
             }
@@ -322,6 +357,9 @@ public final class PublicationJournal {
             ByteBuffer line = StandardCharsets.UTF_8.encode(JSON.writeValueAsString(entry) + "\n");
             long size = channel.size();
             // A reservation that cannot be replayed must never authorize the next network write.
+            if (receipt.stage() == Stage.CREATING && size > MAX_BYTES - RELEASE_BYTES) {
+                throw new IOException(CHECK_ORIGINAL);
+            }
             if (size > MAX_BYTES - line.remaining()) throw new IOException(CHECK_ORIGINAL);
             channel.position(size);
             while (line.hasRemaining()) {
@@ -329,6 +367,7 @@ public final class PublicationJournal {
             }
             channel.force(true);
             checkStorage(true);
+            return new Checkpoint(Instant.ofEpochMilli(entry.millis), receipt);
         } catch (FileAlreadyExistsException | OverlappingFileLockException conflict) {
             throw new IOException("本版发布操作已登记或正在执行。请先核对原记录。");
         } catch (IOException | SecurityException failed) {
@@ -377,7 +416,8 @@ public final class PublicationJournal {
                 || receipt.doi() == null || receipt.conceptDoi() == null) {
             throw new IOException("发布回执与本次操作不符。");
         }
-        boolean validId = receipt.stage() == Stage.CREATING ? receipt.depositId() == 0 : receipt.depositId() > 0;
+        boolean noDraft = receipt.stage() == Stage.CREATING || receipt.stage() == Stage.CREATE_REJECTED;
+        boolean validId = noDraft ? receipt.depositId() == 0 : receipt.depositId() > 0;
         boolean validDoi = receipt.stage() == Stage.VERIFIED
                 ? verifiedIdentifiers(receipt)
                 : receipt.doi().isEmpty() && receipt.conceptDoi().isEmpty();
@@ -402,8 +442,8 @@ public final class PublicationJournal {
 
     private static void transition(Receipt prior, Receipt next) throws IOException {
         boolean allowed = switch (next.stage()) {
-            case CREATING -> prior == null;
-            case DRAFT -> prior != null && prior.stage() == Stage.CREATING;
+            case CREATING -> prior == null || prior.stage() == Stage.CREATE_REJECTED;
+            case CREATE_REJECTED, DRAFT -> prior != null && prior.stage() == Stage.CREATING;
             case UPLOADED -> prior != null && prior.stage() == Stage.DRAFT;
             case PUBLISHING -> prior != null && prior.stage() == Stage.UPLOADED;
             case PENDING -> prior != null && prior.stage() == Stage.PUBLISHING;

@@ -8,7 +8,9 @@ import javax.swing.JButton;
 import javax.swing.JOptionPane;
 import java.awt.EventQueue;
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -68,6 +70,88 @@ class ZenodoCredentialsTest {
         }
     }
 
+    @Test void duplicateAcrossSitesIsRejectedBeforeClientCreationEvenIfTheAliasDiffers() throws IOException {
+        for (var source : List.of(PRODUCTION, SANDBOX)) {
+            var target = source == SANDBOX ? PRODUCTION : SANDBOX;
+            var opened = new AtomicInteger();
+            try (var vault = new ZenodoCredentials((site, value) -> {
+                opened.incrementAndGet();
+                return ZenodoCredentialFixture.create(site, value, () -> 200);
+            })) {
+                vault.apply(source, "original", 0, SAVE, new char[]{'x', '7'});
+                long original = vault.revision(source, "original");
+                vault.apply(target, "local", 0, SAVE, new char[]{'x', '8'});
+                long current = vault.revision(target, "local");
+                for (var action : List.of(SAVE, TEST)) {
+                    for (String alias : List.of("original", "local")) {
+                        char[] duplicate = {'x', '7'};
+                        long expected = vault.revision(target, alias);
+                        var error = assertThrows(IOException.class,
+                                () -> vault.apply(target, alias, expected, action, duplicate));
+                        assertEquals("沙盒和正式站须使用不同的令牌。请核对站点，未发送或保存。", error.getMessage());
+                        assertNull(error.getCause());
+                        assertCleared(duplicate);
+                    }
+                }
+                assertEquals(0, opened.get());
+                assertEquals(original, vault.revision(source, "original"));
+                assertEquals(0, vault.revision(target, "original"));
+                assertEquals(current, vault.revision(target, "local"));
+                try (var unchanged = vault.open(target, "local", current)) { unchanged.testConnection(); }
+            }
+        }
+    }
+
+    @Test void siteCheckFollowsRotationAndOnlyForgetsTheLastClearedCopy() throws IOException {
+        try (var vault = new ZenodoCredentials((site, value) ->
+                ZenodoCredentialFixture.create(site, value, () -> 200))) {
+            vault.apply(SANDBOX, "a", 0, SAVE, new char[]{'a', '3'});
+            long before = vault.revision(SANDBOX, "a");
+            vault.apply(SANDBOX, "a", before, TEST, new char[]{'a', '3'});
+            long refreshed = vault.revision(SANDBOX, "a");
+            assertNotEquals(before, refreshed);
+            vault.apply(SANDBOX, "b", 0, SAVE, new char[]{'a', '3'});
+            vault.apply(SANDBOX, "a", refreshed, SAVE, new char[]{'a', '4'});
+            assertThrows(IOException.class, () -> vault.apply(PRODUCTION, "c", 0, SAVE, new char[]{'a', '3'}));
+            vault.apply(SANDBOX, "b", vault.revision(SANDBOX, "b"), CLEAR, null);
+            vault.apply(PRODUCTION, "c", 0, TEST, new char[]{'a', '3'});
+            long current = vault.revision(PRODUCTION, "c");
+            assertTrue(current > 0);
+            assertThrows(IOException.class, () -> vault.apply(PRODUCTION, "c", current, TEST, new char[]{'a', '4'}));
+            assertEquals(current, vault.revision(PRODUCTION, "c"));
+        }
+    }
+
+    @Test void pendingProbeReservesOnlyItsTokenUntilTheConnectionResultIsKnown() throws Exception {
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var vault = new ZenodoCredentials((site, value) -> ZenodoCredentialFixture.create(site, value, () -> {
+            started.countDown();
+            try {
+                return release.await(10, TimeUnit.SECONDS) ? 200 : 500;
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return 500;
+            }
+        })); var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            char[] input = {'g', '3'};
+            var pending = workers.submit(() -> vault.apply(SANDBOX, "a", 0, TEST, input));
+            try {
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+                char[] duplicate = {'g', '3'};
+                assertThrows(IOException.class, () -> vault.apply(PRODUCTION, "b", 0, SAVE, duplicate));
+                assertCleared(duplicate);
+                vault.apply(PRODUCTION, "b", 0, SAVE, new char[]{'g', '4'});
+                assertTrue(vault.revision(PRODUCTION, "b") > 0);
+            } finally {
+                release.countDown();
+            }
+            assertTrue(pending.get(10, TimeUnit.SECONDS).contains("草稿列表可读"));
+            assertCleared(input);
+            assertTrue(vault.revision(SANDBOX, "a") > 0);
+        }
+    }
+
     @Test void onlyExplicitProbeUsesTheNetworkAndFailureDoesNotReplaceAnExistingSecret() throws IOException {
         var status = new AtomicInteger(200);
         var probes = new AtomicInteger();
@@ -88,6 +172,7 @@ class ZenodoCredentialsTest {
             assertNull(denied.getCause());
             assertFalse(denied.getMessage().contains("sample"));
             assertEquals(revision, vault.revision(SANDBOX, "sample"));
+            vault.apply(PRODUCTION, "sample", 0, SAVE, new char[]{'t', '2'});
             assertEquals(2, probes.get());
             char[] cancelled = {'x'};
             vault.apply(SANDBOX, "sample", revision, CANCEL, cancelled);

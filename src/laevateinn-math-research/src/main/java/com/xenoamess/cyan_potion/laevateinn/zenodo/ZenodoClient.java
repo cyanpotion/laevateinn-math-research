@@ -132,7 +132,9 @@ public final class ZenodoClient implements AutoCloseable {
         /** Awaiting the public record or DOI. */
         PENDING,
         /** Anonymous API readback and PDF bytes match the plan. */
-        VERIFIED
+        VERIFIED,
+        /** The initial deposit POST was explicitly denied before a draft was created. */
+        CREATE_REJECTED
     }
 
     /**
@@ -354,7 +356,8 @@ public final class ZenodoClient implements AutoCloseable {
 
     /**
      * Creates a new deposit once per edition in this session. The checkpoint must persist progress
-     * synchronously and refuse a second CREATING reservation across restarts. On error consult the
+     * synchronously and refuse another CREATING reservation unless CREATE_REJECTED was recorded.
+     * A rejected creation requires a new session and confirmation. On error consult the
      * last checkpoint and remote status. Never retry creation or publication automatically.
      * @param plan displayed local preview
      * @param review version-specific evidence checked by the caller
@@ -384,8 +387,18 @@ public final class ZenodoClient implements AutoCloseable {
         // Persisting each checkpoint may block while the author edits or replaces the local file.
         plan.unchangedPdf();
         byte[] body = JSON.writeValueAsBytes(payload);
-        JsonNode draft = plan.previous == null ? api.json("POST", DEPOSITS, body, 201)
-                : newVersion(plan, parent, checkpoint, body);
+        JsonNode draft;
+        if (plan.previous == null) {
+            try {
+                draft = api.json("POST", DEPOSITS, body, 201);
+            } catch (ZenodoApi.CreationRejected denied) {
+                // Keep this session spent. A new session still needs a fresh, explicit confirmation.
+                checkpoint.accept(receipt(plan, Stage.CREATE_REJECTED, 0));
+                throw denied;
+            }
+        } else {
+            draft = newVersion(plan, parent, checkpoint, body);
+        }
         long id = identifier(draft.path("id"));
         if (id <= 0) {
             throw new IOException("未收到有效草稿编号，请到 Zenodo 检查已有草稿。");

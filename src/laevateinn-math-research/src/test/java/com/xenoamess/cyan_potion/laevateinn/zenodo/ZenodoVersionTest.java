@@ -33,6 +33,7 @@ public final class ZenodoVersionTest {
         public boolean lost;
         public boolean unknown;
         public boolean uploadLost;
+        public String forbidden;
         private boolean unsafe;
         private boolean extras;
         private boolean switched;
@@ -55,6 +56,7 @@ public final class ZenodoVersionTest {
             assertEquals(anonymous, request.headers().firstValue("Authorization").isEmpty());
             String action = request.method() + " " + path;
             requests.add(action);
+            if (action.equals(forbidden)) return new ZenodoApi.Reply(403, new byte[0]);
             return switch (action) {
                 case "POST /api/deposit/depositions" -> {
                     draft = (ObjectNode) JSON.readTree(body(request));
@@ -163,6 +165,38 @@ public final class ZenodoVersionTest {
             assertEquals(1, server.requests.stream().filter("POST /api/deposit/depositions"::equals).count());
             assertEquals(1, server.requests.stream().filter("PUT /api/files/123/main.pdf"::equals).count());
             assertEquals(1, server.requests.stream().filter("PUT /api/files/124/main.pdf"::equals).count());
+        }
+    }
+
+    @Test void aForbiddenVersionActionOrLaterWriteCanNeverReopenCreation(@TempDir Path home) throws IOException {
+        String create = "POST /api/deposit/depositions/123/actions/newversion";
+        for (String refused : List.of(create, "PUT /api/deposit/depositions/124", "PUT /api/files/124/main.pdf",
+                "POST /api/deposit/depositions/124/actions/publish")) {
+            var server = new Sandbox();
+            var directory = Files.createTempDirectory(home, "journal");
+            Receipt first;
+            try (var client = server.apply(Site.SANDBOX, "mock".toCharArray())) {
+                first = publish(client, plan(client, home, null));
+                server.forbidden = refused;
+                var next = plan(client, home, first);
+                var journal = new PublicationJournal(directory, "account", Site.SANDBOX, "paper", "v2", next.sha256());
+                assertThrows(IOException.class, () -> journal.publish(client, next,
+                        new Review(next.sha256(), "local", "checked", true), Confirmation.PUBLIC_RELEASE));
+                assertEquals(refused, server.requests.getLast());
+                Stage expected = refused.equals(create) ? Stage.CREATING
+                        : refused.endsWith("/publish") ? Stage.PUBLISHING : Stage.DRAFT;
+                assertEquals(expected, journal.history().getLast().receipt().stage());
+            }
+            server.forbidden = null;
+            int sent = server.requests.size();
+            try (var client = server.apply(Site.SANDBOX, "corrected".toCharArray())) {
+                var next = client.prepare("paper", "v2", home.resolve("v2.pdf"), metadata("v2"), first, () -> {});
+                var journal = new PublicationJournal(directory, "account", Site.SANDBOX, "paper", "v2", next.sha256());
+                assertThrows(IOException.class, () -> journal.publish(client, next,
+                        new Review(next.sha256(), "local", "checked", true), Confirmation.PUBLIC_RELEASE));
+                assertEquals(sent, server.requests.size());
+                assertEquals(1, server.requests.stream().filter(create::equals).count());
+            }
         }
     }
 

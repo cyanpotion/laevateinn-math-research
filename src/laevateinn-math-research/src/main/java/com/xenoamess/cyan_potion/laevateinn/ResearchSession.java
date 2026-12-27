@@ -126,6 +126,8 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     final StudioBudget budget;
     private final java.util.Map<String, String> automationStatus = new java.util.HashMap<>();
     final ZenodoCredentials zenodoCredentials = new ZenodoCredentials();
+    StudioZenodo.SettingsPrompt zenodoSettingsPrompt = zenodoCredentials::manage;
+    volatile Object zenodoSettingsVisit;
 
     public boolean researchInProgress() {
         return pilot != null && pilot.busy() || worker != null || queue.active();
@@ -487,6 +489,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     private void navigate(Screen next) throws IOException {
+        zenodoSettingsVisit = null;
         queue.hide();
         if (next == Screen.DESK && paper == null) next = Screen.LIBRARY;
         if (next == Screen.POOL || next == Screen.LIBRARY) refresh();
@@ -691,7 +694,10 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                     if (automating()) throw new IllegalStateException();
                     instruct(args.get("text").textValue());
                 }
-                case "quit" -> quit = true;
+                case "quit" -> {
+                    zenodoSettingsVisit = null;
+                    quit = true;
+                }
                 default -> throw new IllegalArgumentException();
             }
             return JSON.createObjectNode().put("ok", true);
@@ -1104,6 +1110,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             indexed = false;
         }
         store("collection", path.toString());
+        zenodoSettingsVisit = null;
         collection = path;
         helperNote = "";
         if (pilot != null) pilot.close();
@@ -1211,6 +1218,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
             }
             case "auto_start" -> authorizeResearch();
             case "signed_copy" -> StudioSignature.request(this, profile);
+            case "zenodo_settings" -> StudioZenodo.settings(this, profile);
             case "zenodo_credentials" -> StudioZenodo.credentials(this, profile);
             case "zenodo_publish" -> StudioZenodo.request(this, home, profile);
             case "target_rate", "manual_review", "reconcile", "record_submission", "pin_lean" -> StudioDecisions.handle(this, profile, id);
@@ -1327,6 +1335,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
                 var identity = new com.xenoamess.cyan_potion.laevateinn.identity.IdentityBook(profile);
                 edit("本地身份卡  ·  ORCID 仅核对格式  ·  不会自动署名或上传", identity.template(), value -> {
                     identity.save(value);
+                    zenodoSettingsVisit = null;
                     message = "身份卡已保存到本机，未添加到任何论文。";
                 });
             }
@@ -1434,6 +1443,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     void reportFromHere(String result) {
+        zenodoSettingsVisit = null;
         reportOrigin = screen;
         activeHelper = null;
         reportTitle = "本机检查";
@@ -1818,6 +1828,7 @@ public final class ResearchSession implements AutomationTarget, AutoCloseable {
     }
 
     @Override public void close() {
+        zenodoSettingsVisit = null;
         task++;
         queue.close();
         if (worker != null) worker.interrupt();
